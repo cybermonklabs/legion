@@ -312,6 +312,8 @@ async function offlineWritings(
           continue;
         }
         await retire(named);
+        // The `if` below reads whether this one call returned within `STALL_MS`, not a page state
+        // that may still change: once the load returns or the bound passes, the answer is fixed.
         const loaded = await settlesInTime(loadThroughHandle((await current()).editor, tree));
         if (loaded !== undefined) {
           const answer = loaded.value === null ? "" : ` with ${JSON.stringify(loaded.value.error)}`;
@@ -445,9 +447,8 @@ async function expectReloaded(
 // be stale in a normal lane, where the other rows run but the fixture-writing row is skipped.
 // SLOW(>=2s): real editor setup, complete offline writings or trusted Enter with a save and reload.
 test.describe(() => {
-  // @pr: c-html-first-line: every input of both grid goldens through the real live editor.
   // Slow: the whole grid is written through the live spec editor, then read by one engine.
-  test("the live spec editor writes every input of both HTML first-line goldens as the browser golden pins it @pr", async ({
+  test("the live spec editor writes every input of both HTML first-line goldens as the browser golden pins it", async ({
     browser,
   }, testInfo) => {
     test.setTimeout(BULK_TIMEOUT_MS);
@@ -491,9 +492,8 @@ test.describe(() => {
     });
   });
 
-  // @pr: c-html-enter: case 32304's Enter in a document, Go's stored text read back, then reload.
   // Slow: a seeded spec, a trusted Enter, the room's save awaited, three engine reads and a reload.
-  test("a document keeps Bravo under the </kbd> item through Enter, the stored text and a reload @pr", async ({
+  test("a document keeps Bravo under the </kbd> item through Enter, the stored text and a reload", async ({
     browser,
   }, testInfo) => {
     test.setTimeout(120_000);
@@ -531,9 +531,8 @@ test.describe(() => {
     }
   });
 
-  // @pr: c-html-enter: case 32304's Enter in a description, which stores the live editor's writing.
   // Slow: a seeded priority, a trusted Enter, a save on blur, three engine reads and a reload.
-  test("a priority description keeps Bravo under the </kbd> item through Enter, the stored text and a reload @pr", async ({
+  test("a priority description keeps Bravo under the </kbd> item through Enter, the stored text and a reload", async ({
     browser,
   }, testInfo) => {
     test.setTimeout(120_000);
@@ -574,9 +573,8 @@ test.describe(() => {
     }
   });
 
-  // @pr: c-html-unchanged: opt-in capture for the comparison Job; skipped without its output basename.
   // Slow: every comparison input and top-level block is written through the real offline editor.
-  test("the live spec editor writes every comparison fixture whole and block by block @pr", async ({
+  test("the live spec editor writes every comparison fixture whole and block by block", async ({
     browser,
   }, testInfo) => {
     const basename = process.env.DISPATCH_E2E_FIXTURE_WRITINGS_OUT ?? "";

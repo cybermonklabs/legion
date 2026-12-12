@@ -98,15 +98,15 @@ The CLI runs under `node` and not `bunx`, which forwards each TERM it gets to it
 `<grep>` has no `^`, since Playwright matches it against the project, the file, the titles and the tags, joined by spaces:
 
 ```text
-a (document|priority description) keeps Bravo under the </kbd> item through Enter, the stored text and a reload @pr$
+a (document|priority description) keeps Bravo under the </kbd> item through Enter, the stored text and a reload$
 ```
 
 The `list` step adds `--list --reporter=list,json`.
 The run exits 2 unless the list selects exactly these two rows, each once, in the `chromium` project:
 
-- `a document keeps Bravo under the </kbd> item through Enter, the stored text and a reload @pr`
+- `a document keeps Bravo under the </kbd> item through Enter, the stored text and a reload`
 
-- `a priority description keeps Bravo under the </kbd> item through Enter, the stored text and a reload @pr`
+- `a priority description keeps Bravo under the </kbd> item through Enter, the stored text and a reload`
 
 The `run` step adds `--reporter=list,json`, and `--output` in the evidence directory.
 Each row seeds the corpus file `inline-html-split-in-a-list-item`.
@@ -209,4 +209,5 @@ An exit 2 is no negative control.
 No CI job runs it.
 Its input is a commit that only its caller can name, the commit production serves or one from before the fix.
 [`.github/e2e-scripts.json`](../../../.github/e2e-scripts.json) lists it among the scripts that no GitHub-hosted runner runs, with what it needs.
-The pull-request lane of `.github/workflows/dispatch-browser.yaml` runs the `@pr` rows, these two among them, against the change's own build.
+The pull-request lane of `.github/workflows/dispatch-browser.yaml` does not run these two rows.
+Its full lane runs them against a build of the tree it tests, in the merge queue, in the nightly run and on a pull request labelled `lane:dispatch_browser`.

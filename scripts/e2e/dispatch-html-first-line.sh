@@ -50,10 +50,10 @@ usage='usage: bash scripts/e2e/dispatch-html-first-line.sh --dispatch-commit <co
 # --grep that selects them. The grep has no ^: Playwright matches it against the project, the
 # file, the titles and the tags, joined by spaces.
 titles=(
-  'a document keeps Bravo under the </kbd> item through Enter, the stored text and a reload @pr'
-  'a priority description keeps Bravo under the </kbd> item through Enter, the stored text and a reload @pr'
+  'a document keeps Bravo under the </kbd> item through Enter, the stored text and a reload'
+  'a priority description keeps Bravo under the </kbd> item through Enter, the stored text and a reload'
 )
-grep='a (document|priority description) keeps Bravo under the </kbd> item through Enter, the stored text and a reload @pr$'
+grep='a (document|priority description) keeps Bravo under the </kbd> item through Enter, the stored text and a reload$'
 spec=e2e/html-first-line.e2e.ts
 
 # refuse prints why the arguments are refused and exits 2, before the traps below exist.
@@ -100,6 +100,11 @@ done
 [[ "$commit" =~ ^[0-9a-f]{40}$ ]] ||
   refuse "--dispatch-commit is '$commit'. Give the commit as 40 lowercase hexadecimal characters. $usage"
 
+# no_result, session_step, needed_step and fail_reason are names that no other script uses. The
+# start scan of lib/start-settings.test.ts reads the variables and the function arguments of every
+# script it reads as one namespace (scripts/e2e/docs/lib/source-scan.md, "The start scan"), so a
+# name another script shares would bring that script's words into this run's steps and its last
+# line.
 evidence=''
 summary=/dev/null
 work=''
@@ -108,7 +113,7 @@ step_name=''
 step_log=''
 step_rc=0
 stop_seconds=120
-reason=''
+fail_reason=''
 outcome=''
 final_status=2
 
@@ -121,9 +126,10 @@ shown() { sed 's/^/   | /' -- "$1" | tee -a "$summary"; }
 # last_line FILE prints FILE's last line that is not empty.
 last_line() { awk 'NF { line = $0 } END { print line }' "$1"; }
 
-# fail ends the run with exit 2, which cleanup prints with REASON: the run gives no result.
-fail() {
-  reason=$1
+# no_result REASON ends the run with exit 2, which cleanup prints with REASON: the run gives no
+# result.
+no_result() {
+  fail_reason=$1
   exit 2
 }
 
@@ -167,7 +173,7 @@ end_group() {
 # A KILL ends the driver at once.
 stopped() {
   trap '' INT TERM HUP
-  reason="$2 stopped the run"
+  fail_reason="$2 stopped the run"
   if [ -n "$step_pid" ]; then
     echo "$label: $2: the driver sends one TERM to the step $step_name. It waits up to ${stop_seconds}s for the step to stop." >&2
     kill -TERM -- "-$step_pid" 2>/dev/null || kill -TERM "$step_pid" 2>/dev/null || :
@@ -191,17 +197,17 @@ cleanup() {
     case "$status" in
       1)
         if [ "$outcome" != assertion ]; then
-          reason=${reason:-a command of the driver failed}
+          fail_reason=${fail_reason:-a command of the driver failed}
           status=2
         fi
         ;;
       2 | 129 | 130 | 143) ;;
       0)
-        reason='the run stopped before its end'
+        fail_reason='the run stopped before its end'
         status=2
         ;;
       *)
-        reason=${reason:-a command of the driver exited $status}
+        fail_reason=${fail_reason:-a command of the driver exited $status}
         status=2
         ;;
     esac
@@ -212,20 +218,21 @@ cleanup() {
   fi
   run_verdict "$status" \
     "$label: PASS in $((SECONDS - started))s (evidence: $evidence)" \
-    "$label: FAIL after $((SECONDS - started))s: $reason${evidence:+ (evidence: $evidence)}"
+    "$label: FAIL after $((SECONDS - started))s: $fail_reason${evidence:+ (evidence: $evidence)}"
 }
 trap 'cleanup "$?"' EXIT
 trap 'stopped 130 INT' INT
 trap 'stopped 143 TERM' TERM
 trap 'stopped 129 HUP' HUP
 
-# step NAME DIR COMMAND... runs COMMAND in DIR, in a session of its own (setsid), with its output
-# in logs/NAME.log, and sets step_rc to its exit. A Ctrl-C at the run's terminal then reaches the
-# driver alone, and the step gets a signal only as stopped's one TERM. The step runs in the
-# background and step waits for it, so that a trapped signal runs at once. A script runs without
-# job control, so the subshell is no process group leader, and setsid makes it the leader of a new
-# session without a fork: $! is the step's process group. step then prints the log's last lines.
-step() {
+# session_step NAME DIR COMMAND... runs COMMAND in DIR, in a session of its own (setsid), with its
+# output in logs/NAME.log, and sets step_rc to its exit. A Ctrl-C at the run's terminal then
+# reaches the driver alone, and the step gets a signal only as stopped's one TERM. The step runs in
+# the background and session_step waits for it, so that a trapped signal runs at once. A script
+# runs without job control, so the subshell is no process group leader, and setsid makes it the
+# leader of a new session without a fork: $! is the step's process group. session_step then prints
+# the log's last lines.
+session_step() {
   local from=$SECONDS
   step_name=$1
   step_log=$evidence/logs/$1.log
@@ -241,10 +248,10 @@ step() {
   echo "   $1: exit $step_rc in $((SECONDS - from))s. Its log is $step_log."
 }
 
-# need runs a step that every later step needs: when it fails, the run ends with exit 2.
-need() {
-  step "$@"
-  [ "$step_rc" -eq 0 ] || fail "the step $1 exited $step_rc: $(last_line "$step_log")"
+# needed_step runs a step that every later step needs: when it fails, the run ends with exit 2.
+needed_step() {
+  session_step "$@"
+  [ "$step_rc" -eq 0 ] || no_result "the step $1 exited $step_rc: $(last_line "$step_log")"
 }
 
 # The prerequisites, and the caller's caches, read before the environment below is dropped. The
@@ -253,25 +260,25 @@ caller_home=${HOME:-/nonexistent}
 tmp=${TMPDIR:-/tmp}
 pg_bin=/usr/lib/postgresql/18/bin
 [ "$(id -u)" -ne 0 ] ||
-  fail "run the driver as a user that is not root. The browser harness runs initdb, and initdb refuses root."
+  no_result "run the driver as a user that is not root. The browser harness runs initdb, and initdb refuses root."
 for tool in git go bun node jq tar setsid sha256sum; do
-  command -v "$tool" >/dev/null || fail "$tool is not on PATH. Put $tool on PATH."
+  command -v "$tool" >/dev/null || no_result "$tool is not on PATH. Put $tool on PATH."
 done
 for tool in initdb pg_ctl; do
   [ -x "$pg_bin/$tool" ] ||
-    fail "$pg_bin/$tool is missing. The browser harness starts PostgreSQL 18 from $pg_bin. The CI browser image installs it there."
+    no_result "$pg_bin/$tool is missing. The browser harness starts PostgreSQL 18 from $pg_bin. The CI browser image installs it there."
 done
 # Every step runs with a HOME of the run's own, where a shim that reads its versions from the
 # caller's HOME (mise's, say) finds none.
 (cd / && HOME=/nonexistent go version) >/dev/null 2>&1 ||
-  fail "go does not run without the caller's HOME. Put the go binary on PATH, not a shim."
+  no_result "go does not run without the caller's HOME. Put the go binary on PATH, not a shim."
 (cd / && HOME=/nonexistent bun --version) >/dev/null 2>&1 ||
-  fail "bun does not run without the caller's HOME. Put the bun binary on PATH, not a shim."
+  no_result "bun does not run without the caller's HOME. Put the bun binary on PATH, not a shim."
 git -C "$root" rev-parse --git-dir >/dev/null 2>&1 ||
-  fail "$root is not a git checkout. Run the driver from a clone of this repository."
-pin=$(tr -d '[:space:]' <"$root/.bun-version") || fail "the driver cannot read $root/.bun-version."
+  no_result "$root is not a git checkout. Run the driver from a clone of this repository."
+pin=$(tr -d '[:space:]' <"$root/.bun-version") || no_result "the driver cannot read $root/.bun-version."
 bun_version=$(bun --version)
-[ "$bun_version" = "$pin" ] || fail "bun is $bun_version, and .bun-version pins $pin. Put bun $pin on PATH."
+[ "$bun_version" = "$pin" ] || no_result "bun is $bun_version, and .bun-version pins $pin. Put bun $pin on PATH."
 go_cache=${GOCACHE:-$(cd / && go env GOCACHE)}
 go_module_cache=${GOMODCACHE:-$(cd / && go env GOMODCACHE)}
 bun_cache=${BUN_INSTALL_CACHE_DIR:-$caller_home/.bun/install/cache}
@@ -280,12 +287,12 @@ browsers=${PLAYWRIGHT_BROWSERS_PATH:-$caller_home/.cache/ms-playwright}
 given=${DISPATCH_HTML_FIRST_LINE_EVIDENCE_DIR:-}
 if [ -n "$given" ]; then
   mkdir -p -- "$given" 2>/dev/null ||
-    fail "the driver cannot make DISPATCH_HTML_FIRST_LINE_EVIDENCE_DIR=$given."
+    no_result "the driver cannot make DISPATCH_HTML_FIRST_LINE_EVIDENCE_DIR=$given."
   [ -z "$(ls -A -- "$given")" ] ||
-    fail "DISPATCH_HTML_FIRST_LINE_EVIDENCE_DIR=$given holds files. Give an empty directory."
+    no_result "DISPATCH_HTML_FIRST_LINE_EVIDENCE_DIR=$given holds files. Give an empty directory."
 else
   given=$(mktemp -d "$tmp/dispatch-html-first-line-evidence.XXXXXXXX") ||
-    fail "the driver cannot make a directory under $tmp for the evidence."
+    no_result "the driver cannot make a directory under $tmp for the evidence."
 fi
 evidence=$(cd -- "$given" && pwd -P)
 mkdir -p "$evidence/logs" "$evidence/playwright"
@@ -295,7 +302,7 @@ run_report=$evidence/playwright/run.json
 
 # The work directory holds the build and the run's HOME. cleanup removes it.
 work=$(mktemp -d "$tmp/dispatch-html-first-line.XXXXXXXX") ||
-  fail "the driver cannot make a directory under $tmp for the build."
+  no_result "the driver cannot make a directory under $tmp for the build."
 build=$work/build
 web=$root/packages/dispatch
 
@@ -316,7 +323,7 @@ export BUN_INSTALL_CACHE_DIR=$bun_cache PLAYWRIGHT_BROWSERS_PATH=$browsers GIT_T
 mkdir -p "$HOME"
 
 driver_commit=$(git -C "$root" rev-parse --verify -q 'HEAD^{commit}') ||
-  fail "git cannot read the HEAD of $root with the run's own HOME. Give a checkout that belongs to the user that runs the driver."
+  no_result "git cannot read the HEAD of $root with the run's own HOME. Give a checkout that belongs to the user that runs the driver."
 changed=$(git -C "$root" status --porcelain --untracked-files=no | wc -l)
 echo "== driver"
 say "driver commit: $driver_commit (HEAD of $root)"
@@ -326,20 +333,21 @@ say "evidence: $evidence"
 
 # The build of the Dispatch commit. The helper's own refusals (a commit that is not an ancestor of
 # HEAD, one older than its oldest release, a clone without that release's tag) end the run before
-# it builds anything.
-need build "$root" bash packages/envoy/scripts/build-dispatch-build.sh --commit "$commit" --out "$build"
-[ "$(cat "$build/COMMIT" 2>/dev/null)" = "$commit" ] || fail "$build/COMMIT does not name $commit"
+# it builds anything. The helper runs by its own path, under its #!/usr/bin/env bash line: the
+# start scan refuses session_step's command word ("${@:3}") once any step's words name a shell.
+needed_step build "$root" packages/envoy/scripts/build-dispatch-build.sh --commit "$commit" --out "$build"
+[ "$(cat "$build/COMMIT" 2>/dev/null)" = "$commit" ] || no_result "$build/COMMIT does not name $commit"
 say "built: $commit into $build"
 say "envoy-dispatch sha256: $(sha256sum "$build/envoy-dispatch" | cut -d' ' -f1)"
 
 # The rows run from this checkout: its packages, and the contracts' dist, which Playwright's config
 # imports before any hook runs.
-need install "$root" bun install --frozen-lockfile --ignore-scripts
-need contracts "$web" bun run build:contracts
+needed_step install "$root" bun install --frozen-lockfile --ignore-scripts
+needed_step contracts "$web" bun run build:contracts
 # Playwright's CLI runs under node and not bunx: bunx forwards each TERM it gets to its child, and
 # the browser harness takes a second TERM during its stop as stop now.
 cli=$(cd "$web" && node -p 'require.resolve("@playwright/test/cli")' 2>/dev/null) ||
-  fail "node finds no @playwright/test/cli from packages/dispatch after the install step"
+  no_result "node finds no @playwright/test/cli from packages/dispatch after the install step"
 harness_env=(
   "DISPATCH_E2E_SERVER_BIN=$build/envoy-dispatch"
   "DISPATCH_E2E_SERVER_WEB_DIST=$build/web"
@@ -348,50 +356,50 @@ harness_env=(
 playwright=(node "$cli" test --config e2e/playwright.config.ts --project=chromium --workers=1 --retries=0 --grep "$grep")
 
 # The list and the run select the same rows: the list must select exactly the two titles.
-need list "$web" env "${harness_env[@]}" "PLAYWRIGHT_JSON_OUTPUT_FILE=$list_report" "${playwright[@]}" \
+needed_step list "$web" env "${harness_env[@]}" "PLAYWRIGHT_JSON_OUTPUT_FILE=$list_report" "${playwright[@]}" \
   --list --reporter=list,json "$spec"
-[ -s "$list_report" ] || fail "Playwright's list wrote no JSON report to $list_report"
+[ -s "$list_report" ] || no_result "Playwright's list wrote no JSON report to $list_report"
 wanted=$(printf 'chromium\t%s\n' "${titles[@]}" | LC_ALL=C sort)
 listed=$(jq -r '.suites[]? | recurse(.suites[]?) | .specs[]? | .title as $title | .tests[]? |
   "\(.projectName)\t\($title)"' "$list_report" | LC_ALL=C sort) ||
-  fail "jq cannot read $list_report"
+  no_result "jq cannot read $list_report"
 echo "== selected rows"
 [ -z "$listed" ] || printf '%s\n' "$listed" | sed 's/^/   /' | tee -a "$summary"
 [ "$listed" = "$wanted" ] ||
-  fail "Playwright's list does not select exactly the two rows the driver names, each once in the chromium project"
+  no_result "Playwright's list does not select exactly the two rows the driver names, each once in the chromium project"
 
-step run "$web" env "${harness_env[@]}" "PLAYWRIGHT_JSON_OUTPUT_FILE=$run_report" "${playwright[@]}" \
+session_step run "$web" env "${harness_env[@]}" "PLAYWRIGHT_JSON_OUTPUT_FILE=$run_report" "${playwright[@]}" \
   --reporter=list,json --output "$evidence/playwright/output" "$spec"
 run_rc=$step_rc
 
 titles_json=$(jq -nc '$ARGS.positional' --args "${titles[@]}")
-# judge_program reads Playwright's JSON report and prints a line for each of the two rows, its
+# judge_report reads Playwright's JSON report and prints a line for each of the two rows, its
 # fields separated by tabs: the verdict (pass, assertion or harness), the title, what the row did,
 # and the paths of its stored-bytes and reloaded-tree attachments, `-` for none. Each row pushes an
 # `html-first-line` annotation as it enters a phase, the first one after its seed and caret
 # checks: the last names the phase a failure belongs to, and none means its setup failed. A
 # failure is an assertion only when the first line of its error is the message of an assertion
-# the row makes in that phase.
-judge_program=$(
-  cat <<'JQ'
-def plain: gsub("\u001b\\[[0-9;]*[A-Za-z]"; "");
+# the row makes in that phase. Keep jq's program literal for the start scan, with each apostrophe
+# written '\'' as in the other single-quoted jq programs.
+judge_report() {
+  jq -r --argjson titles "$titles_json" 'def plain: gsub("\u001b\\[[0-9;]*[A-Za-z]"; "");
 def first_line: plain | split("\n") | map(select(test("\\S"))) | (.[0] // "") | sub("^Error: "; "");
 def kept($name): [.attachments[]? | select(.name == $name) | .path // empty] | (.[0] // "-");
 ["after Enter", "stored read", "Bravo after reload", "stored bytes"] as $phases
 | {
-    "after Enter": ["the live tree after Enter is the golden's", "the list items after Enter",
+    "after Enter": ["the live tree after Enter is the golden'\''s", "the list items after Enter",
       "Bravo under the </kbd> item after Enter"],
     "stored read": ["the stored spec after Enter", "the stored description after Enter",
-      "the engine's reading of the stored text"],
+      "the engine'\''s reading of the stored text"],
     "Bravo after reload": ["the list items after a reload", "Bravo under the </kbd> item after a reload",
       "the tree after a reload"],
-    "stored bytes": ["the stored spec's bytes", "the stored description's bytes"]
+    "stored bytes": ["the stored spec'\''s bytes", "the stored description'\''s bytes"]
   } as $assertions
 | {
-    "after Enter": "the editor's own tree after Enter is not the golden's",
+    "after Enter": "the editor'\''s own tree after Enter is not the golden'\''s",
     "stored read": "the stored text does not read back as the tree after Enter",
     "Bravo after reload": "the reloaded editor does not hold Bravo under the </kbd> item, or holds another tree",
-    "stored bytes": "the stored bytes are not the golden's, after the tree held through the reload"
+    "stored bytes": "the stored bytes are not the golden'\''s, after the tree held through the reload"
   } as $means
 | ["input-tree", "input-bytes", "live-tree", "live-bytes", "stored-bytes", "stored-tree",
     "reloaded-tree", "reloaded-bytes"] as $kept
@@ -431,9 +439,8 @@ def kept($name): [.attachments[]? | select(.name == $name) | .path // empty] | (
       end
     | . + [($r | kept("stored-bytes")), ($r | kept("reloaded-tree"))]
   end
-| map(gsub("[\t\n]"; " ")) | join("\t")
-JQ
-)
+| map(gsub("[\t\n]"; " ")) | join("\t")' "$run_report"
+}
 
 # report prints each row's result, its stored text and its reloaded tree, from Playwright's JSON
 # report and not from its exit alone, and sets final_status: 0 when both rows passed; 1 when every
@@ -441,8 +448,8 @@ JQ
 # rows, failed any other way, or the report does not hold the two rows.
 report() {
   local verdict title detail stored reloaded errors count rows=0 harness=0 failed=0
-  [ -s "$run_report" ] || fail "Playwright wrote no JSON report to $run_report, and exited $run_rc"
-  jq -e . "$run_report" >/dev/null 2>&1 || fail "$run_report is no JSON report, and Playwright exited $run_rc"
+  [ -s "$run_report" ] || no_result "Playwright wrote no JSON report to $run_report, and exited $run_rc"
+  jq -e . "$run_report" >/dev/null 2>&1 || no_result "$run_report is no JSON report, and Playwright exited $run_rc"
   echo "== rows"
   errors=$(jq '[.errors[]?] | length' "$run_report")
   if [ "$errors" -ne 0 ]; then
@@ -475,7 +482,7 @@ report() {
       assertion) failed=1 ;;
       *) harness=1 ;;
     esac
-  done < <(jq -r --argjson titles "$titles_json" "$judge_program" "$run_report")
+  done < <(judge_report)
   if [ "$rows" -ne "${#titles[@]}" ]; then
     say "the driver read $rows rows of the report, not ${#titles[@]}"
     harness=1
@@ -491,11 +498,11 @@ report() {
   say "Dispatch commit built: $commit"
   say "driver commit: $driver_commit"
   if [ "$harness" -ne 0 ]; then
-    reason='a row, or the run outside the rows, failed in a way that is no assertion after Enter, so the run gives no result'
+    fail_reason='a row, or the run outside the rows, failed in a way that is no assertion after Enter, so the run gives no result'
     final_status=2
   elif [ "$failed" -ne 0 ]; then
     outcome=assertion
-    reason='a row failed an assertion after its Enter'
+    fail_reason='a row failed an assertion after its Enter'
     final_status=1
   else
     say "both rows passed"
