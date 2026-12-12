@@ -246,6 +246,9 @@ func TestApplyUnderTheTopologyGrantAloneSucceeds(t *testing.T) {
 	// Leave every stream in place and only the durable absent, so the control must reach its
 	// consumer create rather than fail on a stream request or on an unreadable inbox.
 	require.NoError(t, h.admin.DeleteConsumer(topology.CIRevisionsStream, topology.DispatchCIRevisionsDurable, nats.Context(testwait.Context(t))))
+	// The durable's leader answered the delete once it applied the removal; Apply's read of the
+	// durable is Apply's own, which no member answers until the meta leader has applied it too.
+	h.cluster.AwaitMetaApplied(t)
 	limited, errs := connectIsolationStatic(t, h.cluster.Servers[0].URL(), control)
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	defer cancel()
@@ -588,6 +591,9 @@ func requireFreshNameRefused(t *testing.T, h *isolationHub, services []isolation
 		t.Run("consumer delete", func(t *testing.T) {
 			remove := requestNamed(t, durableRequests(t, spare, sequences[2]), "consumer delete")
 			requireServed(t, remove, admin(t, remove), spare, 0, nil)
+			// The spare's leader answered the delete once it applied the removal, and no member
+			// answers this read until the meta leader has applied it too.
+			h.cluster.AwaitMetaApplied(t)
 			_, err := h.admin.ConsumerInfo(topology.CIRevisionsStream, spare, nats.Context(testwait.Context(t)))
 			require.ErrorIs(t, err, nats.ErrConsumerNotFound)
 		})
