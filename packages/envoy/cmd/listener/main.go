@@ -321,7 +321,7 @@ const defaultRoleClaimReapInterval = 5 * time.Minute
 // 30-minute -timeout for cmd/listener, the job that runs its untagged tests
 // (.github/workflows/ci-job-envoy-go-race.yaml), and envoy-go's 20-minute one
 // (.github/workflows/ci-job-envoy-go.yaml), which bounds each package of that job's unit legs, legs
-// that leave cmd/listener to the race lane (their BAZEL_TARGETS subtract it); a guard raised past it moves it.
+// that leave cmd/listener to the race lane (the native assignments in .github/go-legs.yaml exclude it); a guard raised past it moves it.
 // It is empty in every deployed build, where each of those stores keeps its default, 2 s
 // (knownBucketOpenWait) for the known-session store's open, legionagents.ReadTimeout for the
 // Legion agent registry's reads and 10 s for the rest, each bus connection the bus's own waits,
@@ -1636,8 +1636,8 @@ func main() {
 		logger.Info("envoy-listener PROXY listening", slog.String("addr", proxyListener.Addr().String()))
 	}
 
-	// Phase 5: Connect to NATS (main goroutine — log.Fatal is safe here). The listener and
-	// Dispatch's server both own ENVOY_NOTIFICATIONS: this client ensures the stream on this
+	// Phase 5: Connect to NATS (main goroutine — log.Fatal is safe here). The shared listener
+	// owns ENVOY_NOTIFICATIONS: its client ensures the stream on this
 	// connect and after every reconnect, at the deployment's replica count and byte limit
 	// (listenerStreamOptions), and leaves as it is a stream that a newer build stamped with a
 	// higher generation (bus.ConnectOwningStream). The start waits out a refusal of its credential,

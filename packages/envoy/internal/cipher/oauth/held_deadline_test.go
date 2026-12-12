@@ -1,9 +1,10 @@
 package oauth_test
 
 import (
-	"context"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
 // TestIntrospectionCarriesTheGatesDeadline (K11): introspection answers a live token naming a
@@ -31,26 +32,24 @@ func TestIntrospectionCarriesTheGatesDeadline(t *testing.T) {
 	bobToken := f.devBoxToken(t, newKey(t), servedBob)
 	heldToken := f.devBoxToken(t, newKey(t), otherPerson)
 	d.hold(otherPerson)
-	ctx := context.Background()
-
-	answer, err := f.provider.Introspect(ctx, adaToken)
-	if err != nil || !answer.Active || answer.Held || answer.NotHeldUntil != deadline.Unix() {
-		t.Fatalf("Introspect of %s's token, served until %v = %+v, %v; want active, not held, not_held_until %d (the deadline rounded down to its second)",
-			person, deadline, answer, err, deadline.Unix())
+	answer := f.introspected(t, adaToken)
+	if !answer.Active || answer.Held || answer.NotHeldUntil != deadline.Unix() || answer.ValidFor == nil || *answer.ValidFor != 8 {
+		t.Fatalf("Introspect of %s's token, served until %v = %+v; want active, not held, valid_for 8 and not_held_until %d (the deadline rounded down to its second)",
+			person, deadline, answer, deadline.Unix())
 	}
-	answer, err = f.provider.Introspect(ctx, bobToken)
-	if err != nil || !answer.Active || answer.Held || answer.NotHeldUntil != 0 {
-		t.Fatalf("Introspect of %s's token, served with no deadline = %+v, %v; want active, not held, and no not_held_until", servedBob, answer, err)
+	answer = f.introspected(t, bobToken)
+	if !answer.Active || answer.Held || answer.NotHeldUntil != 0 || answer.ValidFor == nil || *answer.ValidFor != 8 {
+		t.Fatalf("Introspect of %s's token, served with no deadline = %+v; want active, not held, valid_for 8 and no not_held_until", servedBob, answer)
 	}
-	answer, err = f.provider.Introspect(ctx, heldToken)
-	if err != nil || !answer.Active || !answer.Held || answer.NotHeldUntil != 0 {
-		t.Fatalf("Introspect of %s's token, held = %+v, %v; want active, held, and no not_held_until", otherPerson, answer, err)
+	answer = f.introspected(t, heldToken)
+	if !answer.Active || !answer.Held || answer.NotHeldUntil != 0 || answer.ValidFor == nil || *answer.ValidFor != 8 {
+		t.Fatalf("Introspect of %s's token, held = %+v; want active, held, valid_for 8 and no not_held_until", otherPerson, answer)
 	}
 
 	d.ahead.Add(int64(time.Hour))
-	answer, err = f.provider.Introspect(ctx, adaToken)
-	if err != nil || !answer.Active || answer.Held || answer.NotHeldUntil <= 0 || answer.NotHeldUntil > d.now().Unix() {
-		t.Fatalf("Introspect of %s's token once the gate's clock passed her deadline = %+v, %v; want active, not held, and a not_held_until in the past (at most %d)",
-			person, answer, err, d.now().Unix())
+	answer = f.introspected(t, adaToken)
+	if !answer.Active || answer.Held || answer.NotHeldUntil != oauthwire.NotHeldUntilPassed || answer.ValidFor == nil || *answer.ValidFor != 0 {
+		t.Fatalf("Introspect of %s's token once the gate's clock passed her deadline = %+v; want active, not held, not_held_until %d and explicit valid_for 0",
+			person, answer, oauthwire.NotHeldUntilPassed)
 	}
 }
