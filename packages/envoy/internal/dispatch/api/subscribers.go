@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/routing"
 )
 
@@ -286,7 +287,31 @@ func (s *server) pendingSubscriptionRemoval(
 	return &requestID, nil
 }
 
+// completeSubscriptionRemoval appends the subscription.removed that answers the pending removal
+// request requestID, under own's owner lock, unless one already answers it. It runs after the
+// request's own commit and the listener's Unsubscribe (unsubscribeSession), so a busy legacy owner
+// row its owner call meets beside an earlier build (store.HoldRowsBusy) is retried here once the
+// row is free (store.RetryHeld), on ctx, and never by a replay of the whole request
+// (replayHeldBusy).
 func (s *server) completeSubscriptionRemoval(
+	ctx context.Context,
+	own owner,
+	sessionID string,
+	requestID int64,
+	actor model.Actor,
+) (*model.Event, error) {
+	pool, err := s.readyPool()
+	if err != nil {
+		return nil, err
+	}
+	return store.RetryHeld(ctx, pool, func() (*model.Event, error) {
+		return s.completeSubscriptionRemovalOnce(ctx, own, sessionID, requestID, actor)
+	})
+}
+
+// completeSubscriptionRemovalOnce is one attempt of completeSubscriptionRemoval, in a transaction
+// of its own.
+func (s *server) completeSubscriptionRemovalOnce(
 	ctx context.Context,
 	own owner,
 	sessionID string,
@@ -298,7 +323,7 @@ func (s *server) completeSubscriptionRemoval(
 		return nil, err
 	}
 	arguments := []any{value, sessionID, requestID}
-	tx, err := s.begin(ctx)
+	tx, err := s.beginHolding(ctx, own.hold())
 	if err != nil {
 		return nil, err
 	}
@@ -414,7 +439,7 @@ func (s *server) unsubscribeSession(
 		return
 	}
 
-	tx, err := s.begin(r.Context())
+	tx, err := s.beginHolding(r.Context(), own.hold())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

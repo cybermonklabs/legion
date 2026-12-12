@@ -83,7 +83,7 @@ func (s *server) setProjectProvenSessions(w http.ResponseWriter, r *http.Request
 // project is 404 PROJECT_NOT_FOUND, before anything is written, and a write that finds the
 // setting already as asked changes nothing and appends no event.
 func (s *server) storeProjectProvenSessions(ctx context.Context, key string, actor model.Actor, on bool) error {
-	tx, err := s.begin(ctx)
+	tx, err := s.beginHolding(ctx, projectOwner(key).hold())
 	if err != nil {
 		return err
 	}

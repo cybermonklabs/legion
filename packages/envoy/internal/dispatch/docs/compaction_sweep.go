@@ -27,8 +27,8 @@ const (
 )
 
 // RunCompactionSweep is RunCompactionSweepEvery at compactionSweepPeriod, the hour: production's
-// sweep. A caller that hands a period of its own, an end-to-end test's, calls
-// RunCompactionSweepEvery.
+// sweep. A caller that hands a period of its own, an end-to-end test process's
+// (DISPATCH_TEST_COMPACTION_SWEEP_INTERVAL, cmd/dispatch), calls RunCompactionSweepEvery.
 func (s *Service) RunCompactionSweep(ctx context.Context, leases duty.Leases) {
 	s.RunCompactionSweepEvery(ctx, compactionSweepPeriod, leases)
 }
@@ -58,7 +58,9 @@ func (s *Service) RunCompactionSweepEvery(ctx context.Context, period time.Durat
 // again later - a compaction that found the room's lock held or another writer changing its rows
 // (compactBusy, compactDropped), or a check or compaction that failed - is handed to this service's
 // compaction queue rather than retried here: the queue retries it with backoff, and the pass goes
-// on to the next document. It ends at the document it is on once ctx ends.
+// on to the next document. It ends at the document it is on once ctx ends. Where the test hooks
+// are on, a pause armed at a document (PauseCompactionSweepBeforeCheck) parks the pass there
+// before its try, holding no connection and no transaction (parkCompactionSweep).
 func (s *Service) compactionSweepPass(ctx context.Context) {
 	pool, err := s.store.Pool.Compaction()
 	if err != nil {
@@ -78,6 +80,7 @@ func (s *Service) compactionSweepPass(ctx context.Context) {
 		left++
 	}
 	for _, room := range rooms {
+		s.hooks.parkCompactionSweep(ctx, s.logger, room)
 		if ctx.Err() != nil {
 			return
 		}
@@ -132,7 +135,7 @@ const warnCompactionForget = "dispatch: take a document with nothing to fold off
 // meanwhile either committed before the delete reads the rows, which then keeps the entry, or
 // names the document again after it.
 func forgetCompactionCandidate(ctx context.Context, pool *pgxpool.Pool, room string) (bool, error) {
-	tx, err := pool.Begin(ctx)
+	tx, err := store.NewPool(pool).BeginHolding(ctx, pgx.TxOptions{}, store.HoldKeys(store.RoomKey(room)))
 	if err != nil {
 		return false, fmt.Errorf("begin forget the document's compaction entry: %w", err)
 	}

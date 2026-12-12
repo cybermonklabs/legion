@@ -524,7 +524,7 @@
   - TestALinkThePreviousReleaseAddsAfterTheBackfillReachesTheStore  # 1.4 s
   - TestALiveWriteForksOnlyOnceTheOtherProcessHasStoredItsRoom  # 1.0 s
   - TestALoadNeverWaitsForTheDocumentLock  # 1.0 s
-  - TestALoadReadsOneStateWhetherItFoldsTheLogInMemoryOrStreamed  # 54.5 s
+  - TestALoadReadsOneStateWhetherItFoldsTheLogInMemoryOrFromASpool
   - TestALoadThatPanicsFailsItsRoomWhereThePanicIsMet  # 1.4 s
   - TestALoadedDocumentIsTheLoadedStateDecoded  # 23.0 s
   - TestALowerRulesDrainLeavesAHigherRulesMark  # 1.1 s
@@ -1101,7 +1101,7 @@
   - TestShutdownSettlesARoomWithAnEditorConnectedBeforeClosingIt  # 0.7 s
   - TestShutdownSettlesTheDocumentAColdWriteLeftOwing  # 1.0 s
   - TestShutdownsDrainWakesOnceWhenARoomsHeldAppendLands  # 0.8 s
-  - TestShutdownsSettlementLockWaitIsOneStatement  # 1.6 s
+  - TestShutdownsSettlementTriesTheHeldLockWithoutWaiting  # 1.6 s
   - TestSnapshotVersionDoesNotAttributeUnchangedDocument  # 0.8 s
   - TestSnapshotVersionWritesNoVersionForAnotherRenderersMarkdownOfUnchangedContent  # 0.8 s
   - TestStoredHistoryIsNeverTorn  # 74.9 s

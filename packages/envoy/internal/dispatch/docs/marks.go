@@ -187,6 +187,12 @@ func markQuoteInTxn(txn *crdt.Transaction, fragment *crdt.YXmlFragment, doc *pmd
 // how). A mark whose append is still in flight - one the room took inside closeMargin, which the
 // gate admits - is found by the same wait as any other, from the store it lands in; the version
 // pinned after it holds it, since this read comes first and the store only grows.
+//
+// A transaction whose route prepared the document (WithPrepared) waits for nothing under its
+// locks: its read of the mark takes the prepared document, and a miss ends the attempt stale
+// (ErrPreparationStale). The route's next preparation runs this same wait outside every
+// transaction (awaitMark), and the next attempt reads the mark again, answering ErrAnchorMissing
+// where it still finds none.
 func (s *Service) VerifyMark(ctx context.Context, artifactID string, kind MarkKind, id string) (Anchored, error) {
 	if kind == MarkComment {
 		ctx = commentMarkOperation(ctx)
@@ -194,6 +200,32 @@ func (s *Service) VerifyMark(ctx context.Context, artifactID string, kind MarkKi
 	fromStore, err := s.closedIssueCommentAnchor(ctx, s.queryFrom(ctx), artifactID)
 	if err != nil {
 		return Anchored{}, err
+	}
+	if prepared := preparedDocumentFor(ctx, artifactID); prepared != nil {
+		if err := s.allowInject(ctx, websocket.InjectInfo{Room: artifactID, Op: websocket.OpApply}); err != nil {
+			return Anchored{}, fmt.Errorf("%w: %w", websocket.ErrInjectRefused, err)
+		}
+		var tree *pmdoc.Node
+		if fromStore {
+			tx, _ := txFromContext(ctx)
+			tree, err = s.preparedStoredTree(ctx, tx, prepared)
+		} else {
+			tree, err = s.docTree(ctx, artifactID)
+		}
+		if err != nil {
+			return Anchored{}, err
+		}
+		anchored, err := readAnchored(tree, kind, id)
+		if errors.Is(err, ErrAnchorMissing) {
+			if mark := prepared.verify; mark != nil && mark.kind == kind && mark.id == id && mark.done {
+				return Anchored{}, err
+			}
+			// The wait for the browser's update runs outside the transaction, under this read's
+			// comment mark, before the next attempt reads again (Preparation.Again, awaitMark).
+			prepared.verify = &preparedMark{kind: kind, id: id, commentMarks: commentMarks(ctx)}
+			return Anchored{}, prepared.stale("the browser's marker has not arrived")
+		}
+		return anchored, err
 	}
 	updates := make(chan struct{}, 1)
 	var unsubscribe func()
@@ -246,6 +278,21 @@ func (s *Service) VerifyMark(ctx context.Context, artifactID string, kind MarkKi
 			return Anchored{}, ctx.Err()
 		}
 	}
+}
+
+// awaitMark is the wait VerifyMark gives a browser's marker, run outside every transaction for a
+// prepared transaction's read that missed it (Preparation.Again, preparedMark): VerifyMark itself,
+// under the comment mark that read had (WithCommentMarks), so a comment's anchor on a closed issue
+// waits on the stored document, its room loaded owner-verified, as the wait inside the
+// transaction did. Its answer is thrown away: the next attempt reads the mark under the document's
+// lock and answers what it finds there, so a refusal this wait meets outside the owner's lock -
+// an issue that closed meanwhile, a room that failed - reaches the caller only where that read
+// meets it again in its own checks.
+func (s *Service) awaitMark(ctx context.Context, artifactID string, mark *preparedMark) {
+	if mark.commentMarks {
+		ctx = WithCommentMarks(ctx)
+	}
+	_, _ = s.VerifyMark(ctx, artifactID, mark.kind, mark.id)
 }
 
 // wallMarkTimer is the timer VerifyMark arms for a browser's update (Service.markTimer): a wall

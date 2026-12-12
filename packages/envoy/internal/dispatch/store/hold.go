@@ -1,0 +1,655 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
+)
+
+// A held transaction (Pool.BeginHolding) waits for its first locks before it begins, as
+// session-level advisory locks on the connection that will run it, in tries of SessionLockTry
+// (WaitForSessionLock): each try is an implicit transaction of its own, so a wait behind a queue of
+// holders is no part of the transaction it precedes, and a transaction that waited is no longer
+// open while it waits. The transaction then takes each key again at transaction level in its first
+// round trip, which Postgres grants at once to a session that already holds the key in that mode,
+// and gives back the session hold in the same round trip. From there on the transaction holds the
+// locks it takes itself - the same transaction-level locks, released at its end - from its start
+// rather than from its own call of each, and those calls, which still run, return at once.
+//
+// The order rule. A hold is an exact prefix of its transaction's own lock sequence: the same lock
+// calls, in the same order, each call keeping its own order (owner_lock's hash order for an owner
+// call). Every "holds X, waits for Y" the hold makes then already exists in that transaction
+// without it, so a hold adds no edge a cycle could close through. heldOwners.admit refuses, with
+// ErrHoldIncomplete rather than a wait, the owner calls inside the transaction that would break the
+// rule.
+
+// ErrHoldStale is a hold's check (HoldStep.Then) finding that what the hold was built from moved
+// before the transaction began: the caller resolves its locks again and makes a new hold. Every key
+// the hold took is given back first.
+var ErrHoldStale = errors.New("what the hold was built from moved before its transaction began")
+
+// ErrHoldEnds is a hold's check (HoldStep.Then) answering that the hold ends at its step: the
+// transaction begins holding the keys of that step and the steps before it, and takes the later
+// steps' locks itself, inside, in their order, as a transaction with no hold does. A check answers
+// it where what a later step's wait would wait on can itself wait on the transaction's own locks
+// (docs' live write reservation, on a room that is reloading).
+var ErrHoldEnds = errors.New("the hold ends at this step")
+
+// ErrHoldIncomplete is an owner lock asked for inside a held transaction that the hold is no
+// prefix of: an owner the hold does not cover asked for while an owner the hold does cover has not
+// yet been asked for in the transaction (in one call, an owner that may hash below one the hold
+// took), or an owner the hold holds shared asked for exclusive, which would wait on the hold's own
+// shared holders. Waiting for it could close a cycle the transaction without the hold never forms,
+// so the lock refuses instead; the caller's transaction rolls back, which frees everything. A hold
+// read on the pool can miss an owner the transaction's own read then finds - a row written between
+// the two reads - and BeginHoldingAndLock reads such a hold again; a hold no read makes whole is
+// the caller's mistake, which it answers.
+var ErrHoldIncomplete = errors.New("an owner lock inside a held transaction is not the hold's next lock call")
+
+// holdAttempts is how many times BeginHoldingAndLock reads and takes its hold before it answers
+// what the last attempt met.
+const holdAttempts = 3
+
+// AdvisoryKey is one advisory lock in the three spellings a hold takes it in: Session, the
+// session-level lock a hold waits for outside the transaction; Xact, the transaction-level lock the
+// transaction takes, which is the statement the lock's own helper runs inside a transaction; and
+// Unlock, which gives the session-level hold back and answers pg_advisory_unlock's boolean. All
+// three take Args. What names the lock in an error. Each key a hold can take is built by one
+// constructor below (hold_keys.go), which every in-transaction helper of that lock runs Xact of,
+// so the hold's spelling and the transaction's cannot drift apart.
+type AdvisoryKey struct {
+	What    string
+	Session string
+	Xact    string
+	Unlock  string
+	Args    []any
+}
+
+// HoldStep is one lock call of a hold, in the order the transaction makes its calls: owners, taken
+// in owner_lock's order (HoldOwners, HoldOwnersShared), or other advisory keys, in the order given
+// (HoldKeys), and then a check that runs once the step's keys are held (Then). A step's keys are
+// waited for as long as the caller's context lasts, or for at most a budget (Within).
+type HoldStep struct {
+	owners []Owner
+	shared bool
+	keys   []AdvisoryKey
+	then   func(ctx context.Context, q Queryer) error
+	budget time.Duration
+}
+
+// HoldOwners holds owners' exclusive owner locks, the keys LockOwners takes, in its order.
+func HoldOwners(owners ...Owner) HoldStep { return HoldStep{owners: owners} }
+
+// HoldOwnersShared holds owners' owner locks in shared mode, the keys LockOwnersShared takes.
+func HoldOwnersShared(owners ...Owner) HoldStep { return HoldStep{owners: owners, shared: true} }
+
+// HoldKeys holds keys in the order given.
+func HoldKeys(keys ...AdvisoryKey) HoldStep { return HoldStep{keys: keys} }
+
+// Then runs check on the held connection once the step's keys are held and before any later
+// step's: a read of what a later step's keys were chosen from, which cannot move while the step's
+// keys are held, or work the transaction does in that place of its lock order. The check reads
+// through q, the held connection, which is the only one its caller may use while its context is
+// marked as holding one. A check that finds what the hold was built from moved answers
+// ErrHoldStale; one that answers ErrHoldEnds ends the hold at its step.
+func (s HoldStep) Then(check func(ctx context.Context, q Queryer) error) HoldStep {
+	s.then = check
+	return s
+}
+
+// Within bounds the wait for the step's keys to budget in all, as a lock_timeout of budget bounds
+// the wait of the statement that takes them inside a transaction: its last try waits no longer than
+// what is left of budget, and a try that then ends at its lock_timeout ends the hold with that
+// try's own error (SQLSTATE 55P03, lock_not_available), the error such a statement ends with.
+func (s HoldStep) Within(budget time.Duration) HoldStep {
+	s.budget = budget
+	return s
+}
+
+type holdNameKey struct{}
+
+// WithHoldApplicationName is ctx under which a hold's waits (Pool.BeginHolding) show name as the
+// application_name of their backend in pg_stat_activity, so a test tells one writer's wait from
+// another's on the same statement. Each try sets the name for its own implicit transaction alone
+// (sessionLockTryName): the connection's own name is back the moment a try ends, whether the hold
+// then begins its transaction, ends without one or fails, so no pooled connection keeps it. The
+// transaction names itself, where its caller wants that, as it does without a hold.
+func WithHoldApplicationName(ctx context.Context, name string) context.Context {
+	return context.WithValue(ctx, holdNameKey{}, name)
+}
+
+// The owner lock's three spellings for one owner, by its lock key (Owner.LockKey) as owner_lock
+// hashes it, and for one key hash, which several owners of one call are held by once their hashes
+// are read in owner_lock's order (ownerHoldOrder). The session statements name themselves
+// owner_lock_hold, so a reader of pg_stat_activity tells a held wait for an owner from a wait on
+// another lock, and a test's `%owner_lock%` matches it beside the transaction's own statement.
+const (
+	ownerHold         = `select pg_advisory_lock($1, hashtext($2::text)) as owner_lock_hold`
+	ownerHoldShared   = `select pg_advisory_lock_shared($1, hashtext($2::text)) as owner_lock_hold`
+	ownerXactShared   = `select pg_advisory_xact_lock_shared($1, hashtext($2::text)) as owner_lock`
+	ownerUnlock       = `select pg_advisory_unlock($1, hashtext($2::text))`
+	ownerUnlockShared = `select pg_advisory_unlock_shared($1, hashtext($2::text))`
+
+	ownerHashHold         = `select pg_advisory_lock($1, $2) as owner_lock_hold`
+	ownerHashHoldShared   = `select pg_advisory_lock_shared($1, $2) as owner_lock_hold`
+	ownerHashXact         = `select pg_advisory_xact_lock($1, $2) as owner_lock`
+	ownerHashXactShared   = `select pg_advisory_xact_lock_shared($1, $2) as owner_lock`
+	ownerHashUnlock       = `select pg_advisory_unlock($1, $2)`
+	ownerHashUnlockShared = `select pg_advisory_unlock_shared($1, $2)`
+
+	// ownerHoldOrder is the key hashes of a call of several owners in the order owner_lock takes
+	// them: its own expression (migration 20261115200014_owner_lock_legacy_gate), every hash once,
+	// ascending as a signed int4.
+	ownerHoldOrder = `select distinct pg_catalog.hashtext(keyed.lock_key) from pg_catalog.unnest($1::text[]) as keyed(lock_key) order by 1`
+
+	// unlockEverything gives back every session-level advisory lock of the held connection on a
+	// hold that failed before its transaction took them over, answering true for FreeSessionLock.
+	unlockEverything = `select true from pg_catalog.pg_advisory_unlock_all()`
+)
+
+// OwnerHoldStatement and OwnerHoldSharedStatement are the statements a hold of one owner waits on
+// (HoldOwners, HoldOwnersShared), and OwnerHashHoldStatement the one a hold of several owners
+// waits on for each key hash, exported so a test finds a session waiting on a held owner in
+// pg_stat_activity (cmd/dispatch/shutdown_test.go, api/inbox_dismiss_race_test.go).
+const (
+	OwnerHoldStatement       = ownerHold
+	OwnerHoldSharedStatement = ownerHoldShared
+	OwnerHashHoldStatement   = ownerHashHold
+)
+
+// ownerKey is owner's lock held alone, keyed by its lock key.
+func ownerKey(owner Owner, shared bool) AdvisoryKey {
+	key := AdvisoryKey{
+		What:    "lock " + string(owner.Kind) + " " + owner.Key,
+		Session: ownerHold, Xact: ownerLock, Unlock: ownerUnlock,
+		Args: []any{OwnerLockNamespace, owner.LockKey()},
+	}
+	if shared {
+		key.What += " for share"
+		key.Session, key.Xact, key.Unlock = ownerHoldShared, ownerXactShared, ownerUnlockShared
+	}
+	return key
+}
+
+// ownerHashKey is the owner lock of the key hash hash, one of a call of several owners, which what
+// names (ownerHashWhat).
+func ownerHashKey(hash int32, what string, shared bool) AdvisoryKey {
+	key := AdvisoryKey{
+		What:    what,
+		Session: ownerHashHold, Xact: ownerHashXact, Unlock: ownerHashUnlock,
+		Args: []any{OwnerLockNamespace, hash},
+	}
+	if shared {
+		key.Session, key.Xact, key.Unlock = ownerHashHoldShared, ownerHashXactShared, ownerHashUnlockShared
+	}
+	return key
+}
+
+// ownerHashWhat names, in an error, the owner locks of one call of several owners, the owners by
+// their lock keys.
+func ownerHashWhat(owners []string, shared bool) string {
+	what := fmt.Sprintf("lock owners %v", owners)
+	if shared {
+		what += " for share"
+	}
+	return what
+}
+
+// heldOwners is the owners a held transaction's hold took, by lock key, each with whether it is
+// held shared, and which of them the transaction has asked for since it began (claimed). It lives
+// on the context's holding mark from the transaction's begin to its end, and every read-phase owner
+// lock of the transaction asks it first (admit).
+type heldOwners struct {
+	mu      sync.Mutex
+	shared  map[string]bool
+	claimed map[string]bool
+}
+
+// admit decides whether a waiting owner lock of owners (shared or exclusive) inside the held
+// transaction keeps the hold a prefix of the transaction's lock calls, and records the hold's
+// owners it asks for. A call of covered owners alone is the call the hold took, or one the
+// transaction made before; a call that names an owner the hold does not cover is a later call,
+// which the transaction without the hold makes holding everything the hold holds only once every
+// owner of the hold has been asked for. Anything else is refused with ErrHoldIncomplete before it
+// waits: an uncovered owner asked for while a held one is not yet asked for - in one call, an
+// owner that may hash below one the hold took, which owner_lock would have taken first - and an
+// owner held shared asked for exclusive, which waits on every other shared holder of it.
+func (h *heldOwners) admit(owners []Owner, shared bool) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var uncovered, fresh []string
+	for _, owner := range owners {
+		key := owner.LockKey()
+		heldShared, held := h.shared[key]
+		switch {
+		case !held:
+			uncovered = append(uncovered, key)
+		case heldShared && !shared:
+			return fmt.Errorf("%w: %s is held shared and asked for exclusive", ErrHoldIncomplete, key)
+		case !h.claimed[key]:
+			fresh = append(fresh, key)
+		}
+	}
+	if len(uncovered) > 0 && len(h.claimed) < len(h.shared) {
+		var pending []string
+		for key := range h.shared {
+			if !h.claimed[key] {
+				pending = append(pending, key)
+			}
+		}
+		slices.Sort(pending)
+		return fmt.Errorf("%w: %v asked for while the hold's %v are not yet asked for", ErrHoldIncomplete, uncovered, pending)
+	}
+	for _, key := range fresh {
+		h.claimed[key] = true
+	}
+	return nil
+}
+
+// admitHeld is admit for ctx's held transaction, nil where ctx holds none. A try never waits, so
+// it adds no edge, and is never refused.
+func admitHeld(ctx context.Context, level *ownerLockLevel, owners []Owner) error {
+	if level.skips {
+		return nil
+	}
+	state, ok := ctx.Value(holdingKey{}).(*holding)
+	if !ok {
+		return nil
+	}
+	held := state.owners.Load()
+	if held == nil {
+		return nil
+	}
+	return held.admit(owners, level == ownerLockShared)
+}
+
+// BeginHolding opens a transaction as BeginTx does, every wrapper begin adds included, once it
+// holds the keys of steps, waited for outside any transaction of its own (the comment above).
+//
+// It takes a connection of the pool and marks ctx as holding it for the whole wait, so a pooled
+// read made under that mark is refused (ErrNestedAcquire), and a step's check reads through the
+// connection it is handed. For each step in order it waits for each key in tries of SessionLockTry
+// (WaitForSessionLock) and then runs the step's check. Several owners of one step are held in
+// owner_lock's order, read in one round trip before the first wait (ownerHoldOrder). A key two
+// steps name is held once, at its first step, and an owner held shared that a later step asks for
+// exclusive is refused (ErrHoldIncomplete), since that later wait would wait on the hold's own
+// fellow holders. Then it begins on that connection, and in the transaction's first round trip
+// takes every key at transaction level and gives back every session hold, each of whose unlocks
+// must answer true.
+//
+// Every failure before the transaction holds the keys gives every session hold back
+// (duty.FreeSessionLock of pg_advisory_unlock_all, which closes the connection out of the pool
+// where the unlock does not answer) and clears the mark; a context that ended inside a try has had
+// its connection closed by pgx already, and Postgres drops what that session held. A check's
+// ErrHoldStale comes back as it is. With no step, or no key and no check in any step, it is
+// BeginTx. Under a cut it is refused, as a connection handed out is (RefusedAtCutError): a cut's
+// transaction cannot write, so nothing at a cut takes an owner lock.
+//
+// Legacy owner rows are taken at the transaction's original owner call, not here: moving them
+// ahead of an intervening row lock could add a wait-for cycle with a writer of an earlier build.
+// That call only tries the rows and returns HoldRowsBusy if one is held. Its whole caller must
+// roll back, release every reservation, wait outside and reconstruct its attempt (RetryHeld).
+func (p *Pool) BeginHolding(ctx context.Context, options pgx.TxOptions, steps ...HoldStep) (pgx.Tx, error) {
+	if err := p.guard(ctx); err != nil {
+		return nil, err
+	}
+	if !slices.ContainsFunc(steps, func(step HoldStep) bool {
+		return len(step.owners) > 0 || len(step.keys) > 0 || step.then != nil
+	}) {
+		return p.begin(ctx, options)
+	}
+	if err := refuseAtCut(ctx, "BeginHolding"); err != nil {
+		return nil, err
+	}
+	conn, err := p.pool.Acquire(ctx)
+	if err != nil {
+		return nil, err
+	}
+	release := hold(ctx)
+	run := &holdRun{conn: conn, release: release}
+	tx, err := run.begin(ctx, options, steps)
+	if err != nil {
+		return nil, err
+	}
+	beforeCommit, _ := ctx.Value(beforeCommitKey{}).(BeforeCommit)
+	tracker := trackerOf(ctx)
+	if tracker != nil {
+		tracker.owners.Store(&heldOwners{shared: run.owners, claimed: make(map[string]bool, len(run.owners))})
+	}
+	return &trackedTx{Tx: tx, conn: conn, release: release, beforeCommit: beforeCommit, tracker: tracker}, nil
+}
+
+// trackerOf is ctx's transaction tracker (WithTransactionTracking), nil for a context the pool does
+// not track.
+func trackerOf(ctx context.Context) *holding {
+	state, _ := ctx.Value(holdingKey{}).(*holding)
+	return state
+}
+
+// HoldRowsBusy means an owner call found a legacy owner row held by another transaction. It takes
+// no waiting row lock. Before calling Wait, the caller must roll back its entire transaction and
+// release every reservation or writer slot; rolling back a savepoint alone is not sufficient.
+// After Wait it must rebuild the whole attempt, not reuse reservation steps (RetryHeld). The owner
+// call records it on its context's tracker as it answers it, and only a caller that reads it back
+// under that context (BusyOf) acts on it.
+type HoldRowsBusy struct {
+	exclusive, shared []Owner
+}
+
+func (b *HoldRowsBusy) Error() string {
+	return fmt.Sprintf("another transaction holds the rows of owners %v, and of owners %v held shared", lockKeys(b.exclusive), lockKeys(b.shared))
+}
+
+// BusyOf answers the HoldRowsBusy in err's chain that an owner call of ctx's own held transaction
+// recorded on ctx's tracker (lockOwnersAt), and true, once: it takes that record as it answers it,
+// so the same busy is never waited for twice. Any other HoldRowsBusy in the chain - another
+// operation's, carried in an error that operation left for others to read (a document room's
+// failure keeps its cause), or one already answered - is an ordinary error, and BusyOf answers
+// false, as it does for an error with none in its chain and for a context the pool does not track,
+// where no owner call answers a busy (lockOwnersAt waits for the row as before instead).
+func BusyOf(ctx context.Context, err error) (*HoldRowsBusy, bool) {
+	tracker := trackerOf(ctx)
+	if tracker == nil || err == nil {
+		return nil, false
+	}
+	busy := tracker.busy.Load()
+	if busy == nil || !errors.Is(err, busy) || !tracker.busy.CompareAndSwap(busy, nil) {
+		return nil, false
+	}
+	return busy, true
+}
+
+// CommitMark is a point in the run of transactions ctx's tracker has seen commit (MarkCommits).
+type CommitMark struct {
+	tracker *holding
+	commits uint64
+}
+
+// MarkCommits marks where ctx's run of commits stands now, for CommittedSince: a caller that may
+// run its work again, as a retry of a held attempt does, marks before each attempt.
+func MarkCommits(ctx context.Context) CommitMark {
+	tracker := trackerOf(ctx)
+	if tracker == nil {
+		return CommitMark{}
+	}
+	return CommitMark{tracker: tracker, commits: tracker.commits.Load()}
+}
+
+// CommittedSince reports whether a transaction the pool opened under ctx (Begin, BeginTx,
+// BeginHolding, and every one opened under a context derived from it) has committed since mark was
+// made, so a caller can refuse to run work again once part of it is durable. A savepoint's release
+// is no commit. A statement run alone on the pool, its own implicit transaction, is not counted:
+// a caller that writes that way before an attempt guards that write itself. A context the pool does
+// not track, or a mark made under another context, answers true, since nothing says no commit
+// happened.
+func CommittedSince(ctx context.Context, mark CommitMark) bool {
+	tracker := trackerOf(ctx)
+	return tracker == nil || tracker != mark.tracker || tracker.commits.Load() != mark.commits
+}
+
+// HeldPool is the guarded, outside-transaction row wait needed by a held attempt's retry.
+type HeldPool interface {
+	WaitForOwnerRows(context.Context, []Owner, bool) error
+}
+
+// WaitForOwnerRows waits outside any transaction for owners' rows at their held mode. The caller
+// must release every reservation and transaction before entering this guarded wait.
+func (p *Pool) WaitForOwnerRows(ctx context.Context, owners []Owner, shared bool) error {
+	level := ownerLockExclusive
+	if shared {
+		level = ownerLockShared
+	}
+	return waitForOwnerRows(ctx, p, level, owners)
+}
+
+// Wait waits for each busy row outside any transaction, one row per implicit batch, at its
+// owner's row-lock level. The pool guard refuses a context whose transaction has not ended.
+func (b *HoldRowsBusy) Wait(ctx context.Context, p HeldPool) error {
+	if err := p.WaitForOwnerRows(ctx, b.exclusive, false); err != nil {
+		return err
+	}
+	return p.WaitForOwnerRows(ctx, b.shared, true)
+}
+
+// RetryHeld runs a complete held attempt again when an owner call of ctx's own held transaction
+// only tried a busy legacy row (BusyOf); a busy recorded under any other context is an ordinary
+// error, answered as it is. attempt runs under ctx, or a context derived from it, and must release
+// its transaction, ledger and external reservations before it returns an error, and create fresh
+// ones each time. The wait holds nothing: it is refused (ErrNestedAcquire) while ctx still marks a
+// connection held, so an attempt that returns its HoldRowsBusy before its transaction has ended
+// fails rather than waits inside it. A busy retry has no attempt cap and consumes none of a
+// caller's stale-input attempts; only ctx, and its deadline, ends it. Each outside wait gives up
+// its queue position.
+func RetryHeld[T any](ctx context.Context, pool HeldPool, attempt func() (T, error)) (T, error) {
+	for {
+		if err := ctx.Err(); err != nil {
+			var zero T
+			return zero, err
+		}
+		answer, err := attempt()
+		busy, ok := BusyOf(ctx, err)
+		if !ok {
+			return answer, err
+		}
+		if err := busy.Wait(ctx, pool); err != nil {
+			return answer, err
+		}
+	}
+}
+
+// BeginHoldingAndLock begins a held transaction (BeginHolding) of the steps hold reads, and runs
+// lock in it: the transaction's own first lock calls, those the hold was read for. The hold is read
+// on the pool and the transaction reads its locks again, and a row written between the two reads
+// can make the second name an owner the first did not (ErrHoldIncomplete), or a check of the hold
+// find what it was read from moved (ErrHoldStale). Then the transaction rolls back, which frees
+// everything, and the hold is read and taken again, holdAttempts times in all; past that it answers
+// the last attempt's error. Any other error of the begin or of lock it answers as it is.
+func (p *Pool) BeginHoldingAndLock(
+	ctx context.Context, options pgx.TxOptions, hold func(context.Context) []HoldStep, lock func(context.Context, pgx.Tx) error,
+) (pgx.Tx, error) {
+	for attempt := 1; ; attempt++ {
+		tx, err := p.BeginHolding(ctx, options, hold(ctx)...)
+		if err == nil {
+			if err = lock(ctx, tx); err == nil {
+				return tx, nil
+			}
+			rollback, cancel := duty.LeaseCall()
+			_ = tx.Rollback(rollback)
+			cancel()
+		}
+		if attempt == holdAttempts || (!errors.Is(err, ErrHoldIncomplete) && !errors.Is(err, ErrHoldStale)) {
+			return nil, err
+		}
+	}
+}
+
+// holdRun is one BeginHolding: its connection, the release of ctx's mark, the keys it holds at
+// session level in the order it took them, and the owners among them by lock key, each with
+// whether it is held shared: those of the steps it reached, which a check that ends the hold
+// leaves out the later steps of.
+type holdRun struct {
+	conn    *pgxpool.Conn
+	release func()
+	held    []AdvisoryKey
+	owners  map[string]bool
+}
+
+// begin waits for every step's keys, runs each step's check, begins and takes the keys over into
+// the transaction. Every failure frees what the run holds (free) before it answers, and so does a
+// panic - of a check, of the resolve, of the begin - which it raises again once the run is free, so
+// no connection holding session locks outlives the panic the server's handler recovers.
+func (r *holdRun) begin(ctx context.Context, options pgx.TxOptions, steps []HoldStep) (pgx.Tx, error) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			r.free()
+			panic(recovered)
+		}
+	}()
+	keys, ownersOf, err := r.resolve(ctx, steps)
+	if err != nil {
+		r.free()
+		return nil, err
+	}
+	r.owners = map[string]bool{}
+	name, _ := ctx.Value(holdNameKey{}).(string)
+waits:
+	for index, step := range steps {
+		var deadline time.Time
+		if step.budget > 0 {
+			deadline = time.Now().Add(step.budget)
+		}
+		for _, key := range keys[index] {
+			if held, err := waitForSessionLockUntil(ctx, r.conn, deadline, name, key.Session, key.Unlock, key.Args...); err != nil {
+				if held {
+					r.held = append(r.held, key)
+				}
+				r.free()
+				return nil, fmt.Errorf("hold %s: %w", key.What, err)
+			}
+			r.held = append(r.held, key)
+		}
+		for _, owner := range ownersOf[index] {
+			r.owners[owner.LockKey()] = step.shared
+		}
+		if step.then != nil {
+			switch err := step.then(ctx, r.conn); {
+			case errors.Is(err, ErrHoldEnds):
+				break waits
+			case err != nil:
+				r.free()
+				return nil, err
+			}
+		}
+	}
+	tx, err := r.conn.BeginTx(ctx, options)
+	if err != nil {
+		r.free()
+		return nil, fmt.Errorf("begin transaction: %w", err)
+	}
+	if err := r.takeOver(ctx, tx); err != nil {
+		rollback, cancel := duty.LeaseCall()
+		_ = tx.Rollback(rollback)
+		cancel()
+		r.free()
+		return nil, err
+	}
+	return tx, nil
+}
+
+// resolve is each step's keys in the order the step takes them, and each step's owners, every key
+// a step before it holds left out, read in one round trip for the steps of several owners
+// (ownerHoldOrder). A key is the one a step before it holds where both name one statement and
+// arguments Go spells alike (%#v): spelled bare, the arguments of two distinct keys can run
+// together alike - ("a", "bc") and ("ab", "c") - and the later would go unheld. It refuses an owner
+// held shared that a later step asks for exclusive.
+func (r *holdRun) resolve(ctx context.Context, steps []HoldStep) ([][]AdvisoryKey, [][]Owner, error) {
+	modes := map[string]bool{}
+	taken := map[[2]string]bool{}
+	ownersOf := make([][]Owner, len(steps))
+	batch := &pgx.Batch{}
+	for index, step := range steps {
+		for _, owner := range step.owners {
+			key := owner.LockKey()
+			heldShared, held := modes[key]
+			switch {
+			case held && heldShared && !step.shared:
+				return nil, nil, fmt.Errorf("%w: %s is held shared by an earlier step and asked for exclusive", ErrHoldIncomplete, key)
+			case held:
+				continue
+			}
+			modes[key] = step.shared
+			ownersOf[index] = append(ownersOf[index], owner)
+		}
+		if len(ownersOf[index]) > 1 {
+			batch.Queue(ownerHoldOrder, lockKeys(ownersOf[index]))
+		}
+	}
+	var results pgx.BatchResults
+	if batch.Len() > 0 {
+		results = r.conn.SendBatch(ctx, batch)
+		defer results.Close()
+	}
+	keys := make([][]AdvisoryKey, len(steps))
+	for index, step := range steps {
+		switch owners := ownersOf[index]; {
+		case len(owners) == 1:
+			keys[index] = append(keys[index], ownerKey(owners[0], step.shared))
+		case len(owners) > 1:
+			names := lockKeys(owners)
+			rows, err := results.Query()
+			if err != nil {
+				return nil, nil, fmt.Errorf("order owners %v: %w", names, err)
+			}
+			hashes, err := pgx.CollectRows(rows, pgx.RowTo[int32])
+			if err != nil {
+				return nil, nil, fmt.Errorf("order owners %v: %w", names, err)
+			}
+			what := ownerHashWhat(names, step.shared)
+			for _, hash := range hashes {
+				keys[index] = append(keys[index], ownerHashKey(hash, what, step.shared))
+			}
+		}
+		for _, key := range step.keys {
+			identity := [2]string{key.Session, fmt.Sprintf("%#v", key.Args)}
+			if taken[identity] {
+				continue
+			}
+			taken[identity] = true
+			keys[index] = append(keys[index], key)
+		}
+	}
+	if results != nil {
+		if err := results.Close(); err != nil {
+			return nil, nil, fmt.Errorf("order the hold's owners: %w", err)
+		}
+	}
+	return keys, ownersOf, nil
+}
+
+// takeOver takes every held key at transaction level in tx and gives back its session hold, in one
+// round trip: the transaction-level requests are granted at once, the session holding each key in
+// the mode asked, and an unlock leaves the transaction's own hold of that key in place. Each
+// unlock must answer true. Owner rows remain at the transaction's own owner call.
+func (r *holdRun) takeOver(ctx context.Context, tx pgx.Tx) error {
+	batch := &pgx.Batch{}
+	for _, key := range r.held {
+		QueueExec(batch, "take over "+key.What, key.Xact, key.Args...)
+	}
+	for _, key := range r.held {
+		batch.Queue(key.Unlock, key.Args...).QueryRow(func(row pgx.Row) error {
+			var freed bool
+			if err := row.Scan(&freed); err != nil {
+				return fmt.Errorf("give back the hold of %s: %w", key.What, err)
+			}
+			if !freed {
+				return fmt.Errorf("give back the hold of %s: the session did not hold it", key.What)
+			}
+			return nil
+		})
+	}
+	return tx.SendBatch(ctx, batch).Close()
+}
+
+// free gives back every session hold the run may have taken and its connection
+// (duty.FreeSessionLock, which closes a connection whose unlock does not answer, and releases one a
+// cancelled statement closed), then clears ctx's mark. A run that took nothing gives the
+// connection back as it is.
+func (r *holdRun) free() {
+	if len(r.held) == 0 {
+		r.conn.Release()
+	} else if err := duty.FreeSessionLock(r.conn, unlockEverything); err != nil && !errors.Is(err, duty.ErrSessionClosed) {
+		slog.Error("dispatch: free a hold's session locks", "error", err)
+	}
+	if r.release != nil {
+		r.release()
+	}
+}

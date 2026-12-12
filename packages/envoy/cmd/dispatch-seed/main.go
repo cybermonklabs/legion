@@ -3,7 +3,9 @@
 // --scale at any other. The expert-press profile uses a recent production census for six route
 // traces. Each profile scales independently. Every key, uuid and timestamp comes from one fixed
 // base time and one fixed random seed. The block ids come from a counter each version's render
-// holds (renderVersion), so two runs of one profile at one scale write the same rows.
+// holds (renderVersion), so two runs of one profile at one scale write the same rows. Each
+// document's history is that render's tree of its latest version, encoded as the server encodes a
+// new document (documentHistory), so a room loads the document with the seed's block ids.
 //
 // It writes the rows and then indexes them with the server's own indexers (refs.PlanBlocks for a
 // document's blocks, refs.IndexItem for a comment's or a message's), runs in its own
@@ -34,10 +36,25 @@
 //
 // Usage:
 //
-//	go run ./cmd/dispatch-seed --database-url <url> [--profile expert-press] [--scale <f>] [--no-migrate]
+//	go run ./cmd/dispatch-seed --database-url <url> [--profile expert-press] [--scale <f>] [--embedded-fraction <f>] [--embedding-model <identity>] [--no-migrate]
+//	go run ./cmd/dispatch-seed --database-url <url> [--profile expert-press] [--scale <f>] --repair-document-history
+//	go run ./cmd/dispatch-seed --database-url <url> --check-document-history
+//
+// --repair-document-history writes the history the seed writes of each document (writeDocument)
+// to every document of a database a seed of that profile and scale filled before the seed wrote
+// histories, and nothing else (repairDocumentHistories). --check-document-history writes nothing:
+// it loads every document of the database from its history and refuses the database where one
+// does not load as its latest version (checkHistoriesLoad).
+//
+// Run --repair-document-history on a fixture no server serves, with its template flag cleared and
+// connections allowed. A document that holds a history already, such as one of the 64 editable
+// documents the transaction recipe writes through the API, is left as it is. A repaired fixture is
+// a new fixture: seal it again with its counts and fingerprint, and have both arms of a comparison
+// restore that one.
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -46,6 +63,7 @@ import (
 	"os"
 	"os/signal"
 	"regexp"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -63,9 +81,10 @@ func main() {
 	os.Exit(run(ctx, os.Args[1:], os.Stdout, os.Stderr))
 }
 
-// run parses the command's arguments, seeds the database they name and reports what it wrote on
-// stdout. Every refusal is written to stderr and answers a non-zero status, so a caller script
-// reads the status and a person reads the reason.
+// run parses the command's arguments, seeds the database they name, repairs its documents'
+// histories with --repair-document-history or checks them with --check-document-history, and
+// reports what it wrote or read on stdout. Every refusal is written to stderr and answers a
+// non-zero status, so a caller script reads the status and a person reads the reason.
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	// Go's flag package quotes the argument it refuses (`invalid value "--database-url=<dsn>" for
 	// flag -scale`, `bad flag syntax: ---database-url=<dsn>`), so its own output is discarded and
@@ -76,6 +95,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	profile := flags.String("profile", "", "use expert-press instead of the default measurement corpus")
 	scale := flags.Float64("scale", 1, "multiplier on the selected corpus; 0.01 seeds about 200 issues in the default corpus")
 	noMigrate := flags.Bool("no-migrate", false, "do not migrate the database or build its search indexes; use it as somebody else migrated it")
+	embeddedFraction := flags.String("embedded-fraction", "", "give a vector to this fraction of the issues and of every window row (above 0 and at most 1); omitted, the seed's own rule: every other issue and the first window of every other document, ask, comment and message")
+	embeddingModel := flags.String("embedding-model", "", "write every vector under this model identity, such as the embedder identity of the server that will serve the database; omitted, "+defaultEmbeddingModel)
+	repairHistory := flags.Bool("repair-document-history", false, "write the document history the seed writes to each document of a database a seed of this profile and scale filled without one, and change nothing else; the database is not migrated")
+	checkHistory := flags.Bool("check-document-history", false, "write nothing: load every document of the database from its history, and fail where one does not load as its latest version")
 	if err := flags.Parse(args); err != nil {
 		if !errors.Is(err, flag.ErrHelp) {
 			fmt.Fprintf(stderr, "dispatch-seed: %s; the argument is not printed, since it can be a database URL and its password\n", flagRefusal(err))
@@ -105,18 +128,76 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if !(*scale > 0) || *scale > 1000 {
-		fmt.Fprintf(stderr, "dispatch-seed: --scale must be above 0 and at most 1000, not %v\n", *scale)
+		fmt.Fprintln(stderr, "dispatch-seed: --scale must be above 0 and at most 1000; the argument is not printed")
 		return 2
 	}
 	if !validProfile(*profile) {
 		fmt.Fprintln(stderr, "dispatch-seed: --profile must be omitted or set to expert-press")
 		return 2
 	}
-	if err := Seed(ctx, Options{DatabaseURL: *databaseURL, Profile: *profile, Scale: *scale, Migrate: !*noMigrate, Out: stdout}); err != nil {
+	if *checkHistory {
+		// The check reads the database alone, whatever filled it, so a flag that names what to
+		// write is refused rather than taken to mean anything.
+		for _, name := range []string{"profile", "scale", "no-migrate", "embedded-fraction", "embedding-model", "repair-document-history"} {
+			if flagGiven(flags, name) {
+				fmt.Fprintf(stderr, "dispatch-seed: --check-document-history takes --database-url alone, and writes nothing; omit --%s\n", name)
+				return 2
+			}
+		}
+		if err := checkDocumentHistory(ctx, *databaseURL, stdout); err != nil {
+			fmt.Fprintf(stderr, "dispatch-seed: %v\n", err)
+			return 1
+		}
+		return 0
+	}
+	if *repairHistory {
+		// The repair writes what the profile and the scale plan of each document and reads no
+		// other flag, so a flag of the seed's own is refused rather than taken to mean anything.
+		for _, name := range []string{"no-migrate", "embedded-fraction", "embedding-model"} {
+			if flagGiven(flags, name) {
+				fmt.Fprintf(stderr, "dispatch-seed: --repair-document-history takes --database-url, --profile and --scale alone, and never migrates; omit --%s\n", name)
+				return 2
+			}
+		}
+		if err := repairDocumentHistory(ctx, *databaseURL, profileSizes(*profile, *scale), stdout); err != nil {
+			fmt.Fprintf(stderr, "dispatch-seed: %v\n", err)
+			return 1
+		}
+		return 0
+	}
+	var fraction float64
+	if flagGiven(flags, "embedded-fraction") {
+		// The value is never printed: a value this flag took can be a database URL or another
+		// credential given after it.
+		value, err := strconv.ParseFloat(strings.TrimSpace(*embeddedFraction), 64)
+		if err != nil {
+			fmt.Fprintln(stderr, "dispatch-seed: --embedded-fraction takes a number above 0 and at most 1; the argument is not printed, since it can be a database URL and its password")
+			return 2
+		}
+		if _, err := newEmbeddingShare(value); err != nil {
+			fmt.Fprintf(stderr, "dispatch-seed: --embedded-fraction %v; the argument is not printed, since it can be a credential meant for another flag\n", err)
+			return 2
+		}
+		fraction = value
+	}
+	if flagGiven(flags, "embedding-model") && strings.TrimSpace(*embeddingModel) == "" {
+		fmt.Fprintf(stderr, "dispatch-seed: --embedding-model takes a model identity and was given an empty one; omit it for %s\n", defaultEmbeddingModel)
+		return 2
+	}
+	if err := Seed(ctx, Options{DatabaseURL: *databaseURL, Profile: *profile, Scale: *scale, EmbeddedFraction: fraction,
+		EmbeddingModel: *embeddingModel, Migrate: !*noMigrate, Out: stdout}); err != nil {
 		fmt.Fprintf(stderr, "dispatch-seed: %v\n", err)
 		return 1
 	}
 	return 0
+}
+
+// flagGiven answers whether the command line set the flag name, so a flag whose empty value
+// means nothing is told apart from one given empty.
+func flagGiven(flags *flag.FlagSet, name string) bool {
+	given := false
+	flags.Visit(func(f *flag.Flag) { given = given || f.Name == name })
+	return given
 }
 
 // flagRefusal is err, a parse error of Go's flag package, in words that name the flag and never
@@ -162,13 +243,17 @@ func flagRefusal(err error) string {
 var flagNameShape = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9-]*$`)
 
 // Options are one run of the seed: the database it fills, how much of the full data set it writes
-// (Scale), whether it brings the database to the current schema itself, and where it reports.
+// (Scale), which rows get a vector (EmbeddedFraction: 0 is the seed's own rule, embeddingShare),
+// the model every vector carries (EmbeddingModel: empty is defaultEmbeddingModel), whether it
+// brings the database to the current schema itself, and where it reports.
 type Options struct {
-	DatabaseURL string
-	Profile     string
-	Scale       float64
-	Migrate     bool
-	Out         io.Writer
+	DatabaseURL      string
+	Profile          string
+	Scale            float64
+	EmbeddedFraction float64
+	EmbeddingModel   string
+	Migrate          bool
+	Out              io.Writer
 }
 
 // Seed fills the database Options names and reports every row count, distribution and measurement
@@ -180,6 +265,8 @@ type Options struct {
 // may hold no search_items or none of the indexes this release builds on it
 // (TestSeedWithoutMigratingBuildsNoSearchIndex).
 //
+// The profile and embedded fraction are checked before the database is opened.
+//
 // The refusal comes before the migration, so a --database-url that names a database in use by
 // mistake is refused with that database as it was found. Migrating it first would apply this
 // release's schema changes to somebody else's database, and a refusal afterwards does not take
@@ -188,12 +275,14 @@ func Seed(ctx context.Context, options Options) error {
 	if !validProfile(options.Profile) {
 		return errors.New("profile must be empty or expert-press")
 	}
-	var s sizes
-	if options.Profile == expertPressProfile {
-		s = newExpertPressSizes(options.Scale)
-	} else {
-		s = newSizes(options.Scale)
+	var share embeddingShare
+	if options.EmbeddedFraction != 0 {
+		var err error
+		if share, err = newEmbeddingShare(options.EmbeddedFraction); err != nil {
+			return fmt.Errorf("the embedded fraction %w", err)
+		}
 	}
+	s := profileSizes(options.Profile, options.Scale)
 	out := options.Out
 	if out == nil {
 		out = io.Discard
@@ -220,20 +309,29 @@ func Seed(ctx context.Context, options Options) error {
 			return fmt.Errorf("build the search indexes: %w", err)
 		}
 	}
-	_, err = seed(ctx, database, s, out)
+	_, err = seed(ctx, database, s, share, cmp.Or(options.EmbeddingModel, defaultEmbeddingModel), out)
 	return err
+}
+
+// profileSizes is the data set of profile at scale: the expert-press corpus, or the default one.
+func profileSizes(profile string, scale float64) sizes {
+	if profile == expertPressProfile {
+		return newExpertPressSizes(scale)
+	}
+	return newSizes(scale)
 }
 
 // seed fills an open, migrated, empty database and answers the run, which holds the subjects the
 // report printed. The tests seed the database storetest gave them through it, which is the same
 // path Seed takes once it has opened and migrated one.
-func seed(ctx context.Context, database *store.Store, sizes sizes, out io.Writer) (*seedRun, error) {
+func seed(ctx context.Context, database *store.Store, sizes sizes, embedded embeddingShare, model string, out io.Writer) (*seedRun, error) {
 	if sizes.expertPress {
 		fmt.Fprintln(out, "dispatch-seed: profile", expertPressProfile)
 	}
 	fmt.Fprintf(out, "dispatch-seed: scale %g, random seed %d, base time %s, server URL %s\n",
 		sizes.Scale, randomSeed, baseTime.Format(time.RFC3339), serverURL)
-	run := &seedRun{database: database, sizes: sizes, out: out, started: time.Now()}
+	fmt.Fprintf(out, "dispatch-seed: embedded rows: %s\n", embedded)
+	run := &seedRun{database: database, sizes: sizes, embedded: embedded, model: model, out: out, started: time.Now()}
 	if err := run.do(ctx); err != nil {
 		return nil, err
 	}

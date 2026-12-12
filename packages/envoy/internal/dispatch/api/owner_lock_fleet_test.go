@@ -31,7 +31,7 @@ import (
 // registerEarlierBuildProcess writes a server_processes row as a process of a build before the
 // owner lock protocol leaves it: no owner_lock_protocol, so the column's default 0, which keeps
 // that build in the fleet for store.OwnerLockLegacyWindow, however slow the run.
-func registerEarlierBuildProcess(t *testing.T, database *store.Store) {
+func registerEarlierBuildProcess(t testing.TB, database *store.Store) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
 		insert into server_processes (instance, commit, signing_keys)
@@ -91,11 +91,14 @@ func (o earlierBuildOutcome) rowLockedReadPhase() bool {
 // runEarlierBuildRace holds fixture's issue row `for no key update` in a transaction of the
 // test's own, as a writer of an earlier build holds it from its first statement, sends race's
 // request on a handler of one connection, waits for that connection to queue behind the row, runs
-// race's write on the holder and commits it, and answers what the request then answered.
+// race's write on the holder and commits it, and answers what the request then answered. The
+// handler shares its one connection with its document service (oneConnectionHandlerAndDocs): the
+// request's transaction runs under docs.Service.WithPrepared, which waits for a busy legacy row on
+// that service's pool.
 func runEarlierBuildRace(t *testing.T, fixture itemRowFixture, race earlierBuildRace) earlierBuildOutcome {
 	t.Helper()
 	ctx := context.Background()
-	handler, pid := oneConnectionHandler(t, fixture.deps)
+	handler, _, pid := oneConnectionHandlerAndDocs(t, fixture.deps)
 	holder, err := fixture.database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)

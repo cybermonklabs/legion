@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // indexedBlock is a block row of a document's index: its id, type and text's sha256 (hex).
@@ -21,10 +22,12 @@ type indexedBlock struct {
 	id, typ, sum string
 }
 
-// indexedBlocks is each block row the index holds for document artifactID, by id, read in the
-// caller's transaction, which holds the document's owner lock.
-func indexedBlocks(ctx context.Context, tx pgx.Tx, artifactID string) ([]indexedBlock, error) {
-	rows, err := tx.Query(ctx, `
+// indexedBlocks is each block row the index holds for document artifactID, by id, read with q: a
+// window write reads them before any transaction, and the state it re-checks under the
+// document's owner lock before each of its writes says whether these rows still stand
+// (windowDocument, documentWindowSource).
+func indexedBlocks(ctx context.Context, q store.Queryer, artifactID string) ([]indexedBlock, error) {
+	rows, err := q.Query(ctx, `
 		select block_id, type, text_sha256 from document_blocks where artifact_id = $1 order by block_id
 	`, artifactID)
 	if err != nil {
@@ -44,9 +47,8 @@ func indexedBlocks(ctx context.Context, tx pgx.Tx, artifactID string) ([]indexed
 // heldVersionBlocks is the text a document is windowed from, and the blocks of it, when the
 // document's live text has moved past its latest version, whatever its issue's status
 // (windowDocument): the version's own stored rendering, with only the blocks the index's rows or
-// the live document also hold (closedVersionBlocks), read in the caller's transaction, which
-// holds the document owner's lock. live and liveBlocks are the document as the server serves it
-// (TextWithBlocks).
+// the live document also hold (closedVersionBlocks), read with q. live and liveBlocks are the
+// document as the server serves it (TextWithBlocks).
 //
 // A version this build cannot read back is no reason to leave the document without windows for
 // ever: the failure is logged under warning, to logger (logTo), with artifactID and the error, and
@@ -55,12 +57,12 @@ func indexedBlocks(ctx context.Context, tx pgx.Tx, artifactID string) ([]indexed
 func heldVersionBlocks(
 	ctx context.Context,
 	logger *slog.Logger,
-	tx pgx.Tx,
+	q store.Queryer,
 	artifactID, stored, live string,
 	liveBlocks []model.ArtifactBlock,
 	warning string,
 ) (string, []model.ArtifactBlock, error) {
-	indexRows, err := indexedBlocks(ctx, tx, artifactID)
+	indexRows, err := indexedBlocks(ctx, q, artifactID)
 	if err != nil {
 		return "", nil, err
 	}

@@ -343,7 +343,11 @@ func upsertSearchItems(ctx context.Context, tx pgx.Tx, items []searchItem) (int6
 // lockSearchItemsQuery is the one lock every writer of search_items takes first, held to its
 // transaction's commit: the worker's batch (DrainSearchItemsQueue) and the fill's batch
 // (fillSearchItemsBatch) alike, blocking, as a two-int key the way api/issue_parent.go and
-// access/store.go key theirs.
+// access/store.go key theirs. Each batch waits for it before its transaction begins, in
+// session-level tries on the connection the transaction then runs on (searchItemsKey,
+// Pool.BeginHolding), and the transaction takes it over as its first lock; an earlier build takes
+// lockSearchItemsQuery itself inside its transaction, and the two levels of one key exclude each
+// other.
 //
 // Why. Both writers write a row from a read of the live tables, and a row written from an older
 // read must never land over one written from a newer read. Without the lock it could: a fill
@@ -360,6 +364,14 @@ func upsertSearchItems(ctx context.Context, tx pgx.Tx, items []searchItem) (int6
 // A person's write never takes this lock: the trigger in its transaction writes at most one queue
 // row and waits on nothing of the table's.
 const lockSearchItemsQuery = `select pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0)`
+
+// searchItemsKey is lockSearchItemsQuery as a batch holds it before its transaction begins.
+var searchItemsKey = AdvisoryKey{
+	What:    "the search items",
+	Session: `select pg_advisory_lock(hashtext('dispatch-search-items'), 0)`,
+	Xact:    lockSearchItemsQuery,
+	Unlock:  `select pg_advisory_unlock(hashtext('dispatch-search-items'), 0)`,
+}
 
 // SearchItemsQueueBatch is how many queue rows one batch of DrainSearchItemsQueue takes.
 //
@@ -403,14 +415,11 @@ type searchItemKey struct{ kind, id string }
 // with the commit, so a batch that fails leaves them for the next one.
 func (s *Store) DrainSearchItemsQueue(ctx context.Context) (int, error) {
 	ctx = WithTransactionTracking(ctx)
-	tx, err := s.Pool.Begin(ctx)
+	tx, err := s.Pool.BeginHolding(ctx, pgx.TxOptions{}, HoldKeys(searchItemsKey))
 	if err != nil {
-		return 0, fmt.Errorf("begin a search items worker batch: %w", err)
+		return 0, fmt.Errorf("take the search items lock and begin a worker batch: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, lockSearchItemsQuery); err != nil {
-		return 0, fmt.Errorf("take the search items lock: %w", err)
-	}
 	rows, err := tx.Query(ctx, drainSearchItemsQueueQuery, SearchItemsQueueBatch)
 	if err != nil {
 		return 0, fmt.Errorf("take the search items queue: %w", err)
@@ -660,7 +669,7 @@ type searchItemsFillBatchResult struct {
 // the moment it had it to its commit: the time a worker batch that came meanwhile waited behind
 // it. The last two size the next batch (nextSearchItemsFillBatch).
 //
-// It takes the shared lock (lockSearchItemsQuery) before it reads anything, then the cursor,
+// It holds the shared lock (lockSearchItemsQuery) before it begins and reads anything, then the cursor,
 // then up to limit items of the cursor's kind past the cursor's id, in key order, from the kind's
 // source: the very read the worker makes, by keyset rather than by id. It writes them and moves
 // the cursor to the last id it read. A batch that read fewer than limit has read the kind to its
@@ -668,14 +677,11 @@ type searchItemsFillBatchResult struct {
 // records the pass done and when.
 func (s *Store) fillSearchItemsBatch(ctx context.Context, limit int) (searchItemsFillBatchResult, error) {
 	ctx = WithTransactionTracking(ctx)
-	tx, err := s.Pool.Begin(ctx)
+	tx, err := s.Pool.BeginHolding(ctx, pgx.TxOptions{}, HoldKeys(searchItemsKey))
 	if err != nil {
-		return searchItemsFillBatchResult{}, fmt.Errorf("begin a search items fill batch: %w", err)
+		return searchItemsFillBatchResult{}, fmt.Errorf("take the search items lock and begin a fill batch: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, lockSearchItemsQuery); err != nil {
-		return searchItemsFillBatchResult{}, fmt.Errorf("take the search items lock: %w", err)
-	}
 	locked := s.clk().Now()
 	var kind, id string
 	var done bool

@@ -121,7 +121,7 @@ func (s *server) putIssueDesignGates(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	tx, err := s.begin(r.Context())
+	tx, err := s.beginHolding(r.Context(), issueOwner(r.PathValue("key")).hold())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

@@ -34,6 +34,7 @@ go_library(
         "//packages/envoy/internal/pgmigrate",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgtype",
     ],
 )
 
@@ -43,8 +44,9 @@ go_test(
     srcs = [
         "active_test.go",
         "call_bound_test.go",
+        "claim_test.go",
+        "counts_pass_test.go",
         "coverage_counts_test.go",
-        "coverage_embedder_change_test.go",
         "coverage_foreign_rows_test.go",
         "coverage_main_statement_test.go",
         "coverage_oracle_test.go",
@@ -52,16 +54,22 @@ go_test(
         "coverage_rows_test.go",
         "coverage_scale_test.go",
         "coverage_sources_test.go",
-        "coverage_stale_statistics_test.go",
         "coverage_test.go",
         "coverage_version_lock_test.go",
         "coverage_visibility_test.go",
+        "coverage_window_walk_test.go",
+        "held_counts_wait_test.go",
+        "held_reconcile_wait_test.go",
         "limits_test.go",
         "nothingtoembed_test.go",
+        "owed_test.go",
         "pace_claim_test.go",
         "queue_backoff_test.go",
         "queue_test.go",
         "recount_gap_draw_test.go",
+        "row_parts_test.go",
+        "window_parts_test.go",
+        "window_scale_test.go",
     ],
     args = [
         "-test.skip",
@@ -76,8 +84,11 @@ go_test(
     embed = [":embedqueue"],
     embedsrcs = [
         "testdata/main_coverage_query.sql",
+        "testdata/main_document_version_recount_statement.sql",
+        "testdata/main_fold_statement.sql",
         "testdata/main_route_coverage_settings.sql",
         "testdata/main_route_coverage_statement.sql",
+        "testdata/main_window_recount_statement.sql",
     ],
     # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
     # input of the test's action holds that server's state, so no pass of it is reused.

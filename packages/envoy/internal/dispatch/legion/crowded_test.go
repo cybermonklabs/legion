@@ -540,11 +540,12 @@ func readsLockWaiters(t *testing.T, rig *intakeRig) int {
 }
 
 // cursorWaitersBehindARecord counts the statements of the rig's database that wait for a lock
-// (lockwaittest.Waiting) as lockCursor's select of a project's cursor row for update
-// (lockedCursorQuery), each blocked (pg_blocking_pids) by a statement that waits for a lock on
-// legion_reads: a message past the cap whose judgeCrowded waits on its project's cursor row behind
-// a whole read's record, which holds that row (recordWhole, lockCursor) while its insert of the
-// read's row waits (readsLockWaiters).
+// (lockwaittest.Waiting) as the readiness of a project's cursor row (positionReadiness[1], the
+// select of the row for update that awaitPosition makes outside any transaction), each blocked
+// (pg_blocking_pids) by a statement that waits for a lock on legion_reads: a message past the cap
+// whose judgeCrowded found its project's cursor row held by a whole read's record (lockCursor,
+// without waiting), rolled back, and waits for the row behind that record, which holds it
+// (recordWhole, lockCursor) while its insert of the read's row waits (readsLockWaiters).
 func cursorWaitersBehindARecord(t *testing.T, rig *intakeRig) int {
 	t.Helper()
 	var waiters int
@@ -557,7 +558,7 @@ func cursorWaitersBehindARecord(t *testing.T, rig *intakeRig) int {
 					and record.database = (select oid from pg_database where datname = current_database())
 					and record.pid = any(pg_blocking_pids(waiter.pid))
 			)
-	`, lockedCursorQuery).Scan(&waiters); err != nil {
+	`, positionReadiness[1]).Scan(&waiters); err != nil {
 		t.Fatalf("count the waits for a cursor row behind a whole read's record: %v", err)
 	}
 	return waiters
@@ -576,7 +577,8 @@ func cursorWaitersBehindARecord(t *testing.T, rig *intakeRig) int {
 // the read's row waiting, after the record has read INFRA's position. Meanwhile 15 more messages
 // at or below 30 wait on INFRA's runner, and 31 to 33 arrive past the cap, past the read's
 // snapshot, near the end of the read's minute. The first of them is judged while the record is
-// held: its lockCursor waits on INFRA's cursor row, blocked by the record, which holds the row. The
+// held: its lockCursor finds INFRA's cursor row held by the record, rolls back, and waits for the
+// row outside any transaction (awaitPosition, positionReadiness), blocked by the record. The
 // lock is let go. INFRA then goes quiet: within the time left of the minute and 15 s, INFRA-1's
 // phase reaches 33's reviewing.
 //
@@ -632,11 +634,23 @@ func TestEventsPastTheCapWhileTheFirstReadOfAProjectWithNoCursorIsRecordedAreApp
 		return fmt.Sprintf("control: INFRA holds %+v, want %d messages waiting on its runner and the messages past the cap", rig.consumerInfo(), stateMaxWaiting)
 	})
 	// The first message past the cap is judged beside the runner while the record is held: it waits
-	// on INFRA's cursor row, which the record holds while its insert waits on legion_reads.
-	testwait.Until(t, "the first message past the cap to wait on INFRA's cursor row behind the starting read's record", func() (int, bool) {
-		waiters := cursorWaitersBehindARecord(t, rig)
-		return waiters, waiters >= 1
-	})
+	// on INFRA's cursor row outside its transaction, behind the record, which holds the row while
+	// its insert waits on legion_reads. A judgement that goes back to the stream (heldLine) before
+	// that wait is seen did not wait behind the record, and fails the test at once.
+	seen := time.NewTimer(20 * time.Second)
+	defer seen.Stop()
+	sample := time.NewTicker(25 * time.Millisecond)
+	defer sample.Stop()
+	for cursorWaitersBehindARecord(t, rig) < 1 {
+		if holds := rig.logRecords(heldLine); len(holds) > 0 {
+			t.Fatalf("a message past the cap went back to the stream (%v) before any waited on INFRA's cursor row behind the starting read's record", holds)
+		}
+		select {
+		case <-seen.C:
+			t.Fatalf("no message past the cap waited on INFRA's cursor row (%q) behind the starting read's record within 20s; the rig holds %+v", positionReadiness[1], rig.consumerInfo())
+		case <-sample.C:
+		}
+	}
 	if err := lock.Rollback(t.Context()); err != nil {
 		t.Fatalf("let the read's record go: %v", err)
 	}

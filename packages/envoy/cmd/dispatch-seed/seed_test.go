@@ -50,7 +50,7 @@ func seedAtOnce(t *testing.T, scale float64, databases ...*store.Store) []*seedR
 	for index, database := range databases {
 		seeds.Go(func() {
 			started := time.Now()
-			runs[index], failures[index] = seed(context.Background(), database, newSizes(scale), io.Discard)
+			runs[index], failures[index] = seed(context.Background(), database, newSizes(scale), embeddingShare{}, defaultEmbeddingModel, io.Discard)
 			t.Logf("seed %d of %d at scale %v in %s", index+1, len(databases), scale,
 				time.Since(started).Round(time.Millisecond))
 		})
@@ -123,6 +123,9 @@ func TestSeedAtASmallScale(t *testing.T) {
 		assertSameRowCounts(t, first, second)
 		assertSameChecksums(t, first, second)
 	})
+	t.Run("all document histories load and the unfiltered block-id backfill changes nothing", func(t *testing.T) {
+		assertSeededDocumentsLoadAndNeedNoBlockIDs(t, first)
+	})
 	t.Run("the seeded database owes no background work", func(t *testing.T) {
 		assertNoOwedWork(t, first, staleExcerptCounts)
 	})
@@ -153,6 +156,9 @@ func TestSeedAtASmallScale(t *testing.T) {
 	})
 	t.Run("every other owner's first window holds a vector, and no other window does", func(t *testing.T) {
 		assertWindowVectors(t, first, firstRun)
+	})
+	t.Run("every issue's row holds its title and spec, its vector is of that text, and no issue is owed its text", func(t *testing.T) {
+		assertIssueRowsHoldTheirText(t, first, firstRun)
 	})
 	t.Run("the answers read finds the seed's deliveries", func(t *testing.T) {
 		assertAnswersReadFindsTheDeliveries(t, first, firstRun)
@@ -201,6 +207,9 @@ func TestSeedAtASmallScale(t *testing.T) {
 	})
 	t.Run("the settle step refuses an ask that names no node", func(t *testing.T) {
 		assertSettleRefusesAnUnmarkedAsk(t, runs[1])
+	})
+	t.Run("the settle step writes the text of an issue its spec owes one", func(t *testing.T) {
+		assertSettleWritesAnOwedIssuesText(t, runs[1])
 	})
 }
 
@@ -929,7 +938,8 @@ var checksums = []struct {
 	{"components", `project_key, id, title, prose, parent, snapshot_id, source_id`},
 	{"component_depends", `project_key, from_id, to_id`},
 	{"artifacts", `id::text, issue_key, project_key, slug, name, kind, is_primary, created_at, ref_key, last_seq`},
-	{"artifact_versions", `artifact_id::text, number, md5(markdown), named, created_at, md5(search::text)`},
+	{"artifact_versions", `artifact_id::text, number, md5(markdown), named, created_at, md5(search::text), doc_update_version`},
+	{"doc_updates", `artifact_id::text, version, md5(update), content_changed, created_at`},
 	{"document_blocks", `artifact_id::text, block_id, node_id, type, text_sha256, md5(excerpt), changed_version, changed_at`},
 	{"document_block_texts", `artifact_id::text, block_id, version, md5(text)`},
 	{"document_block_versions", `artifact_id::text, version`},

@@ -33,6 +33,12 @@ import (
 type askTransition struct {
 	EventType      string
 	ReplacesAnswer *time.Time
+	// ReadMarkAt is the close's read mark: the database's time before the close waited for its
+	// ask's owner, read outside the transaction (answerOptions.ReadMarkAt, recordDecline). The
+	// dismissal closeAskTx writes for a person's own answer or decline moves their read mark to it
+	// (ownReplyDismissal) rather than to the transaction's now(), which comes after the wait. Zero,
+	// as the review route's answer leaves it, moves the mark to the transaction's now().
+	ReadMarkAt time.Time
 	// Apply writes the transition's answer state through the one writer of an ask's answer state
 	// (docs.Ledger.PlanSettle, queued on ledger), and leaves what that write states on the ask's
 	// node in held: closeAskTx queues its append under the transition's event, right after that
@@ -66,6 +72,13 @@ type answerOptions struct {
 	ReplacesAnswer *time.Time
 	WriteBlock     func(context.Context, pgx.Tx, model.Ask, model.AskAnswer) error
 	NamedTargets   []string
+	// ReadMarkAt is the database's time before the answer waited for its ask's owner, which
+	// recordAnswer reads outside the transaction: the answerer's read mark of the ask's thread
+	// moves to it rather than to the answer's own at, in the asks trigger the answer fires
+	// (answerReadMark) and in the dismissal of their own answer (askTransition.ReadMarkAt), so a
+	// reply that committed while the answer waited stays unread for them. The review route's
+	// answer leaves it zero, and its answerer's mark moves to the answer's at.
+	ReadMarkAt time.Time
 }
 
 // answerTransition records a human answer. Approval asks have their review options and always name
@@ -81,6 +94,7 @@ func answerTransition(actor model.Actor, selected []string, text *string, option
 	return askTransition{
 		EventType:      "ask.answered",
 		ReplacesAnswer: options.ReplacesAnswer,
+		ReadMarkAt:     options.ReadMarkAt,
 		Apply: func(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, ask model.Ask, held *graphstore.Uncaused) (model.Ask, error) {
 			if options.Revision != nil && !stringPointersEqual(options.Revision.EditedAt, ask.EditedAt) {
 				return model.Ask{}, errorf(
@@ -124,9 +138,10 @@ func answerTransition(actor model.Actor, selected []string, text *string, option
 			// before its reads (transitionAskTx), so it is the created_at of this answer's
 			// ask.answered event too. Each process's host keeps its own clock, and this `at` is
 			// compared with times the database stamped: the carry rule holds it against an
-			// approval's created_at (docs.carryVerdict).
-			var answeredAt time.Time
-			if err := tx.QueryRow(ctx, `select now()`).Scan(&answeredAt); err != nil {
+			// approval's created_at (docs.carryVerdict). The same statement names the time before
+			// the owner wait as the answerer's read mark, for the asks trigger the answer fires.
+			answeredAt, err := readMarkedNow(ctx, tx, answerReadMark, ask.ID, options.ReadMarkAt)
+			if err != nil {
 				return model.Ask{}, err
 			}
 			// Act comes from the actor actingPerson handed the handler: the answer is the
@@ -279,10 +294,18 @@ func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor mode
 	if input.Text != nil && !approveOnly {
 		named = answerPartiesOf(*input.Text, s.deps.Origins)
 	}
+	// The database's time before the answer waits for its ask's owner, which it does before its
+	// transaction begins (beginAskClosing): the answerer's read mark (answerOptions.ReadMarkAt).
+	readMarkAt, err := s.timeBeforeOwnerWait(r.Context())
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return model.Ask{}, false
+	}
 	transition := answerTransition(actor, input.Selected, input.Text, answerOptions{
 		Revision:       &answerRevision{EditedAt: expectedEditedAt},
 		ReplacesAnswer: replacesAnswer,
 		NamedTargets:   named,
+		ReadMarkAt:     readMarkAt,
 		WriteBlock: func(ctx context.Context, tx pgx.Tx, ask model.Ask, answer model.AskAnswer) error {
 			if ask.BlockID == nil {
 				return nil
@@ -571,13 +594,29 @@ func (s *server) recordDecline(w http.ResponseWriter, r *http.Request, actor mod
 		capExceeded(w, r, "note", length, contracts.DispatchEventBodyMax)
 		return model.Ask{}, false
 	}
+	// The database's time before the decline waits for its ask's owner, which it does before its
+	// transaction begins (beginAskClosing): the read mark of the person who declined, which the
+	// dismissal closeAskTx writes for them moves to (askTransition.ReadMarkAt), so a reply that
+	// committed while the decline waited stays unread for them. It is no time of the decline's own.
+	// Only a person's own decline writes that dismissal (directPersonLogin), so a decline an agent
+	// makes for them reads nothing here and leaves the mark zero.
+	var readMarkAt time.Time
+	if directPersonLogin(actor) != "" {
+		at, err := s.timeBeforeOwnerWait(r.Context())
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return model.Ask{}, false
+		}
+		readMarkAt = at
+	}
 	// The resolve route refuses a reason opening with docs.SettlementRetractionReason because
 	// such a reason marks a retraction settlement itself wrote, which returning the block undoes
 	// (docs.settlementRetraction, which reads that prefix on a retraction alone). A decline is
 	// no retraction, so no note written here can be read as settlement's work and nothing of a
 	// person's words is refused for how they open.
 	ask, err := s.closeAsk(r.Context(), r.PathValue("id"), actor, askTransition{
-		EventType: "ask.resolved",
+		EventType:  "ask.resolved",
+		ReadMarkAt: readMarkAt,
 		Apply: func(ctx context.Context, tx pgx.Tx, _ *docs.Ledger, ask model.Ask, held *graphstore.Uncaused) (model.Ask, error) {
 			// The kind is refused here, inside Apply, for the reason recordAnswer states for its
 			// own kind-dependent refusal: an ask's kind is known only once its row is read, and
@@ -592,11 +631,13 @@ func (s *server) recordDecline(w http.ResponseWriter, r *http.Request, actor mod
 			if err := s.writeClosedBlockState(ctx, ask, actor); err != nil {
 				return model.Ask{}, err
 			}
-			// The decline's moment is the transaction's now(), read under the ask's owner lock, as
-			// an answer's is (answerTransition): the database's clock, not this process's. The
-			// dismissal closeAskTx writes for the person who declined is dated by it, and its read
-			// mark is the same now(), so a filtered Move to Inbox, which compares dismissed_at with
-			// the database's clock, reads the decline at the time it was made.
+			// The decline's moment is the transaction's now(), as an answer's is (answerTransition):
+			// the database's clock, not this process's, and the created_at of its ask.resolved
+			// event too. The transaction begins once the close holds the ask's owner, so this time
+			// comes after that wait. The dismissal closeAskTx writes for the person who declined is
+			// dated by it, so a filtered Move to Inbox, which compares dismissed_at with the
+			// database's clock, reads the decline at the time it was made; their read mark moves to
+			// the time before the wait instead (ReadMarkAt above).
 			var declinedAt time.Time
 			if err := tx.QueryRow(ctx, `select now()`).Scan(&declinedAt); err != nil {
 				return model.Ask{}, err
@@ -614,9 +655,24 @@ func (s *server) recordDecline(w http.ResponseWriter, r *http.Request, actor mod
 // closeAsk applies transition to the ask id names (an open ask, or an answered one whose answer
 // the transition changes), for actor, in a transaction of its own (closeAskTx), and commits it;
 // readBack reads on that transaction what the route answers of the ask once the write phase has
-// written the transition and before the commit (askReadBack.commit).
+// written the transition and before the commit (askReadBack.commit). An approval's answer takes
+// the lock of each root's list of terms it judges against inside the transaction, so it only
+// tries it (withSpecTermsTry): where another transaction holds it, the transaction rolls back,
+// the answer waits for the lock with no transaction open (waitForSpecTerms), and it is made again,
+// for as long as ctx lasts. The transaction holds the ask's owner, and for a block ask on a
+// project's document that project's copy lock, before it begins (beginAskClosing).
 func (s *server) closeAsk(ctx context.Context, id string, actor model.Actor, transition askTransition, readBack askReadBack) (model.Ask, error) {
-	tx, err := s.begin(ctx)
+	var ask model.Ask
+	err := s.withPreparedWrite(ctx, nil, func(ctx context.Context) error {
+		var err error
+		ask, err = s.closeAskPrepared(withSpecTermsTry(ctx), id, actor, transition, readBack)
+		return err
+	})
+	return ask, err
+}
+
+func (s *server) closeAskPrepared(ctx context.Context, id string, actor model.Actor, transition askTransition, readBack askReadBack) (model.Ask, error) {
+	tx, err := s.beginAskClosing(ctx, id)
 	if err != nil {
 		return model.Ask{}, err
 	}
@@ -654,7 +710,8 @@ func (s *server) closeAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger,
 		return model.Ask{}, nil, err
 	}
 	// A person's own answer or decline takes the ask's thread out of their Inbox (own_dismiss.go),
-	// at the moment the close records; an answer or decline an agent makes for them does not.
+	// at the moment the close records, and moves their read mark to the one the transition names
+	// (askTransition.ReadMarkAt); an answer or decline an agent makes for them does not.
 	if login := directPersonLogin(actor); login != "" {
 		var closedAt *time.Time
 		switch {
@@ -665,7 +722,7 @@ func (s *server) closeAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger,
 		}
 		if closedAt != nil {
 			if err := ledger.Queue(func(b *store.WriteBatch) error {
-				queueOwnReplyDismissal(ctx, b, login, ask.ID, *closedAt)
+				queueOwnReplyDismissal(ctx, b, login, ask.ID, *closedAt, transition.ReadMarkAt)
 				return nil
 			}); err != nil {
 				return model.Ask{}, nil, err

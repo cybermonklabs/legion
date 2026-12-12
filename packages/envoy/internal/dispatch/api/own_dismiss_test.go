@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -77,6 +78,77 @@ func TestTheWritersOwnAnswerOrDeclineDismissesTheThreadAndTheirReplyKeepsIt(t *t
 	t.Run("the census reads zero differences", func(t *testing.T) {
 		requireStoreCensusZero(t, f.database, "after own answers, declines and replies")
 	})
+}
+
+// A person's issue message that waited for the issue's owner lock is stamped at its own
+// transaction's now(), the created_at of its message.answered event, and leaves a reply that
+// committed while it waited unread for them: their read mark of the thread is the time the message
+// read before its wait (messageReadMark), which comes before that reply, while the message's own
+// time comes after it. A message stamped at the time before its wait would carry another time than
+// its event; a read mark moved to the message's own time would read the reply as read.
+func TestAnOwnMessageThatWaitedIsStampedByItsTransactionAndLeavesAReplyFromTheWaitUnread(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := newTestServer(t, testServerOptions{})
+	issue := createInteractionIssue(t, handler, "OWNM", "A message while the writer waits", "A spec")
+	f := &ownDismissFixture{handler: handler, database: database, issue: issue.Key}
+	ctx := t.Context()
+	path := "/api/v1/issues/" + issue.Key + "/messages"
+	root := ownDismissMessage(t, handler, path, map[string]any{"body": "Is the deploy window open?"}, "alice")
+
+	callHandler, callPID := oneConnectionHandler(t, deps)
+	hold := beginGateHold(t, database, "the issue's owner lock")
+	if err := store.LockOwner(ctx, hold.tx, store.IssueOwner(issue.Key)); err != nil {
+		t.Fatalf("hold the issue's owner lock: %v", err)
+	}
+	request := newDispatchRequest(t, http.MethodPost, path,
+		map[string]any{"body": "I am checking.", "in_reply_to": root.ID}, "alice")
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		response := httptest.NewRecorder()
+		callHandler.ServeHTTP(response, request.WithContext(ctx))
+		answered <- response
+	}()
+	if response, early := storetest.WaitForQueuedBehind(t, hold.tx, callPID, answered); early {
+		t.Fatalf("alice's message answered before it waited on the owner lock: status=%d body=%s",
+			response.Code, response.Body.String())
+	}
+	// Bob's reply is written directly, as TestAnOwnWriteLeavesAReplyThatCommittedWhileItWaitedUnread
+	// writes it: its route would queue on the same owner lock.
+	var replyID string
+	var replyAt time.Time
+	if err := database.Pool.QueryRow(ctx, `
+		insert into messages (issue_key, author, body, in_reply_to)
+		values ($1, '{"kind":"user","id":"bob"}', 'It closes at six.', $2)
+		returning id::text, created_at`, issue.Key, root.ID).Scan(&replyID, &replyAt); err != nil {
+		t.Fatalf("commit bob's reply while alice waits: %v", err)
+	}
+	hold.release()
+	response := awaitResponse(t, answered)
+	requireOwnWriteStatus(t, response, http.StatusCreated)
+	written := decodeBody[model.Message](t, response)
+
+	var eventAt time.Time
+	if err := database.Pool.QueryRow(ctx, `
+		select created_at from events where issue_key = $1 and type = 'message.answered' and payload->>'id' = $2
+	`, issue.Key, written.ID).Scan(&eventAt); err != nil {
+		t.Fatalf("read the message.answered event of alice's message: %v", err)
+	}
+	if !written.CreatedAt.Equal(eventAt) {
+		t.Errorf("alice's message: created_at %s, message.answered created at %s, want the one transaction time",
+			written.CreatedAt.Format(time.RFC3339Nano), eventAt.Format(time.RFC3339Nano))
+	}
+	if !written.CreatedAt.After(replyAt) {
+		t.Errorf("alice's message: created_at %s, not after bob's reply at %s, which committed before its transaction began",
+			written.CreatedAt.Format(time.RFC3339Nano), replyAt.Format(time.RFC3339Nano))
+	}
+
+	requireNoOwnDismissal(t, f, ownWrite{person: "alice", rootID: root.ID})
+	row := replyRow(t, getMyReplies(t, handler, "alice", "?kind=reply&state=inbox"), root.ID)
+	if !row.Unread || row.UnreadCount != 1 || row.Reply.ID != replyID ||
+		row.ReadThrough == nil || !replyAt.After(*row.ReadThrough) {
+		t.Errorf("Inbox thread %s: reply=%s unread=%t unread_count=%d read_through=%v; want one unread reply %s at %v",
+			root.ID, row.Reply.ID, row.Unread, row.UnreadCount, row.ReadThrough, replyID, replyAt)
+	}
 }
 
 type ownDismissFixture struct {
@@ -134,13 +206,13 @@ type ownDismissRow struct {
 const (
 	answerSite         = "api/ask_transitions.go#answerTransition asks.Answered"
 	settleSite         = "asks/settle.go#Queue update asks.answer"
-	closeSite          = "api/ask_transitions.go#closeAsk closeAskTx"
-	reviewSite         = "api/reviews.go#recordReview closeAskTx"
-	commentSite        = "api/comment_create.go#writeComment queueCommentRow"
+	closeSite          = "api/ask_transitions.go#closeAskPrepared closeAskTx"
+	reviewSite         = "api/reviews.go#recordReviewAttempt closeAskTx"
+	commentSite        = "api/comment_create.go#writeCommentPrepared queueCommentRow"
 	queueCommentSite   = "api/comment_create.go#queueCommentRow insert comments"
 	systemCommentSite  = "api/comment_create.go#queueIssueComment queueCommentRow"
 	sessionCommentSite = "api/comment_delivery.go#answerCommentDelivery insert comments"
-	messageSite        = "api/messages.go#createStoredMessage insert messages"
+	messageSite        = "api/messages.go#storeMessage insert messages"
 	issueMessageSite   = "api/messages.go#postIssueMessage createStoredMessage"
 	agentMessageSite   = "api/messages.go#sendAgentMessage createStoredMessage"
 	systemMessageSite  = "api/system_message.go#postSystemMessage createStoredMessage"
@@ -218,11 +290,11 @@ func ownDismissInventory(f *ownDismissFixture) []ownDismissRow {
 			}},
 		{name: "reopened ask", site: "docs/ask_row.go#WriteRestoredAsks asks.Reopened", route: "issue reopen",
 			reason: "reopen clears an ask's answer; it records no answer by the caller"},
-		{name: "ask create", site: "api/asks.go#openAsk insert asks", route: "POST /api/v1/issues/{key}/asks or /api/v1/artifacts/{id}/asks",
+		{name: "ask create", site: "api/asks.go#openAskPrepared insert asks", route: "POST /api/v1/issues/{key}/asks or /api/v1/artifacts/{id}/asks",
 			drive: func(t *testing.T) ownWrite {
 				return ownWrite{person: "alice", rootID: f.createAsk(t, "alice", "v1").ID}
 			}},
-		{name: "ask create v2", site: "api/asks.go#openAsk insert asks", route: "POST /api/v2/issues/{key}/asks or /api/v2/artifacts/{id}/asks",
+		{name: "ask create v2", site: "api/asks.go#openAskPrepared insert asks", route: "POST /api/v2/issues/{key}/asks or /api/v2/artifacts/{id}/asks",
 			drive: func(t *testing.T) ownWrite {
 				return ownWrite{person: "alice", rootID: f.createAsk(t, "alice", "v2").ID}
 			}},

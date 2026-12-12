@@ -46,6 +46,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -160,6 +161,26 @@ var rewrittenReads = []rewrittenRead{
 	`)},
 }
 
+// drainStatements are the statements one batch of delivery.DrainPending sends, through a pool's
+// own statements, that main's drain, the one statement select delivery_changes_drain($1), did not:
+// since migration 20261210105529 the drain reads whether a row is pending, and where one is it moves
+// the batch in a transaction of its own, begun once its connection holds the change log's lock
+// (delivery's drainOneBatch; the lock's tries and its take-over go in batches, which the recorder
+// does not see). The narrow pass drains once, after its write, with the row it changed pending.
+var drainStatements = []string{`select exists (select 1 from delivery_changes_pending)`, `begin`, `commit`}
+
+// statementsLessOnce is statements with one occurrence of each of taken removed, sorted.
+func statementsLessOnce(statements, taken []string) []string {
+	rest := slices.Clone(statements)
+	for _, statement := range taken {
+		if index := slices.Index(rest, statement); index >= 0 {
+			rest = slices.Delete(rest, index, index+1)
+		}
+	}
+	slices.Sort(rest)
+	return rest
+}
+
 // oneTreeNow is the moment SeedOneTree's history ends and the whole read runs at. The narrow pass
 // runs narrowAfter on, after an event a minute before it. One clock and one build (testBuild) for
 // every run, so a recording and a comparison compute each row at the same moments.
@@ -213,6 +234,12 @@ func newOneTree(t *testing.T) (*consumer, legiontest.OneTreeCases) {
 	database := storetest.Open(t)
 	fixture := legiontest.SeedOneTree(t, database.Pool, oneTreeNow)
 	cases := legiontest.WriteOneTreeCases(t, database.Pool, fixture)
+	// The history's delivery rows record their changes in the change log's outbox
+	// (store.ChangeLogSetting); they are moved into the log before the first pass, where main's
+	// history wrote them directly.
+	if _, err := delivery.DrainPending(t.Context(), database.Pool); err != nil {
+		t.Fatalf("move the history's changes into the change log: %v", err)
+	}
 	above, err := metrics.TreeLinks(t.Context(), database.Pool, fixture.Project)
 	if err != nil {
 		t.Fatalf("read the tree links of %s: %v", fixture.Project, err)
@@ -426,13 +453,14 @@ func requireOneRow(t *testing.T, run *consumer, what, statement string, args ...
 // narrow pass on SeedOneTree's history with WriteOneTreeCases' cases, on a traced pool
 // (storetest.Traced), sends every statement main's narrow pass sent at 6fe28d84, as often as main
 // sent it, but the eight rewritten reads (rewrittenReads), whose text it sends in place of main's,
+// and the change log drain's statements (drainStatements), each sent once more than main sent it,
 // and no other. Each statement is normalized (normalizedSQL). Each rewritten read must be sent in
 // this head's text as many times as mainPassFile holds main's text of it, and in main's text never
 // (rewrittenDifference); a file that holds no statement of one of them is no recording of every
 // statement main's pass sent, and fails the test rather than be counted. The rest, what the pass
-// sent less this head's eight texts and the file's statements less main's eight, must be equal as
-// multisets. A recording writes every statement main's pass sent, and fails unless main's pass
-// sent each of the eight exactly as its file holds it.
+// sent less this head's eight texts and one of each drain statement, and the file's statements less
+// main's eight, must be equal as multisets. A recording writes every statement main's pass sent,
+// and fails unless main's pass sent each of the eight exactly as its file holds it.
 //
 // Its controls must each make the comparison fail: the recorded rest with one token of one of its
 // statements changed, and, for each rewritten read, the pass's statements with one more of it.
@@ -470,6 +498,11 @@ func TestAPassKeepsMainsOtherStatements(t *testing.T) {
 		t.Logf("main's narrow pass sent %d statements", len(statements))
 		return
 	}
+	for _, statement := range drainStatements {
+		if !slices.Contains(normalized, statement) {
+			t.Errorf("the narrow pass did not send this change's drain statement %q", statement)
+		}
+	}
 	recorded := readMainPass(t).Statements
 	if difference := rewrittenDifference(normalized, recorded, mains); difference != "" {
 		t.Errorf("the narrow pass does not send each rewritten read as often as main's narrow pass sent it (%s):\n%s", mainPassFile, difference)
@@ -480,7 +513,7 @@ func TestAPassKeepsMainsOtherStatements(t *testing.T) {
 		t.Logf("%s: this head's statement sent %d times, main's %d times in %s", read.read,
 			occurrences(normalized, read.head), occurrences(recorded, normalizedSQL(mains[read.mainFile])), mainPassFile)
 	}
-	rest := statementsWithout(normalized, heads)
+	rest := statementsLessOnce(statementsWithout(normalized, heads), drainStatements)
 	want := statementsWithout(recorded, taken)
 	if difference := statementsDifference(rest, want); difference != "" {
 		t.Errorf("besides the rewritten reads, the narrow pass sends statements main's narrow pass did not, or not as often (%s):\n%s",

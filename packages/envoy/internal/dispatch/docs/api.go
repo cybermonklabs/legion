@@ -22,6 +22,10 @@ type API interface {
 	ReplaceText(ctx context.Context, artifactID, markdown string, actor model.Actor, precondition *model.EditPrecondition) (string, error)
 	IndexDocumentReferences(ctx context.Context, artifactID string, version int, markdown string) (model.ReferenceChanges, graphstore.Uncaused, error)
 	RebuildDocument(ctx context.Context, artifactID string, markdown *string, actor model.Actor) (RebuildReport, VersionResult, error)
+	// PrepareRebuild makes the refusals of a person's rebuild that take no lock - a document
+	// being rebuilt, a room that may serve it, a history that loads - before the rebuild's
+	// transaction begins, so the rebuild waits for the document's owner only after them.
+	PrepareRebuild(ctx context.Context, artifactID string) (*RebuildPreparation, error)
 	InjectSchemaInvalidForTest(ctx context.Context, artifactID string) error
 	InjectUnknownElementForTest(ctx context.Context, artifactID string) error
 	InjectEmptiedTaskForTest(ctx context.Context, artifactID string) error
@@ -65,6 +69,17 @@ type API interface {
 	ProjectMark(ctx context.Context, artifactID, markID string, record MarkRecord, actor model.Actor) error
 	Join(ctx context.Context, tx pgx.Tx) (context.Context, *Ledger)
 	JoinWrite(ctx context.Context, artifactID string) error
+	// WithPrepared runs a route's transaction, attempt, once the documents it reads or writes
+	// first are prepared outside any transaction (Service.WithPrepared), and again, prepared
+	// again, each time attempt returns ErrPreparationStale.
+	WithPrepared(ctx context.Context, artifactIDs []string, attempt func(context.Context) error) error
+	// ReserveLiveWrite reserves a document's writer slot for one transaction attempt, taken with
+	// the attempt's first locks before it begins (LiveWriteReservation.Steps).
+	ReserveLiveWrite(artifactID string) *LiveWriteReservation
+	// ReserveLiveWrites reserves the writer slots of several documents one transaction attempt
+	// writes in the order given, taken with the attempt's first locks before it begins
+	// (LiveWriteReservations.Steps).
+	ReserveLiveWrites(artifactIDs []string) *LiveWriteReservations
 	NamedVersion(ctx context.Context, artifactID, summary string, actor model.Actor) (VersionResult, error)
 	Evict(ctx context.Context, artifactID string) error
 	Quiesce(ctx context.Context) error

@@ -80,21 +80,32 @@ var ErrNotOrphaned = errors.New("the node is not an orphaned document's")
 // belongs to the document its own address names and stays as it is.
 //
 // It takes the store's lock order: the issue's owner lock first (events.LockOwnerRows), as the
-// removal and every create of a document of that issue take it, then the node's row `for
-// update`, and only under that lock reads whether a row stands at the address. A create of this
-// build writes the node and then the row in one transaction under that owner lock, so a create
-// that got there first has committed its row when the read runs, and the node is left: the answer
-// is ErrNotOrphaned, as it is for every node it leaves. An address that names no issue is no
-// removable document's, which only an issue's are, and is left too.
+// removal and every create of a document of that issue take it, held before the transaction
+// begins since the address names the issue (holding), then the node's row `for update`, and only
+// under that lock reads whether a row stands at the address. A create of this build writes the
+// node and then the row in one transaction under that owner lock, so a create that got there first
+// has committed its row when the read runs, and the node is left: the answer is ErrNotOrphaned, as
+// it is for every node it leaves. An address that names no issue is no removable document's, which
+// only an issue's are, and is left too.
 //
 // It stays for good: a rollback to any earlier release, and a write an older build makes in any
 // later roll, still reach it.
 func StateOrphanedGone(ctx context.Context, database *store.Store, ref string) error {
+	_, err := store.RetryHeld(ctx, database.Pool, func() (struct{}, error) {
+		return struct{}{}, stateOrphanedGoneOnce(ctx, database, ref)
+	})
+	return err
+}
+
+// stateOrphanedGoneOnce releases its whole transaction before RetryHeld waits for a legacy row.
+func stateOrphanedGoneOnce(ctx context.Context, database *store.Store, ref string) error {
 	issue, _, found := strings.Cut(ref, "/")
 	if !found {
 		return fmt.Errorf("%w: %s holds no issue key", ErrNotOrphaned, ref)
 	}
-	return pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+	owners := events.OwnerRows{}
+	owners.Add(issue, "")
+	return pgx.BeginFunc(ctx, holding{database.Pool, owners.Hold()}, func(tx pgx.Tx) error {
 		var isIssue bool
 		if err := tx.QueryRow(ctx, `select exists (select 1 from issues where key = $1)`, issue).Scan(&isIssue); err != nil {
 			return fmt.Errorf("read the issue of %s: %w", ref, err)
@@ -102,8 +113,6 @@ func StateOrphanedGone(ctx context.Context, database *store.Store, ref string) e
 		if !isIssue {
 			return fmt.Errorf("%w: %s is no issue's document", ErrNotOrphaned, ref)
 		}
-		owners := events.OwnerRows{}
-		owners.Add(issue, "")
 		if err := events.LockOwnerRows(ctx, tx, owners); err != nil {
 			return err
 		}
@@ -171,8 +180,8 @@ var staleLenses = `
 
 // readStaleLenses answers the row of each stale lens staleLenses reads, each with the issue its
 // document's address names.
-func readStaleLenses(ctx context.Context, tx pgx.Tx) (lenses []graphstore.Node, issues []string, err error) {
-	rows, err := tx.Query(ctx, staleLenses)
+func readStaleLenses(ctx context.Context, q store.Queryer) (lenses []graphstore.Node, issues []string, err error) {
+	rows, err := q.Query(ctx, staleLenses)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read the stale lenses: %w", err)
 	}
@@ -208,26 +217,43 @@ func readStaleLenses(ctx context.Context, tx pgx.Tx) (lenses []graphstore.Node, 
 // It runs in a transaction of its own, as StateOrphanedGone does, and takes the store's lock order.
 // It reads the stale lenses with no lock, and where there are none it takes no lock and writes
 // nothing. Otherwise it takes the owner lock of each issue those lenses' documents name
-// (events.LockOwnerRows). The api's reasoning and node-state writes take the same lock first
-// (lockIssueOwner, or lockReasoningOwners for a write that asserts a prevented_by and for
-// the pre-mortem conversion). The sweep reads the stale lenses again under those locks,
-// keeping those of an issue it locked. Each read answers the row of each stale lens, so no lens is
-// read again. It then reads the database's clock, reads what stands beneath each lens it kept, and
-// writes the nodes, in ascending (kind, id), and their state tuples, in one graphstore.Write.
+// (events.LockOwnerRows), held before its transaction begins from the same read on the pool
+// (beginHeldBatch), so it waits for no writer of those issues inside it. The api's reasoning and
+// node-state writes take the same lock first (lockIssueOwner, or lockReasoningOwners for a write
+// that asserts a prevented_by and for the pre-mortem conversion). The sweep reads the stale lenses
+// again under those locks, keeping those of an issue it locked. Each read answers the row of each
+// stale lens, so no lens is read again. It then reads the database's clock, reads what stands
+// beneath each lens it kept, and writes the nodes, in ascending (kind, id), and their state
+// tuples, in one graphstore.Write.
 func StateStaleLensesGone(ctx context.Context, database *store.Store) (int, error) {
 	var stated int
-	err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		_, issues, err := readStaleLenses(ctx, tx)
-		if err != nil || len(issues) == 0 {
-			return err
+	// locked is the issues of the stale lenses the transaction's own read before its locks named,
+	// the owners it locked: each read of the lenses' issues leaves its own here, and the
+	// transaction's comes last (beginHeldBatch runs read on the pool, then lock in the transaction).
+	var locked map[string]bool
+	read := func(ctx context.Context, q store.Queryer) (events.OwnerRows, error) {
+		_, issues, err := readStaleLenses(ctx, q)
+		if err != nil {
+			return nil, err
 		}
-		owners, locked := events.OwnerRows{}, map[string]bool{}
+		owners := events.OwnerRows{}
+		locked = make(map[string]bool, len(issues))
 		for _, issue := range issues {
 			owners.Add(issue, "")
 			locked[issue] = true
 		}
-		if err := events.LockOwnerRows(ctx, tx, owners); err != nil {
+		return owners, nil
+	}
+	lock := func(ctx context.Context, tx pgx.Tx, held events.OwnerRows) error {
+		owners, err := read(ctx, tx)
+		if err != nil {
 			return err
+		}
+		return lockHeld(ctx, tx, held, owners)
+	}
+	err := inHeldBatch(ctx, database, read, lock, func(tx pgx.Tx) error {
+		if len(locked) == 0 {
+			return nil
 		}
 		lenses, issues, err := readStaleLenses(ctx, tx)
 		if err != nil {

@@ -1013,10 +1013,11 @@ const (
 )
 
 // recordReconciledExcerpts records a document's reconciled excerpts under its owner's lock
-// (lockArtifactOwner). A removed document, a retired one (artifactOwner.Retired, read under that
-// lock, which RetireDocument takes too, so a retirement that committed after the drift listed the
-// document or after its read is seen) or one whose latest version passed document.Version rolls
-// back with nothing written and reports excerptSkipped.
+// (lockArtifactOwner), held before the transaction begins (artifactOwnerHold). A removed
+// document, a retired one (artifactOwner.Retired, read under that lock, which RetireDocument takes
+// too, so a retirement that committed after the drift listed the document or after its read is
+// seen) or one whose latest version passed document.Version rolls back with nothing written and
+// reports excerptSkipped.
 //
 // Otherwise one keyed read checks the listed version (readVersionText). With a non-nil cut, it
 // reads that version's text and renderer stamp. The stored text must hold the cut's rendering
@@ -1030,8 +1031,24 @@ const (
 // holds a mention, so excerpts is empty. The keyed read fetches no text and only confirms that the
 // version stores markdown. A missing version or null markdown reports excerptReadMismatch.
 // Otherwise it commits refs.RecordExcerpts and reports excerptRecorded.
+//
+// A transaction whose owner call meets an owner's row a writer of an earlier build holds
+// (store.HoldRowsBusy) rolls back, and the record waits for the row holding nothing and is made
+// again from the owner's read (store.RetryHeld), for as long as ctx lasts.
 func (s *Service) recordReconciledExcerpts(ctx context.Context, document refs.ExcerptDrift, excerpts map[refs.Target]model.GraphExcerpt, cut *string) (excerptRecordOutcome, error) {
-	tx, err := s.store.Pool.Begin(ctx)
+	return store.RetryHeld(ctx, s.store.Pool, func() (excerptRecordOutcome, error) {
+		return s.recordReconciledExcerptsOnce(ctx, document, excerpts, cut)
+	})
+}
+
+// recordReconciledExcerptsOnce is one attempt of recordReconciledExcerpts, whose transaction it
+// rolls back before it returns unless it committed.
+func (s *Service) recordReconciledExcerptsOnce(ctx context.Context, document refs.ExcerptDrift, excerpts map[refs.Target]model.GraphExcerpt, cut *string) (excerptRecordOutcome, error) {
+	held, _, err := s.artifactOwnerHold(ctx, document.FromID)
+	if err != nil {
+		return excerptRecorded, err
+	}
+	tx, err := s.store.Pool.BeginHolding(ctx, pgx.TxOptions{}, held)
 	if err != nil {
 		return excerptRecorded, err
 	}

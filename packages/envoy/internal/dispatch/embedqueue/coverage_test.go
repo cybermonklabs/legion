@@ -16,8 +16,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -54,13 +52,6 @@ func (e *placeEmbedder) Limits() embed.Limits { return e.limits }
 func (e *placeEmbedder) Embed(_ context.Context, texts []string, _ embed.InputType) ([][]float32, error) {
 	e.calls = append(e.calls, append([]string(nil), texts...))
 	return fakeVectors(len(texts)), nil
-}
-
-// querier is what the seeding helpers write through: the pool, or one connection whose triggers
-// are off (withTriggersOff).
-type querier interface {
-	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
 // withTriggersOff runs fn on one connection whose session_replication_role is replica, the
@@ -452,7 +443,10 @@ func TestCoverRepairsAStaleRow(t *testing.T) {
 }
 
 // seedSpec gives issueKey its primary document, as issue creation does, with spec as its first
-// version, and returns the document's id.
+// version, and returns the document's id. A version updates a free vectorless row in place
+// (20261211140312), otherwise leaving the issue owed its text (20261209213003). enqueueOwedText
+// writes that text where it is owed, so every fixture starts with the row waiting at its title
+// and spec. A test of the spec trigger itself uses addVersion without that extra enqueue.
 func seedSpec(t *testing.T, q querier, project, issueKey, spec string) string {
 	t.Helper()
 	var artifactID string
@@ -464,7 +458,21 @@ func seedSpec(t *testing.T, q querier, project, issueKey, spec string) string {
 		t.Fatalf("seed the primary document of %s: %v", issueKey, err)
 	}
 	addVersion(t, q, artifactID, 1, spec)
+	enqueueOwedText(t, q, issueKey)
 	return artifactID
+}
+
+// enqueueOwedText writes the text issueKey is owed, where embeddings_issue_owed owes it one, to
+// the issue's row through embeddings_enqueue, which starts the row's wait at that text and keeps
+// the vector it holds, and deletes the owed row: the issue's row as it waits for the queue's
+// embed of that text. A write with the triggers off owes nothing, and leaves nothing to write.
+func enqueueOwedText(t *testing.T, q querier, issueKey string) {
+	t.Helper()
+	mustExec(t, q, `
+		select embeddings_enqueue('issue', i.key, `+issueText+`)
+		from embeddings_issue_owed o join issues i on i.key = o.issue_key
+		where o.issue_key = $1`, issueKey)
+	mustExec(t, q, `delete from embeddings_issue_owed where issue_key = $1`, issueKey)
 }
 
 func addVersion(t *testing.T, q querier, artifactID string, number int, markdown string) {
@@ -494,9 +502,10 @@ func embeddedTexts(e *placeEmbedder) map[string]bool {
 	return texts
 }
 
-// An issue embeds its title and its spec: a new version of its primary document queues the issue
-// again at the title, a blank line and that version's markdown, a title change keeps the spec,
-// and the coverage pass builds the same text, so it changes nothing the triggers wrote.
+// An issue embeds its title and its spec: a new version of its primary document leaves the issue's
+// row as it was and the issue owed its text, the queue embeds the title, a blank line and that
+// version's markdown, a title change keeps the spec, and the coverage pass builds the same text,
+// so it changes nothing the queue wrote.
 func TestASpecEditRequeuesTheIssueWithItsTitleAndSpec(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -508,20 +517,26 @@ func TestASpecEditRequeuesTheIssueWithItsTitleAndSpec(t *testing.T) {
 	drain(t, deps)
 
 	const markdown = "## Problem\n\nNaïve café — the spec 🚀\n"
+	embedded := snapshotRows(t, database)["issue/SPEC-1"]
 	addVersion(t, database.Pool, spec, 2, markdown)
 	want := title + "\n\n" + markdown
-	if text, pending := issueRow(t, database, "SPEC-1"); text != want || !pending {
-		t.Fatalf("after the spec edit the issue's row holds %q (pending %t), want %q pending", text, pending, want)
+	if row := snapshotRows(t, database)["issue/SPEC-1"]; row != embedded || !issueOwed(t, database, "SPEC-1") {
+		t.Fatalf("after the spec edit the issue's row is %+v and the issue owed %t, want the row as it was, %+v, and the issue owed",
+			row, issueOwed(t, database, "SPEC-1"), embedded)
 	}
 	drain(t, deps)
 	if !embeddedTexts(embedder)[want] {
 		t.Errorf("the embedder never received %q: %v", want, embedder.calls)
 	}
+	if text, pending := issueRow(t, database, "SPEC-1"); text != want || pending || issueOwed(t, database, "SPEC-1") {
+		t.Fatalf("after the drain the issue's row holds %q (pending %t) and the issue is owed %t, want %q embedded and nothing owed",
+			text, pending, issueOwed(t, database, "SPEC-1"), want)
+	}
 
 	before := snapshotRows(t, database)
 	cover(t, deps)
 	if after := snapshotRows(t, database); after["issue/SPEC-1"] != before["issue/SPEC-1"] {
-		t.Errorf("Cover changed the issue's row the trigger wrote:\n before %+v\n after  %+v", before["issue/SPEC-1"], after["issue/SPEC-1"])
+		t.Errorf("Cover changed the issue's row the queue wrote:\n before %+v\n after  %+v", before["issue/SPEC-1"], after["issue/SPEC-1"])
 	}
 
 	mustExec(t, database.Pool, `update issues set title = 'Renamed' where key = 'SPEC-1'`)
@@ -591,7 +606,8 @@ func TestCoverRequeuesAnIssueEmbeddedWithItsTitleAlone(t *testing.T) {
 }
 
 // A spec that is empty or holds only white space adds nothing to the issue's text: the issue
-// embeds its title alone, and the coverage pass agrees.
+// embeds its title alone, whether the blank spec is its first version or a later one the queue
+// builds the text of, and the coverage pass agrees.
 func TestAnIssueWhoseSpecIsBlankEmbedsItsTitleAlone(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -600,17 +616,18 @@ func TestAnIssueWhoseSpecIsBlankEmbedsItsTitleAlone(t *testing.T) {
 	if text, _ := issueRow(t, database, "BLNK-1"); text != "Title" {
 		t.Fatalf("with an empty spec the issue's row holds %q, want the title alone", text)
 	}
+	deps := Deps{Store: database, Embedder: newPlaceEmbedder(configuredIdentity)}
 	addVersion(t, database.Pool, spec, 2, "A spec")
+	drain(t, deps)
 	if text, _ := issueRow(t, database, "BLNK-1"); text != "Title\n\nA spec" {
 		t.Fatalf("with a spec the issue's row holds %q, want the title and the spec", text)
 	}
 	addVersion(t, database.Pool, spec, 3, " \n\t\n")
+	drain(t, deps)
 	if text, _ := issueRow(t, database, "BLNK-1"); text != "Title" {
 		t.Fatalf("with a blank spec the issue's row holds %q, want the title alone", text)
 	}
 
-	deps := Deps{Store: database, Embedder: newPlaceEmbedder(configuredIdentity)}
-	drain(t, deps)
 	before := snapshotRows(t, database)["issue/BLNK-1"]
 	cover(t, deps)
 	if after := snapshotRows(t, database)["issue/BLNK-1"]; after != before {

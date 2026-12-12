@@ -319,9 +319,28 @@ func (in *Intake) finishWhole(ctx context.Context, owed owedRead, read *wholeRea
 // readWhole wrote before the call already and which this writes again, the later of the two kept:
 // the daemon was read all the same, so the read that the setting's change calls for waits
 // ReadRetryAfter after it.
+//
+// The transaction takes the observations' lock where it inserts the read's rows, and never waits
+// for it there: writeObservations makes it again holding that lock from before it begins where
+// another transaction holds it, for as long as ctx lasts, so a read the daemon answered is recorded
+// as it was made and never as a failed record for a lock another writer held (finishWhole).
 func recordWhole(ctx context.Context, pool *store.Pool, owed owedRead, read *wholeRead) (recorded bool, written int64, err error) {
+	type record struct {
+		recorded bool
+		written  int64
+	}
+	answer, err := writeObservations(ctx, pool, owed.setting.Project, func(ctx context.Context, held bool) (record, error) {
+		recorded, written, err := recordWholeAttempt(ctx, pool, owed, read, held)
+		return record{recorded, written}, err
+	})
+	return answer.recorded, answer.written, err
+}
+
+// recordWholeAttempt is one attempt of recordWhole's transaction (writeObservations), begun holding
+// the observations' lock where held is set, which takes the project's position without waiting.
+func recordWholeAttempt(ctx context.Context, pool *store.Pool, owed owedRead, read *wholeRead, held bool) (recorded bool, written int64, err error) {
 	project := owed.setting.Project
-	tx, err := pool.Begin(ctx)
+	tx, err := beginObservations(ctx, pool, held)
 	if err != nil {
 		return false, 0, fmt.Errorf("open the transaction of the Legion state read of %s: %w", project, err)
 	}

@@ -112,11 +112,9 @@ func TestParkingDoesNotLoseARacingFirstHeadWrite(t *testing.T) {
 				if order == "link commits during first head write" {
 					linkPull(t, ctx, pool, "LINK-2", parkedLinkURL)
 				}
-				backend := windowFirstBackend{table: "pg_advisory_xact_lock", pids: make(chan uint32, 1)}
-				r.pool = storetest.Traced(t, pool, backend, nil)
 				parked := make(chan error, 1)
 				go func() { parked <- r.parkLinkReads(ctx, repo) }()
-				early := awaitParkingRace(t, pool, backend.pids, parked)
+				early := awaitParkingRace(t, pool, parked)
 				release()
 				if err := testwait.Receive(t, "the first head write", written); err != nil {
 					t.Fatal(err)
@@ -134,11 +132,9 @@ func TestParkingDoesNotLoseARacingFirstHeadWrite(t *testing.T) {
 				parked := make(chan error, 1)
 				go func() { parked <- r.parkLinkReads(ctx, repo) }()
 				testwait.Receive(t, "the park's advisory lock", pause.paused)
-				backend := windowFirstBackend{table: "pg_advisory_xact_lock", pids: make(chan uint32, 1)}
-				writer := storetest.Traced(t, pool, backend, nil)
 				written := make(chan error, 1)
-				go func() { written <- UpsertPullRequestHead(ctx, writer, nil, firstParkingTestHead()) }()
-				if awaitParkingRace(t, pool, backend.pids, written) {
+				go func() { written <- UpsertPullRequestHead(ctx, pool, nil, firstParkingTestHead()) }()
+				if awaitParkingRace(t, pool, written) {
 					t.Fatal("the first head write finished before the park released its lock")
 				}
 				release()
@@ -161,13 +157,14 @@ func TestParkingDoesNotLoseARacingFirstHeadWrite(t *testing.T) {
 	}
 }
 
-// awaitParkingRace reports whether the backend finished rather than waiting for the other
-// transaction. The result in the database then shows whether either order lost the write.
-func awaitParkingRace(t *testing.T, pool *store.Pool, pids <-chan uint32, done <-chan error) bool {
+// awaitParkingRace reports whether the racing call finished rather than waiting for the other
+// transaction's head link read lock: a backend whose statement names that lock's namespace waits
+// behind another, inside a transaction or, as the park and the head write wait for it, outside
+// one. The result in the database then shows whether either order lost the write.
+func awaitParkingRace(t *testing.T, pool *store.Pool, done <-chan error) bool {
 	t.Helper()
-	pid := testwait.Receive(t, "the racing backend", pids)
 	early := false
-	testwait.Until(t, "the racing backend to wait or finish", func() (bool, bool) {
+	testwait.Until(t, "the racing call to wait for the head link read lock, or to finish", func() (bool, bool) {
 		select {
 		case err := <-done:
 			if err != nil {
@@ -177,11 +174,15 @@ func awaitParkingRace(t *testing.T, pool *store.Pool, pids <-chan uint32, done <
 			return true, true
 		default:
 		}
-		var waiting bool
-		if err := pool.QueryRow(t.Context(), `select cardinality(pg_blocking_pids($1)) > 0`, pid).Scan(&waiting); err != nil {
+		var queued bool
+		if err := pool.QueryRow(t.Context(), `
+			select exists (select 1 from pg_stat_activity
+				where datname = current_database() and pid <> pg_backend_pid()
+				  and query like '%pull-request-link-read:%' and cardinality(pg_blocking_pids(pid)) > 0)
+		`).Scan(&queued); err != nil {
 			t.Fatal(err)
 		}
-		return waiting, waiting
+		return queued, queued
 	})
 	return early
 }

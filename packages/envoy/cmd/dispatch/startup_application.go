@@ -6,6 +6,8 @@ import (
 	"log/slog"
 	"os"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
@@ -49,6 +51,15 @@ func (startup *startupState) buildAppContext() bool {
 	// The app context is built only now, so the rule the fix answered reaches the server
 	// (api.DepsInput through appContextOptions). Nothing above reads it.
 	built.ParentStatusRule = parentStatusRule
+	if boot.TestHooksEnabled {
+		built.TestRegistryConnection = func(ctx context.Context) (*pgxpool.Conn, error) {
+			registration := startup.registered.Load()
+			if registration == nil {
+				return nil, errors.New("the test process has not registered yet")
+			}
+			return registration.AcquireForTestHook(ctx)
+		}
+	}
 	recipientDeps := startup.roleHolderDeps(database)
 	built.ResolveWriteDestinations = func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
 		return outbox.SelectWriteDestinations(ctx, recipientDeps, ids)

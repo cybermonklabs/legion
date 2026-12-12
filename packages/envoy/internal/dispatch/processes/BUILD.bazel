@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "operating_limits.go",
         "processes.go",
+        "testhooks.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/processes",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -25,6 +26,7 @@ go_test(
     srcs = [
         "excerpt_registration_test.go",
         "heartbeat_rollback_cancellation_test.go",
+        "held_registry_wait_test.go",
         "keyword_registration_test.go",
         "operating_limits_test.go",
         "parallel_rule_test.go",
@@ -52,6 +54,7 @@ go_test(
         "//packages/envoy/testparallel",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )

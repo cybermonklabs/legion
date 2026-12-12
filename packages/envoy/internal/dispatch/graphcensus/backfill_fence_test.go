@@ -222,7 +222,7 @@ func TestTheBackfillWritesNoNodeForABlockAVersionDeletedWhileItWaited(t *testing
 
 	// The lock it waited at is the owner lock, the first of the two R23 names, which is the one
 	// the version write took first.
-	if !strings.HasPrefix(strings.ToLower(waited), lockstep.OwnerLockStatement) {
+	if !lockstep.WaitsAt(strings.ToLower(waited), lockstep.OwnerLockStatement) {
 		t.Errorf("the backfill waited behind the version write at %q, want the document's owner lock (%q)", waited, lockstep.OwnerLockStatement)
 	}
 }
@@ -265,6 +265,54 @@ func TestTheBackfillHoldsTheOwnerRowWhileItWaitsForTheOwedRow(t *testing.T) {
 	}
 	if blocks := blockKind(t, awaitBackfill(t, answered)); blocks.Rows != 1 || blocks.Nodes != 1 {
 		t.Errorf("the backfill reports %#v for blocks once the owed row was released, want the one block written", blocks)
+	}
+}
+
+// TestTheBackfillTakesABlockBatchNamingADocumentTwiceAgainAfterAnEarlierBuildsRowWait: a block
+// batch names a document once for each of its rows (writeBlockBatch), so a batch over two blocks of
+// one document names that document twice. Beside an earlier build whose writer holds the
+// document's issue row, the batch's transaction only tries that row, rolls back and waits for it
+// outside any transaction (beginHeldBatch). Once the row is given back the batch reads, holds and
+// locks its documents again, from the documents it was handed, and writes both blocks. A lock that
+// sorted and compacted the batch's own slice would have left the second attempt's read naming an
+// empty id, which `$1::uuid[]` refuses. The run's context is tracked, as backfill-graph-store's
+// entry point marks its own.
+func TestTheBackfillTakesABlockBatchNamingADocumentTwiceAgainAfterAnEarlierBuildsRowWait(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	document := seedPreStoreDocument(t, database, "first", "second")
+	owner := store.IssueOwner("CORE-1")
+	registerEarlierBuild(t, database)
+	statement := heldOwnerRowStatement(t, owner)
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the earlier build's writer: %v", err)
+	}
+	defer holder.Rollback(ctx)
+	if _, err := holder.Exec(ctx, statement, []string{owner.Key}); err != nil {
+		t.Fatalf("hold the row of %s as an earlier build's writer does: %v", owner.LockKey(), err)
+	}
+	answered := make(chan backfillAnswer, 1)
+	go func() {
+		report, err := wholeBackfill(store.WithTransactionTracking(context.Background()), database)
+		answered <- backfillAnswer{report, err}
+	}()
+	storetest.WaitForStatementBehind(t, database, holder, statement)
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatalf("give the row of %s back: %v", owner.LockKey(), err)
+	}
+	if blocks := blockKind(t, awaitBackfill(t, answered)); blocks.Rows != 2 || blocks.Nodes != 2 || !blocks.Complete {
+		t.Errorf("the backfill reports %#v for blocks, want both blocks of the document written and the cutover complete", blocks)
+	}
+	var named int
+	if err := database.Pool.QueryRow(ctx, `
+		select count(*) from document_blocks where artifact_id = $1::uuid and node_kind = $2
+	`, document.artifactID, refs.BlockNodeKind).Scan(&named); err != nil {
+		t.Fatalf("count the document's blocks naming their node: %v", err)
+	}
+	if named != 2 {
+		t.Errorf("%d of the document's 2 blocks name their node, want both", named)
 	}
 }
 
@@ -362,7 +410,7 @@ func TestTheBackfillStatesNoMentionAVersionDeletedWhileItWaited(t *testing.T) {
 	}
 	// The lock it waited at is the owner lock, the first of the two R23 names, which is the one the
 	// version write took first.
-	if !strings.HasPrefix(strings.ToLower(waited), lockstep.OwnerLockStatement) {
+	if !lockstep.WaitsAt(strings.ToLower(waited), lockstep.OwnerLockStatement) {
 		t.Errorf("the backfill waited behind the version write at %q, want the document's owner lock (%q)", waited, lockstep.OwnerLockStatement)
 	}
 }

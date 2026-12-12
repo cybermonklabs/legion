@@ -1277,8 +1277,10 @@ func sharesOneAsk(t *testing.T, service *Service, copies []string, opener string
 	return true
 }
 
-// copyLockWait is the LIKE pattern of a statement waiting on a project's copy lock.
-const copyLockWait = "%" + projectCopiesLock + "%"
+// copyLockWait is the LIKE pattern of a statement waiting on a project's copy lock: the take inside
+// a transaction (projectCopiesLock), which closeSource, these tests' answer, waits on, and the hold a
+// settlement waits on before its transaction begins (projectCopiesHold, settlementHold).
+const copyLockWait = "%pg_advisory%lock($1, hashtext($2))%"
 
 // settlementBarrier is a settlement hook (afterSettleLock, afterSettleReconcile) that holds each
 // settlement calling it until all n have called it or wait on their project's copy lock

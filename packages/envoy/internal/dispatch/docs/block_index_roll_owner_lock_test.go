@@ -2,6 +2,7 @@ package docs
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -95,6 +96,61 @@ func TestATickLocksNoOwnerOfACommentThatNamesANode(t *testing.T) {
 			t.Fatalf("the tick's read of the events after its build's cursor neither answered nor waited on an owner lock within a minute")
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// TestATickWaitsForTheOwnerOfACommentNamingNoNodeOutsideItsTransaction holds the owner of a
+// comment the release before this one wrote, whose row names no node, and runs the block-index
+// tick's read of the events after its build's cursor (readEventsAfterCursor), which locks that
+// owner before it gives the comment its node. Under each owner lock protocol the hold is another
+// session's, kept for storetest.HeldWaitSpan once the tick's backend queues behind it
+// (requireHeldDocumentRunOutside): the tick waits on the hold's statement with no transaction older
+// than storetest.HeldWaitTransactionBound, its wait and its write in different virtualtransactions,
+// and once the lock is given back gives the comment its node.
+func TestATickWaitsForTheOwnerOfACommentNamingNoNodeOutsideItsTransaction(t *testing.T) {
+	// Not parallel: it checks the 2.25 s HeldWaitTransactionBound over a 5.5 s hold.
+	for _, protocol := range heldOwnerProtocols {
+		t.Run(protocol.name, func(t *testing.T) {
+			requireHeldDocumentRunOutside(t, protocol, storetest.HeldWaitSpan, readyHeldTickComment)
+		})
+	}
+}
+
+// readyHeldTickComment is a comment of CORE-1 the release before this one wrote after this build's
+// cursor, whose row names no node, and the tick's read of the events after that cursor, which gives
+// it its node (readEventsAfterCursor).
+func readyHeldTickComment(t *testing.T) heldDocumentRun {
+	t.Helper()
+	database, service := blockIndexService(t)
+	ctx := context.Background()
+	appendIssueEvent(t, database)
+	awaitedBlockIndexTick(t, service)
+	cursor := blockIndexEventCursor(t, database, "")
+	comment, created := commentAsThePreviousRelease(t, database, model.Actor{Kind: "user", ID: "Bob"}, "",
+		"A remark whose row names no node until the held tick reads its event.")
+	if created <= cursor {
+		t.Fatalf("the comment's event %d is not after this build's cursor %d, so this test proves nothing", created, cursor)
+	}
+	if commentNamesItsNode(t, database, comment) {
+		t.Fatalf("comment %s names its node before the tick, so this test proves nothing", comment)
+	}
+	horizon, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	if _, err := service.blockIndexHorizon().Await(horizon); err != nil {
+		t.Fatalf("await the event log's safe horizon: %v", err)
+	}
+	return heldDocumentRun{
+		database: database,
+		owner:    store.IssueOwner("CORE-1"),
+		run: func(ctx context.Context) error {
+			var tick BlockIndexTick
+			_, _, err := service.readEventsAfterCursor(ctx, &tick)
+			if err == nil && tick.Comments != 1 {
+				err = fmt.Errorf("the tick gave %d comments their node, want the one", tick.Comments)
+			}
+			return err
+		},
+		wrote: func(t *testing.T) bool { return commentNamesItsNode(t, database, comment) },
 	}
 }
 

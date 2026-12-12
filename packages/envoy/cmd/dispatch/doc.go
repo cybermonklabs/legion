@@ -315,5 +315,199 @@
 //
 // None of the deployment configurations in this repository scrapes Dispatch's /metrics endpoint.
 //
+// # Lock waits before a transaction
+//
+// Document snapshot, prune and delete writers, waiting compactions and the decisions step wait for
+// their session-level advisory locks in tries of at most store.SessionLockTry each
+// (store.WaitForSessionLock), each try an implicit transaction of its own, before the writer begins
+// its work transaction.
+//
+// A request or background write whose transaction's first locks are owner locks, a document's room
+// lock, or another advisory lock it takes first waits for them the same way before it begins
+// (store.Pool.BeginHolding): on the connection that then runs the transaction, in the order the
+// transaction takes them. The transaction takes each again at its start and gives the session hold
+// back, so it waits for none of those locks and holds them from its start to its end.
+//
+// A live document write holds the owner, makes the flush of the other processes' rooms, takes the
+// writer slot and then holds the room before its transaction begins (docs.LiveWriteReservation).
+// Its transaction holds the room from its start, and the slot from before it began, so a read the
+// transaction makes of the document before its first write waits on no writer for that slot, which
+// is its own. A slot so taken moves nothing of the room's - its generation, its armed settlement -
+// until the transaction's first write to the document, so a request refused before that write
+// leaves the room as it stood.
+//
+// A rebuild makes its refusals that take no lock, among them the load of the document's history,
+// before it waits for the document's owner (docs.Service.PrepareRebuild).
+//
+// A document removal waits for the document's room after the issue's owner for at most 5 seconds,
+// and then answers as a lock wait of 5 seconds inside its transaction does, 500 INTERNAL. A removal
+// of a closed issue's document, or of one its row refuses, takes no wait for the room.
+//
+// A settlement checks whether Shutdown has begun once it holds the document's owner. Outside
+// Shutdown it holds the room before its transaction begins; during Shutdown it tries the room lock
+// without waiting and leaves a busy document for settlement resumption
+// (docs.Service.lockSettlementCursor).
+//
+// A hold reads what it needs on the pool before it waits, such as the issue of a comment or a
+// status change's parent, and the transaction reads it again under the locks. A status change
+// whose parent moved between the two holds again for the new parent, and one whose parent moved at
+// both holds answers 409 PARENT_CONTENDED. A write whose own read then finds an owner the hold's
+// read missed - a document or a message written between the two reads - rolls back and holds
+// again, three times in all (store.Pool.BeginHoldingAndLock).
+//
+// A tracked held writer whose owners an earlier build still serialises as rows tries those rows
+// without waiting. On a busy row it rolls back, releases its reservations and waits for the row
+// outside its effect transaction before it retries (store.RetryHeld, store.HoldRowsBusy). An
+// untracked owner-lock call keeps the compatible fallback that waits for the row inside its
+// transaction.
+//
+// A boot's dashboard publish (dashboard.Publish) holds the dashboard assets' advisory lock shared on
+// its connection's session for its whole length, and a prune (dashboard.Prune) holds it exclusive
+// the same way, each taken in those tries. The publish reads each file with no transaction open and
+// writes a first build's files in transactions of at most a mebibyte each, except that a larger
+// file occupies one transaction of its own. It records the build linked to all its files in one
+// last transaction, so no reader finds it linked to some of them. The startup announcer holds its
+// publish lock on its connection's session, with no transaction open while it waits for the bus,
+// and records each publish in a statement of its own.
+//
+// The serving process sets no server-wide whole-transaction timeout: each path keeps its own work
+// budgets, and the transaction log reports each transaction confirmed open longer than 5 seconds
+// (Long transactions, below).
+//
+// # Long transactions
+//
+// The serving process logs each of its database transactions that Postgres's own view proves open
+// longer than 5 s, and repeats that line at each further 5 s while the transaction stays open:
+//
+//	time=2026-12-06T12:56:00.017Z level=WARN msg="dispatch: transaction open longer than 5s" process=9e6f5480ea59efec tx=1234@1796557400123456#73/1842 path="dispatch/api.(*server).createIssue issues.go:120 < dispatch/api.Register.func4" pid=1234 backend_start=2026-12-06T11:43:20.123456Z vxid=73/1842 xact_start=2026-12-06T12:55:55Z earliest_start=2026-12-06T12:55:54.997Z application="" age_ms=5017
+//
+// When the transaction has ended, it writes the end line:
+//
+//	time=2026-12-06T12:56:01.097Z level=WARN msg="dispatch: long transaction ended" process=9e6f5480ea59efec tx=1234@1796557400123456#73/1842 path="…" pid=1234 backend_start=2026-12-06T11:43:20.123456Z vxid=73/1842 xact_start=2026-12-06T12:55:55Z earliest_start=2026-12-06T12:55:54.997Z application="" length_min_ms=5517 length_ms=6100 end=commit seen=ready
+//
+// A transaction is named by its backend session and its virtual transaction id: tx joins the
+// backend's pid, its start (backend_start) and vxid, the id of the transaction's own lock in
+// pg_locks. xact_start alone names no transaction: the transactions one simple-protocol message
+// runs all carry the message's start. path is the first four caller frames outside the runtime,
+// pgx and the store's own plumbing, the first with its file and line; application is the
+// connection's application_name; process is the writing process's random id.
+//
+// age_ms is the age Postgres's view proves, never a client's time. earliest_start bounds the
+// transaction's start from below on the serving process's clock. The reader uses this bound, not
+// the database's xact_start or the log time less age_ms, to keep a delayed record from hiding a
+// transaction that may overlap the span. Older records without earliest_start keep the estimate
+// from the log time less the proven age.
+//
+// The end line gives the length in bounds: at least length_min_ms, as Postgres's view proves it,
+// and at most length_ms, from the earliest the transaction can have started to the first evidence
+// that it had ended. seen names that evidence: ready, the server's ReadyForQuery saying no
+// transaction is open; observed, a read of Postgres's view that no longer holds it; or closed, a
+// read after its connection closed, which also adds closed=true. end is commit or rollback where
+// the server's answers say which, and unknown where they do not: PostgreSQL sends a pipeline's or a
+// multi-statement message's answers only at its end, so a transaction that ended inside one, with
+// more of the message to run, ends unknown.
+//
+// A transaction is found when the client's work on a connection has run for 4.5 s with no
+// ReadyForQuery saying it ended. The client's own span never makes a line: work that ends within
+// 5 s of the client's first message is known short, and writes nothing. Otherwise the transaction
+// observer reads Postgres's view of that backend: pg_stat_get_activity between two reads of the
+// backends' virtual-transaction locks, in one implicit transaction on a connection of its own
+// (application_name=dispatch-transaction-observer), whose statement_timeout of 1 s the server
+// enforces. The observer reads only its own login's backends, which needs no pg_read_all_stats, and
+// never reads a backend through that backend's own connection.
+//
+// A read that finds a transaction not yet proven long makes one more look, due 4.95 s after the
+// earliest the transaction can have started while that moment is still ahead, and then a read due
+// 1 ms past the moment Postgres's view would prove it 5 s old; once it is proven long, reads come
+// every 500 ms and 20 ms past each further 5 s. A transaction the look before 5 s finds gone, while
+// the client's bound on its length is still within 5 s, is known short. A due time is never
+// evidence: a read is judged by when it was sent and answered and by the database's own times, so
+// a late read that finds the transaction gone past 5 s writes a coverage line, and one that finds
+// it open with a proven age past 5 s writes its line. A transaction that ends between the look
+// before 5 s and the read after it stays a coverage line. Every read goes through the observer's
+// one connection, a read starting no sooner than 10 ms after the one before it, with every request
+// made meanwhile in it.
+//
+// Each of the observer's own connections reads its backend's start as it connects. When pgx closes
+// one with a read of the observer still open, a FATAL answer of the server among the causes, that
+// read stays incomplete, and the observer reads the old backend through the replacement connection:
+// the read ends only once that backend's pid is gone, or held by a backend of another start. A
+// failed read, or the same backend still there, ends nothing.
+//
+// Evidence that settles neither side of 5 s writes a coverage line instead, and never a pass:
+//
+//	time=2026-12-09T02:24:54.469Z level=WARN msg="dispatch: transaction observation incomplete" process=d7c11922866a38c8 reason=unresolved from=2026-12-09T02:24:48.963704805Z path="…" pid=46597 application="" tx=46597@1796783088958361#605/8 vxid=605/8 length_min_ms=0 length_ms=5505
+//
+// reason is one of these:
+//
+//   - failed, a read that failed, with its error.
+//   - unresolved, a transaction whose length's bounds lie on both sides of 5 s, a late read among
+//     the causes.
+//   - unseen, a transaction that may have run unseen, longer than 5 s, before the one a read found.
+//   - unsettled, a backend whose transaction changed during three reads in a row.
+//   - stopped, work still unclassified when the observer stopped.
+//   - own read, an observer read still open at 4.5 s.
+//
+// The process also writes its observer's lifecycle at INFO: "dispatch: transaction observer
+// started" when it opens its store, "dispatch: transaction observer covered" every 4 s, each naming
+// in from the moment of the line before it, and "dispatch: transaction observer stopped" when its
+// store closes, which counts in unresolved the work it left unclassified. An unbroken chain of these
+// lines is the evidence that the process was observed over that time. Each covered and stopped line
+// also counts incomplete: candidates whose latest read failed or found the transaction changing,
+// from the first such read until a read settles them or they end. The failure or unsettled coverage
+// line is written once per episode; later acknowledgements keep the episode nonpassing even when its
+// first line precedes the selected span.
+//
+// The serving process writes these lines, and so does each operator command that writes through the
+// store: backfill-block-ids, backfill-anchor-blocks, backfill-graph-store, backfill-files,
+// keyword-versions-restore, rebuild-refs, project-owner, restore-answered-asks and
+// convert-decisions without --dry-run, premortem-convert, redeliver-webhooks and lens-kind-add open
+// it as the server does (store.OpenServer), with one more connection for the observer, and write
+// the stopped line when they close it, after their last transaction. An operator command that
+// writes nothing opens no observer: stored-order and the decisions step's --dry-run open
+// store.Open's store, which carries none, as dispatch-seed's store does, and census, versions,
+// delivery-audit and merge-window-tail read on connections of their own. Each of them reads in
+// read-only transactions, or, in the dry run, rolls back each transaction it opens. The migration
+// runner's transactions are left out.
+//
+// envoy-dispatch long-transactions --from <RFC 3339> --to <RFC 3339> [--source <name>]
+// [--process <source>]... [--format text|json] [file ...] judges the span from these lines without a
+// database or any setting. It reads a `gcloud logging read --format=json` array, newline-delimited
+// Cloud Logging sink entries, or a local Dispatch stderr log, from each file or from stdin; a local
+// log's lines name --source, or the file's name. For a Cloud Logging entry, the line's time= wins
+// over the entry's timestamp, and resource.labels.pod_name names its source. It reads each log
+// whole, since a line outside the span can be its evidence, and prints every line inside the span,
+// both ends included, then each long transaction open at some moment of it, each coverage line,
+// each gap and each process.
+//
+// A gap is a stretch of the span no process's coverage holds, a process whose lines stop with no
+// stop line, a stop that names unclassified work, an acknowledgement with incomplete above zero, a
+// source named with --process that the logs hold no coverage of, or a source that wrote in the span
+// with no observer. --process names each source that rollout or lifecycle evidence says served in
+// the span. The command exits 0 only when the span passes: the processes' coverage holds the whole
+// of it, with no gap, no long transaction and no coverage line. It exits 1 for any other reading,
+// an empty log among them, and 2 for invalid arguments or a log it cannot read. --format json
+// prints the same verdict as JSON.
+//
+// Export at least 5 s before and after the span under investigation, since the lines just past it
+// prove its edges:
+//
+//	gcloud logging read \
+//	  'resource.type="k8s_container" AND resource.labels.container_name="envoy-dispatch" AND timestamp>="2026-12-06T11:59:55Z" AND timestamp<="2026-12-06T13:00:05Z"' \
+//	  --project <project-id> --order=asc --format=json > dispatch-log.json
+//	envoy-dispatch long-transactions --from 2026-12-06T12:00:00Z --to 2026-12-06T13:00:00Z \
+//	  --process <pod> --process <pod> dispatch-log.json
+//
+// scripts/e2e/dispatch-transaction-observer.sh proves the log and the reader on a real process: it
+// starts envoy-dispatch as a login that is no superuser, opens a controlled transaction on every way
+// and every source of connections the transaction inventory names through the test hook
+// POST /api/v1/transactions/_test/fixture, and reads the process's stderr log, and live exports
+// wrapped in captured Cloud Logging transport entries, with envoy-dispatch long-transactions.
+// Separate exact-span checks read the full captured Cloud Logging fixture, including its
+// deliberately unended transaction, without adding that transaction to live exports. A fixture held
+// 4 s or more sets transaction_timeout to 0 for its own transaction alone
+// (store.liftTransactionDeadline), so an explicit timeout in a test connection's configuration
+// cannot cut its controlled hold short.
+//
 // [Operating limits]: https://cybermonklabs.github.io/legion/dispatch/reference/limits/
 package main

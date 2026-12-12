@@ -615,10 +615,30 @@ func openCommentDeliveryAttempt(
 //
 // A zero resume is a person's or an agent's Retry: it resumes the lowest pending attempt nobody
 // holds, and otherwise opens one of its own.
+//
+// Beside an earlier build, an owner call that finds the comment owner's row held rolls the claim
+// back and answers a busy (store.HoldRowsBusy); the claim then waits for that row holding nothing
+// and runs again, reading the comment and its attempts anew (store.RetryHeld), on ctx, which
+// bounds the waits as it bounds the delivery: the mention sender's detached context of the server's
+// lifetime, the sweep's pass, or a Retry's request.
 func (s *server) claimCommentDeliveryAttempt(
 	ctx context.Context, comment model.Comment, target ResolvedMention, resume attemptClaim,
 ) (claimedCommentDelivery, error) {
-	tx, err := s.begin(ctx)
+	pool, err := s.readyPool()
+	if err != nil {
+		return claimedCommentDelivery{}, err
+	}
+	return store.RetryHeld(ctx, pool, func() (claimedCommentDelivery, error) {
+		return s.claimCommentDeliveryAttemptOnce(ctx, comment, target, resume)
+	})
+}
+
+// claimCommentDeliveryAttemptOnce is one attempt of claimCommentDeliveryAttempt, in a transaction
+// of its own.
+func (s *server) claimCommentDeliveryAttemptOnce(
+	ctx context.Context, comment model.Comment, target ResolvedMention, resume attemptClaim,
+) (claimedCommentDelivery, error) {
+	tx, err := s.beginHolding(ctx, ownerOf(comment.IssueKey, comment.ArtifactID).hold())
 	if err != nil {
 		return claimedCommentDelivery{}, err
 	}
@@ -1933,7 +1953,7 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	tx, err := s.begin(r.Context())
+	tx, err := s.beginCommentHolding(r.Context(), r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

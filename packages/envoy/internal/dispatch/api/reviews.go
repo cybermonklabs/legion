@@ -493,15 +493,33 @@ func (s *server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 			return
 		}
 	}
-	tx, err := s.begin(r.Context())
+	// An approval takes the lock of each root's list of terms it judges against inside the
+	// transaction, after the owner and the reads before it, so it only tries it (withSpecTermsTry):
+	// where another transaction holds it, the attempt rolls back, the write waits for the lock with
+	// no transaction open (waitForSpecTerms), and it is made again, for as long as the request lasts.
+	if err := s.retryingSpecTerms(r.Context(), func(ctx context.Context) error {
+		return s.recordReviewAttempt(w, r.WithContext(ctx), actor, state, reason, readVersion)
+	}); err != nil {
+		s.writeHandlerError(w, r, err)
+	}
+}
+
+// recordReviewAttempt is one transaction of recordReview. It answers the request, or, where an
+// approval found the lock of a root's list of terms held (documentWriteRetry), returns that error
+// without answering once it has rolled back and discarded its ledger.
+func (s *server) recordReviewAttempt(
+	w http.ResponseWriter, r *http.Request, actor model.Actor, state string, reason *string, readVersion *int,
+) (retry error) {
+	ctx := withSpecTermsTry(r.Context())
+	tx, err := s.beginArtifactHolding(ctx, r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	defer tx.Rollback(r.Context())
+	defer tx.Rollback(ctx)
 	// The answer of the open approval request and the review are this route's writes, queued on
 	// the ledger in the order it makes them and sent as one batch by Commit.
-	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
+	documentCtx, ledger := s.deps.Docs.Join(ctx, tx)
 	defer ledger.Discard()
 	artifact, err := s.loadArtifact(r.Context(), tx, r.PathValue("id"))
 	if err != nil {
@@ -570,16 +588,14 @@ func (s *server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 		}
 		answered, answeredEvents, err := s.closeAskTx(documentCtx, tx, ledger, open.ID, actor, answerTransition(actor, []string{selected}, reason, answerOptions{}))
 		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
+			return s.documentWriteError(w, r, err)
 		}
 		appended = append(appended, answeredEvents...)
 		askID = &answered.ID
 	}
 	review, reviewEvents, err := s.queueApprovalReviews(documentCtx, tx, ledger, artifact, request, reviewed, state, actor, reason, askID)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+		return s.documentWriteError(w, r, err)
 	}
 	appended = append(appended, reviewEvents...)
 	if err := ledger.Commit(r.Context()); err != nil {
@@ -594,6 +610,7 @@ func (s *server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 		s.storeDisplayTrees(r.Context(), artifact.ID, *reason)
 	}
 	WriteJSON(w, http.StatusCreated, *review)
+	return nil
 }
 
 // queueApprovalReviews queues state on every document a review of document covers
@@ -729,15 +746,20 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// The coverage is read before the transaction opens, and a read that fails leaves the
-	// request recorded all the same (approvalCoverage).
-	coverage, coverageUnread, err := s.approvalCoverage(r.Context(), pool, actor, r.PathValue("id"))
+	// Coverage needs only the row, not its versions or approval. Its immutable owner also
+	// supplies the pre-BEGIN hold; the transaction re-reads the document under that lock.
+	artifact, err := loadArtifactRowByID(r.Context(), pool, r.PathValue("id"))
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	coverage, coverageUnread, err := s.approvalCoverage(r.Context(), pool, actor, artifact)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 
-	tx, err := s.begin(r.Context())
+	tx, err := s.beginHolding(r.Context(), ownerForArtifact(artifact).hold())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -749,7 +771,7 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 	// the open request and the turn it waits on - is read before the first of them.
 	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
-	artifact, err := s.loadArtifact(r.Context(), tx, r.PathValue("id"))
+	artifact, err = loadArtifactRowByID(r.Context(), tx, r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -781,10 +803,15 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 			"include_verification asks for the issue's spec and its Verification document together, and this document is not the issue's spec: request approval of it alone")
 		return
 	}
-	version, err := settledVersionNumber(r.Context(), tx, artifact.ID)
-	if err != nil {
+	// Read the versions and approval once, after the owner check has also taken the
+	// legacy row lock when an earlier owner-lock protocol still serves.
+	if err := loadArtifactDetails(r.Context(), tx, []*model.Artifact{&artifact}); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	version := 0
+	for _, settled := range artifact.Versions {
+		version = max(version, settled.Number)
 	}
 	if version == 0 {
 		writeError(w, r, apicode.NoVersion, "the document has no settled version to approve yet")
@@ -808,24 +835,14 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 		return
 	}
 	trees := wantsDisplayTrees(r)
-	// The approval before this request, and the transaction's now() beside it in the same batch:
-	// a request that opens an approval ask dates its node and its row by that now(), the row's
-	// created_at column default, which its insert writes explicitly (openApprovalAsk), and reading
-	// it here costs that request no round trip of its own. A request that renews the open one
-	// dates its requester's follow by it (renewApprovalAsk), and one that does neither reads it
-	// for nothing. The spec of the document's issue is read in the same statement: an approval
-	// request names no document of its own beside its owner, so an issue's request is in that
-	// spec (refs.AskScopeOf), the question map its events name (approvalScope).
+	// The approval was read with the versions under the owner hold too. Read only the
+	// transaction's clock and the question's scope here; neither requires re-reading it.
 	var now time.Time
 	var issueSpec *string
-	batch := &pgx.Batch{}
-	applyApproval := queueApprovals(r.Context(), batch, []*model.Artifact{&artifact})
-	batch.Queue(`select now(), `+refs.IssueSpec(`$1::text`), owner.IssueKey).QueryRow(func(row pgx.Row) error { return row.Scan(&now, &issueSpec) })
-	if err := tx.SendBatch(r.Context(), batch).Close(); err != nil {
+	if err := tx.QueryRow(r.Context(), `select now(), `+refs.IssueSpec(`$1::text`), owner.IssueKey).Scan(&now, &issueSpec); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	applyApproval()
 	// An approval of every document this request names, each at its current version, needs no
 	// request: return the named document's as it stands.
 	settled, err := docs.NamedDocumentsApproved(r.Context(), tx, documents, artifact.ID,
@@ -1378,7 +1395,7 @@ func (s *server) recordPlanReview(w http.ResponseWriter, r *http.Request, input 
 	if !ok {
 		return
 	}
-	tx, err := s.begin(r.Context())
+	tx, err := s.beginArtifactHolding(r.Context(), r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

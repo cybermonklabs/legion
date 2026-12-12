@@ -24,7 +24,13 @@ var _ = declareSettingGroup(settingGroup{
 				"rooms. At startup, `dispatch: document rooms' limits` logs `max_live_rooms`, `max_doc_connections` " +
 				"and `read_budget_bytes`. No Dispatch setting sets the cold-read cache budget directly. " +
 				fmt.Sprintf("The budget is 1/%d of the Go memory limit, with a minimum of %g MiB and a maximum of %g GiB. Without a Go memory limit, the budget is %g MiB.",
-					docs.ColdReadBudgetDivisor, docs.ColdReadBudgetMin/float64(1<<20), docs.ColdReadBudgetMax/float64(1<<30), docs.ColdReadBudgetDefault/float64(1<<20))},
+					docs.ColdReadBudgetDivisor, docs.ColdReadBudgetMin/float64(1<<20), docs.ColdReadBudgetMax/float64(1<<30), docs.ColdReadBudgetDefault/float64(1<<20)) +
+				" Up to half of that budget admits the documents a write reads and decodes before its transaction opens, " +
+				"where no room of the process holds them or the room stands behind the stored head: each is weighed by " +
+				"its stored history's bytes, with a floor, which is a weight and not a bound on the heap its decoded " +
+				"document holds, and the write holds its weight until its transaction commits or rolls back. The " +
+				"cold-read cache keeps the other half, and a write that waits for the admission holds no transaction, " +
+				"connection or admission of its own while it waits."},
 		{Name: "DISPATCH_MAX_DOC_CONNECTIONS", Default: "`1000`", Required: "no",
 			Description: "Most browser connections to document rooms the server holds at once; one more document socket is refused (503) until one leaves. A positive integer." +
 				" The limit is per process. Admission reserves a connection before loading the room. It counts open " +

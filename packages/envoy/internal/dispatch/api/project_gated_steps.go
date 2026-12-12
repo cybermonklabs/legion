@@ -104,7 +104,7 @@ func (s *server) putProjectGatedSteps(w http.ResponseWriter, r *http.Request) {
 	// an unknown project is 404 PROJECT_NOT_FOUND there, before anything is written.
 	project := model.Project{Key: r.PathValue("key")}
 
-	tx, err := s.begin(r.Context())
+	tx, err := s.beginHolding(r.Context(), projectOwner(project.Key).hold())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

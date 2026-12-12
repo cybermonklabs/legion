@@ -1623,6 +1623,10 @@ func (s *Service) heldDocument(ctx context.Context, artifactID string, mode docu
 		tree, err := s.readForkTree(fork)
 		return nil, tree.Node(), true, err
 	}
+	if prepared := preparedDocumentFor(ctx, artifactID); prepared != nil {
+		tree, err := s.preparedTree(ctx, artifactID, prepared)
+		return nil, tree, true, err
+	}
 	live := s.srv.GetDoc(artifactID)
 	if live == nil {
 		return nil, nil, false, nil
@@ -2205,10 +2209,17 @@ func (s *Service) prevalidateLiveOperations(ctx context.Context, artifactID stri
 // write's read (forkLive), which would fix the document the batch applies to before that wait: the
 // write reads it once the check is done (applyLive), its precondition is checked there, and the
 // transaction re-derives the table marks on it (verifyTableAnchorSnapshots). A write that has read
-// the document already checks its fork.
+// the document already checks its fork. A document the route prepared (WithPrepared) with no room
+// resident is the stored document the preparation read, brought to the stored state under the
+// document's lock the edit holds (preparedStoredTree), rather than a load of the store here.
 func (s *Service) prevalidationTree(ctx context.Context, artifactID string) (*pmdoc.Node, error) {
 	if write := joinedLiveWrite(ctx, artifactID); write == nil || write.fork != nil || len(write.updates) > 0 {
 		return s.docTree(ctx, artifactID)
+	}
+	if tx, _ := txFromContext(ctx); pendingRoomOf(ctx, tx, artifactID) == nil {
+		if prepared := preparedDocumentFor(ctx, artifactID); prepared != nil {
+			return s.preparedTree(ctx, artifactID, prepared)
+		}
 	}
 	if live := s.srv.GetDoc(artifactID); live != nil {
 		return s.liveTree(live)
@@ -2881,8 +2892,27 @@ func (s *Service) captureLiveTextAndAuthors(ctx context.Context, room string, ac
 	if _, err := s.joinRead(ctx, room); err != nil {
 		return renderedTree{}, authorCapture{}, err
 	}
-	if err := s.warmLiveDocument(ctx, room); err != nil {
-		return renderedTree{}, authorCapture{}, err
+	// Prepared captures load no room: a cold document is versioned from its decoded preparation.
+	// A room found behind the head uses prepared stored state or ends this attempt as stale;
+	// catch-up and its mutex are left to re-preparation outside this transaction.
+	// A transaction with its own queued history replacement still reads that state itself.
+	var prepared *preparedDocument
+	if pendingRoomOf(ctx, tx, room) == nil {
+		prepared = preparedDocumentFor(ctx, room)
+	}
+	if prepared != nil {
+		if err := s.allowInject(ctx, websocket.InjectInfo{Room: room, Op: websocket.OpApply}); err != nil {
+			return renderedTree{}, authorCapture{}, fmt.Errorf("%w: %w", websocket.ErrInjectRefused, err)
+		}
+	}
+	unloaded := prepared != nil && s.srv.GetDoc(room) == nil
+	if unloaded && !prepared.stored {
+		return renderedTree{}, authorCapture{}, prepared.stale("its room is not resident")
+	}
+	if prepared == nil {
+		if err := s.warmLiveDocument(ctx, room); err != nil {
+			return renderedTree{}, authorCapture{}, err
+		}
 	}
 	// The warmed-read hook deliberately evicts a loaded room in tests. It runs before this
 	// transaction takes the document lock: CloseRoom flushes a room's persistence, which may
@@ -2896,6 +2926,17 @@ func (s *Service) captureLiveTextAndAuthors(ctx context.Context, room string, ac
 	head, err := headUnderDocumentLock(ctx, tx, room)
 	if err != nil {
 		return renderedTree{}, authorCapture{}, err
+	}
+	if prepared != nil && !unloaded {
+		live := s.srv.GetDoc(room)
+		if live == nil {
+			return renderedTree{}, authorCapture{}, prepared.stale("its room was evicted")
+		}
+		release, open := s.srv.holdOpen(room, live)
+		if !open {
+			return renderedTree{}, authorCapture{}, prepared.stale("its room is closing")
+		}
+		defer release()
 	}
 	// An update observer credits a change only once the room holds it, so each in-flight credit
 	// observed by now is for a change the read below holds.
@@ -2913,11 +2954,12 @@ func (s *Service) captureLiveTextAndAuthors(ctx context.Context, room string, ac
 	if err != nil {
 		return renderedTree{}, authorCapture{}, err
 	}
+	fromStore = fromStore || unloaded
 	var read []byte
 	var point roomPoint
 	if !fromStore {
 		var readErr error
-		err = s.srv.Apply(ctx, room, func(live *crdt.Doc, _ func(func(*crdt.Transaction))) {
+		applyErr := s.srv.Apply(ctx, room, func(live *crdt.Doc, _ func(func(*crdt.Transaction))) {
 			if cursor := s.cursorOf(live); cursor != nil && cursor.heldThrough() != head {
 				fromStore = true
 				return
@@ -2927,15 +2969,20 @@ func (s *Service) captureLiveTextAndAuthors(ctx context.Context, room string, ac
 		if readErr != nil {
 			return renderedTree{}, authorCapture{}, readErr
 		}
-		if err != nil && !errors.Is(err, websocket.ErrNoChanges) {
-			return renderedTree{}, authorCapture{}, fmt.Errorf("warm live document: %w", err)
+		if applyErr != nil && !errors.Is(applyErr, websocket.ErrNoChanges) {
+			return renderedTree{}, authorCapture{}, fmt.Errorf("warm live document: %w", applyErr)
 		}
 	}
 	var tree *pmdoc.Node
-	if fromStore {
+	switch {
+	case fromStore && prepared != nil:
+		tree, err = s.preparedStoredTree(ctx, tx, prepared)
+	case fromStore:
 		tree, err = s.storedTree(ctx, room)
-	} else if err = ledgerFrom(ctx).flushThrough(ctx, tx, room, point); err == nil {
-		tree, err = stateTree(read)
+	default:
+		if err = ledgerFrom(ctx).flushThrough(ctx, tx, room, point); err == nil {
+			tree, err = stateTree(read)
+		}
 	}
 	if err != nil {
 		return renderedTree{}, authorCapture{}, err
@@ -3140,10 +3187,7 @@ func (s *Service) storedTree(ctx context.Context, artifactID string) (*pmdoc.Nod
 func (s *Service) storedWithUpdates(ctx context.Context, artifactID string, unstored []byte) (*pmdoc.Node, error) {
 	loaded, err := s.persistence.LoadDocument(ctx, artifactID)
 	if err != nil {
-		if errors.Is(err, ErrDocumentUnloadable) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return nil, err
-		}
-		return nil, fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
+		return nil, s.storedReadFailure(artifactID, err, false)
 	}
 	doc := loaded.Doc
 	if doc == nil {

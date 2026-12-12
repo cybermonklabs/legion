@@ -111,6 +111,7 @@ go_test(
         "graph_test.go",
         "heads_test.go",
         "held_document_plan_test.go",
+        "held_owner_wait_test.go",
         "issues_test.go",
         "item_block_nodes_test.go",
         "item_blocks_test.go",
@@ -144,6 +145,7 @@ go_test(
         "visibility_census_seed_test.go",
         "visibility_census_test.go",
         "visibility_comparison_test.go",
+        "window_prewrite_test.go",
         "windows_owed_backfill_test.go",
     ],
     data = [

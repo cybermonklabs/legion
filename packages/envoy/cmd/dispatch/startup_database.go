@@ -25,11 +25,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// openServerStore opens the server's database (store.Open), applying any test-only pool options
-// boot carries: DISPATCH_TEST_POOL_BUDGET (store.WithPoolBudget), whose scaled pool sizes
-// (store.PoolSizes) it logs so a test can read them, and DISPATCH_TEST_POOL_IDLE
-// (store.WithMaxConnIdleTime). When neither is set it passes no options and keeps production's
-// pool sizes and DATABASE_URL's idle time and health-check period, else pgxpool's 30m and 1m.
+// openServerStore opens the server's database (store.OpenServer): the serving process's store,
+// whose transaction watch and observer write the transaction log's records and lifecycle records.
+// It applies any test-only pool options boot carries: DISPATCH_TEST_POOL_BUDGET
+// (store.WithPoolBudget), whose scaled pool sizes (store.PoolSizes) it logs so a test can read
+// them, and DISPATCH_TEST_POOL_IDLE (store.WithMaxConnIdleTime). When neither is set it passes no
+// options and keeps production's pool sizes and DATABASE_URL's idle time and health-check period,
+// else pgxpool's 30m and 1m.
 func openServerStore(ctx context.Context, boot bootConfig) (*store.Store, error) {
 	var opts []store.OpenOption
 	if boot.PoolBudget > 0 {
@@ -38,7 +40,7 @@ func openServerStore(ctx context.Context, boot bootConfig) (*store.Store, error)
 	if boot.PoolIdle > 0 {
 		opts = append(opts, store.WithMaxConnIdleTime(boot.PoolIdle))
 	}
-	database, err := store.Open(ctx, boot.DatabaseURL, opts...)
+	database, err := store.OpenServer(ctx, boot.DatabaseURL, opts...)
 	if err != nil {
 		return nil, err
 	}
@@ -88,11 +90,13 @@ func (startup *startupState) openDatabase() {
 		os.Exit(1)
 	}
 
-	// The change rows a Legion write recorded in the change log's outbox and never moved into
+	// The change rows a write recorded in the change log's outbox and never moved into
 	// delivery_changes, its process killed between its commit and its drain, are moved before
-	// this process serves (delivery.DrainPending, migration 20261117100001). While any process is
-	// alive, the next drain of any process moves them (delivery.DrainPending states the bound);
-	// this boot is what moves them when none was alive, and its drain's notification wakes every
+	// this process serves (delivery.DrainPending, migrations 20261117100001 and
+	// 20261210105529): every write of this build's delivery tables and every Legion write records
+	// its change rows there (store.ChangeLogSetting). While any process is alive, the next drain
+	// of any process moves them (delivery.DrainPending states the bound); this boot is what moves
+	// them when none was alive, and its drain's notification wakes every
 	// hub listening by then. A drain that fails is logged and the boot goes on: the hub drains
 	// before each read, and each Legion facts pass after its commit.
 	if moved, err := delivery.DrainPending(ctx, database.Pool); err != nil {

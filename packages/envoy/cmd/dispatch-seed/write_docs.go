@@ -2,10 +2,13 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
 	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -30,11 +33,51 @@ func (r *seedRun) writeDocuments(ctx context.Context) error {
 		})
 }
 
-// writeDocument writes one document, its versions and the index of its latest version. The
-// latest version's markdown is the markdown the renderer wrote (RenderWithBlockOffsets), not the
-// markdown the renderer was given, because refs.PlanBlocks indexes `markdown[block.From:block.To]`
-// and those offsets are into that render: a row holding anything else would index the wrong
-// bytes.
+// documentHistoryVersion is the version of a seeded document's one doc_updates row, and so the
+// doc_update_version its latest version records: a new document's first update, as
+// docs.CreateDocument writes it.
+const documentHistoryVersion = 1
+
+// insertDocumentHistory stores a seeded document's history: its update $3 as the document's one
+// doc_updates row, at version $2 (documentHistoryVersion), a content change, dated $4, its latest
+// version's time. It names no pending settlement and no compaction, as a new document's create
+// names neither where its seed owes no settlement (docs.CreateDocument, seedOwesSettlement): every
+// block of a seeded tree carries an id, and the tree holds no ask or check block.
+const insertDocumentHistory = `
+	insert into doc_updates (artifact_id, version, update, content_changed, created_at)
+	values ($1, $2, $3, true, $4)`
+
+// documentHistory is tree, a seeded document's latest version as renderVersion parsed it, as the
+// first durable update a room loads the document from: the server's own encoding of a new
+// document's tree (docs.EncodeDocumentTree). Its client id is the document's own
+// (documentClientID), so every run stores the same bytes.
+func documentHistory(documentID string, tree *pmdoc.Node) ([]byte, error) {
+	update, err := docs.EncodeDocumentTree(tree, crdt.WithClientID(documentClientID(documentID)))
+	if err != nil {
+		return nil, fmt.Errorf("encode the latest version's tree: %w", err)
+	}
+	return update, nil
+}
+
+// documentClientID is the client id a seeded document's history is written under: the first four
+// bytes of a sha256 of the document's id. It is a function of the id alone, so two runs write the
+// same update, and it is within the 32 bits a browser's random client id takes (crdt.NewClientID),
+// so a later writer of the document is as unlikely to draw it as any other.
+func documentClientID(documentID string) crdt.ClientID {
+	sum := sha256.Sum256([]byte("document history:" + documentID))
+	return crdt.ClientID(binary.BigEndian.Uint32(sum[:4]))
+}
+
+// writeDocument writes one document, its history, its versions and the index of its latest
+// version. The latest version's markdown is the markdown the renderer wrote
+// (RenderWithBlockOffsets), not the markdown the renderer was given, because refs.PlanBlocks
+// indexes `markdown[block.From:block.To]` and those offsets are into that render: a row holding
+// anything else would index the wrong bytes. The document's history is the tree that render wrote
+// (documentHistory): a parse of the stored markdown would mint ids of its own for the blocks,
+// rows and cells the markdown names no id of, and the index, the anchors and the mentions the seed
+// writes name these. The rows go in the order a new document's create writes them
+// (docs.CreateDocument): the document's row, its history, which names that row, and then its
+// versions, the latest of which records the history's version as its doc_update_version.
 func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, index int) error {
 	document := r.plan.documents[index]
 	var issueKey *string
@@ -71,32 +114,43 @@ func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, index int) error
 	var versions [3]indexedVersion // latest, plus at most two indexed historical versions
 	indexed := versions[:0]
 	rows := make([][]any, 0, document.Versions)
+	var history []byte
 	for number := 1; number <= document.Versions; number++ {
 		bytes, band := r.versionBytes(document, number)
 		r.bands[band]++
 		shouldIndex := number >= firstIndexed
 		markdown := r.plan.documentMarkdown(index, number, r.random, bytes, shouldIndex)
+		var cursor int64
 		if shouldIndex {
-			rendered, offsets, tableRow, err := renderVersion(markdown, blocksPerLatestVersion+document.Tail)
+			rendered, err := renderVersion(markdown, blocksPerLatestVersion+document.Tail)
 			if err != nil {
 				return err
 			}
-			if r.tableRow != "" && r.tableRow != tableRow {
+			if r.tableRow != "" && r.tableRow != rendered.tableRow {
 				return fmt.Errorf("the table-row block id moved from %s to %s: every latest version is laid out alike, so an anchor written for one names the same row in each",
-					r.tableRow, tableRow)
+					r.tableRow, rendered.tableRow)
 			}
-			r.tableRow = tableRow
-			indexed = append(indexed, indexedVersion{rendered, offsets})
-			markdown = rendered
+			r.tableRow = rendered.tableRow
+			indexed = append(indexed, indexedVersion{rendered.markdown, rendered.blocks})
+			markdown = rendered.markdown
+			if number == document.Versions {
+				if history, err = documentHistory(document.ID, rendered.tree); err != nil {
+					return err
+				}
+				cursor = documentHistoryVersion
+			}
 		}
 		rows = append(rows, []any{
 			uuidFor("artifact_version", index*versionsPerManyVersionDocument+number),
 			document.ID, number, markdown, "[]", number%7 == 0,
-			versionAt(number),
+			versionAt(number), cursor,
 		})
 	}
+	if _, err := tx.Exec(ctx, insertDocumentHistory, document.ID, documentHistoryVersion, history, versionAt(document.Versions)); err != nil {
+		return fmt.Errorf("history row: %w", err)
+	}
 	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"artifact_versions"},
-		[]string{"id", "artifact_id", "number", "markdown", "authors", "named", "created_at"},
+		[]string{"id", "artifact_id", "number", "markdown", "authors", "named", "created_at", "doc_update_version"},
 		pgx.CopyFromRows(rows)); err != nil {
 		return fmt.Errorf("version rows: %w", err)
 	}
@@ -255,9 +309,20 @@ func queueRecordExcerptsBeforeOwed(b *store.WriteBatch, fromID string, version i
 // versionStep is how far apart two versions of one document are written.
 const versionStep = 36 * time.Hour
 
+// renderedVersion is a version as renderVersion renders it: the markdown the renderer wrote, its
+// blocks' offsets into that markdown, the block id of its first table's first body row, and the
+// tree the markdown is the rendering of, every block of which carries the id the render gave it.
+type renderedVersion struct {
+	markdown string
+	blocks   []model.ArtifactBlock
+	tableRow string
+	tree     *pmdoc.Node
+}
+
 // renderVersion parses the generated markdown and renders it back with its blocks' offsets, the
 // pair a version write stores and indexes together (docs' indexDocument). It also answers the
-// block id of the first table's first body row, which is what an anchor on a table row names.
+// block id of the first table's first body row, which is what an anchor on a table row names, and
+// the tree it rendered, which a latest version's history stores (documentHistory).
 //
 // Every block the markdown leaves without an id is stamped b1, b2, … in document order, from a
 // counter of this render's own (pmdoc.ParseWithBlockIDs), so a version's ids are the same in every
@@ -270,21 +335,21 @@ const versionStep = 36 * time.Hour
 //
 // It refuses a render whose shape is not the one the seed lays out, so a change in pmdoc that
 // moved a block shows up here rather than as a wrong anchor in the data set.
-func renderVersion(markdown string, wantBlocks int) (string, []model.ArtifactBlock, string, error) {
+func renderVersion(markdown string, wantBlocks int) (renderedVersion, error) {
 	block := 0
 	tree, err := pmdoc.ParseWithBlockIDs(markdown, func() string {
 		block++
 		return fmt.Sprintf("b%d", block)
 	})
 	if err != nil {
-		return "", nil, "", fmt.Errorf("parse the generated markdown: %w", err)
+		return renderedVersion{}, fmt.Errorf("parse the generated markdown: %w", err)
 	}
 	rendered, offsets, err := pmdoc.RenderWithBlockOffsets(tree)
 	if err != nil {
-		return "", nil, "", fmt.Errorf("render the generated markdown: %w", err)
+		return renderedVersion{}, fmt.Errorf("render the generated markdown: %w", err)
 	}
 	if len(offsets) != wantBlocks {
-		return "", nil, "", fmt.Errorf("version rendered %d blocks, not the %d the seed lays out",
+		return renderedVersion{}, fmt.Errorf("version rendered %d blocks, not the %d the seed lays out",
 			len(offsets), wantBlocks)
 	}
 	blocks := make([]model.ArtifactBlock, len(offsets))
@@ -300,17 +365,17 @@ func renderVersion(markdown string, wantBlocks int) (string, []model.ArtifactBlo
 		}
 	}
 	if blocks[1].ID != firstParagraphBlock || blocks[1].Type != "paragraph" || tables != tablesPerVersion {
-		return "", nil, "", fmt.Errorf("the latest version's blocks are not laid out as the seed's mentions expect: block 2 is %s of type %s, and it holds %d tables",
+		return renderedVersion{}, fmt.Errorf("the latest version's blocks are not laid out as the seed's mentions expect: block 2 is %s of type %s, and it holds %d tables",
 			blocks[1].ID, blocks[1].Type, tables)
 	}
 	rows, err := pmdoc.TableRows(tree)
 	if err != nil {
-		return "", nil, "", fmt.Errorf("read the table rows of the generated markdown: %w", err)
+		return renderedVersion{}, fmt.Errorf("read the table rows of the generated markdown: %w", err)
 	}
 	if len(rows[firstTable]) < 2 {
-		return "", nil, "", fmt.Errorf("the first table of the latest version has no body row")
+		return renderedVersion{}, fmt.Errorf("the first table of the latest version has no body row")
 	}
-	return rendered, blocks, rows[firstTable][1].ID, nil
+	return renderedVersion{markdown: rendered, blocks: blocks, tableRow: rows[firstTable][1].ID, tree: tree}, nil
 }
 
 // The markdown size bands versionBytes draws a version's size in, by the names the report counts

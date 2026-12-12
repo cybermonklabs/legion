@@ -1,14 +1,17 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -78,11 +81,15 @@ type lockedItemWrite struct {
 	// wrote fails the test unless the writer, run once the lock was given back, finished and
 	// left the row it meant to write.
 	wrote func(t *testing.T)
+	// refused reports an HTTP refusal after wrote has checked its exact status and no-write
+	// outcome. Such an invocation is a refusal control, not successful-contention write proof.
+	refused func() bool
 	// server, send and answered are a route row's own request, set by routeWrite alone: send
-	// runs the request on the handler it is given, answered fails the test unless what it
-	// answered is the write the row means, and server is the handler of the fixture the row
-	// seeded on. call is send on the row's one-connection handler; the xid window table
-	// (route_xid_window_test.go) runs send on server under a marked context instead.
+	// serves the request the row built on the test's goroutine (keptRequest) on the handler it
+	// is given, answered fails the test unless what it answered is the write the row means, and
+	// server is the handler of the fixture the row seeded on. call is send on the row's
+	// one-connection handler; the xid window table (route_xid_window_test.go) runs send on server
+	// under a marked context instead.
 	server   http.Handler
 	send     func(handler http.Handler) *httptest.ResponseRecorder
 	answered func(t *testing.T, answer *httptest.ResponseRecorder)
@@ -112,7 +119,7 @@ func (c itemRowLockCase) writer() string { return c.file + " " + c.function }
 // here - the five comment routes, the comment delete's clear, the four ask routes, the two
 // approval-request writers, the three message writers and the anchor-block backfill - and such a
 // writer added to the census is added here too, as a row of its own. A route's row names the
-// function that writes its row, which the route's handler runs (writeComment, writeAskEdit).
+// function that writes its row, which the route's handler runs (writeCommentPrepared, writeAskEdit).
 // Those that write inside a transaction their caller opened rest on that caller's lock, which no
 // row here drives; the gap map (itemRowLockNoRow) names each with why, and
 // TestTheLockTablePlacesEveryWriterTheCensusNames keeps the two lists one.
@@ -120,25 +127,25 @@ var itemRowLockTable = []itemRowLockCase{
 	{
 		name:     "the comment create route",
 		file:     "internal/dispatch/api/comment_create.go",
-		function: "writeComment",
+		function: "writeCommentPrepared",
 		ready:    readyCommentCreate,
 	},
 	{
 		name:     "the comment edit route",
 		file:     "internal/dispatch/api/comment_actions.go",
-		function: "editCommentAs",
+		function: "editCommentPrepared",
 		ready:    readyCommentEdit,
 	},
 	{
 		name:     "the comment resolve route",
 		file:     "internal/dispatch/api/comment_actions.go",
-		function: "commentActionAs",
+		function: "commentActionIn",
 		ready:    readyCommentResolve,
 	},
 	{
 		name:     "the comment reopen route",
 		file:     "internal/dispatch/api/comment_actions.go",
-		function: "reopenCommentAs",
+		function: "reopenCommentPrepared",
 		ready:    readyCommentReopen,
 	},
 	{
@@ -156,7 +163,7 @@ var itemRowLockTable = []itemRowLockCase{
 	{
 		name:     "the ask create route",
 		file:     "internal/dispatch/api/asks.go",
-		function: "openAsk",
+		function: "openAskPrepared",
 		ready:    readyAskCreate,
 	},
 	{
@@ -194,7 +201,7 @@ var itemRowLockTable = []itemRowLockCase{
 	{
 		name:     "the issue message route",
 		file:     "internal/dispatch/api/messages.go",
-		function: "createStoredMessage",
+		function: "storeMessage",
 		ready:    readyIssueMessage,
 	},
 	{
@@ -212,7 +219,7 @@ var itemRowLockTable = []itemRowLockCase{
 	{
 		name:     "the anchor-block backfill",
 		file:     "internal/dispatch/docs/anchor_blocks.go",
-		function: "backfillAnchorBlock",
+		function: "backfillAnchorBlockOnce",
 		ready:    readyAnchorBlockBackfill,
 	},
 }
@@ -256,7 +263,14 @@ func TestEveryWriterOnTheLockTableWaitsForTheOwnerLockOfTheRowItWrites(t *testin
 func holdWriterBehindOwnerLock(t *testing.T, writer string, write lockedItemWrite) {
 	t.Helper()
 	ctx := context.Background()
-	holder, err := write.database.Pool.Begin(ctx)
+	holderConn := connectHeldOwnerTest(t, write.database)
+	witness := storetest.StartWriteWitness(t, write.database, holderConn.PgConn().PID())
+	// The session lock keeps the writer queued after the meanwhile transaction commits.
+	// Only then can the witness take SHARE on the tables that transaction just wrote.
+	if _, err := holderConn.Exec(ctx, store.OwnerHoldStatement, store.OwnerLockNamespace, write.owner.LockKey()); err != nil {
+		t.Fatalf("hold the owner at session level: %v", err)
+	}
+	holder, err := holderConn.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the holder transaction: %v", err)
 	}
@@ -280,6 +294,18 @@ func holdWriterBehindOwnerLock(t *testing.T, writer string, write lockedItemWrit
 			"Take the owner's lock in the read phase, before the first write.",
 			writer, write.owner.LockKey(), write.writes)
 	}
+	// An advisory lock takes no xid even inside BEGIN. Keep the waiter behind this owner
+	// across a whole session try and sample xact_start, so moving its wait back into the
+	// transaction cannot pass the read-phase check above.
+	stop := storetest.SampleHeldWait(t, write.database, write.pid)
+	time.Sleep(storetest.RouteHeldWaitSpan)
+	samples := stop()
+	samples.RequireOutside(t, "")
+	select {
+	case answer := <-answered:
+		t.Fatalf("%s answered %s while its owner lock was still held", writer, answer)
+	default:
+	}
 
 	if write.meanwhile != nil {
 		write.meanwhile(t, holder)
@@ -290,8 +316,26 @@ func holdWriterBehindOwnerLock(t *testing.T, writer string, write lockedItemWrit
 	if err := holder.Commit(ctx); err != nil {
 		t.Fatalf("release the owner lock: %v", err)
 	}
-	testwait.Receive(t, writer+"'s answer once the owner lock was released", answered)
+	testwait.Until(t, "the writer's own waiting virtualtransaction to be sampled", func() (bool, bool) {
+		seen := witness.SawWaiting(write.pid)
+		return seen, seen
+	})
+	_, identity := storetest.WitnessRelease(t, witness, storetest.HeldOwner(write.owner, ""), write.pid, func() {
+		var unlocked bool
+		if err := holderConn.QueryRow(ctx, `select pg_advisory_unlock($1, hashtext($2::text))`,
+			store.OwnerLockNamespace, write.owner.LockKey()).Scan(&unlocked); err != nil {
+			t.Fatalf("release the session's owner lock: %v", err)
+		}
+		if !unlocked {
+			t.Fatal("the holder no longer held its session owner lock")
+		}
+	}, answered)
 	write.wrote(t)
+	if write.refused != nil && write.refused() {
+		t.Logf("%s refused the invocation after its meanwhile committed; not successful-contention write proof: %s", writer, identity)
+	} else {
+		identity.RequireSeparate(t)
+	}
 }
 
 // holdsTransactionID reports whether the backend pid holds a transaction id: it has written
@@ -341,8 +385,10 @@ func newItemRowFixture(t *testing.T, options testServerOptions, title, spec stri
 
 // routeWrite readies a route of this package as a row's write: the request goes through a handler
 // on a store with one connection of its own, so the backend the wait watches is the request's.
-// send runs on the test's other goroutine and hands its answer to wrote, which runs on the test's
-// own once the lock has been given back.
+// send builds the request and runs it on the handler it is given; it runs once here, on the test's
+// own goroutine (recordRouteRequest), and the row serves the request it built on the test's other
+// goroutine, where nothing can fail the test, and hands the answer to wrote, which runs on the
+// test's own once the lock has been given back.
 func (f itemRowFixture) routeWrite(
 	t *testing.T,
 	writes string,
@@ -351,6 +397,35 @@ func (f itemRowFixture) routeWrite(
 ) lockedItemWrite {
 	t.Helper()
 	handler, pid := oneConnectionHandler(t, f.deps)
+	return f.routeWriteOn(t, handler, pid, writes, send, wrote)
+}
+
+// routeWriteAndDocs is routeWrite for a route whose transaction runs under
+// docs.Service.WithPrepared: the handler and its document service share the one connection
+// (oneConnectionProcess), so a busy legacy owner row, which WithPrepared waits for on its document
+// service's pool, is waited for on the backend the test watches.
+func (f itemRowFixture) routeWriteAndDocs(
+	t *testing.T,
+	writes string,
+	send func(handler http.Handler) *httptest.ResponseRecorder,
+	wrote func(t *testing.T, answer *httptest.ResponseRecorder),
+) lockedItemWrite {
+	t.Helper()
+	handler, _, pid := oneConnectionHandlerAndDocs(t, f.deps)
+	return f.routeWriteOn(t, handler, pid, writes, send, wrote)
+}
+
+// routeWriteOn is the row routeWrite readies on handler, whose one connection's backend is pid.
+func (f itemRowFixture) routeWriteOn(
+	t *testing.T,
+	handler http.Handler,
+	pid uint32,
+	writes string,
+	send func(handler http.Handler) *httptest.ResponseRecorder,
+	wrote func(t *testing.T, answer *httptest.ResponseRecorder),
+) lockedItemWrite {
+	t.Helper()
+	request := recordRouteRequest(t, f.handler, send)
 	var answer *httptest.ResponseRecorder
 	return lockedItemWrite{
 		database: f.database,
@@ -358,14 +433,62 @@ func (f itemRowFixture) routeWrite(
 		pid:      pid,
 		writes:   writes,
 		call: func() string {
-			answer = send(handler)
+			answer = request.serve(handler)
 			return fmt.Sprintf("status=%d body=%s", answer.Code, answer.Body.String())
 		},
 		wrote:    func(t *testing.T) { wrote(t, answer) },
+		refused:  func() bool { return answer != nil && answer.Code >= http.StatusBadRequest },
 		server:   f.handler,
-		send:     send,
+		send:     request.serve,
 		answered: wrote,
 	}
+}
+
+// keptRequest is the one write a route row's send builds, kept with its body so that it can be
+// served later, on another goroutine.
+type keptRequest struct {
+	request *http.Request
+	body    []byte
+}
+
+// recordRouteRequest runs send on the test's goroutine, where whatever builds the request may fail
+// the test, against a handler that keeps the one write send makes unserved. A read send makes
+// first (a GET, such as the role-holder read recordResult makes before its write) is served on
+// server, the fixture's own handler. It fails t unless send made exactly one write.
+func recordRouteRequest(t *testing.T, server http.Handler, send func(handler http.Handler) *httptest.ResponseRecorder) keptRequest {
+	t.Helper()
+	var kept []keptRequest
+	var failure error
+	send(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			server.ServeHTTP(w, r)
+			return
+		}
+		body, err := io.ReadAll(r.Body)
+		if err != nil && failure == nil {
+			failure = err
+		}
+		kept = append(kept, keptRequest{request: r, body: body})
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	if failure != nil {
+		t.Fatalf("read the body of the row's request: %v", failure)
+	}
+	if len(kept) != 1 {
+		t.Fatalf("the row's send made %d writes, want the one write the held lock delays", len(kept))
+	}
+	return kept[0]
+}
+
+// serve serves the kept request on handler and answers its response. It fails no test, so the
+// goroutine a hold runs the write on may call it, once or more.
+func (r keptRequest) serve(handler http.Handler) *httptest.ResponseRecorder {
+	request := r.request.Clone(r.request.Context())
+	request.Body = io.NopCloser(bytes.NewReader(r.body))
+	request.ContentLength = int64(len(r.body))
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	return response
 }
 
 // readyCommentCreate drives POST /api/v1/issues/{key}/comments, which inserts the comment row
@@ -1098,6 +1221,38 @@ func oneConnectionStore(t *testing.T, deps Deps) (*store.Store, uint32) {
 func oneConnectionDocs(t *testing.T, deps Deps) (*docs.Service, uint32) {
 	t.Helper()
 	callStore, pid := oneConnectionStore(t, deps)
+	return docsOn(t, deps, callStore), pid
+}
+
+// oneConnectionProcess is deps on a store of one connection (oneConnectionStore) that the routes
+// and their document service share, as one process serves both on one pool, and the backend of
+// that connection. A document transaction that meets a busy legacy owner row
+// (docs.Service.WithPrepared) waits for the row on its document service's pool, so here it waits
+// on the backend the test watches. The service judges the carry of an approval through deps' form
+// of The Spec, whose gate NewSpecForm set on the fixture's document service.
+func oneConnectionProcess(t *testing.T, deps Deps) (Deps, uint32) {
+	t.Helper()
+	callStore, pid := oneConnectionStore(t, deps)
+	service := docsOn(t, deps, callStore)
+	service.SetFormGate(deps.SpecForm.formGate())
+	deps.Store, deps.Docs = callStore, service
+	return deps, pid
+}
+
+// oneConnectionHandlerAndDocs is oneConnectionHandler whose document service shares its one
+// connection (oneConnectionProcess), and the store of that connection.
+func oneConnectionHandlerAndDocs(t *testing.T, deps Deps) (http.Handler, *store.Store, uint32) {
+	t.Helper()
+	callDeps, pid := oneConnectionProcess(t, deps)
+	mux := http.NewServeMux()
+	testcleanup.Add(t, Register(mux, t.Context(), callDeps).Wait)
+	return mux, callDeps.Store, pid
+}
+
+// docsOn is a document service on callStore that serves the same event broker, identity and
+// origins as deps.
+func docsOn(t *testing.T, deps Deps, callStore *store.Store) *docs.Service {
+	t.Helper()
 	service := docs.New(docs.Deps{
 		Store:    callStore,
 		Events:   deps.Events,
@@ -1108,8 +1263,8 @@ func oneConnectionDocs(t *testing.T, deps Deps) (*docs.Service, uint32) {
 	// first, which leaves the service its connection while it shuts down.
 	testcleanup.Add(t, func() {
 		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
-			t.Errorf("shutdown the command's document service: %v", err)
+			t.Errorf("shutdown the call's document service: %v", err)
 		}
 	})
-	return service, pid
+	return service
 }

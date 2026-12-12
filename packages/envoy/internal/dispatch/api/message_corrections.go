@@ -139,7 +139,7 @@ func (s *server) editMessageAs(w http.ResponseWriter, r *http.Request, actor mod
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	tx, err := s.begin(r.Context())
+	tx, err := s.beginMessageHolding(r.Context(), r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -257,7 +257,7 @@ func (s *server) deleteMessage(w http.ResponseWriter, r *http.Request) {
 // it answers (messageCorrectionEvent). It answers the message as the delete leaves it, or the
 // refusal.
 func (s *server) deleteMessageAs(w http.ResponseWriter, r *http.Request, actor model.Actor) {
-	tx, err := s.begin(r.Context())
+	tx, err := s.beginMessageHolding(r.Context(), r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

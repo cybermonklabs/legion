@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -482,7 +483,7 @@ type windowOwner struct {
 	name   string
 	batch  int
 	list   func(ctx context.Context, after string, limit int) ([]string, error)
-	window func(ctx context.Context, id string) (bool, error)
+	window func(ctx context.Context, id string, budget *windowPrewriteBudget) (bool, error)
 }
 
 // windowItemKinds is the item kinds whose blocks carry embedding windows, in the order the
@@ -492,8 +493,8 @@ var windowItemKinds = []refs.ItemKind{refs.ItemComment, refs.ItemMessage, refs.I
 // windowOwners is the owners the window arm serves, in order: the documents, then the comments,
 // the messages and the asks. The documents are held to blockIndexDocumentBatch of the shared
 // batch, the bound the owed-document arm reads under, because a document's windows cost the
-// same read of the document that arm makes; an item's windows are one transaction of its own,
-// so its kind may take the whole batch.
+// same read of the document that arm makes; an item's smaller text lets its kind take the whole
+// batch. All owners share the tick's cap on prewrite chunks (windowPrewriteChunksPerTick).
 func (s *Service) windowOwners() []windowOwner {
 	owners := []windowOwner{{
 		name:  "document",
@@ -510,8 +511,8 @@ func (s *Service) windowOwners() []windowOwner {
 			list: func(ctx context.Context, after string, limit int) ([]string, error) {
 				return refs.ItemsOwedWindows(ctx, s.store.Pool, kind, after, limit)
 			},
-			window: func(ctx context.Context, id string) (bool, error) {
-				return s.windowItem(ctx, kind, id)
+			window: func(ctx context.Context, id string, budget *windowPrewriteBudget) (bool, error) {
+				return s.windowItem(ctx, kind, id, budget)
 			},
 		})
 	}
@@ -554,6 +555,7 @@ func (s *Service) windowDrift(ctx context.Context, cursors map[string]string, ti
 	next := make(map[string]string, len(owners))
 	tick.Cursor.Windows = next
 	budget, full := blockIndexWindowBatch, false
+	prewrites := windowPrewriteBudget{left: windowPrewriteChunksPerTick}
 	for _, owner := range owners {
 		if budget <= 0 {
 			break
@@ -564,7 +566,7 @@ func (s *Service) windowDrift(ctx context.Context, cursors map[string]string, ti
 			return false, err
 		}
 		for _, id := range ids {
-			windowed, err := owner.window(ctx, id)
+			windowed, err := owner.window(ctx, id, &prewrites)
 			switch {
 			case ctx.Err() != nil:
 				return false, ctx.Err()
@@ -582,41 +584,58 @@ func (s *Service) windowDrift(ctx context.Context, cursors map[string]string, ti
 			next[owner.name] = ""
 		}
 	}
-	return full, nil
+	return full || prewrites.cut, nil
 }
 
-// windowItem writes the windows of one comment, message or ask whose windows do not stand for
-// its blocks, which is every item written since this arm last windowed it, in a transaction of
-// its own: it takes the item's owner lock, the advisory lock every writer of the item takes,
-// reads the text its blocks were split from under it and writes the windows of those blocks
-// (refs.WriteItemWindows, store.LockOwner). It writes no block row and no reference: the index
-// of this item's blocks stands, and only its windows are missing. An item whose stored text no
-// longer splits into the blocks the index holds is marked owed a block index instead, which
-// the transaction commits for the owed arm to act on.
-func (s *Service) windowItem(ctx context.Context, kind refs.ItemKind, id string) (bool, error) {
-	tx, err := s.store.Pool.Begin(ctx)
+// windowItem gives one comment, message or ask its windows without re-indexing any block or
+// reference. It reads a source token and prepares the windows outside a transaction, then
+// re-checks the token under the item's owner lock before every bounded prewrite and the last
+// whole-set write (refs.CheckItemWindows), a lock each of those transactions holds before it
+// begins (refs.ItemOwnerHold, windowTransaction). A moved or removed item stops the write and
+// stays owed; a stored text that no longer pairs with its blocks is marked owed a block index
+// instead.
+//
+// Between chunks, readers see each window's complete before or after row, never half of one.
+// Rewritten windows cover the new blocks while the others and obsolete windows still cover the
+// old blocks; per-block embedding states may therefore be mixed. A prewrite changes no
+// embedding, model or embedded_at, so it does not itself change a retained vector's distance:
+// meaning search's eligibility reads the vector and the model, not dead, text_snapshot or hash
+// equality. It can change the block returned for a hit through covers. Candidate sets are not
+// fixed: the queue can commit or remove vectors meanwhile, an enqueue can repair a window's
+// missing project label, and the last statement's drop removes obsolete windows. Only that last
+// statement stamps the block state and clears windows_owed_at.
+func (s *Service) windowItem(ctx context.Context, kind refs.ItemKind, id string, budget *windowPrewriteBudget) (bool, error) {
+	source, found, err := refs.ReadItemWindowSource(ctx, s.store.Pool, kind, id)
+	if err != nil || !found {
+		return false, err
+	}
+	windows, found, aligned, err := refs.ReadItemWindows(ctx, s.store.Pool, kind, id)
+	if err != nil || !found {
+		return false, err
+	}
+	hold, err := refs.ItemOwnerHold(ctx, s.store.Pool, kind, id)
 	if err != nil {
 		return false, err
 	}
-	defer tx.Rollback(ctx)
-	windowed, err := refs.WriteItemWindows(ctx, tx, kind, id)
-	if err != nil {
-		return false, err
-	}
-	return windowed, tx.Commit(ctx)
+	return s.writeWindowSet(ctx, kind.WindowKind(), kind.WindowOwnerKey(id), windows, budget, hold,
+		func(ctx context.Context, tx pgx.Tx) (bool, error) {
+			return refs.CheckItemWindows(ctx, tx, kind, id, source, aligned)
+		},
+		func(ctx context.Context, tx pgx.Tx) (bool, error) {
+			return refs.WriteItemWindowSet(ctx, tx, kind, id, windows, source)
+		})
 }
 
-// windowDocument writes the windows of one document whose windows do not stand for its blocks. It
-// first reads, with no lock, whether the document is retired (documentRetired), and for a retired
-// one settles under the owner's lock the window marker of one that owes no windows
-// (settleRetiredUnindexedWindows). Otherwise it reads the document the server serves
-// (textWithBlocksAndState) with no transaction held, then, in a transaction of its own and under
-// the document owner's advisory lock, which every version write takes first, writes the windows
-// of the stored latest version's blocks (lockArtifactOwner, refs.WriteDocumentWindows). It writes
-// no block row and no reference: the index of this document's blocks stands, and only its windows
-// are missing. Since a version write records its blocks and leaves their windows here
-// (refs.BlockIndexing.Queue), this is where every window a document holds is written, a tick
-// behind the write.
+// windowDocument writes the windows of one document whose windows do not stand for its blocks,
+// from its stored latest markdown, not an unsettled live edit. It first reads, with no lock,
+// whether the document is retired (documentRetired), and for a retired one settles under the
+// owner's lock the window marker of one that owes no windows (settleRetiredUnindexedWindows).
+// Otherwise it reads the source token before its preparatory reads, reads the document the server
+// serves (textWithBlocksAndState) with no transaction held, and computes all windows outside a
+// transaction. It writes no block row and no reference: the index of this document's blocks
+// stands, and only its windows are missing. Since a version write records its blocks and leaves
+// their windows here (refs.BlockIndexing.Queue), this is where every window a document holds is
+// written, a tick behind the write.
 //
 // What is windowed is the text the version write indexed: the stored markdown of the latest
 // version, whatever the document's settlement state and whatever its issue's status. Where the
@@ -636,6 +655,23 @@ func (s *Service) windowItem(ctx context.Context, kind refs.ItemKind, id string)
 // all, or that has no stored state, is windowed the same way, as indexOwedDocument indexes one:
 // its blocks came from its version's own markdown, which is what is embedded.
 //
+// Every write takes the document owner's advisory lock, which its transaction holds before it
+// begins (artifactOwnerHold, windowTransaction), and re-checks the source token: the indexed
+// block version, latest markdown version, their row versions and the document title.
+// This also catches a version or an index landing between the separate preparatory snapshots,
+// before the first chunk. A moved token or a removed document stops the write, leaving it owed.
+// Changed windows holding vectors are prewritten in transactions of at most two HNSW inserts
+// (writeWindowSet), capped across the tick so a huge document resumes on a later tick. The last
+// statement writes the whole set under its own bound (refs.WriteDocumentWindowSet): prewritten
+// rows are hash-equal no-ops, and it drops obsolete windows, stamps the block state and clears
+// windows_owed_at in the same statement.
+//
+// Between chunks each window is its complete before or after row. Rewritten windows' covers and
+// per-block embedding states may follow the new blocks while other and obsolete windows still
+// follow the old ones. A prewrite retains embedding, model and embedded_at, but can change the
+// block returned for a hit through covers (windowItem). The document stays owed until the last
+// statement, whose drop removes obsolete windows' vectors.
+//
 // This arm windows a retired document (artifactOwner.Retired, read beside the owner's lock) that
 // holds block rows or an indexed version as it windows any, from its latest version. A retired
 // document that holds neither, which the listing lists for this (refs.DocumentsOwedWindows),
@@ -645,12 +681,12 @@ func (s *Service) windowItem(ctx context.Context, kind refs.ItemKind, id string)
 // before any read of its text, so no outcome of that read can keep its marker: under the owner's
 // lock its marker is settled and nothing else is written for it, no window row and no stamp
 // (refs.SettleUnindexedDocumentWindows), and the pass answers that it windowed nothing. The
-// unlocked read of the retirement only chooses whether that settle is tried: the settle and the
-// write's transaction each read the retirement and both conditions again under the lock, and the
-// write's transaction settles the marker alone where the document is retired and holds neither
-// by then. A retirement the unlocked read missed is settled so, or, where the text read fails
-// first, by a later pass before its read.
-func (s *Service) windowDocument(ctx context.Context, artifactID string) (bool, error) {
+// unlocked read of the retirement only chooses whether that settle is tried: the settle and each
+// transaction of the write read the retirement and both conditions again under the lock, and a
+// transaction of the write settles the marker alone, and writes no window, where the document is
+// retired and holds neither by then. A retirement the unlocked read missed is settled so, or,
+// where the text read fails first, by a later pass before its read.
+func (s *Service) windowDocument(ctx context.Context, artifactID string, budget *windowPrewriteBudget) (bool, error) {
 	switch retired, err := documentRetired(ctx, s.store.Pool, artifactID); {
 	case errors.Is(err, pgx.ErrNoRows):
 		return false, nil
@@ -664,91 +700,222 @@ func (s *Service) windowDocument(ctx context.Context, artifactID string) (bool, 
 			return false, nil
 		}
 	}
+	source, stored, err := readDocumentWindowSource(ctx, s.store.Pool, artifactID, true)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
 	markdown, blocks, hasState, err := s.textWithBlocksAndState(ctx, artifactID)
-	unreadable := false
 	switch {
 	case ctx.Err() != nil:
 		return false, ctx.Err()
 	case errors.Is(err, ErrDocumentUnloadable), errors.Is(err, ErrDocOutsideSchema):
-		unreadable = true
+		markdown, blocks = stored, nil
 	case err != nil:
 		return false, err
-	}
-	tx, err := s.store.Pool.Begin(ctx)
-	if err != nil {
-		return false, err
-	}
-	defer tx.Rollback(ctx)
-	owner, _, err := lockArtifactOwner(ctx, tx, artifactID)
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-		return false, nil
-	case err != nil:
-		return false, err
-	}
-	if owner.Retired {
-		switch unindexed, err := refs.SettleUnindexedDocumentWindows(ctx, tx, artifactID); {
-		case err != nil:
-			return false, err
-		case unindexed:
-			return false, tx.Commit(ctx)
-		}
-	}
-	var stored string
-	err = tx.QueryRow(ctx, `
-		select v.markdown from artifact_versions v
-		where v.artifact_id = $1 and v.markdown is not null
-		order by v.number desc limit 1
-	`, artifactID).Scan(&stored)
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-		return false, nil
-	case err != nil:
-		return false, fmt.Errorf("re-read the latest version of %s for its windows: %w", artifactID, err)
-	}
-	switch {
-	case unreadable || !hasState:
+	case !hasState:
 		markdown, blocks = stored, nil
 	case markdown != stored:
-		markdown, blocks, err = heldVersionBlocks(ctx, s.logger, tx, artifactID, stored, markdown, blocks,
+		markdown, blocks, err = heldVersionBlocks(ctx, s.logger, s.store.Pool, artifactID, stored, markdown, blocks,
 			"dispatch: block index cannot read back a document version; its windows cover no block")
 		if err != nil {
 			return false, err
 		}
 	}
-	if err := refs.WriteDocumentWindows(ctx, tx, artifactID, markdown, blocks); err != nil {
+	windows := refs.DocumentWindows(source.title, markdown, blocks)
+	hold, _, err := s.artifactOwnerHold(ctx, artifactID)
+	if err != nil {
 		return false, err
 	}
-	return true, tx.Commit(ctx)
+	return s.writeWindowSet(ctx, refs.DocumentWindowKind, artifactID, windows, budget, hold,
+		func(ctx context.Context, tx pgx.Tx) (bool, error) {
+			owner, _, err := lockArtifactOwner(ctx, tx, artifactID)
+			switch {
+			case errors.Is(err, pgx.ErrNoRows):
+				return false, nil
+			case err != nil:
+				return false, err
+			}
+			if owner.Retired {
+				switch unindexed, err := refs.SettleUnindexedDocumentWindows(ctx, tx, artifactID); {
+				case err != nil:
+					return false, err
+				case unindexed:
+					return false, nil
+				}
+			}
+			current, _, err := readDocumentWindowSource(ctx, tx, artifactID, false)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return false, nil
+			}
+			return current == source, err
+		},
+		func(ctx context.Context, tx pgx.Tx) (bool, error) {
+			return refs.WriteDocumentWindowSet(ctx, tx, artifactID, windows, source.blocksRow)
+		})
+}
+
+// documentWindowSource covers every stored input of the preparatory reads. Row versions also
+// catch a same-version re-index and a version changed in place; a harmless mark or metadata write
+// may stop this tick too, but never lets a stale set clear a newer debt.
+type documentWindowSource struct {
+	title, indexed, latest, blocksRow, versionRow string
+}
+
+func readDocumentWindowSource(ctx context.Context, q store.Queryer, artifactID string, markdown bool) (documentWindowSource, string, error) {
+	text := "''::text"
+	if markdown {
+		text = "v.markdown"
+	}
+	var source documentWindowSource
+	var stored string
+	err := q.QueryRow(ctx, `
+		select a.name, coalesce(b.version::text, ''), v.number::text,
+		       coalesce(b.xmin::text, ''), v.row_version, `+text+`
+		from artifacts a
+		left join document_block_versions b on b.artifact_id = a.id
+		join lateral (
+			select number, markdown, xmin::text as row_version from artifact_versions
+			where artifact_id = a.id and markdown is not null order by number desc limit 1
+		) v on true
+		where a.id = $1
+	`, artifactID).Scan(&source.title, &source.indexed, &source.latest, &source.blocksRow, &source.versionRow, &stored)
+	if err != nil {
+		return source, "", fmt.Errorf("read the source of %s for its windows: %w", artifactID, err)
+	}
+	return source, stored, nil
+}
+
+// windowPrewriteChunksPerTick is the most prewrite transactions one tick's window arm runs
+// across all its owners: 64 HNSW inserts at most, so an owner with more changed vectors than
+// that stays owed and resumes on a later tick. windowWorkTimeout is each window transaction's
+// whole-work deadline, and windowRollbackBudget the time left past it for its rollback.
+const (
+	windowPrewriteChunksPerTick = 32
+	windowWorkTimeout           = 3500 * time.Millisecond
+	windowRollbackBudget        = 500 * time.Millisecond
+)
+
+type windowPrewriteBudget struct {
+	left int
+	cut  bool
+}
+
+// writeWindowSet prewrites only changed rows holding vectors. Each costs one HNSW insert, or
+// two for ask and message windows, even though its vector is retained: changing indexed queue
+// columns makes the update non-HOT. The last transaction's one write is finish, the whole-set
+// statement, which itself locks every still-changing row, counts those holding a vector and
+// writes nothing past refs.WindowStatementInserts: a vector the queue committed after the
+// preparatory read cannot turn it into an unbounded write. That refusal leaves the owner owed
+// and marks the tick's budget cut, so the next tick comes after blockIndexStep and splits again.
+// hold holds the owner lock check takes first, before each of these transactions begins
+// (windowTransaction).
+func (s *Service) writeWindowSet(ctx context.Context, kind, owner string, windows []itemblocks.Window, budget *windowPrewriteBudget,
+	hold store.HoldStep, check func(context.Context, pgx.Tx) (bool, error), finish func(context.Context, pgx.Tx) (bool, error),
+) (bool, error) {
+	changed, err := refs.ChangedEmbeddedWindows(ctx, s.store.Pool, kind, owner, windows)
+	if err != nil {
+		return false, err
+	}
+	rowsPerChunk := int(refs.WindowStatementRows(kind))
+	for start := 0; start < len(changed); start += rowsPerChunk {
+		if budget.left == 0 {
+			budget.cut = true
+			return false, nil
+		}
+		budget.left--
+		stood, err := s.windowTransaction(ctx, hold, func(ctx context.Context, tx pgx.Tx) (bool, error) {
+			if stood, err := check(ctx, tx); err != nil || !stood {
+				return false, err
+			}
+			return true, refs.WriteChangedWindows(ctx, tx, kind, owner, changed[start:min(start+rowsPerChunk, len(changed))])
+		})
+		if err != nil || !stood {
+			return false, err
+		}
+	}
+	return s.windowTransaction(ctx, hold, func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		if stood, err := check(ctx, tx); err != nil || !stood {
+			return false, err
+		}
+		written, err := finish(ctx, tx)
+		if err == nil && !written {
+			budget.cut = true
+		}
+		return written, err
+	})
+}
+
+// windowTransaction bounds lock acquisition, reads, the write and commit together
+// (windowWorkTimeout), with a separate rollback budget (windowRollbackBudget). No server-wide
+// whole-transaction timeout backs these client deadlines. The owner's lock, the first lock write
+// takes, is waited for before the transaction begins and under the same deadline (hold,
+// store.Pool.BeginHolding), in tries that are each an implicit transaction of their own, so the
+// lock write takes is granted at once and the transaction waits for no writer of the owner. The
+// zero step, the hold of an owner gone before its read, begins as a plain transaction does.
+// A false answer still commits: CheckItemWindows may have marked an unaligned item owed, and a
+// retired document's check may have settled its window marker (refs.SettleUnindexedDocumentWindows).
+func (s *Service) windowTransaction(ctx context.Context, hold store.HoldStep, write func(context.Context, pgx.Tx) (bool, error)) (bool, error) {
+	started := time.Now()
+	ctx, cancel := context.WithTimeout(ctx, windowWorkTimeout)
+	defer cancel()
+	return store.RetryHeld(ctx, s.store.Pool, func() (bool, error) {
+		return s.windowTransactionOnce(ctx, started, hold, write)
+	})
+}
+
+// windowTransactionOnce shares the invocation's original deadline and rollback bound across
+// busy legacy-row retries.
+func (s *Service) windowTransactionOnce(ctx context.Context, started time.Time, hold store.HoldStep, write func(context.Context, pgx.Tx) (bool, error)) (bool, error) {
+	tx, err := s.store.Pool.BeginHolding(ctx, pgx.TxOptions{}, hold)
+	if err != nil {
+		return false, err
+	}
+	defer func() {
+		rollback, cancel := context.WithDeadline(context.WithoutCancel(ctx), started.Add(windowWorkTimeout+windowRollbackBudget))
+		defer cancel()
+		_ = tx.Rollback(rollback)
+	}()
+	if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(time.Until(started.Add(windowWorkTimeout)))); err != nil {
+		return false, err
+	}
+	written, err := write(ctx, tx)
+	if err != nil {
+		return false, err
+	}
+	return written, tx.Commit(ctx)
 }
 
 // settleRetiredUnindexedWindows is the window pass's transaction over a document its unlocked read
 // found retired (windowDocument), which reads none of its text: under the document owner's lock
-// (lockArtifactOwner), where it reads the document retired still, it settles the window marker of
+// (lockArtifactOwner), which the transaction holds before it begins (artifactOwnerHold,
+// windowTransaction), where it reads the document retired still, it settles the window marker of
 // one that holds no block row and no indexed version, writing nothing else for it
 // (refs.SettleUnindexedDocumentWindows), and commits. It answers whether the pass is done with the
 // document: settled so, or gone. For any other document it writes nothing, and the lock ends with
 // the transaction as it returns, before the pass reads the text.
 func (s *Service) settleRetiredUnindexedWindows(ctx context.Context, artifactID string) (bool, error) {
-	tx, err := s.store.Pool.Begin(ctx)
-	if err != nil {
-		return false, err
-	}
-	defer tx.Rollback(ctx)
-	owner, _, err := lockArtifactOwner(ctx, tx, artifactID)
+	hold, found, err := s.artifactOwnerHold(ctx, artifactID)
 	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-		return true, nil
 	case err != nil:
 		return false, err
-	case !owner.Retired:
-		return false, nil
+	case !found:
+		return true, nil
 	}
-	unindexed, err := refs.SettleUnindexedDocumentWindows(ctx, tx, artifactID)
-	if err != nil || !unindexed {
-		return false, err
-	}
-	return true, tx.Commit(ctx)
+	return s.windowTransaction(ctx, hold, func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		owner, _, err := lockArtifactOwner(ctx, tx, artifactID)
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+			return true, nil
+		case err != nil:
+			return false, err
+		case !owner.Retired:
+			return false, nil
+		}
+		return refs.SettleUnindexedDocumentWindows(ctx, tx, artifactID)
+	})
 }
 
 // wholeTextOwner is one kind of whole-text embeddings row the windows replace, with the kind of
@@ -1268,6 +1435,15 @@ var owedBlockIndexCondition = "b.version is null or " + refs.OwedMarkListed("b",
 // pass, as it leaves the block index's own mark. So a document rebuild-refs left owed is settled
 // by this build's block index of it, which writes its blocks, and not before.
 func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, settle *refs.Owed) (indexed, liveAhead bool, err error) {
+	result, err := store.RetryHeld(ctx, s.store.Pool, func() ([2]bool, error) {
+		indexed, liveAhead, err := s.indexOwedDocumentOnce(ctx, document, settle)
+		return [2]bool{indexed, liveAhead}, err
+	})
+	return result[0], result[1], err
+}
+
+// indexOwedDocumentOnce owns one transaction attempt; no transaction survives its return.
+func (s *Service) indexOwedDocumentOnce(ctx context.Context, document owedDocument, settle *refs.Owed) (indexed, liveAhead bool, err error) {
 	if document.version == 0 {
 		return false, false, nil
 	}
@@ -1282,7 +1458,13 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 		return false, false, err
 	}
 
-	tx, err := s.store.Pool.Begin(ctx)
+	// The document owner's lock is the transaction's first lock (lockArtifactOwner), so it is held
+	// before the transaction begins.
+	held, _, err := s.artifactOwnerHold(ctx, document.id)
+	if err != nil {
+		return false, false, err
+	}
+	tx, err := s.store.Pool.BeginHolding(ctx, pgx.TxOptions{}, held)
 	if err != nil {
 		return false, false, err
 	}

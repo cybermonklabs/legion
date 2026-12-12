@@ -147,20 +147,24 @@ const tasksAtTheCutStatement = `
 // (pmdoc.CountTasksMarkdown), nil for none. An issue it does not name keeps the stored count,
 // which counts the version at the cut. Markdown the reader cannot read counts as no task, as the
 // reconciliation counts it.
+//
+// It counts once the read of the versions has ended its transaction (readSpecsAtTheCut), so the
+// read holds neither its transaction nor its connection while the markdown is parsed, however
+// many issues an unpaged listing names. A count whose ctx ends stops with ctx's error before the
+// next spec, and the specs' spool is removed however the count ends.
 func (s *server) tasksAtTheCut(ctx context.Context, keys []string) (map[string]*model.ProgressCount, error) {
 	tasks := map[string]*model.ProgressCount{}
 	if len(keys) == 0 {
 		return tasks, nil
 	}
-	rows, err := s.deps.Store.Pool.Query(ctx, tasksAtTheCutStatement, keys)
+	specs, err := s.readSpecsAtTheCut(ctx, keys)
 	if err != nil {
-		return nil, fmt.Errorf("read the primary documents' versions at the cut: %w", err)
+		return nil, err
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var key, markdown string
-		if err := rows.Scan(&key, &markdown); err != nil {
-			return nil, err
+	defer specs.remove()
+	if err := specs.each(ctx, func(key, markdown string) {
+		if beforeTaskCountAtTheCut != nil {
+			beforeTaskCountAtTheCut(key)
 		}
 		counted, err := pmdoc.CountTasksMarkdown(markdown)
 		if err != nil {
@@ -172,9 +176,16 @@ func (s *server) tasksAtTheCut(ctx context.Context, keys []string) (map[string]*
 		if counted.Total > 0 {
 			tasks[key] = &model.ProgressCount{Done: counted.Done, Total: counted.Total}
 		}
+	}); err != nil {
+		return nil, err
 	}
-	return tasks, rows.Err()
+	return tasks, nil
 }
+
+// beforeTaskCountAtTheCut, while a test sets it, runs as tasksAtTheCut starts to count each spec,
+// with its issue's key, once the read of the specs has ended its transaction: a test holds the
+// count there to read what the database holds open while it runs. The server leaves it nil.
+var beforeTaskCountAtTheCut func(key string)
 
 // askFieldsAtTheCut names what a past-time answer leaves out of each of asks, the ask at the
 // place at(index) names in the answer (decision 5):

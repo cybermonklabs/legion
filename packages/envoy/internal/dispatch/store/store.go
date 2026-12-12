@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/longtx"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/pgdsn"
@@ -153,7 +154,31 @@ func WithMaxConnIdleTime(idle time.Duration) OpenOption {
 // before anything connects (pgdsn.Refusal), and every failure to parse, open or reach the database
 // is named without the URL's password (pgdsn.ConnectError, which PoolConfig's and ConnConfig's
 // parse answers too), since Dispatch logs it.
+//
+// It is the store of the seed and of the operator commands that write nothing (cmd/dispatch's
+// stored-order and the decisions step's --dry-run), which no transaction watch follows: the serving
+// process, and each operator command that writes through its store, opens its own with OpenServer.
 func Open(ctx context.Context, databaseURL string, opts ...OpenOption) (*Store, error) {
+	return openWith(ctx, databaseURL, opts, nil)
+}
+
+// OpenServer is Open for the serving process (cmd/dispatch's openServerStore) and for each
+// operator command that writes through its store (cmd/dispatch's openMigratedWithoutBlockSchema,
+// which every migrating subcommand opens its database through, premortem-convert,
+// redeliver-webhooks and lens-kind-add): its connections, every separate pool's and every copy of
+// its configuration's among them, carry the transaction watch (transactionWatch), whose observer
+// reads on a pool of its own (observerPoolSize) and writes its records and its lifecycle records
+// to the default logger. It takes Open's options: every operator command passes none and opens
+// each pool at production's size, and cmd/dispatch's server passes WithPoolBudget and
+// WithMaxConnIdleTime only under DISPATCH_TEST_HOOKS=1 with their settings set.
+func OpenServer(ctx context.Context, databaseURL string, opts ...OpenOption) (*Store, error) {
+	return openWith(ctx, databaseURL, opts, newTransactionWatch(nil, longtx.CoverageInterval))
+}
+
+// openWith is Open with opts applied: each pool PoolSizes names at production's size, or at the
+// size WithPoolBudget's budget scales it to, and idle retirement applied before the shared pool is
+// created when WithMaxConnIdleTime sets it, followed by watch where it is not nil.
+func openWith(ctx context.Context, databaseURL string, opts []OpenOption, watch *transactionWatch) (*Store, error) {
 	var options openOptions
 	for _, opt := range opts {
 		if opt != nil {
@@ -171,12 +196,7 @@ func Open(ctx context.Context, databaseURL string, opts ...OpenOption) (*Store, 
 	if options.hasMaxConnIdleTime && options.maxConnIdleTime <= 0 {
 		return nil, fmt.Errorf("max connection idle time %v (expected a positive Go duration)", options.maxConnIdleTime)
 	}
-	return open(ctx, databaseURL, sizes, options.maxConnIdleTime)
-}
-
-// open is Open with each pool PoolSizes names at sizes and, when maxConnIdleTime is positive,
-// idle retirement applied before the shared pool is created.
-func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleTime time.Duration) (*Store, error) {
+	maxConnIdleTime := options.maxConnIdleTime
 	if err := pgdsn.Refusal(DSNSetting, databaseURL); err != nil {
 		return nil, err
 	}
@@ -199,6 +219,9 @@ func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleT
 		config.HealthCheckPeriod = max(maxConnIdleTime/5, time.Second)
 	}
 	config.ConnConfig.Tracer = withArgumentRelease(withRequestTime(config.ConnConfig.Tracer))
+	if watch != nil {
+		watch.install(config.ConnConfig)
+	}
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
@@ -207,7 +230,14 @@ func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleT
 		pool.Close()
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
-	return &Store{Pool: &Pool{pool: pool, sizes: sizes}}, nil
+	opened := &Pool{pool: pool, sizes: sizes, watch: watch}
+	if watch != nil {
+		if err := opened.startObserver(); err != nil {
+			opened.Close()
+			return nil, err
+		}
+	}
+	return &Store{Pool: opened}, nil
 }
 
 // sessionSettings are the server settings every connection Dispatch opens on its database sends in
@@ -232,7 +262,22 @@ func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleT
 // optimized as well; the thread read in api/messages.go spent 780 ms compiling and 3 ms running on
 // production's own data. A statement that does read widely sets its own plan settings in its
 // transaction (embedqueue's coverageSettings).
-var sessionSettings = map[string]string{"jit": "off"}
+//
+// dispatch.change_log = pending (ChangeLogSetting).
+var sessionSettings = map[string]string{"jit": "off", ChangeLogSetting: "pending"}
+
+// ChangeLogSetting is the session setting that routes this build's delivery change rows through the
+// change log's outbox. Every write of a delivery table logs its change through the shared trigger
+// function delivery_change_log (migration 0100), which every build's writes fire. Since migration
+// 20261210105529_delivery_change_log_pending, on a connection whose dispatch.change_log is 'pending'
+// that function records the change in delivery_changes_pending (delivery_change_log_pending,
+// 20261117100001) and takes no lock. On any other connection it inserts into delivery_changes under
+// the change log's lock (6900, 0), as before. Every connection of this build sends it at startup, so
+// no write of this build waits for that lock inside its transaction: only the drain
+// (delivery.DrainPending) takes the lock, and it waits for it before its transaction begins. A build
+// before this one sends nothing and keeps the direct insert and its wait. Postgres accepts a dotted
+// custom name in the startup message as a placeholder setting, as it accepts one in SET.
+const ChangeLogSetting = "dispatch.change_log"
 
 func applySessionSettings(config *pgx.ConnConfig) {
 	for name, value := range sessionSettings {
@@ -472,6 +517,8 @@ func (s *Store) migrateSet(ctx context.Context, load func() ([]pgmigrate.Migrati
 	if s == nil || s.Pool == nil {
 		return fmt.Errorf("migrate: store pool required")
 	}
+	// The runner's transactions, and its lock watch's, are left out of the transaction log.
+	ctx = withoutTransactionWatch(ctx)
 	migrations, err := load()
 	if err != nil {
 		return fmt.Errorf("migrations refused, none applied: %w", err)

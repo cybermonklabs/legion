@@ -97,7 +97,7 @@ func TestTheObjectBatchWaitsForARemovalOnTheIssueRowAndWritesNoNode(t *testing.T
 	seedIdentityIssue(t, database, created, alice)
 	document := insertIdentityDocument(t, database, "alice", created)
 	kind := objectKindOf(t, graphstore.KindArtifact)
-	nodes, err := readObjectNodes(ctx, database, kind.kind, kind.read, kind.start, backfillBatch)
+	nodes, _, _, err := readObjectNodes(ctx, database, kind, kind.start, backfillBatch)
 	if err != nil || len(nodes) != 1 {
 		t.Fatalf("read the document no node marks: %d node(s), %v; want 1", len(nodes), err)
 	}

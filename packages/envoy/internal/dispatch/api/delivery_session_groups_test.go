@@ -312,8 +312,11 @@ func TestAPatchThatChangesNothingKeepsTheLiveViewEqualToTheRead(t *testing.T) {
 	handler, database := newTestHandlerWithStore(t)
 	group := createSessionGroup(t, handler, "Crew", "s1", "s2")
 	path := "/api/v1/delivery/session-groups/" + group.ID
+	// changes counts the group's changes in the log once its outbox is drained, as a live view's hub
+	// drains it before it reads (latestChange).
 	changes := func() int {
 		t.Helper()
+		latestChange(t, database)
 		var count int
 		if err := database.Pool.QueryRow(t.Context(), `select count(*) from delivery_changes where kind = 'session_group'`).Scan(&count); err != nil {
 			t.Fatalf("count session_group changes: %v", err)

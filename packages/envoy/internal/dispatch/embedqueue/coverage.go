@@ -20,9 +20,11 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// coverageStatementRows bounds how many rows one coverage statement changes. Each statement is
-// its own short transaction, so a pass over a large database never holds locks a live write
-// would wait behind for longer than one small statement takes.
+// coverageStatementRows bounds how many keys one coverage statement examines: each step of the
+// pass reads its table one window of this many primary keys a statement (coverStep), and each
+// statement is its own short transaction, so a pass over a large database never holds locks a
+// live write would wait behind for longer than one small statement takes. No later window
+// rescans the prefix examined by earlier windows.
 const coverageStatementRows = 500
 
 // identityRecheckInterval is how long, plus up to a tenth again, Run's coverage loop waits
@@ -41,10 +43,9 @@ const identityRecheckInterval = 10 * time.Minute
 // (windowCoverageKinds) has no statement of that sort at all.
 const issueKind = "issue"
 
-// issueText is an issue's text over issues i: the expression the issue's write-time triggers
-// enqueue, byte for byte - 0073's on issues, as 0140 replaced it, and 0140's on a new version of
-// an issue's primary document, which enqueue issue_embedding_text(new.title,
-// issue_embedding_spec(new.key)).
+// issueText is an issue's text over issues i: the expression its write-time triggers enqueue,
+// byte for byte (0073, 0140, 20261211140312), and the one the queue builds for an issue a new
+// version of its spec owes its text (claimOwedStatement, migration 20261209213003).
 const issueText = `issue_embedding_text(i.title, issue_embedding_spec(i.key))`
 
 // contentHash renders embeddings_enqueue's own content_hash expression (0072, 0118) over the text
@@ -54,12 +55,13 @@ func contentHash(expr string) string {
 	return "encode(sha256(convert_to(" + expr + ", 'UTF8')), 'hex')"
 }
 
-// issueRows is every issue as (id, text, hash, written_at), the shape the two statements that
-// build the issue's rows read an item in (insertMissingIssues, through issueItems, and
-// repairStaleIssues). The coverage counts read an issue's class from its state row
-// (search_coverage_issues), which search_coverage_issue_refresh (migration
-// 20261124011834_search_coverage_counts) computes as main's coverage statement did, building an
-// issue's text only where the inputs it was built from have changed.
+// issueRows renders rows from an issue source named i, under condition of, as (id, text, hash,
+// written_at). The repair's find reads the materialized window itself; changes read only the
+// supplied issue keys. insertMissingIssues filters these rows through issueItems. The coverage
+// counts read an issue's class from its state row (search_coverage_issues), which
+// search_coverage_issue_refresh (migration 20261124011834_search_coverage_counts) computes as
+// main's coverage statement did, building an issue's text only where the inputs it was built from
+// have changed.
 //
 // id and text are the issue's write-time triggers' own expressions, byte for byte (issueText),
 // so a row this pass writes is the row a trigger would have written, and a row a trigger wrote is
@@ -71,15 +73,19 @@ func contentHash(expr string) string {
 // Issues whose text has nothing to embed are kept in: repairStaleIssues needs them, so a row
 // whose issue's text became empty with the trigger off takes that text and the queue settles it,
 // dropping the vector of the text the item no longer holds.
-var issueRows = `select s.id, s.text, ` + contentHash("s.text") + ` as hash, s.written_at
-	from (select i.key as id, ` + issueText + ` as text, i.created_at as written_at from issues i) s`
+func issueRows(from, of string) string {
+	return `select s.id, s.text, ` + contentHash("s.text") + ` as hash, s.written_at
+	from (select i.key as id, ` + issueText + ` as text, i.created_at as written_at from ` + from + ` where ` + of + `) s`
+}
 
-// issueItems is the issues worth a vector: those whose text has something to embed (not
-// nothingToEmbed, which is the empty string or white space alone). An item with nothing to embed
-// is not covered, since it matches nothing by meaning, so insertMissingIssues gives it no row
-// and the queue settles the row it already holds with no vector. The coverage counts apply the
+// issueItems is issueRows of the issues worth a vector: those whose text has something to embed
+// (not nothingToEmbed, which is the empty string or white space alone). An item with nothing to
+// embed is not covered, since it matches nothing by meaning, so insertMissingIssues gives it no
+// row and the queue settles the row it already holds with no vector. The coverage counts apply the
 // same test their own way (search_coverage_issue_refresh's has_text).
-var issueItems = issueRows + " where not " + nothingToEmbed("s.text")
+func issueItems(of string) string {
+	return issueRows("issues i", of) + " where not " + nothingToEmbed("s.text")
+}
 
 // windowCoverageKinds is every kind whose rows the writers of windows own: one row per window
 // of a document's, a comment's, a message's blocks or of an ask's parts (INFRA-370). Migration
@@ -100,48 +106,20 @@ func WindowCoverageKinds() []string { return slices.Clone(windowCoverageKinds) }
 // windowItems is the test a row of embeddings meets to be an item of a window kind the report
 // counts: a row of a window kind (windowCoverageKinds), since a window exists only while the
 // write that made it says so, whose text has something to embed (somethingToEmbed).
-// windowEmbedded and windowUnembedded split those rows in two halves, each the other's negation
-// over them (content_hash is NOT NULL): embedded at the row's current text, and not.
-//
-// The kind is tested by a regex that matches the window kinds alone, anchored at both ends, and
-// not by kind in (...), so that the two window indexes are the only indexes of embeddings that
-// can read a window row (planCoverage). The planner reads kind in (...) as kind = any(...), and
-// since both halves begin with it, it takes it out of their OR as a condition of its own: one
-// that a btree on kind reads (embeddings_pkey, embeddings_kind_project, embeddings_window_owner),
-// and one that proves the predicate of each partial index on a list of kinds holding the window
-// kinds (embeddings_kind_project's five, embeddings_window_owner's four). Each of those indexes
-// was then a way to read the arm, with the blank test's regex as a filter over every window's
-// text, and the planner chose among them by its estimates. A btree reads a regex only through
-// the fixed prefix every match begins with, and these kinds share no first character, so the
-// pattern has none; and the planner proves an index's predicate from a regex only where that
-// predicate holds the same regex. A kind list whose kinds shared a prefix, or a single kind, could
-// give a btree on kind a range to read again.
-//
-// Each half is, word for word, the predicate of the index that half is read through (migrations
-// 20261124011835_embeddings_window_unembedded_since and
-// 20261124011836_embeddings_window_embedded_since, which replaced the earlier two window indexes
-// with the same predicates): the planner proves a predicate by comparing parsed expressions, so
-// the kind's regex there is this one too. The recount's window statement (windowClasses) ORs the
-// two as its WHERE, so the planner proves that the two indexes together hold every row it
-// selects, reads it through a BitmapOr of both, and leaves those conditions to them: the bitmap
-// heap scan over that BitmapOr visits each heap page holding window rows once and keeps the
-// regexes to its recheck, which an exact bitmap never runs, so the statement tests no window's
-// text (planCoverage says why that is the plan in every state of the table). The report's probes
-// of the oldest lacking window (coverageRead) each name one half, so each reads the first entry of
-// that half's index. The columns are named bare, as an index predicate names them. A change to the
-// kinds, either regex or either half is a change to those indexes too, and owes a migration that
-// builds them again with it; without one the answers stay right and both statements read
-// embeddings by a scan that tests every window's text again, the one path to the window rows left.
+// windowEmbedded and windowUnembedded split those rows into current-text and other rows.
+// Each half is word for word the predicate of the partial index the report probes (migrations
+// 20261124011835 and 20261124011836). Keep the anchored kind regex: unlike a kind list it gives
+// no other btree an access condition and proves no other partial index's predicate. The report
+// reads the oldest lacking row from each half by its equality keys and pending_since order.
+// The bounded recount instead reads primary-key ranges (windowPartStatement); it does not use
+// these predicates to choose a full-table access path.
+// A change to either predicate needs matching replacement indexes, or the report must scan and
+// filter text instead of probing the first entry of each half.
 var (
 	windowItems      = "kind ~ '^(" + strings.Join(windowCoverageKinds, "|") + ")$' and " + somethingToEmbed("text_snapshot")
 	windowEmbedded   = windowItems + " and embedding is not null and embedded_hash = content_hash"
 	windowUnembedded = windowItems + " and (embedding is null or embedded_hash is distinct from content_hash)"
 )
-
-// windowKindArray is windowCoverageKinds as a text[] literal, for the recount's window statement
-// (windowClasses), which groups its rows by a kind's position in it and names each kind from its
-// position.
-var windowKindArray = "'{" + strings.Join(windowCoverageKinds, ",") + "}'::text[]"
 
 // issueSourceFrom is every issue (issues i) beside what its source (issueSource) is computed from
 // and compared with, for the step that records sources (recordIssueSources) and for the recount's
@@ -163,7 +141,11 @@ var windowKindArray = "'{" + strings.Join(windowCoverageKinds, ",") + "}'::text[
 // again, word for word, and TestTheRefreshAndTheRecountRenderAnIssuesInputsAlike holds the two
 // renderings equal. Were they to differ no count would be wrong, but every refresh would build and
 // hash its issue's text and every recount would find every issue stale.
-const issueSourceFrom = `issues i
+const issueSourceFrom = `issues i` + issueSourceJoins
+
+// issueSourceJoins supplies the same source inputs to an issues scan or a materialized issue
+// window named i. Reading the window directly avoids another scan of the issues table.
+const issueSourceJoins = `
 	left join lateral (
 		select v.id, v.xmin
 		from artifact_versions v
@@ -194,58 +176,178 @@ const issueSource = `coalesce(spec.id::text, '-') || ':' || coalesce(spec.xmin::
 // would store it (contentHash): what the record step checks a row's content_hash against.
 var issueTextHash = contentHash(issueText)
 
-// insertMissingIssues adds a pending row for up to $2 issues ($1::text is issueKind) that have
-// none, exactly as the trigger's embeddings_enqueue would insert it. ON CONFLICT DO NOTHING,
-// never DO UPDATE: a row a trigger inserts between this statement's read and its insert holds
-// text at least as fresh as what this statement read, and DO UPDATE would revert it to the older
-// text.
+// coverStatement is one step of the coverage pass: what it changes among the rows of one table,
+// read one window of at most coverageStatementRows primary keys a statement, in key order, from
+// the first key to the last, the window after the last key the window before it examined. A
+// window that held fewer keys than it could ends the walk. The walk examines every key of the
+// table once a run, whatever the step changes or finds owed: a statement limited to the rows it
+// changes would read again, in each statement, every key the statements before it had read and
+// left as they stand, growing with the square of the rows the step leaves (coverStep).
+//
+// find reads one window. Its parameters are the first findArgs of the step's own (coverStep.args),
+// then the window's size (coverStep.rows), its lower key and whether it is first.
+// It answers one row (coverFind): the last key of the window, null for an empty one, how many keys
+// it holds, and the keys of it the step owes a change, in key order, each with the content_hash
+// it was found at (seen, null where change takes none) and a vector flag used to size changes.
+//
+// change tests again what made each key owed. Its parameters are all of the step's own, then the
+// keys and, where seen, their original content_hash values. A change that keeps vectors weighs
+// the rows before updating them (retainedVectorChange). It also takes statementInserts and
+// hnswInserts(kind), and returns the number changed and the first key past that insert budget.
+// The next change resumes at that key, using the same original hashes. This weighs each row's
+// vector as the change reads it, and its update checks it again on the row's newest version, not
+// the find's: a worker may commit a vector between find and change, or during the change.
+// A change that clears vectors, or writes no embeddings, takes the window's keys in one statement.
+type coverStatement struct {
+	find     string
+	findArgs int
+	change   string
+	seen     bool
+	// keepsVectors is whether a row change writes still holds its vector.
+	keepsVectors bool
+}
+
+// coverFind renders a coverStatement's find from its window, a select of the window's rows named
+// key in key order, which the statement materializes as win, so it reads each key once and no more
+// of them than the window holds, and owed, a select over win of the keys the step owes a change,
+// as (key, seen, vector).
+func coverFind(window, owed string) string {
+	return `
+	with win as materialized (` + window + `),
+	owed as (` + owed + `)
+	select (select w.key from win w order by w.key desc limit 1), (select count(*) from win),
+	       array(select o.key from owed o order by o.key),
+	       array(select o.seen from owed o order by o.key),
+	       array(select o.vector from owed o order by o.key)`
+}
+
+// embeddingsWindow is a find over a kind's rows of embeddings ($1), in primary-key order, at most
+// limit keys after after, or from after inclusively in the first window. The explicit lower bound
+// remains an index condition in a generic plan; the residual excludes at most the cursor's row.
+func embeddingsWindow(owes, limit, after, first string) string {
+	return coverFind(`
+		select id as key, `+owes+` as owes, embedding is not null as vector
+		from embeddings
+		where kind = $1 and id >= `+after+` and (id > `+after+` or `+first+`)
+		order by id
+		limit `+limit, `
+		select key, null::text as seen, vector from win where owes`)
+}
+
+// issuesWindow reads issue keys and the inputs the repair and recorder need, with the same
+// primary-key lower-bound rule as embeddingsWindow.
+func issuesWindow(limit, after, first string) string {
+	return `select i.key, i.title, i.created_at from issues i
+		where i.key >= ` + after + ` and (i.key > ` + after + ` or ` + first + `)
+		order by i.key limit ` + limit
+}
+
+// retainedVectorChange renders a change that keeps vectors. candidates selects the rows to change,
+// as (kind, id, vector, ...) in id order; budget and weight are the parameters for statementInserts
+// and hnswInserts(kind). The update's SET and any additional predicate use the weighed row w. A
+// row beyond the budget is not changed; the result returns its first key so the next statement
+// resumes there. The update changes a row only where its newest version holds a vector only if
+// the weighed one did (w.vector or e.embedding is null): under READ COMMITTED an update that meets
+// a row committed after the statement's snapshot checks its WHERE again against that newest
+// version, so a row a worker gave a vector after the snapshot, which the budget did not weigh, is
+// left for the next pass. A candidates select that locks its rows (for update skip locked) reads
+// their newest versions already; rows it skips are left for the next pass. Never replaces a
+// repair's original seen hash.
+func retainedVectorChange(candidates, set, guard, budget, weight string) string {
+	return `
+	with candidates as materialized (` + candidates + `),
+	weighed as materialized (
+		select candidates.*, sum(case when vector then ` + weight + ` else 0 end) over (order by id) as inserts
+		from candidates
+	),
+	changed as (
+		update embeddings e set ` + set + `
+		from weighed w
+		where e.kind = w.kind and e.id = w.id and w.inserts <= ` + budget + ` and (w.vector or e.embedding is null)` + guard + `
+		returning 1
+	)
+	select (select count(*) from changed),
+	       (select id from weighed where inserts > ` + budget + ` order by id limit 1)`
+}
+
+// insertMissingIssues adds a pending row for each issue ($1::text is issueKind) of the window that
+// has none, exactly as the trigger's embeddings_enqueue would insert it. The find reads which of
+// the window's issues have no row; the insert builds the text of those alone, and gives a row to
+// each whose text has something to embed (issueItems). ON CONFLICT DO NOTHING, never DO UPDATE: a
+// row a trigger inserts between the find and the insert holds text at least as fresh as what the
+// insert read, and DO UPDATE would revert it to the older text.
 //
 // project_key is the issue's own, read through embeddings_owner_project_key (migration
 // 20261109120000) - the expression embeddings_enqueue itself writes, so this insert is still
 // byte for byte the row the trigger would have made. It is the one insert into embeddings that
 // does not go through one of the two enqueue functions, and a row it left unlabelled would be
 // returned by no project-scoped meaning search (api/search.go).
-var insertMissingIssues = `
+var insertMissingIssues = coverStatement{
+	find: coverFind(issuesWindow("$2", "$3", "$4"), `
+		select w.key, null::text as seen, false as vector from win w
+		where not exists (select 1 from embeddings e where e.kind = $1::text and e.id = w.key)`),
+	findArgs: 1,
+	change: `
 	insert into embeddings (kind, id, text_snapshot, content_hash, project_key)
 	select $1::text, item.id, item.text, item.hash, embeddings_owner_project_key($1::text, item.id)
-	from (` + issueItems + `) item
+	from (` + issueItems(`i.key = any($2::text[])`) + `) item
 	where not exists (select 1 from embeddings e where e.kind = $1::text and e.id = item.id)
-	limit $2
-	on conflict (kind, id) do nothing`
+	on conflict (kind, id) do nothing`,
+}
 
-// repairStaleIssues points up to $2 issue rows whose content_hash is not the hash of the issue's
-// current text (text changed with the trigger off, as a restore or replication does) at that
-// text, starting the row's wait and attempts again as embeddings_enqueue does on a text change;
-// a text with nothing to embed is repaired too, and scanPending then settles the row.
-// It is a compare-and-swap: the stale CTE captures each row's content_hash as seen, and the
-// update writes only where the row still holds seen. Under READ COMMITTED an update that finds
-// its row changed since the statement's snapshot re-checks its WHERE against the newest version,
-// so a trigger write committing after the read makes the update skip that row, keeping the
-// trigger's text, hash, claim and counters. The CTE takes no row lock (FOR UPDATE would re-read
-// the newest version into seen and defeat the check).
-var repairStaleIssues = `
-	with stale as (
-		select e.kind, e.id, e.content_hash as seen, item.text, item.hash
-		from (` + issueRows + `) item
+// repairStaleIssues points each issue row of the window whose content_hash is not the hash of the
+// issue's current text (text changed with the trigger off, as a restore or replication does) at
+// that text, starting the row's wait and attempts again as embeddings_enqueue does on a text
+// change; a text with nothing to embed is repaired too, and scanPending then settles the row.
+// It is a compare-and-swap: the find captures each stale row's content_hash as seen, and the
+// update writes only where the row still holds seen and is still stale. Under READ COMMITTED an
+// update that finds its row changed since the statement's snapshot re-checks its WHERE against the
+// newest version, so a trigger write committing after the find or the update's read makes the
+// update skip that row, keeping the trigger's text, hash, claim and counters. It never replaces
+// seen with the newest row's hash. A repaired row keeps its vector, weighed within the statement's
+// HNSW insert budget (retainedVectorChange).
+//
+// The change takes no row lock but its update's own, FOR NO KEY UPDATE, since it changes no key
+// column of embeddings, and it locks no issue: its select reads the issues' titles, and a
+// statement that reads issues, artifacts or projects takes no row lock at all outside the owner
+// lock's own code (api's TestNoForUpdateOnOwnerTables). The rows it must keep stable are the
+// embeddings rows it writes, from its weighing to its write: their content_hash, the swap's
+// guard, and whether they hold a vector, the budget's weight. Its update reads both again on the
+// newest version of each row (the guard and retainedVectorChange's vector test), so a row a
+// commit changed since the snapshot is skipped rather than written past either, and the issue
+// rows it reads need no lock, since a write of an issue's text with its trigger on rewrites the
+// row's content_hash, and one with its trigger off is the next pass's to repair.
+var repairStaleIssues = coverStatement{
+	find: coverFind(issuesWindow("$2", "$3", "$4"), `
+		select e.id as key, e.content_hash as seen, e.embedding is not null as vector
+		from (`+issueRows("win i", "true")+`) item
 		join embeddings e on e.kind = $1::text and e.id = item.id
-		where e.content_hash <> item.hash
-		limit $2
-	)
-	update embeddings e
-	set text_snapshot = stale.text, content_hash = stale.hash, attempt_count = 0,
-	    confirmed_failures = 0, dead = false, dead_model = null, next_attempt_at = now(),
-	    pending_since = now()
-	from stale
-	where e.kind = stale.kind and e.id = stale.id and e.content_hash = stale.seen`
+		where e.content_hash <> item.hash`),
+	findArgs: 1,
+	change: retainedVectorChange(`
+		select e.kind, e.id, found.seen, item.text, item.hash, e.embedding is not null as vector
+		from unnest($2::text[], $3::text[]) as found (id, seen)
+		join (`+issueRows("issues i", `i.key = any($2::text[])`)+`) item on item.id = found.id
+		join embeddings e on e.kind = $1::text and e.id = found.id
+		where e.content_hash = found.seen and e.content_hash <> item.hash
+		order by e.id`, `
+		text_snapshot = w.text, content_hash = w.hash, attempt_count = 0,
+		confirmed_failures = 0, dead = false, dead_model = null, next_attempt_at = now(),
+		pending_since = now()`, ` and e.content_hash = w.seen`, "$4", "$5"),
+	seen:         true,
+	keepsVectors: true,
+}
 
-// recordIssueSources records the source (issueSource) of up to $1 issues whose current source is
-// not the one recorded, or that have none recorded, and whose embeddings row holds the issue's
-// current text (its content_hash is issueTextHash), into embedding_issue_sources, so the refresh of
-// an issue's state row (search_coverage_issue_refresh) reads those issues' hashes from their rows.
-// An issue with no row, or whose row's text is stale, is not recorded, and the refresh builds and
-// hashes its text: repairStaleIssues points a stale row at the current text, and the next run
-// records it. The source and the hash are the very strings the refresh uses, so what this records
-// is what the refresh compares.
+// recordIssueSources records the source (issueSource) of each issue of the window whose current
+// source is not the one recorded, or that has none recorded, and whose embeddings row holds the
+// issue's current text (its content_hash is issueTextHash), into embedding_issue_sources, so the
+// refresh of an issue's state row (search_coverage_issue_refresh) reads those issues' hashes from
+// their rows. An issue with no row, or whose row's text is stale, is not recorded, and the refresh
+// builds and hashes its text: repairStaleIssues points a stale row at the current text, and the
+// next run records it. The source and the hash are the very strings the refresh uses, so what this
+// records is what the refresh compares. The find reads which of the window's issues hold a row
+// and a source not recorded, from their inputs alone; the insert builds and hashes the text of
+// those alone.
 //
 // The hash is compared inside a CASE that asks first whether the recorded source differs, so the
 // text of an issue whose source is already recorded is neither built nor hashed. Written as a
@@ -265,21 +367,26 @@ var repairStaleIssues = `
 // this statement's snapshot leaves a source that no longer matches the inputs the refresh reads,
 // and the refresh falls back to the hash: a recorded source is never trusted beyond the inputs it
 // names. Two runs recording one issue at once write the same source, and the DO UPDATE's WHERE
-// makes the second write nothing, so a run that finds only what another run recorded changes
-// nothing and ends (recordSources).
-var recordIssueSources = `
+// makes the second write nothing.
+var recordIssueSources = coverStatement{
+	find: coverFind(issuesWindow("$1", "$2", "$3"), `
+		select i.key, null::text as seen, false as vector
+		from win i `+issueSourceJoins+`
+		where e.content_hash is not null and r.source is distinct from (`+issueSource+`)`),
+	change: `
 	insert into embedding_issue_sources (key, source)
 	select i.key, ` + issueSource + `
 	from ` + issueSourceFrom + `
-	where e.content_hash is not null
+	where i.key = any($1::text[])
+	  and e.content_hash is not null
 	  and case when r.source is distinct from (` + issueSource + `) then e.content_hash = ` + issueTextHash + ` else false end
-	limit $1
 	on conflict (key) do update set source = excluded.source
-	where embedding_issue_sources.source is distinct from excluded.source`
+	where embedding_issue_sources.source is distinct from excluded.source`,
+}
 
-// dropForeignVectors takes up to $3 of the kind's rows holding a vector another identity made
-// ($2 is the configured one) out of the HNSW index's rows: search compares a stored vector only
-// with a query vector of its own identity, and leaving foreign vectors in the index would cost
+// dropForeignVectors takes each of the window's rows of the kind holding a vector another identity
+// made ($2 is the configured one) out of the HNSW index's rows: search compares a stored vector
+// only with a query vector of its own identity, and leaving foreign vectors in the index would cost
 // filtered search recall. Every row of the kind, not only the ones this pass builds, so no foreign
 // vector survives anywhere. A row embedded at its current text (embedded_hash = content_hash) has
 // no claim on it, so it becomes pending now with fresh attempts; a row already pending keeps its
@@ -288,12 +395,14 @@ var recordIssueSources = `
 // while the configured identity is the active one (embedderActive), so two processes configured
 // differently never drop each other's vectors in turn, and only once the configured embedder has
 // answered (decideIdentitySteps): a vector dropped for an embedder that cannot embed leaves its
-// item with no vector at all.
-const dropForeignVectors = `
+// item with no vector at all. The row it writes holds no vector, so no HNSW index takes it again.
+var dropForeignVectors = coverStatement{
+	find:     embeddingsWindow("embedding is not null and model is distinct from $2", "$3", "$4", "$5"),
+	findArgs: 2,
+	change: `
 	with picked as (
 		select kind, id from embeddings
-		where kind = $1 and embedding is not null and model is distinct from $2
-		limit $3
+		where kind = $1 and id = any($3::text[]) and embedding is not null and model is distinct from $2
 		for update skip locked
 	)
 	update embeddings e
@@ -303,46 +412,52 @@ const dropForeignVectors = `
 	    next_attempt_at = case when e.embedded_hash = e.content_hash then now() else e.next_attempt_at end,
 	    pending_since = case when e.embedded_hash = e.content_hash then now() else e.pending_since end
 	from picked
-	where e.kind = picked.kind and e.id = picked.id`
+	where e.kind = picked.kind and e.id = picked.id`,
+}
 
-// readmitForeignDead gives up to $3 of the kind's rows confirmed dead under another identity ($2
-// is the configured one; 0118 recorded embed.BedrockModel for every row dead before it, and only a
-// row the release before 0118 confirmed dead during the roll records none) this identity's
-// attempts, once: the content failed against another model or place, which says nothing about this
-// one. A row that dies again records the configured identity (retryRows) and is not re-admitted
-// again. Like dropForeignVectors, Cover runs it only while the configured identity is active and
-// once the configured embedder has answered: attempts against an embedder that cannot embed would
-// only fail.
-const readmitForeignDead = `
+// readmitForeignDead gives each of the window's rows of the kind confirmed dead under another
+// identity ($2 is the configured one; 0118 recorded embed.BedrockModel for every row dead before
+// it, and only a row the release before 0118 confirmed dead during the roll records none) this
+// identity's attempts, once: the content failed against another model or place, which says nothing
+// about this one. A row that dies again records the configured identity (retryRows) and is not
+// re-admitted again. Like dropForeignVectors, Cover runs it only while the configured identity is
+// active and once the configured embedder has answered: attempts against an embedder that cannot
+// embed would only fail. SKIP LOCKED leaves a row a write is changing to the next pass. A dead row
+// can still hold the vector of an earlier text, which the re-admission keeps (keepsVectors).
+var readmitForeignDead = coverStatement{
+	find:     embeddingsWindow("dead and dead_model is distinct from $2", "$3", "$4", "$5"),
+	findArgs: 2,
+	change: retainedVectorChange(`
+		select kind, id, embedding is not null as vector from embeddings
+		where kind = $1 and id = any($3::text[]) and dead and dead_model is distinct from $2
+		order by id
+		for update skip locked`, `
+		dead = false, confirmed_failures = 0, attempt_count = 0, next_attempt_at = now(),
+		pending_since = now(), dead_model = null`, "", "$4", "$5"),
+	keepsVectors: true,
+}
+
+// settleDeadNothingToEmbed settles each of the window's dead rows of the kind whose text has
+// nothing to embed ($2 is the configured identity) as scanPending settles a pending one, which a
+// dead row never reaches: such a row died from a model service refusing its text (Azure AI Foundry
+// answers HTTP 500 to an empty input) before the queue settled these, and it needs no vector. SKIP
+// LOCKED leaves a row a write is changing to the next pass; a row the write gives text to embed
+// matches no longer, its trigger having made it alive and pending. Settling clears the vector, so
+// no HNSW index takes the row again.
+var settleDeadNothingToEmbed = coverStatement{
+	find:     embeddingsWindow("dead and "+nothingToEmbed("text_snapshot"), "$2", "$3", "$4"),
+	findArgs: 1,
+	change: `
 	with picked as (
 		select kind, id from embeddings
-		where kind = $1 and dead and dead_model is distinct from $2
-		limit $3
-		for update skip locked
-	)
-	update embeddings e
-	set dead = false, confirmed_failures = 0, attempt_count = 0, next_attempt_at = now(),
-	    pending_since = now(), dead_model = null
-	from picked
-	where e.kind = picked.kind and e.id = picked.id`
-
-// settleDeadNothingToEmbed settles up to $3 of the kind's dead rows whose text has nothing to
-// embed ($2 is the configured identity) as scanPending settles a pending one, which a dead row
-// never reaches: such a row died from a model service refusing its text (Azure AI Foundry answers
-// HTTP 500 to an empty input) before the queue settled these, and it needs no vector. SKIP LOCKED
-// leaves a row a write is changing to the next pass; a row the write gives text to embed matches
-// no longer, its trigger having made it alive and pending.
-var settleDeadNothingToEmbed = `
-	with picked as (
-		select kind, id from embeddings
-		where kind = $1 and dead and ` + nothingToEmbed("text_snapshot") + `
-		limit $3
+		where kind = $1 and id = any($3::text[]) and dead and ` + nothingToEmbed("text_snapshot") + `
 		for update skip locked
 	)
 	update embeddings e
 	set ` + settledNothingToEmbed("$2") + `
 	from picked
-	where e.kind = picked.kind and e.id = picked.id`
+	where e.kind = picked.kind and e.id = picked.id`,
+}
 
 // foreignRows tells whether any row of the covered kinds (coverageKinds) holds what
 // dropForeignVectors or readmitForeignDead would change for the configured identity ($1): a vector
@@ -414,38 +529,165 @@ var coverageKinds = append([]string{issueKind}, windowCoverageKinds...)
 // under any plan; foreignRows says why the kinds are no parameter there.
 var coverageKindsIn = "kind in ('" + strings.Join(coverageKinds, "', '") + "')"
 
-// coverStep is one statement of the coverage pass, run until it changes nothing.
+// coverStep is one step of the coverage pass over one kind: its statement, its own arguments, the
+// window's size (coverageStatementRows), and the counter what it changes adds to.
 type coverStep struct {
-	changed *int64
-	sql     string
-	args    []any
+	changed   *int64
+	statement coverStatement
+	args      []any
+	rows      int
 }
 
-// run executes step until a statement changes nothing, adding what each changed to its counter
-// and waking Run's scan loop after each statement that changed rows (Deps.signalEnqueued): the
-// pass writes embeddings directly, so no notification announces what it made pending.
+// querier is what the pass's statements run on: the store's pool, or a transaction or connection a
+// test holds open around a step or writes its seed rows through.
+type querier interface {
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+// run walks step over every key of its table on the store's pool (walk), waking Run's scan loop
+// after each statement that changed rows (Deps.signalEnqueued): the pass writes embeddings
+// directly, so no notification announces what it made pending.
 func (step coverStep) run(ctx context.Context, deps Deps, kind string) error {
+	return step.walk(ctx, deps.Store.Pool, deps.signalEnqueued, kind)
+}
+
+// walk reads step's table through q one window a statement, from its first key to its last
+// (coverStatement), and changes what each window owes, in key order, adding what each change
+// statement changed to step's counter and calling changed after each statement that changed rows.
+// The next window starts after the last key the window before it examined, whatever that window
+// owed or changed, and a window that held fewer keys than its size ends the walk, so each key is
+// read once a walk. A row a change skips (SKIP LOCKED), or finds no longer owed, is left to the
+// next pass. Each statement, a window's read and each of its changes, runs within statementBound,
+// the queue's work bound for one statement of its own.
+func (step coverStep) walk(ctx context.Context, q querier, changed func(), kind string) error {
+	own, limit := step.args, step.rows
+	var after *string
 	for {
-		tag, err := deps.Store.Pool.Exec(ctx, step.sql, step.args...)
+		window, err := step.statement.read(ctx, q, own, limit, after)
 		if err != nil {
 			return fmt.Errorf("coverage pass: %s: %w", kind, err)
 		}
-		if tag.RowsAffected() == 0 {
+		for start := 0; start < len(window.keys); {
+			end := len(window.keys)
+			if step.statement.keepsVectors {
+				end = window.changeEnd(start, kind)
+			}
+			n, cut, err := step.statement.apply(ctx, q, own, kind, window, start, end)
+			if err != nil {
+				return fmt.Errorf("coverage pass: %s: %w", kind, err)
+			}
+			if n > 0 {
+				*step.changed += n
+				changed()
+			}
+			if cut == nil {
+				start = end
+				continue
+			}
+			next := slices.Index(window.keys, *cut)
+			if next <= start || next >= end {
+				return fmt.Errorf("coverage pass: %s: change made no progress from %q (cut %q)", kind, window.keys[start], *cut)
+			}
+			start = next
+		}
+		if window.reached == nil || window.examined < int64(limit) {
 			return nil
 		}
-		*step.changed += tag.RowsAffected()
-		deps.signalEnqueued()
+		after = window.reached
 	}
 }
 
-// recordSources runs recordIssueSources over database as a coverStep, until a statement records
-// nothing, adding what each recorded to recorded, but with no wake of Run's scan loop: it runs on
-// Deps holding the store alone, whose nil enqueued signals nothing (Deps.signalEnqueued). The
-// step writes no row of embeddings, so it leaves nothing pending, and a wake would only make the
-// scan loop scan again for nothing - a statement an idle Run is held to never making
+// coverWindow is what one read of a step's window answered (coverStatement's find): the last key
+// it examined, nil for an empty window, how many keys it examined, and the keys of it the step
+// owes a change in key order, each with the content_hash it was found at (nil where the change
+// takes none) and a vector flag used only to size the keys sent to a change.
+type coverWindow struct {
+	reached  *string
+	examined int64
+	keys     []string
+	seen     []*string
+	vectors  []bool
+}
+
+// read reads at most limit keys following after, or from the beginning when after is nil.
+// An explicit first-window flag includes even an empty primary key once, without weakening the
+// index's lower bound on subsequent windows.
+func (s coverStatement) read(ctx context.Context, q querier, own []any, limit int, after *string) (coverWindow, error) {
+	ctx, cancel := context.WithTimeout(ctx, statementBound)
+	defer cancel()
+	lower := ""
+	if after != nil {
+		lower = *after
+	}
+	args := make([]any, s.findArgs, s.findArgs+3)
+	copy(args, own[:s.findArgs])
+	args = append(args, limit, lower, after == nil)
+	var window coverWindow
+	if err := q.QueryRow(ctx, s.find, args...).Scan(&window.reached, &window.examined, &window.keys, &window.seen, &window.vectors); err != nil {
+		return coverWindow{}, fmt.Errorf("read the window after %q: %w", lower, err)
+	}
+	if len(window.seen) != len(window.keys) || len(window.vectors) != len(window.keys) {
+		return coverWindow{}, fmt.Errorf("read the window after %q: %d keys, %d hashes and %d vector flags", lower, len(window.keys), len(window.seen), len(window.vectors))
+	}
+	return window, nil
+}
+
+// changeEnd sizes a change using the find's vector flags, so a normal change takes only the rows
+// it can update within the HNSW insert budget. These flags are hints: retainedVectorChange checks
+// the budget again on the rows it reads, in case a worker has committed a vector since the find.
+func (window coverWindow) changeEnd(start int, kind string) int {
+	inserts := 0
+	for i := start; i < len(window.keys); i++ {
+		if !window.vectors[i] {
+			continue
+		}
+		inserts += hnswInserts(kind)
+		if inserts > statementInserts {
+			return i
+		}
+	}
+	return len(window.keys)
+}
+
+// apply changes the owed keys of window in [start, end), within statementBound. A change that
+// keeps vectors returns its changed count and the first key past its HNSW insert budget, if any
+// (retainedVectorChange). Any other change consumes all the given keys.
+func (s coverStatement) apply(ctx context.Context, q querier, own []any, kind string, window coverWindow, start, end int) (int64, *string, error) {
+	ctx, cancel := context.WithTimeout(ctx, statementBound)
+	defer cancel()
+	// The largest change has four additional arguments: keys, hashes, budget and weight.
+	args := make([]any, len(own), len(own)+4)
+	copy(args, own)
+	args = append(args, window.keys[start:end])
+	if s.seen {
+		args = append(args, window.seen[start:end])
+	}
+	var n int64
+	var cut *string
+	var err error
+	if s.keepsVectors {
+		args = append(args, statementInserts, hnswInserts(kind))
+		err = q.QueryRow(ctx, s.change, args...).Scan(&n, &cut)
+	} else {
+		var tag pgconn.CommandTag
+		tag, err = q.Exec(ctx, s.change, args...)
+		n = tag.RowsAffected()
+	}
+	if err != nil {
+		return 0, nil, fmt.Errorf("change %d keys from %q: %w", end-start, window.keys[start], err)
+	}
+	return n, cut, nil
+}
+
+// recordSources runs recordIssueSources over database as a coverStep, over every issue, adding
+// what each statement recorded to recorded, but with no wake of Run's scan loop: it runs on Deps
+// holding the store alone, whose nil enqueued signals nothing (Deps.signalEnqueued). The step
+// writes no row of embeddings, so it leaves nothing pending, and a wake would only make the scan
+// loop scan again for nothing - a statement an idle Run is held to never making
 // (TestRunMakesNoStatementOnceItsBootDrainAndPassAreDone).
 func recordSources(ctx context.Context, database *store.Store, recorded *int64) error {
-	return coverStep{recorded, recordIssueSources, []any{coverageStatementRows}}.run(ctx, Deps{Store: database}, issueKind)
+	return coverStep{recorded, recordIssueSources, nil, coverageStatementRows}.run(ctx, Deps{Store: database}, issueKind)
 }
 
 // foreignRowsExist reports whether any row of the covered kinds (coverageKinds) carries an
@@ -541,8 +783,8 @@ func runIdentitySteps(ctx context.Context, deps Deps, identity string) (identity
 	}
 	for _, kind := range coverageKinds {
 		for _, step := range []coverStep{
-			{&result.dropped, dropForeignVectors, []any{kind, identity, coverageStatementRows}},
-			{&result.readmitted, readmitForeignDead, []any{kind, identity, coverageStatementRows}},
+			{&result.dropped, dropForeignVectors, []any{kind, identity}, coverageStatementRows},
+			{&result.readmitted, readmitForeignDead, []any{kind, identity}, coverageStatementRows},
 		} {
 			if err := step.run(ctx, deps, kind); err != nil {
 				return identityRun{}, err
@@ -566,12 +808,13 @@ func runIdentitySteps(ctx context.Context, deps Deps, identity string) (identity
 // fails nothing: the steps before it are done, and a pass that failed on its report alone would
 // be run again whole every identityRecheckInterval for as long as the report failed
 // (runCoverage).
-// Every step is a statement of at most coverageStatementRows rows in its own short transaction,
-// repeated until one changes nothing, and each is idempotent and safe beside a live write and
-// beside another process's pass, so it takes no lease: every envoy-dispatch process runs it, as
-// both do at boot during a rolling deploy, and a lease would let an old-configuration process's
-// pass stand in for the new one's. Two processes configured with different embedders, as during
-// a release that changes the embedder, do not drop each other's vectors in turn: only the process
+// Every step reads its table one window of coverageStatementRows keys a statement and changes what
+// each window owes in short statements of its own (coverStep), and each is idempotent and safe
+// beside a live write and beside another process's pass, so it takes no lease: every
+// envoy-dispatch process runs it, as both do at boot during a rolling deploy, and a lease would
+// let an old-configuration process's pass stand in for the new one's. Two processes configured
+// with different embedders, as during a release that changes the embedder, do not drop each other's
+// vectors in turn: only the process
 // whose identity is active runs the two identity steps, over any kind, and the other sends no
 // canary and drops nothing (activeIdentity says which identity is active, and when that changes).
 //
@@ -592,14 +835,14 @@ func coverPass(ctx context.Context, deps Deps) (identityRun, error) {
 	// builds (issueKind) takes the other three steps, since no statement here may invent a
 	// window.
 	for _, kind := range coverageKinds {
-		step := coverStep{&settled, settleDeadNothingToEmbed, []any{kind, identity, coverageStatementRows}}
+		step := coverStep{&settled, settleDeadNothingToEmbed, []any{kind, identity}, coverageStatementRows}
 		if err := step.run(ctx, deps, kind); err != nil {
 			return identityRun{}, err
 		}
 	}
 	for _, step := range []coverStep{
-		{&added, insertMissingIssues, []any{issueKind, coverageStatementRows}},
-		{&repaired, repairStaleIssues, []any{issueKind, coverageStatementRows}},
+		{&added, insertMissingIssues, []any{issueKind}, coverageStatementRows},
+		{&repaired, repairStaleIssues, []any{issueKind}, coverageStatementRows},
 	} {
 		if err := step.run(ctx, deps, issueKind); err != nil {
 			return identityRun{}, err
@@ -686,14 +929,14 @@ func recheckCoverage(ctx context.Context, deps Deps) (identityRun, error) {
 // where recording them only at boot would let that cost grow for as long as the process lives.
 //
 // What that costs, while there is nothing to do, is activeIdentity's reads - the one
-// embedder_active row and the live server processes - and two statements more: foreignRows, six
+// embedder_active row and the live server processes - and more statements: foreignRows, six
 // probes that each read one descent of an index of embeddings, whatever the covered kinds hold,
-// and recordIssueSources, which reads every issue's inputs (the latest primary version's id and
-// xmin, never its markdown) and its recorded source, and builds and hashes the text only of an
-// issue whose inputs are not the recorded ones: with nothing to do, none (about 5 ms over 335
-// issues on a test Postgres, where hashing every issue's text took 150 ms). A run that finds a
-// row of another identity pays two statements per kind on top, each repeated until it changes
-// nothing, and only while such rows remain and this process's embedder holds the active identity.
+// and recordIssueSources, a read of each window of coverageStatementRows issues' inputs (the
+// latest primary version's id and xmin, never its markdown) and their recorded sources, and an
+// insert that builds and hashes the text only of an issue whose inputs are not the recorded ones:
+// with nothing to do, none. A run that finds a row of another identity pays two walks per kind on
+// top, each a read of every window of the kind's keys and a change of what a window owes, and only
+// while such rows remain and this process's embedder holds the active identity.
 // Six probes of two indexes of embeddings every ten minutes are the right price for what they buy:
 // without them a vector another identity commits after this process's boot pass is matched by no
 // search and reached by no scan for as long as this process lives.
@@ -761,32 +1004,36 @@ func (d Deps) reportParked(err error, answered <-chan struct{}) {
 }
 
 // notIndexedKinds is every kind of node meaning search and keyword search hold no row of at
-// all, in the order the report lists them, each with the expression that counts how many of it
-// the database holds, read from the table that holds that kind: components from components,
-// sessions from the listener's stored session list (route_roster, Dispatch's one record of
-// which sessions exist, '[]' when the listener has not answered and no row at all before the
-// first answer, so a deployment that resolves none counts 0), a document version from
-// artifact_versions (only a document's latest text is indexed, and then as windows of its
-// blocks, so no version row is an item of any covered kind), a result from check_results and a
-// handoff from handoffs.
+// all, in the order the report lists them, each counted from the table that holds that kind:
+// components from components, sessions from the listener's stored session list (route_roster,
+// Dispatch's one record of which sessions exist, '[]' when the listener has not answered and no
+// row at all before the first answer, so a deployment that resolves none counts 0), a document
+// version from artifact_versions (only a document's latest text is indexed, and then as windows
+// of its blocks, so no version row is an item of any covered kind), a result from check_results
+// and a handoff from handoffs.
 //
 // Naming them is the point: with the report carrying the covered kinds alone, a reader could
 // not tell a kind that is covered with nothing left to embed from one nothing indexes.
 //
 // kept says whether the coverage counts keep the kind's count. Each kind's is kept but the
-// session's: the recount counts a kept kind from its table (items) into its one class
-// (countsGroups) and the report reads that class, while route_roster holds one row whatever the
-// sessions it lists, so the report reads the session count (items) from that row itself
-// (coverageReadStatement).
+// session's: route_roster holds one row whatever the sessions it lists, so the report reads the
+// session count (items) from that row itself (coverageReadStatement). The report reads a kept
+// kind's one class, which the recount counts in one of two ways. A kind whose table stays small,
+// the component, is counted whole by items in one statement (countsGroups): an import replaces a
+// source's components, and a source holds at most notes.MaxFiles (1,000) notes, so the table
+// does not grow with time. A kind whose table gains a row with each write and keeps it - a
+// document's every version, every run's result, every handoff a session writes - names that
+// table, whose uuid primary key the recount counts one of 256 fixed ranges at a time into a
+// ledger (rowPartKinds, rowPartStatement), so no statement reads the whole table.
 var notIndexedKinds = []struct {
-	kind, items string
-	kept        bool
+	kind, items, table string
+	kept               bool
 }{
-	{"component", "(select count(*) from components)", true},
-	{"session", "coalesce((select jsonb_array_length(sessions) from route_roster), 0)", false},
-	{"document_version", "(select count(*) from artifact_versions)", true},
-	{"result", "(select count(*) from check_results)", true},
-	{"handoff", "(select count(*) from handoffs)", true},
+	{kind: "component", items: "(select count(*) from components)", kept: true},
+	{kind: "session", items: "coalesce((select jsonb_array_length(sessions) from route_roster), 0)"},
+	{kind: "document_version", table: "artifact_versions", kept: true},
+	{kind: "result", table: "check_results", kept: true},
+	{kind: "handoff", table: "handoffs", kept: true},
 }
 
 // notIndexedPositions is each notIndexedKinds kind's place in the report's list, so the rows of
@@ -801,11 +1048,9 @@ var notIndexedPositions = func() map[string]int {
 
 // coverageDeltaBound is how many delta rows (search_coverage_deltas) the report reads at most
 // before it refuses with ErrCoverageFoldBehind, and the number the route's message names
-// (100,000). Delta rows build up only while no fold runs - during
-// a recount, which holds the counts lock for at most its statement bound (coverageRecountTimeout),
-// or while the fold fails - so the bound must be at least four times twice the most rows
-// production's counted tables changed in any span of one recount bound and one fold period, read
-// from pg_stat_user_tables over a weekday hour of the agents' peak load.
+// (100,000). The loop runs no fold while its own recount runs, even though another process may
+// fold between its part transactions. Keep enough room for writes during one whole pass
+// (coverageRecountTimeout) and one fold period, as well as retries after a failed fold.
 const coverageDeltaBound = 100000
 
 // CoverageDeltaBound returns the most unfolded delta rows the search coverage report reads.
@@ -946,93 +1191,16 @@ func coverageFailed(ctx context.Context, err error) error {
 	return fmt.Errorf("search coverage: %w", err)
 }
 
-// coverageSettings are the settings planCoverage runs before the report's statement (coverageRead)
-// and before the recount's window statement (windowClasses): sequential scans, sorts, parallel
-// workers and JIT off, and work_mem raised so that the bitmap stays exact (planCoverage says why).
-// They are set local, in one Exec: they carry no argument, so pgx sends them over the simple
-// protocol, which takes a statement list, as beginMeaningScan's settings go (api/search.go).
+// coverageSettings are the report's settings: its probes must read their partial indexes rather
+// than scan and filter embeddings. Keep them local to the report's transaction. work_mem is a
+// ceiling, not an allocation; it also bounds the small aggregate over base and delta classes.
 const coverageSettings = `set local enable_seqscan = off; set local enable_sort = off; set local max_parallel_workers_per_gather = 0; set local jit = off; set local work_mem = '128MB'`
 
-// planCoverage runs coverageSettings in tx, Coverage's transaction or the recount's window group's,
-// which then runs its statement. Every setting is set local, so none outlives tx and the connection
-// goes back to the pool with none of them. Coverage calls it once it has bounded the statement,
-// so the settings run under coverageStatementTimeout too. It is a function of its own so that a
-// test or a measurement of a statement sets tx as Coverage does. It reads nothing first: no
-// estimate of the planner's decides how the rows are read, so there is no statistic to read, and
-// the coverage read must hold its bound whatever the statistics read and whatever share of the
-// windows is embedded.
-//
-// Under these settings each probe of the report (coverageRead) has one path that is not off: it
-// orders by the key after the equality keys of the one index whose predicate its WHERE holds word
-// for word, so that index hands its entries over in that order and the first answers. Every other
-// path sorts, or scans the table, and both are off.
-//
-// Under these settings the recount's window statement (windowClasses), which reads the window rows
-// as the window arm of main's coverage statement read them, has exactly one access path. The
-// planner reads a table's rows by a sequential scan, or through an index that reads one of the
-// statement's conditions, whose predicate those conditions prove, whose order the statement can
-// use, or that holds every column the statement reads (an index-only scan). The kind test is a
-// regex that no btree reads and that proves no other index's predicate (windowItems), as its
-// blank test is; it groups by the kind's position, an expression no index is ordered by
-// (windowClasses); it reads columns no index holds; the HNSW index embeddings_cosine, on
-// embedding, answers an order by distance alone and has no bitmap scan; and it selects embedded
-// rows and dead ones, so its conditions do not prove embeddings_pending's predicate
-// (embedded_hash is distinct from content_hash and not dead). That leaves a sequential scan, which
-// would run the blank test over every window's text and which enable_seqscan = off disables, and
-// one bitmap heap scan over a BitmapOr of the two window indexes, each of whose predicates one side
-// of its OR proves (the BitmapOr reads embeddings_window_unembedded_since twice, once for each test
-// of that half's own OR). With both window indexes dropped, the window rows are read by the
-// disabled sequential scan and by nothing else (TestNoOtherIndexCanReadTheWindowKinds); with them,
-// the bitmap is the plan on a table of a few dozen rows and under costs pushed to extremes
-// (TestCoverageReadsTheWindowKindsThroughABitmapOfBothIndexes).
-//
-// So the window statement's cost is the data's: every entry of both window indexes, and each heap
-// page holding window rows once, in the table's order, with the regexes left to the recheck, which
-// an exact bitmap never runs. That holds whatever the visibility map holds, since the scan reads the rows'
-// columns from each such page whether it is all-visible or not; whatever the statistics read,
-// since no estimate chooses the path; and whatever share of the windows is embedded, since the one
-// bitmap holds both halves. work_mem is raised to 128MB so that the bitmap stays exact: an exact
-// bitmap takes about 64 to 96 bytes a heap page, so 128MB holds about eight times production's
-// 171,000 pages of embeddings, and a page a bitmap held only lossily would be rechecked against
-// the indexes' predicates, the regex over its windows' text among them. A bitmap takes only what
-// its pages need, so the setting is a ceiling, not an allocation.
-//
-// The planner's other choices by estimate are off too. enable_sort = off leaves the window
-// statement's grouping, and the report's, to a HashAggregate, where the planner would otherwise
-// weigh a Sort and a GroupAggregate against it by its estimate of the rows.
-// max_parallel_workers_per_gather = 0, since the planner chooses a parallel plan by its estimated
-// cost, and the parallel bitmap plan was the slower on a pod's test Postgres. jit = off, since
-// Postgres compiles a statement whose estimated cost passes a threshold, and every measurement of
-// the window statement ran with JIT off (a pod's test server and the builds Job), as production's
-// database runs without JIT (testdb.WithoutJIT says why). Index and index-only scans stay on: they
-// are the report's probes.
-//
-// Each version of main's coverage statement before the window statement left the planner a
-// choice of paths, and scale testing found each choice wrong in a state a production table
-// spends time in. The planner cannot
-// estimate either half of the window rows: both predicates compare embedded_hash with
-// content_hash, two columns of one row, which it prices at its default equality selectivity, half
-// a percent (at production's size, 4,868 rows estimated against 974,072 read for the embedded
-// half, and 977,422 against 9,840 for the other). A version that left the planner free read the
-// windows, with a third or more of embeddings' pages not all-visible after an ANALYZE, by a
-// sequential scan that ran the blank test over every window's text, reaching 10 s at 3.2 times
-// production's size (dispatch://INFRA-4241/artifact/tester-scale-job-b3756b91-log); and the
-// version after it, left free, read the windows that way even freshly vacuumed (4.0 to 5.9 s at
-// 0.3 x production's size on a pod's test Postgres, against 1.6 to 2.1 s by the bitmap). A later
-// version read each half by an index-only scan of its own index while the statistics recorded at
-// least 0.3 of embeddings' pages all-visible (pg_class.relallvisible over relpages); but only a
-// VACUUM or an ANALYZE changes that record, and autoanalyze waits for a tenth of the rows to
-// change, so the statistics can record 0.453 of the pages all-visible while none is, and that plan
-// then fetched every window row from the heap one at a time: 3,536 ms at production's size and
-// 7,668 ms at twice it, 10 s at 2.54 times
-// (dispatch://INFRA-4241/artifact/tester-r2-job-2f9a6fc1-log). A version after that had the
-// bitmap from the planner's underestimate of the embedded half; after an embedder change drops
-// every window's vector (dropForeignVectors) that half is empty, and the planner read the arm
-// through embeddings_kind_project by kind, with the regex as the heap scan's filter over every
-// window's text: 4,590 ms at production's size and 8,455 ms at twice it, 10 s at 2.33 times
-// production's size. The coverage read must hold its bound up to at least 4 times production's
-// size. The times at production's size and twice it come from scale runs in a builds Job
-// (8 CPUs, 16 GiB).
+// planCoverage sets the report's plan settings. Each oldest-row probe orders by the index key
+// after its equality keys and stops at one row. Disabling sequential scans and sorts leaves the
+// matching partial index as that probe's path, independent of visibility-map estimates or the
+// share of windows whose vectors are current. Index and index-only scans stay enabled.
+// Tests and measurements call this same helper before coverageRead.
 func planCoverage(ctx context.Context, tx pgx.Tx) error {
 	if _, err := tx.Exec(ctx, coverageSettings); err != nil {
 		return coverageFailed(ctx, fmt.Errorf("plan the statement: %w", err))

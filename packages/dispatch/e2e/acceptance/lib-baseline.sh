@@ -12,8 +12,9 @@
 # below. The three functions it gives the caller:
 #
 #   baseline_start
-#       Inputs. BASELINE_SHA or BASELINE_BINARY must be set; LEGION_WORKSPACE and
-#       BASELINE_EXTRA_ENV are optional. The database and the bearer follow them.
+#       Inputs. BASELINE_SHA or BASELINE_BINARY must be set; LEGION_WORKSPACE,
+#       BASELINE_EXTRA_ENV, BASELINE_LISTEN_LIMIT, BASELINE_ENVOY_URL and BASELINE_NATS_URL are optional. The
+#       database and the bearer follow them.
 #
 #       BASELINE_SHA, the commit the baseline server is built from (any revision this repository
 #       resolves to a commit): the release this branch lands after. It has no default. Unset or
@@ -47,7 +48,7 @@
 #       but never its value, which may be a secret. A NAME the harness sets itself is refused by
 #       name: DATABASE_URL, DISPATCH_AGENT_TOKEN, DISPATCH_DEV_SIGNIN,
 #       DISPATCH_DEV_SIGNIN_SHARED_KEY, DISPATCH_IDENTITY, DISPATCH_INSECURE_COOKIE,
-#       DISPATCH_LISTEN_HOST, DISPATCH_NATS_DISABLED, DISPATCH_WEB_DIST, ENVOY_URL, HOME, PATH,
+#       DISPATCH_LISTEN_HOST, DISPATCH_NATS_DISABLED, NATS_URLS, DISPATCH_WEB_DIST, ENVOY_URL, HOME, PATH,
 #       TMPDIR, XDG_CACHE_HOME, XDG_CONFIG_HOME and XDG_DATA_HOME, which baseline_boot exports, and
 #       DISPATCH_LISTEN_FD, DISPATCH_PORT and DISPATCH_SERVER_URL, which held-port.py sets. The
 #       harness sets each one on purpose, and a pair that silently replaced one would change what
@@ -56,6 +57,28 @@
 #       against. Every server baseline_boot starts gets the pairs, this branch's server under
 #       --selftest too: both serve one database, and whatever made the caller need the setting
 #       holds for both.
+#
+#       BASELINE_LISTEN_LIMIT, how many seconds each server gets to report that it is listening:
+#       a whole number from 1 to 999999, 180 when unset or empty. A server reports it only once
+#       its migrations and the fills that come before serving have ended, so a caller whose
+#       database is production-sized, where those take longer than 180 s, sets it for its own
+#       runs. It changes nothing else: the listening line is still the one sign that a server is
+#       ready, and a server that exits or stays silent past the limit still fails the run. Any
+#       other value is refused before anything is read out of the checkout or made, and the
+#       refusal does not print the value.
+#
+#       BASELINE_ENVOY_URL, the Envoy listener a server delivers through, read by each
+#       baseline_boot when it starts a server: http://127.0.0.1:<port>, a listener on this machine's
+#       loopback, as Dispatch's dev sign-in demands of ENVOY_URL. Unset or empty, every server gets
+#       port 1 (the paragraph on baseline_boot says why), so a check that sets nothing reaches no
+#       listener. A caller that boots one server of a run against a listener of its own sets it
+#       for that boot alone. Any other value is refused by name, before the server starts.
+#
+#       BASELINE_NATS_URL, unset or empty to keep NATS disabled as before. A caller that needs the
+#       real agent stream supplies nats://<address>:<port> for that boot, the address an IPv4
+#       loopback one: natsd listens on a loopback address it claims for itself, never 127.0.0.1 on
+#       Linux (packages/envoy/internal/testnats/cmd/natsd). The server then receives NATS_URLS and
+#       DISPATCH_NATS_DISABLED=0; another host or a port outside 1..65535 is refused.
 #
 #       The database is the run's when the run gives one. `c-decisions-converted` and `c-derived`
 #       each drop and create an empty database of their own and hand it to their driver as
@@ -169,13 +192,16 @@ if ! declare -F usage >/dev/null; then
   usage() {
     cat >&2 <<'USAGE'
 Usage: {BASELINE_SHA=<commit> | BASELINE_BINARY=<path>} [BASELINE_EXTRA_ENV=$'NAME=value\n...'] \
+         [BASELINE_LISTEN_LIMIT=<seconds>] \
          LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<db>?sslmode=disable \
          bash e2e/acceptance/lib-baseline.sh --selftest
        (BASELINE_SHA is the commit of the release this branch lands after, and has no default:
        only the caller knows which release that is. BASELINE_BINARY, set instead, boots that
        prebuilt server and builds none. BASELINE_EXTRA_ENV is one NAME=value per line, given to
-       every server. LEGION_WORKSPACE names the checkout the commit is read from; unset, this
-       file's own. Sourced instead, it gives baseline_start, baseline_stop_server and baseline_stop)
+       every server. BASELINE_LISTEN_LIMIT is how many seconds each server gets to report that it
+       is listening, 1 to 999999, 180 when unset. LEGION_WORKSPACE names the checkout the commit
+       is read from; unset, this file's own. Sourced instead, it gives baseline_start,
+       baseline_stop_server and baseline_stop)
 USAGE
   }
 fi
@@ -202,9 +228,11 @@ baseline_log=""
 baseline_boot_pid=""
 baseline_boot_url=""
 
-# How long a server gets to report that it is listening. Its first boot migrates a whole schema
-# from empty, which is the longest this wait ever has to cover.
-readonly baseline_listen_limit=180
+# How long a server gets to report that it is listening, in seconds: BASELINE_LISTEN_LIMIT when the
+# caller sets it (baseline_read_listen_limit), 180 otherwise. A first boot migrates a whole schema
+# from empty, which 180 s covers; the migrations and pre-serving fills of a production-sized
+# database can take longer, which is what the input is for.
+baseline_listen_limit=180
 
 # The names BASELINE_EXTRA_ENV may not set: every variable baseline_boot exports itself, and the
 # three held-port.py sets after it. The head comment lists the same names, for the caller who reads
@@ -212,7 +240,7 @@ readonly baseline_listen_limit=180
 readonly -a baseline_harness_names=(
   DATABASE_URL DISPATCH_AGENT_TOKEN DISPATCH_DEV_SIGNIN DISPATCH_DEV_SIGNIN_SHARED_KEY
   DISPATCH_IDENTITY DISPATCH_INSECURE_COOKIE DISPATCH_LISTEN_FD DISPATCH_LISTEN_HOST
-  DISPATCH_NATS_DISABLED DISPATCH_PORT DISPATCH_SERVER_URL DISPATCH_WEB_DIST ENVOY_URL HOME PATH
+  DISPATCH_NATS_DISABLED NATS_URLS DISPATCH_PORT DISPATCH_SERVER_URL DISPATCH_WEB_DIST ENVOY_URL HOME PATH
   TMPDIR XDG_CACHE_HOME XDG_CONFIG_HOME XDG_DATA_HOME
 )
 
@@ -330,6 +358,20 @@ baseline_require_sha_or_binary() {
       "server already built from it. It has no default: only the caller knows that release"
 }
 
+# baseline_read_listen_limit: sets baseline_listen_limit from BASELINE_LISTEN_LIMIT, a whole number
+# of seconds from 1 to 999999, and keeps 180 when it is unset or empty. Any other value is refused
+# without being printed: a value set in the wrong variable can be a secret. baseline_start calls it
+# right after baseline_require_sha_or_binary, before it reads the checkout or makes anything.
+baseline_read_listen_limit() {
+  local limit="${BASELINE_LISTEN_LIMIT:-}"
+  baseline_listen_limit=180
+  [[ -n "$limit" ]] || return 0
+  [[ "$limit" =~ ^[1-9][0-9]{0,5}$ ]] ||
+    baseline_refuse "BASELINE_LISTEN_LIMIT must be a whole number of seconds from 1 to 999999;" \
+      "its value is not printed"
+  baseline_listen_limit="$limit"
+}
+
 # baseline_read_extra_env: checks BASELINE_EXTRA_ENV line by line and keeps its pairs in
 # baseline_extra_env, for baseline_boot to give every server. baseline_start calls it before it
 # makes anything: baseline_boot clears every exported variable, BASELINE_EXTRA_ENV among them when
@@ -358,6 +400,14 @@ baseline_read_extra_env() {
   done <<<"$BASELINE_EXTRA_ENV"
 }
 
+# baseline_loopback_nats_url URL: whether URL is nats://<an IPv4 loopback address>:<port>, each
+# octet at most 255 and the port 1 to 65535.
+baseline_loopback_nats_url() {
+  [[ "$1" =~ ^nats://127\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3}):([1-9][0-9]{0,4})$ ]] &&
+    ((10#${BASH_REMATCH[1]} <= 255 && 10#${BASH_REMATCH[2]} <= 255 && 10#${BASH_REMATCH[3]} <= 255 &&
+      10#${BASH_REMATCH[4]} <= 65535))
+}
+
 # baseline_boot NAME BINARY DATABASE_URL: starts BINARY against DATABASE_URL, logging to
 # $baseline_work/logs/NAME.log, and waits for the server's own
 #     msg="dispatch: listening" addr=127.0.0.1:<port>
@@ -374,7 +424,8 @@ baseline_read_extra_env() {
 # the caller's BASELINE_EXTRA_ENV pairs, which baseline_start read and checked before this could
 # clear that variable too. ENVOY_URL names port 1, which nothing in a container can listen on, so
 # every delivery this server attempts is refused at once and none reaches a real listener; this
-# harness proves a migration, not a delivery.
+# harness proves a migration, not a delivery. A caller that runs a listener of its own names it
+# for one boot through BASELINE_ENVOY_URL, read here before the environment is cleared.
 #
 # Identity is the production cookie, minted at the dev sign-in route. Dev sign-in signs it with a
 # key held for this run alone, so nothing reaches a persistent data directory — without it the
@@ -383,8 +434,14 @@ baseline_read_extra_env() {
 # refused registration by the one already live.
 baseline_boot() {
   local name="$1" binary="$2" database_url="$3"
-  local held="$baseline_workspace/scripts/e2e/lib/held-port.py"
-  [[ -r "$held" ]] || baseline_fail "$held is missing: it holds the port each server here serves on"
+  local envoy_url="${BASELINE_ENVOY_URL:-http://127.0.0.1:1}"
+  local nats_url="${BASELINE_NATS_URL:-}"
+  [[ -z "$nats_url" ]] || baseline_loopback_nats_url "$nats_url" ||
+    baseline_refuse "BASELINE_NATS_URL must be nats://<an IPv4 loopback address>:<port>"
+  [[ "$envoy_url" =~ ^http://127\.0\.0\.1:[1-9][0-9]{0,4}$ && "${envoy_url##*:}" -le 65535 ]] ||
+    baseline_refuse "BASELINE_ENVOY_URL must be http://127.0.0.1:<port>, a listener on this machine's loopback"
+  local held_port_program="$baseline_workspace/scripts/e2e/lib/held-port.py"
+  [[ -r "$held_port_program" ]] || baseline_fail "$held_port_program is missing: it holds the port each server here serves on"
   baseline_log="$baseline_work/logs/$name.log"
   : >"$baseline_log" || baseline_fail "could not write $baseline_log"
   (
@@ -417,14 +474,18 @@ baseline_boot() {
     export DISPATCH_INSECURE_COOKIE=1
     export DISPATCH_LISTEN_HOST=127.0.0.1
     export DISPATCH_NATS_DISABLED=1
+    if [[ -n "$nats_url" ]]; then
+      export DISPATCH_NATS_DISABLED=0
+      export NATS_URLS="$nats_url"
+    fi
     export DISPATCH_WEB_DIST="$baseline_work/web-dist"
-    export ENVOY_URL=http://127.0.0.1:1
+    export ENVOY_URL="$envoy_url"
     # held-port.py writes the port it holds in for {port}, and hands the socket over as
     # DISPATCH_LISTEN_FD. The caller's pairs go into the environment through env and never through
     # a variable of this shell, so that a NAME this shell uses too (binary, held, an array) reaches
     # the server as the caller wrote it and changes nothing here. None can replace one of the
     # harness's own names, which baseline_read_extra_env refused.
-    exec env "${baseline_extra_env[@]}" python3 "$held" exec --fd-env DISPATCH_LISTEN_FD \
+    exec env "${baseline_extra_env[@]}" python3 "$held_port_program" exec --fd-env DISPATCH_LISTEN_FD \
       --env 'DISPATCH_PORT={port}' --env 'DISPATCH_SERVER_URL=http://127.0.0.1:{port}' \
       -- "$binary"
   ) >>"$baseline_log" 2>&1 &
@@ -516,6 +577,7 @@ baseline_start() {
   # Refused before anything is read out of the checkout or made: a run that names no baseline has
   # nothing to build or boot, and none is guessed for it.
   baseline_require_sha_or_binary
+  baseline_read_listen_limit
   [[ -n "$given_database_url" ]] || require_env LEGION_TEST_PG_DSN
   # A binary given is booted as it is, with whatever stamp its caller's build gave it: nothing
   # reads the repository and nothing is built.
@@ -611,9 +673,11 @@ fi
   usage
   exit 2
 }
-# A run that names no baseline is refused at once, as baseline_start refuses it, before the
-# refusal is proved below and before anything else is checked or made.
+# A run that names no baseline, or a listening limit that is no whole number of seconds, is refused
+# at once, as baseline_start refuses it, before the refusal is proved below and before anything
+# else is checked or made.
 baseline_require_sha_or_binary
+baseline_read_listen_limit
 # Every input is baseline_start's own, which refuses a missing or bad one by name. This run builds
 # this branch's server itself whatever baseline_start boots, and stamps it with the commit HEAD
 # names, so it needs git and go even when BASELINE_BINARY spares baseline_start its own build. It

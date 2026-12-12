@@ -843,7 +843,48 @@ func (s *server) storeArtifact(
 		return
 	}
 	personScoped := kind == "doc" && s.personScoped(r, actor)
-	tx, err := s.begin(r.Context())
+	// The upload's routes are left out of the request's replay, since their body is read once
+	// (keyedUploads), so the attempt that a busy legacy owner row ends is run again here, its
+	// input already read: the replay waits for the row with no transaction open, then runs the
+	// attempt again from its first read (replayHeldAttempt).
+	s.replayHeldAttempt(w, r, func(w http.ResponseWriter, r *http.Request) {
+		// The document an upload replaces is prepared before the transaction opens
+		// (docs.WithPrepared), as the edit route prepares its own: found by its name with no lock,
+		// as the transaction finds it again under its owner's lock, and read from the store there
+		// where no room holds it. A document discovered only under the lock is registered for the
+		// next outside-TX preparation.
+		var prepare []string
+		if pool, err := s.readyPool(); err == nil && kind == "doc" {
+			if existing, err := lookupArtifactByNameOrSlug(r.Context(), pool, target, input.name); err == nil && existing.Kind == "doc" {
+				prepare = []string{existing.ID}
+			}
+		}
+		if err := s.withPreparedWrite(r.Context(), prepare, func(ctx context.Context) error {
+			return s.storeArtifactIn(w, r.WithContext(ctx), input, writer, kind, target, answer, sha, personScoped)
+		}); err != nil {
+			s.writeHandlerError(w, r, err)
+		}
+	})
+}
+
+// storeArtifactIn is storeArtifact's transaction, once its file's object is written and its
+// document is prepared (docs.WithPrepared): it answers the upload itself, whatever it answers, and
+// returns nil, except where its document's preparation was stale (docs.ErrPreparationStale) or its
+// carry found the lock of its root's list of terms held (documentWriteRetry), which it returns
+// having answered nothing and rolled back, for WithPrepared or withPreparedWrite to run it again.
+func (s *server) storeArtifactIn(
+	w http.ResponseWriter,
+	r *http.Request,
+	input artifactUploadInput,
+	writer specWriter,
+	kind string,
+	target artifactTarget,
+	answer uploadAnswer,
+	sha string,
+	personScoped bool,
+) (stale error) {
+	actor := writer.actor
+	tx, err := s.beginUploadHolding(r.Context(), target, input.name)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1068,6 +1109,9 @@ func (s *server) storeArtifact(
 		// names none by design. A role file converted above has no live document tree to replace,
 		// so its text is seeded, as a new document's is.
 		written, err := docs.WriteDocumentText(documentCtx, s.deps.Docs, artifact.ID, string(input.content), actor, documentSummary, created || converted, input.precondition)
+		if documentWriteRetry(err) {
+			return err
+		}
 		if err != nil {
 			// The document service knows the tree a token missed and nothing of this route's
 			// own; the refusal the client reads is worded where the two meet. Nothing is
@@ -1124,10 +1168,9 @@ func (s *server) storeArtifact(
 		// are as this transaction's own queued writes leave them, its own writes join the queue,
 		// and its events reach the ledger beside the move's.
 		if err := docs.CarryUploadedApproval(
-			documentCtx, tx, s.deps.Events, s.deps.SpecForm.carryBreaksForm, artifact.ID, version.Number, documentMarkdown, documentReadBack, s.deps.Origins,
+			documentCtx, tx, s.deps.Events, s.deps.SpecForm.formGate(), artifact.ID, version.Number, documentMarkdown, documentReadBack, s.deps.Origins,
 		); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
+			return s.documentWriteError(w, r, err)
 		}
 		diff, err = s.namedVersionDiff(r.Context(), tx, ledger, artifact.ID, version)
 		if err != nil {
@@ -1262,6 +1305,7 @@ func (s *server) storeArtifact(
 	} else {
 		WriteJSON(w, http.StatusCreated, responsePayload)
 	}
+	return nil
 }
 
 // getArtifact answers the read of one artifact on its four routes: by id, an issue's or a
@@ -1882,7 +1926,28 @@ func (s *server) nameVersion(w http.ResponseWriter, r *http.Request, input creat
 	}
 	// Read before the transaction opens (specWriterOf), for the check below.
 	writer := s.specWriterOf(r, actor)
-	tx, err := s.begin(r.Context())
+	// A cold version capture reads its stored document before the transaction (docs.WithPrepared)
+	// and checks its stamp under the existing document lock. No room is loaded for preparation.
+	// The transaction resolves the artifact again; a newly discovered one is prepared on retry.
+	var prepare []string
+	if pool, err := s.readyPool(); err == nil {
+		if found, err := s.loadArtifactRowForRequest(r.Context(), pool, r); err == nil && found.Kind == "doc" {
+			prepare = []string{found.ID}
+		}
+	}
+	if err := s.withPreparedWrite(r.Context(), prepare, func(ctx context.Context) error {
+		return s.nameVersionIn(w, r.WithContext(ctx), actor, summary, writer)
+	}); err != nil {
+		s.writeHandlerError(w, r, err)
+	}
+}
+
+// nameVersionIn is nameVersion's transaction, once the document is prepared
+// (docs.WithPrepared): it answers the version itself, whatever it answers, and returns nil, except
+// where the preparation was stale (docs.ErrPreparationStale), which it returns having answered
+// nothing and rolled back, for WithPrepared to run it again.
+func (s *server) nameVersionIn(w http.ResponseWriter, r *http.Request, actor model.Actor, summary string, writer specWriter) (stale error) {
+	tx, err := s.beginHolding(r.Context(), s.requestArtifactHold(r))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1913,8 +1978,7 @@ func (s *server) nameVersion(w http.ResponseWriter, r *http.Request, input creat
 	defer ledger.Discard()
 	named, err := s.deps.Docs.NamedVersion(documentCtx, artifact.ID, summary, actor)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+		return s.documentWriteError(w, r, err)
 	}
 	version := named.Version
 	diff, err := s.namedVersionDiff(r.Context(), tx, ledger, artifact.ID, version)
@@ -1933,6 +1997,7 @@ func (s *server) nameVersion(w http.ResponseWriter, r *http.Request, input creat
 	}
 	s.publish(r.Context(), *event)
 	WriteJSON(w, http.StatusCreated, version)
+	return nil
 }
 
 // editArtifactInput is the body of POST /api/v1/artifacts/{id}/edits and its issue and project
@@ -2107,7 +2172,34 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 	if _, held := specWriterDocumentName(artifact); held {
 		writer = s.specWriterOf(r, actor)
 	}
-	tx, err := s.begin(r.Context())
+	// The document the batch forks is prepared before the transaction opens (docs.WithPrepared): one
+	// no room of this process holds is read and decoded from the store there, holding no lock, and
+	// the transaction takes up what was prepared under the document's lock rather than loading the
+	// store while it holds the owner's lock. The transaction runs again, prepared again, where what
+	// was prepared no longer stands by then (docs.ErrPreparationStale).
+	if err := s.withPreparedWrite(r.Context(), []string{artifact.ID}, func(ctx context.Context) error {
+		return s.applyEditsIn(w, r.WithContext(ctx), input, actor, personScoped, artifact, writer, release)
+	}); err != nil {
+		s.writeHandlerError(w, r, err)
+	}
+}
+
+// applyEditsIn is applyEdits' transaction, once the route has read and checked what it reads
+// before the transaction and has prepared the document (docs.WithPrepared): it answers the batch
+// itself, whatever it answers, and returns nil, except where its document's preparation was stale
+// (docs.ErrPreparationStale), which it returns having answered nothing and rolled back, for
+// WithPrepared to run it again. release ends the conditional edit gate once its commit has run.
+func (s *server) applyEditsIn(w http.ResponseWriter, r *http.Request, input editArtifactInput, actor model.Actor, personScoped bool, artifact model.Artifact, writer specWriter, release func()) (stale error) {
+	// The edit's locks are held before its transaction begins, in the order the edit takes them:
+	// the document owner's, then the flush, the writer slot and the room (docs.LiveWriteReservation).
+	reservation := s.deps.Docs.ReserveLiveWrite(artifact.ID)
+	defer reservation.Release()
+	steps, err := reservation.Steps(r.Context())
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	tx, err := s.beginHolding(r.Context(), append([]store.HoldStep{ownerForArtifact(artifact).hold()}, steps...)...)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -2132,12 +2224,15 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
+	documentCtx, ledger := s.deps.Docs.Join(reservation.Context(r.Context()), tx)
 	defer ledger.Discard()
 	if personScoped {
 		documentCtx = docs.WithPersonScope(documentCtx)
 	}
 	edit, err := s.deps.Docs.ApplyOps(documentCtx, artifact.ID, input.Ops, actor, input.Precondition)
+	if errors.Is(err, docs.ErrPreparationStale) {
+		return err
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -2152,15 +2247,13 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 		if summary != "" {
 			namedVersion, err := s.deps.Docs.NamedVersion(documentCtx, artifact.ID, summary, actor)
 			if err != nil {
-				s.writeHandlerError(w, r, err)
-				return
+				return s.documentWriteError(w, r, err)
 			}
 			written = &namedVersion
 		} else {
 			snapshot, err := s.deps.Docs.SnapshotVersion(documentCtx, artifact.ID, actor)
 			if err != nil {
-				s.writeHandlerError(w, r, err)
-				return
+				return s.documentWriteError(w, r, err)
 			}
 			if snapshot.Wrote {
 				written = &snapshot
@@ -2257,6 +2350,7 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 	advice.SupersededApproval = superseded
 	advice.MovedApprovalRequest = moved
 	WriteJSON(w, http.StatusOK, withAdvice(responsePayload, advice))
+	return nil
 }
 
 // artifactIssueKey is the issue a document belongs to, or the empty string for a project
@@ -2435,12 +2529,44 @@ func parseArtifactID(id string) (string, error) {
 // by its slug, an issue's or a project's document by its slug or filename, whichever the route's
 // row names as the owner a slug is read among (routeRow.DocumentOwner), or an artifact by its id.
 func (s *server) loadArtifactForRequest(ctx context.Context, q queryer, r *http.Request) (model.Artifact, error) {
+	return artifactForRequest(ctx, s, q, r,
+		func(refKey string) (model.Artifact, error) { return s.loadArtifactByRefKey(ctx, q, refKey) },
+		func(id string) (model.Artifact, error) { return s.loadArtifact(ctx, q, id) },
+	)
+}
+
+// loadArtifactRowForRequest reads the own row of the artifact the request's path names, as
+// loadArtifactForRequest finds it, without the versions and the approval that read carries: a
+// read before the transaction opens that takes only the artifact's id, kind and owner.
+func (s *server) loadArtifactRowForRequest(ctx context.Context, q queryer, r *http.Request) (model.Artifact, error) {
+	return artifactForRequest(ctx, s, q, r,
+		func(refKey string) (model.Artifact, error) { return loadArtifactRowByRefKey(ctx, q, refKey) },
+		func(id string) (model.Artifact, error) { return loadArtifactRowByID(ctx, q, id) },
+	)
+}
+
+// artifactForRequest finds the artifact the request's path names through byRefKey, given its
+// ref_key, and byID, given its id. An agent conversation holds no document, so its file is read by
+// its slug alone, with no filename falling back to a document as an issue's or a project's
+// reference does (resolveDocumentReference).
+func artifactForRequest(
+	ctx context.Context,
+	s *server,
+	q queryer,
+	r *http.Request,
+	byRefKey func(refKey string) (model.Artifact, error),
+	byID func(id string) (model.Artifact, error),
+) (model.Artifact, error) {
 	if r.PathValue("session_id") != "" {
-		return s.loadAgentArtifact(ctx, q, r)
+		session, err := requestSessionID(r)
+		if err != nil {
+			return model.Artifact{}, err
+		}
+		return byRefKey(agentOwnerKey(session) + "/" + r.PathValue("slug"))
 	}
 	key := r.PathValue("key")
 	if key == "" {
-		return s.loadArtifact(ctx, q, r.PathValue("id"))
+		return byID(r.PathValue("id"))
 	}
 	var owner documentOwnerKind
 	if route, mounted := mountedRoute(r.Context()); mounted {
@@ -2448,23 +2574,14 @@ func (s *server) loadArtifactForRequest(ctx context.Context, q queryer, r *http.
 	}
 	switch owner {
 	case documentOwnerIssue:
-		return s.loadArtifactByDocumentReference(ctx, q, artifactTarget{IssueKey: &key}, r.PathValue("slug"))
+		return resolveDocumentReference(ctx, s, q, artifactTarget{IssueKey: &key}, r.PathValue("slug"), byRefKey, byID)
 	case documentOwnerProject:
-		return s.loadArtifactByDocumentReference(ctx, q, artifactTarget{Project: key}, r.PathValue("slug"))
+		return resolveDocumentReference(ctx, s, q, artifactTarget{Project: key}, r.PathValue("slug"), byRefKey, byID)
 	}
 	return model.Artifact{}, fmt.Errorf("%s reads a document by its path's {key} and the row names no owner of its documents (routeRow.DocumentOwner)", r.Pattern)
 }
 
 const documentHintLimit = 8
-
-// loadArtifactByDocumentReference reads an issue's or a project's artifact at slug reference, or
-// the one document whose filename it is.
-func (s *server) loadArtifactByDocumentReference(ctx context.Context, q queryer, target artifactTarget, reference string) (model.Artifact, error) {
-	return resolveDocumentReference(ctx, s, q, target, reference,
-		func(refKey string) (model.Artifact, error) { return s.loadArtifactByRefKey(ctx, q, refKey) },
-		func(id string) (model.Artifact, error) { return s.loadArtifact(ctx, q, id) },
-	)
-}
 
 // resolveDocumentReference is the one resolution of an issue's or a project's document reference,
 // shared by the full read and the summary: the artifact at slug reference (byRefKey, given the
@@ -2710,11 +2827,20 @@ func (s *server) loadArtifact(ctx context.Context, q queryer, id string) (model.
 	return artifact, nil
 }
 
-func (s *server) loadArtifactByRefKey(ctx context.Context, q queryer, refKey string) (model.Artifact, error) {
-	return s.loadArtifactRow(ctx, q, q.QueryRow(ctx, `
-		select `+docs.ArtifactColumns+`
+// artifactByRefKeyStatement reads one artifact's own row by ref_key ($1).
+const artifactByRefKeyStatement = `
+		select ` + docs.ArtifactColumns + `
 		from artifacts where ref_key = $1
-	`, refKey))
+	`
+
+func (s *server) loadArtifactByRefKey(ctx context.Context, q queryer, refKey string) (model.Artifact, error) {
+	return s.loadArtifactRow(ctx, q, q.QueryRow(ctx, artifactByRefKeyStatement, refKey))
+}
+
+// loadArtifactRowByRefKey reads one artifact's own row by ref_key, without the versions and the
+// approval loadArtifactByRefKey carries.
+func loadArtifactRowByRefKey(ctx context.Context, q queryer, refKey string) (model.Artifact, error) {
+	return scanArtifactOrNotFound(q.QueryRow(ctx, artifactByRefKeyStatement, refKey))
 }
 
 // loadArtifactRow reads one artifact from the row a lookup by ref_key or by any other column
@@ -2799,7 +2925,7 @@ func (s *server) findArtifactByNameOrSlug(ctx context.Context, q queryer, target
 }
 
 // lookupArtifactByNameOrSlug reads the artifact name finds under target's owner, without its versions.
-func lookupArtifactByNameOrSlug(ctx context.Context, q queryer, target artifactTarget, name string) (model.Artifact, error) {
+func lookupArtifactByNameOrSlug(ctx context.Context, q store.Queryer, target artifactTarget, name string) (model.Artifact, error) {
 	query, owner := target.ownerLookup(artifactByNameOrSlugSQL, agentArtifactByNameOrSlugSQL)
 	return docs.ScanArtifact(q.QueryRow(ctx, query, owner, name))
 }
@@ -3232,14 +3358,28 @@ func newArtifactKeyRefusal(target artifactTarget, slug string) error {
 //
 // The caller rolls back the transaction it is answered, as it commits it; a preamble that
 // refuses rolls its own transaction back and writes the refusal itself.
-func (s *server) beginArtifactWrite(w http.ResponseWriter, r *http.Request) (pgx.Tx, model.Artifact, artifactTarget, bool) {
+func (s *server) beginArtifactWrite(w http.ResponseWriter, r *http.Request, then ...func(model.Artifact) []store.HoldStep) (pgx.Tx, model.Artifact, artifactTarget, bool) {
 	ctx := r.Context()
 	artifact, err := loadArtifactRowByID(ctx, s.deps.Store.Pool, r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return nil, model.Artifact{}, artifactTarget{}, false
 	}
-	tx, err := s.begin(ctx)
+	// The first locks the write takes below, in its order, held before it begins, and then those
+	// the caller's write takes next (then), read from the row as the pool read it.
+	var hold []store.HoldStep
+	switch {
+	case artifact.IssueKey != nil:
+		hold = append(hold, issueOwner(*artifact.IssueKey).hold())
+	case artifact.Project != "":
+		hold = append(hold, store.HoldKeys(store.ProjectArtifactsKey(artifact.Project)), documentOwner(artifact.ID).hold())
+	}
+	if len(hold) > 0 {
+		for _, next := range then {
+			hold = append(hold, next(artifact)...)
+		}
+	}
+	tx, err := s.beginHolding(ctx, hold...)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return nil, model.Artifact{}, artifactTarget{}, false
@@ -3310,4 +3450,72 @@ func (s *server) quiesceDocuments(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.runTestHookEverywhere(w, r, testHookCall{Hook: hookQuiesceDocuments})
+}
+
+// firstLock is the first lock an upload to target takes in its transaction (storeArtifactIn): the
+// conversation's upload lock, the issue's owner lock, or the project's upload lock.
+func (target artifactTarget) firstLock() store.HoldStep {
+	switch {
+	case target.Session != "":
+		return store.HoldKeys(store.AgentArtifactsKey(target.Session))
+	case target.IssueKey != nil:
+		return issueOwner(*target.IssueKey).hold()
+	default:
+		return store.HoldKeys(store.ProjectArtifactsKey(target.Project))
+	}
+}
+
+// beginUploadHolding holds the upload's lock and, for an existing project artifact, its owner
+// before BEGIN. The project upload lock prevents the resolved name moving while the owner is
+// held; a name that moved before that first lock was granted is resolved again, before any
+// transaction starts. The transaction still reads the artifact under those locks.
+func (s *server) beginUploadHolding(ctx context.Context, target artifactTarget, name string) (pgx.Tx, error) {
+	if target.Project == "" {
+		return s.beginHolding(ctx, target.firstLock())
+	}
+	pool, err := s.readyPool()
+	if err != nil {
+		return nil, err
+	}
+	const attempts = 3
+	for attempt := 1; ; attempt++ {
+		prior, err := lookupArtifactByNameOrSlug(ctx, pool, target, name)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, err
+		}
+		first := target.firstLock().Then(func(ctx context.Context, q store.Queryer) error {
+			current, err := lookupArtifactByNameOrSlug(ctx, q, target, name)
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+			if current.ID != prior.ID {
+				return store.ErrHoldStale
+			}
+			return nil
+		})
+		steps := make([]store.HoldStep, 1, 2)
+		steps[0] = first
+		if prior.ID != "" {
+			steps = append(steps, documentOwner(prior.ID).hold())
+		}
+		tx, err := s.beginHolding(ctx, steps...)
+		if attempt == attempts || !errors.Is(err, store.ErrHoldStale) {
+			return tx, err
+		}
+	}
+}
+
+// requestArtifactHold holds the owner of the document the request names, read on the pool before
+// its transaction begins: a document never moves to another owner. A document the read does not
+// find takes no hold, and the transaction's own read refuses it.
+func (s *server) requestArtifactHold(r *http.Request) store.HoldStep {
+	pool, err := s.readyPool()
+	if err != nil {
+		return store.HoldOwners()
+	}
+	artifact, err := s.loadArtifactRowForRequest(r.Context(), pool, r)
+	if err != nil {
+		return store.HoldOwners()
+	}
+	return ownerForArtifact(artifact).hold()
 }

@@ -297,14 +297,24 @@ func encodeDocumentTree(tree *pmdoc.Node) ([]byte, error) {
 	return encodeDocumentTreeHolding(tree, nil, nil)
 }
 
+// EncodeDocumentTree is encodeDocumentTree for a writer outside this package that stores the first
+// update of a document it creates: the documents of a seeded data set (cmd/dispatch-seed). options
+// build the fresh document; with none it takes a random client id, as every document the server
+// writes does, and a writer whose every run must store the same bytes gives it one of its own
+// (crdt.WithClientID).
+func EncodeDocumentTree(tree *pmdoc.Node, options ...crdt.DocOption) ([]byte, error) {
+	return encodeDocumentTreeHolding(tree, nil, nil, options...)
+}
+
 // encodeDocumentTreeHolding is encodeDocumentTree for a tree whose content the document holds
 // already as held (pmdoc.UpdateHolding), with margin, the margin records the document keeps, in
-// its marks map under their keys, in the order of the keys. A rebuild from the latest saved
-// version puts back what that version holds, an element this build may not create yet among it,
-// and the shared automatic rebuild (rebuildUpload) puts back the tree and the margin its fork
-// holds. held and margin nil are encodeDocumentTree.
-func encodeDocumentTreeHolding(tree, held *pmdoc.Node, margin map[string]any) ([]byte, error) {
-	doc := crdt.New()
+// its marks map under their keys, in the order of the keys, and options, which build the fresh
+// document (EncodeDocumentTree). A rebuild from the latest saved version puts back what that
+// version holds, an element this build may not create yet among it, and the shared automatic
+// rebuild (rebuildUpload) puts back the tree and the margin its fork holds. held and margin nil
+// are encodeDocumentTree.
+func encodeDocumentTreeHolding(tree, held *pmdoc.Node, margin map[string]any, options ...crdt.DocOption) ([]byte, error) {
+	doc := crdt.New(options...)
 	fragment := doc.GetXmlFragment(fragmentName)
 	marks := doc.GetMap(marksMapName)
 	if err := doc.TransactE(func(transaction *crdt.Transaction) error {
@@ -333,6 +343,13 @@ func treeOf(doc *crdt.Doc) (*pmdoc.Node, error) {
 		return nil, documentSchemaError(err)
 	}
 	return tree, nil
+}
+
+// TreeOf is treeOf for a reader outside this package that holds a document decoded from a stored
+// history and reads it as a room's load reads it (onLoadDocument): cmd/dispatch-seed's check that
+// every document of a seeded data set loads.
+func TreeOf(doc *crdt.Doc) (*pmdoc.Node, error) {
+	return treeOf(doc)
 }
 
 // treeOfUnshared is treeOf for a document nothing else reads or writes while the call runs - a

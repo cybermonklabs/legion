@@ -6,6 +6,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -43,8 +45,15 @@ const conditionalEditReleaseTimeout = 5 * time.Second
 // whose count it holds in memory, and deletes the rows of processes that are no members: one that
 // died, or whose room-sync connection is down, counts for nothing until it is a member again, and
 // writes its row back with its next admission.
+//
+// The queue lock is spelled three ways (conditionalEditQueueKey): conditionalEditQueueLock takes it
+// in the admission's transaction, as every build takes it; conditionalEditQueueHold waits for it at
+// session level before that transaction begins, naming itself so a reader of pg_stat_activity tells
+// that wait from another hold's; conditionalEditQueueUnlock gives the session hold back.
 const (
 	conditionalEditQueueLock   = `select pg_advisory_xact_lock($1, hashtext($2))`
+	conditionalEditQueueHold   = `select pg_advisory_lock($1, hashtext($2)) as conditional_edit_queue_hold`
+	conditionalEditQueueUnlock = `select pg_advisory_unlock($1, hashtext($2))`
 	conditionalEditQueueOthers = `
 		with gone as (
 			delete from doc_conditional_edit_queue
@@ -58,6 +67,21 @@ const (
 	conditionalEditQueueClear = `
 		delete from doc_conditional_edit_queue where artifact_id = $1 and process_id = $2`
 )
+
+// conditionalEditQueueKey is the queue lock of the document artifactID as a hold takes it
+// (store.HoldKeys): the admission waits for it before its transaction begins, and its transaction's
+// own take of it (Xact) is then granted at once. A session-level hold and a transaction-level take of
+// the same key exclude each other, so an admission of this build and one of an earlier build, which
+// waits inside its transaction, still take the lock in turn.
+func conditionalEditQueueKey(artifactID string) store.AdvisoryKey {
+	return store.AdvisoryKey{
+		What:    "conditional edit queue of document " + artifactID,
+		Session: conditionalEditQueueHold,
+		Xact:    conditionalEditQueueLock,
+		Unlock:  conditionalEditQueueUnlock,
+		Args:    []any{conditionalEditQueueLockNamespace, artifactID},
+	}
+}
 
 type conditionalEditGate struct {
 	// admit is held, by taking its one token, through one admission's whole transaction, so at
@@ -142,6 +166,11 @@ func (s *Service) leaveConditionalGate(artifactID string, gate *conditionalEditG
 // at a time. Admissions of one document, on every process, then take its queue lock in turn, so
 // each reads the counts the earlier ones wrote; a release writes without it and only ever lowers
 // a count, so a sum read beside one can only overstate the queue.
+//
+// The queue lock is waited for before the admission's transaction begins (store.Pool.BeginHolding),
+// in tries of store.SessionLockTry on the connection the transaction then runs on, so a wait behind
+// another process's admission holds no transaction open; the transaction then takes the lock
+// itself, and that take is granted at once.
 func (s *Service) admitConditionalEdit(ctx context.Context, artifactID string, gate *conditionalEditGate) error {
 	if gate.full() {
 		return ErrPreconditionBusy
@@ -160,12 +189,13 @@ func (s *Service) admitConditionalEdit(ctx context.Context, artifactID string, g
 	// Outside the commit step a keyed request's context carries (store.WithoutBeforeCommit): this
 	// transaction writes the queue's bookkeeping and commits before the request's own write, so a
 	// mark taken here would answer a repeat after a crash KEY_COMMITTED for a write nobody made.
-	tx, err := s.store.Pool.Begin(store.WithoutBeforeCommit(ctx))
+	key := conditionalEditQueueKey(artifactID)
+	tx, err := s.store.Pool.BeginHolding(store.WithoutBeforeCommit(ctx), pgx.TxOptions{}, store.HoldKeys(key))
 	if err != nil {
 		return fmt.Errorf("begin the conditional edit queue's admission: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, conditionalEditQueueLock, conditionalEditQueueLockNamespace, artifactID); err != nil {
+	if _, err := tx.Exec(ctx, key.Xact, key.Args...); err != nil {
 		return fmt.Errorf("lock the document's conditional edit queue: %w", err)
 	}
 	// write is taken before the sum, whose deletion takes this process's own row when it is no

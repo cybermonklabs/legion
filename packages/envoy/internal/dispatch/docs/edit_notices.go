@@ -281,20 +281,37 @@ func ignoreUnclaimed(err error) error {
 
 // sendEditNotice claims artifactID's due notice and appends its artifact.human_edited event in one
 // transaction, then publishes the event once it commits, and reports whether it sent one. It takes
-// the document owner's lock (lockArtifactOwner), under which it reads the notice, both versions it
-// names, tells a server-state-only change from a person's edit and cuts the diff, all before its
-// first write; then it claims the notice (claimEditNotice) and appends the event
-// (events.Broker.QueueAppend, which takes the owner's lock again and the owner's row) in one
-// batch, so the transaction holds a transaction id only for those and the commit. The claim still
-// decides: a notice it does not delete as read is not sent, which the claim's callback reports
-// (errEditNoticeUnclaimed), stopping the batch before the append is read, and the transaction
-// rolls back. No statement here locks `for update`.
+// the document owner's lock (lockArtifactOwner), held before the transaction begins
+// (artifactOwnerHold), under which it reads the notice, both versions it names, tells a
+// server-state-only change from a person's edit and cuts the diff, all before its first write; then
+// it claims the notice (claimEditNotice) and appends the event (events.Broker.QueueAppend, which
+// takes the owner's lock again and the owner's row) in one batch, so the transaction holds a
+// transaction id only for those and the commit. The claim still decides: a notice it does not
+// delete as read is not sent, which the claim's callback reports (errEditNoticeUnclaimed), stopping
+// the batch before the append is read, and the transaction rolls back. No statement here locks
+// `for update`.
 //
 // A document deleted since the unlocked read has taken its notice with it (on delete cascade), and
 // one whose issue has closed takes no more edits: either way nothing is sent, and a closed issue's
 // notice is dropped.
+//
+// A transaction whose owner call meets the owner's row a writer of an earlier build holds
+// (store.HoldRowsBusy) rolls back, and the notice waits for the row holding nothing and is sent
+// again from the owner's read (store.RetryHeld), for as long as ctx lasts.
 func (s *Service) sendEditNotice(ctx context.Context, artifactID string) (bool, error) {
-	tx, err := s.store.Pool.Begin(ctx)
+	return store.RetryHeld(ctx, s.store.Pool, func() (bool, error) {
+		return s.sendEditNoticeOnce(ctx, artifactID)
+	})
+}
+
+// sendEditNoticeOnce is one attempt of sendEditNotice, whose transaction it rolls back before it
+// returns unless it committed.
+func (s *Service) sendEditNoticeOnce(ctx context.Context, artifactID string) (bool, error) {
+	held, _, err := s.artifactOwnerHold(ctx, artifactID)
+	if err != nil {
+		return false, err
+	}
+	tx, err := s.store.Pool.BeginHolding(ctx, pgx.TxOptions{}, held)
 	if err != nil {
 		return false, fmt.Errorf("begin edit notice transaction: %w", err)
 	}

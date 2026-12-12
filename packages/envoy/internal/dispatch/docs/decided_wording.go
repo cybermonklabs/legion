@@ -58,6 +58,18 @@ const decidedWordingPlan = decidedWordingEdits + `
 	where ` + decidedWordingDiffers + `
 	order by a.id`
 
+// decidedWordingProjects reads the projects whose copy lock the restoration of every decided ask
+// takes (lockedCopiesOf), from what decidedWordingPlan reads with a null $1: the project of each
+// project document holding the block of an ask the restoration restores, once each and in
+// ProjectsInLockOrder's order, hashtext of the key and then the key.
+const decidedWordingProjects = decidedWordingEdits + `
+	select d.project_key
+	from asks a join first_edit f on a.id = f.id join artifacts d on d.id = a.block_artifact_id
+	where ` + decidedWordingDiffers + `
+		and a.block_id is not null and d.issue_key is null and coalesce(d.project_key, '') <> ''
+	group by d.project_key
+	order by hashtext(d.project_key), d.project_key`
+
 // decidedWordingRestore is the statement that gives each ask $1 names back its decided wording
 // (decidedWordingEdits), returning the ids it restored. It is idempotent: a row it restored asks
 // its first edit's previous wording, so it writes it no more.
@@ -106,7 +118,7 @@ const decidedWordingRollbackTimeout = 5 * time.Second
 // RestoreDecidedWordings gives every decided ask a task of an earlier release reworded its
 // decided wording back (decidedWordingRestore) and marks owed, in the same transaction, the
 // settlement of each restored block ask's own document and of every document showing a copy of
-// one of them (owedSettlementsOfRestored), which it arms once that commits. The own document's
+// one of them (restoredSettlements), which it arms once that commits. The own document's
 // block still asks the rewording beside the decision, and its settlement writes the decided
 // wording back into it (reconcileAskBlocks); a copy settled while its source's row held the
 // rewording matched that wording and shows the decision on it, and its next settlement opens the
@@ -122,9 +134,44 @@ const decidedWordingRollbackTimeout = 5 * time.Second
 // is refused (errDecidedWordingsMoved). A settlement takes its own document's owner lock before
 // its copy lock and an answer or a resolution its ask's owner lock before SettleCopiesOf, so none
 // of them waits on a lock this holds once it holds the copy lock.
+//
+// The copy locks are held before its transaction begins (ProjectCopiesKey), in their lock order,
+// from a read on the pool of the projects it restores asks of (decidedWordingProjects), so no
+// transaction stays open while it waits for them; the transaction's own takes of them are then
+// granted at once. If the transaction finds a project its hold missed, it rolls back and reads
+// fresh holds (store.ErrHoldStale). These retries have no attempt cap; only ctx ends them. The
+// documents it leaves owed are marked after every copy lock. A busy legacy owner row follows
+// the same whole-attempt cleanup before its outside wait (store.RetryHeld).
 func (s *Service) RestoreDecidedWordings(ctx context.Context) (restored, copies int, err error) {
 	ctx = store.WithTransactionTracking(ctx)
-	tx, err := s.store.Pool.Begin(ctx)
+	type restoration struct{ restored, copies int }
+	done, err := store.RetryHeld(ctx, s.store.Pool, func() (restoration, error) {
+		for {
+			if err := ctx.Err(); err != nil {
+				return restoration{}, err
+			}
+			restored, copies, err := s.restoreDecidedWordingsOnce(ctx)
+			if errors.Is(err, store.ErrHoldStale) {
+				continue
+			}
+			return restoration{restored, copies}, err
+		}
+	})
+	return done.restored, done.copies, err
+}
+
+// restoreDecidedWordingsOnce is one attempt of RestoreDecidedWordings, whose transaction it rolls
+// back before it returns unless it committed.
+func (s *Service) restoreDecidedWordingsOnce(ctx context.Context) (restored, copies int, err error) {
+	held, err := decidedWordingCopyProjects(ctx, s.store.Pool)
+	if err != nil {
+		return 0, 0, err
+	}
+	keys := make([]store.AdvisoryKey, 0, len(held))
+	for _, project := range held {
+		keys = append(keys, ProjectCopiesKey(project))
+	}
+	tx, err := s.store.Pool.BeginHolding(ctx, pgx.TxOptions{}, store.HoldKeys(keys...))
 	if err != nil {
 		return 0, 0, fmt.Errorf("begin restoring decided asks' wordings: %w", err)
 	}
@@ -134,13 +181,19 @@ func (s *Service) RestoreDecidedWordings(ctx context.Context) (restored, copies 
 		_ = tx.Rollback(rollbackCtx)
 	}()
 	queued, ledger := queueWrites(ctx, tx)
+	defer ledger.Discard()
 	wordings, err := s.restoreWordings(queued, tx, nil)
 	if err != nil {
 		return 0, 0, err
 	}
-	owed, copies, err := owedSettlementsOfRestored(queued, tx, wordings)
+	owed, copies, err := restoredSettlements(queued, tx, wordings, held)
 	if err != nil {
 		return 0, 0, err
+	}
+	if len(owed) > 0 {
+		if err := markSettlementPending(queued, tx, owed, nil, false, true, nil, false); err != nil {
+			return 0, 0, err
+		}
 	}
 	if err := ledger.runQueue(ctx, nil); err != nil {
 		return 0, 0, err
@@ -155,7 +208,26 @@ func (s *Service) RestoreDecidedWordings(ctx context.Context) (restored, copies 
 	return len(wordings), copies, nil
 }
 
-func owedSettlementsOfRestored(ctx context.Context, tx pgx.Tx, restored []restoredWording) ([]string, int, error) {
+// decidedWordingCopyProjects reads, through q, the projects whose copy locks the restoration of
+// every decided ask takes (decidedWordingProjects), in their lock order.
+func decidedWordingCopyProjects(ctx context.Context, q store.Queryer) ([]string, error) {
+	rows, err := q.Query(ctx, decidedWordingProjects, []string(nil))
+	if err != nil {
+		return nil, fmt.Errorf("read the projects of the decided asks to restore: %w", err)
+	}
+	projects, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read the projects of the decided asks to restore: %w", err)
+	}
+	return projects, nil
+}
+
+// restoredSettlements is the documents a restoration leaves owed - each restored block ask's own
+// document and every document showing a copy of one of them - under their projects' copy locks
+// (lockedCopiesOf), and how many are copies. held is the projects whose copy locks the restoration
+// held before its transaction began; a project of the documents that held does not name answers
+// store.ErrHoldStale, for the hold to be read and taken again, so no take of a copy lock here waits.
+func restoredSettlements(ctx context.Context, tx pgx.Tx, restored []restoredWording, held []string) ([]string, int, error) {
 	var documents []documentAsks
 	index := map[string]int{}
 	for _, wording := range restored {
@@ -174,6 +246,11 @@ func owedSettlementsOfRestored(ctx context.Context, tx pgx.Tx, restored []restor
 		}
 		documents[at].asks = append(documents[at].asks, model.Ask{ID: wording.ask, BlockID: wording.block, BlockArtifactID: wording.document})
 	}
+	for _, project := range copyProjects(documents) {
+		if project != "" && !slices.Contains(held, project) {
+			return nil, 0, fmt.Errorf("%w: project %s's copy lock was not held before the restoration began", store.ErrHoldStale, project)
+		}
+	}
 	copies, err := lockedCopiesOf(ctx, tx, documents...)
 	if err != nil {
 		return nil, 0, err
@@ -182,15 +259,8 @@ func owedSettlementsOfRestored(ctx context.Context, tx pgx.Tx, restored []restor
 	for _, document := range documents {
 		owed = append(owed, document.artifactID)
 	}
-	if len(owed) == 0 {
-		return nil, 0, nil
-	}
 	slices.Sort(owed)
-	owed = slices.Compact(owed)
-	if err := markSettlementPending(ctx, tx, owed, nil, false, true, nil, false); err != nil {
-		return nil, 0, err
-	}
-	return owed, len(copies), nil
+	return slices.Compact(owed), len(copies), nil
 }
 
 // restoreDocumentDecidedWordings is RestoreDecidedWordings for the decided asks of rows, the asks

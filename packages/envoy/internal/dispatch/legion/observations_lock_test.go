@@ -3,6 +3,7 @@ package legion
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"testing"
 	"time"
@@ -20,7 +21,9 @@ import (
 // ALPHA commits, so it cannot commit an id above ALPHA's while ALPHA's row is still open: a reader
 // that pages the table by id (legionfacts' readObservationPage) never passes ALPHA's row before
 // that row lands. ALPHA writes as a batch of state events does (recordEvents) and BRAVO as a whole
-// read does (recordObservations), the intake's two writers.
+// read's record does (recordWhole), the intake's two writers. BRAVO's record meets the lock held,
+// rolls back and waits for it outside its transaction (writeObservations), which the count of
+// waits on the lock sees as it sees a wait inside one.
 //
 // Without the lock BRAVO commits at once while ALPHA's row is open: a reader at that moment reads
 // BRAVO's row alone, and its cursor passes ALPHA's id, which commits after it.
@@ -29,7 +32,8 @@ func TestAnObservationWaitsForTheWriterBeforeItSoNoCursorSkipsIt(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := t.Context()
 	seedProject(t, database, "ALPHA")
-	seedProject(t, database, "BRAVO")
+	const bravoURL = "http://bravo.internal.example"
+	seedLegionProject(t, database, "BRAVO", bravoURL)
 	var before int64
 	if err := database.Pool.QueryRow(ctx, `select coalesce(max(id), 0) from legion_observations`).Scan(&before); err != nil {
 		t.Fatalf("read the newest observation: %v", err)
@@ -65,15 +69,13 @@ func TestAnObservationWaitsForTheWriterBeforeItSoNoCursorSkipsIt(t *testing.T) {
 	bravoDone := make(chan error, 1)
 	go func() {
 		bravoDone <- func() error {
-			bravo, err := database.Pool.Begin(ctx)
-			if err != nil {
-				return err
+			read := &wholeRead{stateURL: bravoURL, observed: true, observations: phase("BRAVO-1", "testing"), started: at, at: at,
+				failure: ErrNoStateSeq}
+			recorded, _, err := recordWhole(ctx, database.Pool, readOf(Settings{Project: "BRAVO", StateURL: bravoURL}, ReadReasonStart), read)
+			if err == nil && !recorded {
+				return errors.New("BRAVO's read was not recorded")
 			}
-			defer func() { _ = bravo.Rollback(context.Background()) }()
-			if _, err := recordObservations(ctx, bravo, "BRAVO", at, phase("BRAVO-1", "testing")); err != nil {
-				return err
-			}
-			return bravo.Commit(ctx)
+			return err
 		}()
 	}()
 

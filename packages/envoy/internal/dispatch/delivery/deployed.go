@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -104,28 +106,43 @@ func listUnrecordedShipped(ctx context.Context, pool *store.Pool, deployRepo str
 // recordDeployedEvent marks pr and appends its event in one transaction, and reports whether it did:
 // false when another writer marked the row first, or the row no longer names pr's issue.
 //
-// It runs in the two phases every writer runs in (INFRA-636): a read phase holding no
-// transaction id, which takes the issue's owner lock, and a write phase of the event's append and
-// the marking update, back to back. The issue is known before the write - the pass read it off
-// the row (listUnrecordedShipped) - and it is the event's owner, so its lock is the one the
-// append would otherwise be the first to take (events' lockEventOwner), by which time a write
-// before it had already given this transaction a transaction id to wait on it with, holding back
-// every reader's snapshot while this pass queued behind the issue's own writers.
+// It runs in the two phases every writer runs in: a read phase holding no transaction id, which
+// takes the issue's owner lock, and a write phase of the event's append and the marking update,
+// back to back. The issue is known before the write - the pass read it off the row
+// (listUnrecordedShipped) - and it is the event's owner, so its lock is the one the append would
+// otherwise be the first to take (events' lockEventOwner), by which time a write before it had
+// already given this transaction a transaction id to wait on it with, holding back every reader's
+// snapshot while this pass queued behind the issue's own writers. The pass waits for that lock
+// before its transaction begins (store.Pool.BeginHolding), in session-level tries on the
+// connection that then runs the transaction, so no transaction of its own is open while it queues
+// behind the issue's writers, and the transaction's own LockOwner returns at once. The hold names
+// the issue the pass read, the same lock the transaction takes whatever the row names by then, so
+// nothing the hold was built from can move before the transaction begins.
 //
 // Nothing is read under that lock: what the write is decided on is the row's own state, and the
 // marking update's predicate is what reads it. No lock holds that row still - the intake's upsert
 // and the attribution pass write it in statements of their own, outside any owner's lock - so a
 // read before the update could only be read again by the update itself. The update is the
-// transaction's last statement, after the append, because its change trigger takes the change
-// log's lock (lockChangesStatement): after every row lock the transaction takes, the issue's
-// included, and held for that statement and the commit alone. Intake takes a pull request's row
-// before the change log in one statement. The repository rename pass locks the pull requests its
-// line finds naming an old name, and inserts their copies under the new name, before any trigger
-// takes the change log's lock. If intake and reconcile cross, the second finds deployed_event_at
-// set or another issue on the row. Its update marks nothing, and it rolls back the event it
-// appended.
+// transaction's last statement, after the append. Its change trigger records the change in the
+// change log's outbox on this build's connections (store.ChangeLogSetting), taking no lock; on a
+// connection of the build before this one it takes the change log's lock (6900, 0) instead, after
+// every row lock the transaction takes, the issue's included, held for that statement and the
+// commit alone. If intake and reconcile cross, the second finds deployed_event_at set or another
+// issue on the row. Its update marks nothing, and it rolls back the event it appended.
+//
+// The delivery's claim comes after the issue's owner lock. Where another transaction holds that
+// claim, the attempt rolls back, the owner lock with it, so the probe that then waits for the claim
+// holds no owner lock (waitForClaim): an older writer that holds the claim and waits for the
+// issue's lock forms no cycle with it. The attempt then runs again, the owner lock first and the
+// claim after it (retryClaim).
 func recordDeployedEvent(ctx context.Context, pool *store.Pool, broker *events.Broker, pr shippedPullRequest) (bool, error) {
-	tx, err := pool.Begin(ctx)
+	return retryClaim(ctx, pool, func() (bool, error) { return recordDeployedEventOnce(ctx, pool, broker, pr) })
+}
+
+// recordDeployedEventOnce is one transaction of recordDeployedEvent. It answers *claimBusy, having
+// rolled back, where another transaction holds the delivery's claim.
+func recordDeployedEventOnce(ctx context.Context, pool *store.Pool, broker *events.Broker, pr shippedPullRequest) (bool, error) {
+	tx, err := pool.BeginHolding(ctx, pgx.TxOptions{}, store.HoldOwners(store.IssueOwner(pr.IssueKey)))
 	if err != nil {
 		return false, err
 	}

@@ -160,7 +160,15 @@ func (s *server) reopenComment(w http.ResponseWriter, r *http.Request) {
 // resolved who acts: the work of POST /api/v1/comments/{id}/reopen and of PUT
 // /api/v2/comments/{id}/state {state: open}. It answers the comment itself, or the refusal.
 func (s *server) reopenCommentAs(w http.ResponseWriter, r *http.Request, actor model.Actor) {
-	tx, err := s.begin(r.Context())
+	if err := s.deps.Docs.WithPrepared(r.Context(), nil, func(ctx context.Context) error {
+		return s.reopenCommentPrepared(w, r.WithContext(ctx), actor)
+	}); err != nil {
+		s.writeHandlerError(w, r, err)
+	}
+}
+
+func (s *server) reopenCommentPrepared(w http.ResponseWriter, r *http.Request, actor model.Actor) (stale error) {
+	tx, err := s.beginCommentHolding(r.Context(), r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -198,6 +206,9 @@ func (s *server) reopenCommentAs(w http.ResponseWriter, r *http.Request, actor m
 	// A reopen is refused above on a reply, so the mark this writes is the thread's own; a
 	// resolved orphaned suggestion reopens like any thread (projectThreadMark).
 	if err := s.projectThreadMark(documentCtx, tx, ledger, comment, actor); err != nil {
+		if errors.Is(err, docs.ErrPreparationStale) {
+			return err
+		}
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -226,6 +237,7 @@ func (s *server) reopenCommentAs(w http.ResponseWriter, r *http.Request, actor m
 	}
 	s.publish(r.Context(), *event)
 	WriteJSON(w, http.StatusOK, newShapedComment(comment, wantsDisplayTrees(r)))
+	return nil
 }
 
 // editCommentInput is the body of PATCH /api/v1/comments/{id} and of PATCH /api/v2/comments/{id}
@@ -277,6 +289,18 @@ func (s *server) editComment(w http.ResponseWriter, r *http.Request) {
 // (commentBodyUnchanged), and it answers the body it wrote under its new ETag, read in its own
 // transaction once its writes have run.
 func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor model.Actor, input editCommentInput, match *ifMatch) {
+	if err := s.deps.Docs.WithPrepared(r.Context(), nil, func(ctx context.Context) error {
+		return s.editCommentPrepared(w, r.WithContext(ctx), actor, input, match)
+	}); err != nil {
+		s.writeHandlerError(w, r, err)
+	}
+}
+
+// editCommentPrepared is editCommentAs' transaction (docs.WithPrepared): it answers the edit
+// itself, whatever it answers, and returns nil, except where the preparation was stale
+// (docs.ErrPreparationStale), which it returns having answered nothing and rolled back, for
+// WithPrepared to run it again.
+func (s *server) editCommentPrepared(w http.ResponseWriter, r *http.Request, actor model.Actor, input editCommentInput, match *ifMatch) (stale error) {
 	// An edit stores line feeds alone, as a comment's creation does (writeComment): the
 	// display read ends a line at a carriage return too, but a body that holds one draws
 	// differently in every other reader of the stored text. The carried offsets below are the
@@ -295,7 +319,7 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 		writeError(w, r, apicode.InvalidComment, "blocks: requires base_revision, the comment's revision the blocks were read at")
 		return
 	}
-	tx, err := s.begin(r.Context())
+	tx, err := s.beginCommentHolding(r.Context(), r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -372,6 +396,9 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 		return
 	}
 	if err := s.projectThreadMark(documentCtx, tx, ledger, comment, actor); err != nil {
+		if errors.Is(err, docs.ErrPreparationStale) {
+			return err
+		}
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -446,6 +473,7 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 	s.publish(r.Context(), *event)
 	s.storeBodyDisplayTrees(r.Context(), comment.ID, input.Body)
 	WriteJSON(w, http.StatusOK, newShapedComment(comment, wantsDisplayTrees(r)))
+	return nil
 }
 
 // planCommentChangedForRun plans the write of comment's node that names it changed at at by by,
@@ -549,7 +577,29 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 	if action != "resolve" {
 		writer = s.specWriterOf(r, actor)
 	}
-	tx, err := s.begin(r.Context())
+	// Prepare the anchored document before the transaction. Suggestion reads and margin writes
+	// share its stamp-checked stored state, without loading a room. The owner-locked comment read
+	// still decides the operation; discovery handles any document not found by this unlocked read.
+	var prepare []string
+	if pool, err := s.readyPool(); err == nil {
+		var anchored *string
+		if err := pool.QueryRow(r.Context(), `select anchor->>'artifact_id' from comments where id = $1`, r.PathValue("id")).Scan(&anchored); err == nil && anchored != nil {
+			prepare = []string{*anchored}
+		}
+	}
+	if err := s.withPreparedWrite(r.Context(), prepare, func(ctx context.Context) error {
+		return s.commentActionIn(w, r.WithContext(ctx), actor, action, writer)
+	}); err != nil {
+		s.writeHandlerError(w, r, err)
+	}
+}
+
+// commentActionIn is commentActionAs' transaction, once the comment's document is prepared
+// (docs.WithPrepared): it answers the action itself, whatever it answers, and returns nil, except
+// where the preparation was stale (docs.ErrPreparationStale), which it returns having answered
+// nothing and rolled back, for WithPrepared to run it again.
+func (s *server) commentActionIn(w http.ResponseWriter, r *http.Request, actor model.Actor, action string, writer specWriter) (stale error) {
+	tx, err := s.beginCommentHolding(r.Context(), r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -584,6 +634,9 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 		// resolve still lands and ProjectMark writes only the marks map. Resolve is the one way
 		// to close a suggestion that can no longer be accepted or rejected.
 		kind, kindErr := s.commentProjectionKind(documentCtx, comment)
+		if errors.Is(kindErr, docs.ErrPreparationStale) {
+			return kindErr
+		}
 		if kindErr != nil && !errors.Is(kindErr, docs.ErrAnchorMissing) {
 			s.writeHandlerError(w, r, kindErr)
 			return
@@ -629,6 +682,9 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 			return
 		}
 		kind, kindErr := s.commentProjectionKind(documentCtx, comment)
+		if errors.Is(kindErr, docs.ErrPreparationStale) {
+			return kindErr
+		}
 		if kindErr != nil && !errors.Is(kindErr, docs.ErrAnchorMissing) {
 			s.writeHandlerError(w, r, kindErr)
 			return
@@ -649,6 +705,9 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 				markErr = s.deps.Docs.AcceptSuggestion(documentCtx, comment.Anchor.ArtifactID, comment.Anchor.MarkID, comment.Suggestion.ReplaceWith, actor)
 			} else {
 				markErr = s.deps.Docs.RejectSuggestion(documentCtx, comment.Anchor.ArtifactID, comment.Anchor.MarkID, actor)
+			}
+			if errors.Is(markErr, docs.ErrPreparationStale) {
+				return markErr
 			}
 			if markErr != nil {
 				if !errors.Is(markErr, docs.ErrAnchorOrphaned) {
@@ -732,6 +791,9 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 			return
 		}
 		if err := s.deps.Docs.ProjectMark(documentCtx, comment.Anchor.ArtifactID, comment.Anchor.MarkID, commentMarkRecord(comment, replies, projectionKind), actor); err != nil {
+			if errors.Is(err, docs.ErrPreparationStale) {
+				return err
+			}
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -743,8 +805,7 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 		summary := acceptedVersionName(comment.Body, comment.Anchor.Quote, comment.Suggestion.ReplaceWith)
 		named, err := s.deps.Docs.NamedVersion(documentCtx, comment.Anchor.ArtifactID, summary, actor)
 		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
+			return s.documentWriteError(w, r, err)
 		}
 		// The version records the comment whose accept named it (artifact_versions.accepted_from),
 		// in this transaction, so the comment's delete finds the version by that link and renames
@@ -807,6 +868,7 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 		return
 	}
 	WriteJSON(w, http.StatusOK, newShapedComment(comment, wantsDisplayTrees(r)))
+	return nil
 }
 
 // acceptedComment is the accept route's response: the comment, plus whether the live document

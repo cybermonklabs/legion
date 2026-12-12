@@ -108,6 +108,10 @@ var subcommands = []subcommand{
 		return giveProject(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
 	}},
 	{"merge-window-tail", mergeWindowTail},
+	{"long-transactions", longTransactions},
+	{"production-hour", productionHour},
+	{"serving-processes", servingProcesses},
+	{"cause-paths", causePaths},
 	{"settings", func(_ context.Context, _ []string, _ settingValues, stdout, stderr io.Writer) int {
 		if err := writeSettings(stdout); err != nil {
 			fmt.Fprintf(stderr, "settings: %v\n", err)
@@ -331,12 +335,19 @@ func openMigrated(ctx context.Context, label, databaseURL string, out io.Writer)
 // and neither parses a document, so the store's types are nothing they read, and a store whose
 // types this build cannot install is no reason for them to refuse. It reports each failure on out
 // under the subcommand's label. The caller closes the returned store's pool.
+//
+// The store is the serving process's (store.OpenServer at production's pool sizes): every command
+// that opens its database here, or through openMigrated, writes through it, so the transaction
+// watch follows each of its transactions and its observer writes the transaction log's lifecycle
+// to the default logger, as a server's does. The observer's stop record is written when the caller
+// closes the pool, after the command's last transaction; the migration run stays out of the log
+// (store.Migrate).
 func openMigratedWithoutBlockSchema(ctx context.Context, label, databaseURL string, out io.Writer) (*store.Store, bool) {
 	if strings.TrimSpace(databaseURL) == "" {
 		fmt.Fprintln(out, label+": DATABASE_URL is required")
 		return nil, false
 	}
-	database, err := store.Open(ctx, databaseURL)
+	database, err := store.OpenServer(ctx, databaseURL)
 	if err != nil {
 		fmt.Fprintf(out, "%s: open database: %v\n", label, err)
 		return nil, false
@@ -353,7 +364,9 @@ func openMigratedWithoutBlockSchema(ctx context.Context, label, databaseURL stri
 // binary's migrations are not all applied (store.CheckVersions, which migrates nothing and reads
 // in a read-only transaction), it refuses on out under the subcommand's label, since applying
 // them is a write; otherwise it opens the store and installs its block schema, as openMigrated
-// does after its migration run. The caller closes the returned store's pool.
+// does after its migration run. The caller closes the returned store's pool. The store is
+// store.Open's, which no transaction watch follows and which starts no observer: a dry run writes
+// nothing, rolling back each transaction it opens.
 //
 // kept for one release: decisions-step
 func openUnmigrated(ctx context.Context, label, databaseURL string, out io.Writer) (*store.Store, bool) {

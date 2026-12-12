@@ -6,6 +6,7 @@
 package api
 
 import (
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/types"
@@ -16,6 +17,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 // writeStatement is SQL that writes a row: an insert, an update (not a FOR UPDATE lock), a delete,
@@ -23,9 +26,22 @@ import (
 var writeStatement = regexp.MustCompile(
 	`\b(?:insert into|delete from|merge into|truncate)\b|\bupdate [a-z_."]+(?: (?:as )?[a-z_]+)? set\b`)
 
-// sqlFunctionDefinition is a migration's create function: its name, and its dollar-quoted body.
+// sqlFunctionDefinition is the head of a create function in a migration: its name, after the
+// schema that qualifies it where one does (public.), up to the parenthesis that opens its argument
+// list. readSQLFunctions reads the list to the parenthesis that balances it, and the body after it.
+// The name is the bare one, which a call matches (writingCallOf) with or without its schema.
 var sqlFunctionDefinition = regexp.MustCompile(
-	`(?is)create\s+(?:or\s+replace\s+)?function\s+([a-z_][a-z0-9_]*)\s*\(.*?\$\$(.*?)\$\$`)
+	`(?i)create\s+(?:or\s+replace\s+)?function\s+(?:[a-z_][a-z0-9_]*\.)?([a-z_][a-z0-9_]*)\s*\(`)
+
+// sqlFunctionBodyStart opens a create function's body in one of the two forms the migrations
+// write: a dollar quote, its tag empty or a name ($$, $guard$), or the SQL standard's begin atomic.
+var sqlFunctionBodyStart = regexp.MustCompile(`(?i)\$(?:[a-z_][a-z0-9_]*)?\$|\bbegin\s+atomic\b`)
+
+// sqlAtomicToken is, in a begin atomic body, a comment, a string or a quoted name, each read whole
+// so that no word in it counts, or a case or an end keyword: the end that closes no case closes
+// the body.
+var sqlAtomicToken = regexp.MustCompile(
+	`(?is)--[^\n]*|/\*.*?\*/|\be'(?:[^'\\]|\\.|'')*'|'(?:[^']|'')*'|"(?:[^"]|"")*"|\b(case|end)\b`)
 
 // sharedPool is the shared pool's type: its transactions take the commit step a keyed request's
 // context carries (store.WithBeforeCommit), and its bare statements do not.
@@ -70,6 +86,29 @@ var keyedWriteGuardStops = map[string]string{
 	// sends the batch in a read-only transaction of its own (store.Pool.SendBatch), which refuses
 	// every write.
 	"api.server.versionAtTheCut": "reads at a cut, which no keyed write's context carries",
+	// A held transaction of the shared pool (store.Pool.BeginHolding, which api's beginHolding and
+	// store.Pool.BeginHoldingAndLock call). Before its BEGIN it waits for the hold's session-level
+	// advisory locks on the connection it takes from the pool (holdRun.begin,
+	// waitForSessionLockUntil), reads owner_lock's hash order for a step of several owners
+	// (ownerHoldOrder) and, where it fails, gives every lock back (duty.FreeSessionLock of
+	// pg_advisory_unlock_all): lock bookkeeping, which writes no row. It then begins on that
+	// connection and hands back the transaction wrapped as store.Pool.begin wraps its own
+	// (trackedTx), with the commit step ctx carries, which marks the request's key before COMMIT;
+	// with nothing to hold or check it is store.Pool.begin. The check a step runs
+	// (store.HoldStep.Then) is its caller's own function, which the walk follows from the call that
+	// hands it to Then; and a raw pool or connection outside BeginHolding, api's beginHolding
+	// included, is still refused.
+	"store.Pool.BeginHolding": "opens a transaction of the shared pool that takes ctx's commit step, after lock waits that write no row",
+	// The owner row wait a held attempt's retry makes once that attempt's transaction has ended
+	// (store.RetryHeld, through HoldRowsBusy.Wait and Pool.WaitForOwnerRows): one batch per try,
+	// its own implicit transaction, of lock_timeout and statement_timeout set local, the hold's
+	// application_name set local where it names one, and the row's lock - the owner's key selected
+	// `for no key update` or `for share`, one of a level's row locks (ownerLockLevel.rowLocks),
+	// which the try's end gives back. None of it writes a row. rowWaitProblems holds the function
+	// to that: its one statement is that SendBatch, every statement it queues reads as no write or
+	// is the row's statement, and package store sets that only from a level's row locks, each of
+	// which reads as no write.
+	"store.waitForOwnerRow": "waits for an owner row in a batch of set_config and a row lock, which writes no row",
 	// The pool itself: its statement methods are what the guard looks for at their call sites.
 	"store.Pool.Exec": "", "store.Pool.Query": "", "store.Pool.QueryRow": "", "store.Pool.SendBatch": "",
 	"store.Pool.CopyFrom": "", "store.Pool.Begin": "", "store.Pool.BeginTx": "", "store.Pool.begin": "",
@@ -118,14 +157,112 @@ type keyedWriteGuard struct {
 	// carriers is every reached function that runs a statement whose SQL is one of its own
 	// parameters, by that parameter's index: its callers name the SQL, and are read instead.
 	carriers map[*types.Func]int
-	// writingCall matches a call of any SQL function the migrations define to write a row
-	// (writingFunctions): a statement that selects one writes as an insert does.
+	// writingCall matches a call of any SQL function of which the migrations define an overload
+	// that writes a row (writingFunctions): a statement that selects one writes as an insert does.
 	writingCall *regexp.Regexp
 }
 
-// writingFunctions is every SQL function the module's migrations create whose body, as the latest
-// migration to define it leaves it, writes a row - a write statement of its own, or a call of
-// another such function - read from the migrations under root.
+// sqlFunction is one overload of a SQL function a migration creates: its name, and its argument
+// list lower-cased with its whitespace collapsed and trimmed. Postgres tells a name's overloads
+// apart by their argument types, so `create or replace function` with the list of an overload
+// replaces that overload alone, and a list of other types adds another beside it. The same types
+// spelt otherwise read here as another overload, which keeps the earlier body: that can add a name
+// to writingFunctions, never drop one.
+type sqlFunction struct{ name, arguments string }
+
+// readSQLFunctions sets, in the order sql defines them, the body of each create function in sql
+// (sqlFunctionDefinition) by its overload, lower-cased with its whitespace collapsed. A head in a
+// comment (pgmigrate.WithoutComments) defines nothing. A definition runs at most to the next head,
+// or to the end of sql, and its argument list and its body are read there alone, so a body is never taken
+// from a later definition. A definition whose argument list does not close there, or whose body
+// is in no form sqlFunctionBodyOf reads, is an error that names the function.
+func readSQLFunctions(sql string, bodies map[sqlFunction]string) error {
+	blanked := pgmigrate.WithoutComments(sql)
+	heads := sqlFunctionDefinition.FindAllStringSubmatchIndex(blanked, -1)
+	for n, head := range heads {
+		definition := sql
+		if n+1 < len(heads) {
+			definition = sql[:heads[n+1][0]]
+		}
+		name, end := strings.ToLower(definition[head[2]:head[3]]), -1
+		for i, depth := head[1], 1; i < len(definition) && end < 0; i++ {
+			switch definition[i] {
+			case '(':
+				depth++
+			case ')':
+				if depth--; depth == 0 {
+					end = i
+				}
+			}
+		}
+		if end < 0 {
+			return fmt.Errorf("the argument list of %s has no closing parenthesis before the next definition", name)
+		}
+		body, err := sqlFunctionBodyOf(definition[end:])
+		if err != nil {
+			return fmt.Errorf("%s: %w", name, err)
+		}
+		arguments := strings.TrimSpace(sqlWhitespace.ReplaceAllString(strings.ToLower(definition[head[1]:end]), " "))
+		bodies[sqlFunction{name, arguments}] = sqlWhitespace.ReplaceAllString(strings.ToLower(body), " ")
+	}
+	return nil
+}
+
+func TestReadSQLFunctionsKeepsHeadsOutsideComments(t *testing.T) {
+	t.Parallel()
+	for _, prefix := range []string{
+		`select '/*';`,
+		`select '--' as x; `,
+		`/* /* */ create function hidden() returns void as $$ select 1 $$; */`,
+	} {
+		bodies := map[sqlFunction]string{}
+		sql := prefix + "\ncreate function visible() returns void as $$ insert into t values ('--'); $$;"
+		if err := readSQLFunctions(sql, bodies); err != nil {
+			t.Fatal(err)
+		}
+		if len(bodies) != 1 || bodies[sqlFunction{"visible", ""}] != " insert into t values ('--'); " {
+			t.Errorf("after %q the guard reads %v, want only visible with its original body", prefix, bodies)
+		}
+	}
+}
+
+// sqlFunctionBodyOf is the body of the create function whose text from the end of its argument
+// list to the next definition, or to the end of its file, is rest: the text a dollar quote holds,
+// to the next quote of the same tag, or a begin atomic body's statements, to the end that closes
+// it (sqlAtomicToken). A statement that ends before either form opens, and a quote or an end
+// that rest does not hold, are errors.
+func sqlFunctionBodyOf(rest string) (string, error) {
+	start := sqlFunctionBodyStart.FindStringIndex(rest)
+	if start == nil || strings.Contains(rest[:start[0]], ";") {
+		return "", errors.New("no body in a form the guard reads, a dollar quote or begin atomic, before the statement ends")
+	}
+	opening, statements := rest[start[0]:start[1]], rest[start[1]:]
+	if strings.HasPrefix(opening, "$") {
+		body, _, closed := strings.Cut(statements, opening)
+		if !closed {
+			return "", fmt.Errorf("no %s closes its body before the next definition", opening)
+		}
+		return body, nil
+	}
+	depth := 0
+	for _, token := range sqlAtomicToken.FindAllStringSubmatchIndex(statements, -1) {
+		switch {
+		case token[2] < 0:
+		case strings.EqualFold(statements[token[2]:token[3]], "case"):
+			depth++
+		case depth > 0:
+			depth--
+		default:
+			return statements[:token[0]], nil
+		}
+	}
+	return "", errors.New("no end closes its begin atomic body before the next definition")
+}
+
+// writingFunctions is every SQL function the module's migrations create of which an overload, as
+// the latest migration to define that overload leaves it, writes a row - a write statement of its
+// own, or a call of another such function - read from the migrations under root. A call names a
+// function, never one of its overloads, so a name writes when any of its overloads does.
 func writingFunctions(root string) ([]string, error) {
 	paths, err := filepath.Glob(filepath.Join(root, "internal", "dispatch", "store", "migrations", "*.up.sql"))
 	if err != nil {
@@ -135,23 +272,23 @@ func writingFunctions(root string) ([]string, error) {
 		return nil, fmt.Errorf("no migrations under %s", root)
 	}
 	slices.Sort(paths)
-	bodies := map[string]string{}
+	bodies := map[sqlFunction]string{}
 	for _, path := range paths {
 		data, err := os.ReadFile(path)
 		if err != nil {
 			return nil, err
 		}
-		for _, definition := range sqlFunctionDefinition.FindAllStringSubmatch(string(data), -1) {
-			bodies[strings.ToLower(definition[1])] = sqlWhitespace.ReplaceAllString(strings.ToLower(definition[2]), " ")
+		if err := readSQLFunctions(string(data), bodies); err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
 		}
 	}
 	writing := map[string]bool{}
 	for changed := true; changed; {
 		changed = false
 		calls := writingCallOf(slices.Collect(maps.Keys(writing)))
-		for name, body := range bodies {
-			if !writing[name] && (writeStatement.MatchString(body) || (calls != nil && calls.MatchString(body))) {
-				writing[name], changed = true, true
+		for function, body := range bodies {
+			if !writing[function.name] && (writeStatement.MatchString(body) || (calls != nil && calls.MatchString(body))) {
+				writing[function.name], changed = true, true
 			}
 		}
 	}
@@ -207,9 +344,11 @@ func TestEveryKeyedWriteCommitsInsideATransactionTheMarkHooks(t *testing.T) {
 
 // TestTheKeyedWriteGuardSeesWhatItGuards holds the guard to what it must see, so it cannot pass by
 // seeing nothing: every keyed write route of the table, the writes behind the comment and send
-// routes, the bare reads those handlers do make, the statement a caller names for a function that
-// takes its SQL as a parameter, the work a handler hands a Go method or starts with a go statement,
-// and a select of a SQL function that writes.
+// routes, the held begin and a check a handler hands a hold step, the held retry's owner row wait
+// and the batch it stops at, the bare reads those handlers do make, the statement a caller names
+// for a function that takes its SQL as a parameter, the work a handler hands a Go method or starts
+// with a go statement, and a select of a SQL function that writes, its schema named in its
+// migration or not, but no select of a function that writes nothing, whatever form its body takes.
 func TestTheKeyedWriteGuardSeesWhatItGuards(t *testing.T) {
 	t.Parallel()
 	guard := newKeyedWriteGuard(t)
@@ -232,10 +371,21 @@ func TestTheKeyedWriteGuardSeesWhatItGuards(t *testing.T) {
 		"api.server.writeComment", "api.server.deliverResolvedCommentMention",
 		"api.server.recordCommentDeliveryResolution", "api.server.createStoredMessage",
 		"api.server.recordPendingMessageDelivery", "architecture.Importer.touch",
+		// The walk goes into api's held begin, where it still refuses a raw pool or connection,
+		// and stops at store.Pool.BeginHolding (keyedWriteGuardStops); a hold step's check
+		// (store.HoldStep.Then) it follows from the call that hands it to Then: a live document
+		// write's flush of the other rooms and its writer slot.
+		"api.server.beginHolding", "docs.LiveWriteReservation.flushAndReserve",
+		// The held retry's owner row wait outside its transaction (store.RetryHeld), whose one
+		// batch the walk stops at, holding it to what the stop names (rowWaitProblems).
+		"store.waitForOwnerRows",
 	} {
 		if !guard.reaches(function) {
 			t.Errorf("the guard does not follow a keyed handler to %s", function)
 		}
+	}
+	for _, problem := range guard.rowWaitProblems() {
+		t.Error(problem)
 	}
 	if guard.poolStatements["api.server.messageDeliveryRoute"] == 0 {
 		t.Errorf("the guard sees no bare pool statement in api.server.messageDeliveryRoute, which reads through one: %v",
@@ -258,13 +408,22 @@ func TestTheKeyedWriteGuardSeesWhatItGuards(t *testing.T) {
 		"select embeddings_enqueue($1, $2, $3)",
 		"select user_threads_record($1, $2, $3, $4, $5, $6, $7, $8, $9)",
 		"with logged as (select delivery_change_log($1, null, null, null, null, null)) select 1 from logged",
+		// A function whose migration names its schema: public.search_coverage_issue_refresh.
+		"select search_coverage_issue_refresh($1)",
 	} {
 		if !guard.writes(statement) {
 			t.Errorf("the guard does not read %q, a select of a SQL function that writes, as a write", statement)
 		}
 	}
-	if statement := "select search_text($1), title_lexemes($2)"; guard.writes(statement) {
-		t.Errorf("the guard reads %q, a select of SQL functions that write nothing, as a write", statement)
+	for _, statement := range []string{
+		"select search_text($1), title_lexemes($2)",
+		// A function whose body a tagged dollar quote holds ($guard$), followed in its migration by
+		// a function whose body writes.
+		"select attribution_database_refusal()",
+	} {
+		if guard.writes(statement) {
+			t.Errorf("the guard reads %q, a select of SQL functions that write nothing, as a write", statement)
+		}
 	}
 }
 
@@ -643,7 +802,8 @@ func (g *keyedWriteGuard) poolMethod(call *ast.CallExpr) (receiver, method strin
 }
 
 // method is the method call selects and its receiver's type, named by its package's path and the
-// type's name (sharedPool's form), or nil when call selects no method of a named type.
+// type's name (qualifiedType, sharedPool's form), or nil when call selects no method of a named
+// type.
 func (g *keyedWriteGuard) method(call *ast.CallExpr) (*types.Func, string) {
 	selector, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
 	if !ok {
@@ -657,19 +817,16 @@ func (g *keyedWriteGuard) method(call *ast.CallExpr) (*types.Func, string) {
 	if !ok || fn.Signature().Recv() == nil {
 		return nil, ""
 	}
-	recv := fn.Signature().Recv().Type()
-	if pointer, isPointer := recv.(*types.Pointer); isPointer {
-		recv = pointer.Elem()
-	}
-	named, ok := recv.(*types.Named)
-	if !ok || named.Obj().Pkg() == nil {
+	receiver := qualifiedType(fn.Signature().Recv().Type())
+	if receiver == "" {
 		return nil, ""
 	}
-	return fn, named.Obj().Pkg().Path() + "." + named.Obj().Name()
+	return fn, receiver
 }
 
-// field is the struct field expr selects, named by its struct's package path and type name and the
-// field's name (detachedField's form), or "" when expr selects no field of a named struct.
+// field is the struct field expr selects, named by its struct's package path and type name
+// (qualifiedType) and the field's name (detachedField's form), or "" when expr selects no field of
+// a named struct.
 func (g *keyedWriteGuard) field(expr ast.Expr) string {
 	selector, ok := ast.Unparen(expr).(*ast.SelectorExpr)
 	if !ok {
@@ -679,13 +836,156 @@ func (g *keyedWriteGuard) field(expr ast.Expr) string {
 	if !ok || selection.Kind() != types.FieldVal {
 		return ""
 	}
-	recv := selection.Recv()
-	if pointer, isPointer := recv.(*types.Pointer); isPointer {
-		recv = pointer.Elem()
+	owner := qualifiedType(selection.Recv())
+	if owner == "" {
+		return ""
 	}
-	named, ok := recv.(*types.Named)
+	return owner + "." + selection.Obj().Name()
+}
+
+// qualifiedType is the package path and name of the named type t is or points at, and empty for
+// any other type.
+func qualifiedType(t types.Type) string {
+	if pointer, isPointer := t.(*types.Pointer); isPointer {
+		t = pointer.Elem()
+	}
+	named, ok := t.(*types.Named)
 	if !ok || named.Obj().Pkg() == nil {
 		return ""
 	}
-	return named.Obj().Pkg().Path() + "." + named.Obj().Name() + "." + selection.Obj().Name()
+	return named.Obj().Pkg().Path() + "." + named.Obj().Name()
+}
+
+// The types the owner row wait's statements are read through (rowWaitProblems).
+const (
+	pgxBatch            = "github.com/jackc/pgx/v5.Batch"
+	storeOwnerRowLock   = "github.com/sjawhar/envoy/internal/dispatch/store.ownerRowLock"
+	storeOwnerLockLevel = "github.com/sjawhar/envoy/internal/dispatch/store.ownerLockLevel"
+)
+
+// rowWaitProblems holds the stop at store.waitForOwnerRow (keyedWriteGuardStops) to its reason:
+// the function's one bare pool statement is a SendBatch, and every statement it queues on a batch
+// is SQL the guard reads as no write, or the row's own statement (ownerRowLock.statement). Package
+// store gives that field only a level's row lock (ownerLockLevel.rowLocks) or another row's
+// statement, in a keyed literal and never by assignment, and gives a level its row locks only in
+// its literal, each SQL the guard reads as no write. Each problem names where the reason breaks.
+func (g *keyedWriteGuard) rowWaitProblems() []string {
+	const stop = "store.waitForOwnerRow"
+	wait := g.graph.named[stop]
+	if wait == nil {
+		return []string{"the guard finds no function " + stop + ", which keyedWriteGuardStops names"}
+	}
+	var problems []string
+	noWrite := func(expression ast.Expr, pkg string) bool {
+		text, known := literalText(expression, pkg, g.graph.constants)
+		return known && !g.writes(sqlWhitespace.ReplaceAllString(strings.ToLower(text), " "))
+	}
+	sends, rows := 0, 0
+	for _, call := range ownCalls(wait) {
+		at := g.graph.line(wait.source, call)
+		if receiver, method := g.poolMethod(call); receiver != "" {
+			sends++
+			if method != "SendBatch" {
+				problems = append(problems, fmt.Sprintf("%s: %s makes a bare %s.%s, which the stop does not name", at, stop, receiver, method))
+			}
+			continue
+		}
+		if fn, receiver := g.method(call); fn == nil || receiver != pgxBatch || fn.Name() != "Queue" || len(call.Args) == 0 {
+			continue
+		}
+		switch {
+		case g.rowStatement(call.Args[0]):
+			rows++
+		case !noWrite(call.Args[0], wait.pkg):
+			problems = append(problems, fmt.Sprintf("%s: %s queues a statement the guard cannot read as no write, and it is not the row's statement", at, stop))
+		}
+	}
+	if sends != 1 || rows != 1 {
+		problems = append(problems, fmt.Sprintf("%s makes %d bare pool statements and queues the row's statement %d times, want the one SendBatch of one row lock the stop names", stop, sends, rows))
+	}
+	rowLocks := 0
+	for _, source := range g.graph.sources {
+		pkg := source.file.Name.Name
+		ast.Inspect(source.file, func(node ast.Node) bool {
+			switch node := node.(type) {
+			case *ast.CompositeLit:
+				kind := g.literalType(node)
+				if kind != storeOwnerRowLock && kind != storeOwnerLockLevel {
+					return true
+				}
+				for _, element := range node.Elts {
+					pair, keyed := element.(*ast.KeyValueExpr)
+					if !keyed {
+						problems = append(problems, fmt.Sprintf("%s: a literal of %s sets its fields by position", g.graph.line(source, node), kind))
+						break
+					}
+					switch key, _ := pair.Key.(*ast.Ident); {
+					case key == nil:
+					case kind == storeOwnerRowLock && key.Name == "statement":
+						if index, ok := ast.Unparen(pair.Value).(*ast.IndexExpr); !g.rowStatement(pair.Value) && (!ok || !g.levelRowLocks(index.X)) {
+							problems = append(problems, fmt.Sprintf("%s: a row's statement is set from neither a level's row lock nor another row's statement", g.graph.line(source, pair)))
+						}
+					case kind == storeOwnerLockLevel && key.Name == "rowLocks":
+						locks, ok := ast.Unparen(pair.Value).(*ast.CompositeLit)
+						if !ok {
+							problems = append(problems, fmt.Sprintf("%s: a level's row locks are no literal the guard reads", g.graph.line(source, pair)))
+							break
+						}
+						for _, lock := range locks.Elts {
+							rowLocks++
+							if entry, ok := lock.(*ast.KeyValueExpr); !ok || !noWrite(entry.Value, pkg) {
+								problems = append(problems, fmt.Sprintf("%s: a level's row lock the guard cannot read as no write", g.graph.line(source, lock)))
+							}
+						}
+					}
+				}
+			case *ast.AssignStmt:
+				for _, target := range node.Lhs {
+					target = ast.Unparen(target)
+					if index, ok := target.(*ast.IndexExpr); ok {
+						target = ast.Unparen(index.X)
+					}
+					if g.rowStatement(target) || g.levelRowLocks(target) {
+						problems = append(problems, fmt.Sprintf("%s: a row's statement or a level's row locks are assigned outside their literal", g.graph.line(source, node)))
+					}
+				}
+			}
+			return true
+		})
+	}
+	if rowLocks == 0 {
+		problems = append(problems, "the guard reads no level's row locks (ownerLockLevel.rowLocks) in the module")
+	}
+	return problems
+}
+
+// literalType is the package path and name of the named type a composite literal spells, read off
+// its type expression (the graph records no type of an expression, only what each name refers
+// to); empty for a literal whose type is elided or not a named type.
+func (g *keyedWriteGuard) literalType(literal *ast.CompositeLit) string {
+	var name *ast.Ident
+	switch spelled := ast.Unparen(literal.Type).(type) {
+	case *ast.Ident:
+		name = spelled
+	case *ast.SelectorExpr:
+		name = spelled.Sel
+	default:
+		return ""
+	}
+	object, ok := g.graph.info.Uses[name].(*types.TypeName)
+	if !ok {
+		return ""
+	}
+	return qualifiedType(object.Type())
+}
+
+// rowStatement reports whether expression is a row's statement (store's ownerRowLock.statement).
+func (g *keyedWriteGuard) rowStatement(expression ast.Expr) bool {
+	return g.field(expression) == storeOwnerRowLock+".statement"
+}
+
+// levelRowLocks reports whether expression is a level's row locks (store's
+// ownerLockLevel.rowLocks).
+func (g *keyedWriteGuard) levelRowLocks(expression ast.Expr) bool {
+	return g.field(expression) == storeOwnerLockLevel+".rowLocks"
 }

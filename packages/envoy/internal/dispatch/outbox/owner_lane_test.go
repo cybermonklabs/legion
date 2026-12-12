@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -325,13 +326,15 @@ func TestAnOwnerLeftForTheBatchsEndLogsItsFailureOnce(t *testing.T) {
 }
 
 // A settle that waits on the comment owner's lock neither fails the scan nor the batch running
-// beside it. mentionComment.settleAbandoned opens a transaction and takes that lock before any
-// attempt row, so it waits for as long as whoever holds the lock takes; the batches of one scan
-// share one context, and so one mark of the pool's one-connection-per-caller rule
-// (store.ErrNestedAcquire), so a second batch reading while that transaction is open would be
-// refused its connection - failing that batch, and with it the scan, which ends every batch still
-// running - unless both run inside the scan's statement gate (lanes.statement). The other owner's
-// event is published, and the settled mention's own event with it.
+// beside it. The lock held here is the owner's row, as a writer of an earlier build holds it for
+// its whole transaction, so mentionComment.settleAbandoned waits for it in its transaction's event
+// append, for as long as that writer takes; the batches of one scan share one context, and so one
+// mark of the pool's one-connection-per-caller rule (store.ErrNestedAcquire), so a second batch
+// reading while that transaction is open would be refused its connection - failing that batch, and
+// with it the scan, which ends every batch still running - unless both run inside the scan's
+// statement gate (lanes.statement). The other owner's event is published, and the settled
+// mention's own event with it. The settle's wait for the owner lock itself, which it makes before
+// its transaction begins, is TestASettleWaitsForTheCommentOwnersLockOutsideItsTransaction's.
 func TestASettleWaitingOnTheOwnerLockDoesNotFailTheBatchBesideIt(t *testing.T) {
 	t.Parallel()
 	ctx := store.WithTransactionTracking(context.Background())
@@ -359,7 +362,7 @@ func TestASettleWaitingOnTheOwnerLockDoesNotFailTheBatchBesideIt(t *testing.T) {
 	})
 	seedMentionDelivery(t, database, commentID, "s1", "abandoned")
 
-	// The comment owner's lock, held as the API's own claim of that attempt holds it, so the
+	// The comment owner's row, held as an earlier build's claim of that attempt holds it, so the
 	// outbox's settle of the abandoned attempt waits on it.
 	claim, err := database.Pool.Begin(context.Background())
 	if err != nil {
@@ -421,6 +424,83 @@ func TestASettleWaitingOnTheOwnerLockDoesNotFailTheBatchBesideIt(t *testing.T) {
 		if attempts, failure, _ := eventState(t, database, event.ID); attempts != 0 || failure != nil {
 			t.Fatalf("event %d was published with attempt_count %d and publish_error %v, want neither", event.ID, attempts, failure)
 		}
+	}
+}
+
+// An abandoned mention's settle, run by the scan inside its statement gate, waits for the comment
+// owner's lock before its transaction begins (mentionComment.settleAbandoned). The test holds
+// that lock from another connection, as the API's claim of the attempt holds it, past several
+// session-level tries (storetest.HoldPastTries): the settle is the one backend queued behind it,
+// and every sample of that backend must show the hold's own statement and no transaction older
+// than one try. A settle that begins first and takes the lock inside its transaction holds no
+// transaction id for the wait either, so only the transaction's age tells the two apart. Once the
+// lock is let go the scan ends with nothing failed: the attempt is settled failed with one
+// receipt, and the event is published to its issue topic and the route copy the mention left to
+// the outbox, each once.
+func TestASettleWaitsForTheCommentOwnersLockOutsideItsTransaction(t *testing.T) {
+	// Not parallel: checks storetest.HeldWaitTransactionBound over the 5.5 s HeldWaitSpan.
+	ctx := store.WithTransactionTracking(context.Background())
+	database := storetest.Open(t)
+	publisher := &recordingPublisher{}
+	deps := Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()}
+	route := "session:s1"
+	seedIssue(t, database, "T-1", &route)
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	commentID := seedComment(t, database, "T-1", alice, "@s1 are you there?", nil)
+	mentioning := appendEvent(t, database, deps.Broker, model.Event{
+		IssueKey: new("T-1"), Type: "comment.created", Actor: alice,
+		Payload: model.CommentEventPayload{
+			Comment: model.Comment{
+				ID: commentID, IssueKey: new("T-1"), Body: "@s1 are you there?", Mentions: mentionOf("s1"),
+			},
+			SuppressRoute: true, SuppressedRoute: route, SuppressedRouteSessionID: new("s1"),
+		},
+	})
+	seedMentionDelivery(t, database, commentID, "s1", "abandoned")
+	outbox := holding(t, deps)
+
+	held := storetest.HeldOwner(store.IssueOwner("T-1"), store.OwnerHoldStatement)
+	end, samples := storetest.HoldPastTries(t, database, 0, held, func() scanEnd {
+		return outbox.scan(ctx, unfenced{})
+	})
+	samples.RequireOutside(t, store.OwnerHoldStatement)
+	if end.failed || end.fenced || end.natsLost {
+		t.Fatalf("the scan ended %+v, want it to end with nothing failed", end)
+	}
+	var topics []string
+	for _, item := range publisher.all() {
+		if item.SourceEventID == fmt.Sprint(mentioning.ID) {
+			topics = append(topics, item.Topic)
+		}
+	}
+	slices.Sort(topics)
+	want := []string{contracts.LegacyAgentSubject("s1"), "notifications.dispatch.issue.T-1.comment.created"}
+	slices.Sort(want)
+	if !slices.Equal(topics, want) {
+		t.Fatalf("the mentioning event was published to %v, want %v once each", topics, want)
+	}
+	if publishedAt(t, database, mentioning.ID) == nil {
+		t.Fatalf("event %d was not published", mentioning.ID)
+	}
+	if attempts, failure, _ := eventState(t, database, mentioning.ID); attempts != 0 || failure != nil {
+		t.Fatalf("event %d was published with attempt_count %d and publish_error %v, want neither", mentioning.ID, attempts, failure)
+	}
+	var state string
+	var failure *string
+	if err := database.Pool.QueryRow(ctx, `select state, error from comment_deliveries where comment_id = $1`, commentID).Scan(&state, &failure); err != nil {
+		t.Fatalf("read the attempt: %v", err)
+	}
+	if state != "failed" || failure == nil || *failure != mentionAbandonedError {
+		t.Fatalf("attempt state %q, error %v; want failed with %q", state, failure, mentionAbandonedError)
+	}
+	var receipts int
+	if err := database.Pool.QueryRow(ctx, `
+		select count(*) from events where type = 'comment.delivery' and payload ->> 'comment_id' = $1
+	`, commentID).Scan(&receipts); err != nil {
+		t.Fatalf("count the attempt's receipts: %v", err)
+	}
+	if receipts != 1 {
+		t.Fatalf("the settle wrote %d comment.delivery receipts, want one", receipts)
 	}
 }
 

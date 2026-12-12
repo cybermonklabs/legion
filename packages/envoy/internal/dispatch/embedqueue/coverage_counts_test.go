@@ -650,6 +650,34 @@ func TestEveryWriteKeepsTheCounts(t *testing.T) {
 			return 0
 		})
 	}
+	var windowID, windowTitle string
+	if err := q.QueryRow(ctx, `select id from embeddings where kind = 'document_block' and split_part(id, '#', 1) = $1 limit 1`, notes).Scan(&windowID); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.QueryRow(ctx, `select name from artifacts where id = $1`, notes).Scan(&windowTitle); err != nil {
+		t.Fatal(err)
+	}
+	requireWriteKept(t, database, "a vector retained by a split window prewrite", func(tx pgx.Tx) int64 {
+		embedRowAs(t, tx, refs.DocumentWindowKind, windowID, configuredIdentity)
+		return 0
+	})
+	requireWriteKept(t, database, "a split window prewrite (refs.WriteChangedWindows)", func(tx pgx.Tx) int64 {
+		windows, err := refs.ChangedEmbeddedWindows(ctx, tx, refs.DocumentWindowKind, notes,
+			refs.DocumentWindows(windowTitle, twoSections, twoSectionsBlocks))
+		if err != nil || len(windows) != 1 {
+			t.Fatalf("changed embedded windows = %d, %v; want one", len(windows), err)
+		}
+		if err := refs.WriteChangedWindows(ctx, tx, refs.DocumentWindowKind, notes, windows); err != nil {
+			t.Fatal(err)
+		}
+		return 0
+	})
+	requireWriteKept(t, database, "the final statement of a split window write", func(tx pgx.Tx) int64 {
+		if err := refs.WriteDocumentWindows(ctx, tx, notes, twoSections, twoSectionsBlocks); err != nil {
+			t.Fatal(err)
+		}
+		return 0
+	})
 	requireWriteKept(t, database, "a window whose text becomes blank", func(tx pgx.Tx) int64 {
 		enqueueWindow(t, tx, "comment_block", "comment_block/oracle", "current", " \t ", "b1")
 		return 0
@@ -695,7 +723,7 @@ func TestEveryWriteKeepsTheCounts(t *testing.T) {
 	requireClaimRefreshedNothing(t, database, "claimRenewal's renewal", claimed, before)
 
 	requirePoolWriteKept(t, database, "commitEmbeddings' embed of the claimed rows", func() int64 {
-		succeeded, permanent, err := commitEmbeddings(ctx, deps, claimed, fakeVectors(len(claimed)))
+		succeeded, permanent, err := commitEmbeddings(ctx, deps, claimed, fakeVectors(len(claimed)), nil)
 		if err != nil || len(permanent) != 0 || succeeded != len(claimed) {
 			t.Fatalf("commitEmbeddings = %d, %d permanent, %v; want all %d committed", succeeded, len(permanent), err, len(claimed))
 		}
@@ -738,10 +766,10 @@ func TestEveryWriteKeepsTheCounts(t *testing.T) {
 		t.Fatalf("EVRY-2's row is dead %t (%v) after retryRows' death, want dead", dead, err)
 	}
 
-	// embeddings: the coverage pass's steps, each its own statement.
+	// embeddings: the coverage pass's steps, each walked over its kind's keys in the transaction.
 	for _, step := range []struct {
 		name      string
-		statement string
+		statement coverStatement
 		kinds     []string
 		identity  bool
 	}{
@@ -753,11 +781,12 @@ func TestEveryWriteKeepsTheCounts(t *testing.T) {
 	} {
 		requireWriteKept(t, database, step.name, func(tx pgx.Tx) int64 {
 			for _, kind := range step.kinds {
-				args := []any{kind, coverageStatementRows}
+				args := []any{kind}
 				if step.identity {
-					args = []any{kind, configuredIdentity, coverageStatementRows}
+					args = []any{kind, configuredIdentity}
 				}
-				if _, err := tx.Exec(ctx, step.statement, args...); err != nil {
+				var changed int64
+				if err := (coverStep{&changed, step.statement, args, coverageStatementRows}).walk(ctx, tx, func() {}, kind); err != nil {
 					t.Fatalf("%s of %s: %v", step.name, kind, err)
 				}
 			}

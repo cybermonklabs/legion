@@ -133,7 +133,7 @@ func TestSettlementReadLockedReadsTheTreeTheSettlementReconciles(t *testing.T) {
 	step, outcome := settle.take(parent, false)
 	requireStageGoesOn(t, "take", step, outcome)
 	ctx := openStageTransaction(t, settle, parent)
-	step, outcome = settle.readLocked(ctx, parent)
+	step, outcome = settle.readLocked(ctx)
 	requireStageGoesOn(t, "readLocked", step, outcome)
 
 	if settle.read == nil || settle.read != settle.first.tree {
@@ -163,7 +163,7 @@ func TestSettlementApplyStampStampsTheBlockIdsTheDocumentLacks(t *testing.T) {
 	step, outcome := settle.take(parent, false)
 	requireStageGoesOn(t, "take", step, outcome)
 	ctx := openStageTransaction(t, settle, parent)
-	step, outcome = settle.readLocked(ctx, parent)
+	step, outcome = settle.readLocked(ctx)
 	requireStageGoesOn(t, "readLocked", step, outcome)
 	if repairs := pmdoc.BlockIDRepairCount(settle.read); repairs != 1 {
 		t.Fatalf("the document the settlement read needs %d block ids, want the one the test left it", repairs)
@@ -196,7 +196,7 @@ func TestSettlementCommitStampCommitsTheStampAlone(t *testing.T) {
 	step, outcome := settle.take(parent, false)
 	requireStageGoesOn(t, "take", step, outcome)
 	ctx := openStageTransaction(t, settle, parent)
-	step, outcome = settle.readLocked(ctx, parent)
+	step, outcome = settle.readLocked(ctx)
 	requireStageGoesOn(t, "readLocked", step, outcome)
 	// The document moves under the settlement's read, as a live write's slot moves it
 	// (openLiveWrite): what moved it owns the settlement from here, and the stamp already in the
@@ -236,7 +236,7 @@ func TestSettlementPlanRepairsReconcilesTheAnsweredAskBlock(t *testing.T) {
 	step, outcome := settle.take(parent, false)
 	requireStageGoesOn(t, "take", step, outcome)
 	ctx := openStageTransaction(t, settle, parent)
-	step, outcome = settle.readLocked(ctx, parent)
+	step, outcome = settle.readLocked(ctx)
 	requireStageGoesOn(t, "readLocked", step, outcome)
 	step, outcome = settle.applyStamp(ctx)
 	requireStageGoesOn(t, "applyStamp", step, outcome)
@@ -265,7 +265,7 @@ func TestSettlementCommitRepairsWritesTheRepairIntoTheRoom(t *testing.T) {
 	step, outcome := settle.take(parent, false)
 	requireStageGoesOn(t, "take", step, outcome)
 	ctx := openStageTransaction(t, settle, parent)
-	step, outcome = settle.readLocked(ctx, parent)
+	step, outcome = settle.readLocked(ctx)
 	requireStageGoesOn(t, "readLocked", step, outcome)
 	step, outcome = settle.applyStamp(ctx)
 	requireStageGoesOn(t, "applyStamp", step, outcome)
@@ -301,7 +301,7 @@ func TestSettlementStagesSettleTheDocumentInOrder(t *testing.T) {
 	step, outcome := settle.take(parent, false)
 	requireStageGoesOn(t, "take", step, outcome)
 	ctx := openStageTransaction(t, settle, parent)
-	step, outcome = settle.readLocked(ctx, parent)
+	step, outcome = settle.readLocked(ctx)
 	requireStageGoesOn(t, "readLocked", step, outcome)
 	step, outcome = settle.applyStamp(ctx)
 	requireStageGoesOn(t, "applyStamp", step, outcome)

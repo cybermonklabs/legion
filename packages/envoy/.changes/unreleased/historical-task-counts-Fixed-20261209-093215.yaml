@@ -1,0 +1,7 @@
+kind: Fixed
+body: |
+  End historical-spec read transactions before counting Markdown task items.
+  Spool larger listings to a temporary file while preserving each spec at the requested cut, and remove the file after success, failure or cancellation.
+time: 2026-12-09T09:32:15Z
+custom:
+  Issue: LINUX-2878

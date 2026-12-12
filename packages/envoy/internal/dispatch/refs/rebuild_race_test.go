@@ -327,7 +327,9 @@ func wantRefs(t *testing.T, q store.Queryer, kind, id string, want []Target) {
 // readGatePool is a Pool that reports each read a transaction of the rebuild makes, with the
 // statement it made, once that read has returned: a QueryRow's once it is scanned, and each
 // statement of a batch once the batch is closed, which is how the text is read after the owner
-// lock (store.LockOwnerAndRead).
+// lock (store.LockOwnerAndRead). It reports the reads of a transaction BeginHolding opens as well
+// as Begin's: the rebuild reads each source in a transaction that holds the source's owner before
+// it begins (BeginUnderSourceOwner), so a gate on Begin alone never sees the read of the text.
 type readGatePool struct {
 	Pool
 	read func(sql string)
@@ -335,6 +337,14 @@ type readGatePool struct {
 
 func (p readGatePool) Begin(ctx context.Context) (pgx.Tx, error) {
 	tx, err := p.Pool.Begin(ctx)
+	if err != nil {
+		return tx, err
+	}
+	return readGateTx{Tx: tx, read: p.read}, nil
+}
+
+func (p readGatePool) BeginHolding(ctx context.Context, options pgx.TxOptions, steps ...store.HoldStep) (pgx.Tx, error) {
+	tx, err := p.Pool.BeginHolding(ctx, options, steps...)
 	if err != nil {
 		return tx, err
 	}

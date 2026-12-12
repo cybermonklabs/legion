@@ -313,6 +313,12 @@ func (s *server) logAgentStop(ctx context.Context, message string, actor model.A
 // message rows by ID. The latest attempt at the press is read after those locks are held. It waits
 // for the press time only once the answer names a message it could withdraw, and a press-time read
 // that failed or ran out its deadline fails the record.
+//
+// It runs after the stop request went out and its answer came back, so a busy legacy owner row its
+// owner call meets beside an earlier build (store.HoldRowsBusy) is retried here, from the hold to
+// the commit, once the row is free (store.RetryHeld), and never by a replay of the whole request
+// (replayHeldBusy), which would send the stop request again. ctx bounds the waits as it bounds the
+// record.
 func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessionID, turnID string, ids []string, press *pressTime) ([]string, withdrawalCounts, error) {
 	withdrawn := make([]string, 0, len(ids))
 	counts := withdrawalCounts{skipped: len(ids)}
@@ -343,29 +349,46 @@ func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 	if err != nil {
 		return nil, withdrawalCounts{}, err
 	}
-	tx, err := s.begin(ctx)
+	pool, err := s.readyPool()
 	if err != nil {
 		return nil, withdrawalCounts{}, err
 	}
-	defer tx.Rollback(ctx)
-	ownerRows, err := tx.Query(ctx, `select distinct issue_key from messages where id = any($1::uuid[]) and issue_key is not null`, valid)
-	if err != nil {
-		return nil, withdrawalCounts{}, fmt.Errorf("read withdrawal owners: %w", err)
-	}
-	owners, err := pgx.CollectRows(ownerRows, func(row pgx.CollectableRow) (model.Event, error) {
-		var event model.Event
-		err := row.Scan(&event.IssueKey)
-		return event, err
+	held, err := store.RetryHeld(ctx, pool, func() (heldWithdrawals, error) {
+		return s.recordWithdrawalsHeld(ctx, actor, sessionID, turnID, valid, pressedAt)
 	})
 	if err != nil {
-		return nil, withdrawalCounts{}, fmt.Errorf("read withdrawal owners: %w", err)
+		return nil, withdrawalCounts{}, err
 	}
-	if err := s.deps.Events.LockOwners(ctx, tx, owners...); err != nil {
-		return nil, withdrawalCounts{}, fmt.Errorf("lock withdrawal owners: %w", err)
+	return held.withdrawn, withdrawalCounts{recorded: held.recorded, skipped: len(ids) - held.recorded}, nil
+}
+
+// heldWithdrawals is what one attempt of recordWithdrawals answered: the messages of the answer it
+// found an attempt of at the press, in the answer's order, and how many it recorded withdrawn.
+type heldWithdrawals struct {
+	withdrawn []string
+	recorded  int
+}
+
+// recordWithdrawalsHeld is one attempt of recordWithdrawals for the valid ids of the answer, from
+// its hold to its commit, in a transaction of its own.
+func (s *server) recordWithdrawalsHeld(ctx context.Context, actor model.Actor, sessionID, turnID string, valid []string, pressedAt time.Time) (heldWithdrawals, error) {
+	withdrawn := make([]string, 0, len(valid))
+	// The issues of the messages own them for good, so they are read on the pool and held before
+	// the transaction begins, the owners its first lock takes (lockWithdrawalOwners); a message
+	// written between that read and the transaction's is an owner the hold misses, and the hold is
+	// read and taken again (beginHoldingAndLock).
+	tx, err := s.beginHoldingAndLock(ctx,
+		func(ctx context.Context) []store.HoldStep {
+			return []store.HoldStep{s.withdrawalOwnersHold(ctx, valid)}
+		},
+		func(ctx context.Context, tx pgx.Tx) error { return s.lockWithdrawalOwners(ctx, tx, valid) })
+	if err != nil {
+		return heldWithdrawals{}, err
 	}
+	defer tx.Rollback(ctx)
 	// A session reply can hold its attempt and need KEY SHARE on the message through its FK.
 	if _, err := tx.Exec(ctx, `select id from messages where id = any($1::uuid[]) order by id for no key update`, valid); err != nil {
-		return nil, withdrawalCounts{}, fmt.Errorf("lock withdrawn messages: %w", err)
+		return heldWithdrawals{}, fmt.Errorf("lock withdrawn messages: %w", err)
 	}
 	rows, err := tx.Query(ctx, `
 		select m.id::text, m.issue_key, coalesce(m.target, ''), d.attempt, d.withdrawn_at is not null
@@ -380,7 +403,7 @@ func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 		order by wanted.position
 	`, valid, sessionID, pressedAt)
 	if err != nil {
-		return nil, withdrawalCounts{}, fmt.Errorf("read attempts to stop session: %w", err)
+		return heldWithdrawals{}, fmt.Errorf("read attempts to stop session: %w", err)
 	}
 	var changes []model.Event
 	var changeIDs []string
@@ -392,7 +415,7 @@ func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 		var alreadyWithdrawn bool
 		if err := rows.Scan(&message.ID, &message.IssueKey, &target, &attempt, &alreadyWithdrawn); err != nil {
 			rows.Close()
-			return nil, withdrawalCounts{}, fmt.Errorf("read attempt to stop session: %w", err)
+			return heldWithdrawals{}, fmt.Errorf("read attempt to stop session: %w", err)
 		}
 		withdrawn = append(withdrawn, message.ID)
 		if !alreadyWithdrawn {
@@ -404,11 +427,11 @@ func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return nil, withdrawalCounts{}, fmt.Errorf("read attempts to stop session: %w", err)
+		return heldWithdrawals{}, fmt.Errorf("read attempts to stop session: %w", err)
 	}
 	if len(changes) == 0 {
 		// The answer names only skipped or already committed withdrawals.
-		return withdrawn, counts, nil
+		return heldWithdrawals{withdrawn: withdrawn}, nil
 	}
 	updated, err := tx.Exec(ctx, `
 		update message_deliveries d set withdrawn_at = now()
@@ -416,10 +439,10 @@ func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 		where d.message_id = wanted.id and d.attempt = wanted.attempt and d.withdrawn_at is null
 	`, changeIDs, attempts)
 	if err != nil {
-		return nil, withdrawalCounts{}, fmt.Errorf("record message withdrawals: %w", err)
+		return heldWithdrawals{}, fmt.Errorf("record message withdrawals: %w", err)
 	}
 	if updated.RowsAffected() != int64(len(changes)) {
-		return nil, withdrawalCounts{}, fmt.Errorf("recorded %d withdrawals of %d locked attempts", updated.RowsAffected(), len(changes))
+		return heldWithdrawals{}, fmt.Errorf("recorded %d withdrawals of %d locked attempts", updated.RowsAffected(), len(changes))
 	}
 	if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
 		for i, event := range changes {
@@ -429,11 +452,55 @@ func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 		}
 		return nil
 	}); err != nil {
-		return nil, withdrawalCounts{}, fmt.Errorf("append message withdrawals: %w", err)
+		return heldWithdrawals{}, fmt.Errorf("append message withdrawals: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return nil, withdrawalCounts{}, fmt.Errorf("commit message withdrawals: %w", err)
+		return heldWithdrawals{}, fmt.Errorf("commit message withdrawals: %w", err)
 	}
 	s.publish(ctx, changes...)
-	return withdrawn, withdrawalCounts{recorded: len(changes), skipped: len(ids) - len(changes)}, nil
+	return heldWithdrawals{withdrawn: withdrawn, recorded: len(changes)}, nil
+}
+
+// withdrawalOwners reads the issues the messages $1 name: the read lockWithdrawalOwners makes in
+// the withdrawal's transaction and withdrawalOwnersHold makes on the pool before it.
+const withdrawalOwners = `select distinct issue_key from messages where id = any($1::uuid[]) and issue_key is not null`
+
+// lockWithdrawalOwners takes the owner locks of the issues the messages ids name, read in tx, before
+// the withdrawal's first row lock.
+func (s *server) lockWithdrawalOwners(ctx context.Context, tx pgx.Tx, ids []string) error {
+	ownerRows, err := tx.Query(ctx, withdrawalOwners, ids)
+	if err != nil {
+		return fmt.Errorf("read withdrawal owners: %w", err)
+	}
+	owners, err := pgx.CollectRows(ownerRows, func(row pgx.CollectableRow) (model.Event, error) {
+		var event model.Event
+		err := row.Scan(&event.IssueKey)
+		return event, err
+	})
+	if err != nil {
+		return fmt.Errorf("read withdrawal owners: %w", err)
+	}
+	if err := s.deps.Events.LockOwners(ctx, tx, owners...); err != nil {
+		return fmt.Errorf("lock withdrawal owners: %w", err)
+	}
+	return nil
+}
+
+// withdrawalOwnersHold is the hold of the issues the messages ids name, read on the pool as the
+// withdrawal's transaction reads them before its first lock: a message never moves to another
+// issue. A read that fails holds nothing, and the transaction takes the owners itself.
+func (s *server) withdrawalOwnersHold(ctx context.Context, ids []string) store.HoldStep {
+	pool, err := s.readyPool()
+	if err != nil {
+		return store.HoldOwners()
+	}
+	rows, err := pool.Query(ctx, withdrawalOwners, ids)
+	if err != nil {
+		return store.HoldOwners()
+	}
+	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return store.HoldOwners()
+	}
+	return holdIssueOwners(keys...)
 }

@@ -23,6 +23,10 @@ The call sites are grouped by how they pass the DSN:
   It checks there with `run_database_url_env` that a run's connection string can carry the URL.
   Its `own_dispatch` gives each run's Dispatch the string `run_database_url` rebuilds.
 
+- Envoy's transaction recipe, `packages/envoy/scripts/short-transactions.sh`, uses both forms, sourcing [`lib/loopback-dsn.sh`](#libloopback-dsnsh) itself beside the acceptance drivers' `lib-baseline.sh`.
+  It reads the administrative and application DSNs its caller names with `require_loopback_env` before it creates any database.
+  It creates and drops its databases with `psql_env`, and gives its server, its seed and its sampler the strings `run_database_url_env` rebuilds.
+
 A caller that holds the DSN in a variable calls the guard in one line:
 
 ```sh

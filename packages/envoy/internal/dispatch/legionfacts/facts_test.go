@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
@@ -29,12 +30,18 @@ type history struct {
 	now      time.Time
 }
 
-// seed writes the rig's history of trees trees, and zero asks for its default size.
+// seed writes the rig's history of trees trees, and zero asks for its default size. The delivery
+// rows it writes record their changes in the change log's outbox (store.ChangeLogSetting), and it
+// moves them into the log before it answers, as a server's drain does once they commit, so the
+// history's changes stand in the log before any pass reads it.
 func seed(t *testing.T, trees int) history {
 	t.Helper()
 	database := storetest.Open(t)
 	now := time.Date(2026, 11, 11, 12, 0, 0, 0, time.UTC)
 	fixture := legiontest.Seed(t, database.Pool, legiontest.Spec{Project: "LEGION", Trees: trees, Now: now})
+	if _, err := delivery.DrainPending(t.Context(), database.Pool); err != nil {
+		t.Fatalf("move the seed's changes into the change log: %v", err)
+	}
 	return history{database: database, fixture: fixture, now: now}
 }
 

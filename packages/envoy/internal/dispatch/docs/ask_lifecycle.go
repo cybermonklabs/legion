@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // BlockRef names one block of one document: the document's artifact id and the block's id.
@@ -50,6 +51,23 @@ var errSettleJoined = errors.New("docs: an issue's documents settle outside ever
 // pick, not the read that decides: WriteIssueAskStates reads each document's retirement again
 // under its owner's lock before it writes into it (retiredUnderOwnerLock).
 const issueDocumentIDs = `select a.id::text from artifacts a where a.issue_key = $1 and a.kind = 'doc' and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id) order by a.id`
+
+// IssueDocuments lists issueKey's documents that are not retired, read on q, in the order
+// WriteIssueAskStates writes them (issueDocumentIDs). A route that writes the issue's ask states
+// reads it on the pool before its transaction, to prepare those documents for its first attempt
+// (Service.WithPrepared); WriteIssueAskStates reads it again under the owner's lock, and that read
+// decides.
+func IssueDocuments(ctx context.Context, q store.Queryer, issueKey string) ([]string, error) {
+	rows, err := q.Query(ctx, issueDocumentIDs, issueKey)
+	if err != nil {
+		return nil, fmt.Errorf("list the issue's documents: %w", err)
+	}
+	documents, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("list the issue's documents: %w", err)
+	}
+	return documents, nil
+}
 
 // issueDocumentRooms lists every document of the issue $1, a retired one too, in id order: the
 // order SettleIssueDocuments settles them. A retired document's settlement stores the updates it
@@ -173,25 +191,29 @@ func (s *Service) WriteIssueAskStates(ctx context.Context, issueKey string, asks
 	for _, ask := range asks {
 		given[ask.ID] = ask
 	}
-	rows, err := tx.Query(ctx, issueDocumentIDs, issueKey)
+	documents, err := IssueDocuments(ctx, tx, issueKey)
 	if err != nil {
-		return nil, fmt.Errorf("list the issue's documents: %w", err)
+		return nil, err
 	}
-	documents, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return nil, fmt.Errorf("list the issue's documents: %w", err)
-	}
-	ctx = withLifecycleWrite(withOwnerVerified(ctx))
-	owner := artifactOwner{IssueKey: &issueKey}
-	var unindexed []BlockRef
+	// Every document the writes below reach, read under the owner's lock the caller holds, in the
+	// list's order and before the first of them can find its document stale, so one preparation
+	// outside the transaction reads them all (preparedDocumentFor). A retired document takes no
+	// write, so it is neither prepared nor written.
+	targets := documents[:0]
 	for _, document := range documents {
 		retired, err := retiredUnderOwnerLock(ctx, tx, document)
 		if err != nil {
 			return nil, fmt.Errorf("read whether document %s is retired: %w", document, err)
 		}
-		if retired {
-			continue
+		if !retired {
+			targets = append(targets, document)
+			preparedDocumentFor(ctx, document)
 		}
+	}
+	ctx = withLifecycleWrite(withOwnerVerified(ctx))
+	owner := artifactOwner{IssueKey: &issueKey}
+	var unindexed []BlockRef
+	for _, document := range targets {
 		marked, err := s.writeDocumentAskStates(ctx, tx, document, owner, given, actor, markUnindexed, twoBuilds)
 		if err != nil {
 			return nil, fmt.Errorf("write the ask states of document %s: %w", document, err)
@@ -892,12 +914,12 @@ const (
 // room whose stored history was replaced under it, which the settlement closes for a reload
 // (reloadReplacedRoom) and leaves owing its settlement, so the next attempt warms the room from
 // the head and settles every update. A room another envoy-dispatch process's append left behind
-// is caught up under the settlement's own lock (catchUpRoom), and that settlement goes on. A
-// settlement still short after its last attempt, or once ctx ends or the service stops, which no
-// further attempt would get past, is logged and returned, joined with the others: the document's
-// pending-settlement row keeps the debt, for the room's next load or the resumption
-// (RunSettlementResumption). The budget, the pause and each wait for the appends run on the
-// service's clock (Deps.Clock).
+// is caught up between the settlement's transactions (catchUpOutside), and that settlement goes on
+// in a fresh one. A settlement still short after its last attempt, or once ctx ends or the service
+// stops, which no further attempt would get past, is logged and returned, joined with the others:
+// the document's pending-settlement row keeps the debt, for the room's next load or the
+// resumption (RunSettlementResumption). The budget, the pause and each wait for the appends run
+// on the service's clock (Deps.Clock).
 //
 // It opens a transaction of its own for each settlement, which takes the issue's owner lock, so it
 // is refused inside a transaction: a joined context's, or, for a context the pool tracks, any

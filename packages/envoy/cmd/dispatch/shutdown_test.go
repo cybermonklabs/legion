@@ -227,13 +227,14 @@ func TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument(t *tes
 	// own backend.
 	titlePID := waitForRenameBehind(t, database, holder)
 	t.Logf("the title change queued behind the issue lock %v after the edit", time.Since(edited))
-	// The timer's settlement names its own transaction under the test hooks. No other owner-lock
-	// waiter can stand in for it. The wait has no bound of its own. A settlement takes the issue's
+	// The timer's settlement waits for the issue's owner before its transaction begins, on the
+	// hold's statement, under its own name under the test hooks. No other owner-lock waiter can
+	// stand in for it. The wait has no bound of its own. A settlement takes the issue's
 	// lock before it commits, so none commits while the row holds that lock, and a document that
 	// owes no settlement now was settled before the row took it: the edit's timer fired first, and
 	// no timer settlement will queue. The row fails at once on that, naming it.
 	timer := testwait.Until(t, "the edit's settlement timer to queue its named settlement behind the issue lock beside the title change (its backend PIDs)", func() ([]uint32, bool) {
-		pids, err := storetest.SessionsBehind(context.Background(), database, holder, docs.SettlementApplicationName, store.OwnerLockStatement)
+		pids, err := storetest.SessionsBehind(context.Background(), database, holder, docs.SettlementApplicationName, store.OwnerHoldStatement)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -266,7 +267,7 @@ func TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument(t *tes
 	// it: the row fails at once on that line.
 	notTimer := func(pid uint32) bool { return pid != timerPID }
 	waiting := testwait.Until(t, "Shutdown's named settlement to queue behind the issue lock on a backend other than the timer's (the settlement backend PIDs)", func() ([]uint32, bool) {
-		pids, err := storetest.SessionsBehind(context.Background(), database, holder, docs.SettlementApplicationName, store.OwnerLockStatement)
+		pids, err := storetest.SessionsBehind(context.Background(), database, holder, docs.SettlementApplicationName, store.OwnerHoldStatement)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1099,11 +1100,14 @@ func lockIssue(t *testing.T, database *store.Store, key string) pgx.Tx {
 }
 
 // waitForRenameBehind returns the title change's backend PID once it queues behind holder's
-// issue lock. Under the test hooks the PATCH names its transaction, so another writer running the
-// same owner-lock statement cannot satisfy this wait. The shared wait sets no bound of its own.
+// issue lock. The PATCH waits for the issue's owner before its transaction begins, on the hold's
+// statement (store.OwnerHoldStatement, patchHold in internal/dispatch/api/issue_parent.go), and
+// under the test hooks that wait carries the PATCH's name (api.IssuePatchApplicationName), so
+// another writer waiting on the same statement - a settlement of the issue's document - cannot
+// satisfy this wait. The shared wait sets no bound of its own.
 func waitForRenameBehind(t *testing.T, database *store.Store, holder pgx.Tx) uint32 {
 	t.Helper()
-	return storetest.WaitForSessionBehind(t, database, holder, api.IssuePatchApplicationName, store.OwnerLockStatement)
+	return storetest.WaitForSessionBehind(t, database, holder, api.IssuePatchApplicationName, store.OwnerHoldStatement)
 }
 
 // renameIssue changes the issue's title as the test's login and returns the status Dispatch

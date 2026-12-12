@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox/copyrule"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // fallbackClaim is how long one fallback pass's claim keeps a comment_fallback_copies row out of
@@ -1097,13 +1098,27 @@ func (c mentionComment) holdFallbackCopy(kind mentionKind, key, destination stri
 // claim takes it as settled and sends nothing. The receipts reach the event log in the same
 // commit, so a reader sees the attempt fail, and the outbox publishes them like any event.
 //
-// The transaction runs inside the statement gate the batches of one scan share (lanes.statement):
-// it waits on the owner's lock for as long as whoever holds that lock takes, and a batch beside it
-// reading or recording meanwhile on the scan's one tracked context would be refused a second
-// connection (store.ErrNestedAcquire), which fails that batch and the scan with it - or, the other
-// way round, fails this settle and backs its event off. The gate is a no-op for a batch run by
-// itself and for the fallback pass, neither of which has lanes. The receipts are published once
-// the transaction has committed, outside the gate.
+// It waits for that owner lock before its transaction begins (store.Pool.BeginHolding), in
+// session-level tries on the connection that then runs the transaction, so a settle behind a
+// sender's claim holds no transaction open while it queues; the transaction's own LockOwners then
+// returns at once. The hold is the owner of the comment's event (store.OwnerOf, the owner
+// events.Broker.LockOwners takes for it), which nothing can move, so there is nothing for it to
+// check again before the transaction begins.
+//
+// The settle runs inside the statement gate the batches of one scan share (lanes.statement), its
+// wait for the owner's lock included: it waits for as long as whoever holds that lock takes,
+// holding a connection of the pool under the scan's one tracked context throughout, and a batch
+// beside it reading or recording meanwhile on that context would be refused a second connection
+// (store.ErrNestedAcquire), which fails that batch and the scan with it - or, the other way round,
+// fails this settle and backs its event off. The gate is a no-op for a batch run by itself and for
+// the fallback pass, neither of which has lanes. The receipts are published once the transaction
+// has committed, outside the gate.
+//
+// Beside an earlier build, the owner call that finds the owner's row held rolls the settle back
+// and answers a busy (store.HoldRowsBusy): the settle waits for that row and runs again, its
+// receipts and state read anew (store.RetryHeld), on the scan's context. The wait is inside the
+// gate too: it takes a connection of the pool under the scan's one tracked context, which a batch
+// beside it would otherwise be refused while it lasts, as it would be refused the settle's own.
 func (c mentionComment) settleAbandoned(kind mentionKind, key string) (state mentionState, err error) {
 	ctx, deps, event, commentID := c.ctx, c.deps, c.event, c.id
 	defer func() {
@@ -1111,71 +1126,91 @@ func (c mentionComment) settleAbandoned(kind mentionKind, key string) (state men
 			err = fmt.Errorf("settle the abandoned mention attempts of comment %q for %q: %w", commentID, key, err)
 		}
 	}()
-	var receipts []model.Event
+	hold := store.HoldOwners()
+	if locked := store.OwnerOf(event.IssueKey, event.ArtifactID); locked != nil {
+		hold = store.HoldOwners(*locked)
+	}
+	var settled abandonedSettle
 	if err := deps.lanes.statement(func() error {
-		tx, err := deps.Store.Pool.Begin(ctx)
-		if err != nil {
-			return err
-		}
-		defer tx.Rollback(ctx)
-		owner := model.Event{IssueKey: event.IssueKey, ArtifactID: event.ArtifactID}
-		if err := deps.Broker.LockOwners(ctx, tx, owner); err != nil {
-			return err
-		}
-		rows, err := tx.Query(ctx, `
+		var err error
+		settled, err = store.RetryHeld(ctx, deps.Store.Pool, func() (abandonedSettle, error) {
+			return c.settleAbandonedOnce(hold, kind, key)
+		})
+		return err
+	}); err != nil {
+		return 0, err
+	}
+	for _, receipt := range settled.receipts {
+		deps.Broker.Publish(receipt)
+	}
+	return settled.state, nil
+}
+
+// abandonedSettle is what one attempt of settleAbandoned committed: the receipts it appended and
+// the state the mention's attempts were left in.
+type abandonedSettle struct {
+	receipts []model.Event
+	state    mentionState
+}
+
+// settleAbandonedOnce is one attempt of settleAbandoned, under hold, in a transaction of its own.
+func (c mentionComment) settleAbandonedOnce(hold store.HoldStep, kind mentionKind, key string) (abandonedSettle, error) {
+	ctx, deps, event, commentID := c.ctx, c.deps, c.event, c.id
+	tx, err := deps.Store.Pool.BeginHolding(ctx, pgx.TxOptions{}, hold)
+	if err != nil {
+		return abandonedSettle{}, err
+	}
+	defer tx.Rollback(ctx)
+	owner := model.Event{IssueKey: event.IssueKey, ArtifactID: event.ArtifactID}
+	if err := deps.Broker.LockOwners(ctx, tx, owner); err != nil {
+		return abandonedSettle{}, err
+	}
+	rows, err := tx.Query(ctx, `
 		update comment_deliveries set state = 'failed', error = $3
 		where comment_id = $1 and `+kind.attemptKey()+` = $2 and state = 'pending' and `+model.MentionAbandonedSQL("comment_deliveries")+`
 		returning target, attempt, delivery, session_id, reply_id::text
 	`, commentID, key, mentionAbandonedError)
+	if err != nil {
+		return abandonedSettle{}, err
+	}
+	var askID *string
+	if id := payloadString(event.Payload, "ask_id"); id != "" {
+		askID = &id
+	}
+	settled, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.CommentDeliveryEventPayload, error) {
+		receipt := model.CommentDeliveryEventPayload{
+			CommentID: commentID, AskID: askID, State: "failed", Error: mentionAbandonedError,
+		}
+		err := row.Scan(&receipt.Target, &receipt.Attempt, &receipt.Delivery, &receipt.SessionID, &receipt.ReplyID)
+		return receipt, err
+	})
+	if err != nil {
+		return abandonedSettle{}, err
+	}
+	receipts := make([]model.Event, 0, len(settled))
+	for _, payload := range settled {
+		receipt := owner
+		receipt.Type, receipt.Actor, receipt.Payload = "comment.delivery", event.Actor, payload
+		appended, err := deps.Broker.Append(ctx, tx, receipt)
 		if err != nil {
-			return err
+			return abandonedSettle{}, err
 		}
-		var askID *string
-		if id := payloadString(event.Payload, "ask_id"); id != "" {
-			askID = &id
-		}
-		settled, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.CommentDeliveryEventPayload, error) {
-			receipt := model.CommentDeliveryEventPayload{
-				CommentID: commentID, AskID: askID, State: "failed", Error: mentionAbandonedError,
-			}
-			err := row.Scan(&receipt.Target, &receipt.Attempt, &receipt.Delivery, &receipt.SessionID, &receipt.ReplyID)
-			return receipt, err
-		})
-		if err != nil {
-			return err
-		}
-		receipts = make([]model.Event, 0, len(settled))
-		for _, payload := range settled {
-			receipt := owner
-			receipt.Type, receipt.Actor, receipt.Payload = "comment.delivery", event.Actor, payload
-			appended, err := deps.Broker.Append(ctx, tx, receipt)
-			if err != nil {
-				return err
-			}
-			receipts = append(receipts, appended)
-		}
-		var sent, resending, pending bool
-		if err := tx.QueryRow(ctx, `
+		receipts = append(receipts, appended)
+	}
+	var sent, resending, pending bool
+	if err := tx.QueryRow(ctx, `
 		select coalesce(bool_or(state in `+model.DeliveryTakenStatesSQL+`), false),
 		       coalesce(bool_or(state = 'pending' and `+model.MentionResumedSQL("comment_deliveries")+`), false),
 		       coalesce(bool_or(state = 'pending'), false)
 		from comment_deliveries
 		where comment_id = $1 and `+kind.attemptKey()+` = $2
 	`, commentID, key).Scan(&sent, &resending, &pending); err != nil {
-			return err
-		}
-		if err := tx.Commit(ctx); err != nil {
-			return err
-		}
-		state = mentionStateOf(sent, resending, pending, false)
-		return nil
-	}); err != nil {
-		return 0, err
+		return abandonedSettle{}, err
 	}
-	for _, receipt := range receipts {
-		deps.Broker.Publish(receipt)
+	if err := tx.Commit(ctx); err != nil {
+		return abandonedSettle{}, err
 	}
-	return state, nil
+	return abandonedSettle{receipts: receipts, state: mentionStateOf(sent, resending, pending, false)}, nil
 }
 
 // fallbackCopy is one comment_fallback_copies row a fallback pass claimed: the copy of the comment

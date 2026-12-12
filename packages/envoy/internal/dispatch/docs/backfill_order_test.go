@@ -7,6 +7,7 @@ import (
 
 	"github.com/reearth/ygo/persistence"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -97,10 +98,10 @@ func TestStoredOrderBackfillDoesNotStoreTheRoomsCommittedEditTwice(t *testing.T)
 		report = service.backfillBlockIDs(context.Background(), artifactID)
 		backfilled <- report.Err
 	}()
-	// The backfill waits on the document's advisory lock the worker holds, which it takes as
-	// soon as its transaction begins - before it reads the room's queue, which is the whole
-	// point. Taking it at the first append instead is what stored the edit twice.
-	waitForLockWait(t, context.Background(), service.store, "%pg_advisory_xact_lock%", backfilled)
+	// The backfill waits for the worker's room lock before BEGIN, in the session-level
+	// hold statement. The transaction-level spelling would never be waiting here.
+	// It must hold this key before reading the room's queue, not just at its first append.
+	waitForLockWait(t, context.Background(), service.store, store.RoomKey(artifactID).Session, backfilled)
 	releaseWorker()
 	if err := testwait.Receive(t, "backfillBlockIDs to return once the worker was released", backfilled); err != nil {
 		t.Fatalf("the backfill failed: %v", err)

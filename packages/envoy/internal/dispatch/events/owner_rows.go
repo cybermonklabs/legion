@@ -53,16 +53,29 @@ func (o OwnerRows) Add(issue, artifact string) {
 // caller read its owners before it locked them, and it reads again under its locks what it stands
 // under now (the backfill batches' heldBlockRows and writeObjectBatch).
 func LockOwnerRows(ctx context.Context, tx pgx.Tx, owners OwnerRows) error {
-	locks := make([]store.Owner, 0, len(owners))
-	for _, key := range slices.Sorted(maps.Keys(owners)) {
+	locks := owners.owners()
+	if err := store.LockOwners(ctx, tx, locks...); err != nil {
+		return fmt.Errorf("lock the owners of %d rows: %w", len(locks), err)
+	}
+	return nil
+}
+
+// Hold is the hold of the owner locks LockOwnerRows takes of o (store.HoldOwners), for a
+// transaction whose first lock call is that LockOwnerRows, to wait for them before it begins
+// (store.Pool.BeginHolding).
+func (o OwnerRows) Hold() store.HoldStep {
+	return store.HoldOwners(o.owners()...)
+}
+
+// owners is each owner of o as store.LockOwners takes it, in owner key order.
+func (o OwnerRows) owners() []store.Owner {
+	locks := make([]store.Owner, 0, len(o))
+	for _, key := range slices.Sorted(maps.Keys(o)) {
 		if issue, ok := strings.CutPrefix(key, issueOwnerPrefix); ok {
 			locks = append(locks, store.IssueOwner(issue))
 			continue
 		}
 		locks = append(locks, store.ArtifactOwner(strings.TrimPrefix(key, artifactOwnerPrefix)))
 	}
-	if err := store.LockOwners(ctx, tx, locks...); err != nil {
-		return fmt.Errorf("lock the owners of %d rows: %w", len(locks), err)
-	}
-	return nil
+	return locks
 }

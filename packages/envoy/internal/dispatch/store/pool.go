@@ -53,10 +53,18 @@ var ErrNestedAcquire = errors.New(
 // transaction, or one it acquired directly. One writer sets it and one reader tests it, so a
 // flag is the whole state - a transaction never opens a second transaction of its own. wrote
 // records that a test's statement tracer saw the transaction write (OpenXidWindow), which is what
-// gives it its transaction id; the release that clears connection clears it too.
+// gives it its transaction id; owners is the owners a held transaction's hold took
+// (BeginHolding), which its owner locks are checked against (heldOwners.admit); the release that
+// clears connection clears both. busy is the HoldRowsBusy an owner call of the context's own held
+// transaction last answered (lockOwnersAt), which outlives that transaction's end for its caller
+// to read back (BusyOf), and commits counts the transactions the pool opened under the context
+// that have committed (trackedTx.Commit, CommittedSince); the release clears neither.
 type holding struct {
 	connection atomic.Bool
 	wrote      atomic.Bool
+	owners     atomic.Pointer[heldOwners]
+	busy       atomic.Pointer[HoldRowsBusy]
+	commits    atomic.Uint64
 }
 
 type holdingKey struct{}
@@ -94,6 +102,7 @@ func hold(ctx context.Context) func() {
 	return sync.OnceFunc(func() {
 		state.connection.Store(false)
 		state.wrote.Store(false)
+		state.owners.Store(nil)
 	})
 }
 
@@ -244,6 +253,10 @@ type Pool struct {
 	compaction   *pgxpool.Pool
 	textTrees    *pgxpool.Pool
 	horizon      *pgxpool.Pool
+	// observer is the transaction observer's pool, and watch the watch it reads for: both nil on
+	// a store that is no serving process's (Open, NewPool).
+	observer *pgxpool.Pool
+	watch    *transactionWatch
 	// sizes is what Sizes answers.
 	sizes PoolSizes
 	// closed refuses every separate pool but the health probe's from the moment Close begins
@@ -283,8 +296,9 @@ func (p *Pool) Sizes() PoolSizes { return p.sizes }
 // sum must fit in max_connections less PostgreSQL's 3 superuser-reserved slots, so raising a pool
 // or the pod count is checked against it: read SHOW max_connections on the instance before
 // raising either. A new pool, or a new permanent Listener caller, goes into
-// ConnectionsPerProcess with it.
-const sharedPoolSize = 64
+// ConnectionsPerProcess with it. The transaction observer's one connection (observerPoolSize) is
+// taken from this pool's share of that total.
+const sharedPoolSize = 63
 
 // RoomsPoolSize bounds the connections document loads use. Loading takes no lock and always
 // finishes, so one is enough for the pool to be deadlock-free; a few let cold rooms load
@@ -655,7 +669,7 @@ func (p *Pool) Leases() (*LeaseCallers, error) {
 		return nil, ErrPoolClosed
 	}
 	if p.leaseCallers == nil {
-		leases, err := p.openSeparateLocked(&p.leases, p.sizes.Leases, "loop leases", "")
+		leases, err := p.openSeparateLocked(&p.leases, p.sizes.Leases, "loop leases", "", nil)
 		if err != nil {
 			return nil, err
 		}
@@ -833,18 +847,19 @@ const listenerConnections = 5
 
 // ConnectionsPerProcess is the most connections one Dispatch server process opens to Postgres at
 // production's pool sizes, which every deployment runs: every pool's size - the shared, rooms,
-// room-appends, health, lease, outbox, compaction and display-tree-fill pools, the registry's own
-// pool (processes.Register) and the event horizon's (Horizon) - and one connection per listener it
-// may hold at once, which the listener pool dials and hands off rather than holds. A test process
-// given a connection budget opens at most that budget instead (ScaledPoolSizes).
-const ConnectionsPerProcess = sharedPoolSize + RoomsPoolSize + roomAppendsPoolSize + healthPoolSize + LeasePoolSize + outboxPoolSize + compactionPoolSize + textTreePoolSize + registryPoolSize + horizonPoolSize + listenerConnections
+// room-appends, health, lease, outbox, compaction and display-tree-fill pools, the transaction
+// observer's (observerPoolSize), the registry's own pool (processes.Register) and the event
+// horizon's (Horizon) - and one connection per listener it may hold at once, which the listener
+// pool dials and hands off rather than holds. A test process given a connection budget opens at
+// most that budget instead (ScaledPoolSizes).
+const ConnectionsPerProcess = sharedPoolSize + RoomsPoolSize + roomAppendsPoolSize + healthPoolSize + observerPoolSize + LeasePoolSize + outboxPoolSize + compactionPoolSize + textTreePoolSize + registryPoolSize + horizonPoolSize + listenerConnections
 
 // PoolSizes is how many connections each of a Dispatch process's own pools may hold: the shared
 // pool and the separate pools Pool opens on demand. Only a test process given a connection budget
 // runs smaller sizes than productionPoolSizes (WithPoolBudget, ScaledPoolSizes), so that the
 // Dispatch processes a test suite starts fit a test server too small for production's. The health
-// probe's and the registry's pools and the listener connections are the same whatever the budget
-// (unscaledConnections), so none of them is here.
+// probe's, the transaction observer's and the registry's pools and the listener connections are
+// the same whatever the budget (unscaledConnections), so none of them is here.
 type PoolSizes struct {
 	Shared      int32
 	Rooms       int32
@@ -856,8 +871,8 @@ type PoolSizes struct {
 	Horizon     int32
 }
 
-// productionPoolSizes is every pool at its constant: what Open and NewPool give, and so what every
-// deployment runs.
+// productionPoolSizes is every pool at its constant: what Open, OpenServer and NewPool give, and
+// so what every deployment runs.
 var productionPoolSizes = PoolSizes{
 	Shared: sharedPoolSize, Rooms: RoomsPoolSize, RoomAppends: roomAppendsPoolSize, Leases: LeasePoolSize,
 	Outbox: outboxPoolSize, Compaction: compactionPoolSize, TextTrees: textTreePoolSize, Horizon: horizonPoolSize,
@@ -902,9 +917,9 @@ const testHooksListenerConnections = 1
 const ConnectionsPerTestProcess = ConnectionsPerProcess + testHooksListenerConnections
 
 // unscaledConnections is what a process given a connection budget opens outside PoolSizes,
-// whatever its budget: the health probe's pool, the registry's, and one connection per listener
-// it may hold at once, the test hooks' included.
-const unscaledConnections = healthPoolSize + registryPoolSize + listenerConnections + testHooksListenerConnections
+// whatever its budget: the health probe's pool, the transaction observer's, the registry's, and one
+// connection per listener it may hold at once, the test hooks' included.
+const unscaledConnections = healthPoolSize + observerPoolSize + registryPoolSize + listenerConnections + testHooksListenerConnections
 
 // MinBudget is the fewest connections a test process can be given (WithPoolBudget): every pool at
 // its minimum (minimumPoolSizes) and the connections no budget scales (unscaledConnections).
@@ -1055,7 +1070,7 @@ func (p *Pool) separate(field **pgxpool.Pool, size int32, name, applicationName 
 	if p.closed {
 		return nil, ErrPoolClosed
 	}
-	return p.openSeparateLocked(field, size, name, applicationName)
+	return p.openSeparateLocked(field, size, name, applicationName, nil)
 }
 
 // healthPool is separate for the health probe's pool, whose close rule is its own: it opens and
@@ -1067,16 +1082,31 @@ func (p *Pool) healthPool() (*pgxpool.Pool, error) {
 	if p.healthClosed {
 		return nil, ErrPoolClosed
 	}
-	return p.openSeparateLocked(&p.health, healthPoolSize, "health probe", healthApplicationName)
+	return p.openSeparateLocked(&p.health, healthPoolSize, "health probe", healthApplicationName, nil)
+}
+
+// startObserver opens the transaction observer's pool, a copy of the shared pool's configuration
+// with the observer's own bounds (configureObserver), and starts the observer on it.
+func (p *Pool) startObserver() error {
+	p.mu.Lock()
+	observer, err := p.openSeparateLocked(&p.observer, observerPoolSize, "transaction observer", observerApplicationName, configureObserver)
+	p.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	p.watch.observer.start(observer)
+	return nil
 }
 
 // openSeparateLocked is the pool held at field, opened when there is none, sized at size and
-// copied from the shared pool's configuration. Its connections name themselves applicationName in
-// pg_stat_activity, or keep the shared pool's name when it is empty. The copy keeps the shared
-// pool's tracer, so its connections give back a large statement's arguments on release too
-// (argumentReleaser), and keeps any MaxConnIdleTime and HealthCheckPeriod configured on the shared
-// pool (WithMaxConnIdleTime). Its caller holds mu and has checked the pool is not closed for it.
-func (p *Pool) openSeparateLocked(field **pgxpool.Pool, size int32, name, applicationName string) (*pgxpool.Pool, error) {
+// copied from the shared pool's configuration, which configure, where it is not nil, changes
+// further. Its connections name themselves applicationName in pg_stat_activity, or keep the
+// shared pool's name when it is empty. The copy keeps the shared pool's tracer, so its connections
+// give back a large statement's arguments on release too (argumentReleaser), and on a serving
+// process's store the transaction watch follows them. It keeps any MaxConnIdleTime and
+// HealthCheckPeriod configured on the shared pool (WithMaxConnIdleTime). Its caller holds mu and
+// has checked the pool is not closed for it.
+func (p *Pool) openSeparateLocked(field **pgxpool.Pool, size int32, name, applicationName string, configure func(*pgxpool.Config)) (*pgxpool.Pool, error) {
 	if *field != nil {
 		return *field, nil
 	}
@@ -1092,6 +1122,9 @@ func (p *Pool) openSeparateLocked(field **pgxpool.Pool, size int32, name, applic
 			config.ConnConfig.RuntimeParams = make(map[string]string)
 		}
 		config.ConnConfig.RuntimeParams["application_name"] = applicationName
+	}
+	if configure != nil {
+		configure(config)
 	}
 	opened, err := pgxpool.NewWithConfig(context.Background(), config)
 	if err != nil {
@@ -1111,9 +1144,11 @@ func (p *Pool) ArmLeaseExit(deadline time.Time) {
 
 // Close closes the shared pool and its separate pools. It waits for acquired connections to
 // come back, except for cancelled lease callbacks still running at the armed exit deadline.
-// Healthy answers while Close waits, because Close closes the health probe's pool last. Use
-// keeps counting the closing pools' connections. No other separate pool opens or is handed
-// out once Close has begun.
+// Healthy answers while Close waits, because Close closes the health probe's pool after every
+// other pool but the observer's. Use keeps counting the closing pools' connections. No other
+// separate pool opens or is handed out once Close has begun. On a serving process's store the
+// transaction observer reads on while every other pool's connections come back, and stops last,
+// writing its stop record (transactionObserver.stop).
 func (p *Pool) Close() {
 	p.mu.Lock()
 	if p.closed {
@@ -1139,10 +1174,16 @@ func (p *Pool) Close() {
 	p.pool.Close()
 	p.mu.Lock()
 	p.healthClosed = true
-	health := p.health
+	health, observer := p.health, p.observer
 	p.mu.Unlock()
 	if health != nil {
 		health.Close()
+	}
+	if p.watch != nil {
+		p.watch.observer.stop()
+	}
+	if observer != nil {
+		observer.Close()
 	}
 }
 
@@ -1399,7 +1440,7 @@ func (p *Pool) begin(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
 	release := hold(ctx)
 	beforeCommit, _ := ctx.Value(beforeCommitKey{}).(BeforeCommit)
 	if release != nil || beforeCommit != nil {
-		tx = &trackedTx{Tx: tx, release: release, beforeCommit: beforeCommit}
+		tx = &trackedTx{Tx: tx, release: release, beforeCommit: beforeCommit, tracker: trackerOf(ctx)}
 	}
 	if atCut {
 		tx = &cutTx{Tx: tx, cut: cut}
@@ -1438,11 +1479,17 @@ func WithoutBeforeCommit(ctx context.Context) context.Context {
 // trackedTx clears the caller's mark however the transaction ends, and takes the caller's
 // BeforeCommit step before it commits. Callers commit and then run a deferred rollback; the
 // release absorbs that second call. Either part may be absent: a context the pool does not track
-// has no mark, and one with no step commits as it is.
+// has no mark, and one with no step commits as it is. conn is the connection a held transaction
+// runs on (BeginHolding), which it gives back to the pool when it ends, before it clears the mark.
+// tracker, where the pool tracks the context, counts the transaction's commit once it succeeds
+// (CommittedSince).
 type trackedTx struct {
 	pgx.Tx
+	conn         *pgxpool.Conn
 	release      func()
 	beforeCommit BeforeCommit
+	tracker      *holding
+	ended        sync.Once
 }
 
 func (t *trackedTx) Commit(ctx context.Context) error {
@@ -1453,7 +1500,11 @@ func (t *trackedTx) Commit(ctx context.Context) error {
 			return err
 		}
 	}
-	return t.Tx.Commit(ctx)
+	err := t.Tx.Commit(ctx)
+	if err == nil && t.tracker != nil {
+		t.tracker.commits.Add(1)
+	}
+	return err
 }
 
 func (t *trackedTx) Rollback(ctx context.Context) error {
@@ -1461,11 +1512,17 @@ func (t *trackedTx) Rollback(ctx context.Context) error {
 	return t.Tx.Rollback(ctx)
 }
 
-// end clears the caller's mark, when the pool tracks one.
+// end gives a held transaction's connection back, and clears the caller's mark, when the pool
+// tracks one, once whichever end runs first.
 func (t *trackedTx) end() {
-	if t.release != nil {
-		t.release()
-	}
+	t.ended.Do(func() {
+		if t.conn != nil {
+			t.conn.Release()
+		}
+		if t.release != nil {
+			t.release()
+		}
+	})
 }
 
 type errRow struct {

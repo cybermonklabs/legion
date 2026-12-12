@@ -1,10 +1,6 @@
-//go:build !race
-
 package api
 
 import (
-	"net/http"
-	"net/http/httptest"
 	"slices"
 	"testing"
 
@@ -29,6 +25,10 @@ import (
 // window holds only a write and its COMMIT passes trivially, and that is what the row is for: it
 // shows the window rather than asserting it. A route added to the table is a row added to the
 // file of its kind.
+//
+// The table and the files of its rows carry no build tag, though the measure does
+// (TestXidWindowRouteTable, in xid_window_test.go, which says why): the census of held routes
+// (held_replay_test.go), which the race build runs too, drives the route of every row.
 
 // routeXidWindowCase is one row of the window table.
 type routeXidWindowCase struct {
@@ -51,32 +51,3 @@ type routeXidWindowCase struct {
 // own: documentRouteXidWindows (route_xid_window_documents_test.go), issueRouteXidWindows
 // (route_xid_window_issues_test.go) and messageRouteXidWindows (route_xid_window_messages_test.go).
 var routeXidWindowTable = slices.Concat(documentRouteXidWindows, issueRouteXidWindows, messageRouteXidWindows)
-
-// TestXidWindowRouteTable measures every row of routeXidWindowTable.
-func TestXidWindowRouteTable(t *testing.T) {
-	// Not parallel: the xid rig measures only in a test that runs alone in the process
-	// (XidTracer.Measure fails in a parallel test, or in a subtest of one).
-	for _, row := range routeXidWindowTable {
-		t.Run(row.name, func(t *testing.T) { measureRouteXidWindow(t, row) })
-	}
-}
-
-// measureRouteXidWindow readies row on a traced server with the harness's large spec, waits for
-// every settlement the seeding owed to finish and for the server's background work to end (for a
-// closed issue, for that work alone; awaitQuietDatabase), so the request is measured alone, and
-// judges the transactions the request ran against the row's window.
-func measureRouteXidWindow(t *testing.T, row routeXidWindowCase) {
-	t.Helper()
-	tracer := storetest.NewXidTracer()
-	spec, _ := xidSpec(1)
-	write := row.ready(t, routeFixture{options: testServerOptions{tracer: tracer}, spec: spec})
-	awaitQuietDatabase(t, write.database, !row.closedIssue)
-	marked := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		write.server.ServeHTTP(w, r.WithContext(storetest.MarkXid(r.Context())))
-	})
-	var answer *httptest.ResponseRecorder
-	report := tracer.Measure(t, write.database.Pool, func() { answer = write.send(marked) })
-	write.answered(t, answer)
-	t.Logf("route %s", row.route)
-	storetest.AssertXidWindows(t, report, row.window)
-}

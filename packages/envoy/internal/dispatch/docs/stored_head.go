@@ -131,6 +131,10 @@ const publishedLossTimeout = 10 * time.Second
 // of the live document through its cached fragment (readLive) rather than copying the whole
 // document. It takes no Yjs transaction of its own, which would hold the room's write lock, and so
 // every browser's update to the room, for the whole walk.
+//
+// The write still holds its writer slot (publishLiveWrite releases it once this returns), so no
+// later write of this process to the document commits before the verdict's read, and none is
+// ever reported as what took this write's text away.
 func (s *Service) recordPublishedLoss(write *liveWrite) {
 	if write.loss == nil {
 		write.lost, write.lostVerdict = nil, true

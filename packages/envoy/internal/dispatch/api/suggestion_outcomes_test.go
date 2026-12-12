@@ -794,3 +794,60 @@ func TestTheFirstPassOfAJustStartedProcessStartsAtTheNewestEvent(t *testing.T) {
 			*cursor, newest)
 	}
 }
+
+// A second process leaves a held cursor alone rather than opening a transaction across the
+// holder's wait. Its next pass still judges the page the holder left.
+func TestAHeldSuggestionCursorDefersThePassWithoutWaiting(t *testing.T) {
+	// Not parallel: the pass has a 100 ms wall-clock bound while another transaction holds the
+	// cursor for six seconds.
+	handler, database, deps := newTestServer(t, testServerOptions{})
+	srv := directServer(deps)
+	createSuggestionProject(t, handler, "OCURSOR")
+	target := createOutcomeIssue(t, handler, "OCURSOR", "Target issue")
+	source := createOutcomeIssue(t, handler, "OCURSOR", "Source issue")
+	seedOutcomeSuggestion(t, database, source, target, model.Actor{Kind: "user", ID: "alice"})
+	postOutcomeMessage(t, handler, target, "alice", "Act on the suggestion.")
+	safe := safeHorizon(t, srv)
+	ctx := context.Background()
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback(ctx)
+	if _, err := holder.Exec(ctx, `select event_id from suggestion_outcome_cursor for update`); err != nil {
+		t.Fatal(err)
+	}
+	released := make(chan error, 1)
+	go func() {
+		time.Sleep(6 * time.Second)
+		released <- holder.Commit(ctx)
+	}()
+	// Warm the pass's connection before measuring the no-wait decision.
+	if _, err := database.Pool.Exec(ctx, `select 1`); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	dueIn, err := sweepSuggestionOutcomePages(ctx, database.Pool, safe, suggestionOutcomePage, 0)
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("pass behind the held cursor: %v", err)
+	}
+	if elapsed >= 100*time.Millisecond {
+		t.Errorf("pass took %v behind the held cursor, want under 100ms", elapsed)
+	}
+	if dueIn <= 0 {
+		t.Errorf("the held cursor returned no due time for another pass")
+	}
+	if row := readSuggestionOutcome(t, srv, source, target); row.Outcome != "ignored" {
+		t.Errorf("the skipped page changed the outcome: %+v", row)
+	}
+	if err := testwait.Receive(t, "the cursor holder's commit", released); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sweepSuggestionOutcomePages(ctx, database.Pool, safe, suggestionOutcomePage, 0); err != nil {
+		t.Fatal(err)
+	}
+	if row := readSuggestionOutcome(t, srv, source, target); row.Outcome != "acted_on" {
+		t.Errorf("the next pass did not judge the deferred page: %+v", row)
+	}
+}

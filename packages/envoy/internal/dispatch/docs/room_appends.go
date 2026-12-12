@@ -128,10 +128,17 @@ func (p *PgVersioned) appendUpdates(ctx context.Context, room string, updates []
 // (store.Pool.RoomAppends), through holdRoom, and sends on that connection, in order: a pipeline
 // that takes the document's session-level advisory lock, begins and reads the gate
 // (queueAppendGate); the gate read again under a prune checkpoint's ceiling when the first read
-// finds one; the reads gateAppend makes of a replaced history (storedHistoryHolds); and, once
-// gateAppend has passed the run where a room cursor gates it, a pipeline of the writes
-// (appendWrites) and the commit. It takes no pg_advisory_xact_lock: the session holds the
-// document's lock already.
+// finds one; and, once gateAppend has passed the run where a room cursor gates it, a pipeline of
+// the writes (appendWrites) and the commit. It takes no pg_advisory_xact_lock: the session holds
+// the document's lock already.
+//
+// The gate's one slow step, the check of a stored history replaced under the room
+// (heldHistoryHolds), decodes the whole stored document, and so runs with no transaction open: the
+// read phase has written nothing (a half-done prune's deletes wait for the writes pipeline), so
+// the transaction is rolled back first, the check reads the history as a load does, and the
+// writes pipeline then begins a transaction of its own. The session keeps the document's lock
+// across all three, so no writer changes the history the gate read in between. That path costs
+// one round trip more; every other run keeps the three.
 //
 // Once the writes pipeline and its commit have returned without error, before the unlock, it
 // records what it stored: for a flush, the run and its cut on flush (RoomFlush.appendedRun,
@@ -240,8 +247,9 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 	if read.pruneCeiling != nil {
 		// A crash left a prune half done. Its deletes are queued with the writes below, since a
 		// delete here would assign the transaction an id before the gate's decode
-		// (storedHistoryHolds, INFRA-636). This pipeline reads the gate again under the
-		// checkpoint's ceiling, the history those deletes leave.
+		// (heldHistoryHolds, INFRA-636), and that decode runs once this read transaction has ended.
+		// This pipeline reads the gate again under the checkpoint's ceiling, the history those
+		// deletes leave.
 		pruneCeiling = read.pruneCeiling
 		rereading := &pgx.Batch{}
 		gate = queueAppendGate(rereading, room, pruneCeiling)
@@ -265,9 +273,22 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 		return 0, nil
 	}
 	head, admitted := read.latest, len(updates)
+	// reopened says the gate's history check ended the read transaction (heldHistoryHolds below),
+	// so the writes pipeline begins one of its own.
+	reopened := false
 	if gated {
 		var replaced bool
-		head, admitted, replaced, err = gateAppend(ctx, p.logger, conn, room, heldThrough, appendBrowser, updates, read, p.maxPendingItems, p.closeMargin)
+		head, admitted, replaced, err = gateAppendChecking(room, heldThrough, appendBrowser, updates, read, p.closeMargin, func(latest int64, run []BrowserUpdate) (bool, error) {
+			// The read phase wrote nothing, so ending its transaction here gives up nothing the
+			// writes below need; the session keeps the document's lock.
+			rollback := &pgx.Batch{}
+			rollback.Queue(`rollback`)
+			if err := send(ctx, rollback); err != nil {
+				return false, fmt.Errorf("end the document update's read before its history check: %w", err)
+			}
+			open, reopened = false, true
+			return p.heldHistoryHolds(ctx, room, latest, run)
+		})
 		if err != nil {
 			return 0, err
 		}
@@ -284,6 +305,11 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 		return 0, err
 	}
 	second := &pgx.Batch{}
+	if reopened {
+		second.Queue(`begin`)
+		// From here a failed pipeline can leave the new transaction open, which finish rolls back.
+		open = true
+	}
 	// A half-done prune's statements go first, so the rows above the ceiling are deleted before
 	// the insert writes rows at the head the ceiling-bounded read gave.
 	if pruneCeiling != nil {

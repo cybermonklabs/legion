@@ -1,0 +1,41 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+# The transaction recipe reads the same path table the production judge embeds.
+# keep
+exports_files(
+    ["paths.json"],
+    visibility = ["//packages/envoy/scripts:__pkg__"],
+)
+
+go_library(
+    name = "causepaths",
+    srcs = [
+        "insights.go",
+        "paths.go",
+        "processes.go",
+        "rate.go",
+        "report.go",
+    ],
+    embedsrcs = ["paths.json"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/causepaths",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/internal/dispatch/longtx"],
+)
+
+go_test(
+    name = "causepaths_test",
+    srcs = [
+        "enumeration_formats_test.go",
+        "fixtures_test.go",
+        "insights_test.go",
+        "openers_test.go",
+        "paths_test.go",
+        "processes_test.go",
+        "rate_test.go",
+        "report_test.go",
+    ],
+    # openers_test.go reads every held-transaction opener in the Dispatch source tree.
+    data = ["//packages/envoy/internal/dispatch:tree"],  # keep
+    embed = [":causepaths"],
+    deps = ["//packages/envoy/internal/dispatch/longtx"],
+)

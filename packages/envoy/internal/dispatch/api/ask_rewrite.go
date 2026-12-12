@@ -116,7 +116,7 @@ func (s *server) rewriteAsk(w http.ResponseWriter, r *http.Request) {
 // wording it keeps as the run's original is the ask's then. It answers the ask's project and
 // whether the ask exists, for the request's record.
 func (s *server) startAskRewrite(ctx context.Context, person model.Actor, id string, chosen reviewer.Model) (askRewriteAnswer, string, bool, error) {
-	tx, err := s.begin(ctx)
+	tx, err := s.beginAskHolding(ctx, id)
 	if err != nil {
 		return askRewriteAnswer{}, "", false, err
 	}
@@ -473,8 +473,29 @@ func (s *server) askAddress(ctx context.Context, id string) string {
 // refusal of the edit path, the document's or the route's own (askRewriteRefusal), is a reason
 // too. Everything up to Commit is the read phase (Docs.Join): the edit and the run's row queue
 // their writes on the ledger, and Commit sends them as one batch.
+//
+// Beside an earlier build, an owner call of the write that finds the owner's row held rolls the
+// write back and answers a busy (store.HoldRowsBusy), which applyAskRewritePrepared returns as it
+// returns a stale preparation; once WithPrepared has given back the preparation, the write waits
+// for the row holding nothing and runs again from nothing (store.RetryHeld), on the run's context.
 func (s *server) applyAskRewrite(ctx context.Context, run askRewriteRun, read, rewrite reviewer.Text, record model.AskRewriteEdit) (string, error) {
-	tx, err := s.begin(ctx)
+	pool, err := s.readyPool()
+	if err != nil {
+		return "", err
+	}
+	return store.RetryHeld(ctx, pool, func() (string, error) {
+		var reason string
+		err := s.deps.Docs.WithPrepared(ctx, nil, func(ctx context.Context) error {
+			var err error
+			reason, err = s.applyAskRewritePrepared(ctx, run, read, rewrite, record)
+			return err
+		})
+		return reason, err
+	})
+}
+
+func (s *server) applyAskRewritePrepared(ctx context.Context, run askRewriteRun, read, rewrite reviewer.Text, record model.AskRewriteEdit) (string, error) {
+	tx, err := s.beginAskHolding(ctx, run.askID)
 	if err != nil {
 		return "", err
 	}
@@ -516,6 +537,10 @@ func (s *server) applyAskRewrite(ctx context.Context, run askRewriteRun, read, r
 		rewritten, event, err = s.rewriteDecisionBlock(documentCtx, tx, ledger, ask, scope, rewrite, record)
 	} else {
 		rewritten, _, event, err = s.writeAskEdit(documentCtx, tx, ledger, ask, scope, rewriteWording(rewrite), reviewerActor, &record)
+	}
+	if errors.Is(err, docs.ErrPreparationStale) {
+		// WithPrepared prepares again and retries; no refusal, and no handler error to log.
+		return "", err
 	}
 	if reason := s.askRewriteRefusal(err); reason != "" {
 		return reason, nil
@@ -648,8 +673,24 @@ func (s *server) failAskRewrite(ctx context.Context, run askRewriteRun, reason s
 	}
 }
 
+// writeAskRewriteFailure records the run failed with reason (failAskRewrite). Beside an earlier
+// build, an owner call that finds the owner's row held rolls the record back and answers a busy
+// (store.HoldRowsBusy): the record waits for the row holding nothing and runs again
+// (store.RetryHeld), on the run's context.
 func (s *server) writeAskRewriteFailure(ctx context.Context, run askRewriteRun, reason string) error {
-	tx, err := s.begin(ctx)
+	pool, err := s.readyPool()
+	if err != nil {
+		return err
+	}
+	_, err = store.RetryHeld(ctx, pool, func() (struct{}, error) {
+		return struct{}{}, s.writeAskRewriteFailureOnce(ctx, run, reason)
+	})
+	return err
+}
+
+// writeAskRewriteFailureOnce is one attempt of writeAskRewriteFailure, in a transaction of its own.
+func (s *server) writeAskRewriteFailureOnce(ctx context.Context, run askRewriteRun, reason string) error {
+	tx, err := s.beginAskHolding(ctx, run.askID)
 	if err != nil {
 		return err
 	}

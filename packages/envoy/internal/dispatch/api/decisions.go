@@ -278,7 +278,7 @@ func (s *server) keepDecision(w http.ResponseWriter, r *http.Request) {
 func (s *server) writeDecisionKeep(
 	ctx context.Context, actor model.Actor, document model.Artifact, decision displaymodel.Decision, onNode bool,
 ) (model.DecisionKeep, error) {
-	tx, err := s.begin(ctx)
+	tx, err := s.beginHolding(ctx, ownerForArtifact(document).hold())
 	if err != nil {
 		return model.DecisionKeep{}, err
 	}

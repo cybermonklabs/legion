@@ -1,17 +1,18 @@
+load("//bazel/bun:defs.bzl", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/sh:defs.bzl", "harness_test", "step_test")
 
-# The shell harnesses of packages/envoy/scripts, one harness_test per *.test.sh that a job runs.
-# Each holds this directory's files (:files) and what its lines name outside it, not the whole of
-# packages/envoy. Each target's comment names the job and the unit that run it; each harness takes
-# its paths from its own (BASH_SOURCE[0]).
+# The shell harnesses of packages/envoy/scripts, one harness_test per *.test.sh that a job runs,
+# and the Bun test of short-transactions.ts (bun_test). Each holds this directory's files (:files)
+# and what its lines name outside it, not the whole of packages/envoy. Each target's comment names
+# the job and the unit that run it; each harness takes its paths from its own (BASH_SOURCE[0]).
 #
 # Not a target: dev-airlock-lease.test.sh, which no job runs (bazel/test-inventory.sh's
 # EXCLUDED).
 
 # The scripts of this directory and their lib/ and fixtures/, which the harnesses here source, run
-# and read: every file but the harnesses, each of which is its own target's src.
+# and read: every file but the tests, each of which is its own target's src.
 filegroup(
     name = "files",
     srcs = glob(
@@ -19,6 +20,7 @@ filegroup(
         exclude = [
             "BUILD.bazel",
             "*.test.sh",
+            "*.test.ts",
         ],
     ),
 )
@@ -225,6 +227,42 @@ harness_test(
     name = "restore_dispatch_dump_test",
     src = "restore-dispatch-dump.test.sh",
     data = [":files"],
+)
+
+# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): `bun test
+# scripts/short-transactions.test.ts` from packages/envoy, the verdict test of the transaction
+# recipe's analysis. Each case writes a run directory and runs `bun scripts/short-transactions.ts
+# analyze` on it as a process; it imports node: and bun: alone (no install, database or network).
+# Its shell cases run short-transactions.sh's own functions, one runs the whole script's drive up
+# to its argument refusals, which sources the loopback-DSN guard and the baseline library first, one
+# reads R3 lines of the longtx export, and one validates the meaning catalog generator's real
+# output (fixtures/).
+# The command's guard, --timeout, is 20 s. Bun's default of 5 s ended nine rows in CI, with three
+# other tests running beside this one on the runner (run 48955840994, job 150578038378), so their
+# CI times are unknown. Their dev-box readings are 1.0 s to 3.4 s ("a head requires its base run
+# to meet cache pressure and statement-pair rules"), and the rows that finished in that run took
+# about 2.5 times their dev-box reading (4.4 s against 1.8 s, 1.36 s against 0.52 s), so the
+# slowest row's CI time is about 8.5 s, and 20 s is more than twice it. Rows with a guard of
+# their own keep it.
+bun_test(
+    name = "bun_test",
+    srcs = ["short-transactions.test.ts"],
+    bun_args = [
+        "--timeout=20000",
+        "scripts/short-transactions.test.ts",
+    ],
+    data = [
+        "fixtures/meaning-catalog-generated.json",
+        "short-transactions.sh",
+        "short-transactions.ts",
+        "//packages/dispatch:reads_envoy_scripts",
+        "//packages/envoy/internal/dispatch/causepaths:paths.json",
+        "//packages/envoy/internal/dispatch/longtx:testdata/cloud-logging-export.json",
+        "//scripts/e2e/lib:reads_envoy_scripts",
+    ],
+    directory = "packages/envoy",
+    install = False,
+    script = None,
 )
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the isolation test for

@@ -2,9 +2,13 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"fmt"
+	"math"
+	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -12,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -130,6 +135,9 @@ func TestExpertPressSeedProfile(t *testing.T) {
 	assertEveryAskHasItsOpeningEvent(t, database)
 	assertEventCountersMatch(t, database)
 	assertNoOwedWork(t, database, staleExcerptCounts)
+	t.Run("all document histories load and the unfiltered block-id backfill changes nothing", func(t *testing.T) {
+		assertSeededDocumentsLoadAndNeedNoBlockIDs(t, database)
+	})
 
 	t.Run("closed issue is excluded from comment subjects", func(t *testing.T) {
 		ctx := t.Context()
@@ -176,4 +184,225 @@ func TestExpertPressSeedProfile(t *testing.T) {
 			t.Errorf("after closing %s, report does not contain %q:\n%s", closed.Key, strings.TrimSpace(want), &report)
 		}
 	})
+}
+
+// TestSeedEmbeddedFractionCoversTheWindowRows seeds the expert-press profile, as the transaction
+// recipe does, with --embedded-fraction 0.99, and holds its vectors to what a share promises: the
+// issues and each window kind's rows hold the share to within one row, an owner's windows after
+// its first are among them, every vector carries the seed's default model and no other kind holds
+// one, and the query vector's row the report names holds one. The seed's own rule, which runs where
+// the flag is absent, is held by TestSeedAtASmallScale (assertWindowVectors).
+func TestSeedEmbeddedFractionCoversTheWindowRows(t *testing.T) {
+	t.Parallel()
+	const fraction = 0.99
+	ctx := t.Context()
+	database := storetest.Open(t)
+	var stdout, stderr bytes.Buffer
+	if code := run(ctx, []string{"--database-url", databaseURLOf(t, database), "--profile", "expert-press",
+		"--scale", "0.001", "--embedded-fraction", "0.99", "--no-migrate"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("the seed exited %d: %s\n%s", code, stderr.String(), stdout.String())
+	}
+	if want := "\ndispatch-seed: embedded rows: --embedded-fraction 0.99: "; !strings.Contains(stdout.String(), want) {
+		t.Errorf("the report does not name the rule it took (%q):\n%s", want, stdout.String())
+	}
+
+	kinds := []string{"issue"}
+	for _, windowed := range windowedKinds {
+		kinds = append(kinds, windowed.kind)
+	}
+	rows, err := database.Pool.Query(ctx, `
+		select kind, count(*), count(embedding), count(embedding) filter (where model <> $1)
+		  from embeddings where kind = any($2) group by kind`, defaultEmbeddingModel, kinds)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type tally struct {
+		Kind                    string
+		Rows, Embedded, Foreign int
+	}
+	tallies, err := pgx.CollectRows(rows, pgx.RowToStructByPos[tally])
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, counted := range tallies {
+		seen[counted.Kind] = true
+		if math.Abs(float64(counted.Embedded)-fraction*float64(counted.Rows)) >= 1 || counted.Foreign != 0 {
+			t.Errorf("%s: %d of %d rows hold a vector, %d of them under another model than %s; want %v of them to within one row, none under another",
+				counted.Kind, counted.Embedded, counted.Rows, counted.Foreign, defaultEmbeddingModel, fraction)
+		}
+		t.Logf("%s: %d of %d rows hold a vector", counted.Kind, counted.Embedded, counted.Rows)
+	}
+	for _, kind := range kinds {
+		if !seen[kind] {
+			t.Errorf("no %s row is in embeddings, so the share was taken of nothing", kind)
+		}
+	}
+
+	var beyondFirst, otherKinds int
+	if err := database.Pool.QueryRow(ctx, `
+		select (select count(*) from (select 1 from embeddings where kind = $1 and embedding is not null
+		                               group by split_part(id, '#', 1) having count(*) > 1) o),
+		       (select count(*) from embeddings where embedding is not null and not kind = any($2))`,
+		refs.DocumentWindowKind, kinds).Scan(&beyondFirst, &otherKinds); err != nil {
+		t.Fatal(err)
+	}
+	if beyondFirst == 0 {
+		t.Error("no document holds a vector on more than one window, so the share reached no window after an owner's first")
+	}
+	if otherKinds != 0 {
+		t.Errorf("%d rows of another kind than an issue or a window hold a vector", otherKinds)
+	}
+
+	subject := regexp.MustCompile(`\n  query vector +the embedding of (\S+) ([^;\s]+);`).FindStringSubmatch(stdout.String())
+	if subject == nil {
+		t.Fatalf("the report names no query vector's row:\n%s", stdout.String())
+	}
+	var embedded bool
+	if err := database.Pool.QueryRow(ctx, `select embedding is not null from embeddings where kind = $1 and id = $2`,
+		subject[1], subject[2]).Scan(&embedded); err != nil || !embedded {
+		t.Errorf("the query vector's row %s %s holds no vector (%v)", subject[1], subject[2], err)
+	}
+}
+
+// TestSeedEmbeddingModelChangesOnlyTheModel seeds two databases at once at the expert-press
+// profile with --no-migrate, as the transaction recipe does, the second with --embedding-model
+// naming a stub embedder's identity, and holds the pair to differing in the model alone: every
+// row of embeddings holds the same hashes, time and vector in both, every vector of the first
+// carries the default model and every vector of the second the identity, each report names the
+// model its vectors carry and both name one query vector's row, and both databases hold the same
+// HNSW indexes.
+func TestSeedEmbeddingModelChangesOnlyTheModel(t *testing.T) {
+	t.Parallel()
+	const identity = "azure:127.0.0.1:18443/embed-v-4-0"
+	first, second := storetest.Open(t), storetest.Open(t)
+	arguments := func(database *store.Store, more ...string) []string {
+		return append([]string{"--database-url", databaseURLOf(t, database), "--profile", "expert-press",
+			"--scale", "0.001", "--no-migrate"}, more...)
+	}
+	runs := [][]string{arguments(first), arguments(second, "--embedding-model", identity)}
+	var stdouts, stderrs [2]bytes.Buffer
+	var codes [2]int
+	var seeds sync.WaitGroup
+	for index, args := range runs {
+		seeds.Go(func() { codes[index] = run(t.Context(), args, &stdouts[index], &stderrs[index]) })
+	}
+	seeds.Wait()
+	for index, code := range codes {
+		if code != 0 {
+			t.Fatalf("seed %d of 2 exited %d: %s\n%s", index+1, code, stderrs[index].String(), stdouts[index].String())
+		}
+	}
+
+	reported := func(line *regexp.Regexp, index int) string {
+		match := line.FindStringSubmatch(stdouts[index].String())
+		if match == nil {
+			return ""
+		}
+		return match[1]
+	}
+	modelLine := regexp.MustCompile(`\n  embedding model +(\S+)\n`)
+	for index, want := range []string{defaultEmbeddingModel, identity} {
+		if got := reported(modelLine, index); got != want {
+			t.Errorf("seed %d of 2 reports the embedding model %q, want %s:\n%s", index+1, got, want, stdouts[index].String())
+		}
+	}
+	vectorLine := regexp.MustCompile(`\n  query vector +the embedding of (\S+ [^;\s]+);`)
+	if firstRow, secondRow := reported(vectorLine, 0), reported(vectorLine, 1); firstRow == "" || firstRow != secondRow {
+		t.Errorf("the reports name the query vector's rows %q and %q, want one row named by both", firstRow, secondRow)
+	}
+
+	firstRows, secondRows := readBothAtOnce(t, first, second, embeddingRowsOf)
+	if len(firstRows) != len(secondRows) {
+		t.Fatalf("embeddings holds %d rows without --embedding-model and %d with it", len(firstRows), len(secondRows))
+	}
+	vectors, differences := 0, 0
+	for index, row := range firstRows {
+		want := row
+		if row.Embedded {
+			vectors++
+			want.Model = identity
+		}
+		if (row.Embedded && row.Model != defaultEmbeddingModel) || secondRows[index] != want {
+			differences++
+			if differences == 1 {
+				t.Errorf("the first row that differs in more than its vector's model: %+v without --embedding-model, %+v with it",
+					row, secondRows[index])
+			}
+		}
+	}
+	if differences > 0 {
+		t.Errorf("%d of %d rows of embeddings differ in more than their vector's model", differences, len(firstRows))
+	}
+	if vectors == 0 {
+		t.Fatal("no row of embeddings holds a vector, so no vector's model was compared")
+	}
+	t.Logf("%d of %d rows of embeddings hold a vector", vectors, len(firstRows))
+
+	firstIndexes, secondIndexes := readBothAtOnce(t, first, second, hnswIndexesOf)
+	if len(firstIndexes) == 0 || !slices.Equal(firstIndexes, secondIndexes) {
+		t.Errorf("the HNSW indexes of embeddings are %q without --embedding-model and %q with it, want the same indexes",
+			firstIndexes, secondIndexes)
+	}
+}
+
+// embeddingRow is one row of embeddings as TestSeedEmbeddingModelChangesOnlyTheModel compares it:
+// its kind and id, what the seed writes of it but its model (the repeatability check's columns,
+// checksums), whether it holds a vector, and its model.
+type embeddingRow struct {
+	Key, Written string
+	Embedded     bool
+	Model        string
+}
+
+// embeddingRowsOf is every row of database's embeddings, by kind and id.
+func embeddingRowsOf(database *store.Store) ([]embeddingRow, error) {
+	rows, err := database.Pool.Query(context.Background(), `
+		select kind || ' ' || id,
+		       concat_ws(' ', content_hash, coalesce(embedded_hash, '-'), coalesce(embedded_at::text, '-'),
+		                 coalesce(md5(embedding::text), '-')),
+		       embedding is not null, coalesce(model, '-')
+		  from embeddings order by kind, id`)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[embeddingRow])
+}
+
+// hnswIndexesOf is each HNSW index of database's embeddings, its name and its definition, by name.
+func hnswIndexesOf(database *store.Store) ([]string, error) {
+	rows, err := database.Pool.Query(context.Background(), `
+		select indexname || ': ' || indexdef from pg_indexes
+		 where schemaname = current_schema() and tablename = 'embeddings' and indexdef ~* ' using hnsw '
+		 order by indexname`)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
+// TestEmbeddingShareOfATinyFractionTakesTheFirstRowAlone: a positive fraction far below any count
+// of decimal parts is a share of its own, exactly that fraction, never the seed's own rule, and
+// it takes the first row of a list and no other of its first million.
+func TestEmbeddingShareOfATinyFractionTakesTheFirstRowAlone(t *testing.T) {
+	for _, fraction := range []float64{1e-13, math.SmallestNonzeroFloat64} {
+		share, err := newEmbeddingShare(fraction)
+		if err != nil {
+			t.Fatalf("the share %g was refused: %v", fraction, err)
+		}
+		if share == (embeddingShare{}) {
+			t.Fatalf("the share %g is the seed's own rule", fraction)
+		}
+		if exact := math.Ldexp(float64(share.numerator), -int(share.shift)); exact != fraction {
+			t.Errorf("the share %g holds %g", fraction, exact)
+		}
+		if !share.takes(0) {
+			t.Errorf("the share %g does not take the first row", fraction)
+		}
+		for index := 1; index < 1_000_000; index++ {
+			if share.takes(index) {
+				t.Fatalf("the share %g takes row %d too", fraction, index)
+			}
+		}
+	}
 }

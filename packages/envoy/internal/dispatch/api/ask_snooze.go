@@ -72,7 +72,7 @@ func (s *server) putAskSnooze(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.SnoozeInput, "snoozed_until must be an RFC3339 timestamp")
 		return
 	}
-	tx, err := s.begin(r.Context())
+	tx, err := s.beginHolding(r.Context(), s.askProjectHold(r.Context(), askID))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -163,7 +163,7 @@ func (s *server) deleteAskSnooze(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	tx, err := s.begin(r.Context())
+	tx, err := s.beginHolding(r.Context(), s.askProjectHold(r.Context(), askID))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -202,6 +202,22 @@ func (s *server) unsnoozeAskIn(ctx context.Context, tx pgx.Tx, actor model.Actor
 	}
 	event := askSnoozeEvent(actor, *project)
 	return &event, nil
+}
+
+// askProjectHold is the hold of the owner lock of the project of the ask askID names, which the
+// snooze's transaction takes first (snoozeAskIn, unsnoozeAskIn), read on the pool as that
+// transaction reads it: an ask's project never changes. An ask the read does not find holds
+// nothing, and the transaction answers it as before.
+func (s *server) askProjectHold(ctx context.Context, askID string) store.HoldStep {
+	pool, err := s.readyPool()
+	if err != nil {
+		return store.HoldOwners()
+	}
+	var project *string
+	if err := pool.QueryRow(ctx, `select (`+askProjectRead+`)`, askID).Scan(&project); err != nil || project == nil {
+		return store.HoldOwners()
+	}
+	return projectOwner(*project).hold()
 }
 
 // commitAskSnooze ends a snooze's or an un-snooze's own transaction: it appends event in tx where

@@ -276,7 +276,11 @@ func markHeadNotStored(err error) error {
 //
 // A write with a delivery id in ctx (deliveryIDOf: the intake's) claims its effect (claimEffect,
 // effectPullRequestHead) in the same transaction, so a delivery seen again writes the head, its
-// event and its branch commit no second time.
+// event and its branch commit no second time. That claim, and the claim of the attribution move's
+// events (effectAttribution) after the head row, are tries: where another transaction holds one,
+// the write rolls back, with the head link read's lock and the head row it took before the claim,
+// waits for that claim in rollback-only probes that hold no lock (waitForClaim), and writes again
+// from the start, the claims and the locks in their order.
 //
 // broker is what the attribution's own events are appended through, and it may be nil: a nil
 // broker writes the row and appends nothing, so a caller that holds none hands over nothing
@@ -295,6 +299,18 @@ func markHeadNotStored(err error) error {
 // PATCH locks its owner before writing that same owed row, so the head write takes any owner
 // locks before sending the batch.
 //
+// A write that moves the attribution takes the owners of the move - the issue the row credits and
+// the issue it is written to credit - where the build before this one takes them too, after the
+// head link read's lock and the head row (writeHeadAttributionAndLinkRead), and the head link
+// read's lock where that build takes it, after the delivery's claim. It tries each advisory lock
+// there (tryHeadLinkRead, store.TryOwnerLocks). Beside an earlier build it also tries the owners'
+// rows at the same place. When another transaction holds a lock it rolls back before waiting:
+// passHeld waits for a busy advisory key, and store.WaitForOwnerRows waits for a busy row in
+// bounded implicit transactions, one row at a time. It then writes again from the head it was
+// given, for as long as ctx lets it. Every retry gives up its place in the queue. It keeps the
+// order of the head row's other writers, including the earlier build, and never waits while
+// taking a new lock out of that order, so a rolling release adds no edge a cycle could close.
+//
 // An event or a results read-through also supplies the attribution inputs it read. After taking
 // the row lock, the write checks those inputs against Dispatch again, with no GitHub call. A
 // changed answer cannot replace the row's issue: it leaves the row unread and owes only this
@@ -306,6 +322,76 @@ func markHeadNotStored(err error) error {
 // Every error this function answers is ErrHeadNotStored: nothing of the row, the seed and the
 // events was written, and the caller may write all three again.
 func UpsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events.Broker, head PullRequestHead) error {
+	for {
+		err := upsertPullRequestHeadOnce(ctx, pool, broker, head)
+		var claim *claimBusy
+		if errors.As(err, &claim) {
+			if err := waitForClaim(ctx, pool, claim); err != nil {
+				return fmt.Errorf("%w: wait for the claim of %s of the head of %s#%d: %w", ErrHeadNotStored, claim.effect, head.Repo, head.Number, err)
+			}
+			continue
+		}
+		var busy headWriteBusy
+		if !errors.As(err, &busy) {
+			return err
+		}
+		err = nil
+		if busy.held != nil {
+			err = passHeld(ctx, pool, *busy.held)
+		}
+		if err == nil && len(busy.rows) > 0 {
+			err = store.WaitForOwnerRows(ctx, pool, busy.rows...)
+		}
+		if err != nil {
+			return fmt.Errorf("%w: wait for %s: %w", ErrHeadNotStored, busy.what, err)
+		}
+	}
+}
+
+// headWriteBusy is a head write's transaction finding a lock it tries - the head link read's lock
+// or an owner of its attribution move - held by another transaction: it answers this having waited
+// for none, and rolls back. held, where not nil, is the hold of the advisory locks it found held,
+// which the write waits for outside its transaction before it writes again (passHeld); rows is the
+// owners whose advisory lock it took but whose row, beside an earlier build, another transaction
+// holds (store.OwnerTry.Rows), each of which it then waits for outside its transaction too
+// (store.WaitForOwnerRows). what names them. Each wait gives up the place its transaction held in
+// the lock's queue: the write queues again from the back when it writes again.
+type headWriteBusy struct {
+	held *store.HoldStep
+	rows []store.Owner
+	what string
+}
+
+func (e headWriteBusy) Error() string {
+	return "another writer holds " + e.what
+}
+
+// passHeld waits for held's locks outside any transaction of the caller's, in tries of
+// store.SessionLockTry each (store.Pool.BeginHolding), and gives them back at once, so a write that
+// found one of them held writes again once its holder has ended.
+func passHeld(ctx context.Context, pool *store.Pool, held store.HoldStep) error {
+	tx, err := pool.BeginHolding(ctx, pgx.TxOptions{}, held)
+	if err != nil {
+		return err
+	}
+	rollbackOnItsOwnContext(ctx, tx)
+	return nil
+}
+
+// moveOwners is the owner of each issue of an attribution move that names one.
+func moveOwners(issues ...*string) []store.Owner {
+	var owners []store.Owner
+	for _, issue := range issues {
+		if issue != nil {
+			owners = append(owners, store.IssueOwner(*issue))
+		}
+	}
+	return owners
+}
+
+// upsertPullRequestHeadOnce is one transaction of UpsertPullRequestHead, which answers
+// headWriteBusy where the head link read's lock or an owner of its attribution move is held.
+func upsertPullRequestHeadOnce(ctx context.Context, pool *store.Pool, broker *events.Broker, head PullRequestHead) error {
 	seedsBranch := head.seedsBranch()
 	records := broker != nil && head.AttributionComplete
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
@@ -319,8 +405,16 @@ func UpsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events
 		}
 		return nil
 	}
-	if _, err := tx.Exec(ctx, lockHeadLinkRead, head.Repo, head.Number); err != nil {
+	// The head link read's lock, after the delivery's claim as every build takes it, tried rather
+	// than waited for: a holder sends the write back to wait for it outside (headWriteBusy).
+	var linked bool
+	if err := tx.QueryRow(ctx, tryHeadLinkRead, head.Repo, int64(head.Number)).Scan(&linked); err != nil {
 		return markHeadNotStored(err)
+	}
+	if !linked {
+		key := headLinkReadKey(head.Repo, int64(head.Number))
+		held := store.HoldKeys(key)
+		return markHeadNotStored(headWriteBusy{held: &held, what: key.What})
 	}
 	var left *string
 	if records || head.attributionCheck != nil {
@@ -357,14 +451,36 @@ func UpsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events
 		return err
 	}
 	var moved []model.Event
+	var taken []store.Owner
 	if applied {
 		recordMove := records && !sameText(left, head.IssueKey)
 		if recordMove {
+			// The move's claim, tried after the head claim, the head link read's lock and the head
+			// row: another transaction's claim rolls all of them back before UpsertPullRequestHead
+			// waits for it (claimBusy, waitForClaim).
 			if _, err := claimEffect(ctx, tx, effectAttribution); err != nil {
 				return markHeadNotStored(err)
 			}
+			// The move's owners, where every writer of the head row takes them: tried, never waited
+			// for inside this transaction, and given back by its rollback where another transaction
+			// holds one's advisory lock or, beside an earlier build, its row. With all of them taken,
+			// writeHeadAttributionAndLinkRead runs no LockOwners of its own: it would wait for none.
+			owners := moveOwners(left, head.IssueKey)
+			try, err := store.TryOwnerLocks(ctx, tx, owners...)
+			if err != nil {
+				return markHeadNotStored(err)
+			}
+			if len(try.Locked) > 0 || len(try.Rows) > 0 {
+				busy := headWriteBusy{rows: try.Rows, what: fmt.Sprintf("an owner of the attribution move of %s#%d", head.Repo, head.Number)}
+				if len(try.Locked) > 0 {
+					held := store.HoldOwners(try.Locked...)
+					busy.held = &held
+				}
+				return markHeadNotStored(busy)
+			}
+			taken = try.Taken
 		}
-		if moved, err = writeHeadAttributionAndLinkRead(ctx, tx, broker, head, left, recordMove); err != nil {
+		if moved, err = writeHeadAttributionAndLinkRead(ctx, tx, broker, head, left, recordMove, taken); err != nil {
 			return markHeadNotStored(err)
 		}
 	}
@@ -436,12 +552,16 @@ type IssuePullRequestAttributionEventPayload struct {
 //
 // LockOwners sorts the owner locks in a separate call before the batch so that opposite moves
 // take the locks in the same order. This also matches an issue PATCH's owner-before-owed-row
-// lock order.
+// lock order. taken is the owners the transaction already holds from its try (store.TryOwnerLocks,
+// which beside an earlier build took their rows too). Where it holds the owner of every event,
+// LockOwners would be granted at once and wait for nothing, and the call is left out: it would
+// be one more statement inside the transaction's xid window. Every other caller, nil taken
+// included, takes them here in lock-key order before its first append, as before.
 //
 // The head row lock blocks a delete of the old issue from nulling the attribution. The upsert's
 // foreign key check rejects an attribution to a missing destination issue.
 func writeHeadAttributionAndLinkRead(
-	ctx context.Context, tx pgx.Tx, broker *events.Broker, head PullRequestHead, left *string, recordMove bool,
+	ctx context.Context, tx pgx.Tx, broker *events.Broker, head PullRequestHead, left *string, recordMove bool, taken []store.Owner,
 ) ([]model.Event, error) {
 	var changes []model.Event
 	if recordMove {
@@ -457,8 +577,10 @@ func writeHeadAttributionAndLinkRead(
 				})
 			}
 		}
-		if err := broker.LockOwners(ctx, tx, changes...); err != nil {
-			return nil, fmt.Errorf("record the attribution of %s#%d: %w", head.Repo, head.Number, err)
+		if !eventOwnersTaken(changes, taken) {
+			if err := broker.LockOwners(ctx, tx, changes...); err != nil {
+				return nil, fmt.Errorf("record the attribution of %s#%d: %w", head.Repo, head.Number, err)
+			}
 		}
 	}
 	if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
@@ -475,6 +597,17 @@ func writeHeadAttributionAndLinkRead(
 		return nil, err
 	}
 	return changes, nil
+}
+
+// eventOwnersTaken reports whether taken holds the owner lock of every event of changes, each an
+// issue's event.
+func eventOwnersTaken(changes []model.Event, taken []store.Owner) bool {
+	for _, event := range changes {
+		if event.IssueKey == nil || !slices.Contains(taken, store.IssueOwner(*event.IssueKey)) {
+			return false
+		}
+	}
+	return true
 }
 
 // headIssueBefore is the issue the stored row credits the pull request to, read for no key
@@ -650,9 +783,30 @@ const insertHeadForAttribution = `
 
 // The head write and the park use the same transaction advisory lock even when no head or
 // owed row exists. Hash the lowercased repository and number in a namespace reserved for this
-// lock, as lockDeployProgram does for deploys. Read in a statement after taking it.
+// lock, as lockDeployProgram does for deploys. Read in a statement after taking it. Neither
+// waits for it inside its transaction: the head write tries it there (tryHeadLinkRead), and the
+// park holds it before its transaction begins (parkLinkReads), each waiting for it outside one
+// (headLinkReadKey).
 const headLinkReadLockKey = `hashtextextended('pull-request-link-read:' || lower($1) || '#' || number::text, 0)`
-const lockHeadLinkRead = `select pg_advisory_xact_lock(` + headLinkReadLockKey + `) from (values ($2::bigint)) pr(number)`
+
+// headLinkReadOf is headLinkReadLockKey for the pull request $1#$2 ($2 a bigint).
+const headLinkReadOf = `hashtextextended('pull-request-link-read:' || lower($1) || '#' || $2::bigint::text, 0)`
+
+// tryHeadLinkRead tries the head link read's lock of $1#$2 for the rest of its transaction, and
+// answers whether it took it.
+const tryHeadLinkRead = `select pg_try_advisory_xact_lock(` + headLinkReadOf + `)`
+
+// headLinkReadKey is the head link read's lock of repo#number as a hold takes it, waited for
+// outside any transaction (store.Pool.BeginHolding) by a head write or a park that found it held.
+func headLinkReadKey(repo string, number int64) store.AdvisoryKey {
+	return store.AdvisoryKey{
+		What:    fmt.Sprintf("the head link read lock of %s#%d", repo, number),
+		Session: `select pg_advisory_lock(` + headLinkReadOf + `)`,
+		Xact:    `select pg_advisory_xact_lock(` + headLinkReadOf + `)`,
+		Unlock:  `select pg_advisory_unlock(` + headLinkReadOf + `)`,
+		Args:    []any{repo, number},
+	}
+}
 
 // A head in either state lets the window settle an owed read.
 const linkReadHeadState = `h.state in ('open', 'merged')`

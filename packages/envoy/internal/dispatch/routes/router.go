@@ -233,6 +233,9 @@ type AppContextOptions struct {
 	// files in Postgres. See api.DepsInput.
 	Files            files.Store
 	TestHooksEnabled bool
+	// TestRegistryConnection takes the registry connection for a transaction fixture.
+	// Only a process with test hooks enabled supplies it.
+	TestRegistryConnection api.TestRegistryConnection
 	// RouteRosterTTL replaces how long a stored listener answer serves issue reads; zero keeps the
 	// server's five seconds. See api.Deps.RouteRosterTTL.
 	RouteRosterTTL time.Duration
@@ -371,6 +374,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		SearchItemsWorkerRuns:    opts.SearchItemsWorkerRuns,
 		Files:                    opts.Files,
 		TestHooksEnabled:         opts.TestHooksEnabled,
+		TestRegistryConnection:   opts.TestRegistryConnection,
 		RouteRosterTTL:           opts.RouteRosterTTL,
 		ListenerTakeoverWindow:   opts.ListenerTakeoverWindow,
 		DefineBound:              opts.DefineBound,

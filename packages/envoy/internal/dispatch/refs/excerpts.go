@@ -888,11 +888,12 @@ func withStaleExcerptsSeams(ctx context.Context, seams staleExcerptsSeams) conte
 // primary key, the freshness row's, the owed row's, artifact_versions' (artifact_id, number), a
 // probe of artifact_retirements_pkey and a probe of refs_pkey. No statement of it reads refs whole.
 // Each batch first takes its documents' owner locks (store.LockOwners: a document's owner is its
-// issue where it has one, else the document, as docs' lockArtifactOwner takes it), which orders the
-// batch against every version write, reconciliation, block-index pass and retirement of those
-// documents. Under the locks it reads each document's latest version, freshness, owed row and
-// retirement again and, where the document is not retired and the freshness and the owed row are
-// both missing or below that version, sets null each of the document's rows stamped below it
+// issue where it has one, else the document, as docs' lockArtifactOwner takes it), held before the
+// batch's transaction begins (store.Pool.BeginHolding), which orders the batch against every
+// version write, reconciliation, block-index pass and retirement of those documents. Under the
+// locks it reads each document's latest version, freshness, owed row and retirement again and,
+// where the document is not retired and the freshness and the owed row are both missing or below
+// that version, sets null each of the document's rows stamped below it
 // (markStaleDocumentStatement). So each document's rows become owed in one commit, and a read
 // between two batches finds each document as the previous build's single update leaves it before
 // that update or after it. It runs every batch before it returns. Where a version write commits
@@ -1020,35 +1021,34 @@ var markStaleDocumentStatement = `
 // documents after after, at most size, that staleExcerptDocumentsQuery lists, their owner locks,
 // then, after locked where it is set, markStaleDocumentStatement for each of them in one write
 // phase. It answers the documents it took, in id order, and how many rows it owed, and takes no
-// lock where it lists none.
+// lock and begins nothing where it lists none. The list is read before the transaction begins, as
+// a read in it before the locks would be, under no lock either way, and the transaction holds the
+// owners before it begins (store.HoldOwners, in owner_lock's order, the order LockOwners takes
+// them in), so it waits for no writer of them inside: its own LockOwners, its first lock, is
+// granted at once, and the statement under it reads each document again.
 func markStaleExcerptsBatch(ctx context.Context, pool Pool, after string, size int, locked func(pgx.Tx, []string)) ([]string, int64, error) {
-	tx, err := pool.Begin(ctx)
+	type markedBatch struct {
+		documents []string
+		owed      int64
+	}
+	marked, err := store.RetryHeld(ctx, pool, func() (markedBatch, error) {
+		documents, owed, err := markStaleExcerptsBatchOnce(ctx, pool, after, size, locked)
+		return markedBatch{documents: documents, owed: owed}, err
+	})
+	return marked.documents, marked.owed, err
+}
+
+// markStaleExcerptsBatchOnce releases its transaction before a legacy-row retry.
+func markStaleExcerptsBatchOnce(ctx context.Context, pool Pool, after string, size int, locked func(pgx.Tx, []string)) ([]string, int64, error) {
+	documents, owners, err := staleExcerptDocuments(ctx, pool, after, size)
+	if err != nil || len(documents) == 0 {
+		return nil, 0, err
+	}
+	tx, err := pool.BeginHolding(ctx, pgx.TxOptions{}, store.HoldOwners(owners...))
 	if err != nil {
 		return nil, 0, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	rows, err := tx.Query(ctx, staleExcerptDocumentsQuery, after, size)
-	if err != nil {
-		return nil, 0, fmt.Errorf("list the documents whose excerpts are behind: %w", err)
-	}
-	var documents []string
-	var owners []store.Owner
-	for rows.Next() {
-		var document string
-		var issueKey *string
-		if err := rows.Scan(&document, &issueKey); err != nil {
-			rows.Close()
-			return nil, 0, fmt.Errorf("scan a document whose excerpts are behind: %w", err)
-		}
-		documents = append(documents, document)
-		owners = append(owners, *store.OwnerOf(issueKey, &document))
-	}
-	if err := rows.Err(); err != nil {
-		return nil, 0, fmt.Errorf("list the documents whose excerpts are behind: %w", err)
-	}
-	if len(documents) == 0 {
-		return nil, 0, nil
-	}
 	if err := store.LockOwners(ctx, tx, owners...); err != nil {
 		return nil, 0, err
 	}
@@ -1075,4 +1075,30 @@ func markStaleExcerptsBatch(ctx context.Context, pool Pool, after string, size i
 		return nil, 0, err
 	}
 	return documents, owed, nil
+}
+
+// staleExcerptDocuments reads on q the documents after after, at most size, that
+// staleExcerptDocumentsQuery lists, in id order, and each one's owner: its issue, or the document
+// where no issue owns it.
+func staleExcerptDocuments(ctx context.Context, q store.Queryer, after string, size int) ([]string, []store.Owner, error) {
+	rows, err := q.Query(ctx, staleExcerptDocumentsQuery, after, size)
+	if err != nil {
+		return nil, nil, fmt.Errorf("list the documents whose excerpts are behind: %w", err)
+	}
+	defer rows.Close()
+	var documents []string
+	var owners []store.Owner
+	for rows.Next() {
+		var document string
+		var issueKey *string
+		if err := rows.Scan(&document, &issueKey); err != nil {
+			return nil, nil, fmt.Errorf("scan a document whose excerpts are behind: %w", err)
+		}
+		documents = append(documents, document)
+		owners = append(owners, *store.OwnerOf(issueKey, &document))
+	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, fmt.Errorf("list the documents whose excerpts are behind: %w", err)
+	}
+	return documents, owners, nil
 }

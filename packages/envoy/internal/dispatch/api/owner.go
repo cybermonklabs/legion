@@ -5,10 +5,12 @@ import (
 	"errors"
 	"net/http"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -34,6 +36,35 @@ func projectOwner(key string) owner {
 
 func ownerOf(issueKey, artifactID *string) owner {
 	return owner{IssueKey: issueKey, ArtifactID: artifactID}
+}
+
+func (o owner) storeOwner() store.Owner {
+	if locked := store.OwnerOf(o.IssueKey, o.ArtifactID); locked != nil {
+		return *locked
+	}
+	if o.ProjectKey != nil {
+		return store.ProjectOwner(*o.ProjectKey)
+	}
+	return store.Owner{}
+}
+
+func (o owner) hold() store.HoldStep {
+	if locked := o.storeOwner(); locked.Kind != "" {
+		return store.HoldOwners(locked)
+	}
+	return store.HoldOwners()
+}
+
+func holdIssueOwners(keys ...string) store.HoldStep {
+	owners := make([]store.Owner, len(keys))
+	for index, key := range keys {
+		owners[index] = store.IssueOwner(key)
+	}
+	return store.HoldOwners(owners...)
+}
+
+func (o owner) holdShared() store.HoldStep {
+	return store.HoldOwnersShared(o.storeOwner())
 }
 
 func (o owner) event(eventType string, actor model.Actor, payload any) model.Event {
@@ -156,9 +187,10 @@ func lockedOwnerRead(tx pgx.Tx) ownerRead {
 	}
 }
 
-// pooledOwnerRead reads through q, the pool, for a check made before any transaction opens. It
-// locks nothing, so a write on a busy owner waits for that lock once rather than twice.
-func pooledOwnerRead(q queryer) ownerRead {
+// pooledOwnerRead reads through q and takes no lock: the pool, for a check made before any
+// transaction opens, so a write on a busy owner waits for that lock once rather than twice, or a
+// hold's connection once the hold has the owner's lock (removalRoomHold).
+func pooledOwnerRead(q store.Queryer) ownerRead {
 	return func(ctx context.Context, _ store.Owner, sql string, args []any, dest ...any) error {
 		return q.QueryRow(ctx, sql, args...).Scan(dest...)
 	}
@@ -218,4 +250,82 @@ func (s *server) refuseOwnerBeforeResolving(ctx context.Context, owner owner, wr
 		return err
 	}
 	return refuseClosed(open, write)
+}
+
+// These rows never move between owners. Resolving the owner on the pool before beginning puts the
+// owner's wait outside the write's transaction; each write keeps its own read under the owner
+// lock as its existence and permission check. An id that is no uuid, or that no row holds, takes
+// no hold, and that check refuses it where it always has.
+func (s *server) beginCommentHolding(ctx context.Context, id string) (pgx.Tx, error) {
+	return s.beginOwnerReadHolding(ctx, `select issue_key, artifact_id::text from comments where id = $1`, id)
+}
+
+func (s *server) beginAskHolding(ctx context.Context, id string) (pgx.Tx, error) {
+	return s.beginOwnerReadHolding(ctx, `select issue_key, artifact_id::text from asks where id = $1`, id)
+}
+
+// askClosingRead reads, for the ask closeAskPrepared closes, its owner and, for a block ask on a
+// project's document, that project: the copy lock the close takes when it settles the ask's copies
+// (docs.SettleCopiesOf), which no issue's document takes (docs.ProjectCopiesKey).
+const askClosingRead = `
+	select a.issue_key, a.artifact_id::text, coalesce(d.project_key, '')
+	from asks a
+	left join artifacts d on d.id = a.block_artifact_id and a.block_id is not null and d.issue_key is null
+	where a.id = $1`
+
+// beginAskClosing begins the transaction that answers, resolves or declines the ask id names
+// (closeAskPrepared), holding before it begins what that transaction takes first and in its order:
+// the ask's owner, as beginAskHolding holds it, and then, for a block ask on a project's document,
+// that project's copy lock, which the close takes next as it settles the ask's copies
+// (docs.SettleCopiesOf). The transaction's own takes of both are then granted at once, and no
+// transaction stays open while it waits for either. A block's document never moves to another
+// owner or project, so the read on the pool names the locks the transaction takes.
+func (s *server) beginAskClosing(ctx context.Context, id string) (pgx.Tx, error) {
+	pool, err := s.readyPool()
+	if err != nil {
+		return nil, err
+	}
+	var own owner
+	var project string
+	if parsed, err := uuid.Parse(id); err == nil {
+		err = pool.QueryRow(ctx, askClosingRead, parsed.String()).Scan(&own.IssueKey, &own.ArtifactID, &project)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, err
+		}
+	}
+	steps := []store.HoldStep{own.hold()}
+	if project != "" {
+		steps = append(steps, store.HoldKeys(docs.ProjectCopiesKey(project)))
+	}
+	return s.beginHolding(ctx, steps...)
+}
+
+func (s *server) beginMessageHolding(ctx context.Context, id string) (pgx.Tx, error) {
+	return s.beginOwnerReadHolding(ctx, `select issue_key, null::text from messages where id = $1`, id)
+}
+
+// beginArtifactHolding holds the owner ownerForArtifact names: the issue, or the document itself
+// for a project document.
+func (s *server) beginArtifactHolding(ctx context.Context, id string) (pgx.Tx, error) {
+	return s.beginOwnerReadHolding(ctx, `
+		select issue_key, case when issue_key is null then id::text end from artifacts where id = $1`, id)
+}
+
+func (s *server) beginResultHolding(ctx context.Context, id string) (pgx.Tx, error) {
+	return s.beginOwnerReadHolding(ctx, `select check_issue_key, null::text from check_results where id = $1`, id)
+}
+
+func (s *server) beginOwnerReadHolding(ctx context.Context, statement, id string) (pgx.Tx, error) {
+	pool, err := s.readyPool()
+	if err != nil {
+		return nil, err
+	}
+	var own owner
+	if parsed, err := uuid.Parse(id); err == nil {
+		err = pool.QueryRow(ctx, statement, parsed.String()).Scan(&own.IssueKey, &own.ArtifactID)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, err
+		}
+	}
+	return s.beginHolding(ctx, own.hold())
 }

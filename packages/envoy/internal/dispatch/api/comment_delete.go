@@ -57,7 +57,15 @@ func (s *server) deleteComment(w http.ResponseWriter, r *http.Request) {
 // locked without the closed refusal, then the author and a post already deleted. It answers the
 // comment as the delete leaves it, or the refusal.
 func (s *server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor model.Actor) {
-	tx, err := s.begin(r.Context())
+	if err := s.withPreparedWrite(r.Context(), nil, func(ctx context.Context) error {
+		return s.deleteCommentPrepared(w, r.WithContext(ctx), actor)
+	}); err != nil {
+		s.writeHandlerError(w, r, err)
+	}
+}
+
+func (s *server) deleteCommentPrepared(w http.ResponseWriter, r *http.Request, actor model.Actor) (stale error) {
+	tx, err := s.beginCommentHolding(r.Context(), r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -147,6 +155,9 @@ func (s *server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor m
 		retired := false
 		if !markGone {
 			kind, err = s.deps.Docs.RejectDeletedCommentSuggestion(documentCtx, comment.Anchor.ArtifactID, comment.Anchor.MarkID, actor)
+			if errors.Is(err, docs.ErrPreparationStale) {
+				return err
+			}
 			if errors.Is(err, docs.ErrRetiredDocumentKeepsText) {
 				retired = true
 			} else if err != nil {
@@ -205,6 +216,9 @@ func (s *server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor m
 	comment.DeletedAt = &deletedAt
 	comment.DeletedBy = &actor
 	if err := s.projectThreadMark(documentCtx, tx, ledger, comment, actor); err != nil {
+		if errors.Is(err, docs.ErrPreparationStale) {
+			return err
+		}
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -226,8 +240,7 @@ func (s *server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor m
 	if rejectedInsert && !s.deleteLeavesSettlement {
 		written, err := s.deps.Docs.SettleVersion(documentCtx, comment.Anchor.ArtifactID, actor)
 		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
+			return s.documentWriteError(w, r, err)
 		}
 		if written.Wrote {
 			settled = &written
@@ -349,6 +362,7 @@ func (s *server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor m
 	}
 	s.publish(r.Context(), appendedEvents(events...)...)
 	WriteJSON(w, http.StatusOK, answer)
+	return nil
 }
 
 // renameAcceptedVersion renames the document version comment's accepted suggestion made to the
