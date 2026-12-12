@@ -1,0 +1,13 @@
+kind: Changed
+body: >-
+  Every write that took the one lock all facts apply under now runs through one runner
+  (store.TransactScoped), which takes the pool's fact gate and then the project barrier with the
+  write's scope; every scope is exclusive, so writes within a project still run one at a time. The
+  store migration 20261212082621_tree_locks adds the functions that take the barrier and the tree
+  keys, and its header holds its way back. The new legion.yaml key fact_scope (tree, the default,
+  or serial) makes every write take the barrier exclusive under serial. A rollback below this
+  release takes fact_scope out of legion.yaml before the earlier image is pinned, and runs the
+  migration's way back with the daemon stopped.
+time: 2026-12-12T11:04:05Z
+custom:
+    Issue: INFRA-9065
