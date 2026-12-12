@@ -41,7 +41,7 @@ import {
 } from "./closed.ts";
 import { Counts, type Kind, type RecordResult } from "./counts.ts";
 import { createParityEngine, type JSONNode } from "./engine.ts";
-import { htmlAfterBreak } from "./html-after-break.ts";
+import { htmlAfterBreak, htmlBlockLine } from "./html-after-break.ts";
 import { tagAlone } from "./html-paragraph.ts";
 import { jsonlWriter, records } from "./jsonl.ts";
 import { nelBoundaryRanges } from "./nel-boundary.ts";
@@ -903,6 +903,7 @@ function treeClasses(markdown: string, reference: DumpRecord, engineTree?: JSONN
       engine: engineTree ? nelBoundaryRanges(engineTree) : [],
     },
     html: htmlAfterBreak(pmdocTree, engineTree),
+    htmlBlockLine: htmlBlockLine(pmdocTree, engineTree),
     autolink: {
       pmdoc: autolinkEnds(markdown, pmdocTree),
       engine: autolinkEnds(markdown, engineTree),
