@@ -350,3 +350,100 @@ A record an older build stored can also hold `rarest_words` and `broadened_state
 The `fallback_reason=none` filter includes records of shape `keyword-busy`.
 The access log's `search_shape` is `keyword-busy` for this fallback, including at a past time.
 The search coverage statement's timeout leaves its counts unknown, not zero.
+
+## Meaning vectors
+
+`meaning_vectors` holds current vectors for issues, ask parts, message blocks, comment blocks and
+document blocks. Each row carries its project, owner, author kind, written time, model and a
+`halfvec(1536)` vector. The table is list-partitioned by project; inserting a project creates its
+partition, and a default partition holds keys with no named partition. Embedding and owner writes
+normally keep the rows in step. A concurrent first copy can miss an owner update; once per minute a
+skip-locked pass repairs up to 200 mismatches among rows copied in the last five minutes. It normally
+repairs that race on its next successful pass. A lock, backlog or outage can delay it; a mismatch
+older than five minutes needs another vector copy to enter the pass again. No search reads this
+table yet.
+
+Each named project's index contains only that project's rows, so another project's rows cannot alter
+its approximate walk. The default partition can hold more than one project key and has no HNSW
+index. A search routed there must use an exact project-filtered scan. The search arm
+still applies its existing per-result access filters. The searchable document, comment, message and
+ask block kinds are registered as resolved kinds in `refs/visibility.go`; `graphstore/author.go`'s
+`CheckVisibilityAdmitted` does not admit author-only visibility for those kinds. With index cleanup
+off, dead line pointers remain until the post-rebuild vacuum cleans the indexes.
+
+The background fill walks existing embeddings in key order and records its cursor in
+`meaning_vectors_fill`. A batch that meets a locked source or owner leaves its cursor unchanged and
+retries; it does not wait while holding an earlier row. It sleeps between batches under
+`DISPATCH_MEANING_FILL_DUTY` (default `0.25`) and `DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND`
+(default `2097152` bytes). WAL is measured for the whole cluster, including other writers. A fresh
+database without existing vectors starts done. A database with existing vectors starts paused.
+
+An unpaced fill on a scratch clone scanned 3,805,833 source rows and copied 350,809 vectors in
+103.12 seconds without live writers or the metadata repair loop, writing 2.76 GB of WAL. All
+copied vectors had matching source and embedded hashes in that clone. After building the final
+unqualified graphs and one controlled rebuild, the table used 65.8 MB for heap, 1.46 GB for TOAST,
+0.985 GB for HNSW and 2.61 GB in total, including its other indexes.
+**Extrapolation:** at the same per-vector rate and size, 4.25 million vectors would take about
+21 minutes unpaced, write 33.5 GB of WAL, occupy about 18.4 GB of heap and TOAST (0.8 GB heap and
+17.6 GB TOAST), and use about 11.9 GB for HNSW, or 31.6 GB including all table indexes. This is
+not a production timing or disk bound: source-row density, data, pacing, partition sizes and
+hardware differ. Check free disk for the table,
+indexes, WAL and replication retention before resuming.
+
+To run the first fill:
+
+1. Read `select done, paused, requires_backup, backup_ref, kind, id from meaning_vectors_fill;`.
+2. Take a backup after the deployment, and note its identifier and time.
+3. Record it and start the fill in one statement:
+   `update meaning_vectors_fill set backup_ref = '<backup identifier and time>', paused = false;`.
+   The table refuses an unpause when it requires a backup and no backup is recorded.
+4. Watch the `dispatch: meaning vector fill is running` log, replication lag and free storage.
+   To pause it, run `update meaning_vectors_fill set paused = true;`; the next batch stops.
+   Set `paused = false` to resume from the recorded cursor.
+
+Once the fill is done, a background task builds one unqualified HNSW index per named partition,
+smallest partition first. It indexes `subvector(embedding, 1, 1024)::halfvec(1024)` with cosine
+distance, `m = 48` and `ef_construction = 400`. A hash-only source update leaves the vector row and
+its graph entry untouched. The future search arm must join each candidate to its source
+`embeddings` row and require `embedded_hash = content_hash` before returning or re-ranking it;
+an outdated vector can still influence the approximate walk before this check. A re-embed replaces
+the stored vector. Builds run concurrently, retry failed or invalid indexes, and keep checking for
+new project partitions. The log `dispatch: meaning vector partitions awaiting indexes` names
+unready partitions before a build.
+
+Named partitions set `vacuum_index_cleanup = off`. Deletes and vector replacements append
+transactional deletion events without a shared counter-row lock. When a partition's event count
+reaches 10% of its current row count, rounded up, the background builder runs
+`REINDEX INDEX CONCURRENTLY` and then one `VACUUM (INDEX_CLEANUP ON)`. It snapshots both the
+sequence cutoff and transaction visibility before the rebuild, so a late-committing deletion is
+kept rather than lost; deletions during a rebuild may be counted conservatively.
+The cutoff, visibility snapshot and old index OID are recorded before the rebuild. A rebuild that
+has been sent continues past a Dispatch shutdown on its own idle connection. A successor waits
+while it runs; once the index OID changes, it removes only events visible in the saved snapshot
+and runs the cleanup vacuum. If a rebuild ended without changing the OID, the successor drops its
+invalid concurrent-reindex leftovers and retries when the partition reaches its deletion budget.
+On that clone's 149,057-row INFRA partition, replacing 500 vectors took 29.6 seconds, the concurrent
+rebuild took 487.6 seconds, and the following cleanup vacuum took 0.71 seconds, without concurrent
+writers. The vacuum cost can rise when writes continue during a rebuild.
+Rebuild start and end logs include the cutoff; the vacuum end log includes its duration, events past the cutoff and
+all remaining events. A long rebuild under live re-embedding can leave new dead entries for that
+vacuum to repair: the observed INFRA upper bound is about 10,600 writes per hour of rebuild, not
+all necessarily vector replacements. If the vacuum fails, the next pass retries it without
+reindexing again. `Store.MeaningVectorIndexStatus` reports each partition's deletion count and
+pending-vacuum state as well as size and index readiness; it also reports the default partition's
+exact row count. A nonempty default produces a warning. Neither the fill nor index maintenance
+blocks server startup.
+
+The next search arm should re-rank 3,000 candidates. On the production-count INFRA copy, one graph
+met the 0.95/0.90 recall targets at candidate counts 2,000 and 3,000, both fresh and after 182,000
+updates (about 11%). A separately rebuilt split graph reached 0.9643/0.82 at 2,000 and
+0.985/0.94 at 3,000; the larger depth covers that observed build variance. The replacements were
+small perturbations, not a sample of production re-embeddings, so the 10% budget is not a recall
+guarantee. In-place HNSW cleanup cost 0.9–2 seconds of one core per changed row on that copy.
+
+Do not ship the meaning arm until the embeddings cleanup, 104 GiB database tier and startup
+prewarming are in place. Its pull request must demonstrate that the cold path meets the search
+bound, or keep the meaning half answering by keyword when that path would exceed it. In the
+one-graph measurement, two fully cold meaning-arm queries took 59.2 and 21.8 seconds after a
+preceding query hit its 60-second statement timeout; warm runs alone do not establish the bound.
+

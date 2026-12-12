@@ -288,7 +288,7 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 		started := time.Now()
 		slog.Info("dispatch: building a search index", "index", index.Name, "leftover", state == searchIndexLeftover)
 		var buildErr error
-		outlived, buildErr = s.buildOutlivingContext(ctx, pooled, locking, index)
+		outlived, buildErr = s.buildOutlivingContext(ctx, pooled, locking, index, "search_items", false)
 		if buildErr != nil {
 			if outlived {
 				return built, fmt.Errorf("build the search index %s: %w", index.Name, buildErr)
@@ -329,14 +329,18 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 // comment names. Until the backend ends, the process holds one connection outside the pool, past
 // ConnectionsPerProcess, as Pool.Close's detachStoppedPasses lets a stopped lease pass hold one:
 // only once ctx has ended, which is the process stopping.
-func (s *Store) buildOutlivingContext(ctx context.Context, pooled *pgxpool.Conn, locking pgmigrate.Locking, index SearchIndex) (outlived bool, err error) {
+func (s *Store) buildOutlivingContext(ctx context.Context, pooled *pgxpool.Conn, locking pgmigrate.Locking, index SearchIndex, table string, reindex bool) (outlived bool, err error) {
 	conn := pooled.Conn()
 	backend := conn.PgConn().PID()
 	build := pgmigrate.Migration{Name: "search index " + index.Name, SQL: index.Statement, NonTransactional: true}
 	sent := make(chan struct{})
 	done := make(chan error, 1)
 	go func() {
-		done <- locking.ExecNonTransactionalOutlivingCancel(ctx, conn, build, nil, func() { close(sent) })
+		if reindex {
+			done <- locking.ExecConcurrentReindexOutlivingCancel(ctx, conn, pgx.Identifier{"public", index.Name}, func() { close(sent) })
+		} else {
+			done <- locking.ExecNonTransactionalOutlivingCancel(ctx, conn, build, nil, func() { close(sent) })
+		}
 	}()
 	select {
 	case err := <-done:
@@ -363,7 +367,7 @@ func (s *Store) buildOutlivingContext(ctx context.Context, pooled *pgxpool.Conn,
 		cancel()
 		if err != nil {
 			pgmigrate.DiagnoseLockTimeout(context.Background(), err)
-			s.logOutlivedBuildEnd(index.Name, backend, err)
+			s.logOutlivedBuildEnd(index.Name, table, backend, err)
 		}
 	}()
 	return true, ctx.Err()
@@ -374,12 +378,12 @@ func (s *Store) buildOutlivingContext(ctx context.Context, pooled *pgxpool.Conn,
 // after it, such as a failed restore of the session's settings (pgmigrate's ExecNonTransactional),
 // so it reads the catalog's state of the index before it names it, on a connection of the shared
 // pool, since the build's own may be what failed, within the store's lockTimeout.
-func (s *Store) logOutlivedBuildEnd(name string, backend uint32, buildErr error) {
+func (s *Store) logOutlivedBuildEnd(name, table string, backend uint32, buildErr error) {
 	reading, cancel := context.WithTimeout(context.Background(), s.lockTimeout())
 	defer cancel()
 	var state searchIndexCondition
 	err := s.Pool.AcquireFunc(reading, func(pooled *pgxpool.Conn) (err error) {
-		state, err = searchIndexState(reading, pooled.Conn(), name)
+		state, err = searchIndexStateOn(reading, pooled.Conn(), table, name)
 		return err
 	})
 	switch {
@@ -438,10 +442,14 @@ const searchIndexReadable = `i.indisvalid and i.indisready and i.indislive`
 
 // searchIndexState reads the catalog's condition of the index name on search_items.
 func searchIndexState(ctx context.Context, conn *pgx.Conn, name string) (searchIndexCondition, error) {
+	return searchIndexStateOn(ctx, conn, "search_items", name)
+}
+
+func searchIndexStateOn(ctx context.Context, conn *pgx.Conn, table, name string) (searchIndexCondition, error) {
 	var readable bool
 	err := conn.QueryRow(ctx, `select `+searchIndexReadable+`
 		from pg_index i join pg_class c on c.oid = i.indexrelid
-		where i.indrelid = 'search_items'::regclass and c.relname = $1`, name).Scan(&readable)
+		where i.indrelid = $1::regclass and c.relname = $2`, table, name).Scan(&readable)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return searchIndexMissing, nil

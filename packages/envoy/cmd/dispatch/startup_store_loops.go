@@ -63,7 +63,12 @@ func (startup *startupState) startStoreLoops() {
 	// loops). It and the search items fill are the leased callers here that stop of their own
 	// accord, so each one's goroutine and its connection of the lease pool go back for good once
 	// its pass is over.
-	go api.RunEmbeddingProjectKeyFill(ctx, database, embeddingProjectKeyFillLeases)
+	go func() {
+		api.RunEmbeddingProjectKeyFill(ctx, database, embeddingProjectKeyFillLeases)
+		api.RunMeaningVectorsFill(ctx, database, embeddingProjectKeyFillLeases, boot.MeaningVectorsFillPacing)
+	}()
+	go api.RunMeaningVectorIndexBuild(ctx, database)
+	go api.RunMeaningVectorMetadataReconcile(ctx, database)
 	// search_items (migrations 20261201082431 and 20261201082432) holds one row for every item
 	// the five keyword arms search, and a search of the present reads it through its bm25 and
 	// GIN indexes (api/search_bm25.go) once the fill below has finished (api's searchItemsReady)
