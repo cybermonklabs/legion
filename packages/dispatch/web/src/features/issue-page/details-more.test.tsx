@@ -384,6 +384,7 @@ test("an Unsubscribe whose write lands after a live update took away the control
   );
   function FollowingAgents(): ReactNode {
     const header = useRef<HTMLDivElement>(null);
+    const list = useRef<HTMLDivElement>(null);
     const subscribers = useIssueSubscribers(KEY, true);
     return (
       <div ref={header}>
@@ -394,7 +395,7 @@ test("an Unsubscribe whose write lands after a live update took away the control
           parent={null}
           project={issue.project}
         />
-        <HeaderFollowing header={header} issueKey={KEY} subscribers={subscribers} />
+        <HeaderFollowing header={header} issueKey={KEY} list={list} subscribers={subscribers} />
       </div>
     );
   }

@@ -38,13 +38,11 @@ const nearestControlInTheSidebar: FocusFallback = ({ lost, place, root }) =>
   firstUsableControlIn((place ?? lost).closest("[data-sidebar-row], [data-sidebar-group]")) ??
   firstUsableControlIn(root);
 
-/** Where the sidebar's keeper puts the focus once a write takes away the control that held it:
+/** Where the sidebar's keeper puts the focus after the reader's own press takes away its control:
  *  first the document's approval chip, when the lost control was one of that chip's two actions
- *  or a control of the Request changes dialog it opened (`chipOfLostAction`). Both actions go as
- *  soon as the request is answered, here or by another reviewer, and the reader stays on the
- *  document they reviewed. The chip stands in this sidebar now (the design's 11.2), so the keeper
- *  is the sidebar's; the header keeps its own for the controls it still draws
- *  (`IssueHeader.tsx`). Then the nearest control (`nearestControlInTheSidebar`). */
+ *  or a control of the Request changes dialog it opened (`chipOfLostAction`). Then the nearest
+ *  control (`nearestControlInTheSidebar`). The header keeps its own focus independently
+ *  (`IssueHeader.tsx`). */
 const SIDEBAR_FOCUS_FALLBACKS: readonly FocusFallback[] = [
   chipOfLostAction,
   nearestControlInTheSidebar,
@@ -115,7 +113,7 @@ export function SidebarSlot({ issue, place }: SlotProps & { place: SidebarPlace 
   // The keeper of the box the groups are drawn into: a ref of its own, since the page owns the
   // box and hands it over as it mounts.
   const box = useMemo(() => ({ current: place.box }), [place.box]);
-  useFocusKeeper(box, SIDEBAR_FOCUS_FALLBACKS);
+  useFocusKeeper(box, SIDEBAR_FOCUS_FALLBACKS, { readerPressOnly: true });
   useKeymap("issue", [
     {
       // The labels' control is in the sidebar's Labels group: the key presses it, as a reader

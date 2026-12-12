@@ -1711,6 +1711,31 @@ test.each(["waits on the reader", "is answered"])(
   }
 );
 
+test("a parent link removed by another session hands its focus to Issue actions", async () => {
+  const restore = stubHeader({ ...issue, parent: "CORE-2" });
+  const queryClient = headerClient();
+  queryClient.setQueryData<IssueDetails>(["issue", "CORE-2"], {
+    ...issue,
+    key: "CORE-2",
+    number: 2,
+    title: "Parent issue",
+  });
+  const view = renderHeader("/issues/CORE-1", queryClient);
+  try {
+    const identity = await screen.findByTestId("issue-identity");
+    const parent = await within(identity).findByRole("link", { name: /^CORE-2\b/ });
+    act(() => parent.focus());
+    expect(parent).toHaveFocus();
+
+    act(() => queryClient.setQueryData<IssueDetails>(["issue", "CORE-1"], issue));
+    await waitFor(() => expect(parent).not.toBeInTheDocument());
+    await waitFor(() => expect(issueActionsControl()).toHaveFocus());
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
 /** Edit title, the control at the start of the title's heading that opens its editor, as the
  *  header draws it while the issue is open and its title is not being edited. */
 function editTitleButton(): HTMLElement {

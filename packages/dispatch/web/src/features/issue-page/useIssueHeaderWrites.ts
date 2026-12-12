@@ -1,10 +1,13 @@
 import { useMutationState, useQueryClient } from "@tanstack/react-query";
+import { useRef } from "react";
 
 import { api, apiErrorCodeIn, apiErrorMessage, issuePatchRequest } from "../../api/client";
 import { landIssueWrite, mergeIssue } from "../../api/issue-cache";
 import { userStateQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type { Issue, IssueDetails, UserIssueState, UserState } from "../../api/types";
+import { pressOfWrite, type WritePress } from "../../components/focus-place";
+import { useHeldThroughAnswer } from "../../components/held-press";
 import { type SubmitGuard, useSubmitGuard } from "../../hooks/useSubmitGuard";
 import {
   type IssueStatusMove,
@@ -161,6 +164,7 @@ export function useIssueHeaderWrites(
   state: UserIssueState
 ): IssueHeaderWrites {
   const queryClient = useQueryClient();
+  const statusRequestPress = useRef<WritePress>(null);
   // Every write here states its method - `write` with its own, a `request` with the request's -
   // and takes the issue it is of from its press, never from the issue this hook is drawn for
   // when a callback or a Retry runs. `write` comes first: its answer and its variables are what
@@ -305,12 +309,15 @@ export function useIssueHeaderWrites(
     );
   };
   const requestStatus = (next: string) => {
+    statusRequestPress.current = pressOfWrite();
     statusMove.move(next, () => drafts.requestStatusSubmit(next));
   };
   // A status the rule's question is checking or asking about is pending too, so the pill shows it.
   const pendingStatus =
     statusMove.pending ?? pendingStatuses.filter((status) => status !== undefined).at(-1);
   const statusSaving = pendingStatus !== undefined;
+  // A palette action's sidebar opener has no hold of its own to bridge the status preflight.
+  useHeldThroughAnswer(statusSaving, statusRequestPress.current);
   return {
     drafts,
     labels,

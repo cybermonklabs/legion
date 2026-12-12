@@ -12,15 +12,17 @@ import {
   onlineManager,
   QueryClient,
   QueryClientProvider,
+  useQuery,
 } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: a date an engine reports from a date box's parts, which user-event cannot type into.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import type { Window as HappyDOMWindow } from "happy-dom";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useRef, useState } from "react";
 import { Link, MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
 import { appQueryClient } from "../../__tests__/app-query-client";
+import { disarm } from "../../__tests__/armed-press";
 import { controlBar } from "../../__tests__/chips-line";
 import { correction, correctionFeed } from "../../__tests__/correction-feed";
 import { jump, realClock, settle, tick } from "../../__tests__/fake-clock";
@@ -30,20 +32,33 @@ import {
   pressAsInputMethod,
   pressInputMethodKey,
 } from "../../__tests__/input-method-keys";
+import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
+import { answerIssuePatches } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { eventRefreshTargets } from "../../api/event-refresh";
-import { whoAmIQuery } from "../../api/queries";
+import { issueQuery, newIssueSettingsQuery, whoAmIQuery } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
-import type { IssueReferenceSummary, Project, SearchResponse, SearchResult } from "../../api/types";
+import type {
+  IssueDetails,
+  IssueReferenceSummary,
+  Project,
+  SearchResponse,
+  SearchResult,
+  StatusChangeAnswer,
+} from "../../api/types";
 import { CONTROL } from "../../components/control-names";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { thePageLeftItThere } from "../doc/readers-place";
+import { answerStatusChanges, fixtureAnswer } from "../issue/parent-status/status-change-fixtures";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
+import { useFocusKeeper } from "../issue-page/focus-keeper";
+import { useIssueHeaderWrites } from "../issue-page/useIssueHeaderWrites";
 import { issue as issueFixture, specArtifact } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
-import { appKeymap } from "../shell/keymap";
+import { appKeymap, useKeymap } from "../shell/keymap";
 import { ANSWER_PREVIEW_CHARS } from "./AskHitStatus";
 import { SearchPalette } from "./SearchPalette";
 import { searchAnswer } from "./search-fixture";
@@ -1103,6 +1118,251 @@ function registerClose(ran: string[]): () => void {
     },
   ]);
 }
+
+const paletteStatusIssue: IssueDetails = {
+  ...issueFixture,
+  parent: "CORE-9",
+  status: "in_progress",
+};
+const paletteClosedIssue: IssueDetails = {
+  ...paletteStatusIssue,
+  closed_at: "2026-12-13T00:00:00Z",
+  status: "done",
+};
+
+/** The palette's status write and a sidebar-style keeper, with no hold on the opener itself. */
+function StatusPaletteHost(): ReactNode {
+  const issue = useQuery(issueQuery(paletteStatusIssue.key)).data;
+  return issue === undefined ? null : <StatusPaletteControls issue={issue} />;
+}
+
+function StatusPaletteControls({ issue }: { issue: IssueDetails }): ReactNode {
+  const writes = useIssueHeaderWrites(issue, {
+    dismissed: [],
+    last_read_seq: 0,
+    pinned: false,
+    seq: 0,
+  });
+  const [open, setOpen] = useState(false);
+  const sidebar = useRef<HTMLElement>(null);
+  useFocusKeeper(sidebar, [({ root }) => root.querySelector<HTMLElement>("[data-next-property]")], {
+    readerPressOnly: true,
+  });
+  useKeymap("global", [
+    {
+      effect: "moves the reader",
+      id: "search",
+      inEditable: true,
+      keys: "$mod+k",
+      label: "Search",
+      run: () => setOpen(true),
+    },
+    {
+      effect: "moves nothing",
+      id: "close",
+      keys: [],
+      label: "Close issue",
+      run: () => writes.requestStatus("done"),
+    },
+  ]);
+  return (
+    <>
+      <output aria-label="Issue status">{issue.status}</output>
+      <output aria-label="Status write">{writes.statusSaving ? "saving" : "idle"}</output>
+      <aside ref={sidebar}>
+        <button disabled={issue.status === "done"} type="button">
+          Assignee
+        </button>
+        <button data-next-property="" type="button">
+          Next property
+        </button>
+      </aside>
+      <SearchPalette onClose={() => setOpen(false)} open={open} />
+    </>
+  );
+}
+
+function renderStatusPalette() {
+  const stopFixup = emulateChromiumFocusFixup();
+  const queryClient = signedInClient();
+  const issueRead = issueQuery(paletteStatusIssue.key);
+  queryClient.setQueryDefaults(issueRead.queryKey, { staleTime: Number.POSITIVE_INFINITY });
+  queryClient.setQueryData(issueRead.queryKey, paletteStatusIssue);
+  const settingsRead = newIssueSettingsQuery();
+  queryClient.setQueryDefaults(settingsRead.queryKey, { staleTime: Number.POSITIVE_INFINITY });
+  queryClient.setQueryData(settingsRead.queryKey, { label: "", session: "" });
+  const view = render(
+    <MemoryRouter initialEntries={["/issues/CORE-1"]}>
+      <QueryClientProvider client={queryClient}>
+        <KeymapProvider>
+          <CurrentRoute />
+          <StatusPaletteHost />
+        </KeymapProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const assignee = screen.getByRole("button", { name: "Assignee" });
+  return {
+    assignee,
+    queryClient,
+    unmount: () => {
+      try {
+        view.unmount();
+      } finally {
+        stopFixup();
+        queryClient.clear();
+        disarm();
+      }
+    },
+  };
+}
+
+async function openStatusPalette(user: UserEvent): Promise<HTMLElement> {
+  act(() => screen.getByRole("button", { name: "Assignee" }).focus());
+  await user.keyboard("{Control>}k{/Control}");
+  const palette = screen.getByRole("dialog", { name: "Search" });
+  await waitFor(() =>
+    expect(within(palette).getByRole("combobox", { name: "Search" })).toHaveFocus()
+  );
+  return palette;
+}
+
+test.each(["click", "Enter"] as const)(
+  "a selected palette status action by %s keeps the restored opener's recovery through its check and write",
+  async (select) => {
+    const user = userOnFakeClock();
+    const check = Promise.withResolvers<StatusChangeAnswer>();
+    const save = Promise.withResolvers<IssueDetails>();
+    const statusChanges = answerStatusChanges().mockReturnValue(check.promise);
+    const patchIssue = answerIssuePatches().mockReturnValue(save.promise);
+    const view = renderStatusPalette();
+    try {
+      const palette = await openStatusPalette(user);
+      const close = within(palette).getByRole("option", { name: "Close issue" });
+      if (select === "click") await user.click(close);
+      else await user.keyboard("{Enter}");
+      await waitFor(() =>
+        expect(statusChanges).toHaveBeenCalledWith(
+          "CORE-1",
+          { dry_run: true, status: "done" },
+          expect.anything()
+        )
+      );
+      expect(palette).not.toBeInTheDocument();
+      expect(view.assignee).toHaveFocus();
+      expect(screen.getByRole("status", { name: "Status write" })).toHaveTextContent("saving");
+      expect(patchIssue).not.toHaveBeenCalled();
+
+      // An unheld press has ended by this point, but the status check is still out.
+      await tick(1_000);
+      expect(view.assignee).toHaveFocus();
+      await act(async () => {
+        check.resolve(fixtureAnswer("dry-run"));
+      });
+      await waitFor(() =>
+        expect(patchIssue).toHaveBeenCalledWith("CORE-1", { status: "done" }, expect.anything())
+      );
+      await tick(1_000);
+      expect(view.assignee).toHaveFocus();
+      await act(async () => {
+        save.resolve(paletteClosedIssue);
+      });
+      await waitFor(() =>
+        expect(screen.getByRole("status", { name: "Issue status" })).toHaveTextContent("done")
+      );
+      expect(view.assignee).toBeDisabled();
+      await waitFor(() =>
+        expect(screen.getByRole("button", { name: "Next property" })).toHaveFocus()
+      );
+      expect(screen.getByRole("status", { name: "Status write" })).toHaveTextContent("idle");
+
+      await tick(1_000);
+      act(() => view.queryClient.setQueryData(["issue", "CORE-1"], paletteStatusIssue));
+      const reopened = await screen.findByRole("button", { name: "Assignee" });
+      expect(reopened).toBe(view.assignee);
+      await waitFor(() => expect(reopened).toBeEnabled());
+      act(() => reopened.focus());
+      const scrolls: WatchedScroll[] = [];
+      const stopScrolls = watchScrolls((scroll) => scrolls.push(scroll));
+      try {
+        act(() => view.queryClient.setQueryData(["issue", "CORE-1"], paletteClosedIssue));
+        await waitFor(() => expect(reopened).toBeDisabled());
+        await tick(1_000);
+        expect(document.body).toHaveFocus();
+        expect(scrolls).toEqual([]);
+      } finally {
+        stopScrolls();
+      }
+    } finally {
+      try {
+        await act(async () => {
+          check.resolve(fixtureAnswer("dry-run"));
+          save.resolve(paletteClosedIssue);
+          await settle();
+        });
+      } finally {
+        view.unmount();
+      }
+    }
+  }
+);
+
+test.each(["Escape", "Enter with no action", "search result"] as const)(
+  "leaving the palette by %s gives a later sidebar loss no action permission",
+  async (leave) => {
+    const user = userOnFakeClock();
+    const hit = issueHit("LEGION-3");
+    const search = spyOn(api, "search").mockResolvedValue(
+      searchAnswer(leave === "search result" ? [hit] : [])
+    );
+    const statusChanges = answerStatusChanges();
+    const patchIssue = answerIssuePatches();
+    const view = renderStatusPalette();
+    try {
+      const palette = await openStatusPalette(user);
+      if (leave !== "Escape") {
+        await typeAndWait(user, "unmatched", 150);
+        if (leave === "search result") {
+          await waitFor(() =>
+            expect(listedOption(optionId(hit))).toHaveAttribute("role", "option")
+          );
+          await user.click(listedOption(optionId(hit)));
+          expect(screen.getByTestId("current-route")).toHaveTextContent("/issues/LEGION-3");
+        } else {
+          const input = within(palette).getByRole("combobox", { name: "Search" });
+          expect(input).not.toHaveAttribute("aria-activedescendant");
+          await user.keyboard("{Enter}");
+          expect(palette).toBeInTheDocument();
+          expect(input).toHaveFocus();
+          await user.keyboard("{Escape}");
+        }
+      } else {
+        await user.keyboard("{Escape}");
+      }
+      expect(palette).not.toBeInTheDocument();
+      expect(view.assignee).toHaveFocus();
+      expect(statusChanges).not.toHaveBeenCalled();
+      expect(patchIssue).not.toHaveBeenCalled();
+      const scrolls: WatchedScroll[] = [];
+      const stopScrolls = watchScrolls((scroll) => scrolls.push(scroll));
+      try {
+        act(() => view.queryClient.setQueryData(["issue", "CORE-1"], paletteClosedIssue));
+        await waitFor(() => expect(view.assignee).toBeDisabled());
+        await tick(1_000);
+        expect(document.body).toHaveFocus();
+        expect(scrolls).toEqual([]);
+      } finally {
+        stopScrolls();
+      }
+    } finally {
+      try {
+        view.unmount();
+      } finally {
+        search.mockRestore();
+      }
+    }
+  }
+);
 
 function optionIds(): string[] {
   return screen.queryAllByRole("option").map((option) => option.id);

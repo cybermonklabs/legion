@@ -31,11 +31,14 @@ import type { IssueSubscribers } from "./useIssueSubscribers";
 export function HeaderFollowing({
   header,
   issueKey,
+  list,
   subscribers,
 }: {
   /** The header itself, which holds the "⋯" a lost control hands its focus to. */
   header: RefObject<HTMLElement | null>;
   issueKey: string;
+  /** The list's box, shared with the header's keeper so only this list owns its hand-offs. */
+  list: RefObject<HTMLDivElement | null>;
   subscribers: IssueSubscribers;
 }): ReactNode {
   // The session the last Unsubscribe was for: where Dispatch refused it, Retry sends it again.
@@ -44,7 +47,6 @@ export function HeaderFollowing({
   // again is out, so the line, and its Retry with a reader's focus, stays until that one is
   // answered; a refusal that repeats is counted anew (`useSaidFailure`).
   const unsubscribeRefusal = useSaidFailure(subscribers.unsubscribe);
-  const list = useRef<HTMLDivElement>(null);
   const pages = useListPages();
   const actionsControl = () =>
     header.current?.querySelector<HTMLElement>(ISSUE_ACTIONS_BUTTON) ?? null;

@@ -19,6 +19,7 @@ import { useNavigate } from "react-router-dom";
 import { projectsQuery, whoAmIQuery } from "../../api/queries";
 import type { Project, SearchResult } from "../../api/types";
 import { ControlRow } from "../../components/ControlRow";
+import { armHandOff } from "../../components/focus-place";
 import { MultiSelect } from "../../components/MultiSelect";
 import { QueryError } from "../../components/QueryError";
 import { SearchBox } from "../../components/SearchBox";
@@ -572,7 +573,11 @@ export function SearchPalette({
     }
     const run = pendingAction.current;
     pendingAction.current = null;
-    run?.();
+    if (run === null) return;
+    // A selected action belongs to the restored opener, not to the palette row that went away.
+    const from = document.activeElement;
+    if (from instanceof HTMLElement && from !== document.body) armHandOff(from);
+    run();
   }, [open]);
 
   if (!open) {

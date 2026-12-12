@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  Keep keyboard focus in the issue header when its focused control disappears. Preserve the
+  properties sidebar's and Agents following list's own recovery, including leaving focus on
+  the page body without scrolling after another session removes their focused control.
+  A status change chosen in the palette keeps its originating control's focus recovery live
+  through the status check and write.
+time: 2026-12-13T00:29:59Z
+custom:
+  Issue: pr6383

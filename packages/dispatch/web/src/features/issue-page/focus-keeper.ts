@@ -337,13 +337,20 @@ function watchLayer(
 }
 
 /**
- * Keeps a reader's place in a region when their own press takes away the control holding the
- * focus. It remembers which element inside `root` holds the focus. When that element is removed,
- * disabled, hidden or made inert, the browser drops the focus to the page's body. Only a loss
- * still owned by the reader's press (`causedByReader`) asks `fallbacks` for the next control.
- * A live update, a late read or an answered press moves no focus and scrolls nothing.
+ * Keeps a reader's place in a region when a change takes away the control holding the focus.
+ * It remembers which element inside `root` holds the focus. When that element is removed,
+ * disabled, hidden or made inert, the browser drops the focus to the page's body. The keeper
+ * asks `fallbacks` for the next control, so a keyboard reader goes on from where they were.
  * A fallback reads the lost element, where it stood and what the same change added, so it can
  * find the control drawn in the lost one's place.
+ *
+ * With `readerPressOnly`, as in the properties sidebar, only a loss still owned by the reader's
+ * press (`causedByReader`) asks for a fallback. A live update, a late read or an answered press
+ * then moves no focus and scrolls nothing. The header keeps its place after any such loss.
+ *
+ * A nested region named by `delegated` owns its own hand-offs. Focus inside it is not kept here,
+ * and entering it ends any earlier pending move or give-back, so a local choice to leave the
+ * focus on the body is not overridden by this keeper.
  *
  * The keeper waits one task before it moves the focus, and moves it only if the focus is still on
  * the body or on the lost element then: a site that hands the focus on itself, even from a passive
@@ -380,8 +387,14 @@ function watchLayer(
  */
 export function useFocusKeeper(
   root: RefObject<HTMLElement | null>,
-  fallbacks: readonly FocusFallback[]
+  fallbacks: readonly FocusFallback[],
+  options?: {
+    readonly delegated?: RefObject<HTMLElement | null>;
+    readonly readerPressOnly?: boolean;
+  }
 ): void {
+  const delegated = options?.delegated;
+  const readerPressOnly = options?.readerPressOnly === true;
   // Read through a ref, because subscribing again for each render's new array would forget which
   // element held the focus.
   const latestFallbacks = useRef(fallbacks);
@@ -393,7 +406,7 @@ export function useFocusKeeper(
     const region = root.current;
     if (region === null) return;
     const page = region.ownerDocument;
-    /** The element inside the region that holds the focus, or null while the focus is outside. */
+    /** The element this keeper owns the focus of, or null while it owns none. */
     let held: HTMLElement | null = null;
     /** The observer's records since the last check: what a change added, and where it took an
      *  element out. */
@@ -450,6 +463,10 @@ export function useFocusKeeper(
       check();
     });
     const hold = (element: HTMLElement) => {
+      if (delegated?.current?.contains(element)) {
+        forget();
+        return;
+      }
       if (held === null) {
         observer.observe(region, LOSSES);
         stopPresses = hearPresses(page, notePress, readPress);
@@ -548,7 +565,7 @@ export function useFocusKeeper(
       const change = heard;
       heard = [];
       if (!isLost(lost)) return;
-      if (!causedByReader(lost)) {
+      if (readerPressOnly && !causedByReader(lost)) {
         forget();
         return;
       }
@@ -575,9 +592,9 @@ export function useFocusKeeper(
     const noteFocus = (event: FocusEvent) => {
       if (!(event.target instanceof HTMLElement)) return;
       // The reader is back in the region, so the layer they left it for, if any, holds no focus
-      // of theirs to drop as it closes, and the region's own watch keeps the focus from here. The
-      // layer's watch goes on through a focus that stands in a layer, as one in a dialog the
-      // region draws does, so this is what ends it then.
+      // of theirs to drop as it closes. The region keeps the focus from here, through this
+      // keeper or the delegated region's own hand-offs. A focus in a dialog drawn inside the
+      // region ends the layer's watch here too.
       stopLayerWatch?.();
       stopLayerWatch = undefined;
       // A focus anywhere but where the keeper put it moves the focus on, past any give-back.
@@ -603,5 +620,5 @@ export function useFocusKeeper(
       forget();
       stopLayerWatch?.();
     };
-  }, [root]);
+  }, [delegated, readerPressOnly, root]);
 }
