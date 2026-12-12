@@ -99,6 +99,18 @@ func TestThePausePodHoldsReadGrowsOnlyByItsProbes(t *testing.T) {
 	if _, err := st.Pool().Exec(ctx, withoutAutovacuum); err != nil {
 		t.Fatalf("disable autovacuum: %v", err)
 	}
+	// The measurement reads index levels (pageinspect) and, for the deep growth, page identities
+	// (pg_buffercache, pg_visibility). Without them it has not run: it fails, naming the
+	// extension, before any fixture or assertion, so a missing extension never reads as a pass.
+	requiredExtensions := []string{"pageinspect"}
+	if os.Getenv("LEGION_PAUSE_DEEP_GROWTH") == "1" {
+		requiredExtensions = append(requiredExtensions, "pg_buffercache", "pg_visibility")
+	}
+	for _, extension := range requiredExtensions {
+		if _, err := st.Pool().Exec(ctx, "create extension if not exists "+extension); err != nil {
+			t.Fatalf("NOT RUN: the measurement needs extension %s, which this database refused: %v", extension, err)
+		}
+	}
 	base := 1000
 	var productionCounts map[string]json.RawMessage
 	if raw := os.Getenv("LEGION_PAUSE_HOLD_BASE_COUNTS"); raw != "" {
@@ -293,18 +305,9 @@ func TestThePausePodHoldsReadGrowsOnlyByItsProbes(t *testing.T) {
 		}
 		return result
 	}
-	// Gate pageinspect and bt_metap on the extension: without it, report not-run, never pass.
-	havePageinspect := true
-	if _, err := st.Pool().Exec(ctx, "create extension if not exists pageinspect"); err != nil {
-		havePageinspect = false
-		t.Logf("pageinspect unavailable (superuser required): index-level measurement will report not-run")
-	}
 	levels := func(m pauseHoldMeasurements) map[string]int64 {
 		t.Helper()
 		result := make(map[string]int64)
-		if !havePageinspect {
-			return result
-		}
 		m.each(func(_ string, pm pauseMeasurement) {
 			for _, node := range pgplan.Nodes(t, pgplan.OnePlan(t, pm.Plan)) {
 				if node.Index == "" {
@@ -402,9 +405,6 @@ func TestThePausePodHoldsReadGrowsOnlyByItsProbes(t *testing.T) {
 	}
 	deriveAllowance := func(e compEntry, bLevels, aLevels map[string]int64) int64 {
 		var allowance int64
-		if !havePageinspect {
-			return allowance
-		}
 		for _, node := range pgplan.Nodes(t, pgplan.OnePlan(t, e.before.Plan)) {
 			if node.Index == "" {
 				continue
@@ -442,7 +442,7 @@ func TestThePausePodHoldsReadGrowsOnlyByItsProbes(t *testing.T) {
 		deepAllowances = make([]int64, len(secondStep))
 		for i, e := range secondStep {
 			deepAllowances[i] = deriveAllowance(e, afterLevels, deepLevels)
-			t.Logf("second growth %s: %d to %d blocks; index-height allowance %d", e.name, e.after.Buffers, e.after.Buffers, deepAllowances[i])
+			t.Logf("second growth %s: %d to %d blocks; index-height allowance %d", e.name, e.before.Buffers, e.after.Buffers, deepAllowances[i])
 			if e.after.Buffers > e.before.Buffers+deepAllowances[i] {
 				t.Errorf("%s second growth exceeded the index-height allowance", e.name)
 			}
@@ -477,13 +477,8 @@ func TestThePausePodHoldsReadGrowsOnlyByItsProbes(t *testing.T) {
 			credits[pm.entryIdx] = visibilityGrowthCredit(t, beforePages[pm.pageIdx], afterPages[pm.pageIdx], deepPages[pm.pageIdx], beforeLevels[index], afterLevels[index])
 		}
 	}
-	notRun := !havePageinspect
 	for i, e := range firstStep {
 		t.Logf("%s: visibility-map block credit %d", e.name, credits[i])
-		if notRun {
-			t.Logf("%s: index-level measurement not run (pageinspect unavailable)", e.name)
-			continue
-		}
 		if e.after.Buffers > e.before.Buffers+firstAllowances[i]+credits[i] {
 			t.Errorf("%s read grew from %d to %d shared blocks, index allowance %d, identified map blocks %d",
 				e.name, e.before.Buffers, e.after.Buffers, firstAllowances[i], credits[i])
@@ -503,8 +498,7 @@ func TestThePausePodHoldsReadGrowsOnlyByItsProbes(t *testing.T) {
 			"before": before, "after": after, "comparisons": comparisons,
 			"before_counts": beforeCounts, "after_counts": afterCounts,
 			"before_levels": beforeLevels, "after_levels": afterLevels,
-			"pageinspect_available": havePageinspect,
-			"visibility_credits":    credits, "postgres_version": version,
+			"visibility_credits": credits, "postgres_version": version,
 			"production_counts": productionCounts,
 			"before_holds":      beforeSweep, "after_holds": afterSweep,
 			"before_issue_holds": beforeFiltered, "after_issue_holds": afterFiltered,
