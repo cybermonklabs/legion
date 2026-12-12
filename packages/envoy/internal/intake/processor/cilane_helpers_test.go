@@ -292,11 +292,38 @@ func setPendingStream(t testing.TB, rig *proctest.Rig, change func(*natsgo.Strea
 // ciPublicationsOf is how many publications ENVOY_CI_EVENTS holds of each of guids.
 func ciPublicationsOf(t testing.TB, rig *proctest.Rig, guids []string) map[string]int {
 	t.Helper()
-	counts := map[string]int{}
-	for _, guid := range guids {
-		counts[guid] = len(ciMessagesOf(t, rig, guid))
-	}
+	counts, _ := ciPublicationSnapshot(t, rig, guids)
 	return counts
+}
+
+// ciPublicationSnapshot reads the CI stream once and decodes each envelope once for both counts
+// and stored order. It matches the same identities as ciMessagesOf, not text inside a payload.
+func ciPublicationSnapshot(t testing.TB, rig *proctest.Rig, guids []string) (map[string]int, []string) {
+	t.Helper()
+	counts := make(map[string]int, len(guids))
+	identities := make([]struct{ guid, id, tokenID string }, 0, len(guids))
+	for _, guid := range guids {
+		if _, exists := counts[guid]; exists {
+			continue
+		}
+		counts[guid] = 0
+		identities = append(identities, struct{ guid, id, tokenID string }{
+			guid: guid, id: "github." + guid, tokenID: "github:token:" + bus.SenderToken(guid),
+		})
+	}
+	var order []string
+	for _, msg := range rig.CIPublished(t) {
+		var item contracts.Envelope
+		require.NoError(t, json.Unmarshal(msg.Data, &item), "a message of %s is no envelope", bus.CIEventsStream)
+		id := msg.Header.Get(natsgo.MsgIdHdr)
+		for _, identity := range identities {
+			if item.SourceEventID == identity.guid || id == identity.id || id == identity.tokenID {
+				counts[identity.guid]++
+				order = append(order, identity.guid)
+			}
+		}
+	}
+	return counts, order
 }
 
 // sendAndAwait sends d through to and waits until the delivery stream holds no delivery, so a row

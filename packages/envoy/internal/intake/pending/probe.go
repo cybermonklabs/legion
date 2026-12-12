@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -70,6 +69,11 @@ func (l *Lane) pull(ctx, work context.Context) error {
 	if ackWait <= 0 {
 		ackWait = stores.AckWait
 	}
+	// Fetch can hold an arrival before takeBatch starts its progress keeper. A third of AckWait
+	// leaves room for the first tick and its report, not a guarantee about scheduling or transit.
+	// Round a zero quotient up to one nanosecond so every positive AckWait yields a positive
+	// window, while the production pull bound remains five seconds.
+	fetchWait := min(pullWait, max(ackWait/3, time.Nanosecond))
 	for {
 		l.mu.Lock()
 		batch := DrainBatch
@@ -77,7 +81,7 @@ func (l *Lane) pull(ctx, work context.Context) error {
 			batch = 1
 		}
 		l.mu.Unlock()
-		waiting, cancel := context.WithTimeout(ctx, pullWait)
+		waiting, cancel := context.WithTimeout(ctx, fetchWait)
 		msgs, err := sub.Fetch(batch, nats.Context(waiting), nats.PullMaxBytes(DrainBytes))
 		cancel()
 		if err := l.takeBatch(work, msgs, ackWait); err != nil {
@@ -260,18 +264,6 @@ func (l *Lane) acknowledge(ctx context.Context, msg *nats.Msg, d delivery.Delive
 	return nil
 }
 
-// headOnlyProgress restricts batch heartbeats to the copy currently in take when set by a test
-// for the negative control. Outside tests it stays false and every unfinished copy in the batch
-// is kept in progress.
-var headOnlyProgress atomic.Bool
-
-// SetHeadOnlyProgressForTest restricts progress acknowledgements to the head copy of each batch
-// until the returned restore function runs. It is for tests alone.
-func SetHeadOnlyProgressForTest(on bool) (restore func()) {
-	previous := headOnlyProgress.Swap(on)
-	return func() { headOnlyProgress.Store(previous) }
-}
-
 // batchProgress keeps every unfinished copy of a fetched batch in progress on the wall clock,
 // since the acknowledgement wait it holds off is the server's. One goroutine serves the whole
 // batch and stop joins it before returning, so no progress acknowledgement can outlive pull.
@@ -310,10 +302,6 @@ func (p *batchProgress) beat() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.next >= len(p.msgs) {
-		return
-	}
-	if headOnlyProgress.Load() {
-		_ = p.msgs[p.next].InProgress()
 		return
 	}
 	for _, msg := range p.msgs[p.next:] {

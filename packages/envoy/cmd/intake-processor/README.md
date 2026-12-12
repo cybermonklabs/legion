@@ -262,6 +262,8 @@ The lane fails on a full `ENVOY_CI_EVENTS`, on a publish the grant denies and on
 From then on each such delivery is copied, with no try of the lane, into `ENVOY_INTAKE_CI_PENDING` on `envoy.intake.ci-pending.github.<token>.<attempt>.<copy>`, with its body above 512 KiB in `envoy_intake_ci_pending_bodies`, before its durable acknowledges it.
 The durable `envoy-intake-ci-pending` tries one copy at most once every 10 seconds until one is published, then publishes the copies in their stored order, deleting each pending body after its copy's acknowledgement.
 While it drains, each pull takes at most 32 copies within a byte budget of eight stream-maximum copies (`pending.DrainBatch`, `pending.DrainBytes`), keeps every copy it holds in progress so none is given again, and publishes and acknowledges them one at a time.
+The pull waits at most five seconds or one third of the durable's acknowledgement wait, whichever is shorter (rounded up to one nanosecond when division would give zero).
+This bounds the time a copy arriving during an empty pull waits before the batch's progress keeper starts; at the production thirty-second acknowledgement wait the pull still waits up to five seconds.
 Once the copies have drained, the GitHub durable tries the lane again, and the processor writes `intake ci lane restored` with `durable`.
 A pull that finds the pending durable gone writes `intake ci pending durable absent` at ERROR, with `durable`, `stream` and `action`, and makes no more copies.
 `envoy_intake_ci_published_total{kind}` counts each publication `ENVOY_CI_EVENTS` acknowledged, from the GitHub durable or from a pending copy, and `envoy_intake_ci_pending_copies` is the copies the pending durable has not acknowledged.
