@@ -181,6 +181,7 @@ go_test(
         "nats_test.go",
         "past_give_up_test.go",
         "permission_violations_test.go",
+        "proxy_protocol_test.go",
         "proxy_test.go",
         "relay_test.go",
         "reply_hold_relay_test.go",
