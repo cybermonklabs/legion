@@ -699,7 +699,7 @@ leg prepare test-arm64 1
 check "exits 0" "$(is "$status" 0)"
 check "says which test it starts it for" "$(has "$out" "  $pg_stat_test")"
 check "starts it as the envoy-go job did, waits for it, and reads back its two settings" \
-  "$(is "$docker_calls" "run -d --name pg-stat-statements -e POSTGRES_PASSWORD=ci -p 5433:5432 ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215 -c shared_preload_libraries=pg_stat_statements,pg_textsearch -c pg_textsearch.compress_segments=off -c max_connections=200
+  "$(is "$docker_calls" "run -d --name pg-stat-statements -e POSTGRES_PASSWORD=ci -p 5433:5432 ghcr.io/cybermonklabs/legion/ci@sha256:84d480c333749d95832098653c6e03ee5f420dbe5cd48b79df3153fe9d7d1c2c -c shared_preload_libraries=pg_stat_statements,pg_textsearch -c pg_textsearch.compress_segments=off -c max_connections=200
 exec pg-stat-statements pg_isready -q -U postgres -h 127.0.0.1
 exec pg-stat-statements psql -U postgres -h 127.0.0.1 -Atc show shared_preload_libraries
 exec pg-stat-statements psql -U postgres -h 127.0.0.1 -Atc show pg_textsearch.compress_segments")"

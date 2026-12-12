@@ -348,7 +348,7 @@ export_images() {
 # .github/ci-images.yaml with pg_stat_statements preloaded, as the envoy-go job started it; fails
 # unless it answers and holds the two settings asked for.
 start_pg_stat() {
-  docker run -d --name pg-stat-statements -e POSTGRES_PASSWORD=ci -p 5433:5432 ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215 -c shared_preload_libraries=pg_stat_statements,pg_textsearch -c pg_textsearch.compress_segments=off -c max_connections=200
+  docker run -d --name pg-stat-statements -e POSTGRES_PASSWORD=ci -p 5433:5432 ghcr.io/cybermonklabs/legion/ci@sha256:84d480c333749d95832098653c6e03ee5f420dbe5cd48b79df3153fe9d7d1c2c -c shared_preload_libraries=pg_stat_statements,pg_textsearch -c pg_textsearch.compress_segments=off -c max_connections=200
   local ready=false value
   for _ in $(seq 1 60); do
     if docker exec pg-stat-statements pg_isready -q -U postgres -h 127.0.0.1; then
