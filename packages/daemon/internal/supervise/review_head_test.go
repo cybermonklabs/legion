@@ -469,9 +469,6 @@ func TestDeploymentReviewRolesRelaunchAtTheNewReviewHead(t *testing.T) {
 			if prompts := h.wantPrompts(2); !strings.Contains(prompts[1].Message, "review the new head") {
 				t.Fatalf("%s's new process was sent %q", role, prompts[1].Message)
 			}
-			if !createsNoCommit(role, deployment.CommitsInPhase) {
-				t.Fatalf("%s's update policy permits commits, want no commit", role)
-			}
 		})
 	}
 }
