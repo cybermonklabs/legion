@@ -265,32 +265,10 @@ func (s *server) removeArtifactAttempt(ctx context.Context, id string, actor mod
 		}); err != nil {
 			return "", model.Event{}, fmt.Errorf("state the node of the removed document %s gone: %w", artifact.ID, err)
 		}
-	}
-	if fits {
 		// The first graph batch held the complete pre-delete plan. Compare the
 		// placement and subtree again under those heads before removing the row;
 		// neither a lost node nor a new node may turn this cascade into a subset.
-		placed, err := graphstore.CurrentIn(ctx, tx, graphstore.KindArtifact, artifact.RefKey, []string{graphstore.TuplePartOf})
-		if err == nil {
-			var current []graphstore.Node
-			current, err = documentLensCascade(ctx, tx, placed)
-			if err == nil {
-				planned := make(map[store.GraphNode]struct{}, len(cascade))
-				for _, node := range cascade {
-					planned[store.GraphNode{Kind: node.Kind, ID: node.ID}] = struct{}{}
-				}
-				if len(current) != len(planned) {
-					err = graphstore.ErrStatePlanChanged
-				}
-				for _, node := range current {
-					if _, held := planned[store.GraphNode{Kind: node.Kind, ID: node.ID}]; !held {
-						err = graphstore.ErrStatePlanChanged
-						break
-					}
-				}
-			}
-		}
-		if err != nil {
+		if err := checkDocumentLensPlan(ctx, tx, artifact.RefKey, cascade); err != nil {
 			return "", model.Event{}, err
 		}
 	}
@@ -326,6 +304,20 @@ func (s *server) removeArtifactAttempt(ctx context.Context, id string, actor mod
 		return "", model.Event{}, err
 	}
 	return artifact.ID, event, nil
+}
+
+// checkDocumentLensPlan rereads the document's lens cascade under its held heads
+// and refuses a changed set before the document's row is deleted.
+func checkDocumentLensPlan(ctx context.Context, q store.Queryer, refKey string, planned []graphstore.Node) error {
+	placed, err := graphstore.CurrentIn(ctx, q, graphstore.KindArtifact, refKey, []string{graphstore.TuplePartOf})
+	if err != nil {
+		return err
+	}
+	current, err := documentLensCascade(ctx, q, placed)
+	if err != nil {
+		return err
+	}
+	return graphstore.CheckStatePlan(planned, current)
 }
 
 // documentLensCascade reads every non-gone lens placed on the document and its

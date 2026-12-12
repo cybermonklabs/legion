@@ -24,6 +24,10 @@ const (
 	reasoningNodesPlanSite   = "api/reasoning_write.go#writeReasoningNodes"
 	reasoningPointerPlanSite = "api/reasoning_write.go#writeReasoningPointer"
 	reasoningStatePlanSite   = "api/reasoning_write.go#writeNodeState"
+	lensRoutePlanSite        = "api/reasoning_routes.go#invokeLensFrom"
+	findingRoutePlanSite     = "api/reasoning_routes.go#addLensFinding"
+	riskRoutePlanSite        = "api/reasoning_routes.go#writeRisk"
+	pointerRoutePlanSite     = "api/pointer_routes.go#writePointer"
 )
 
 // These requests use the existing single-backend lock driver. Every owner must be
@@ -51,11 +55,9 @@ func testReasoningTransactionPlans(t *testing.T) {
 			owners := []string{rig.issue}
 			checkAddress := rig.check
 			if site != reasoningStatePlanSite {
-				other := createInteractionIssue(t, rig.handler, "RSN", "The check's other owner", "A check document's issue.")
-				document := uploadDocument(t, rig.handler, "/api/v1/issues/"+other.Key, "verification.md",
-					checkServing("other-check", rig.requirement))
-				checkAddress = refs.BlockRef("dispatch://"+other.Key+"/artifact/"+document.Artifact.Slug, "other-check")
-				owners = append(owners, other.Key)
+				other, check := otherIssueCheck(t, rig)
+				checkAddress = check
+				owners = append(owners, other)
 			}
 			var holds []*lockstep.Hold
 			for _, key := range owners {
@@ -98,6 +100,189 @@ func testReasoningTransactionPlans(t *testing.T) {
 			lockstep.RequireTransactionPlan(t, rig.database, trace, site, extra...)
 		})
 	}
+	for _, route := range reasoningRoutePlans() {
+		t.Run(route.site, func(t *testing.T) { testReasoningRoutePlan(t, route) })
+	}
+}
+
+// reasoningRoutePlan is one route branch that takes the issue's owner lock alone before its write
+// transaction reads a node (store.LockOwner). ready writes on rig what the branch's request needs,
+// before any hold.
+type reasoningRoutePlan struct {
+	site  string
+	ready func(t *testing.T, rig reasoningRig) routePlanRequest
+}
+
+// routePlanRequest is the request a route plan drives: send sends it through the rig it is given,
+// whose handler is the plan's one backend, and want is its status. untaken names the issues whose
+// owner locks the request must never queue behind, and extra the nodes its first plan must
+// declare, read off its answer.
+type routePlanRequest struct {
+	send    func(rig reasoningRig) *httptest.ResponseRecorder
+	want    int
+	untaken []string
+	extra   func(t *testing.T, answer *httptest.ResponseRecorder) []store.GraphNode
+}
+
+// reasoningRoutePlans are the route branches that take the issue's owner lock alone before their
+// write transaction reads a node: a lens invoked on a lens, a lens invoked on a document, a
+// finding added to a lens, a risk that names no prevented_by, and two pointer writes, a
+// retraction of a prevented_by at a check of another issue, whose owner the retraction does not
+// take, and an append of a triggered_by. Each reads a lens, a risk or a document, through rows of
+// graph_nodes, so a branch whose transaction read it before the lock would hold a lock on that
+// table while it waits. The lens on a document reads the document in a read-only transaction it
+// releases before its write transaction begins, on the same backend, so that read's locks end
+// with it.
+func reasoningRoutePlans() []reasoningRoutePlan {
+	// alice makes each request, and a write of nodes declares her node with them.
+	alice := store.GraphNode{Kind: graphstore.KindPerson, ID: "alice"}
+	return []reasoningRoutePlan{
+		{site: lensRoutePlanSite, ready: func(t *testing.T, rig reasoningRig) routePlanRequest {
+			on := rig.invoke(rig.spec, "trade-off", "alice", nil)
+			return routePlanRequest{
+				send: func(rig reasoningRig) *httptest.ResponseRecorder {
+					return rig.post("/lenses", map[string]any{"on": on.Address, "kind": "botec"}, "alice")
+				},
+				want: http.StatusCreated,
+				extra: func(t *testing.T, answer *httptest.ResponseRecorder) []store.GraphNode {
+					return []store.GraphNode{{Kind: graphstore.KindLens, ID: decodeBody[lensInvoked](t, answer).ID}, alice}
+				},
+			}
+		}},
+		{site: lensRoutePlanSite + "/document", ready: func(t *testing.T, rig reasoningRig) routePlanRequest {
+			return routePlanRequest{
+				send: func(rig reasoningRig) *httptest.ResponseRecorder {
+					return rig.post("/lenses", map[string]any{"on": rig.spec, "kind": "trade-off"}, "alice")
+				},
+				want: http.StatusCreated,
+				extra: func(t *testing.T, answer *httptest.ResponseRecorder) []store.GraphNode {
+					return []store.GraphNode{{Kind: graphstore.KindLens, ID: decodeBody[lensInvoked](t, answer).ID}, alice}
+				},
+			}
+		}},
+		{site: findingRoutePlanSite, ready: func(t *testing.T, rig reasoningRig) routePlanRequest {
+			lens := rig.invoke(rig.spec, "trade-off", "alice", nil)
+			return routePlanRequest{
+				send: func(rig reasoningRig) *httptest.ResponseRecorder {
+					return rig.post(nodePath(lens.Address, "findings"), map[string]any{"text": "A finding its plan declares."}, "alice")
+				},
+				want: http.StatusCreated,
+				extra: func(t *testing.T, answer *httptest.ResponseRecorder) []store.GraphNode {
+					return []store.GraphNode{{Kind: refs.BlockNodeKind, ID: decodeBody[lensFinding](t, answer).ID}, alice}
+				},
+			}
+		}},
+		{site: riskRoutePlanSite, ready: func(t *testing.T, rig reasoningRig) routePlanRequest {
+			premortem := rig.invoke(rig.spec, graphstore.LensKindPreMortem, "alice", nil)
+			return routePlanRequest{
+				send: func(rig reasoningRig) *httptest.ResponseRecorder {
+					return rig.post("/risks", map[string]any{
+						"lens": premortem.Address, "heading": "An unchecked risk",
+						"early_warning": "Writes queue", "prevention": "Lock the owner first",
+					}, "alice")
+				},
+				want: http.StatusCreated,
+				extra: func(t *testing.T, answer *httptest.ResponseRecorder) []store.GraphNode {
+					return []store.GraphNode{{Kind: graphstore.KindRisk, ID: decodeBody[riskWritten](t, answer).ID}, alice}
+				},
+			}
+		}},
+		{site: pointerRoutePlanSite + "/retract", ready: func(t *testing.T, rig reasoningRig) routePlanRequest {
+			premortem := rig.invoke(rig.spec, graphstore.LensKindPreMortem, "alice", nil)
+			written := rig.post("/risks", map[string]any{
+				"lens": premortem.Address, "heading": "A risk whose check is retracted",
+				"early_warning": "The check moves", "prevention": "Retract it",
+			}, "alice")
+			if err := statusOrError(written, http.StatusCreated); err != nil {
+				t.Fatal(err)
+			}
+			risk := decodeBody[riskWritten](t, written)
+			other, check := otherIssueCheck(t, rig)
+			pointer := func(rig reasoningRig, action string) *httptest.ResponseRecorder {
+				return rig.post(nodePath(risk.Address, "pointers"), map[string]any{
+					"kind": graphstore.TuplePreventedBy, "action": action, "to": check,
+				}, "alice")
+			}
+			if err := statusOrError(pointer(rig, pointerAppend), http.StatusOK); err != nil {
+				t.Fatal(err)
+			}
+			return routePlanRequest{
+				send:    func(rig reasoningRig) *httptest.ResponseRecorder { return pointer(rig, pointerRetract) },
+				want:    http.StatusOK,
+				untaken: []string{other},
+				extra: func(*testing.T, *httptest.ResponseRecorder) []store.GraphNode {
+					return []store.GraphNode{{Kind: graphstore.KindRisk, ID: risk.ID}}
+				},
+			}
+		}},
+		{site: pointerRoutePlanSite + "/triggered_by", ready: func(t *testing.T, rig reasoningRig) routePlanRequest {
+			earlier := rig.invoke(rig.spec, "trade-off", "alice", nil)
+			later := rig.invoke(rig.spec, "botec", "alice", nil)
+			return routePlanRequest{
+				send: func(rig reasoningRig) *httptest.ResponseRecorder {
+					return rig.post(nodePath(later.Address, "pointers"), map[string]any{
+						"kind": graphstore.TupleTriggeredBy, "action": pointerAppend, "to": earlier.Address,
+					}, "alice")
+				},
+				want: http.StatusOK,
+				extra: func(*testing.T, *httptest.ResponseRecorder) []store.GraphNode {
+					return []store.GraphNode{{Kind: graphstore.KindLens, ID: later.ID}}
+				},
+			}
+		}},
+	}
+}
+
+// testReasoningRoutePlan holds the owner lock of the rig's issue, and of each issue whose lock
+// route's request does not take, and drives that request through one backend of its own
+// (lockstep.Follow). The request must queue behind the issue's lock before its transaction holds
+// any lock on a graph table, a plain read's AccessShareLock included (lockstep.TablesLockedBy reads
+// every mode), must never queue behind the others, and must declare its whole write in its first
+// plan (lockstep.RequireTransactionPlan).
+func testReasoningRoutePlan(t *testing.T, route reasoningRoutePlan) {
+	rig := newReasoningRig(t)
+	request := route.ready(t, rig)
+	holds := []*lockstep.Hold{holdReasoningOwner(t, rig.database, rig.issue, true)}
+	for _, key := range request.untaken {
+		holds = append(holds, holdReasoningOwner(t, rig.database, key, false))
+	}
+	trace, handler, pid := reasoningPlanHandler(t, rig)
+	rig.handler = handler
+	trace.Begin()
+	// The answer is read once done has carried its status, which Follow receives.
+	var answer *httptest.ResponseRecorder
+	done := make(chan error, 1)
+	go func() {
+		answer = request.send(rig)
+		done <- statusOrError(answer, request.want)
+	}()
+	lockstep.Follow(t, rig.database, route.site, pid, done, holds)
+	lockstep.RequireTransactionPlan(t, rig.database, trace, route.site, request.extra(t, answer)...)
+}
+
+// holdReasoningOwner holds the owner lock of the issue key as the plans above hold each owner,
+// taken by the request or not.
+func holdReasoningOwner(t *testing.T, database *store.Store, key string, taken bool) *lockstep.Hold {
+	t.Helper()
+	return lockstep.HoldOwner(t, database, &lockstep.Hold{
+		Name: key + " owner", Step: lockstep.StepOwner, Taken: taken, Kind: "issue", ID: key,
+		Statement: lockstep.OwnerLockStatement, Unlocked: []string{"graph_nodes", "graph_tuples", "graph_node_heads", "graph_document_gates"},
+	}, store.IssueOwner(key))
+}
+
+// otherIssueCheck files a second issue whose spec holds a requirement, r1, and uploads on it a
+// Verification document whose one check, other-check, serves that requirement, and answers the
+// issue's key and the check's address: a check under another owner than the rig's issue. The rig
+// made project RSN already, and a risk's check stands under an issue of the risk's project, so the
+// issue is filed in RSN (createProjectIssue). A check serves only a block of its own issue or of an
+// issue above it (pmdoc.ErrBlockPointer), so it serves the issue's own requirement.
+func otherIssueCheck(t *testing.T, rig reasoningRig) (string, string) {
+	t.Helper()
+	other := createProjectIssue(t, rig.handler, "RSN", "The check's other owner",
+		":::requirement{#r1}\nThe check document's issue holds its own requirement.\n:::\n")
+	document := uploadDocument(t, rig.handler, "/api/v1/issues/"+other, "verification.md",
+		checkServing("other-check", refs.BlockRef("dispatch://"+other+"/spec", "r1")))
+	return other, refs.BlockRef("dispatch://"+other+"/artifact/"+document.Artifact.Slug, "other-check")
 }
 
 func reasoningPlanHandler(t *testing.T, rig reasoningRig) (*lockstep.PlanTrace, http.Handler, uint32) {

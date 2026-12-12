@@ -54,7 +54,8 @@ var reasoningWriterSites = []string{
 }
 
 // Each named row executes the real writer, not a source inventory or a substitute
-// transaction. The root package separately checks the complete Cr/Cp partition.
+// transaction. The root package separately checks the partition between reasoning,
+// state and run-only sites and prior-node-lock sites.
 func TestEveryReasoningStateAndRunWriterHasATransactionPlan(t *testing.T) {
 	t.Parallel()
 	for _, site := range append([]string{"WriteState"}, reasoningWriterSites...) {
@@ -171,8 +172,43 @@ func (r *planRig) document(t *testing.T, name, content string) model.Artifact {
 		"/api/v1/issues/"+r.issue+"/artifacts", input, "alice", http.StatusCreated)).Artifact
 }
 
+// removeAsTheReleaseBefore removes the untouched document as the release before this one
+// removes it: its rows go, and nothing states its node, a lens on it or what stands under that
+// lens gone, so each such lens is stale (refs.StaleSQL). One transaction takes the issue's owner
+// lock and then the document's room lock (docs.LockDocumentRoom), the order a removal takes them
+// in, so no durable write of the document lands between its deletes. It deletes the rows of the
+// four keys to artifacts(id) that carry no cascade and that an untouched document can hold, its
+// first version and the seed of its live text among them, and last the artifact row, whose
+// delete takes the rows of every key that cascades.
+func (r *planRig) removeAsTheReleaseBefore(t *testing.T, document model.Artifact) {
+	t.Helper()
+	ctx := context.Background()
+	if err := pgx.BeginFunc(ctx, r.database.Pool, func(tx pgx.Tx) error {
+		if err := store.LockOwner(ctx, tx, store.IssueOwner(r.issue)); err != nil {
+			return err
+		}
+		if err := docs.LockDocumentRoom(ctx, tx, document.ID); err != nil {
+			return err
+		}
+		for _, statement := range []string{
+			`delete from artifact_versions where artifact_id = $1::uuid`,
+			`delete from doc_updates where artifact_id = $1::uuid`,
+			`delete from doc_snapshots where artifact_id = $1::uuid`,
+			`delete from doc_checkpoints where artifact_id = $1::uuid`,
+			`delete from artifacts where id = $1::uuid`,
+		} {
+			if _, err := tx.Exec(ctx, statement, document.ID); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("remove the document %s as the release before does: %v", document.ID, err)
+	}
+}
+
 // A real stored run, without starting an answer goroutine whose frame belongs to
-// Cp rather than to the writer this observation isolates.
+// a prior-node-lock site rather than to the writer this observation isolates.
 func (r *planRig) run(t *testing.T) string {
 	t.Helper()
 	id := uuid.NewString()
@@ -258,9 +294,7 @@ func (r *planRig) writer(t *testing.T, site string) (func(), []store.GraphNode) 
 		case "api/reasoning_write.go#writeNodeState":
 			drive = post("/nodes/"+url.PathEscape(lens.Address)+"/state", map[string]any{"state": graphstore.StateGone}, http.StatusOK)
 		case "graphcensus/orphans.go#StateStaleLensesGone":
-			if _, err := r.database.Pool.Exec(ctx, `delete from artifacts where id = $1::uuid`, document.ID); err != nil {
-				t.Fatal(err)
-			}
+			r.removeAsTheReleaseBefore(t, document)
 			drive = func() {
 				if count, err := graphcensus.StateStaleLensesGone(ctx, r.traced); err != nil || count != 2 {
 					t.Fatalf("stale-lens cascade = %d (%v); want two nodes", count, err)

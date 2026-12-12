@@ -169,6 +169,8 @@ func reasoningOwnerOrder(t *testing.T, check testing.TB, late bool) {
 
 // This is the run-only phase shared by the six object writers. The faulty build
 // moves only QueueNodes after the event. Holds distinguish their execution order.
+// The interaction it writes is a kind its caller admits (admitAuthorOnlyFor), once
+// in the scope the positive and its control share.
 func runRestatementOrder(t *testing.T, check testing.TB, afterEvent bool) {
 	ctx := context.Background()
 	fixture := newLockOrderFixture(t)
@@ -178,7 +180,6 @@ func runRestatementOrder(t *testing.T, check testing.TB, afterEvent bool) {
 	node := IssueNode(lockOrderIssue, lockOrderProj, who, at)
 	writeInOneTransaction(t, ctx, database.Pool, []Node{node}, nil, "the issue node a run restates")
 	run := uuid.NewString()
-	admitAuthorOnlyFor(t, KindInteraction)
 	runNodes, runFacts := InteractionFacts(Interaction{
 		ID: run, Author: who, Project: lockOrderProj, Words: "Which issue changed?", At: at, EndsAt: at.Add(time.Hour),
 	})
@@ -207,7 +208,9 @@ func runRestatementOrder(t *testing.T, check testing.TB, afterEvent bool) {
 				QueueNodes(b, write)
 			}
 			issue := lockOrderIssue
-			if err := fixture.broker.QueueAppend(b, model.Event{IssueKey: &issue, Type: "issue.updated", Actor: who, Payload: map[string]any{}}, nil); err != nil {
+			// QueueAppend hands every event it writes but an ask.opened to its callback, and the
+			// phase reads nothing of the appended event, so its callback keeps nothing.
+			if err := fixture.broker.QueueAppend(b, model.Event{IssueKey: &issue, Type: "issue.updated", Actor: who, Payload: map[string]any{}}, func(model.Event) {}); err != nil {
 				return err
 			}
 			if afterEvent {
@@ -225,8 +228,10 @@ func runRestatementOrder(t *testing.T, check testing.TB, afterEvent bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The pool's one connection goes back however the warm-up ends, a failure or a panic
+	// included: held, it would keep the pool's close at the test's end waiting for it.
+	defer warm.Rollback(ctx)
 	if err := phase(warm); err != nil {
-		_ = warm.Rollback(ctx)
 		t.Fatal(err)
 	}
 	if err := warm.Rollback(ctx); err != nil {
@@ -276,6 +281,7 @@ func TestTheReasoningAndRunLockOrderHoldsUnderTheTransactionPlan(t *testing.T) {
 			func(check testing.TB) { reasoningOwnerOrder(t, check, true) })
 	})
 	t.Run("run-only-restatements", func(t *testing.T) {
+		admitAuthorOnlyFor(t, KindInteraction)
 		runRestatementOrder(t, t, false)
 		explaintest.RequireControlFails(t, "run-only-restatements", "the restatement after its event",
 			"a run-only node write queued after the event it must precede", nil,
