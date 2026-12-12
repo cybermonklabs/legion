@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/legionclaim"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 type checkKind string
@@ -91,6 +92,7 @@ var checkKinds = map[string]checkClass{
 		"githubauthority.Visibilities, the set ParseVisibility reads, and \"\" for an answer that named no visibility, a decision githubauthority.Judge denies until its minute passes",
 		visibilityWords, false),
 	"issue_filings.issue_filings_class_check":                                  words("metrics.FilingClasses", metrics.FilingClasses, false),
+	"kept_delivery_expiries.kept_delivery_expiries_post_kind_check":            words("bus.ValidDispatchPost's kinds, listenerwire.DispatchPostComment and DispatchPostMessage", func() []string { return []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} }, false),
 	"legion_reads.legion_reads_kind_check":                                     words("legion.ReadKinds", goWords(&legion.ReadKinds), false),
 	"merge_group_cancel_calls.merge_group_cancel_calls_state_check":            words("cancel.CallStates", goWords(&cancel.CallStates), false),
 	"merge_group_cancel_events.merge_group_cancel_events_action_check":         words("cancel.Actions", goWords(&cancel.Actions), false),

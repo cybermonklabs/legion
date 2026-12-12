@@ -362,7 +362,7 @@ export async function visitBlockPlaces(
         const event = page
           .getByRole("list", { name: "Issue activity" })
           .getByRole("listitem")
-          .filter({ hasText: "commented on" });
+          .filter({ hasText: "commented" });
         await expect(event).toHaveCount(1);
         return openPinned(event);
       }),
