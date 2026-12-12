@@ -167,7 +167,9 @@ type rig struct {
 // the daemon stopped (apiSocket), ends only when its pane stops. These cleanups run last added,
 // first called, each one even when an earlier one fails or panics.
 func (r *rig) cleanupAfterPanes(cleanup func()) {
-	r.afterPanes = append(r.afterPanes, cleanup)
+	// CONTROL: the order before the fix, a cleanup the proof registers itself, run while the panes
+	// still run.
+	r.root.Cleanup(cleanup)
 }
 
 // startRig builds and starts everything but the daemon: the proof seeds what the daemon holds at
