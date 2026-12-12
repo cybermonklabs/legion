@@ -4,6 +4,9 @@
 // runtime, so neither script can run the NATS image. e2e-refill.sh also stops, kills and restarts
 // it under a running listener, and a restart reads back the JetStream store the directory holds.
 //
+// With -core-only it disables JetStream and keeps core NATS publish/subscribe; that mode cannot
+// be combined with -envoy-stream or -callout-keys.
+//
 // With -envoy-stream it provisions ENVOY_NOTIFICATIONS with one replica and no byte limit
 // after NATS accepts connections. Wait for "natsd: provisioned ENVOY_NOTIFICATIONS" before
 // starting a client that needs the stream. -envoy-stream cannot be used with -callout-keys.
@@ -33,6 +36,12 @@
 // stack's server takes the address and the port while this one is down. Nothing removes such a
 // claim's file: once the script has exited the address is free, and the next claim on this machine
 // sweeps the file. Off Linux the address is 127.0.0.1, which every server there shares.
+//
+// With no -a, -claim-dir <directory> selects the registry for both claiming and releasing
+// addresses; an empty value keeps testport.ClaimDir(). On Linux the directory must be owned by
+// the current user with mode 0700 and is created with that mode when absent. It changes neither
+// -claim-for ownership nor the rule that natsd releases only its own claim. An explicit -a
+// bypasses the registry.
 package main
 
 import (

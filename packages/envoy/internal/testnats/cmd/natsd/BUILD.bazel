@@ -17,7 +17,15 @@ go_library(
 go_binary(
     name = "natsd",
     embed = [":natsd_lib"],
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//bazel/nats:__pkg__",
+        "//packages/claude-envoy:__pkg__",
+        "//packages/dispatch:__pkg__",
+        "//packages/envoy:__subpackages__",
+        "//packages/envoy-client:__pkg__",
+        "//packages/pi-envoy:__pkg__",
+        "//packages/pi-legion:__pkg__",
+    ],
 )
 
 go_test(
@@ -28,7 +36,10 @@ go_test(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
         "//packages/envoy/testnatsstream",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_server_v2//server",
         "@com_github_nats_io_nkeys//:nkeys",
         "@com_github_stretchr_testify//require",
     ],

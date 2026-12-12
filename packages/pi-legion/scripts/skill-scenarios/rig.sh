@@ -2677,42 +2677,6 @@ stop_judge() {
   [ "$cleanup_status" = 0 ] || exit 1
 }
 
-# cmd_judge_omp KIND DIR OUTPUT runs one fresh judge session in DIR on DIR/prompt.txt: no plugins,
-# the KIND profile's skills alone (ste: asd-ste100; bare: none), the judge's pinned model and
-# thinking level, its transcript under DIR/sessions, its output to DIR/out.txt with a last line
-# exit=<n>. It exits with omp's status.
-#
-# The judge runs in a Docker container of judge_image when Docker is on PATH. Otherwise it runs
-# under bubblewrap with the system mounts and PID namespace that launch uses. Both mount only
-# what the judge needs. A judge with the whole filesystem read the run's transcript and spec
-# versions when its directory held no input, and returned rows it made up from them. Mounted:
-#   DIR                     read-only, so the judge reads its inputs and nothing beside them
-#   DIR/OUTPUT, DIR/sessions  writable: its one answer file and its transcript
-#   the pinned omp's install read-only (SKILL_SCENARIOS_JUDGE_OMP names another binary, for tests)
-#   the profile's agent directory read-only, copied into a fresh tmpfs HOME at start, where Oh My
-#     Pi writes its databases and logs, and extracts its own native addon (the operator's native
-#     cache is not mounted: other sessions prune it, and a judge that found its version gone failed
-#     to start)
-#   the judge's own key directory read-only at /opt/key (judge_keys): a key command and a
-#     models.yml that names it, and on the gateway route the token. It sits beside DIR, is the
-#     owner's alone (0700, the token 0600), and is removed when the judge ends. On the key-file
-#     route the key file is mounted read-only too, and the key command reads it on each call. On the
-#     provider route the directory of the file the block's `!cat` reads is mounted read-only.
-#     Nothing writable is shared between judges: one judge cannot leave a file for another to read.
-# Docker uses its default bridge and gets the model endpoint's address from the host, since
-# a container cannot resolve a tailnet name itself. The container gets 2 CPUs and 4 GiB.
-# Bubblewrap keeps the host network and applies a 4 GiB cap through launch's cap mechanism. It has no
-# equivalent of the container's 2-CPU limit. SKILL_SCENARIOS_JUDGE_ENV adds `NAME=value` words
-# to either sandbox's environment, for tests.
-#
-# Each Docker call waits on the daemon, which a loaded box stalls, and one stall can outlast every
-# row of a test run that starts a judge, so each call has a bound of its own (bounded_call):
-# SKILL_SCENARIOS_DOCKER_TIMEOUT for the image's inspect and for each pull, and that plus omp's own
-# SKILL_SCENARIOS_TIMEOUT for the run. A call past its bound ends the judge at once with a refusal
-# that names the call and its bound: no further call, and no further pull after a pull its bound
-# ended, waits on a daemon that stalled, so a stalled daemon costs a judge one call's bound, not the
-# sum of every call's. A stall shorter than the bound costs only time.
-
 # Both sandbox runners and the input declaration use the same environment and OMP command.
 # Prompt contents and generated paths are supplied by the caller, never read by the declaration.
 judge_command_args() {
@@ -2796,6 +2760,42 @@ cmd_judge_inputs() {
     }}
   }'
 }
+
+# cmd_judge_omp KIND DIR OUTPUT runs one fresh judge session in DIR on DIR/prompt.txt: no plugins,
+# the KIND profile's skills alone (ste: asd-ste100; bare: none), the judge's pinned model and
+# thinking level, its transcript under DIR/sessions, its output to DIR/out.txt with a last line
+# exit=<n>. It exits with omp's status.
+#
+# The judge runs in a Docker container of judge_image when Docker is on PATH. Otherwise it runs
+# under bubblewrap with the system mounts and PID namespace that launch uses. Both mount only
+# what the judge needs. A judge with the whole filesystem read the run's transcript and spec
+# versions when its directory held no input, and returned rows it made up from them. Mounted:
+#   DIR                     read-only, so the judge reads its inputs and nothing beside them
+#   DIR/OUTPUT, DIR/sessions  writable: its one answer file and its transcript
+#   the pinned omp's install read-only (SKILL_SCENARIOS_JUDGE_OMP names another binary, for tests)
+#   the profile's agent directory read-only, copied into a fresh tmpfs HOME at start, where Oh My
+#     Pi writes its databases and logs, and extracts its own native addon (the operator's native
+#     cache is not mounted: other sessions prune it, and a judge that found its version gone failed
+#     to start)
+#   the judge's own key directory read-only at /opt/key (judge_keys): a key command and a
+#     models.yml that names it, and on the gateway route the token. It sits beside DIR, is the
+#     owner's alone (0700, the token 0600), and is removed when the judge ends. On the key-file
+#     route the key file is mounted read-only too, and the key command reads it on each call. On the
+#     provider route the directory of the file the block's `!cat` reads is mounted read-only.
+#     Nothing writable is shared between judges: one judge cannot leave a file for another to read.
+# Docker uses its default bridge and gets the model endpoint's address from the host, since
+# a container cannot resolve a tailnet name itself. The container gets 2 CPUs and 4 GiB.
+# Bubblewrap keeps the host network and applies a 4 GiB cap through launch's cap mechanism. It has no
+# equivalent of the container's 2-CPU limit. SKILL_SCENARIOS_JUDGE_ENV adds `NAME=value` words
+# to either sandbox's environment, for tests.
+#
+# Each Docker call waits on the daemon, which a loaded box stalls, and one stall can outlast every
+# row of a test run that starts a judge, so each call has a bound of its own (bounded_call):
+# SKILL_SCENARIOS_DOCKER_TIMEOUT for the image's inspect and for each pull, and that plus omp's own
+# SKILL_SCENARIOS_TIMEOUT for the run. A call past its bound ends the judge at once with a refusal
+# that names the call and its bound: no further call, and no further pull after a pull its bound
+# ended, waits on a daemon that stalled, so a stalled daemon costs a judge one call's bound, not the
+# sum of every call's. A stall shorter than the bound costs only time.
 
 # Under bubblewrap, omp still gets SKILL_SCENARIOS_TIMEOUT. The outer hard limit gives
 # setup and shutdown 30 additional seconds before killing the process group.

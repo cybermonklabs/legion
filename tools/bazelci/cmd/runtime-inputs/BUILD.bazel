@@ -19,7 +19,10 @@ go_binary(
 
 go_test(
     name = "runtime-inputs_test",
-    srcs = ["main_test.go"],
+    srcs = [
+        "checkout_test.go",
+        "main_test.go",
+    ],
     embed = [":runtime-inputs_lib"],
     deps = [
         "//tools/bazelci/inputidentity",

@@ -151,8 +151,6 @@ _TOOL_RUN_ATTRS = _RUN_ATTRS + ["args", "env", "env_inherit", "visibility"]
 def _label(name):
     return "//%s:%s" % (native.package_name(), name)
 
-_without = without
-
 def _services_of(test):
     """The names _SERVICES gives the services of the service_test `test`, an existing_rule."""
     names = {str(Label(service.label)): name for name, service in _SERVICES.items()}
@@ -204,7 +202,19 @@ def go_binary(**kwargs):
     _go_binary(**kwargs)
 
 def go_test(name, data = [], tags = [], tools = [], cacheable = False, **kwargs):
-    """rules_go's go_test, with declared tools and optional target-owned services."""
+    """rules_go's go_test, with package data, declared tools and optional owned services.
+
+    Args:
+      name: the public test target's name.
+      data: the files its tests read, with the package's all_files and //:bazel_pins added.
+      tags: the target's tags.
+      tools: the tools this target activates (bazel/tools/defs.bzl).
+      cacheable: opt out of automatic external tagging for this target only; an explicit
+        external tag still wins.
+      **kwargs: rules_go's go_test attributes, services for the servers this target starts,
+        and job_services for retained servers it reads beside those it starts.
+        Both lists use _SERVICES names and default to empty.
+    """
     all_files()
     _test(
         name = name,
@@ -254,7 +264,7 @@ def _test(name, data, env = {}, services = [], job_services = [], tags = [], arg
     _go_test(
         name = name + "_inner",
         data = data,
-        tags = ["manual"] + _without(tags, _SANDBOX_EXITS + ["manual"]),
+        tags = ["manual"] + without(tags, _SANDBOX_EXITS + ["manual"]),
         **common
     )
     run_env = {
@@ -327,7 +337,7 @@ def go_test_part(name, of, args, data = None, tools = [], cacheable = False, **k
     if tags == None:
         tags = [tag for tag in public.get("tags", []) if tag not in _OWN_TAGS and not (cacheable and tag == "external")]
         if public["kind"] == "service_test":
-            tags = _without(tags, ["block-network"])
+            tags = without(tags, ["block-network"])
     if "importpath" not in kwargs and base.get("importpath"):
         kwargs["importpath"] = base["importpath"]
     inherited = []

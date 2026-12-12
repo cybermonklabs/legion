@@ -296,11 +296,7 @@ Without services, `sh_test` expands Make variables, so the Bun macro doubles scr
 
 Service ownership and tool activation are separate.
 For example, `services = ["postgres"]` starts a server, while `tools = ["postgresql"]` declares the client programs a test may run.
-Declaring those tools activates the shared executor automatically:
-
-```sh
-bazel test //path/to/package:test_target
-```
+Declaring those tools activates the shared executor automatically.
 
 ### Native NATS fixtures
 

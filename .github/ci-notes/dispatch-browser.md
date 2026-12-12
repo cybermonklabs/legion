@@ -123,7 +123,7 @@ These measurements predate target-owned file-store startup and the separate hist
 The wrapper now holds store preparation to 180 s and the final no-growth check to 120 s inside the browser step, rather than in separate workflow steps.
 The full lane's historical-dashboard download adds one 120 s bound outside that step.
 Scheduled and ordinary runs keep the 34, 14 and 3-minute browser step bounds and 56-minute shard job bound.
-Scheduled cache-enabled/fresh registration and paired-run bounds await the shared executor's published interface.
+The comparator and runtime-input keys are available; scheduled cache-enabled/fresh registration, its workflow home and paired-run bounds remain pending the configured-workflow cut.
 A step cut at its bound fails by its name, which is this file's signal to derive it again; an ordinary run whose sum passes its ceiling is closed by making a step faster.
 The remote cache's drain, the post step "Set up Bazel" adds ([the remote cache](ci-caches.md#the-remote-cache)), is in no step's bound and in no sum above: it runs after the job's last step, under the bound of "Set up Bazel", which sets none, waits only while the job's uploads stay queued, at most 60 s, and then counts the job's remote hits.
 
@@ -990,7 +990,8 @@ It requires `CONNECTIONS` and prints the existing `images` and `settings` JSON o
 Only `full` requires and hashes `DISPATCH_E2E_LEGACY_WEB_DIST` plus its sibling `COMMIT`.
 The Go runtime library reads the tree/file bytes and executable libraries and uses `tools/bazelci/inputidentity` for every nested identity, supplementing the shared runner tools with the browser image's tools.
 The collector's outputs include image/options and the image's PostgreSQL 18 server bytes at `/usr/lib/postgresql/18/bin`; the harness still owns those servers.
-`tool_attributes` and `//bazel/tools:with_tools` supply declared Bun, checkout-install and PostgreSQL-client inputs.
+Each shard target's declared `tools` composes `with_tools_test` from `//bazel/tools:defs.bzl` to supply Bun, checkout-install and PostgreSQL-client inputs.
+The executor preserves the target's native arguments, environment and run attributes; it needs no tool `--run_under` flag.
 The configured action does not consume the prepared image/settings JSON; shared service-identity wiring remains pending.
 The direct native route, `.github/scripts/dispatch-browser-shard-by-name.sh <job> <shard> <lane>`, passes `SERVICE_IMAGES_JSON` and `SERVICE_SETTINGS_JSON` to that same shared service writer, then runs exactly the named target without affected-target selection.
 Its BEP is `$RUNNER_TEMP/bazel-test/<job>-shard-<shard>/bep.json`; only the full lane passes the legacy environment variable.

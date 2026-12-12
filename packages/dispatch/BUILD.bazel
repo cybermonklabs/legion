@@ -320,13 +320,13 @@ _SHARD_TOOLS = [
             "//scripts/e2e/lib:process-tree.sh",
         ],
         directory = "packages/dispatch",
-        tools = _SHARD_TOOLS,
         env_inherit = _CI_IDENTITY,
         tags = [
             "cpu:4",
             "external",
             "no-sandbox",
         ],
+        tools = _SHARD_TOOLS,
     )
     for lane in [
         "full",

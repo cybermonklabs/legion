@@ -432,7 +432,7 @@ while a scheduled run replaces none.
 
 Configured jobs run their planned labels once through `.github/actions/bazel-test`.
 That action has no daily-registration or named-service input interface.
-Scheduled cache-enabled/fresh pairs, shared service-identity wiring and paired-run budgets await the shared tool's published interface.
+The comparator and runtime-input keys are available; configured named-service wiring, scheduled cache-enabled/fresh registration, its workflow home and paired-run budgets remain pending the configured-workflow cut.
 
 `bazel-cache daily --cached-bep FILE --fresh-bep FILE --suite NAME --target LABEL --artifacts DIR` reads only those two BEP files, with `--target` repeatable.
 It reads no upload index, execution log, bucket or referenced test output.
@@ -2216,8 +2216,10 @@ No second copy of Docker flags, resource limits, mounts, environment, model, ski
 The script prepares image/settings JSON, but the configured action does not consume those outputs.
 The required runner inputs still identify the actual Docker engine.
 
-Main and score run through the configured catalog with `--run_under=//bazel/tools:with_tools`; score starts no server.
-Shared service-identity wiring and scheduled daily comparisons are not registered.
+Main and score run once through the configured catalog.
+A macro composes `with_tools_test` from `//bazel/tools:defs.bzl` only when its target declares `tools`, preserving native arguments, environment and run attributes without a tool `--run_under` flag.
+Main declares `go_workspace`, `omp_release` and `postgresql`; score declares no tools and starts no server.
+Configured service-identity wiring and scheduled daily comparisons remain pending the configured-workflow cut, not a new comparator or key interface.
 The job keeps its 40-minute ceiling on every event.
 The native image preload permits four 240-second Docker calls and two 2-second pauses, 964 seconds rounded to 17 minutes.
 
@@ -2373,7 +2375,7 @@ over the 18 legs named above, with 3 more for the reference rows' step, the 92 s
 The historical full-lane sum was 56 minutes 9 seconds, 9 seconds above that ceiling; the pull-request lane's was 39 minutes 26 seconds.
 Those figures predate target-owned store preparation and cleanup inside the browser step and the full lane's separate historical-artifact download, which has a 120 s bound.
 The 34, 14 and 3-minute browser step guards also stay fixed on scheduled main.
-Paired-run bounds remain unwired until the shared executor supports scheduled comparisons.
+The comparator and runtime-input keys are available; scheduled registration, its workflow home and paired-run bounds remain pending the configured-workflow cut.
 `merge-references` carries `timeout-minutes: 5`.
 
 Permissions. dispatch-browser-pr's own block holds them: `contents: read` is every job's checkout,
