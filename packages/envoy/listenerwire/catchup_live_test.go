@@ -393,6 +393,9 @@ var (
 	maximalRequestID = "0123456789abcdef0123456789abcdef"
 	maximalStreamID  = strings.Repeat("s", native.StreamIDMaxBytes)
 	maximalContextID = strings.Repeat("c", 64)
+	// maximalSessionID is the widest session id: native.SessionIDMaxBytes bytes of its alphabet,
+	// none of which JSON escapes.
+	maximalSessionID = strings.Repeat("s", native.SessionIDMaxBytes)
 	maximalSeq       = uint64(native.JSONSequenceMax)
 	maximalTime      = time.Date(2999, 12, 31, 23, 59, 59, 123456789, time.UTC)
 )
@@ -444,7 +447,7 @@ func TestTheLargestCatchupRequestEncodesWithinItsStatedBytes(t *testing.T) {
 		"settle":     encodedSize(t, listenerwire.CatchupSettleRequest{RequestID: maximalRequestID, PublicationID: maximalRequestID, Outcome: listenerwire.CatchupSettleNotCaptured}),
 		"read":       encodedSize(t, listenerwire.CatchupStoredReadRequest{RequestID: maximalRequestID, Subject: wideText(native.SubjectMaxBytes), StreamID: maximalStreamID, AfterSeq: &maximalSeq, WaitMs: native.StoredReadMaxWaitMs, Max: native.StoredReadPageMaxItems}),
 		"daemon":     encodedSize(t, listenerwire.CatchupDaemonReadRequest{RequestID: maximalRequestID, Project: "P000000000", Role: roleToken, StreamID: maximalStreamID, AfterSeq: &maximalSeq, WaitMs: native.StoredReadMaxWaitMs, Max: native.StoredReadPageMaxItems}),
-		"replay":     encodedSize(t, listenerwire.CatchupReplayRequest{RequestID: maximalRequestID, SessionID: wideText(native.SessionIDMaxBytes), ContextID: maximalContextID, AfterSeq: maximalSeq}),
+		"replay":     encodedSize(t, listenerwire.CatchupReplayRequest{RequestID: maximalRequestID, SessionID: maximalSessionID, ContextID: maximalContextID, AfterSeq: maximalSeq}),
 	}
 	for verb, size := range others {
 		if size >= largest {
@@ -463,7 +466,7 @@ func TestTheLargestCatchupRequestEncodesWithinItsStatedBytes(t *testing.T) {
 	}
 
 	queued := listenerwire.CatchupQueuedRequest{
-		SessionID:    wideText(native.SessionIDMaxBytes),
+		SessionID:    maximalSessionID,
 		ContextID:    maximalContextID,
 		Request:      listenerwire.CatchupCatchupRequest{RequestID: maximalRequestID, MailboxStreamID: maximalStreamID, ReadSeq: &maximalSeq},
 		ReplySubject: wideText(native.SubjectMaxBytes),
@@ -481,8 +484,10 @@ func TestTheLargestCatchupRequestEncodesWithinItsStatedBytes(t *testing.T) {
 // one byte more is refused by the encoder and by the decoder.
 func TestTheLargestBudgetRecordEncodesWithinItsStatedBytes(t *testing.T) {
 	t.Parallel()
+	// The session id starts at one byte and takes the room left after the last whole reservation,
+	// since each of its bytes JSON writes as one.
 	record := listenerwire.CatchupBudgetRecord{
-		SessionID:  strings.Repeat("a", native.SessionIDMaxBytes),
+		SessionID:  "a",
 		Balance:    maximalSeq,
 		RefilledAt: maximalTime,
 	}
@@ -493,18 +498,17 @@ func TestTheLargestBudgetRecordEncodesWithinItsStatedBytes(t *testing.T) {
 	record.Reservations = []listenerwire.CatchupBudgetReservation{entry(0)}
 	one := encodedSize(t, record) - base
 	// Each reservation after the first adds its encoding and a comma; the room left after the
-	// last whole one is filled by writing that many bytes of the session id as '"', each one JSON
-	// writes as two.
+	// last whole one is filled by that many more bytes of the session id.
 	count := 1 + (listenerwire.CatchupBudgetRecordMaxBytes-base-one)/(one+1)
 	room := listenerwire.CatchupBudgetRecordMaxBytes - base - one - (count-1)*(one+1)
-	if room > native.SessionIDMaxBytes {
+	if 1+room > native.SessionIDMaxBytes {
 		t.Fatalf("UNKNOWN: %d bytes of room are more than a session id can fill", room)
 	}
 	record.Reservations = make([]listenerwire.CatchupBudgetReservation, count)
 	for i := range count {
 		record.Reservations[i] = entry(i)
 	}
-	record.SessionID = wideText(room) + strings.Repeat("a", native.SessionIDMaxBytes-room)
+	record.SessionID = strings.Repeat("a", 1+room)
 	raw, err := listenerwire.EncodeCatchup(record)
 	if err != nil {
 		t.Fatalf("EncodeCatchup(the largest budget record): %v", err)
