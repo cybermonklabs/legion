@@ -10,3 +10,32 @@ const (
 	TokenAnswerAdmissionProfileVersionMaxBytes = 64
 	TokenAnswerScopeMaxBytes                   = 64
 )
+
+// The project scope words ScopePermits knows: the broker's ProjectScope* in
+// packages/envoy/internal/cipher/oauthwire, word for word, which scope_permits_vectors_test.go
+// compares with these. Generated from PROJECT_SCOPES.
+const (
+	ProjectScopeNamed      = "named"
+	ProjectScopePerson     = "person"
+	ProjectScopeNone       = "none"
+	ProjectScopeResults    = "results"
+	ProjectScopePublic     = "public"
+	ProjectScopeReadNamed  = "read-named"
+	ProjectScopeReadPerson = "read-person"
+	ProjectScopeReadNone   = "read-none"
+	ProjectScopeConsented  = "consented"
+)
+
+// ProjectVisibility is the visibility of a copy's origin project: one Dispatch's project record
+// names, or ProjectVisibilityUnknown, the zero value, where the caller holds no record of it.
+// ScopePermits reads any other value as unknown. Generated from PROJECT_VISIBILITIES.
+type ProjectVisibility string
+
+const (
+	ProjectVisibilityUnknown ProjectVisibility = ""
+	ProjectVisibilityPublic  ProjectVisibility = "public"
+	ProjectVisibilityPrivate ProjectVisibility = "private"
+)
+
+// githubTopicPrefix begins every GitHub subject. Generated from GITHUB_TOPIC_PREFIX.
+const githubTopicPrefix = "notifications.github."

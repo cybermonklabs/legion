@@ -15,9 +15,10 @@ import (
 
 // Each valid answer decodes to its fields and encodes back to its exact text, and an answer with a
 // session names the context id it gives that session, which is the one context.json gives the
-// same session, scope, read_only and projects; each refused answer is refused, an unsorted project
-// list, a project named twice, a field twice and every text but the encoder's among them; and the
-// encoder refuses an answer the decoder refuses.
+// same session, scope, read_only and projects, whatever its approve_only; each refused answer is
+// refused, an unsorted project list, a project named twice, a field twice, a missing or malformed
+// approve_only and every text but the encoder's among them; and the encoder refuses an answer the
+// decoder refuses.
 func TestTokenAnswerVectors(t *testing.T) {
 	t.Parallel()
 	var vectors struct {
@@ -29,6 +30,7 @@ func TestTokenAnswerVectors(t *testing.T) {
 				AdmissionProfileVersion string   `json:"admission_profile_version"`
 				Scope                   string   `json:"scope"`
 				ReadOnly                bool     `json:"read_only"`
+				ApproveOnly             bool     `json:"approve_only"`
 				Projects                []string `json:"projects"`
 			} `json:"decoded"`
 			SID     string `json:"sid"`
@@ -47,7 +49,7 @@ func TestTokenAnswerVectors(t *testing.T) {
 	}
 	readVectors(t, "token-answer", &vectors)
 	readVectors(t, "context", &contexts)
-	atLeast(t, "token answers", len(vectors.Answers), 43)
+	atLeast(t, "token answers", len(vectors.Answers), 46)
 	withSession := 0
 	for _, vector := range vectors.Answers {
 		if vector.SID != "" {
@@ -72,6 +74,7 @@ func TestTokenAnswerVectors(t *testing.T) {
 				AdmissionProfileVersion: vector.Decoded.AdmissionProfileVersion,
 				Scope:                   vector.Decoded.Scope,
 				ReadOnly:                vector.Decoded.ReadOnly,
+				ApproveOnly:             vector.Decoded.ApproveOnly,
 				Projects:                vector.Decoded.Projects,
 			}
 			if !reflect.DeepEqual(answer, want) {
@@ -101,7 +104,7 @@ func TestTokenAnswerVectors(t *testing.T) {
 			}
 		})
 	}
-	atLeast(t, "token answers with a session", withSession, 4)
+	atLeast(t, "token answers with a session", withSession, 5)
 	answer := native.TokenAnswer{AdmissionProfile: "native", AdmissionProfileVersion: "1", Scope: "projects", Projects: []string{"INFRA", "LEGION"}}
 	for name, projects := range map[string][]string{
 		"projects out of bytewise order": {"LEGION", "INFRA"},
