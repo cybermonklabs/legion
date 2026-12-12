@@ -4,7 +4,7 @@ import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { DecorationSet, type EditorView } from "@milkdown/kit/prose/view";
 import { drawCellLineWidths, editorCellLineBox } from "../src/cell-line-widths";
 import { cellLineWidthsPlugin } from "../src/cell-line-widths-plugin";
-import { frameHeaderCell } from "../src/table-frame-dom";
+import { frameHeaderCell, tableParts } from "../src/table-frame-dom";
 import { withDomWindow } from "./dom-window";
 import { typeText, withMarksEditor } from "./marks-editor";
 import { documentTable, placeInCell, TABLE_ACTIONS, TABLE_DOCUMENT } from "./table-actions";
@@ -184,10 +184,30 @@ for (const host of ["body", "editor"] as const) {
           for (const cell of [header, body]) {
             cell.getBoundingClientRect = () => new window.DOMRect(0, 0, 100, 20);
           }
+          const table = header.closest("table");
+          if (table === null) throw new Error("expected the cells' table");
+          const { projected } = tableParts(document);
+          projected.hidden = false;
+          table.append(projected);
+          const project = (width: number): HTMLTableCellElement => {
+            const row = document.createElement("tr");
+            const cell = document.createElement("td");
+            cell.innerHTML = `<p style="width: ${width}px">Projected words</p>`;
+            cell.getBoundingClientRect = () => new window.DOMRect(0, 0, 100, 20);
+            row.append(cell);
+            projected.replaceChildren(row);
+            return cell;
+          };
+          const first = project(567.5);
           const stop = drawCellLineWidths(root, host);
+          const readWidths = (): void => {
+            const next = read;
+            read = undefined;
+            if (next === undefined) throw new Error("expected the cells' width read");
+            next(0);
+          };
           try {
-            if (read === undefined) throw new Error("expected the cells' width read");
-            read(0);
+            readWidths();
             const widths = [header, body].map((cell) =>
               host === "body"
                 ? cell.style.getPropertyValue("--proof-cell-line")
@@ -201,6 +221,49 @@ for (const host of ["body", "editor"] as const) {
             expect(resize.textContent).toBe("Resize");
             expect(text.textContent).toBe("Heading");
             expect(body.textContent).toBe("Body");
+            expect(first.style.getPropertyValue("--proof-cell-line")).toBe("567.5px");
+            expect(first.querySelector(`.${BOX}, svg`)).toBeNull();
+            for (const width of [725.25, 13.125]) {
+              read = undefined;
+              const cell = project(width);
+              await until(
+                "the replacement projected row queued its width read",
+                () => read !== undefined
+              );
+              readWidths();
+              expect(cell.style.getPropertyValue("--proof-cell-line")).toBe(`${width}px`);
+              expect(cell.querySelector(`.${BOX}, svg`)).toBeNull();
+              expect(cell.textContent).toBe("Projected words");
+            }
+            if (host === "editor") {
+              expect(header.hasAttribute("style")).toBe(false);
+              expect(body.hasAttribute("style")).toBe(false);
+              expect(text.querySelectorAll(`.${BOX} > svg`)).toHaveLength(1);
+              expect(body.querySelectorAll(`.${BOX} > svg`)).toHaveLength(1);
+              expect(text.querySelector("svg")?.getAttribute("width")).toBe("123.125px");
+              expect(body.querySelector("svg")?.getAttribute("width")).toBe("67.5px");
+            }
+            expect(root.querySelector(".proof-cell-line-copy")).toBeNull();
+            read = undefined;
+            projected.replaceChildren();
+            await until(
+              "clearing the projection queued the remaining cells",
+              () => read !== undefined
+            );
+            stop();
+            expect(read).toBeUndefined();
+            let delivered = false;
+            const delivery = new MutationObserver(() => {
+              delivered = true;
+            });
+            try {
+              delivery.observe(projected, { childList: true });
+              project(900);
+              await until("the stopped watch's root changed", () => delivered);
+              expect(read).toBeUndefined();
+            } finally {
+              delivery.disconnect();
+            }
           } finally {
             stop();
             root.remove();

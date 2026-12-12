@@ -11,6 +11,8 @@
   Projected rows and controls stay outside editable content, so displaying a sorted or filtered table does not reorder the shared document.
   The host keeps the table model and view choices; the editor keeps the authored rows.
 
+- `src/cell-line-widths.ts`: natural column measurements use decoration widgets in authored cells and display-only properties in projected or painted cells, so measuring a sorted table changes no editable content.
+
 - `src/display.ts`: the collab-free display entry.
 
 - `src/transport.ts`: the document's live connection and its store of unsent edits.
