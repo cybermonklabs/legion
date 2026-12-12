@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
@@ -238,7 +239,9 @@ func retryableConflict(err error) *pgconn.PgError {
 	return nil
 }
 
-func retryableSQLState(code string) bool { return code == "40001" || code == "40P01" }
+func retryableSQLState(code string) bool {
+	return code == pgerrcode.SerializationFailure || code == pgerrcode.DeadlockDetected
+}
 
 func (a *Attempt) hasRefusalLocked(pg *pgconn.PgError) bool {
 	return slices.ContainsFunc(a.refusals, func(r Refusal) bool { return r.cause == pg })

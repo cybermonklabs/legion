@@ -2,11 +2,10 @@ package store
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
@@ -210,8 +209,7 @@ func RefsOneSourceSeedProgress(ctx context.Context, pool *Pool) (string, bool, e
 // IsRefsOneSourceSeedGiveWay reports a lock or statement timeout from WalkRefsOneSourceSeed.
 // A caller with a cancelled context should handle that first.
 func IsRefsOneSourceSeedGiveWay(err error) bool {
-	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && (pgErr.Code == "55P03" || pgErr.Code == "57014")
+	return ReadSQLState(err).Is(pgerrcode.LockNotAvailable, pgerrcode.QueryCanceled)
 }
 
 // WalkRefsOneSourceSeed runs one batch of the seed of 20261203001000's refs_one_source_owed: it
