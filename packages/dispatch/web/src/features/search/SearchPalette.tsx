@@ -1963,8 +1963,12 @@ function PaletteDialog({
                 // frame clips, and keeps one row's height (5rem) where that room is less: there
                 // the column scrolls, and the arrows' scroll into view brings the row into the
                 // column's view as well as the list's, so a window that holds the box and one row
-                // shows the row the reader is on whole, whatever stands above the list.
+                // shows the row the reader is on whole, whatever stands above the list. Its options
+                // are out of the tab order (the arrows in the search box move through them), and
+                // Firefox makes a box that scrolls a Tab stop of its own, so the list is named for
+                // when the focus lands on it.
                 <div
+                  aria-label="Search results"
                   className="max-h-[60vh] min-h-20 flex-1 overflow-y-auto"
                   id="search-results"
                   ref={listRef}

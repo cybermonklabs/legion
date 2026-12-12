@@ -90,7 +90,7 @@ jobs:
       - name: Mark the restored build cache's entries unused until the builds use them
         run: .github/scripts/go-cache-working-set.sh begin "$RUNNER_TEMP/go-daemon-working-set"
 
-      # Both legs: typecheck is this family's one arm64 reader. Its darwin vet is left out.
+      # Both legs: typecheck and text-checks read the arm64 entry. Its darwin vet is left out.
       - name: Build what typecheck builds of the daemon module
         run: go vet -tags e2e ./...
         working-directory: packages/daemon
