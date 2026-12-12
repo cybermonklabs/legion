@@ -365,31 +365,30 @@ func TestAResultAtTheFirstMergesCommitReopensOnlyThatCheck(t *testing.T) {
 	}
 }
 
-func TestTheLastActiveLookSuspendsItsRoleIfAnotherCheckStillNeedsIt(t *testing.T) {
+func TestTheLastActiveLookKeepsItsRoleLiveIfAnotherCheckStillNeedsIt(t *testing.T) {
 	t.Parallel()
 	for _, at := range []phase.Phase{phase.Done, phase.Verifying} {
-		t.Run(string(at), func(t *testing.T) {
-			status := "done"
-			if at == phase.Verifying {
-				status = "testing"
-			}
-			rig, first, second := twoMergeChecks(t, at, status)
-			rig.fact(intake.CheckReport{Issue: waitRoot, OpenedAt: first.OpenedAt, Look: 1, Verdict: "pending", Summary: "waiting for deployment"})
-			if got := superviseRowsOf(t, rig.pool, waitRoot, "suspend"); len(got) != 0 {
-				t.Fatalf("suspensions after first check pends = %+v, want none while the second look is open", got)
-			}
-			rig.fact(intake.CheckReport{Issue: waitRoot, OpenedAt: second.OpenedAt, Look: 1, Verdict: "pass"})
-			if got := superviseRowsOf(t, rig.pool, waitRoot, "suspend"); len(got) != 1 || got[0].Role != second.Role {
-				t.Errorf("suspensions after last active look passes = %+v, want the tester suspended", got)
-			}
-			want := 0
-			if at == phase.Done {
-				want = 1
-			}
-			if got := rig.rows(waitRoot, "issue_suspend"); got != want {
-				t.Errorf("issue suspend rows = %d, want %d", got, want)
-			}
-		})
+		for _, verdict := range []string{"pass", "fail"} {
+			t.Run(string(at)+"/"+verdict, func(t *testing.T) {
+				status := "done"
+				if at == phase.Verifying {
+					status = "testing"
+				}
+				rig, first, second := twoMergeChecks(t, at, status)
+				rig.fact(intake.CheckReport{Issue: waitRoot, OpenedAt: first.OpenedAt, Look: 1, Verdict: "pending", Summary: "waiting for deployment"})
+				pending := readNamedCheck(t, rig, first)
+				rig.fact(intake.CheckReport{Issue: waitRoot, OpenedAt: second.OpenedAt, Look: 1, Verdict: verdict, Summary: "the second merge was checked"})
+				if got := superviseRowsOf(t, rig.pool, waitRoot, "suspend"); len(got) != 0 {
+					t.Fatalf("suspensions after last active look %s = %+v, want the pending checker's live session kept", verdict, got)
+				}
+				if got := rig.rows(waitRoot, "issue_suspend"); got != 0 {
+					t.Fatalf("issue suspend rows = %d, want ordinary idle release to decide the pod", got)
+				}
+				if got := readNamedCheck(t, rig, first); !reflect.DeepEqual(got, pending) {
+					t.Fatalf("closing the second check changed the pending first check: %+v -> %+v", pending, got)
+				}
+			})
+		}
 	}
 }
 

@@ -764,8 +764,8 @@ func TestCheckLookAndCheckBoundRowsApplyTheirFacts(t *testing.T) {
 // due at the pause's end and runs at the resume. With the role launching, as behind the resume's
 // queue, the row waits a whole bound out and the look stays open; a ready of the role before the
 // pause counts for nothing. With the role ready eleven minutes after the end, the row waits until
-// that ready and the bound, and then ends the look as today: the role is suspended, its pod is
-// deleted and the next look is named a bound out.
+// that ready and the bound, and then ends the look, leaving the checker live for messages and
+// naming its next look a bound out. Ordinary idle release decides the unused pod.
 func TestACheckLookBoundAfterAPauseCountsFromTheCheckRolesReady(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -853,8 +853,8 @@ func TestACheckLookBoundAfterAPauseCountsFromTheCheckRolesReady(t *testing.T) {
 			if got := readProductionCheck(t, pool, records, root.Key); got.LookOpen {
 				t.Fatal("look 1 is still open once its row ran at the bound counted from the role's ready, want it ended")
 			}
-			if suspends, wakes := rowsOf(record.OutboxKindIssueSuspend), rowsOf(record.OutboxKindCheckWake); suspends != 1 || wakes != 1 {
-				t.Fatalf("after the look ended: %d issue_suspend and %d check_wake rows, want one of each", suspends, wakes)
+			if suspends, wakes := rowsOf(record.OutboxKindIssueSuspend), rowsOf(record.OutboxKindCheckWake); suspends != 0 || wakes != 1 {
+				t.Fatalf("after the look ended: %d issue_suspend and %d check_wake rows, want no suspension and one scheduled look", suspends, wakes)
 			}
 		})
 	}

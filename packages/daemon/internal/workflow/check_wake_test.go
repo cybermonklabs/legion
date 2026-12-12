@@ -44,10 +44,9 @@ func onlyWake(t *testing.T, pool *pgxpool.Pool, issue string) outboxRow {
 
 // The checking agent names its own next look: a pending report carries the time, the check
 // records it, and one check_wake row is due at that moment and at no earlier one — the only other
-// row that could start a look is the check's own bound, two days out. The look ends as every
-// pending does: the tester suspended with its session kept and the issue's pod released
-// (issue_suspend). When the row's fact arrives the next look starts, woken by what the report
-// said. A wake three hours out and one an hour out each start their look at their own time.
+// row that could start a look is the check's own bound, two days out. The tester remains live
+// between looks, and ordinary idle release decides its pod. When the row's fact arrives the
+// next look starts, woken by the report. Both a three-hour and a one-hour wake keep their time.
 func TestAPendingsNamedWakeStartsTheNextLookAtThatTimeAndNoEarlier(t *testing.T) {
 	t.Parallel()
 	for _, ahead := range []time.Duration{3 * time.Hour, time.Hour} {
@@ -74,11 +73,11 @@ func TestAPendingsNamedWakeStartsTheNextLookAtThatTimeAndNoEarlier(t *testing.T)
 				t.Fatalf("check_bound rows = %+v, want the check's own bound, due after the named wake: nothing starts a look before it", bounds)
 			}
 			suspends := superviseRowsOf(t, rig.pool, "LEGION-209", "suspend")
-			if len(suspends) != 1 || suspends[0].Role != claim.RoleTester {
-				t.Fatalf("suspend rows = %+v, want the tester's alone, its session kept", suspends)
+			if len(suspends) != 0 {
+				t.Fatalf("suspend rows = %+v, want none: an inter-look wait stays messageable", suspends)
 			}
-			if got := issueSuspensions(t, rig.pool, "LEGION-209"); len(got) != 1 {
-				t.Fatalf("issue suspensions = %+v, want the one that releases the issue's pod", got)
+			if got := issueSuspensions(t, rig.pool, "LEGION-209"); len(got) != 0 {
+				t.Fatalf("issue suspensions = %+v, want none: ordinary idle release decides the pod", got)
 			}
 
 			rig.clock.now = wake
