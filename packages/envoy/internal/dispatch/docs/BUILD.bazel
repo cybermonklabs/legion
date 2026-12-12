@@ -1,4 +1,7 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+load("//bazel/sh:defs.bzl", "step_test")  # keep
+load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 load(":test_groups.bzl", "GROUPS")  # keep
 
 go_library(
@@ -465,6 +468,8 @@ go_test(
     ],
     # The race legs' third group, and every test no group names (test_groups.bzl).
     args = [
+        "-test.paniconexit0",
+        "-test.timeout=60m",
         "-test.skip",
         anchored(GROUPS[0] + GROUPS[1]),
     ],  # keep
@@ -482,11 +487,16 @@ go_test(
     embed = [":docs"],
     # Go's cleanup detector, for the one package that registers a cleanup, in every run of it.
     env = {"GODEBUG": "checkfinalizers=1"},  # keep
+    env_inherit = ["LEGION_RUNNER_TOOLS"],  # keep
+    race = "on",  # keep
+    race_memory_limit_kb = 8388608,  # keep
     # Its tests run the host Go in the checkout, with the runner's module cache.
     tags = [
+        "daily-compare",
         "no-sandbox",
         "requires-network",
     ],  # keep
+    tools = ["go"],  # keep
     deps = [
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
@@ -560,8 +570,17 @@ go_test_part(
     name = "docs_group1_test",
     of = "docs_test",
     args = [
+        "-test.paniconexit0",
+        "-test.timeout=60m",
         "-test.run",
         anchored(GROUPS[0]),
+    ],
+    race = "on",
+    race_memory_limit_kb = 8388608,
+    tags = [
+        "daily-compare",
+        "no-sandbox",
+        "requires-network",
     ],
 )
 
@@ -570,8 +589,17 @@ go_test_part(
     name = "docs_group2_test",
     of = "docs_test",
     args = [
+        "-test.paniconexit0",
+        "-test.timeout=60m",
         "-test.run",
         anchored(GROUPS[1]),
+    ],
+    race = "on",
+    race_memory_limit_kb = 8388608,
+    tags = [
+        "daily-compare",
+        "no-sandbox",
+        "requires-network",
     ],
 )
 
@@ -590,6 +618,7 @@ go_test_part(
         "DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1",
         "GODEBUG": "checkfinalizers=1",
     },
+    race = "off",
     # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
     # input of the test's action holds that server's state, so no pass of it is reused. These
     # tags replace the ones it would take from docs_test, so they name external again.
@@ -622,6 +651,52 @@ go_test_part(
         ]),
         "-test.v",
     ],
+    race = "off",
+)
+
+# Bazel's go_test compiles without the vet pass of native go test.
+# keep
+go_srcs(
+    name = "docs_vet_srcs",
+    deps = [":docs_test_inner"],
+)
+
+# keep
+step_test(
+    name = "docs_vet_linux_inner",
+    command = [
+        "go",
+        "vet",
+        "-race",
+        "./internal/dispatch/docs",
+    ],
+    data = [
+        ":docs_vet_srcs",
+        "//:go_work",
+    ],
+    directory = "packages/envoy",
+    tags = [
+        "manual",
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# keep
+with_tools_test(
+    name = "docs_vet_linux",
+    timeout = "long",
+    env = {
+        "CGO_ENABLED": "1",
+        "GOOS": "linux",
+    },
+    env_inherit = ["LEGION_RUNNER_TOOLS"],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+    test = ":docs_vet_linux_inner",
+    tools = ["go"],
 )
 
 # The all_files of every package under this directory, for the tests that read the whole tree:

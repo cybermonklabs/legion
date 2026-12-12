@@ -52,12 +52,16 @@ In a Legion pod, pass `--output_user_root="$TMPDIR/bazel" --host_jvm_args=-Xmx15
 The wrapped test is in the wrapper's `data`, so its runfiles are the wrapper's; the wrapper carries the tags, `size`, `timeout`, `env` and `env_inherit` the test runs with, and the tools' data and env (`tool_attributes(names)`).
 `exec` keeps the process's environment, standard output and working directory, so the wrapped test writes the `test.log` and the `XML_OUTPUT_FILE` that Bazel reads for the wrapper.
 There is no `--run_under` wrapper.
-The Go `go_test` and `go_test_part` macros accept `tools = [...]`: a target that names tools is a `with_tools_test` of that name around the go_test `<name>_inner`.
+The Go `go_test` and `go_test_part` macros accept `tools = [...]` and `race_memory_limit_kb`: a target that names tools or a memory limit is a `with_tools_test` of that name around the go_test `<name>_inner`.
 `<name>_inner` keeps every other attribute, the run attributes too, and its one tag is `manual`, so no wildcard runs it alone; `.github/scripts/ci-bazel-jobs.test.sh` counts it as held by the unit that holds its wrapper.
 The wrapper also sets `GO_TEST_RUN_FROM_BAZEL=1`, which rules_go's go_test sets only for its own run, so the binary changes to its package's directory.
-A `go_test_part` whose `of` names tools reads its base from `<of>_inner` and its tags from `of`; a part takes every tag of `of` but `daily-compare`, which is each target's own.
+A `go_test_part` whose `of` is wrapped reads its base from `<of>_inner` and its tags from `of`; a part takes every tag of `of` but `daily-compare`, which is each target's own.
 When `data` is omitted, a part takes the data of its base go_test; explicit `data` replaces it, with the package's `all_files` and `//:bazel_pins` added.
-Tool activation is per target; each part runs only the tools it names.
+Tools, memory sampling and `race` are per target, not inherited by parts.
+`race_memory_limit_kb` declares `.github/scripts/race_memory.py` in the wrapper's inputs and runs it around the test binary with that `RACE_MEM_LIMIT_KB`.
+The limit fails a successful command whose peak exceeds it; it does not enable the race detector.
+The three docs race targets each set `race = "on"`, `race_memory_limit_kb = 8388608` and `GODEBUG=checkfinalizers=1`; their plain alone and norace parts set `race = "off"` and have no sampler.
+`//packages/envoy/internal/dispatch/docs:docs_vet_linux` runs the Linux `go vet -race` pass that a native `go test -race` performs before running tests.
 A browser or shell suite can call `with_tools_test` itself.
 The tool names are `bun`, `bun_checkout`, `go` and `postgresql`:
 

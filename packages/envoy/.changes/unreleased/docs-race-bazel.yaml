@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The document service's Bazel test targets declare their Go tool and runtime inputs, run
+  under the race detector and cleanup detector with an 8 GiB memory sampler, and register
+  for the daily cached-versus-fresh comparison. Plain-only tests keep their separate targets.
+time: 2026-12-12T23:40:00Z

@@ -26,15 +26,16 @@ directory of them, so a test that reads a file beside it (its own sources, a fix
 finds it there only through data. Bazel reads neither pin as a label, so this is how a change to
 either reaches every Go test.
 
-go_test and go_test_part take `tools`, the names of the tools (bazel/tools/defs.bzl) the test runs.
-A target that names tools is a with_tools_test of that name, which runs the go_test `<name>_inner`
-with them: the wrapper holds the tools' data and env and the target's tags, and runs as the target
-(its args, env, env_inherit, flaky, shard_count, size, timeout). `<name>_inner` holds everything
-else and keeps those run attributes too, so it reads as the go_test the target is without tools;
-its one tag is manual, so no wildcard runs it on its own. A go_test_part whose `of` is such a
-target reads its base from `<of>_inner` and its tags from `of`. When data is omitted, a part takes
-the data of its base; an explicit data list replaces it, with all_files and bazel_pins added. Tool
-activation is per target: a part runs only the tools it names.
+go_test and go_test_part take `tools`, the names of the tools (bazel/tools/defs.bzl) the test runs,
+and `race_memory_limit_kb`, an optional limit enforced by race_memory.py around the test binary.
+Either option makes the target a with_tools_test of that name around the go_test `<name>_inner`.
+The wrapper holds the tools' and sampler's data and env and the target's tags, and runs as the
+target (its args, env, env_inherit, flaky, shard_count, size, timeout). `<name>_inner` holds
+everything else and keeps those run attributes too; its one tag is manual, so no wildcard runs
+it on its own. A go_test_part whose `of` is wrapped reads its base from `<of>_inner` and its tags
+from `of`. When data is omitted, a part takes the data of its base; an explicit data list replaces
+it, with all_files and bazel_pins added. Tools and memory sampling are per target, not inherited
+by parts. The limit does not enable the race detector, and parts do not inherit `race`.
 
 go_vet_darwin is the darwin vet of one Go module, a step_test that its job's Bazel unit runs.
 """
@@ -91,16 +92,13 @@ def _wrapped(name):
     """The name of the go_test that the target name runs through with_tools_test."""
     return name + "_inner"
 
-# The attributes of how a test runs, which the with_tools_test of a target that names tools takes.
-# The wrapped go_test keeps them as well: `bazel test` of it alone runs as the target does without
-# tools, go_test_part reads a base from it, and readers of the args of go_test rules
-# (.github/scripts/go_name_lists.py) read them there. Bazel passes a target's args to that target's
-# executable only, so the wrapped binary runs with the wrapper's args, given once.
+# The wrapped go_test keeps the run attributes too: go_test_part and go_name_lists.py read them
+# there. Bazel passes args only to the executable it runs, so only the wrapper passes them to
+# the binary.
 _RUN_ATTRS = ["args", "env", "env_inherit", "flaky", "shard_count", "size", "timeout", "visibility"]
 
-def _go_test_with_tools(name, data, tags, tools, cacheable, kwargs):
-    """Declares the go_test _wrapped(name), tagged manual alone, and the test name: the
-    with_tools_test that runs it with tools, the tags and the run attributes of kwargs."""
+def _go_test_wrapped(name, data, tags, tools, race_memory_limit_kb, cacheable, kwargs):
+    """Declares a manual inner go_test and its tool or memory-sampling wrapper."""
     _go_test(name = _wrapped(name), data = data, tags = ["manual"], **kwargs)
     run = {attr: kwargs[attr] for attr in _RUN_ATTRS if attr in kwargs}
 
@@ -112,16 +110,18 @@ def _go_test_with_tools(name, data, tags, tools, cacheable, kwargs):
         name = name,
         test = ":" + _wrapped(name),
         tools = tools,
+        race_memory_limit_kb = race_memory_limit_kb,
         tags = tags,
         cacheable = cacheable,
         **run
     )
 
-def go_test(name, data = [], tags = [], tools = [], cacheable = False, **kwargs):
+def go_test(name, data = [], tags = [], tools = [], cacheable = False, race_memory_limit_kb = None, **kwargs):
+    """A go_test with optional tools and a per-target memory limit in kB; neither is inherited."""
     all_files()
     data = merge_data(data, [":all_files", "//:bazel_pins"])
-    if tools:
-        _go_test_with_tools(name, data, tags, tools, cacheable, kwargs)
+    if tools or race_memory_limit_kb != None:
+        _go_test_wrapped(name, data, tags, tools, race_memory_limit_kb, cacheable, kwargs)
     else:
         _go_test(name = name, data = data, tags = test_tags(tags, cacheable = cacheable), **kwargs)
 
@@ -136,13 +136,11 @@ def anchored(names):
 # for them as it holds for `of`.
 _PART_INHERITS = ["env", "env_inherit", "x_defs", "gc_goopts", "size", "timeout"]
 
-# The tags a part never takes from `of`: whether the scheduled run on main compares a target's
-# cached and fresh results (bazel-cache daily) is that target's own, as its tools are.
+# Daily comparison is a target's own opt-in, as its tools and memory sampler are.
 _OWN_TAGS = ["daily-compare"]
 
 def _part_base(name, of):
-    """The go_test of `of`, and the tags `of` runs with: where `of` names tools, `of` is a
-    with_tools_test, and its wrapped go_test _wrapped(of) holds every attribute but the tags."""
+    """The base go_test and public tags, whether `of` is direct or wrapped."""
     base = native.existing_rule(of)
     if base and base["kind"] == "go_test":
         return base, base.get("tags", [])
@@ -151,7 +149,7 @@ def _part_base(name, of):
         fail("go_test_part %s: no go_test %s is written before it in this package" % (name, of))
     return wrapped, base.get("tags", [])
 
-def go_test_part(name, of, args, data = None, tools = [], cacheable = False, **kwargs):
+def go_test_part(name, of, args, data = None, tools = [], cacheable = False, race_memory_limit_kb = None, **kwargs):
     """A second go_test of the go_test `of` written before it in this package: the same sources,
     dependencies and embedded library, with its own args (a `-test.run` of the tests it takes).
     A test group of a package: `of` passes the complementary `-test.skip`, so a test added later
@@ -159,8 +157,9 @@ def go_test_part(name, of, args, data = None, tools = [], cacheable = False, **k
 
     The part inherits `of`'s env, env_inherit, x_defs, gc_goopts, size, timeout and tags (but
     daily-compare) unless it gives its own. When data is omitted, it takes the data of `of`'s
-    go_test; explicit data replaces it, with all_files and //:bazel_pins added. Tools are per
-    target: a part that names tools is a with_tools_test, as a go_test that names them is."""
+    go_test; explicit data replaces it, with all_files and //:bazel_pins added. Tools and
+    race_memory_limit_kb are explicit per-target options: either selects with_tools_test.
+    The part does not inherit the limit or `race`, and the limit does not enable the race detector."""
     base, base_tags = _part_base(name, of)
     tags = kwargs.pop("tags", None)
     if tags == None:
@@ -179,8 +178,8 @@ def go_test_part(name, of, args, data = None, tools = [], cacheable = False, **k
         **kwargs
     )
     part_data = base["data"] if data == None else merge_data(data, [":all_files", "//:bazel_pins"])
-    if tools:
-        _go_test_with_tools(name, part_data, tags, tools, cacheable, common)
+    if tools or race_memory_limit_kb != None:
+        _go_test_wrapped(name, part_data, tags, tools, race_memory_limit_kb, cacheable, common)
     else:
         _go_test(name = name, data = part_data, tags = test_tags(tags, cacheable = cacheable), **common)
 

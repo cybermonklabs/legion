@@ -1338,7 +1338,6 @@ exports_files(
         "postgres-roundtrips.sh",
         "postgres-service-address.sh",
         "postgres-service-settings.sh",
-        "race_memory.py",
         "release-build-legion.sh",
         "release-push.sh",
         "repo-paths.sh",
@@ -1362,6 +1361,11 @@ exports_files(
         "//packages/envoy:__pkg__",
         "//packages/envoy/infra:__pkg__",
     ],
+)
+
+exports_files(
+    ["race_memory.py"],
+    visibility = ["//visibility:public"],
 )
 
 # The library each harness sources, for the harnesses of other directories.

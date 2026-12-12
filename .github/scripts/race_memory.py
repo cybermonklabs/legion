@@ -31,9 +31,9 @@ sets the limit in kB, 8388608 (8 GiB) when it is unset or empty. The command's s
 line by line as UTF-8, a byte that is not UTF-8 read as U+FFFD, so a `go test -json` stream is
 unwrapped back into the test log it carries and the running tests are known; the command's
 stderr is not touched and goes straight to this script's.
-Under Bazel (`--run_under`, envoy-go-race-docs) the command is a rules_go test binary, whose
-wrapper runs the tests with -test.v=test2json and passes their text through unchanged: there the
-running tests are read from its framing lines (framed_event), and every line goes to the log as
+Under Bazel's with_tools_test the command is a rules_go test binary, whose wrapper runs the
+tests with -test.v=test2json and passes their text through unchanged: there the running tests
+are read from its framing lines (framed_event), and every line goes to the log as
 it came. A `go test -json` stream's lines are kept as they arrive in
 $RUNNER_TEMP/go-test-events/race-memory-*.jsonl for the job's artifact, or in a temporary
 file removed on exit. Lines that are not test2json events go only to the log, a rules_go binary's
