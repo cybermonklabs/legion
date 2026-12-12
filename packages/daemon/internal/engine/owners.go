@@ -87,7 +87,8 @@ var (
 )
 
 // NewOwners checks owned against vocabulary, the kind of every fact type there is, and returns the
-// table. Every problem it finds is in the error, each naming its kinds.
+// table. Each input is limited to QueueBound entries. Every problem it finds is in the error, each
+// naming its kinds.
 func NewOwners(vocabulary []Kind, owned []Owned) (*Owners, error) {
 	if len(vocabulary) > QueueBound || len(owned) > QueueBound {
 		return nil, fmt.Errorf("engine: owner vocabulary (%d) or rows (%d) exceed QueueBound %d", len(vocabulary), len(owned), QueueBound)
