@@ -374,6 +374,18 @@ exports_files(
 # keep
 exports_files(
     [
+        "fixtures/dispatch-events/check-state-changed.json",
+    ],
+    visibility = [
+        "//packages/daemon/internal/intake:__pkg__",
+        "//packages/envoy/internal/dispatch/model:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
         "fixtures/subject-project.json",
     ],
     visibility = [
@@ -413,6 +425,18 @@ exports_files(
     ],
     visibility = [
         "//packages/daemon/internal/api:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "src/dispatch-api-issues.ts",
+    ],
+    visibility = [
+        "//packages/envoy/cicase:__pkg__",
+        "//packages/envoy/internal/dispatch/model:__pkg__",
     ],
 )
 

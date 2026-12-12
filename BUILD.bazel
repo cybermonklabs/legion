@@ -839,6 +839,7 @@ filegroup(
         "//packages/envoy-client:all_files",
         "//packages/envoy/agentloop:all_files",
         "//packages/envoy/awsbody:all_files",
+        "//packages/envoy/cicase:all_files",
         "//packages/envoy/cievidence:all_files",
         "//packages/envoy/cievidence/kvask:all_files",
         "//packages/envoy/cipheraddr:all_files",

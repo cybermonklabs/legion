@@ -198,6 +198,52 @@
       ]
     },
     {
+      "name": "daemon-go-check-states",
+      "architecture": "x86-64",
+      "execution": "bazel",
+      "command": "test",
+      "flags": ["--test_timeout=300", "--test_env=LEGION_RUN_FUZZ_ITERS"],
+      "whole_once_selected": true,
+      "executor": {
+        "workflow": ".github/workflows/ci-job-daemon-go.yaml",
+        "job": "daemon-go-check-states",
+        "matrix": [{}],
+        "deadline_minutes": 40,
+        "runner": "ubuntu-24.04"
+      },
+      "pattern_sets": [
+        {
+          "from": "daemon-go/check-states",
+          "patterns": ["//packages/daemon/internal/record:record_check_states_test"]
+        }
+      ]
+    },
+    {
+      "name": "daemon-go-check-states-race",
+      "architecture": "x86-64",
+      "execution": "bazel",
+      "command": "test",
+      "startup_flags": ["--host_jvm_args=-Xmx1g"],
+      "flags": ["--config=race", "--test_timeout=900", "--test_env=LEGION_KEPT_PROPERTY_RUNS"],
+      "whole_once_selected": true,
+      "executor": {
+        "workflow": ".github/workflows/ci-job-daemon-go.yaml",
+        "job": "daemon-go-check-states",
+        "matrix": [{}],
+        "deadline_minutes": 40,
+        "runner": "ubuntu-24.04"
+      },
+      "pattern_sets": [
+        {
+          "from": "daemon-go/check-states-race",
+          "patterns": [
+            "//packages/daemon/internal/intake:intake_check_states_test",
+            "//packages/daemon/internal/daemon:daemon_check_states_test"
+          ]
+        }
+      ]
+    },
+    {
       "name": "daemon-go-legs",
       "architecture": "x86-64",
       "execution": "bazel",
@@ -232,6 +278,7 @@
             "-//packages/daemon/internal/supervise:supervise_table_pins_test",
             "-//packages/daemon/internal/api:api_census_test",
             "-//packages/daemon/internal/api:api_merge_order_test",
+            "-//packages/daemon/internal/record:record_check_states_test",
             "-//packages/daemon:all",
             "//.github/ci/jobs:daemon-go_steps"
           ]
@@ -1026,6 +1073,32 @@
             "//packages/envoy/internal/dispatch/api:api_alone_test",
             "//packages/envoy/internal/dispatch/docs:docs_alone_test",
             "//packages/envoy/internal/topology/realhub:realhub_test"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "envoy-go-check-states",
+      "architecture": "arm64",
+      "execution": "bazel",
+      "command": "test",
+      "flags": ["--test_timeout=300", "--test_env=DISPATCH_XID_REQUIRE_GAP_JUDGMENT=1"],
+      "run_under": ".github/scripts/go-cpu-exec.py",
+      "whole_once_selected": true,
+      "executor": {
+        "workflow": ".github/workflows/ci-job-envoy-go.yaml",
+        "job": "envoy-go-check-states",
+        "matrix": [{}],
+        "deadline_minutes": 22,
+        "runner": "ubuntu-24.04-arm"
+      },
+      "pattern_sets": [
+        {
+          "from": "envoy-go/check-states",
+          "patterns": [
+            "//packages/envoy/cicase:cicase_check_states_test",
+            "//packages/envoy/internal/dispatch/model:model_check_states_test",
+            "//packages/envoy/internal/dispatch/mergewindow:mergewindow_check_states_test"
           ]
         }
       ]

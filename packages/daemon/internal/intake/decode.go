@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/cicase"
 	"github.com/sjawhar/envoy/subjectforms"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -572,13 +573,15 @@ func isIssueEvent(typ string) bool {
 // dispatchFactTypes is every type of Dispatch event that decodeDispatchEvent can decode to a fact:
 // the issue events (issueEventTypes), a document's reviews, versions and digests, an ask's open,
 // close, hand-back and edit, a comment on an ask, an issue's claim and release, and a change of
-// what Dispatch computes for an issue's checks: a result's record and retraction, a pull request
-// reaching the issue or leaving it, and a deploy. An event of any other type is no fact.
+// what Dispatch computes for an issue's checks: a check's state at a head, a result's record and
+// retraction, a pull request reaching the issue or leaving it, and a deploy. An event of any other
+// type is no fact.
 var dispatchFactTypes = slices.Concat(issueEventTypes, []string{
 	"artifact.approved", "artifact.changes_requested", "artifact.version", "artifact.digest",
 	"ask.opened", "ask.answered", "ask.resolved", "ask.handed_back", "ask.edited",
 	"comment.created", "comment.answered",
 	"issue.claimed", "issue.released",
+	"check.state_changed",
 	"result.recorded", "result.retracted", "issue.pull_request_attribution_changed", "deploy.recorded",
 })
 
@@ -877,6 +880,8 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			return nil, nil
 		}
 		return DispatchClaim{Key: event.IssueKey, Seq: event.Seq, ClaimedBy: holder}, nil
+	case "check.state_changed":
+		return decodeCheckState(event)
 	case "result.recorded", "result.retracted":
 		// A result's events are appended on the issue whose Verification document holds the check
 		// (the event's issue_key), whichever issue the result was recorded on, which the payload's
@@ -919,6 +924,62 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 	default:
 		return nil, nil
 	}
+}
+
+// commitHead is the shape of a head a check.state_changed names: a full Git commit id, 40
+// lowercase hex digits, as Dispatch stores a pull request's head.
+var commitHead = regexp.MustCompile(`^[0-9a-f]{40}$`)
+
+// decodeCheckState decodes a check.state_changed of the issue it is appended on (Dispatch's
+// model.CheckStateChangedEventPayload) into the fact the workflow keeps as the newest state of a
+// check at a head, and moves nothing by. A payload of another issue, with no repository, a head
+// that is no full commit id, a state outside `yes`, `no` and `unknown`, a CI case outside the
+// closed list (cicase.Known), a check with no state or a state of no check cannot be kept as a
+// state, so each is an error and the consumer terminates the event as poison: a fact the workflow
+// cannot read must not pass in silence, as a nil fact would.
+func decodeCheckState(event dispatchEvent) (Fact, error) {
+	var payload struct {
+		Issue  string   `json:"issue"`
+		Repo   string   `json:"repo"`
+		Head   string   `json:"head"`
+		Checks []string `json:"checks"`
+		Check  *string  `json:"check"`
+		State  *string  `json:"state"`
+		Reason string   `json:"reason"`
+		Roles  []string `json:"roles"`
+		CICase string   `json:"ci_case"`
+	}
+	if err := json.Unmarshal(event.Payload, &payload); err != nil {
+		return nil, fmt.Errorf("decode Dispatch check.state_changed payload: %w", err)
+	}
+	switch {
+	case payload.Issue != event.IssueKey:
+		return nil, fmt.Errorf("Dispatch check.state_changed payload issue %q disagrees with event issue_key %s", payload.Issue, event.IssueKey)
+	case payload.Repo == "":
+		return nil, fmt.Errorf("Dispatch check.state_changed payload has no repo")
+	case !commitHead.MatchString(payload.Head):
+		return nil, fmt.Errorf("Dispatch check.state_changed payload head %q is not 40 lowercase hex digits", payload.Head)
+	case !cicase.Known(payload.CICase):
+		return nil, fmt.Errorf("Dispatch check.state_changed payload ci_case %q is no case the event's schema accepts", payload.CICase)
+	}
+	fact := DispatchCheckState{Key: event.IssueKey, Mark: event.mark(), Repo: payload.Repo, Head: payload.Head,
+		Checks: payload.Checks, Reason: payload.Reason, Roles: payload.Roles, CICase: payload.CICase}
+	if payload.Check == nil {
+		if payload.State != nil {
+			return nil, fmt.Errorf("Dispatch check.state_changed payload has state %q of no check", *payload.State)
+		}
+		return fact, nil
+	}
+	if payload.State == nil {
+		return nil, fmt.Errorf("Dispatch check.state_changed payload has no state of check %q", *payload.Check)
+	}
+	switch *payload.State {
+	case "yes", "no", "unknown":
+	default:
+		return nil, fmt.Errorf("Dispatch check.state_changed payload state %q is not yes, no or unknown", *payload.State)
+	}
+	fact.Check, fact.State = *payload.Check, *payload.State
+	return fact, nil
 }
 
 // issueEventClaim reads an issue event's claim, `<kind>:<id>`, "" for null, and whether the event

@@ -81,10 +81,12 @@ const (
 	// connect_timeout in the DSN, pgxpool bounds a connection it opens at two minutes, so without
 	// this bound a connection the database takes and never answers would hold the attempt that long.
 	storeOpenAttempt = 10 * time.Second
-	// catchUpAttemptBound bounds one attempt of the boot's catch-up of the roots that run or wait on
-	// a person. Each root has bootTimeout of its own and the roots finished survive a retry.
-	// This bound is no budget for the work, only the end of an attempt that would otherwise never
-	// return; catchUpAttempt classifies that end.
+	// catchUpAttemptBound bounds one attempt of each of the boot's catch-ups, of the roots that run
+	// or wait on a person and of check states. Each root, and each page of an issue's log the
+	// catch-up of check states reads, has bootTimeout of its own, and what finished survives a
+	// retry, so this bound is no budget for the work, only the end of an attempt that would
+	// otherwise never return. catchUpAttempt and checkStatesAttempt classify that end for each
+	// catch-up (catchUpAttemptOf).
 	catchUpAttemptBound = time.Hour
 	// stopBudget bounds how long the daemon's stop waits for its own work, from the moment the stop
 	// begins (supervision.halt: at the signal, at serve's end, or when supervision fails to start,
@@ -233,6 +235,12 @@ type overrides struct {
 	// zero is the production catchUpRetryDelay. A whole-daemon test whose Dispatch stand-in refuses
 	// the catch-up's reads shortens it, so each of its boots does not wait out two seconds a read.
 	catchUpRetry time.Duration
+	// catchUpRootTimeout bounds each attempt of a boot catch-up of one root, or of one page of an
+	// issue's event log the catch-up of check states reads (workflowRuntime.catchUpRootTimeout);
+	// zero is the production bootTimeout. A whole-daemon test whose Dispatch stand-in holds such a
+	// read until its deadline passes, as a page Dispatch does not serve in time, shortens it, so
+	// each hold costs its boot seconds rather than bootTimeout's 30 s.
+	catchUpRootTimeout time.Duration
 	// catchUpAttemptBound bounds one boot catch-up attempt; zero is the production
 	// catchUpAttemptBound. A whole-daemon test shortens it to observe the readiness retry without
 	// waiting an hour.
@@ -710,7 +718,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		if o.owedPasses != nil {
 			o.owedPasses(workflow.owedPasses)
 		}
-		workflow.catchUpRetryDelay = o.catchUpRetry
+		workflow.catchUpRetryDelay, workflow.catchUpRootTimeout = o.catchUpRetry, o.catchUpRootTimeout
 		workflow.controllerTicks = o.controllerTicks
 		// The reads of the agents' totals before a fact that can start or end a step run on their
 		// own clock, and a test's seams see them and each confirmation of a task. Nothing applies a
@@ -982,6 +990,24 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			}
 			err = bootprobe.Run(probing, "catch up the roots that run or wait on a person", readinessRetry, log,
 				readinessAttempt(workflow.catchUpAttempt(probing), bound, dispatch.Unreachable))
+		}
+		// The catch-up of check states is a probe of its own after it: it reads the event log of
+		// every issue the workflow records that is not done and does not linger, after the issue's
+		// cursor, a page at a time, and applies the check.state_changed events it finds
+		// (catchUpCheckStates), so the daemon holds a state Dispatch published while it was down. It
+		// bounds each page by bootTimeout and keeps across retries how far it read each issue, so a
+		// retry reads on from the page it stopped at. checkStatesAttempt classifies the attempt's own
+		// bound, as catchUpAttempt does the roots' one. It runs before the durable consumers start, as
+		// the roots' catch-up does: they exist from before the listing, so a state event Dispatch
+		// publishes while this reads is theirs to deliver after it, and an event both apply changes
+		// nothing the second time.
+		if err == nil {
+			bound := o.catchUpAttemptBound
+			if bound == 0 {
+				bound = catchUpAttemptBound
+			}
+			err = bootprobe.Run(probing, "catch up the check states the daemon missed", readinessRetry, log,
+				readinessAttempt(workflow.checkStatesAttempt(probing), bound, dispatch.Unreachable))
 		}
 		// The repair of the mergers the `awaiting_merge` cutover left stopped is a boot step of its
 		// own (repairCutoverMergers): after the listing's reconcile,

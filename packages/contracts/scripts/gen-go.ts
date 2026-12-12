@@ -11,6 +11,8 @@ import {
 } from "../src/agent-stream";
 import {
   BROKER_REQUEST_REASON_MAX,
+  CHECK_CI_CASES_ENDED,
+  CHECK_CI_CASES_NOT_ENDED,
   DASHBOARD_ENTRY_CHUNK_PATTERN,
   DEFAULT_ISSUE_PAGE_LIMIT,
   DEFAULT_THREAD_PAGE_LIMIT,
@@ -365,6 +367,17 @@ const legionStateSubjectText = goConcat(
   splitAtSentinels(legionStateSubject(projectSentinel), projectSentinel),
   ["token"]
 );
+
+// job_recorded is the one case of CHECK_CI_CASES_ENDED that is no conclusion GitHub writes, so it
+// is the one ended case Go takes from the list: Go reads the ended conclusions from cievidence's
+// table (Conclusion.Ended), the one list of GitHub's conclusions in the Envoy module. A list that
+// loses it stops the generator here rather than generating Go whose ended cases miss it.
+const checkCICaseJobRecorded = CHECK_CI_CASES_ENDED.find((ciCase) => ciCase === "job_recorded");
+if (checkCICaseJobRecorded === undefined) {
+  throw new Error(
+    "CHECK_CI_CASES_ENDED holds no job_recorded: the generator writes it into Go as CheckCICaseJobRecorded"
+  );
+}
 
 const keep = `func ValidateWire(raw []byte) error {
 	var fields map[string]json.RawMessage
@@ -778,6 +791,21 @@ const DispatchEventBodyMax = ${DISPATCH_EVENT_BODY_MAX}
 // fill's inventory test (internal/dispatch/textversions) does, learns of a new type from it.
 var DispatchEventTypes = []string{
 ${DISPATCH_EVENT_TYPES.map((type) => `\t${JSON.stringify(type)},`).join("\n")}
+}
+
+// CheckCICaseJobRecorded and CheckCICasesNotEnded are the cases a check.state_changed of a check a
+// CI job runs may name in ci_case that are no conclusion GitHub writes. CheckCICaseJobRecorded is
+// the one such case where the job ended at the head: a run beside which the job recorded a result
+// of its own for the check. The other cases where it ended are the conclusions GitHub writes,
+// which are cievidence's (Conclusion.Ended), so its table stays the one list of them.
+// CheckCICasesNotEnded are the cases where the job has not ended at the head, or its end could not
+// be read. Generated from CHECK_CI_CASES_ENDED and CHECK_CI_CASES_NOT_ENDED in packages/contracts,
+// the lists the event's schema closes ci_case to; github.com/sjawhar/envoy/cicase says which list
+// a case is of.
+const CheckCICaseJobRecorded = ${JSON.stringify(checkCICaseJobRecorded)}
+
+var CheckCICasesNotEnded = []string{
+${CHECK_CI_CASES_NOT_ENDED.map((ciCase) => `\t${JSON.stringify(ciCase)},`).join("\n")}
 }
 
 // DispatchSignInScopes are the Dispatch scopes a person may approve for a Dispatch sign-in, in the

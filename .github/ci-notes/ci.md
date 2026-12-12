@@ -62,6 +62,18 @@ wrong-head, wrong-run or missing-group manifest fails, as does an invalid or fut
 A failed-only rerun may consume a retained plan from an earlier attempt of the same run; the action never reconstructs
 targets from workflow declarations or treats a missing plan as an empty pass.
 
+The configurations marked `whole_once_selected` are selected by executor job, the workflow and job that run them, not one by one.
+Reach selects such a configuration as it selects any other: a reached label of it survives the leg filters, or a missing base, a changed workflow or a reached `_steps` target runs it whole.
+Once reach selects one of them, every `whole_once_selected` configuration of the same executor job runs whole: every leg takes its whole share of the configuration's labels, not the reached subset.
+When reach selects none of them, none of them runs.
+A configuration not so marked keeps its own selection even in the same executor job, and no configuration of another executor job selects a marked one.
+A query that yields a configuration no labels fails planning, as for every configuration.
+The fixed-name proof jobs `daemon-go (check states)` and `envoy-go (check states)` run such units.
+A check's `ci_check` reads the job's check run under one name at every head, and a selected job runs every target its units declare.
+Each job tests its units' presence in `bazel_units` as every modelled sub-job does, and `daemon-go (check states)` carries its caller's fail-open term.
+A change that reaches either of that job's two units runs both, in its plain step and its race step.
+Each job's note explains its bundle: [ci-job-daemon-go.md](ci-job-daemon-go.md#why-the-check-states-tests-run-in-a-job-of-their-own) and [ci-job-envoy-go.md](ci-job-envoy-go.md#why-the-check-states-tests-run-in-a-job-of-their-own).
+
 `ci_ok_classes.native_fallbacks` identifies native callers whose outputs do not read their own
 `steps.select.outputs.<output>` value. Graph checks retain the native callers' prepared step-input
 declarations, while the coverage tool inventories their actual native commands.
@@ -2477,8 +2489,10 @@ The remaining runner shapes are:
   `pg_stat_statements` priorities tests over its corpus of production's counts on a second
   Postgres started on port 5433);
   `envoy-go-skips`, the skip counter's own test, the store-form counts, dispatch-route-adopt's
-  tests and the five tagged vets; and
+  tests and the five tagged vets;
   `envoy-go-natslive`, the container-backed matrix, the integration suite and the callout check;
+  and `envoy-go-check-states`, the fixed-name proof bundle, which runs whole once reach selects it
+  ([ci-job-envoy-go.md](ci-job-envoy-go.md#why-the-check-states-tests-run-in-a-job-of-their-own));
 - `envoy-go-race`'s four units: under `--config=race`, `envoy-go-race/listener[2]`, `cmd/listener`
   split into two groups (`packages/envoy/cmd/listener/test_groups.bzl`), the `go_test_part`
   `listener_group1_test` and the package's own `listener_test`, which skips that group,
@@ -2732,9 +2746,9 @@ runs, the package, the wall seconds and the user and system CPU seconds, so that
 split by package and compared across the runners of one label, whose CPUs differ.
 
 The unit legs run native `go test`, whose `GOFLAGS=-exec=...` sends each test binary through the wrapper.
-The other four jobs run their tests under `bazel test`, so `GOFLAGS=-exec=...` reaches no test binary of those steps.
-Each `.github/actions/bazel-test` step names `.github/scripts/go-cpu-exec.py` in
-its `go-cpu-exec` input, and Bazel runs every test of that step under it
+The other five jobs run their tests under `bazel test`, so `GOFLAGS=-exec=...` reaches no test binary of those steps.
+Each of their configurations in `.github/ci/configurations.json` names `.github/scripts/go-cpu-exec.py`
+as its `run_under`, and Bazel runs every test of that group under it
 (`--run_under=<wrapper> --bazel`).
 In that form the wrapper writes a row for each `rules_go` test executable alone, naming the
 package of the target Bazel runs as its cwd and `go test`'s name for that package's binary, so the
@@ -2744,7 +2758,7 @@ The rows go to `$RUNNER_TEMP/go-test-events/cpu/` through `GO_CPU_DIR`, which a
 sandboxed test may write (`--sandbox_writable_path`), and "Upload the go test events" carries
 them.
 The same action reads the `test.log` of each Go test result Bazel executed, written under `-test.v=test2json`, with `go tool test2json -t`.
-It writes one `*.jsonl` per executed result under `$RUNNER_TEMP/go-test-events/`, whether or not `go-cpu-exec` is set, and none for a result it reused.
+It writes one `*.jsonl` per executed result under `$RUNNER_TEMP/go-test-events/`, whether or not the configuration sets `run_under`, and none for a result it reused.
 Each test's `Elapsed` comes from its own result line.
 The package's terminal `Elapsed` is the BEP result's `testAttemptDurationMillis` divided by 1000.
 The events carry no `Time`, so `go_cpu_record.py` still takes each Bazel invocation's window from the binary's CPU rows (`bazel_window`).

@@ -667,6 +667,53 @@ class RetainedStepGates(unittest.TestCase):
                                        "    if: github.event_name != 'pull_request' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['race-daemon'] != null")
         self.assertIsNone(self.daemon_go(no_race_term, "merge_group", changes_input("failure"))["daemon-go-race-legs"])
 
+    def check_states(self, document, job, event, changes):
+        """None when the job skips, else whether each of its bazel-test steps runs, in order."""
+        ctx = called_context(event, {"ci-ok-changes": changes})
+        body = document["jobs"][job]
+        if not runs(body, Evaluator(ctx), job):
+            return None
+        return tuple(runs(step, Evaluator(ctx), step["name"])
+                     for step in body["steps"] if step.get("uses") == "./.github/actions/bazel-test")
+
+    def test_check_state_jobs_run_on_their_own_units(self):
+        # The catalog runs each check-state unit whole once selected (whole_once_selected); its job
+        # and steps run on the units the answer lists, as every modelled sub-job does, and no other
+        # unit of the caller starts them.
+        daemon = yaml.safe_load(workflow_text("ci-job-daemon-go.yaml"))
+        for event, changes, expected in (
+                ("merge_group", changes_input("failure"), (True, True)),
+                ("merge_group", changes_input("success", {}), None),
+                ("merge_group", changes_input("success", {"daemon-go": {"legs": [1, 2, 3], "race": [1]}}), None),
+                ("merge_group", changes_input("success", {"daemon-go": {"check-states": [1]}}), (True, False)),
+                ("merge_group", changes_input("success", {"daemon-go": {"check-states-race": [1]}}), (False, True)),
+                ("merge_group", changes_input("success", {"daemon-go": {"check-states": [1], "check-states-race": [1]}}),
+                 (True, True)),
+                # No pull-request hold: a pull request runs the units its answer lists.
+                ("pull_request", changes_input("success", {"daemon-go": {"check-states-race": [1]}}), (False, True)),
+        ):
+            with self.subTest(job="daemon-go-check-states", event=event, changes=changes):
+                self.assertEqual(self.check_states(daemon, "daemon-go-check-states", event, changes), expected)
+        envoy = yaml.safe_load(workflow_text("ci-job-envoy-go.yaml"))
+        for event, changes, expected in (
+                ("merge_group", changes_input("success", {}), None),
+                ("merge_group", changes_input("success", {"envoy-go": {"skips": [1], "natslive": [1]}}), None),
+                ("merge_group", changes_input("success", {"envoy-go": {"check-states": [1]}}), (True,)),
+                ("pull_request", changes_input("success", {"envoy-go": {"check-states": [1]}}), (True,)),
+        ):
+            with self.subTest(job="envoy-go-check-states", event=event, changes=changes):
+                self.assertEqual(self.check_states(envoy, "envoy-go-check-states", event, changes), expected)
+        # Broken copies: the daemon job without its fail-open term skips when changes failed, and the
+        # envoy job without its unit test runs on an answer that lists no unit of it.
+        no_term = broken_workflow("ci-job-daemon-go.yaml",
+                                  "    name: daemon-go (check states)\n    if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || ",
+                                  "    name: daemon-go (check states)\n    if: ")
+        self.assertIsNone(self.check_states(no_term, "daemon-go-check-states", "merge_group", changes_input("failure")))
+        no_unit = broken_workflow("ci-job-envoy-go.yaml",
+                                  "    name: envoy-go (check states)\n    if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['check-states'] != null\n",
+                                  "    name: envoy-go (check states)\n")
+        self.assertEqual(self.check_states(no_unit, "envoy-go-check-states", "merge_group", changes_input("success", {})), (True,))
+
     def test_fail_open_text_checks_sub_job(self):
         document = yaml.safe_load(workflow_text("ci-job-text-checks.yaml"))
         job = document["jobs"]["text-checks"]

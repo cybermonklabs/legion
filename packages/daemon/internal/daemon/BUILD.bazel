@@ -14,6 +14,7 @@ go_library(
         "bootreads.go",
         "capabilities.go",
         "catch_up_pacing.go",
+        "check_states_catchup.go",
         "claim_release.go",
         "conflict_confirm.go",
         "conflict_notice.go",
@@ -320,6 +321,7 @@ go_test(
         "catch_up_settling_test.go",
         "catchup_duplicate_bus_test.go",
         "changes_request_delivery_test.go",
+        "check_states_catchup_test.go",
         "check_wake_test.go",
         "child_adoption_live_test.go",
         "child_architect_backlog_test.go",
@@ -1150,6 +1152,21 @@ go_test_part(
     args = [
         "-test.run",
         anchored(GROUPS[1]),
+    ],
+)
+
+# The check-states job's race unit (daemon-go/check-states-race): the two catch-up tests a check
+# names that job for, under one name at every head. daemon_group2_test runs them too.
+# keep
+go_test_part(
+    name = "daemon_check_states_test",
+    of = "daemon_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestTheBootCatchUpTakesTheStateEventsTheDaemonMissed",
+            "TestTheCheckStatesCatchUpResumesPageByPage",
+        ]),
     ],
 )
 

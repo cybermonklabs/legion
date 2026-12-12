@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 go_library(
     name = "intake",
@@ -40,6 +40,7 @@ go_library(
         "//packages/daemon/internal/store",
         "//packages/daemon/internal/store/storetext",
         "//packages/daemon/internal/supervise",
+        "//packages/envoy/cicase",
         "//packages/envoy/natsversion",
         "//packages/envoy/steprecord",
         "//packages/envoy/subjectforms",
@@ -63,6 +64,7 @@ go_test(
         "commit_outcome_test.go",
         "consumer_lag_test.go",
         "cutcontext_test.go",
+        "decode_check_state_test.go",
         "decode_merged_test.go",
         "decode_result_test.go",
         "dedupe_test.go",
@@ -129,6 +131,7 @@ go_test(
         "//packages/contracts:files_fixtures_github_envelopes_any",  # keep
         "//packages/contracts:files_fixtures_hash_gate_all",  # keep
         "//packages/contracts:fixtures/approval-readers/events.json",  # keep
+        "//packages/contracts:fixtures/dispatch-events/check-state-changed.json",  # keep
         "//packages/daemon/internal/dispatch:files_testdata_resolved_any",  # keep
         "//packages/daemon/internal/dispatch:testdata/reviews/prekind-artifact.json",  # keep
         "//packages/envoy:dispatch_listener_go_srcs",  # keep
@@ -177,6 +180,18 @@ go_test(
         "@com_github_nats_io_nats_go//jetstream",
         "@org_golang_google_api//option",
         "@org_golang_x_sync//errgroup",
+    ],
+)
+
+# The check-states job's race unit (daemon-go/check-states-race): the decode test a check names
+# that job for, under one name at every head. intake_test runs it too.
+# keep
+go_test_part(
+    name = "intake_check_states_test",
+    of = "intake_test",
+    args = [
+        "-test.run",
+        anchored(["TestTheIntakeDecodesACheckStateChangedEvent"]),
     ],
 )
 

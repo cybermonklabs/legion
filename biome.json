@@ -14,6 +14,7 @@
       "!!packages/contracts/fixtures/classification",
       "!!packages/contracts/fixtures/daemon-api",
       "!!packages/contracts/fixtures/daemon-notice",
+      "!!packages/contracts/fixtures/dispatch-events",
       "!!packages/contracts/fixtures/dispatch-results",
       "!!packages/contracts/fixtures/hash-gate",
       "!!packages/contracts/fixtures/historical-tree",

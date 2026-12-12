@@ -172,3 +172,34 @@ later without a hand edit:
 To rebalance, move test names between groups in `packages/daemon/internal/daemon/test_groups.bzl`
 based on each target's test times in the `bazel-bep-daemon-go-*` artifacts' `test.xml` and
 `test.log` files (each Go test runs with `-test.v=test2json` under `--config=ci`).
+
+## Why the check-states tests run in a job of their own
+
+A Verification check can name a CI job through `ci_check`.
+Its proof is that job's check run at the current head.
+The ordinary legs divide reached targets, so their names do not identify one stable bundle of tests.
+
+`daemon-go-check-states`, named `daemon-go (check states)`, runs these `go_test_part` targets on one runner:
+
+- `daemon-go/check-states` runs `//packages/daemon/internal/record:record_check_states_test` under the plain legs' flags.
+  Its anchored test is `TestTheDaemonKeepsTheNewestStateOfEachCheckAtEachHead`.
+- `daemon-go/check-states-race` runs under `--config=race`, as the ordinary race legs do.
+  `//packages/daemon/internal/intake:intake_check_states_test` runs `TestTheIntakeDecodesACheckStateChangedEvent`.
+  `//packages/daemon/internal/daemon:daemon_check_states_test` runs `TestTheBootCatchUpTakesTheStateEventsTheDaemonMissed` and `TestTheCheckStatesCatchUpResumesPageByPage`.
+
+These parts remove no test from the ordinary package targets.
+`record_test`, `intake_test` and `daemon_group2_test` still run them.
+The plain legs subtract the record part from their patterns.
+They already subtract the intake and daemon packages, and the race units name their own targets.
+Each target therefore belongs to one unit.
+
+The graph, fail-open term and lane terms still select the outer `daemon-go` caller in `.github/workflows/ci.yaml`.
+Inside it, the job runs when `bazel_units` lists either of its units, or when `changes` did not succeed, as every sub-job of the file does.
+Each proof step tests its own unit the same way.
+`.github/ci/configurations.json` marks both units `whole_once_selected`, and both run in this one executor job.
+Reach selects each of them as it selects any unit, and the plan then selects them together: once reach selects either unit, both run every target they declare, not the reached subset.
+A change that reaches one unit alone therefore runs both steps, the plain step and the race step.
+A head that reaches neither unit skips the job.
+A skipped job or a pass at an earlier head proves nothing at the current head.
+The job always prepares the Postgres ceiling, tmux, jj, Oh My Pi and NATS images that its daemon boot tests need.
+
