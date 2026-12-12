@@ -241,13 +241,13 @@ func TestACountingHandleCountsEachSendOfAnUpdateNoStreamTook(t *testing.T) {
 
 // A write or delete through a counting handle whose context ended before its first send sends
 // nothing, since nats.go answers the context's end before it publishes (nats.go v1.55.0
-// jetstream/publish.go:281-287), so it counts nothing on the handle's series and leaves the key
-// as it was. Two contexts end so: a caller canceled before the call, and a caller whose deadline
-// is nearer than noStreamMargin, whose first send's context ends at once (writtenWithin). Each of
-// CreateWithin, UpdateWithin, PutWithin and DeleteWithin is driven under both; kvchunk.Write
-// writes and deletes its chunks through CreateWithin and DeleteWithin on the handle it counts
-// through. The same put under a live context counts its one send: the control that the series
-// counts at all.
+// context.go:47-51, reached from jetstream/publish.go:278), so it counts nothing on the handle's
+// series and leaves the key as it was. Two contexts end so: a caller canceled before the call,
+// and a caller whose deadline is nearer than noStreamMargin, whose first send's context ends at
+// once (writtenWithin). Each of CreateWithin, UpdateWithin, PutWithin and DeleteWithin is driven
+// under both; kvchunk.Write writes and deletes its chunks through CreateWithin and DeleteWithin on
+// the handle it counts through. The same put under a live context counts its one send: the control
+// that the series counts at all.
 func TestACountingHandleCountsNoSendItsContextHadEndedFor(t *testing.T) {
 	t.Parallel()
 	base := modernNoStreamBucket(t, "kv_within_counted_ended")

@@ -391,7 +391,7 @@ type Written struct {
 // series of its own: the call sends through kv as it is handed, so each send counts on kv's own
 // series (CountingSends), and none where kv counts none. A Sent holding a nil *metrics.Counter is
 // not nil: it takes the place of kv's series and counts nothing. It is bus.Sent, so one value
-// counts the writes of this package and of bus's own deletes (bus.KeyValue.DeleteAtRead).
+// counts the writes of this package and of bus's own deletes (bus.KeyValue.CountingSends).
 type Sent = bus.Sent
 
 // countingOn is kv counting each send on sent (bus.KeyValue.CountingSends), or kv as it is, still
