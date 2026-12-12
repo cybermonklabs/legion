@@ -1466,6 +1466,29 @@ read_bazel "$work/s-bazel-long-xml"
 check "overlong test.xml path component stays UNKNOWN beside the other target's rows" \
   "$(is "$status:$(unknowns):$(contains "$out" '^{"job_id": 301, "job": "bz / bz", "attempt": 1, "report": "bazel-bep-bz-bz-1 //packages/bz:bun_test", "unknown": "clause 2: it has no report: '):$(contains "$out" Traceback):$(grep -c '"status"' <<<"$out" || true):$(row 'c passes')" '1:1:true:false:1:{"attempt": 1, "file": "scripts/bz/c.test.ts", "job_id": 301, "line": 2, "report": "bazel-bep-bz-bz-1 //scripts/bz:bun_test", "status": "pass"}')"
 
+echo "case: a test.xml of the longest name the filesystem allows, whose -t pattern name is longer, stays UNKNOWN"
+# A report's name can be the longest the filesystem allows: the report exists and parses, and the
+# lookup of its -t pattern file beside it, whose name is longer than that limit, raises. That stays
+# an unknown line of that result, and the reader still prints the rows of the leg's other target.
+longest_name="$(printf 'a%.0s' $(seq 251)).xml"
+bazel_store "$work/s-bazel-long-name" //packages/bz:bun_test=FAILED //scripts/bz:bun_test=PASSED
+mv "$work/s-bazel-long-name/$bz_xml" "$work/s-bazel-long-name/${bz_xml%/*}/$longest_name"
+"$python" - "$work/s-bazel-long-name/bazel-bep-bz-bz-1/bep.json" "$longest_name" <<'EOF'
+import json, sys
+bep, name = sys.argv[1:]
+lines = [json.loads(line) for line in open(bep)]
+for event in lines:
+    if event["id"].get("testResult", {}).get("label") == "//packages/bz:bun_test":
+        for output in event["testResult"]["testActionOutput"]:
+            if output["name"] == "test.xml":
+                output["uri"] = output["uri"].replace("/testlogs/packages/bz/bun_test/test.xml",
+                                                      f"/testlogs/packages/bz/bun_test/{name}")
+open(bep, "w").writelines(json.dumps(event) + "\n" for event in lines)
+EOF
+read_bazel "$work/s-bazel-long-name"
+check "a report of the longest name, whose -t pattern lookup fails, stays UNKNOWN beside the other target's rows" \
+  "$(is "$status:$(unknowns):$(contains "$out" '^{"job_id": 301, "job": "bz / bz", "attempt": 1, "report": "bazel-bep-bz-bz-1 //packages/bz:bun_test", "unknown": "clause 2: its -t pattern a\{251\}\.xml\.t cannot be looked up: '):$(contains "$out" Traceback):$(grep -c '"status"' <<<"$out" || true):$(row 'c passes')" '1:1:true:false:1:{"attempt": 1, "file": "scripts/bz/c.test.ts", "job_id": 301, "line": 2, "report": "bazel-bep-bz-bz-1 //scripts/bz:bun_test", "status": "pass"}')"
+
 echo "case: valid root and ordinary package labels still read real Bun reports"
 printf 'bun_test(name = "bun_test")\n' > "$ws/BUILD.bazel"
 bazel_store "$work/s-package-root" //scripts/bz:bun_test=PASSED
