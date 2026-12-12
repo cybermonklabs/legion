@@ -23,8 +23,8 @@ description: >-
   builds and sandboxed test results have matching inputs; external tests always execute.
   It also exports versioned input identities: LEGION_RUNNER_TOOLS hashes the actual
   runner executables, their loader-resolved libraries, Git helpers and templates,
-  and named compiler support files; LEGION_SERVICE_IMAGES and LEGION_SERVICE_SETTINGS start empty and
-  bazel-test replaces them with the effective services of its caller. Connection
+  and named compiler support files; LEGION_SERVICE_IMAGES and LEGION_SERVICE_SETTINGS hold the
+  identities of no services, since no step yet reads a job's own services. Connection
   addresses never identify a service, and these keys grant no cache eligibility.
 
   In a job that builds or tests (neither `restore-cache` nor `restore-disk-cache` is 'false'), it
@@ -70,7 +70,7 @@ inputs:
     default: ""
   bazel-diff:
     description: >-
-      'true' to install bazel-diff on PATH as well, for bazel/affected.sh.
+      'true' to install bazel-diff on PATH as well, for tools/bazelci/cmd/bazel-shards.
     required: false
     default: "false"
   export-go-env:
@@ -306,8 +306,8 @@ runs:
         echo "use=true" >> "$GITHUB_OUTPUT"
 
     # The runner and empty service identities: //tools/bazelci/cmd/runtime-inputs, built once with
-    # Bazel's pinned Go SDK after the caches above, so a job needs no host Go. bazel-test calls the
-    # copied binary for the service identities. A query-only job runs no test and skips it.
+    # Bazel's pinned Go SDK after the caches above, so a job needs no host Go. A query-only job runs
+    # no test and skips it.
     # why: .github/ci-notes/ci-caches.md#test-result-inputs-and-execution-evidence
     - name: Record runner and service input identities
       if: inputs.restore-cache != 'false' && inputs.restore-disk-cache != 'false'

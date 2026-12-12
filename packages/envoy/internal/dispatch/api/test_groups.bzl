@@ -774,7 +774,6 @@ GROUPS = [
         "TestSearchAnswersKeywordOnlyWithNoEmbedderConfigured",
         "TestSearchAnswersTheIssueAKeyNamesWhenItsWordsMatchNothing",
         "TestSearchAskBlockOptionDescription",
-        "TestSearchBroadensToTheRarestWordsNotTheFirstOnes",
         "TestSearchByKindRanksAndCountsThatKindAlone",
         "TestSearchCoverageCountsItemsWithNoRowAsLacking",
         "TestSearchCoverageNamesNoKindTwice",
@@ -1067,6 +1066,8 @@ GROUPS = [
         "TestAParentInAnotherProjectPassesOnNoAssignee",
         "TestAParentsResultsStandAtItsHeadThoughAChildRecordedOnTheSameCheck",
         "TestAParkedLanesTimerStartsOnceNoGoroutineServesIt",
+        # In group 2: the leg of ci-job-envoy-go-race-api.yaml whose targets hold api_group2_test
+        # alone installs the PostgreSQL 18 client this restore test runs.
         "TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce",
         "TestAPassKeepsItsChecksWordsAcrossAnotherRenderersSpelling",
         "TestAPatchThatWaitedNeverMovesUpdatedAtBackward",
@@ -1680,8 +1681,6 @@ GROUPS = [
         "TestSearchAnswersHowItReadTheWordsAndWhatItNarrowed",
         "TestSearchAnswersKeywordOnlyWhenTheEmbedderFails",
         "TestSearchAskHitsCarryTheirAnswerState",
-        "TestSearchBroadensAQuestionThatAnswersNothing",
-        "TestSearchBroadensOnlyTheQueryNoItemAnswers",
         "TestSearchByKindKeepsTheProjectLimitAndOffsetRules",
         "TestSearchByTwoKindsRanksBothAndNoOther",
         "TestSearchCoverageAuthentication",

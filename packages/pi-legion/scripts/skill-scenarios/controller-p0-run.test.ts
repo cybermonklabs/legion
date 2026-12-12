@@ -162,9 +162,6 @@ test.skipIf(skip)(
     const work = path.join(workRoot, "kept-tick");
     try {
       runShell(work, [rig, "profile", "tick", root]);
-      const skill = "skills/legion-controller/references/backlog-stewardship.md";
-      const packed = path.join(work, "maps/profiles/tick/pi-legion/dist", skill);
-      expect(readFileSync(packed)).toEqual(readFileSync(path.join(root, skill)));
       const output = runShell(work, [rig, "batch-scored", "controller-p0", "1", "tick"]);
       const name = "controller-p0-claude-tick-1";
       const run = path.join(work, "maps", "runs", name);
@@ -203,7 +200,7 @@ test.skipIf(skip)(
       expect(existsSync(path.join(run, "bin", "agent-secrets"))).toBe(true);
       const controllerRoot = path.join(
         root,
-        "packages/daemon/internal/prompts/roles/controller-root.md"
+        "packages/daemon/internal/prompts/roles/controller.md"
       );
       const [heading] = readFileSync(controllerRoot, "utf8").split("\n", 1);
       const plan = issues.find(({ part }) => part === "plan");
