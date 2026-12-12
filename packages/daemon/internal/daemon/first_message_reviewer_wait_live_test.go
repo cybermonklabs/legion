@@ -161,16 +161,10 @@ func TestAReviewerFirstMessageWaitsForItsPullRequest(t *testing.T) {
 			return found && view.State == string(supervise.StateLaunching) &&
 				strings.Contains(view.LastStartFailure, "no pull request is recorded")
 		})
-		// Close the issue: the daemon suspends the claim.
-		if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			return r.records.PutIssue(ctx, tx, record.Issue{
-				Key: issue2, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: issue2,
-				Project: r.cfg.Project, Title: "Reviewer wait leaves-workflow", Phase: phase.Done, Generation: 2, Status: "done",
-				DispatchStatus: "done", Rank: "V", LastDispatchSeq: 2, HandedOver: true,
-			})
-		}); err != nil {
-			t.Fatal(err)
-		}
+		// Close the issue through Dispatch, so the daemon's intake processes the event and
+		// suspends the claim. A direct PutIssue does not reach the daemon's intake.
+		dispatchCall(t, r.scratch.base, http.MethodPatch, "/api/v1/issues/"+issue2,
+			map[string]any{"status": "backlog"}, nil)
 		// Wait for the claim to leave launching.
 		r.await("the second reviewer's claim suspended or retired", time.Minute, func() bool {
 			view, found := r.heldClaim(reviewer2)
