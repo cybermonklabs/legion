@@ -34,8 +34,8 @@ type issueEventPageV2 struct {
 }
 
 // issueEventPageErrorV2 is one named issue's refusal inside a 200 answer: the code and message
-// the per-issue route refuses that issue with. It is not errorBody, which only
-// writeVersionedError builds, for a refusal of the whole request.
+// the per-issue route refuses that issue with. It is not errorBody, the body writeError answers
+// for a refusal of the whole request.
 type issueEventPageErrorV2 struct {
 	Code  string `json:"code"`
 	Error string `json:"error"`
