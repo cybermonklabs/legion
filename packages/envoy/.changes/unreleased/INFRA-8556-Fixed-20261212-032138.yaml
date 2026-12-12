@@ -9,7 +9,7 @@ body: |-
   already marked it `embedder_unavailable` or `meaning_timeout`: a kind's keyword hits once that
   kind's own bm25 index is built, issues and documents by their titles once the three name indexes
   are, and each body candidate scored by its own kind's ordered index scan until the index over
-  every kind is built. A title-only candidate is scored from text if its kind's index is built.
+  every kind is built. A title-only candidate is scored from text if its kind's text index is built.
   The `total` counts the hits found until the GIN index is built, and a query of conditions alone
   reads the newest items once their btree index is built. The meaning half reads none of these indexes
   and answers as before. The search record includes a `search_indexes` step with outcome

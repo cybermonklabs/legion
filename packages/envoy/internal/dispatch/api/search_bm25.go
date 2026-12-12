@@ -242,7 +242,7 @@ func searchBM25NameQuery(p searchBM25Params) string { return "$" + strconv.Itoa(
 // below or does not reach it. Scoring from text reads and parses the whole text, about 108 ns a
 // character: it took 485 ms of a 500 ms read of `outbox latency` on the load test's seed. While
 // the all-kind index is missing, each body scan supplies its own kind's score; a title-only
-// candidate is scored from text if its kind's index exists, and has no text score otherwise.
+// candidate is scored from text if its kind's text index exists, and has no text score otherwise.
 //
 // The index uses float4 scores. Unspilled rows also use exact document lengths, while spilled rows
 // and text rescoring use fieldnorm-rounded lengths, exact only through 40 tokens. Scores can
@@ -304,9 +304,11 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds s
 	nameQuery := searchBM25NameQuery(p)
 	few, ranked := searchBM25TitleTests(nameQuery)
 	allKindMissing := missing.Has(searchBM25Index)
-	bodyScore, titleScore := "", ""
+	bodyScore, titleScore, scoreArray, groupScore, unnestScore, scoreField := "", "", "", "", "", ""
 	if allKindMissing {
 		bodyScore, titleScore = ", bm25_get_current_score() as score", ", null::float8 as score"
+		scoreArray, groupScore = ", array_agg(score) as scores", ", min(score) as score"
+		unnestScore, scoreField = ", found.scores", ", score"
 	}
 	var scans, named, scored []string
 	for index, kind := range searchIndexedKinds {
@@ -333,13 +335,11 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds s
 	}
 	var lists []string
 	if len(scans) > 0 {
-		// In degraded mode the kind scan supplies body scores; a title-only candidate falls back
-		// to text scoring if its kind's index exists. The complete mode uses the all-kind scan.
+		// When the all-kind text index is missing, kind scans supply body scores. Title scans
+		// supply null, which min skips, so a hit found by both keeps its body score. A title-only
+		// candidate falls back to text scoring if its kind's text index exists.
 		scoreScan, score := "", ""
-		scoreArray, groupScore, unnestScore, scoreField := "", "", "", ""
 		if allKindMissing {
-			scoreArray, groupScore = ", array_agg(score) as scores", ", min(score) as score"
-			unnestScore, scoreField = ", found.scores", ", score"
 			score = "coalesce(c.score, " + searchBM25KindScore(scored) + ")"
 		} else {
 			// Skip the scan when kind, status, author, since or until narrows the candidates: they can
@@ -423,7 +423,8 @@ func searchBM25KindScore(scored []string) string {
 	return score.String()
 }
 
-// searchBM25TextScore computes a candidate's score from its text and index statistics.
+// searchBM25TextScore computes a score from text and index statistics. It reads c.item and $1
+// from its caller, and names the text lookup candidate_text for the read's plan tests.
 func searchBM25TextScore(index string) string {
 	return `bm25_text_bm25query_score((select candidate_text.text from search_items candidate_text
                                                    where candidate_text.ctid = c.item),

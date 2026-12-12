@@ -46,17 +46,14 @@ func TestTheBM25ReadScoresItsCandidatesFromOneScanOfTheIndex(t *testing.T) {
 		who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}
 
 	plan := explainBM25Read(t, ctx, database, "explain (analyze, format json) ", bm25ReadOf(parameters), parameters)
-	var scans, texts []explaintest.Node
+	var scans []explaintest.Node
 	var reads []string
 	for _, node := range explaintest.Nodes(t, plan) {
 		if node.Relation == "search_items" {
 			reads = append(reads, fmt.Sprintf("%s alias %q loops %v rows %v", node, node.Alias, node.Loops, node.Rows))
 		}
-		switch {
-		case node.Index == searchBM25Index:
+		if node.Index == searchBM25Index {
 			scans = append(scans, node)
-		case node.Relation == "search_items" && node.Alias == "candidate_text":
-			texts = append(texts, node)
 		}
 	}
 	// The scan reads the issues and their specs, which hold the word too, in score order, and stops
@@ -66,7 +63,8 @@ func TestTheBM25ReadScoresItsCandidatesFromOneScanOfTheIndex(t *testing.T) {
 		t.Fatalf("the read's scans of %s are %+v, want one ordered Index Scan that runs once and reads the %d candidates and at most "+
 			"their %d specs; the read's reads of search_items are:\n%s", searchBM25Index, scans, issues, issues, strings.Join(reads, "\n"))
 	}
-	if len(texts) != 1 || texts[0].Loops != 0 {
+	texts, textLoops := bm25TextReadLoops(t, plan)
+	if len(texts) != 1 || textLoops != 0 {
 		t.Fatalf("the read's reads of a candidate's text by its ctid are %v, want one that never runs; the read's reads of search_items are:\n%s",
 			texts, strings.Join(reads, "\n"))
 	}
@@ -292,7 +290,9 @@ func TestBM25FilteredSearchSkipsAllKindScoreScan(t *testing.T) {
 			parameters.since, parameters.until = tc.since, tc.until
 			plan := explainBM25Read(t, context.Background(), database, "explain (analyze, format json) ",
 				bm25ReadOf(parameters), parameters)
-			scan, text := bm25ScorePlanReads(t, plan)
+			scan := bm25AllKindScoreScanRan(t, plan)
+			_, loops := bm25TextReadLoops(t, plan)
+			text := loops > 0
 			if scan != tc.wantScan || text != tc.wantText {
 				t.Fatalf("all-kinds index ran=%t and candidate text read ran=%t; want %t and %t",
 					scan, text, tc.wantScan, tc.wantText)
@@ -301,35 +301,44 @@ func TestBM25FilteredSearchSkipsAllKindScoreScan(t *testing.T) {
 	}
 }
 
-// bm25ScorePlanReads reports whether the all-kind score scan and candidate-text lookup ran.
-func bm25ScorePlanReads(t testing.TB, plan json.RawMessage) (scan, text bool) {
+// bm25AllKindScoreScanRan reports whether the all-kind score scan read any rows.
+func bm25AllKindScoreScanRan(t testing.TB, plan json.RawMessage) bool {
 	t.Helper()
 	for _, node := range explaintest.Nodes(t, plan) {
 		if node.Index == searchBM25Index && node.Loops > 0 && node.Rows > 0 {
-			scan = true
-		}
-		if node.Relation == "search_items" && node.Alias == "candidate_text" && node.Loops > 0 {
-			text = true
+			return true
 		}
 	}
-	return scan, text
+	return false
 }
 
-// requireNoBM25TextReads checks that the text-score fallback is present in the plan but not run.
-func requireNoBM25TextReads(t testing.TB, plan json.RawMessage) {
+// bm25TextReadLoops reports the candidate-text plan nodes and their total loops. A missing node
+// is an error, not proof that the text lookup did not run.
+func bm25TextReadLoops(t testing.TB, plan json.RawMessage) ([]explaintest.Node, float64) {
 	t.Helper()
-	var fallbackNodes int
+	var nodes []explaintest.Node
+	var loops float64
 	for _, node := range explaintest.Nodes(t, plan) {
 		if node.Relation == "search_items" && node.Alias == "candidate_text" {
-			fallbackNodes++
-			if node.Loops != 0 {
-				t.Errorf("per-kind body scan reread candidate text %v times", node.Loops)
-			}
+			nodes = append(nodes, node)
+			loops += node.Loops
 		}
 	}
-	if fallbackNodes == 0 {
-		t.Fatal("the plan has no candidate-text fallback, so it cannot prove that it did not run")
+	if len(nodes) == 0 {
+		t.Fatal("the plan has no candidate_text node")
 	}
+	return nodes, loops
+}
+
+// bm25ReadLists reports whether the read includes id in its body and title lists.
+func bm25ReadLists(read searchBM25Read, id string) (body, title bool) {
+	for i, found := range read.ids {
+		if found == id {
+			body = body || read.lists[i] == searchListKeyword
+			title = title || read.lists[i] == searchListTitle
+		}
+	}
+	return body, title
 }
 
 // Missing the GIN count index must not disable the all-kind BM25 score scan when that index is
@@ -345,7 +354,9 @@ func TestBM25ScoreScanRunsWhileGINIndexIsMissing(t *testing.T) {
 	parameters := searchParameters{text: "orrery", limit: searchDefaultLimit,
 		who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer, missingIndexes: missing}
 	plan := explainBM25Read(t, context.Background(), w.database, "explain (analyze, format json) ", bm25ReadOf(parameters), parameters)
-	scan, textRead := bm25ScorePlanReads(t, plan)
+	scan := bm25AllKindScoreScanRan(t, plan)
+	_, loops := bm25TextReadLoops(t, plan)
+	textRead := loops > 0
 	if !scan || textRead {
 		t.Fatalf("missing GIN: all-kind score scan ran=%t, candidate text read ran=%t; want true, false", scan, textRead)
 	}
@@ -354,8 +365,8 @@ func TestBM25ScoreScanRunsWhileGINIndexIsMissing(t *testing.T) {
 // Without the all-kind index, candidates are ordered by their own kind's BM25 score and the
 // ordered body scan supplies that score without rereading candidate text. The weaker comment is
 // newer, so ordering by time alone puts it first. The plan must contain the text-score fallback,
-// but it must not run for these body candidates. Removing the scan's score is a control: the
-// fallback reads text and the test fails.
+// but it must not run for these body candidates. Selecting null::float8 as the scan score is a
+// control: the fallback reads text and the test fails.
 func TestBM25ReadScoresBuiltKindWhileAllKindIndexIsMissing(t *testing.T) {
 	t.Parallel()
 	w := newSearchIndexWorld(t, "RIDXK")
@@ -375,7 +386,9 @@ func TestBM25ReadScoresBuiltKindWhileAllKindIndexIsMissing(t *testing.T) {
 	parameters := searchParameters{text: "orrery", kinds: kinds, limit: searchDefaultLimit,
 		who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer, missingIndexes: missing}
 	plan := explainBM25Read(t, ctx, w.database, "explain (analyze, format json) ", bm25ReadOf(parameters), parameters)
-	requireNoBM25TextReads(t, plan)
+	if _, loops := bm25TextReadLoops(t, plan); loops != 0 {
+		t.Fatalf("per-kind body scan reread candidate text %v times", loops)
+	}
 	tx, err := w.database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -392,8 +405,8 @@ func TestBM25ReadScoresBuiltKindWhileAllKindIndexIsMissing(t *testing.T) {
 }
 
 // A hit found by both the body and title scans keeps its body score during grouping. The fallback
-// stays in the plan but does not read text for that hit. Replacing the grouped score with null is
-// a control: the fallback runs and the test fails.
+// stays in the plan but does not read text for that hit. Grouping by kind, id and score is a
+// control: the title row becomes a separate group, its text is read and the test fails.
 func TestBM25ReadKeepsBodyScoreWhenTitleAlsoMatches(t *testing.T) {
 	t.Parallel()
 	w := newSearchIndexWorld(t, "RIDXD")
@@ -411,7 +424,9 @@ func TestBM25ReadKeepsBodyScoreWhenTitleAlsoMatches(t *testing.T) {
 	parameters := searchParameters{text: "orrery", kinds: kinds, limit: searchDefaultLimit,
 		who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer, missingIndexes: missing}
 	plan := explainBM25Read(t, ctx, w.database, "explain (analyze, format json) ", bm25ReadOf(parameters), parameters)
-	requireNoBM25TextReads(t, plan)
+	if _, loops := bm25TextReadLoops(t, plan); loops != 0 {
+		t.Fatalf("per-kind body scan reread candidate text %v times", loops)
+	}
 	tx, err := w.database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -421,13 +436,7 @@ func TestBM25ReadKeepsBodyScoreWhenTitleAlsoMatches(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	body, title := false, false
-	for i, id := range read.ids {
-		if id == w.issue {
-			body = body || read.lists[i] == searchListKeyword
-			title = title || read.lists[i] == searchListTitle
-		}
-	}
+	body, title := bm25ReadLists(read, w.issue)
 	if !body || !title {
 		t.Fatalf("issue %s appears in body=%t, title=%t; want both", w.issue, body, title)
 	}
@@ -466,12 +475,7 @@ func TestBM25TitleOnlyCandidateUsesKindTextFallback(t *testing.T) {
 	parameters := searchParameters{text: "orrery", kinds: kinds, limit: searchDefaultLimit,
 		who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer, missingIndexes: missing}
 	plan := explainBM25Read(t, ctx, database, "explain (analyze, format json) ", bm25ReadOf(parameters), parameters)
-	var textReads float64
-	for _, node := range explaintest.Nodes(t, plan) {
-		if node.Relation == "search_items" && node.Alias == "candidate_text" {
-			textReads += node.Loops
-		}
-	}
+	_, textReads := bm25TextReadLoops(t, plan)
 	if textReads != 1 {
 		t.Fatalf("title-only candidate caused %v text-score lookups; want one", textReads)
 	}
@@ -484,13 +488,7 @@ func TestBM25TitleOnlyCandidateUsesKindTextFallback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	body, title := false, false
-	for i, id := range read.ids {
-		if id == target.Key {
-			body = body || read.lists[i] == searchListKeyword
-			title = title || read.lists[i] == searchListTitle
-		}
-	}
+	body, title := bm25ReadLists(read, target.Key)
 	if body || !title {
 		t.Fatalf("issue %s appears in body=%t, title=%t; want title only", target.Key, body, title)
 	}
