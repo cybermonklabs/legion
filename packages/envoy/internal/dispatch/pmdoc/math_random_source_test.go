@@ -164,10 +164,11 @@ type mathTextContext struct {
 // mathTextContexts are drawn before and after each seeded formula, in this order in the browser's
 // seeded test too. The first is none. Each link's and image's destination, title or alt holds an
 // escaped brace or a brace's character reference, which reads as a brace but opens or closes no
-// group of the dollar scan. The autolink's address holds a percent escape and no backslash: an
-// autolink address holding a backslash has dedicated regressions, and these texts leave that class
-// out by construction, never by what a writer gives. The emphasis, the strong emphasis and the code
-// spans holding a brace or an escaped brace stand beside the formula. Each hard break, in both
+// group of the dollar scan. The first autolink's address holds a percent escape. The next four
+// autolinks hold the addresses of TestRenderAutolinkBackslash: a backslash at the end, one before
+// a letter, two before a letter and one before ASCII punctuation. CommonMark reads no escape inside
+// an autolink, so each backslash is part of its address. The emphasis, the strong emphasis and the
+// code spans holding a brace or an escaped brace stand beside the formula. Each hard break, in both
 // spellings, and the soft line feed before a code span put a `}` at the start of the next line, and
 // the code span over three lines holds `}` alone. A digit's character reference right after the
 // closing dollar leaves the formula read, where a digit would leave it unread, so the writer must
@@ -182,6 +183,10 @@ var mathTextContexts = []mathTextContext{
 	{`![a\}](u\})`, `![a\}](u\})`, false},
 	{`![&#125;](<u\{> "t&#125;")`, `![&#125;](<u\{> "t&#125;")`, false},
 	{`<https://u/a%7D>`, `<https://u/a%7D>`, false},
+	{`<https://x.y/a\>`, `<https://x.y/a\>`, false},
+	{`<https://x.y/a\b>`, `<https://x.y/a\b>`, false},
+	{`<https://x.y/a\\b>`, `<https://x.y/a\\b>`, false},
+	{`<https://x.y/a\*b>`, `<https://x.y/a\*b>`, false},
 	{`*e*`, `*e*`, false},
 	{`**s**`, `**s**`, false},
 	{`_e_`, `_e_`, false},
