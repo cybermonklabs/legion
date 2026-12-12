@@ -313,15 +313,15 @@ const (
 	bindBranchNone   = "none"
 )
 
-// branch is the branch the binding move judgment of e takes, the one countsMove follows: same for a
-// process that held the binding before, otherwise holder where the bind read another holder, and
-// otherwise none.
+// branch is the branch the binding move judgment of e takes, the one countsMove follows: holder
+// where the bind read another holder, whatever this process held before, otherwise same for a
+// process that held the binding before, and otherwise none.
 func (e *bindEvidence) branch() string {
 	switch {
-	case e.heldBefore:
-		return bindBranchSame
 	case e.holder != nil:
 		return bindBranchHolder
+	case e.heldBefore:
+		return bindBranchSame
 	}
 	return bindBranchNone
 }
@@ -329,19 +329,22 @@ func (e *bindEvidence) branch() string {
 // countsMove reports whether a relay of the gain e started takes its session over from another
 // process of this machine, by the session's consumer as the relay's first start read it before it
 // kept or recreated it: created, the server's time of its creation, and delivered, how many
-// deliveries it made, both zero where the start found no consumer. A rebind of the same process
-// counts none. A first bind that found another process holding the binding counts every relay of
-// its gain, a session registered through this process before the bind among them, since the
-// holder relays a registration made through any process of its machine. A first bind that found
-// none counts a relay whose consumer was created before this process started, by the server's
-// clock, or has delivered a message. No local time stands in for the server's. A nil e, a relay
-// no gain started or a gain no bind evidence came with, counts none.
+// deliveries it made, both zero where the start found no consumer. A bind whose read found another
+// process holding the binding counts every relay of its gain, whatever this process held before,
+// a session registered through this process before the bind among them, since the holder relays a
+// registration made through any process of its machine. A rebind of the same process whose reads
+// found no other holder counts none. A first bind that found no holder counts a relay whose
+// consumer was created before this process started, by the server's clock, or has delivered a
+// message. No local time stands in for the server's. A nil e, a relay no gain started or a gain no
+// bind evidence came with, counts none.
 func (e *bindEvidence) countsMove(created time.Time, delivered uint64) bool {
 	switch {
-	case e == nil || e.heldBefore:
+	case e == nil:
 		return false
 	case e.holder != nil:
 		return true
+	case e.heldBefore:
+		return false
 	}
 	return delivered > 0 || (!created.IsZero() && created.Before(e.processStart))
 }
