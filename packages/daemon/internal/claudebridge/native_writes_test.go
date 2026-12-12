@@ -77,7 +77,7 @@ func TestNativeWritesIgnoresOnlyUnterminatedRows(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			written := make(map[string]struct{})
-			end, err := readNativeWrites(strings.NewReader(row.text), written)
+			end, _, err := readNativeWrites(strings.NewReader(row.text), written)
 			if err != nil {
 				t.Fatalf("readNativeWrites error = %v, want none", err)
 			}
