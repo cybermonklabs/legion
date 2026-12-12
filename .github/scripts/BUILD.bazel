@@ -1539,6 +1539,27 @@ harness_test(
     ],
 )
 
+# The cold and warm frozen installs, with only the community skill packages seeded, behind the
+# proxy that refuses the proof SDK's old GitHub route. Both installs and the proxy-log verdict
+# are part of this test; its workspace and cache are private.
+step_test(
+    name = "proof_sdk_offline",
+    timeout = "long",
+    command = [
+        "bash",
+        ".github/scripts/proof-sdk-offline.sh",
+    ],
+    data = [
+        "ci-fault-proxy.py",
+        "proof-sdk-offline.sh",
+        "//:bun_install_inputs",
+    ],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
 # The files of this package other packages' targets read, one filegroup for each package whose
 # targets read them, named in those targets' data.
 filegroup(

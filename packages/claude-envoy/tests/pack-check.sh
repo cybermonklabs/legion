@@ -7,10 +7,10 @@
 # names none, and the daemon built from this tree requires it); then the Codex plugin's package,
 # built from the checked dist/, packed, and its skills checked.
 #
-# It rewrites package.json, so it runs in a copy of the package (the target's). Both tarballs go
-# to <destination>, by default the target's undeclared outputs, where the claude-envoy job checks
-# the Claude Code plugin's tarball for private names and from which it uploads both as
-# claude-envoy-pr.
+# It rewrites package.json, so it runs in a copy of the package (the target's). It checks the
+# Claude Code tarball's own dist/ and legion/ for private names, with the same community-skill
+# exclusions as the release action. Both tarballs go to <destination>, by default the target's
+# undeclared outputs, from which the job uploads them as claude-envoy-pr.
 #
 # Usage: tests/pack-check.sh [destination]
 set -euo pipefail
@@ -31,6 +31,21 @@ claude=("$destination"/sjawhar-claude-envoy-*.tgz)
 tar -xzOf "${claude[0]}" package/package.json |
   jq -e --argjson contract "$contract" '.legion.daemonApiVersion == $contract' > /dev/null ||
   { echo "::error::the Claude Envoy tarball's package.json does not declare legion.daemonApiVersion $contract" >&2; exit 1; }
+
+# Extract the packed bytes at their repository paths so the vendored client's path exception
+# applies. The community plugins' skills are third-party text; all generated manifests and
+# Legion's own skills, agents and hooks remain in the scan.
+root=$(cd ../.. && pwd)
+tree="$scratch/tree"
+mkdir -p "$tree/packages/claude-envoy"
+tar -xzf "${claude[0]}" -C "$tree/packages/claude-envoy" --strip-components=1 --wildcards \
+  --exclude='package/legion/roles/*/superpowers/skills' \
+  --exclude='package/legion/roles/*/compound-engineering/skills' package/dist package/legion
+(
+  cd "$tree"
+  PRIVATE_NAME_SCAN_ROOT="$tree" PRIVATE_NAME_PUBLIC_ONLY=yes PRIVATE_NAME_TERMS= \
+    "$root/.github/scripts/check-private-names.sh" packages/claude-envoy/dist packages/claude-envoy/legion
+)
 
 bun scripts/build.ts --codex-out "$scratch/codex-envoy" --dist dist
 (cd "$scratch/codex-envoy" && bun pm pack --destination "$destination")

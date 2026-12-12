@@ -371,6 +371,32 @@ go_srcs(
     ],
 )
 
+# The local acceptance step, with the same frozen install and host Go as its native job. A
+# private copy keeps out/e2e and node_modules apart from every other target; the wrapper saves
+# the acceptance evidence on success or failure.
+step_test(
+    name = "e2e_local",
+    timeout = "long",
+    command = [
+        "bash",
+        "packages/envoy/scripts/e2e-local-bazel.sh",
+    ],
+    data = [
+        "e2e-local-bazel.sh",
+        "e2e-local.sh",
+        ":files_fixtures_github_any",
+        "//:bun_install_inputs",
+        "//:go_work",
+        "//packages/envoy:envoy_stack_go_srcs",
+        "//packages/envoy-client:srcs",
+        "//scripts/e2e/lib:all_files",
+    ],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
 # Job envoy-refill (unit envoy-refill/envoy-refill, step "Refill live proof"): `bash
 # packages/envoy/scripts/e2e-refill.sh --out "$TEST_TMPDIR/envoy-e2e-refill"`, every scenario of
 # the proof, from the root of the checkout, outside the sandbox: the script builds refillrig, the
