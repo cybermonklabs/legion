@@ -220,6 +220,8 @@
       "started_at": "2026-12-10T00:53:00Z"
     }
   ],
+  "replay": null,
+  "evaluator": null,
   "audit": {
     "connections": [
       {
