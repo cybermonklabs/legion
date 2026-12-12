@@ -78,7 +78,7 @@ type result struct {
 }
 
 // scan reads the Go files of req under root, a directory at a time, so that only one package's
-// trees are held at once.
+// trees are held at once, and then removes the standalone module its loader made, if any.
 func scan(root string, req request) (result, error) {
 	files := req.Files
 	if files == nil {
@@ -117,7 +117,7 @@ func scan(root string, req request) (result, error) {
 		slices.Sort(byDir[dir])
 		s.scanDir(byDir[dir])
 	}
-	return s.out, nil
+	return s.out, s.loader.close()
 }
 
 // listFiles is every regular file `git ls-files -z -co --exclude-standard` lists under root:
@@ -167,10 +167,13 @@ type record struct {
 	offset int
 }
 
+// scanDir scans files, the Go files of one directory, relative to the root; scan gives it at least
+// one. The files share the directory's module and workspace, and each has its own build tags.
 func (s *scanner) scanDir(files []string) {
 	fset := token.NewFileSet()
 	var parsed []*goFile
 	packages := map[string]*goPackage{}
+	dirBuild := s.loader.buildOf(path.Dir(files[0]))
 	for _, rel := range files {
 		src, err := os.ReadFile(filepath.Join(s.root, filepath.FromSlash(rel)))
 		if err != nil {
@@ -193,7 +196,8 @@ func (s *scanner) scanDir(files []string) {
 			packages[file.Name.Name] = pkg
 		}
 		tf := fset.File(file.Pos())
-		ctx := &fileCtx{pkg: pkg, build: build{s.loader.module(path.Dir(rel)), buildTags(tf, src)}, imports: importsOf(file)}
+		ctx := &fileCtx{pkg: pkg, build: dirBuild, imports: importsOf(file)}
+		ctx.tags = buildTags(tf, src)
 		pkg.add(file, ctx)
 		parsed = append(parsed, &goFile{fileCtx: ctx, path: rel, src: src, tf: tf, ast: file})
 	}

@@ -38,10 +38,15 @@ type fileCtx struct {
 	imports []importSpec
 }
 
-// build is the directory of the Go module that builds a file, and the build tags, comma-separated
-// as `go list -tags` takes them, under which the file compiles: "" for the default build.
+// build is the context `go list` finds a file's imports in, as the scanned tree alone decides it:
+// module, the absolute directory of the go.mod nearest above the file, up to the root, or "" where
+// none is; work, the absolute path of the go.work nearest above that module, or above the file
+// where it is in no module, up to the root, or "" where none is; and tags, the build tags,
+// comma-separated as `go list -tags` takes them, under which the file compiles: "" for the default
+// build.
 type build struct {
 	module string
+	work   string
 	tags   string
 }
 
@@ -419,41 +424,68 @@ type listedPackage struct {
 }
 
 // loader reads the packages a struct embeds a type of: each import path through `go list` in the
-// build of the file that imports it, its module with the tags it compiles under, so it is the
-// package that build compiles, and each package's type declarations parsed once for each build,
-// directory and list of files.
+// build of the file that imports it, its module and workspace with the tags it compiles under, so
+// it is the package that build compiles, and each package's type declarations parsed once for
+// each build, directory and list of files. standalone is the directory of the module that lists
+// the imports of a file in no module and no workspace of the tree, which list makes on first use
+// and close removes, and standaloneErr is why it could not be made.
 type loader struct {
-	root    string
-	modules map[string]string
-	listed  map[build]map[string]*listedPackage
-	parsed  map[string]*goPackage
-	fset    *token.FileSet
+	root   string
+	found  map[[2]string]string
+	listed map[build]map[string]*listedPackage
+	parsed map[string]*goPackage
+	fset   *token.FileSet
+
+	standalone    string
+	standaloneErr error
 }
 
+// newLoader is the loader of the tree at root, which it holds as an absolute path, as GOWORK needs
+// one.
 func newLoader(root string) *loader {
+	if abs, err := filepath.Abs(root); err == nil {
+		root = abs
+	}
 	return &loader{
-		root:    root,
-		modules: map[string]string{},
-		listed:  map[build]map[string]*listedPackage{},
-		parsed:  map[string]*goPackage{},
-		fset:    token.NewFileSet(),
+		root:   root,
+		found:  map[[2]string]string{},
+		listed: map[build]map[string]*listedPackage{},
+		parsed: map[string]*goPackage{},
+		fset:   token.NewFileSet(),
 	}
 }
 
-// module is the absolute directory of the go.mod nearest above dir, relative to the root, or ""
-// where none is up to the root.
-func (l *loader) module(dir string) string {
-	if found, ok := l.modules[dir]; ok {
+// nearest is the directory, relative to the root, of the file name in dir or the nearest directory
+// above it, or "" where none up to the root holds it. Go looks for a go.mod and a go.work so, up
+// from the directory it runs in; the scan stops at the root, so that it finds none above the
+// scanned tree for a file in it.
+func (l *loader) nearest(dir, name string) string {
+	key := [2]string{dir, name}
+	if found, ok := l.found[key]; ok {
 		return found
 	}
 	found := ""
-	if _, err := os.Stat(filepath.Join(l.root, filepath.FromSlash(dir), "go.mod")); err == nil {
-		found, _ = filepath.Abs(filepath.Join(l.root, filepath.FromSlash(dir)))
+	if info, err := os.Stat(filepath.Join(l.root, filepath.FromSlash(dir), name)); err == nil && !info.IsDir() {
+		found = dir
 	} else if dir != "." && dir != "" {
-		found = l.module(path.Dir(dir))
+		found = l.nearest(path.Dir(dir), name)
 	}
-	l.modules[dir] = found
+	l.found[key] = found
 	return found
+}
+
+// buildOf is the build of the files of dir, relative to the root, with no tags: its module, and the
+// go.work nearest above that module, or above dir where it is in no module.
+func (l *loader) buildOf(dir string) build {
+	var b build
+	start := dir
+	if module := l.nearest(dir, "go.mod"); module != "" {
+		b.module, start = filepath.Join(l.root, filepath.FromSlash(module)), module
+	}
+	if work := l.nearest(start, "go.work"); work != "" {
+		b.work = filepath.Join(l.root, filepath.FromSlash(work), "go.work")
+	}
+	return b
 }
 
 // goBuildLine is the expression of a file's //go:build line, the first among the comments above
@@ -542,7 +574,7 @@ func buildTags(tf *token.File, src []byte) string {
 func (l *loader) prefetch(files []*goFile) {
 	wanted := map[build][]string{}
 	for _, f := range files {
-		if f.module == "" || !embedsSelector(f.ast) {
+		if !embedsSelector(f.ast) {
 			continue
 		}
 		for _, imp := range f.imports {
@@ -591,22 +623,37 @@ func embedsSelector(file *ast.File) bool {
 	return found
 }
 
-// list runs `go list -e -deps` over paths in b's module with b's tags, the workspace that governs
-// it deciding the versions, and keeps what it says of each package it lists, the dependencies of
-// paths included. A path go cannot list is kept with the error it gives.
+// list runs `go list -e -deps` over paths in b with b's tags, and keeps what it says of each
+// package it lists, the dependencies of paths included. It runs in module mode in the directory
+// runDir gives, with GOWORK set to b's go.work, else off, so that go looks for no go.mod or
+// go.work above the scanned tree; a use or replace in a go.work or go.mod of the tree still takes
+// part, whether the directory it names is inside the tree or outside it. A path go cannot list is
+// kept with the error it gives.
 func (l *loader) list(b build, paths []string) {
 	if l.listed[b] == nil {
 		l.listed[b] = map[string]*listedPackage{}
 	}
+	dir, err := l.runDir(b)
+	if err != nil {
+		for _, p := range paths {
+			l.listed[b][p] = &listedPackage{ImportPath: p, Error: &struct{ Err string }{err.Error()}}
+		}
+		return
+	}
+	work := b.work
+	if work == "" {
+		work = "off"
+	}
 	args := []string{"list", "-e", "-deps", "-json=ImportPath,Name,Dir,GoFiles,CgoFiles,Error"}
-	command := "go list"
+	command := "GOWORK=" + work + " go list"
 	if b.tags != "" {
 		args = append(args, "-tags", b.tags)
 		command += " -tags " + b.tags
 	}
 	cmd := exec.Command("go", append(args, paths...)...)
-	cmd.Dir = b.module
-	cmd.Env = slices.DeleteFunc(os.Environ(), func(v string) bool { return strings.HasPrefix(v, "GOWORK=") })
+	cmd.Dir = dir
+	// exec.Cmd takes the last value of a key, so these override the caller's.
+	cmd.Env = append(os.Environ(), "GOWORK="+work, "GO111MODULE=on")
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
@@ -623,21 +670,62 @@ func (l *loader) list(b build, paths []string) {
 	}
 	for _, p := range paths {
 		if _, ok := l.listed[b][p]; !ok {
-			why := fmt.Sprintf("%s in %s listed no package %s", command, b.module, p)
+			why := fmt.Sprintf("%s in %s listed no package %s", command, dir, p)
 			if err != nil {
-				why = fmt.Sprintf("%s in %s: %v: %s", command, b.module, err, strings.TrimSpace(stderr.String()))
+				why = fmt.Sprintf("%s in %s: %v: %s", command, dir, err, strings.TrimSpace(stderr.String()))
 			}
 			l.listed[b][p] = &listedPackage{ImportPath: p, Error: &struct{ Err string }{why}}
 		}
 	}
 }
 
+// runDir is the directory go list runs in for b: its module, else the directory of its go.work,
+// else, for a file in no module and no workspace of the tree, the standalone module, made on
+// first use. Go takes the go.mod of a module's directory or of the standalone module as the main
+// module, and a workspace's main modules from its go.work, so it parses no go.mod above any of
+// them.
+func (l *loader) runDir(b build) (string, error) {
+	switch {
+	case b.module != "":
+		return b.module, nil
+	case b.work != "":
+		return filepath.Dir(b.work), nil
+	case l.standalone == "" && l.standaloneErr == nil:
+		l.standalone, l.standaloneErr = makeStandalone()
+	}
+	return l.standalone, l.standaloneErr
+}
+
+// makeStandalone makes the module that lists the imports of a file in no module and no workspace
+// of the scanned tree: a new directory of the system's temporary directory, outside the tree,
+// whose go.mod declares a module that requires nothing. Go, run there with GOWORK=off, takes that
+// go.mod as the main module, so it looks for none above it, and with nothing required only the
+// standard library resolves.
+func makeStandalone() (string, error) {
+	dir, err := os.MkdirTemp("", "contractscan-standalone-")
+	if err != nil {
+		return "", fmt.Errorf("the scan cannot make the module that lists the imports of a file in no module or workspace: %w", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module contractscan.invalid/standalone\n"), 0o644); err != nil {
+		return "", errors.Join(fmt.Errorf("the scan cannot write the go.mod of the module that lists the imports of a file in no module or workspace: %w", err), os.RemoveAll(dir))
+	}
+	return dir, nil
+}
+
+// close removes the standalone module, where list made one.
+func (l *loader) close() error {
+	if l.standalone == "" {
+		return nil
+	}
+	if err := os.RemoveAll(l.standalone); err != nil {
+		return fmt.Errorf("the scan cannot remove its standalone module %s: %w", l.standalone, err)
+	}
+	return nil
+}
+
 // lookup is the package a file's qualifier names: the import it names, or the one import that
 // names no package and whose package is called so.
 func (l *loader) lookup(ctx *fileCtx, qualifier string) (*goPackage, error) {
-	if ctx.module == "" {
-		return nil, fmt.Errorf("its file is in no Go module, so go list cannot find %s", qualifier)
-	}
 	var unnamed []string
 	for _, imp := range ctx.imports {
 		if imp.name == qualifier {
@@ -675,8 +763,8 @@ func (l *loader) lookup(ctx *fileCtx, qualifier string) (*goPackage, error) {
 
 // load is the type declarations of the package path that b compiles, parsed from the files
 // `go list` names for it. One build shares one parse of a directory's files; another build, of
-// another module or with other tags, parses them apart, so each file's imports are listed in the
-// build that listed the file.
+// another module or workspace or with other tags, parses them apart, so each file's imports are
+// listed in the build that listed the file.
 func (l *loader) load(b build, importPath string) (*goPackage, error) {
 	listed, ok := l.listed[b][importPath]
 	if !ok {
@@ -690,7 +778,7 @@ func (l *loader) load(b build, importPath string) (*goPackage, error) {
 		return listed.pkg, nil
 	}
 	files := append(slices.Clone(listed.GoFiles), listed.CgoFiles...)
-	key := b.module + "\x00" + b.tags + "\x00" + listed.Dir + "\x00" + strings.Join(files, "\x00")
+	key := b.module + "\x00" + b.work + "\x00" + b.tags + "\x00" + listed.Dir + "\x00" + strings.Join(files, "\x00")
 	if pkg := l.parsed[key]; pkg != nil {
 		listed.pkg = pkg
 		return pkg, nil

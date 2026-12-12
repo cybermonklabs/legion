@@ -42,7 +42,12 @@ It reads no Go short declaration, parameter, result or receiver, no TypeScript p
 
 The structural rule matches, for a schema of three or more members, a zod object or a Go struct that declares every required member, or every declared member where the schema requires none; a member the copy adds stops no match.
 A Go struct's members are the names `encoding/json` gives it: a field's tag name, else its own name where it is exported, none for `json:"-"`, and the fields of each embedded struct, promoted as `encoding/json` promotes them, so the shallowest wins, then a tagged one, and two that still compete vanish.
-An embedded type of another package is read from that package's source, which `go list` finds in the module of the file that embeds it.
+An embedded type of another package is read from source found by `go list`.
+A file uses the nearest `go.mod` in the scanned tree and the nearest `go.work` above that module.
+Outside a module, it uses the nearest `go.work` above the file.
+With neither, the scan creates an empty module outside the tree and lists imports there, so only the standard library resolves.
+The scan looks for no `go.mod` or `go.work` above the tree's root, so a tree copied inside another checkout is never read in that checkout's build.
+A `use` or `replace` in a `go.work` or `go.mod` of the tree still takes part, whether the directory it names is inside the tree or outside it.
 A zod object's members follow `.extend`, `.merge`, `.pick`, `.omit` and spreads of a shape, through the zod objects of its file and of the repository's own modules, each name read by the binding its scope gives it.
 A zod object or a struct no declaration names is located by the declaration that holds it, a slash, and the keys or fields between them (`build/object`, `Config/Server`), with its place among those of that name.
 

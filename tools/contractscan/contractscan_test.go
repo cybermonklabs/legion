@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"go/parser"
 	"go/token"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -16,25 +17,38 @@ import (
 // with req, failing the test on an error of the scan itself.
 func scanTree(t *testing.T, files map[string]string, req request) result {
 	t.Helper()
-	root := t.TempDir()
+	return scanSubtree(t, files, ".", req)
+}
+
+// scanSubtree writes files under a directory of the test's own and scans, with that directory's
+// sub as the root, the Go files among them under sub, failing the test on an error of the scan
+// itself. The files outside sub stand around the scanned tree.
+func scanSubtree(t *testing.T, files map[string]string, sub string, req request) result {
+	t.Helper()
+	dir := t.TempDir()
 	var goFiles []string
 	for path, text := range files {
-		full := filepath.Join(root, filepath.FromSlash(path))
+		full := filepath.Join(dir, filepath.FromSlash(path))
 		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.WriteFile(full, []byte(text), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if strings.HasSuffix(path, ".go") {
+		if !strings.HasSuffix(path, ".go") {
+			continue
+		}
+		if sub == "." {
 			goFiles = append(goFiles, path)
+		} else if rel, ok := strings.CutPrefix(path, sub+"/"); ok {
+			goFiles = append(goFiles, rel)
 		}
 	}
 	if req.Files == nil {
 		sort.Strings(goFiles)
 		req.Files = goFiles
 	}
-	got, err := scan(root, req)
+	got, err := scan(filepath.Join(dir, filepath.FromSlash(sub)), req)
 	if err != nil {
 		t.Fatalf("scan: %v", err)
 	}
@@ -291,6 +305,136 @@ func TestContractScanReadsEmbeddedTypesOfOtherPackages(t *testing.T) {
 	}
 }
 
+// A file in no module lists its imports in the workspace of the go.work nearest above it in the
+// tree, as Go builds it there: a struct of a module the workspace uses is promoted, and an
+// interface is one field of its own name, not its methods. A nested go.work governs the files
+// below it, so there the same import path is the package of that workspace's module.
+func TestContractScanReadsEmbeddedTypesInTheWorkspaceOfAFileInNoModule(t *testing.T) {
+	api := func(tag string) string {
+		return lines(
+			"package a",
+			"",
+			"type Base struct {",
+			"\tA string `json:\""+tag+"\"`",
+			"}",
+			"",
+			"type API interface {",
+			"\tSeed() string",
+			"\tPath() string",
+			"}",
+		)
+	}
+	held := lines(
+		"package rig",
+		"",
+		`import "example.com/m/a"`,
+		"",
+		"type Held struct {",
+		"\ta.API",
+		"\ta.Base",
+		"\tB    string `json:\"b\"`",
+		"\ttree int",
+		"}",
+	)
+	got := scanTree(t, map[string]string{
+		"go.work":        "go 1.22\n\nuse ./m\n",
+		"m/go.mod":       "module example.com/m\n\ngo 1.22\n",
+		"m/a/a.go":       api("a"),
+		"rig/rig.go":     held,
+		"sub/go.work":    "go 1.22\n\nuse ./m\n",
+		"sub/m/go.mod":   "module example.com/m\n\ngo 1.22\n",
+		"sub/m/a/a.go":   api("x"),
+		"sub/rig/rig.go": held,
+	}, request{Requirements: [][]string{{}}})
+	for path, want := range map[string][]string{"rig/rig.go": {"API", "a", "b"}, "sub/rig/rig.go": {"API", "x", "b"}} {
+		if have := members(t, find(t, got, path, "Held")); !slices.Equal(have, want) {
+			t.Errorf("%s: members %q, want %q", path, have, want)
+		}
+	}
+}
+
+// A file in no module and no workspace of the tree builds against the standard library alone,
+// which it still reads with no go.work, whatever lies above the root, a go.mod and a go.work that
+// do not parse included: an interface of it is one field of its own name, sync.Mutex promotes no
+// exported field, and a package outside it is unresolved, naming what the struct embeds of it.
+func TestContractScanReadsTheStandardLibraryForAFileInNoModuleOrWorkspace(t *testing.T) {
+	held := lines(
+		"package alone",
+		"",
+		"import (",
+		"\t\"context\"",
+		"\t\"sync\"",
+		"",
+		"\t\"example.invalid/elsewhere\"",
+		")",
+		"",
+		"type Held struct {",
+		"\tcontext.Context",
+		"\tsync.Mutex",
+		"\tB string `json:\"b\"`",
+		"}",
+		"",
+		"type Far struct {",
+		"\telsewhere.Thing",
+		"\tA string `json:\"a\"`",
+		"}",
+	)
+	for _, row := range []struct {
+		name  string
+		above map[string]string
+	}{
+		{"nothing above the root", nil},
+		{"a go.mod and a go.work above the root that do not parse", map[string]string{
+			"go.mod":  "this is not a go module\n",
+			"go.work": "this is not a go workspace\n",
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			files := map[string]string{"tree/alone/held.go": held}
+			maps.Copy(files, row.above)
+			got := scanSubtree(t, files, "tree", request{Requirements: [][]string{{}}})
+			if have, want := members(t, find(t, got, "alone/held.go", "Held")), []string{"Context", "b"}; !slices.Equal(have, want) {
+				t.Errorf("members %q, want %q", have, want)
+			}
+			if d := find(t, got, "alone/held.go", "Far"); !strings.Contains(d.Unresolved, "elsewhere.Thing") {
+				t.Errorf("Far: %+v, want a reason that names elsewhere.Thing", d)
+			}
+		})
+	}
+}
+
+// No go.mod or go.work above the root takes part in a build, though Go run inside the tree would
+// find them: a module of the tree that the go.work above uses, and a file in no module of the
+// tree, which lies inside the module of the go.mod above, read no package of either. Each is
+// unresolved, naming what it embeds.
+func TestContractScanReadsNoGoModOrGoWorkAboveTheRoot(t *testing.T) {
+	copyOf := func(pkg string) string {
+		return lines(
+			"package "+pkg,
+			"",
+			`import "example.com/outer/a"`,
+			"",
+			"type Copy struct {",
+			"\ta.Base",
+			"\tB string `json:\"b\"`",
+			"}",
+		)
+	}
+	got := scanSubtree(t, map[string]string{
+		"go.work":       "go 1.22\n\nuse (\n\t.\n\t./tree/n\n)\n",
+		"go.mod":        "module example.com/outer\n\ngo 1.22\n",
+		"a/a.go":        lines("package a", "", "type Base struct {", "\tA string `json:\"a\"`", "}"),
+		"tree/n/go.mod": "module example.com/n\n\ngo 1.22\n",
+		"tree/n/b/b.go": copyOf("b"),
+		"tree/x/x.go":   copyOf("x"),
+	}, "tree", request{Requirements: [][]string{{}}})
+	for _, path := range []string{"n/b/b.go", "x/x.go"} {
+		if d := find(t, got, path, "Copy"); !strings.Contains(d.Unresolved, "a.Base") {
+			t.Errorf("%s: %+v, want a reason that names a.Base", path, d)
+		}
+	}
+}
+
 // A file under a //go:build line lists its imports in the build that compiles it: with the tags
 // its constraint names, less each one it names only negated, so the package odatrace alone builds
 // is read. A file with no such line, or one whose line no set of tags satisfies, lists them in the
@@ -487,6 +631,43 @@ func TestContractScanFailsByDeclarationOnAnEmbeddingItCannotRead(t *testing.T) {
 	}
 	if reason := find(t, got, "m/b/b.go", "External").Unresolved; !strings.Contains(reason, "elsewhere.Thing") {
 		t.Errorf("External: reason %q names no elsewhere.Thing", reason)
+	}
+}
+
+// A file in no module whose build lacks what it embeds is a declaration with the reason, naming
+// the embedded type, as one in a module is: a package no module of its workspace provides, and a
+// type that package does not declare.
+func TestContractScanFailsByDeclarationOnWhatTheBuildOfAFileInNoModuleLacks(t *testing.T) {
+	got := scanTree(t, map[string]string{
+		"w/go.work":  "go 1.22\n\nuse ./m\n",
+		"w/m/go.mod": "module example.com/m\n\ngo 1.22\n",
+		"w/m/a/a.go": lines("package a", "", "type Base struct {", "\tA string `json:\"a\"`", "}"),
+		"w/rig/rig.go": lines(
+			"package rig",
+			"",
+			"import (",
+			"\t\"example.com/m/a\"",
+			"\t\"example.invalid/elsewhere\"",
+			")",
+			"",
+			"type External struct {",
+			"\telsewhere.Thing",
+			"\ta.Base",
+			"}",
+			"",
+			"type Missing struct {",
+			"\ta.Gone",
+			"\tB string `json:\"b\"`",
+			"}",
+		),
+	}, request{Requirements: [][]string{{}}})
+	for _, row := range []struct{ path, symbol, embedded string }{
+		{"w/rig/rig.go", "External", "elsewhere.Thing"},
+		{"w/rig/rig.go", "Missing", "a.Gone"},
+	} {
+		if d := find(t, got, row.path, row.symbol); !strings.Contains(d.Unresolved, row.embedded) {
+			t.Errorf("%s#%s: %+v, want a reason that names %s", row.path, row.symbol, d, row.embedded)
+		}
 	}
 }
 
