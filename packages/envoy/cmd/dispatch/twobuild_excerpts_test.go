@@ -137,7 +137,6 @@ func (s *excerptSide) start(t *testing.T) {
 	options := dispatchOptions{
 		NATSURL:    s.nats,
 		SigningKey: multiprocessSigningKey,
-		Binary:     s.binary.path,
 		WebDist:    s.webDist,
 		Env:        referenceEnv(),
 	}

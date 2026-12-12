@@ -119,7 +119,7 @@ func (cache *twoBuildDigestCache) open(path string) (*twoBuildFile, error) {
 }
 
 func sameTwoBuildFile(a, b os.FileInfo) bool {
-	return os.SameFile(a, b) && a.Size() == b.Size() && a.ModTime() == b.ModTime()
+	return os.SameFile(a, b) && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
 }
 
 func (file *twoBuildFile) requirePath(t *testing.T, path string) {
@@ -152,10 +152,10 @@ func (binary twoBuildExecutable) start(t *testing.T, databaseURL string, options
 	return process
 }
 
-func waitTwoBuildHealthy(t *testing.T, process *dispatchProcess) string {
+func waitTwoBuildHealthy(t *testing.T, process *dispatchProcess) {
 	t.Helper()
 	process.waitHealthy(t)
-	return recordTwoBuildServer(t, process)
+	recordTwoBuildServer(t, process)
 }
 
 type twoBuildConsumption struct {
@@ -179,7 +179,7 @@ type twoBuildConsumption struct {
 
 var twoBuildConsumptionRun = uuid.NewString()
 
-func recordTwoBuildServer(t *testing.T, process *dispatchProcess) string {
+func recordTwoBuildServer(t *testing.T, process *dispatchProcess) {
 	t.Helper()
 	value, ok := twoBuildLaunches.Load(process)
 	if !ok {
@@ -223,7 +223,6 @@ func recordTwoBuildServer(t *testing.T, process *dispatchProcess) string {
 	keepTwoBuildConsumption(t, twoBuildConsumption{Kind: "server", Input: binary.input,
 		Component: "envoy-dispatch", Path: path, ExecutablePath: executablePath, SHA256: actual.sha256, Measurement: measurement,
 		PID: process.Cmd.Process.Pid, Address: process.url(""), HealthCommit: &stamp})
-	return stamp
 }
 
 // Subcommands consume the same native binary but make no healthy-server identity claim.

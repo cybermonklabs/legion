@@ -367,7 +367,8 @@ export async function measureBrowserLoad<T>(
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, `${JSON.stringify(record, null, 2)}\n`);
   await info.attach(name, { contentType: "application/json", path });
-  if (problems.length > 0) throw new Error(`browser consumption ${id}:\n${problems.join("\n")}`);
-  if (navigated.status === "rejected") throw navigated.reason;
+  if (problems.length > 0 || navigated.status === "rejected") {
+    throw new Error(`browser consumption ${id}:\n${problems.join("\n")}`);
+  }
   return navigated.value;
 }

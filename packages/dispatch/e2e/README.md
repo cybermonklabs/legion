@@ -454,6 +454,67 @@ It prints the pair's verdict, and where a retention pair is needed it builds the
 Its last line is that build's directory, or empty where none is needed, and its header holds the rest of its contract.
 `DISPATCH_E2E_RETENTION_BUILD` names a directory the tool took, as CI's multiprocess job sets it; where it is unset, the retention rows run the tool themselves, into a directory of the run's own.
 
+The walk rows also check browser RUM where the run serves it.
+While B runs this tree's server (no `DISPATCH_E2E_BINARY_B`), the harness gives both servers fixture RUM settings that forward to the loopback round-robin proxy's `POST /api/v2/rum` receiver, never Datadog.
+On each walk whose page build loads the RUM SDK (A's always, B's once its release holds the SDK's chunk), the walk waits for the real SDK to start the Inbox view, triggers a flush while the page is still open, and checks that its own Dispatch returned the receiver's acknowledgement for that view.
+The receiver refuses a direct browser POST.
+The harness does not enable RUM for the OIDC sign-in test or when B runs a release's server binary.
+
+`DISPATCH_E2E_SIGNIN=oidc` signs people in as a deployment does instead of through dev sign-in:
+the harness also starts `packages/envoy/cmd/dev-oidc-issuer` (`e2e/run-signin-issuer.sh`), and
+both servers take it as their sign-in issuer, under one `DISPATCH_SIGNING_KEY` per run. Only
+`e2e/signin.multiprocess.e2e.ts` runs then, which starts a sign-in at `/auth/start` on Dispatch A
+and completes it at `/auth/callback` on B:
+
+```bash
+DATABASE_URL='postgres://127.0.0.1:55432/dispatch_<issue>?user=postgres&password=dispatch&sslmode=disable' \
+  DISPATCH_E2E_SIGNIN=oidc bun run e2e:multiprocess
+```
+
+It needs `DISPATCH_E2E_PROCESSES=2`, which `e2e:multiprocess:run` sets and `e2e:multiprocess`
+reaches through it; any value other than `oidc` or unset is refused.
+
+The rows `k-one-row`, `k-bar` and `k-no-growth` of `e2e/table-controls.stub.e2e.ts` each attach `table-controls coverage`: a JSON record of every check the row completed, each by its page, its size, the state or act it read, and the check (`e2e/table-controls-coverage.ts`).
+`k-one-row` and `k-no-growth` open each page once at each size for the checks they make on it, `k-one-row` reading the header line of the Inbox and of its drawer on that visit, but where a state needs a page of its own: both open the priorities page's two fault tabs, and `k-no-growth` reads the priority page under two narrowings, a word in its search box and its Unclaimed flag, each with its own acts on a page opened afresh.
+`e2e/__tests__/fixtures/table-controls-base-inventory.tsv` lists the checks those rows ran in `stub` and `stub-phone` at the commit its header names, read from that commit's code, with a fork wherever the page decides which checks follow: the bar's layout, narrow under 640 px, and whether its chips line draws a `+N more`.
+Where that code read a page in two passes, the row reads it once and makes the checks of both: on a page read once, a base check of the second pass that reads what a check of the first just read is kept with its message and its tuple, and it passes whenever that check passes.
+`bun e2e/tools/check-table-controls-coverage.ts <report.json>`, run from this package, compares the records of a Playwright JSON report of those rows in both projects with the inventory, prints each problem, each tuple a record lacks among them, and exits 1, and exits 0 once each record holds one way of each fork it reaches and every base check of the ways it took.
+A check added to one of those rows records itself through the row's `CoverageSpot`, and its name joins `CHECKS` in `e2e/table-controls-coverage.ts`: the tool refuses a record that names a check `CHECKS` does not hold, and it requires no check that the inventory, frozen at its commit, does not list.
+
+`e2e/settled.ts` keeps Playwright's normal actionability wait with a trial click before it bounds the real click.
+While the trial click waits, the helper asks the page to answer `page.evaluate(() => 1 + 1)` after each second.
+A probe normally waits for the suite's expect timeout (`e2e/expect-timeout.ts`, 15 s) before reporting that the renderer stopped answering.
+Before the trial passes, that full silence bound applies to the first state read and to probes during actionability.
+
+When the trial passes, the helper takes one deadline 40 s later.
+Every real click, retry, renderer probe and expected-state wait is capped by its own bound and the time remaining before that deadline.
+A probe or a retry with less than one 1 s probe window left does not start, and that time counts as spent: a probe with a few milliseconds measures no silence, so it may not report a stopped renderer.
+An expected-state read measures what it reads in any time, so it takes whatever time is left, down to 1 ms: a control that reaches its state in the last second passes.
+At the deadline it reports the cause the newest probe with a full window measured, leaving 5 s under the suite's 45 s action timeout (`actionTimeout` in `e2e/playwright.config.ts`) to report the failure.
+
+The real click also gets 15 s, with 250 ms for Playwright to report its own timeout before the watchdog ends the wait; a click capped by the deadline keeps those 250 ms.
+A click that finishes inside that bound passes even if its renderer was busy for several seconds.
+`clickExpandedControl` judges a click that may have sent its input by its expected `aria-expanded` state.
+It starts its 15 s state-judgment budget after the bounded click attempt and any post-click probe return, and reads the state in windows of 1 s, the last one cut to the time left before the deadline.
+After each window that misses the state, it probes the renderer again while a full probe window is left, so the last window and its probe can end after that judgment budget, but never beyond the shared 40 s deadline.
+
+`setExpanded` clicks only when the control does not already show the requested state.
+Its first read of that state uses the same windows and silence bound as the trial click.
+Both click helpers retry once, and only when Playwright's call log confirms that no input was dispatched.
+The normal actionability trial runs only before the first attempt.
+The retry uses the real click's 15 s bound, capped by the remaining shared time, instead of starting another 45 s trial wait.
+`clickWithRendererDiagnosis` checks click completion alone, so callers keep their own waits for results.
+
+`e2e/issue-details.diagnostic.stub.e2e.ts` tests these helpers.
+From the repository root, build the prerequisites, then run that file:
+
+```bash
+cd packages/dispatch
+bun run build:contracts
+bun run build:web
+bunx playwright test --config e2e/playwright.config.ts --project=stub e2e/issue-details.diagnostic.stub.e2e.ts
+```
+
 ### Served browser component records
 
 `e2e/browser-consumption.ts` measures the first document and entry-chunk responses of each tested page/build side in the cross-build and two-build specs.
@@ -566,68 +627,6 @@ find "$TEST_UNDECLARED_OUTPUTS_DIR/browser-consumption" -name '*.json' -exec \
           document: .document.attribution, entry: .entry.attribution,
           index: .document.component_sha256, chunk: .entry.sha256,
           valid, problems}' {} +
-```
-
-
-The walk rows also check browser RUM where the run serves it.
-While B runs this tree's server (no `DISPATCH_E2E_BINARY_B`), the harness gives both servers fixture RUM settings that forward to the loopback round-robin proxy's `POST /api/v2/rum` receiver, never Datadog.
-On each walk whose page build loads the RUM SDK (A's always, B's once its release holds the SDK's chunk), the walk waits for the real SDK to start the Inbox view, triggers a flush while the page is still open, and checks that its own Dispatch returned the receiver's acknowledgement for that view.
-The receiver refuses a direct browser POST.
-The harness does not enable RUM for the OIDC sign-in test or when B runs a release's server binary.
-
-`DISPATCH_E2E_SIGNIN=oidc` signs people in as a deployment does instead of through dev sign-in:
-the harness also starts `packages/envoy/cmd/dev-oidc-issuer` (`e2e/run-signin-issuer.sh`), and
-both servers take it as their sign-in issuer, under one `DISPATCH_SIGNING_KEY` per run. Only
-`e2e/signin.multiprocess.e2e.ts` runs then, which starts a sign-in at `/auth/start` on Dispatch A
-and completes it at `/auth/callback` on B:
-
-```bash
-DATABASE_URL='postgres://127.0.0.1:55432/dispatch_<issue>?user=postgres&password=dispatch&sslmode=disable' \
-  DISPATCH_E2E_SIGNIN=oidc bun run e2e:multiprocess
-```
-
-It needs `DISPATCH_E2E_PROCESSES=2`, which `e2e:multiprocess:run` sets and `e2e:multiprocess`
-reaches through it; any value other than `oidc` or unset is refused.
-
-The rows `k-one-row`, `k-bar` and `k-no-growth` of `e2e/table-controls.stub.e2e.ts` each attach `table-controls coverage`: a JSON record of every check the row completed, each by its page, its size, the state or act it read, and the check (`e2e/table-controls-coverage.ts`).
-`k-one-row` and `k-no-growth` open each page once at each size for the checks they make on it, `k-one-row` reading the header line of the Inbox and of its drawer on that visit, but where a state needs a page of its own: both open the priorities page's two fault tabs, and `k-no-growth` reads the priority page under two narrowings, a word in its search box and its Unclaimed flag, each with its own acts on a page opened afresh.
-`e2e/__tests__/fixtures/table-controls-base-inventory.tsv` lists the checks those rows ran in `stub` and `stub-phone` at the commit its header names, read from that commit's code, with a fork wherever the page decides which checks follow: the bar's layout, narrow under 640 px, and whether its chips line draws a `+N more`.
-Where that code read a page in two passes, the row reads it once and makes the checks of both: on a page read once, a base check of the second pass that reads what a check of the first just read is kept with its message and its tuple, and it passes whenever that check passes.
-`bun e2e/tools/check-table-controls-coverage.ts <report.json>`, run from this package, compares the records of a Playwright JSON report of those rows in both projects with the inventory, prints each problem, each tuple a record lacks among them, and exits 1, and exits 0 once each record holds one way of each fork it reaches and every base check of the ways it took.
-A check added to one of those rows records itself through the row's `CoverageSpot`, and its name joins `CHECKS` in `e2e/table-controls-coverage.ts`: the tool refuses a record that names a check `CHECKS` does not hold, and it requires no check that the inventory, frozen at its commit, does not list.
-
-`e2e/settled.ts` keeps Playwright's normal actionability wait with a trial click before it bounds the real click.
-While the trial click waits, the helper asks the page to answer `page.evaluate(() => 1 + 1)` after each second.
-A probe normally waits for the suite's expect timeout (`e2e/expect-timeout.ts`, 15 s) before reporting that the renderer stopped answering.
-Before the trial passes, that full silence bound applies to the first state read and to probes during actionability.
-
-When the trial passes, the helper takes one deadline 40 s later.
-Every real click, retry, renderer probe and expected-state wait is capped by its own bound and the time remaining before that deadline.
-A probe or a retry with less than one 1 s probe window left does not start, and that time counts as spent: a probe with a few milliseconds measures no silence, so it may not report a stopped renderer.
-An expected-state read measures what it reads in any time, so it takes whatever time is left, down to 1 ms: a control that reaches its state in the last second passes.
-At the deadline it reports the cause the newest probe with a full window measured, leaving 5 s under the suite's 45 s action timeout (`actionTimeout` in `e2e/playwright.config.ts`) to report the failure.
-
-The real click also gets 15 s, with 250 ms for Playwright to report its own timeout before the watchdog ends the wait; a click capped by the deadline keeps those 250 ms.
-A click that finishes inside that bound passes even if its renderer was busy for several seconds.
-`clickExpandedControl` judges a click that may have sent its input by its expected `aria-expanded` state.
-It starts its 15 s state-judgment budget after the bounded click attempt and any post-click probe return, and reads the state in windows of 1 s, the last one cut to the time left before the deadline.
-After each window that misses the state, it probes the renderer again while a full probe window is left, so the last window and its probe can end after that judgment budget, but never beyond the shared 40 s deadline.
-
-`setExpanded` clicks only when the control does not already show the requested state.
-Its first read of that state uses the same windows and silence bound as the trial click.
-Both click helpers retry once, and only when Playwright's call log confirms that no input was dispatched.
-The normal actionability trial runs only before the first attempt.
-The retry uses the real click's 15 s bound, capped by the remaining shared time, instead of starting another 45 s trial wait.
-`clickWithRendererDiagnosis` checks click completion alone, so callers keep their own waits for results.
-
-`e2e/issue-details.diagnostic.stub.e2e.ts` tests these helpers.
-From the repository root, build the prerequisites, then run that file:
-
-```bash
-cd packages/dispatch
-bun run build:contracts
-bun run build:web
-bunx playwright test --config e2e/playwright.config.ts --project=stub e2e/issue-details.diagnostic.stub.e2e.ts
 ```
 
 ### Lists of options

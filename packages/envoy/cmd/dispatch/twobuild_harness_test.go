@@ -158,8 +158,8 @@ func (b previousBuild) path(parts ...string) string {
 type twoBuilds struct {
 	*dispatchPair
 	build previousBuild
-	// binary is the stamped ordinary server; lane setup uses its separate unstamped control.
-	binary     string
+	// executable is this tree's stamped ordinary server; lane setup uses its separate unstamped
+	// control.
 	executable twoBuildExecutable
 }
 
@@ -181,7 +181,7 @@ func newTwoBuildsOf(t *testing.T, build previousBuild) *twoBuilds {
 	t.Helper()
 	current := currentTwoBuildExecutable(t)
 	b := &twoBuilds{dispatchPair: newPairOn(t, laneDatabaseAfter(t, build)), build: build,
-		binary: current.path, executable: current}
+		executable: current}
 	requireEarlierBuildFirst(t, b)
 	return b
 }
@@ -299,7 +299,7 @@ func (b *twoBuilds) options(env map[string]string) dispatchOptions {
 func (b *twoBuilds) startPrevious(t *testing.T, env map[string]string) *dispatchProcess {
 	t.Helper()
 	options := b.options(env)
-	options.Binary, options.WebDist = b.build.path("envoy-dispatch"), b.build.path("web")
+	options.WebDist = b.build.path("web")
 	b.a = b.build.executable().start(t, b.databaseURL(t), options)
 	waitTwoBuildHealthy(t, b.a)
 	return b.a
@@ -308,9 +308,7 @@ func (b *twoBuilds) startPrevious(t *testing.T, env map[string]string) *dispatch
 // startCurrent starts a process of this tree and returns once it answers /healthz.
 func (b *twoBuilds) startCurrent(t *testing.T, env map[string]string) *dispatchProcess {
 	t.Helper()
-	options := b.options(env)
-	options.Binary = b.binary
-	b.b = b.executable.start(t, b.databaseURL(t), options)
+	b.b = b.executable.start(t, b.databaseURL(t), b.options(env))
 	waitTwoBuildHealthy(t, b.b)
 	return b.b
 }

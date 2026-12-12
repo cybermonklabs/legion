@@ -465,9 +465,7 @@ func startWalkingBeside(t *testing.T, builds *twoBuilds, table, path string, don
 func startBehind(t *testing.T, builds *twoBuilds, olderID, table, path string, done func(*testing.T, *twoBuilds) bool) *dispatchProcess {
 	t.Helper()
 	holdBehind(t, builds, olderID, table)
-	options := builds.options(nil)
-	options.Binary = builds.binary
-	process := builds.executable.start(t, builds.databaseURL(t), options)
+	process := builds.executable.start(t, builds.databaseURL(t), builds.options(nil))
 	waitTwoBuildHealthy(t, process)
 	// The fill's record reads not done behind the open transaction. No request reached the process
 	// before the read below, so that read is its first read of the record; the record still reads

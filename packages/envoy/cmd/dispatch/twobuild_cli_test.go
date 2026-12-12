@@ -50,9 +50,9 @@ var twoBuildCLI struct {
 func currentCLI(t *testing.T) cliBuild {
 	t.Helper()
 	current := currentTwoBuildExecutable(t)
-	script := testcheckout.In(t, filepath.Join("..", "..", "..", "envoy-client", "scripts", "build-dispatch-cli.sh"))
-	ctx := testwait.Context(t)
 	twoBuildCLI.Do(func() {
+		script := testcheckout.In(t, filepath.Join("..", "..", "..", "envoy-client", "scripts", "build-dispatch-cli.sh"))
+		ctx := testwait.Context(t)
 		// cmdtest owns this binary's directory until TestMain exits, unlike the first row's
 		// TempDir. The bundle is consequently built once and survives all later CLI rows.
 		dir := filepath.Join(filepath.Dir(current.path), "twobuild-cli")

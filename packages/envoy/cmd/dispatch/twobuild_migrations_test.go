@@ -167,7 +167,7 @@ func TestTheReleaseBeforeBootsOverADatabaseTheNextReleaseBootedWithAReplacedFile
 	}
 	boot(b.executable, "release N, this tree,")
 	options := b.options(nil)
-	options.Binary, options.WebDist = b.build.path("envoy-dispatch"), b.build.path("web")
+	options.WebDist = b.build.path("web")
 	previous := b.build.executable().start(t, b.databaseURL(t), options)
 	waitTwoBuildHealthy(t, previous)
 	stop(t, previous)
@@ -177,7 +177,7 @@ func TestTheReleaseBeforeBootsOverADatabaseTheNextReleaseBootedWithAReplacedFile
 	if _, err := b.database.Pool.Exec(ctx, "update schema_migrations set checksum = $1 where version = 1", pgmigrate.Checksum(edited)); err != nil {
 		t.Fatalf("control: move the row to N+1's identity: %v", err)
 	}
-	refusedBoot(t, b, b.databaseURL(t), b.binary, "control: release N over the moved row",
+	refusedBoot(t, b, b.databaseURL(t), b.executable.path, "control: release N over the moved row",
 		"migrations refused, none applied: version 1 is recorded as "+first.Name+" sha256:"+pgmigrate.Checksum(edited))
 }
 
@@ -198,7 +198,6 @@ func TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShipped
 
 	lane := laneDatabase(t, "release N, then N+1 editing "+editedMigration+" and "+attributionRule, b.executable, next)
 	options := b.options(nil)
-	options.Binary = b.binary
 	release := b.executable.start(t, databaseURLOf(t, lane), options)
 	waitTwoBuildHealthy(t, release)
 	stop(t, release)
@@ -208,7 +207,7 @@ func TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShipped
 	migrateInOrder(t, old, next)
 	// One boot: its refusal names every refused version, so each file's line is read from it.
 	options = b.options(nil)
-	options.Binary = b.binary
+	options.Binary = b.executable.path
 	refused := startDispatchProcessWith(t, old, options)
 	refused.WaitExit(t, "control: release N over a database N+1 migrated from empty")
 	if code := refused.Cmd.ProcessState.ExitCode(); code != 1 {

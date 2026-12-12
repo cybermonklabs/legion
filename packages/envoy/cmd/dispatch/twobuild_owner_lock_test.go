@@ -196,12 +196,11 @@ func (b *twoBuilds) startNamed(t *testing.T, previous bool, application string) 
 	options := b.options(nil)
 	url := b.databaseURL(t) + "&application_name=" + application
 	if previous {
-		options.Binary, options.WebDist = b.build.path("envoy-dispatch"), b.build.path("web")
+		options.WebDist = b.build.path("web")
 		b.a = b.build.executable().start(t, url, options)
 		waitTwoBuildHealthy(t, b.a)
 		return b.a
 	}
-	options.Binary = b.binary
 	b.b = b.executable.start(t, url, options)
 	waitTwoBuildHealthy(t, b.b)
 	return b.b
@@ -545,7 +544,7 @@ func TestThePreviousBuildsBootWaitsForAWriteInFlightAndItsWriteIsKept(t *testing
 	t.Logf("this build's PATCH waits in %q", waitingOn)
 
 	options := builds.options(nil)
-	options.Binary, options.WebDist = builds.build.path("envoy-dispatch"), builds.build.path("web")
+	options.WebDist = builds.build.path("web")
 	started := time.Now()
 	builds.a = builds.build.executable().start(t, builds.databaseURL(t)+"&application_name="+previousApplication, options)
 	previous := builds.a
@@ -736,7 +735,7 @@ func TestThePreviousBuildsRegistrationWaitsForTheGateNoLongerThanItsBound(t *tes
 	noDashboard := t.TempDir()
 	startPrevious := func() *dispatchProcess {
 		options := builds.options(nil)
-		options.Binary, options.WebDist = builds.build.path("envoy-dispatch"), noDashboard
+		options.WebDist = noDashboard
 		builds.a = builds.build.executable().start(t, builds.databaseURL(t)+"&application_name="+previousApplication, options)
 		return builds.a
 	}
