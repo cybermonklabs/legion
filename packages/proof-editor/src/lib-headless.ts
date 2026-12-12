@@ -20,6 +20,7 @@ import remarkParse from "remark-parse";
 import type { Options as RemarkStringifyOptions } from "remark-stringify";
 import remarkStringify from "remark-stringify";
 import { unified } from "unified";
+import { registerAssembly } from "./assembly-identity.js";
 import { autolinkHandlers } from "./autolink-address.js";
 import type { BlockSchema, HostBlockRenderer } from "./block-schema.js";
 import { dispatchMarkHandler } from "./dispatch-marks.js";
@@ -376,6 +377,9 @@ export async function createHeadlessProof(
     return serializer(doc);
   };
 
+  // A browser check reads which assembly the live editor's parse and write belong to
+  // (./assembly-identity.ts).
+  registerAssembly(serializeMarkdown, options);
   return { schema, parseMarkdown, parseSyntax, serializeMarkdown };
 }
 
