@@ -73,6 +73,14 @@
 // y-prosemirror, not with this package's Read. See read_test.go,
 // update_test.go, engine_answers_test.go and gen/engine.ts.
 //
+// At a text edge, U+000B and U+0085 are written literally: their references decode as U+FFFD.
+// Their classes can prevent a delimiter run from opening or closing. The writer first searches
+// link-boundary placements that keep each mark, including when another mark crosses that edge.
+// A link may close and reopen inside delimiter marks without changing its range. Only when no
+// spelling reads back may an affected strong, emphasis or strikethrough edge mark be removed.
+// Readback and the engine's flanking checks reject writings that add delimiter text or move
+// another mark. Textblocks without either character at a text edge keep their existing search.
+//
 // # Regenerating fixtures
 //
 // testdata/corpus/ is the one markdown table of this repository: this package's

@@ -254,29 +254,96 @@ func asIsAround(nodes []*Node, left, right int) bool {
 	return asIs(left-1, lastRune) || asIs(left, firstRune) || asIs(right, lastRune) || asIs(right+1, firstRune)
 }
 
-// withoutRunsBesideAsIs is nodes, a textblock's inline nodes, with each strong, emphasis or
-// strikethrough mark whose delimiter run cannot open or close beside U+000B or U+0085 taken off
-// the texts it covers, on copies, so the caller's document keeps it; nodes itself where there is
-// none. No reference both readers decode stands for either character, so the writer writes each
-// as it is and its class to each reader is fixed: no writing of such a mark reads back in both
-// readers, and its delimiters, written, read as text or pair with another mark's run, which loses
-// or moves other marks and changes the text. Written as no mark, its text stays and every other
-// mark with it, and texts it leaves under the same marks are one text, as the editor holds them,
-// whose escapes are judged across the joint. Texts side by side under marks of one type are one
-// mark, as the writer writes them (spelledMark); a node that is not text, before which the writer
-// closes every mark, ends it. The marks goldmark cannot open or close (goldmarkHoldsRun) go first,
-// so that the engine's verdict (engineHoldsRun) counts only the runs the writer still writes. Each
-// condition reads a U+000B or U+0085 at the edge of a text, so a textblock with none there is
-// returned as it is after one look at each node (endsAsIs), which the second result reports: only
-// a run with one there is ordered across it (acrossAsIs).
-func withoutRunsBesideAsIs(nodes []*Node) ([]*Node, bool) {
+// textblockInline writes one textblock's inline nodes (inlineWithEscapes). A textblock with
+// U+000B or U+0085 at a text's edge (endsAsIs) is written as the first tree that reads back,
+// trying each tree withoutRunsBesideAsIs gives in order: held, the marks such a character edges
+// kept where a link may hold them, then dropped, then beside. Each is written with its marks kept
+// open across such a joint (asIsKeptAcross), then, where a link holds a text, with every link
+// inside the delimiter marks as well (asIsOutsideLinks), so that a link closes and opens again
+// where a delimiter run would otherwise stand beside its text's edge, crossing marks included.
+// A writing reads back only where both readers keep it as the tree, as far as the writer can read
+// the browser editor's engine (inlineWithEscapes); where no writing of any tree does, the last
+// one tried stands. A textblock with neither character at a text's edge is written once, as it is,
+// after that one look at each node.
+func (r *renderer) textblockInline(nodes []*Node, prefix string, context inlineContext) {
 	if !slices.ContainsFunc(nodes, endsAsIs) {
-		return nodes, false
+		r.inlineWithEscapes(nodes, prefix, context)
+		return
 	}
-	kept, goldmarkDropped := withoutRunsFailing(nodes, goldmarkHoldsRun)
-	kept, engineDropped := withoutRunsFailing(kept, engineHoldsRun)
-	if !goldmarkDropped && !engineDropped {
-		return nodes, true
+	held, dropped, beside := withoutRunsBesideAsIs(nodes)
+	from := r.b.Len()
+	for _, tree := range [...][]*Node{held, dropped, beside} {
+		for _, order := range [...]asIsOrder{asIsKeptAcross, asIsOutsideLinks} {
+			if tree == nil || order == asIsOutsideLinks && !slices.ContainsFunc(tree, textHasLink) {
+				continue
+			}
+			r.b.Truncate(from)
+			context.asIs = order
+			if r.inlineWithEscapes(tree, prefix, context) || r.err != nil {
+				return
+			}
+		}
+	}
+}
+
+// asIsOrder is how orderMarks orders a run's marks where a text of it starts or ends with U+000B
+// or U+0085 (endsAsIs): asIsNone where none does.
+type asIsOrder uint8
+
+const (
+	asIsNone asIsOrder = iota
+	// asIsKeptAcross keeps a mark open across such a character at the joint of two texts
+	// (keptAcrossAsIs).
+	asIsKeptAcross
+	// asIsOutsideLinks does that, then writes every link inside the delimiter marks
+	// (runsOutsideLinks).
+	asIsOutsideLinks
+)
+
+// withoutRunsBesideAsIs is the trees textblockInline writes nodes, a textblock's inline nodes with
+// U+000B or U+0085 at a text's edge, as, each nil where it would repeat the tree before it or
+// none is called for. Each takes strong, emphasis or strikethrough marks off the texts they cover,
+// on copies, so the caller's document keeps them, and joins the texts left under the same marks
+// into one text, as the editor holds them, whose escapes are judged across the joint; texts side
+// by side under marks of one type are one mark, as the writer writes them (spelledMark), and a
+// node that is not text, before which the writer closes every mark, ends one.
+//
+// No reference both readers decode stands for either character, so the writer writes each as it
+// is: goldmark takes both for whitespace, and the browser editor's engine takes U+000B for
+// whitespace and U+0085 for a letter. dropped takes off each mark whose run cannot open or close
+// beside one for goldmark (goldmarkHoldsRun), and then each whose run cannot for the engine
+// (engineHoldsRun), which then counts only the runs the writer still writes: written, such a
+// mark's delimiters read as text or pair with another mark's run, which loses or moves other
+// marks and changes the text, and written as no mark its text stays and every other mark with it.
+// held, where a link holds a text of nodes, takes off only the marks goldmark cannot read whose
+// run is at the edge of a text no link holds (linkMayHoldRun): a spelling may write any other run
+// outside the link, between its syntax and the text beside it, where both readers read it, which
+// only reading the writing back decides; it is nil where it is dropped. beside, last, takes off
+// dropped's marks whose run stands right beside either character (clearOfAsIs), the marks the
+// readers' check excuses: a run that both readers read beside it alone can still need a character
+// next to it that one reader takes for punctuation and the other for a letter, as a strong over
+// `d` touching an emphasis over U+1F600 before U+0085 needs, which no writing gives both.
+func withoutRunsBesideAsIs(nodes []*Node) (held, dropped, beside []*Node) {
+	strict, strictDropped := withoutRunsFailing(nodes, goldmarkHoldsRun)
+	kept, engineDropped := withoutRunsFailing(strict, engineHoldsRun)
+	dropped = joinedAsIsTexts(nodes, kept, strictDropped+engineDropped)
+	if strictDropped+engineDropped > 0 && slices.ContainsFunc(nodes, textHasLink) {
+		if lenient, lenientDropped := withoutRunsFailing(nodes, linkMayHoldRun); lenientDropped < strictDropped+engineDropped {
+			held = joinedAsIsTexts(nodes, lenient, lenientDropped)
+		}
+	}
+	if cleared, besideDropped := withoutRunsFailing(dropped, clearOfAsIs); besideDropped > 0 {
+		beside = joinedAsIsTexts(dropped, cleared, besideDropped)
+	}
+	return held, dropped, beside
+}
+
+// joinedAsIsTexts is kept, nodes with dropped marks taken off on copies (withoutRunsFailing), with
+// each two texts side by side under the same marks joined into one, in kept's own array; nodes
+// itself where none was taken off.
+func joinedAsIsTexts(nodes, kept []*Node, dropped int) []*Node {
+	if dropped == 0 {
+		return nodes
 	}
 	joined := kept[:1]
 	for _, node := range kept[1:] {
@@ -287,22 +354,51 @@ func withoutRunsBesideAsIs(nodes []*Node) ([]*Node, bool) {
 		}
 		joined = append(joined, node)
 	}
-	return joined, true
+	return joined
+}
+
+// textHasLink reports whether node is a text under a link mark.
+func textHasLink(node *Node) bool {
+	return node.Type == "text" && HasMark(node, "link")
 }
 
 // acrossAsIs is orderMarks' next and following, the marks of the text nodes[index] and of the text
 // after it, in a run with U+000B or U+0085 at a text's edge: each ordered as spelling orders it,
-// next first, then kept open across such a joint (keptAcrossAsIs), and following ordered with next
-// so kept as the marks written open before it. following comes in as the next text's marks as
+// next first, then kept open across such a joint (keptAcrossAsIs), and, in asIsOutsideLinks, with
+// every link inside the delimiter marks (runsOutsideLinks); following is ordered with next so
+// ordered as the marks written open before it. following comes in as the next text's marks as
 // written.
-func acrossAsIs(active, next, following []Mark, nodes []*Node, index int, escapePipes, wwwBare bool, spelling runSpelling) ([]Mark, []Mark) {
-	next, _ = orderMarks(active, next, nodes, index, escapePipes, wwwBare, spelling, false)
-	next = keptAcrossAsIs(active, next, nodes, index, escapePipes, wwwBare, spelling)
+func acrossAsIs(active, next, following []Mark, nodes []*Node, index int, escapePipes, wwwBare bool, spelling runSpelling, order asIsOrder) ([]Mark, []Mark) {
+	next, _ = orderMarks(active, next, nodes, index, escapePipes, wwwBare, spelling, asIsNone)
+	next = runsOutsideLinks(keptAcrossAsIs(active, next, nodes, index, escapePipes, wwwBare, spelling), order)
 	if index+1 >= len(nodes) {
 		return next, nil
 	}
-	following, _ = orderMarks(next, following, nodes, index+1, escapePipes, wwwBare, spelling, false)
-	return next, keptAcrossAsIs(next, following, nodes, index+1, escapePipes, wwwBare, spelling)
+	following, _ = orderMarks(next, following, nodes, index+1, escapePipes, wwwBare, spelling, asIsNone)
+	return next, runsOutsideLinks(keptAcrossAsIs(next, following, nodes, index+1, escapePipes, wwwBare, spelling), order)
+}
+
+// runsOutsideLinks is marks, in asIsOutsideLinks, with a link written before any strong, emphasis
+// or strikethrough mark moved inside them all, and a code span's mark still innermost
+// (codeInnermost); marks itself in any other order. Every text's marks so ordered, the writer
+// closes a link and opens it again wherever a delimiter mark opens or closes among the texts it
+// holds, and writes that mark's run outside it, between its syntax and the text beyond it, rather
+// than right beside the edge of its own text, which may be U+000B or U+0085: a strong over `Zed`
+// and U+000B in a link that holds `A` before it, with an emphasis over both, is written with the
+// link closed after `A` and opened again inside both marks. The links side by side point to one
+// address, so both readers read them as the one link.
+func runsOutsideLinks(marks []Mark, order asIsOrder) []Mark {
+	if order != asIsOutsideLinks {
+		return marks
+	}
+	for index, mark := range marks {
+		if mark.Type == "link" && hasDelimiterMark(marks[index+1:]) {
+			ordered := append(make([]Mark, 0, len(marks)), marks[:index]...)
+			ordered = append(ordered, marks[index+1:]...)
+			return codeInnermost(append(ordered, mark))
+		}
+	}
+	return marks
 }
 
 // keptAcrossAsIs is marks, the marks the text nodes[index] is written under as its spelling orders
@@ -368,9 +464,11 @@ var delimitedMarks = []string{"strong", "emphasis", "strike_through"}
 
 // withoutRunsFailing is nodes with each mark of delimitedMarks taken off the texts it covers where
 // holds refuses the run it opens at its first text or the one it closes at its last, the texts
-// beside them being outside it, on copies; nodes itself, and false, where it takes none off.
-func withoutRunsFailing(nodes []*Node, holds func(nodes []*Node, outer, inner int, markType string, opening bool) bool) ([]*Node, bool) {
+// beside them being outside it, on copies; nodes itself where none fails. The second result
+// counts the contiguous mark ranges removed.
+func withoutRunsFailing(nodes []*Node, holds func(nodes []*Node, outer, inner int, markType string, opening bool) bool) ([]*Node, int) {
 	var kept []*Node
+	dropped := 0
 	for _, markType := range delimitedMarks {
 		for first := 0; first < len(nodes); first++ {
 			if !markedText(nodes, first, markType) {
@@ -381,6 +479,7 @@ func withoutRunsFailing(nodes []*Node, holds func(nodes []*Node, outer, inner in
 				last++
 			}
 			if !holds(nodes, first-1, first, markType, true) || !holds(nodes, last+1, last, markType, false) {
+				dropped++
 				if kept == nil {
 					kept = slices.Clone(nodes)
 				}
@@ -394,29 +493,30 @@ func withoutRunsFailing(nodes []*Node, holds func(nodes []*Node, outer, inner in
 		}
 	}
 	if kept == nil {
-		return nodes, false
+		return nodes, 0
 	}
-	return kept, true
+	return kept, dropped
 }
 
-// goldmarkHoldsRun reports whether a run of a mark of markType that opens (opening) or closes at
-// the edge of the text nodes[inner] next to nodes[outer] can do so for goldmark as far as U+000B
-// and U+0085 decide it: not where the mark's character there is one (whitespaceAsIs), whitespace
-// to goldmark, which opens no run right before whitespace and closes none right after it, unless a
-// link holds both texts and the writer can write the run outside the link: goldmark's read-back
-// then turns the writer to a spelling that closes the link and opens it again (reopening) around
-// each mark a text opens inside it, so the run stands between the link's syntax, punctuation to
-// both readers. That spelling opens a mark outside a link that holds the text before the mark's
-// first text, and closes it outside the link where that first text is also its last: at a later
-// text it opens the marks the text keeps in their written order, which can put the mark inside the
-// link. A run of another mark between them does not hold it either: that run then stands beside
-// the character, and its mark goes too.
-func goldmarkHoldsRun(nodes []*Node, outer, inner int, markType string, opening bool) bool {
+// goldmarkHoldsRun reports whether the text at a mark's edge can flank its run without a
+// link's syntax between them. U+000B and U+0085 are whitespace to goldmark and must be written
+// as themselves. A link's possible placements are judged separately by the spelling search.
+func goldmarkHoldsRun(nodes []*Node, _, inner int, _ string, opening bool) bool {
 	_, insideEdge := runEdges(opening)
-	if !whitespaceAsIs(runSideChar(nodes, inner, insideEdge)) {
-		return true
-	}
-	return linked(nodes, outer) && linked(nodes, inner) && (opening || linked(nodes, inner-1) && !markedText(nodes, inner-1, markType))
+	return !whitespaceAsIs(runSideChar(nodes, inner, insideEdge))
+}
+
+// linkMayHoldRun leaves a linked edge to readback: a link's brackets may separate its text
+// from the delimiter run, but crossing marks can prevent that placement.
+func linkMayHoldRun(nodes []*Node, outer, inner int, markType string, opening bool) bool {
+	return goldmarkHoldsRun(nodes, outer, inner, markType, opening) || linked(nodes, inner)
+}
+
+// clearOfAsIs reports whether neither side of this mark's edge touches U+000B or U+0085.
+// Only such edge marks may be removed when no spelling keeps a fused run in both readers.
+func clearOfAsIs(nodes []*Node, outer, inner int, _ string, opening bool) bool {
+	outside, inside := runEdges(opening)
+	return !whitespaceAsIs(runSideChar(nodes, outer, outside)) && !whitespaceAsIs(runSideChar(nodes, inner, inside))
 }
 
 // engineHoldsRun reports whether a run of a mark of markType that opens (opening) or closes at the
@@ -454,28 +554,11 @@ func engineHoldsRun(nodes []*Node, outer, inner int, markType string, opening bo
 	return canClose
 }
 
-// linkSyntaxBetween reports whether the writer writes a link's syntax between the texts
-// nodes[left] and nodes[right], next to each run there: where a link holds one of them alone, as
-// the writer opens a link outside the marks of the text it starts at and closes it outside those
-// of the text it ends at; and where links hold both and a mark opens at nodes[right] or closes at
-// nodes[left] beside U+000B or U+0085 there, which only a spelling that closes the link and opens
-// it again writes (goldmarkHoldsRun). Elsewhere a link that holds both texts holds every run
-// between them.
+// linkSyntaxBetween reports whether a link holds one of two neighboring texts alone.
+// It is used after the strict edge pass; link placements that may save a removed mark are
+// tried separately, without relying on this static verdict.
 func linkSyntaxBetween(nodes []*Node, left, right int) bool {
-	if linked(nodes, left) != linked(nodes, right) {
-		return true
-	}
-	if !linked(nodes, left) {
-		return false
-	}
-	opensAsIs, closesAsIs := whitespaceAsIs(runSideChar(nodes, right, firstRune)), whitespaceAsIs(runSideChar(nodes, left, lastRune))
-	for _, markType := range delimitedMarks {
-		atLeft, atRight := markedText(nodes, left, markType), markedText(nodes, right, markType)
-		if opensAsIs && atRight && !atLeft || closesAsIs && atLeft && !atRight {
-			return true
-		}
-	}
-	return false
+	return linked(nodes, left) != linked(nodes, right)
 }
 
 // tildeBeforeAsIs reports whether the text nodes[index], written under next before the text after

@@ -1247,16 +1247,16 @@ func TestAMarkWhoseRunCannotOpenOrCloseBesideU000BOrU0085IsWrittenAsNoMark(t *te
 // names, each with a strikethrough the rule keeps across U+0085 and an emphasis opening on U+0085
 // it drops: `F 3573`, a paragraph whose strikethrough goes on over U+0085 past a strong that ends
 // right before it on the one character `q`, and `F 5762`, in a quote, whose strikethrough goes on
-// over U+0085 alone between two strong marks. A strong, emphasis or strikethrough mark closing on
-// U+000B or U+0085 inside a link that goes on is kept and written outside the link, which closes
-// and opens again around it (goldmarkHoldsRun): rows hold plain `x`, the link over `A`, the link
-// and the mark, strong or emphasis held with `*` or `_` or strikethrough, over `Zed` and the
-// character, the link over `B`, then plain `y`. And a tilde escaped right before a closing run of
-// `*` with U+0085 after it is written `\~` (tildeBeforeAsIs), since its reference would cost the
-// engine that run and move a later strong: the row `tilde strong before U+0085, later strong`
-// holds plain `x`, a strong over `~a~`, plain U+0085 and `b`, a strong over `d`, then plain `y`.
-// Each row's rendering must read back, with Parse and in the engine, as the tree's text with each
-// mark at its type and exact range, but the emphasis a row drops from the texts it names.
+// over U+0085 alone between two strong marks. Link rows vary both characters and all five
+// mark/marker forms: a mark closing inside a continuing link, closing at a link's end, starting
+// before a link and ending inside it, starting at a link's start and continuing outside it,
+// closing across another mark's start, or closing inside a link and another mark. The crossing
+// mark is always a different kind. Splitting links inside the delimiter marks must keep every
+// mark and the complete link range. A tilde before a closing `*` run and U+0085 is written `\~`
+// rather than as a reference (tildeBeforeAsIs). Last come touching strong and emphasis marks over
+// `d` and U+1F600 before U+0085: only the emoji's edge mark may be dropped, never the other mark,
+// and no delimiter may become text. Each rendering is checked through Render, Parse and the
+// actual engine reader, including the older rows' declared emphasis drops.
 func TestAMarkKeptBesideU000BOrU0085ReadsBackInBothReaders(t *testing.T) {
 	t.Parallel()
 	strongStar, strongUnder := treeMark{Type: "strong", Marker: "*"}, treeMark{Type: "strong", Marker: "_"}
@@ -1297,6 +1297,40 @@ func TestAMarkKeptBesideU000BOrU0085ReadsBackInBothReaders(t *testing.T) {
 			rows = append(rows, keptRow{
 				name: fmt.Sprintf("%s closing on U+%04X inside a continuing link", strings.TrimSpace(mark.Type+" "+mark.Marker), char),
 				runs: []treeRun{{Text: "x"}, marked("A", link), marked("Zed"+string(char), link, mark), marked("B", link), {Text: "y"}},
+			})
+			outer := emphasisStar
+			if mark.Type == "emphasis" {
+				outer = strongStar
+			}
+			label := fmt.Sprintf("%s U+%04X", strings.TrimSpace(mark.Type+" "+mark.Marker), char)
+			rows = append(rows,
+				keptRow{name: label + " closing at a link's end", runs: []treeRun{
+					{Text: "x"}, marked("A", link), marked("Zed"+string(char), link, mark), {Text: "y"},
+				}},
+				keptRow{name: label + " opening before a link and closing inside it", runs: []treeRun{
+					{Text: "x"}, marked("p", mark), marked("Zed"+string(char), link, mark), marked("B", link), {Text: "y"},
+				}},
+				keptRow{name: label + " opening at a link's start and continuing outside it", runs: []treeRun{
+					{Text: "x"}, marked(string(char)+"Zed", link, mark), marked("q", mark), {Text: "y"},
+				}},
+				keptRow{name: label + " closing across another mark's start in a link", runs: []treeRun{
+					{Text: "x"}, marked("A", link), marked("Zed"+string(char), link, outer, mark), marked("B", link, outer), {Text: "y"},
+				}},
+				keptRow{name: label + " closing inside a link and another mark", runs: []treeRun{
+					{Text: "x"}, marked("A", link, outer), marked("Zed"+string(char), link, outer, mark), marked("B", link, outer), {Text: "y"},
+				}},
+			)
+		}
+	}
+	for _, first := range []treeMark{strongStar, strongUnder, emphasisStar, emphasisUnder} {
+		for _, second := range []treeMark{strongStar, strongUnder, emphasisStar, emphasisUnder} {
+			if first.Type == second.Type {
+				continue
+			}
+			rows = append(rows, keptRow{
+				name:  fmt.Sprintf("%s %s then %s %s over U+1F600 before U+0085", first.Type, first.Marker, second.Type, second.Marker),
+				runs:  []treeRun{{Text: "x"}, marked("d", first), marked("\U0001F600", second), {Text: "\u0085y"}},
+				drops: map[int][]string{2: {second.Type}},
 			})
 		}
 	}

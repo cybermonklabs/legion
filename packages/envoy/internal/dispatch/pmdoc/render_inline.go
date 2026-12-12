@@ -26,29 +26,28 @@ type inlineContext struct {
 	// paragraph reports whether the run is a paragraph's text, each line of which the browser
 	// editor's reading refuses where it reads as a directive (paragraphDirectiveReason).
 	paragraph bool
-	// asIs reports whether a text of the run starts or ends with U+000B or U+0085 (endsAsIs), where
-	// orderMarks keeps a mark open across it (acrossAsIs); inlineWithEscapes sets it.
-	asIs bool
+	// asIs selects the ordering for U+000B/U+0085-edged text (textblockInline).
+	asIs asIsOrder
 }
 
 // setextInline writes a setext heading's children, each line of which may open a block.
 func (r *renderer) setextInline(nodes []*Node, prefix string) {
-	r.inlineWithEscapes(nodes, prefix, inlineContext{startsLine: true})
+	r.textblockInline(nodes, prefix, inlineContext{startsLine: true})
 }
 
 // paragraphInline writes a paragraph's children.
 func (r *renderer) paragraphInline(nodes []*Node, prefix string) {
-	r.inlineWithEscapes(nodes, prefix, inlineContext{startsLine: true, paragraph: true})
+	r.textblockInline(nodes, prefix, inlineContext{startsLine: true, paragraph: true})
 }
 
 // headingInline writes a heading's children. The `## ` is already on the line, so nothing in the
 // text can open a block of its own.
 func (r *renderer) headingInline(nodes []*Node, prefix string) {
-	r.inlineWithEscapes(nodes, prefix, inlineContext{heading: true})
+	r.textblockInline(nodes, prefix, inlineContext{heading: true})
 }
 
 func (r *renderer) tableCellInline(nodes []*Node, prefix string) {
-	r.inlineWithEscapes(nodes, prefix, inlineContext{tableCell: true})
+	r.textblockInline(nodes, prefix, inlineContext{tableCell: true})
 }
 
 type inlinePosition struct {
@@ -579,7 +578,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 				closer:         adjacentDelimiter(next[sharedMarks(next, following):]),
 				flankFirst:     flankFirst && !r.asIsBeyondRuns(nodes, index, next, following, first.flankingAll || spelling.flankingAll),
 				flankLast:      flankLast && !r.asIsBeyondRuns(nodes, index, next, following, first.flankingAll || spelling.flankingAll),
-				tildeLast:      context.asIs && tildeBeforeAsIs(nodes, index, next, following),
+				tildeLast:      context.asIs != asIsNone && tildeBeforeAsIs(nodes, index, next, following),
 				cuts:           cuts,
 				segment:        textSegment,
 			}

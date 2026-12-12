@@ -83,28 +83,27 @@ import (
 // Last, where no writing reads back under inlineMarkdown, the run is written in a spelling for each
 // of its segments, each chosen as the search would choose it for that segment alone
 // (spellBySegment), and kept where that reads back under inlineMarkdown. Where it does not, or the
-// run holds no space it can be cut at, the first writing is kept.
-func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlineContext) {
-	// A mark whose delimiter run cannot open or close beside U+000B or U+0085 is written as none.
-	nodes, context.asIs = withoutRunsBesideAsIs(nodes)
+// run holds no space it can be cut at, the first writing is kept. It reports whether the writing
+// kept reads back under inlineMarkdown. With U+000B or U+0085 at a text's edge (asIs), every
+// writing is read back, and one whose run the engine cannot flank (misflankedUnseen) never counts.
+func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlineContext) bool {
+	asIs := context.asIs != asIsNone
 	from := r.b.Len()
 	fused := r.writeInlineRun(nodes, prefix, context, runSpelling{})
 	needs := runNeedsOf(nodes, context, fused, r.misflanked(from))
-	if r.err != nil || needs == (runNeeds{}) {
-		return
+	if r.err != nil || needs == (runNeeds{}) && !asIs {
+		return r.err == nil
 	}
 	labels, signature := referencedLabels(nodes), inlineSignature(nodes)
 	// firstReads is how many of the readBackReaderCount readers, from the first, the first writing
 	// reads back under.
-	firstReads := readsBackUnder(r.b.Bytes()[from:], prefix, labels, signature)
-	if firstReads == readBackReaderCount {
-		return
+	firstReads := 0
+	if !asIs || !r.misflankedUnseen(from) {
+		firstReads = readsBackUnder(r.b.Bytes()[from:], prefix, labels, signature)
 	}
-	// keepsUnseen is whether the first writing, still in the buffer here, holds a delimiter run the
-	// browser editor's engine cannot open or close beside U+0085 (misflankedUnseen), which a final
-	// resort that pairs a backslash may then hold too (finalResorts); only a run whose first writing
-	// reads back under no reader is written in one.
-	keepsUnseen := firstReads == 0 && r.misflankedUnseen(from)
+	if firstReads == readBackReaderCount {
+		return true
+	}
 	written := string(r.b.Bytes()[from:])
 	// segments is the run's segments, nil where it holds no cut or its first writing reads back
 	// under a reader: only a run no writing reads back under inlineMarkdown is spelled by segment
@@ -120,15 +119,14 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 	// than the first writing, leaving the earliest writing of the greatest depth written.
 	keepsDeeper := func(spellings []runSpelling) bool {
 		// reads is each spelling's depth, or -1 for one that orders marks otherwise and still
-		// fuses a delimiter run (runSpelling.discardsFused), or a final resort that pairs a
-		// backslash and holds a run the engine cannot open or close beside U+0085 where the first
-		// writing holds none (finalResorts), neither of which is ever kept.
+		// fuses a delimiter run (runSpelling.discardsFused), or one whose run cannot flank for
+		// the engine beside a differently classified character (misflankedUnseen).
 		reads := make([]int, len(spellings))
 		for index, spelling := range spellings {
 			r.b.Truncate(from)
 			r.segments = segments
 			fused := r.writeInlineRun(nodes, prefix, context, spelling) && spelling.discardsFused()
-			unseen := spelling.pairBackslash && spelling.flankingFused && !keepsUnseen && r.misflankedUnseen(from)
+			unseen := asIs && r.misflankedUnseen(from)
 			r.segments = nil
 			// bound is how many readers, from the first, every group of the run's segments reads
 			// back under, which the whole reads back under no more of. A writing thrown away for a
@@ -168,13 +166,14 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 	}
 	spellings := runSpellings(needs)
 	if keepsDeeper(spellings) || firstReads == 0 && (keepsDeeper(lastResorts(needs, spellings)) || keepsDeeper(finalResorts(needs, nestsMarks(nodes)))) {
-		return
+		return true
 	}
-	if firstReads == 0 && segments != nil && r.spellBySegment(segments, from, context, labels, signature, readsByBytes) {
-		return
+	if firstReads == 0 && segments != nil && r.spellBySegment(segments, from, context, labels, signature, readsByBytes) && (!asIs || !r.misflankedUnseen(from)) {
+		return true
 	}
 	r.b.Truncate(from)
 	r.b.WriteString(written)
+	return firstReads > 0
 }
 
 // runNeeds is what a run's first writing and its text call for beyond the escape rules, each a
@@ -413,9 +412,8 @@ func lastResorts(needs runNeeds, spellings []runSpelling) []runSpelling {
 // backslash right before a reference written `\\` (pairBackslash), where it would otherwise
 // escape the reference's `&`: the two differ only where the first writes `\&`, which reads back
 // as the reference's text, so the first can never be kept where the second is written. The second
-// opens writings no spelling before it reaches, and inlineWithEscapes keeps one only where it
-// costs the browser editor's engine no delimiter run beside U+0085 that the first writing keeps
-// (misflankedUnseen), which no read-back would show.
+// opens writings no spelling before it reaches. On the as-is path, inlineWithEscapes keeps one
+// only where its runs can flank for the engine too (misflankedUnseen).
 func finalResorts(needs runNeeds, nested bool) []runSpelling {
 	var resorts []runSpelling
 	add := func(spelling runSpelling) {
@@ -472,14 +470,14 @@ func finalResorts(needs runNeeds, nested bool) []runSpelling {
 // order moves a code span's mark innermost itself (codeInnermost), since the ordering after it
 // reads its result that way. In a run with U+000B or U+0085 at a text's edge (asIs), each order
 // keeps a mark open across it (acrossAsIs).
-func orderMarks(active, next []Mark, nodes []*Node, index int, escapePipes, wwwBare bool, spelling runSpelling, asIs bool) ([]Mark, []Mark) {
+func orderMarks(active, next []Mark, nodes []*Node, index int, escapePipes, wwwBare bool, spelling runSpelling, asIs asIsOrder) ([]Mark, []Mark) {
 	var following []Mark
 	if index+1 < len(nodes) {
 		following = spelledMarks(nodes[index+1], escapePipes, wwwBare, spelling)
 	}
 	switch {
-	case asIs:
-		return acrossAsIs(active, next, following, nodes, index, escapePipes, wwwBare, spelling)
+	case asIs != asIsNone:
+		return acrossAsIs(active, next, following, nodes, index, escapePipes, wwwBare, spelling, asIs)
 	case spelling.order == marksKeptOpen:
 		next = keepingOpen(active, next, following)
 		if index+1 < len(nodes) {
@@ -801,18 +799,15 @@ func hasDelimiterMark(marks []Mark) bool {
 
 // misflankedUnseen reports whether a delimiter run the marks of the inline run written from from
 // wrote beside a text (markRun) stands right beside a character written as it is that the readers
-// classify apart (apartAsIs), and cannot open or close where it must by the browser editor's
-// engine's classes (engineFlanks). The readers a run is read back under classify as goldmark does
-// (readsBackUnder), so no read-back shows such a run losing its mark for the engine: a
-// strikethrough over `qZed!` and an emphasis over the same, then U+0085 and `Mid` struck, first
-// written `*~~qZed!~~*~~` and U+0085, which the engine reads right and goldmark does not, reads
-// back in goldmark written `~~*qZed!*` and U+0085, where the engine, which takes U+0085 for a
-// letter, closes no run between `!` and it.
+// classify apart (classifiedApart), and cannot open or close where it must by the browser
+// editor's engine's classes (engineFlanks). Readback uses goldmark's classes: beside U+0085
+// or an astral symbol, it can accept a fused run the engine cannot turn. This check runs only
+// on the as-is path; ordinary text keeps its existing search and cost.
 func (r *renderer) misflankedUnseen(from int) bool {
 	written := r.b.Bytes()
 	for _, run := range r.markRuns {
 		before, after := run.sides(written, from)
-		if !apartAsIs(before) && !apartAsIs(after) {
+		if !classifiedApart(before) && !classifiedApart(after) {
 			continue
 		}
 		open, closes := engineFlanks(written[run.start], before, after)
@@ -896,7 +891,7 @@ const syntaxEdge = '['
 // only once this text is written; that counts only in a spelling that flanks the run or for a last
 // character outside ASCII, which is no more than every other spelling would write. asIs is
 // orderMarks'.
-func flanksLast(nodes []*Node, index int, next, following []Mark, escapePipes, wwwBare bool, spelling runSpelling, ahead, asIs bool) (flank, joins bool) {
+func flanksLast(nodes []*Node, index int, next, following []Mark, escapePipes, wwwBare bool, spelling runSpelling, ahead bool, asIs asIsOrder) (flank, joins bool) {
 	if index+1 >= len(nodes) || nodes[index+1].Type != "text" {
 		// No text follows to open a run, join one or stand alone.
 		return spelling.flankingAll && delimiterRunAfter(nodes, index, next, following) && flanksOutside(true, lastRune(nodes[index].Text)), false
@@ -918,7 +913,7 @@ func flanksLast(nodes []*Node, index int, next, following []Mark, escapePipes, w
 // loneReferenceAfter reports whether the text after nodes[index], written under next, holds one
 // character alone that the writer writes as a reference for the run after it (flanksLast), so
 // that the run between the two stands beside punctuation as written.
-func loneReferenceAfter(nodes []*Node, index int, next []Mark, escapePipes, wwwBare bool, spelling runSpelling, asIs bool) bool {
+func loneReferenceAfter(nodes []*Node, index int, next []Mark, escapePipes, wwwBare bool, spelling runSpelling, asIs asIsOrder) bool {
 	if index+1 >= len(nodes) || nodes[index+1].Type != "text" {
 		return false
 	}

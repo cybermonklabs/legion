@@ -38,13 +38,13 @@ import (
 // escapes a `*`, `_` or `~` in text right beside a character the two readers class apart, such as
 // U+1F600, a byte-order mark or U+0085 (besideClassifiedApart), and writes a byte-order mark that
 // opens a line of a paragraph or setext heading as its reference. It writes a strong, emphasis or
-// strikethrough mark as no mark where its delimiter run cannot open or close beside U+000B or
-// U+0085, which it writes as they are: where the mark's first or last character is one, which
-// goldmark takes for whitespace, or where U+0085, a letter to the browser editor's engine, stands
-// right outside it beside a character inside it that the engine opens or closes no run beside,
-// with no other mark's run and no link's syntax written between (withoutRunsBesideAsIs). It keeps
-// a mark opening or closing on either character inside a continuing link where reopening writes
-// its run between the link's syntax (goldmarkHoldsRun, linkSyntaxBetween). It writes an escaped
+// strikethrough mark as no mark only when no spelling keeps its run beside U+000B or U+0085,
+// which it writes as they are. A run whose text edge is one, or which stands beside U+0085 and
+// punctuation, may not flank for both readers. Links can keep such a mark: the writer searches
+// placements with delimiter marks outside links, including crossing marks, before dropping
+// any edge mark (textblockInline). Each writing must read back without moving other marks or
+// adding delimiter text; the as-is path also checks engine flanking beside differently classified
+// characters, including fused runs beside astral symbols (misflankedUnseen). It writes an escaped
 // tilde right before a closing run of `*` with U+0085 right after it as `\~`, never as its
 // reference: the engine closes the run beside `~` but not beside the reference's `;`
 // (tildeBeforeAsIs). It keeps open a strong, emphasis or strikethrough mark that goes on across
