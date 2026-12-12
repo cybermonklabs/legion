@@ -226,6 +226,8 @@ interface PositionalSurface {
   readonly usage: readonly string[];
   readonly refusal: string;
   readonly introduction: string;
+  readonly jsonOutput: boolean;
+  readonly markerRefusal: string;
 }
 
 const POSITIONAL_SURFACES: Readonly<Record<string, PositionalSurface>> = {
@@ -241,6 +243,9 @@ const POSITIONAL_SURFACES: Readonly<Record<string, PositionalSurface>> = {
     refusal: "Use dispatch config set <setting> <value> --project KEY (or list, get, unset).",
     introduction:
       "list prints each setting and scope; without --project, project values are omitted.",
+    jsonOutput: true,
+    markerRefusal:
+      "AskGate marks a literal `dispatch config set <setting> <value> [--project KEY]` or `dispatch config unset <setting> [--project KEY]` without a model review. Put a value containing `$` or a backtick in single quotes, and send the call as literal words in a bash call of its own.",
   },
 };
 
@@ -251,6 +256,20 @@ const toolsByCommand = new Map(
 /** The spec name a command runs, or undefined for a command no spec defines. */
 export function toolForCommand(command: string): string | undefined {
   return toolsByCommand.get(command);
+}
+
+/** Command-specific output and marker policy, declared with the positional command surface. */
+export function commandPolicy(tool: string): {
+  readonly jsonOutput: boolean;
+  readonly markerRefusal?: string;
+} {
+  const positional = surfaceFor(tool).positional;
+  return positional === undefined
+    ? { jsonOutput: false }
+    : {
+        jsonOutput: positional.jsonOutput,
+        markerRefusal: positional.markerRefusal,
+      };
 }
 
 /** Every flag spelling the command accepts, `--help` and `--dry-run` included. */
