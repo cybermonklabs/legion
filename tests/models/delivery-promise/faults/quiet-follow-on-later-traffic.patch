@@ -1,7 +1,7 @@
 # quiet-follow-on-later-traffic: the state batch carries eligibility changes only with message traffic, so a takeover drops a quiet follow, which violates quietFollowApplies.
 --- a/tests/models/delivery-promise/delivery_promise.qnt
 +++ b/tests/models/delivery-promise/delivery_promise.qnt
-@@ -297,7 +297,7 @@
+@@ -303,7 +303,7 @@
        commitEnabled(t),
        fanout' = if (fanout.owner.rev == p.orev) {
          ...setProc(t, { ...p, cur: p.cur + 1, step: "copy" }),

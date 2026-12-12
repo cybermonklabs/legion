@@ -337,6 +337,11 @@
           "name": "rebuild-from-newer-checkpoint",
           "patch": "tests/models/delivery-promise/faults/rebuild-from-newer-checkpoint.patch",
           "violates": "deliveredOrGap"
+        },
+        {
+          "name": "fanout-rebuild-from-newer-position",
+          "patch": "tests/models/delivery-promise/faults/fanout-rebuild-from-newer-position.patch",
+          "violates": "deliveredOrGap"
         }
       ],
       "depths": {

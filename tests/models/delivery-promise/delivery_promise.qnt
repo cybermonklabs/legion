@@ -48,12 +48,13 @@ module promise {
   type Checkpoint = { seq: int, applied: Set[int], term: int, rev: int }
   // The envoy_fanout owner key and checkpoint (one KV stream, revisions from kvRev), both
   // fences, the processes, the source acknowledgement floor, and copied: the sources whose copy
-  // step completed, which only ackAfterDurable reads. After a restore, rebuildAt is the next
-  // source the rebuild copies again and rebuildTo the restore boundary; rebuildTo is 0 when no
-  // rebuild runs.
+  // step completed, which only ackAfterDurable reads, as it reads cpBefore: the checkpoint seq
+  // before a restore of envoy_fanout returned it to an older one, 0 when none. After a restore,
+  // rebuildAt is the next source the rebuild copies again and rebuildTo the restore boundary;
+  // rebuildTo is 0 when no rebuild runs.
   type Fanout = {
     owner: OwnerKey, cp: Checkpoint, kvRev: int, copyFence: Fence, mboxFence: Fence,
-    procs: int -> Proc, acked: int, copied: Set[int], rebuildAt: int, rebuildTo: int,
+    procs: int -> Proc, acked: int, copied: Set[int], cpBefore: int, rebuildAt: int, rebuildTo: int,
   }
   // A context's client and its position record. st: "idle" (not started), "up", "waiting" (its
   // host handler waits), "stopped" (handler stopped by a change of scope) or "off" (session
@@ -100,7 +101,7 @@ module promise {
   pure val START_FANOUT: Fanout = {
     owner: { term: 1, phase: "active", rev: 1 }, cp: { seq: 0, applied: Set(), term: 1, rev: 0 }, kvRev: 1,
     copyFence: { term: 1, at: 0 }, mboxFence: { term: 1, at: 0 },
-    procs: START_PROCS, acked: 0, copied: Set(), rebuildAt: 0, rebuildTo: 0,
+    procs: START_PROCS, acked: 0, copied: Set(), cpBefore: 0, rebuildAt: 0, rebuildTo: 0,
   }
 
   // ------------------------------------------------------------------ profiles
@@ -245,6 +246,11 @@ module promise {
 
   def stored(w: Item): bool = items.indices().exists(a => items[a].ctx == w.ctx and items[a].kind == w.kind and items[a].src == w.src)
 
+  // Whether the mailbox message at list index b repeats an earlier message of its mailbox: the
+  // same kind for the same source, which a rebuild can store once more.
+  def isRepeat(b: int): bool =
+    items.indices().exists(a => a < b and items[a].ctx == items[b].ctx and items[a].kind == items[b].kind and items[a].src == items[b].src)
+
   def startRead(k: Client): Client = if (k.reading) k else { ...k, reading: true, gapFlag: now > k.accAt }
 
   // The live subject republishes mailbox message q to its context. A subscribed client buffers
@@ -339,14 +345,23 @@ module promise {
   // The records a process has passed: those before cur, and cur too once its copy step ran.
   def boundary(p: Proc): int = if (p.step == "commit") p.cur + 1 else p.cur
 
+  // The process after the rebuild passed the record at i: that record applied, and cur past it
+  // where the process starts again at the rebuild's position after a restore of envoy_fanout.
+  def rebuilt(p: Proc, i: int): Proc = {
+    ...p,
+    cur: if (p.step == "copy" and p.cur == i) i + 1 else p.cur,
+    applied: if (isContextRecord(src(i)) or src(i).kind == "pass") p.applied.union(Set(i)) else p.applied,
+  }
+
   // One step of the rebuild after a restore, under the mailbox fence: the copies and markers of
-  // the source at rebuildAt that the mailbox stream lacks, or, once rebuildAt reaches the restore
-  // boundary, a rebuild_complete marker in each registered mailbox, the new activation point. A
-  // registration marker is not written again: rebuild_complete takes its place.
+  // the source at rebuildAt, or, once rebuildAt reaches the restore boundary, a rebuild_complete
+  // marker in each registered mailbox, the new activation point. A registration marker is not
+  // written again: rebuild_complete takes its place. The duplicate window does not hold across a
+  // restore, so a copy the mailbox stream holds is stored once more, a repeat.
   action rebuildStep(t: int): bool =
     val p = proc(t)
     val at = fanout.rebuildAt
-    val ws = if (at < fanout.rebuildTo) writesFor(t, at).select(w => w.kind != "register" and not(stored(w)))
+    val ws = if (at < fanout.rebuildTo) writesFor(t, at).select(w => w.kind != "register")
       else COPY_ORDER.foldl([], (acc, c) =>
         if (registeredIn(p.applied, c, fanout.rebuildTo)) acc.append(newItem(c, "rebuild_complete", 0, Set(), t, now)) else acc)
     val out = appendItems(ws)
@@ -357,7 +372,7 @@ module promise {
         mailbox' = mailbox,
         clients' = clients,
       } else all {
-        fanout' = if (at < fanout.rebuildTo) { ...fanout, rebuildAt: at + 1 } else { ...fanout, rebuildAt: 0, rebuildTo: 0 },
+        fanout' = if (at < fanout.rebuildTo) { ...setProc(t, rebuilt(p, at)), rebuildAt: at + 1 } else { ...fanout, rebuildAt: 0, rebuildTo: 0 },
         mailbox' = { ...mailbox, items: out._1 },
         clients' = out._2,
       },
@@ -686,6 +701,27 @@ module promise {
       env' = spend("restore"), fate' = fate,
     }
 
+  // envoy_fanout is restored from an older snapshot that holds the checkpoint at s and the
+  // context and follow state applied by then. Its owner key is the one in force, since the
+  // restore profile takes no takeover. The restore stops the old writers, and the owner's process
+  // starts again from the restored state: it rebuilds from the source after s, at or before the
+  // oldest source whose copies the mailbox stream may lack, up to the source it had reached,
+  // never from that newer position.
+  action restoreFanout(s: int): bool =
+    val t = if (proc(1).role == "active") 1 else 2
+    val p = proc(t)
+    val applied = fanout.cp.applied.filter(i => i <= s)
+    val from = s + 1
+    all {
+      allowed("restore"), p.role == "active", s >= 0, s < fanout.cp.seq,
+      fanout' = {
+        ...setProc(t, { ...p, cur: from, step: "copy", applied: applied }),
+        cp: { ...fanout.cp, seq: s, applied: applied },
+        cpBefore: fanout.cp.seq, rebuildAt: from, rebuildTo: boundary(p),
+      },
+      env' = spend("restore"), stream' = stream, mailbox' = mailbox, clients' = clients, fate' = fate,
+    }
+
   action stutter: bool = all {
     env' = env, stream' = stream, mailbox' = mailbox, fanout' = fanout, clients' = clients, fate' = fate,
   }
@@ -705,6 +741,8 @@ module promise {
     any { takeover, registerN, retireO, tick },
     nondet k = 0.to(items.length()).oneOf()
     any { nondet j = 0.to(stream.length()).oneOf() restore(k, j), expire(k) },
+    nondet s = 0.to(stream.length()).oneOf()
+    restoreFanout(s),
   }
 
   action fanoutStep: bool = nondet t = Set(1, 2).oneOf() any {
@@ -788,13 +826,16 @@ module deliveryPromise {
       if (i > fanout.copyFence.at) src(i).term == fanout.copyFence.term else src(i).term < fanout.copyFence.term)),
   }
 
-  // A source is acknowledged only after its copies and its checkpoint are durable.
-  invariant ackAfterDurable = fanout.acked <= fanout.cp.seq and 1.to(fanout.acked).forall(i => fanout.copied.contains(i))
+  // A source is acknowledged only after its copies and its checkpoint are durable: no
+  // acknowledgement passes the newest checkpoint stored, which a restore of envoy_fanout can
+  // return to an older one, and each acknowledged source's copy step completed.
+  invariant ackAfterDurable =
+    fanout.acked <= max2(fanout.cp.seq, fanout.cpBefore) and 1.to(fanout.acked).forall(i => fanout.copied.contains(i))
 
   // Order: one partition writes each session's copies and source markers in source order; the
-  // restore's markers name no source.
+  // restore's markers name no source, and a repeat a rebuild stores is no new copy.
   invariant sourceOrder = items.indices().forall(a => items.indices().forall(b =>
-    (a < b and items[a].src > 0 and items[b].src > 0 and
+    (a < b and items[a].src > 0 and items[b].src > 0 and not(isRepeat(b)) and
       sessionOf(items[a].ctx) == sessionOf(items[b].ctx)) implies items[a].src <= items[b].src))
 
   // Witnesses that each outcome, and the mechanisms the faults break, are reachable.
@@ -853,13 +894,25 @@ module deliveryPromise {
     .expect(settled and promiseFor("s1") and fate.get(("s1", 3)) == "store_loss")
 
   // A restore lost D3's copy, which O had not handled, and kept its record: the rebuild from the
-  // newest source the restored mailbox stream holds copies it again, and O delivers it.
+  // newest source the restored mailbox stream holds stores O's copy of D2 once more, a repeat,
+  // copies D3 again, and O delivers it.
   run rebuiltCopyTest = initProfile("restore")
     .then(publish(msg("D"))).then(copyStep(1)).then(commitStep(1)).then(restore(2, 3))
     .then(rebuildStep(1)).then(rebuildStep(1)).then(rebuildStep(1))
     .then(readNext("O")).then(readNext("O")).then(readNext("O")).then(readNext("O"))
-    .then(readNext("O")).then(readNext("O")).then(readNext("O"))
+    .then(readNext("O")).then(readNext("O")).then(readNext("O")).then(readNext("O"))
     .expect(settled and promiseFor("s1") and fate.get(("s1", 3)) == "delivered")
+
+  // A restore of envoy_fanout returns its checkpoint and context state to before N's
+  // registration: the rebuild stores O's copy of D2 once more, a repeat, applies N's
+  // registration again, and N gets its own copy of D4.
+  run fanoutRestoreTest = initProfile("restore")
+    .then(registerN).then(copyStep(1)).then(commitStep(1))
+    .then(restoreFanout(1)).then(rebuildStep(1)).then(rebuildStep(1)).then(rebuildStep(1))
+    .then(publish(msg("D"))).then(copyStep(1)).then(commitStep(1))
+    .then(startN).then(readNext("N")).then(readNext("N")).then(readNext("N")).then(readNext("N"))
+    .expect(settled and promiseFor("s1") and fate.get(("s1", 4)) == "delivered" and sourceOrder and
+      items.indices().exists(b => isRepeat(b)))
 
   // The new owner recovers a quiet follow from the checkpoint and copies the next B message;
   // the former owner's next state batch is refused.

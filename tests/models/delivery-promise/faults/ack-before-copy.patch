@@ -1,7 +1,7 @@
 # ack-before-copy: the state batch and the acknowledgement run before the copy step, which violates ackAfterDurable.
 --- a/tests/models/delivery-promise/delivery_promise.qnt
 +++ b/tests/models/delivery-promise/delivery_promise.qnt
-@@ -287,7 +287,7 @@
+@@ -293,7 +293,7 @@
        env' = env, stream' = stream, fate' = fate,
      }
  

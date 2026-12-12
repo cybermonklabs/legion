@@ -1,7 +1,7 @@
 # floor-under-old-stream-id: the merged view takes O's mailbox_seq as its floor under an old mailbox_stream_id, which violates deliveredOrGap.
 --- a/tests/models/delivery-promise/delivery_promise.qnt
 +++ b/tests/models/delivery-promise/delivery_promise.qnt
-@@ -381,7 +381,7 @@
+@@ -396,7 +396,7 @@
  
    // ------------------------------------------------------------------ clients
  

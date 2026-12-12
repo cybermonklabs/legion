@@ -1,7 +1,7 @@
 # rebuild-from-newer-checkpoint: the rebuild after a restore starts from fan-out's checkpoint, newer than the restored mailbox stream, so a lost copy whose record survived is never copied again, which violates deliveredOrGap.
 --- a/tests/models/delivery-promise/delivery_promise.qnt
 +++ b/tests/models/delivery-promise/delivery_promise.qnt
-@@ -682,7 +682,7 @@
+@@ -697,7 +697,7 @@
        stream' = stream.foldl([], (acc, e) => acc.append(if (acc.length() < j) e else { ...e, lost: true })),
        mailbox' = { sid: mailbox.sid + 1, items: written._1 },
        clients' = written._2,
