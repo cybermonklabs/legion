@@ -417,11 +417,8 @@ func DeletePasskeysTx(ctx context.Context, tx pgx.Tx, email string) (bool, error
 	return deletePasskeysTx(ctx, tx, email, false)
 }
 
-// EndPasskeySignInTx deletes passkeys, clears confirmation, ends unused links and revokes
-// browser sessions only if it deleted a key or cleared confirmation. Ending unused links alone
-// revokes no sessions. A repeated end changes no generation and never writes Google's people
-// columns or the account's stable handle. Its result reports whether any key, confirmation or
-// unused link was ended.
+// EndPasskeySignInTx does what DeletePasskeysTx does and also ends the email's unused links. Its
+// result also reports whether an unused link was ended.
 func EndPasskeySignInTx(ctx context.Context, tx pgx.Tx, email string) (bool, error) {
 	return deletePasskeysTx(ctx, tx, email, true)
 }
@@ -451,8 +448,8 @@ func deletePasskeysTx(ctx context.Context, tx pgx.Tx, email string, endLinks boo
 	}
 	revoked := keys.RowsAffected() > 0 || account.Confirmed
 	if revoked {
-		if err := RevokeSessionsIn(ctx, tx, login); err != nil {
-			return false, err
+		if _, err := tx.Exec(ctx, revokeSessionsSQL, login); err != nil {
+			return false, fmt.Errorf("end the person's sessions: %w", err)
 		}
 	}
 	return revoked || endedLinks > 0, nil

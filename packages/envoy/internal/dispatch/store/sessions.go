@@ -76,7 +76,8 @@ func currentSessionGeneration(ctx context.Context, q Queryer, login string) (int
 // revokeSessionsSQL advances $1's session generation, creating its row at generation 1. The
 // domain-mode people writes run it inside their own transaction, under the people row's lock: a
 // sign-in under another subject (PgPeopleStore.SignInSubject) and a confirmation's end
-// (PgPeopleStore.EndSubject).
+// (PgPeopleStore.EndSubject). A passkey deletion (deletePasskeysTx) runs it in its own
+// transaction too, after its account and credential locks.
 const revokeSessionsSQL = `
 	insert into user_sessions (login, generation) values ($1, 1)
 	on conflict (login) do update set generation = user_sessions.generation + 1
@@ -89,15 +90,6 @@ func (s *PgSessionStore) RevokeSessions(ctx context.Context, login string) error
 		return errors.New("revoke sessions: Postgres pool required")
 	}
 	if _, err := s.pool.Exec(ctx, revokeSessionsSQL, login); err != nil {
-		return fmt.Errorf("revoke sessions for %q: %w", login, err)
-	}
-	return nil
-}
-
-// RevokeSessionsIn advances the generation in the credential deletion's transaction, after
-// its account and credential locks, so a deletion and its session revocation commit together.
-func RevokeSessionsIn(ctx context.Context, tx pgx.Tx, login string) error {
-	if _, err := tx.Exec(ctx, revokeSessionsSQL, login); err != nil {
 		return fmt.Errorf("revoke sessions for %q: %w", login, err)
 	}
 	return nil
