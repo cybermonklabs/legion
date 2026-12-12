@@ -306,8 +306,11 @@ type memoryProofScanActivity struct {
 }
 
 type memoryProofScanActivityReading struct {
-	ElapsedNanos, OpenReadNanos, AnyReadNanos, FullReadNanos int64
-	ListingNanos, ListingNoReadNanos, UnattributedNanos      int64
+	ElapsedNanos, OpenReadNanos, AnyReadNanos int64
+	// This counts all timed leader reads, not just refresh workers. Equality
+	// with the configured count is not evidence of refresh-pool saturation.
+	LeaderReadsAtConfiguredCountNanos                   int64
+	ListingNanos, ListingNoReadNanos, UnattributedNanos int64
 }
 
 func (s *memoryProofScanActivity) advance(at time.Time) {
@@ -325,7 +328,7 @@ func (s *memoryProofScanActivity) advance(at time.Time) {
 	if s.reads > 0 {
 		s.AnyReadNanos += nanos
 		if s.reads == s.limit {
-			s.FullReadNanos += nanos
+			s.LeaderReadsAtConfiguredCountNanos += nanos
 		}
 	}
 	s.ListingNanos += nanos * s.pages
@@ -346,13 +349,13 @@ func (s *memoryProofScanActivity) change(at time.Time, reads, pages int64) {
 
 func (r memoryProofScanActivityReading) since(before memoryProofScanActivityReading) memoryProofScanActivityReading {
 	return memoryProofScanActivityReading{
-		ElapsedNanos:       r.ElapsedNanos - before.ElapsedNanos,
-		OpenReadNanos:      r.OpenReadNanos - before.OpenReadNanos,
-		AnyReadNanos:       r.AnyReadNanos - before.AnyReadNanos,
-		FullReadNanos:      r.FullReadNanos - before.FullReadNanos,
-		ListingNanos:       r.ListingNanos - before.ListingNanos,
-		ListingNoReadNanos: r.ListingNoReadNanos - before.ListingNoReadNanos,
-		UnattributedNanos:  r.UnattributedNanos - before.UnattributedNanos,
+		ElapsedNanos:                      r.ElapsedNanos - before.ElapsedNanos,
+		OpenReadNanos:                     r.OpenReadNanos - before.OpenReadNanos,
+		AnyReadNanos:                      r.AnyReadNanos - before.AnyReadNanos,
+		LeaderReadsAtConfiguredCountNanos: r.LeaderReadsAtConfiguredCountNanos - before.LeaderReadsAtConfiguredCountNanos,
+		ListingNanos:                      r.ListingNanos - before.ListingNanos,
+		ListingNoReadNanos:                r.ListingNoReadNanos - before.ListingNoReadNanos,
+		UnattributedNanos:                 r.UnattributedNanos - before.UnattributedNanos,
 	}
 }
 
@@ -380,14 +383,40 @@ func (s *memoryProofConcurrentOccupancy) observe(at time.Time, active [2]int64, 
 	return at.Sub(s.fullSince) >= 50*time.Millisecond
 }
 
-func (s memoryProofConcurrentOccupancy) times() (first, full string) {
+// Numeric durations distinguish an observation at arming from no observation
+// without allocating formatted strings during a retained-heap measurement.
+type memoryProofElapsed struct {
+	Elapsed  time.Duration
+	Observed bool
+}
+
+func (d memoryProofElapsed) String() string {
+	if !d.Observed {
+		return "not observed"
+	}
+	return d.Elapsed.String()
+}
+
+func (s memoryProofConcurrentOccupancy) times() (first, full memoryProofElapsed) {
 	if !s.firstReads.IsZero() {
-		first = s.firstReads.Sub(s.armed).String()
+		first = memoryProofElapsed{Elapsed: s.firstReads.Sub(s.armed), Observed: true}
 	}
 	if !s.full.IsZero() {
-		full = s.full.Sub(s.armed).String()
+		full = memoryProofElapsed{Elapsed: s.full.Sub(s.armed), Observed: true}
 	}
 	return first, full
+}
+
+func memoryProofRefreshOccupancyError(peaks [2]int64, concurrentFull bool, limit int64) error {
+	for lane, peak := range peaks {
+		if peak > limit {
+			return fmt.Errorf("refresh lane %d recorded peak %d exceeds limit %d", lane, peak, limit)
+		}
+	}
+	if !concurrentFull {
+		return errors.New("no concurrent full refresh occupancy across 50ms")
+	}
+	return nil
 }
 
 type memoryProofOpenRead struct{ requested, responded time.Time }
@@ -743,13 +772,13 @@ func TestAMemoryProofScanActivityAttributesOverlappingReadsAndListing(t *testing
 	activity.change(ms(10), -1, 0)
 	activity.advance(ms(12)) // Neither reads nor listing explain this gap.
 	want := memoryProofScanActivityReading{
-		ElapsedNanos:       int64(12 * time.Millisecond),
-		OpenReadNanos:      int64(10 * time.Millisecond),
-		AnyReadNanos:       int64(7 * time.Millisecond),
-		FullReadNanos:      int64(3 * time.Millisecond),
-		ListingNanos:       int64(3 * time.Millisecond),
-		ListingNoReadNanos: int64(2 * time.Millisecond),
-		UnattributedNanos:  int64(3 * time.Millisecond),
+		ElapsedNanos:                      int64(12 * time.Millisecond),
+		OpenReadNanos:                     int64(10 * time.Millisecond),
+		AnyReadNanos:                      int64(7 * time.Millisecond),
+		LeaderReadsAtConfiguredCountNanos: int64(3 * time.Millisecond),
+		ListingNanos:                      int64(3 * time.Millisecond),
+		ListingNoReadNanos:                int64(2 * time.Millisecond),
+		UnattributedNanos:                 int64(3 * time.Millisecond),
 	}
 	if got := activity.memoryProofScanActivityReading; got != want {
 		t.Fatalf("scan attribution: %+v; want %+v", got, want)
@@ -780,7 +809,7 @@ func TestAMemoryProofFullOccupancyRequiresConcurrentLanes(t *testing.T) {
 				t.Fatalf("separate lane occupancies passed: %v", rows)
 			}
 		}
-		if _, full := occupancy.times(); full != "" {
+		if _, full := occupancy.times(); full.Observed {
 			t.Fatalf("separate lane occupancies reported time-to-full: %q", full)
 		}
 	}
@@ -796,7 +825,7 @@ func TestAMemoryProofFullOccupancyRequiresConcurrentLanes(t *testing.T) {
 	if !occupancy.observe(ms(130), [2]int64{2, 2}, 2) {
 		t.Fatal("concurrent full occupancy across the overlap interval did not pass")
 	}
-	if first, full := occupancy.times(); first != "10ms" || full != "20ms" {
+	if first, full := occupancy.times(); first != (memoryProofElapsed{Elapsed: 10 * time.Millisecond, Observed: true}) || full != (memoryProofElapsed{Elapsed: 20 * time.Millisecond, Observed: true}) {
 		t.Fatalf("first reads=%q full occupancy=%q; want 10ms and 20ms from arming", first, full)
 	}
 }
@@ -820,13 +849,13 @@ func TestAMemoryProofScanCostIntegratesReadNumbersAndListing(t *testing.T) {
 	cost.observe(2, "response", 0, ms(10)) // Markers close without a decode.
 	cost.observe(2, "done", 0, ms(10))     // A duplicate close cannot change occupancy.
 	want := memoryProofScanActivityReading{
-		ElapsedNanos:       int64(12 * time.Millisecond),
-		OpenReadNanos:      int64(10 * time.Millisecond),
-		AnyReadNanos:       int64(7 * time.Millisecond),
-		FullReadNanos:      int64(3 * time.Millisecond),
-		ListingNanos:       int64(3 * time.Millisecond),
-		ListingNoReadNanos: int64(2 * time.Millisecond),
-		UnattributedNanos:  int64(3 * time.Millisecond),
+		ElapsedNanos:                      int64(12 * time.Millisecond),
+		OpenReadNanos:                     int64(10 * time.Millisecond),
+		AnyReadNanos:                      int64(7 * time.Millisecond),
+		LeaderReadsAtConfiguredCountNanos: int64(3 * time.Millisecond),
+		ListingNanos:                      int64(3 * time.Millisecond),
+		ListingNoReadNanos:                int64(2 * time.Millisecond),
+		UnattributedNanos:                 int64(3 * time.Millisecond),
 	}
 	if got := cost.activityAt(ms(12)); got != want {
 		t.Fatalf("read-number attribution: %+v; want %+v", got, want)
@@ -858,5 +887,59 @@ func TestAMemoryProofCPUStatDeltaLabelsUnknownReadings(t *testing.T) {
 				t.Fatalf("delta=%v problem=%q; want delta=%v problem=%q", got, problem, test.want, test.wantError)
 			}
 		})
+	}
+}
+
+func TestAMemoryProofConfiguredReadCountExcludesHigherOccupancy(t *testing.T) {
+	t.Parallel()
+	ms := func(n int) time.Time { return time.Unix(0, 0).Add(time.Duration(n) * time.Millisecond) }
+	activity := memoryProofScanActivity{last: ms(0), limit: 2}
+	activity.change(ms(0), 2, 0)
+	activity.change(ms(1), 1, 0)
+	activity.change(ms(3), -1, 0)
+	activity.change(ms(4), -2, 0)
+	activity.advance(ms(5))
+	if got := activity.LeaderReadsAtConfiguredCountNanos; got != int64(2*time.Millisecond) {
+		t.Fatalf("leader reads at configured count=%s; want 2ms excluding time above that count", time.Duration(got))
+	}
+}
+
+func TestAMemoryProofRefreshOccupancyRejectsRecordedOvershoot(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name       string
+		peaks      [2]int64
+		concurrent bool
+		wantError  string
+	}{
+		{name: "joint full within bound", peaks: [2]int64{16, 16}, concurrent: true},
+		{name: "github overshoot before joint full", peaks: [2]int64{17, 16}, concurrent: true, wantError: "refresh lane 0 recorded peak 17 exceeds limit 16"},
+		{name: "slack overshoot before joint full", peaks: [2]int64{16, 17}, concurrent: true, wantError: "refresh lane 1 recorded peak 17 exceeds limit 16"},
+		{name: "independent peaks only", peaks: [2]int64{16, 16}, wantError: "no concurrent full refresh occupancy across 50ms"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			err := memoryProofRefreshOccupancyError(test.peaks, test.concurrent, 16)
+			if test.wantError == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else if err == nil || err.Error() != test.wantError {
+				t.Fatalf("occupancy error=%v; want %q", err, test.wantError)
+			}
+		})
+	}
+}
+
+func TestAMemoryProofElapsedDistinguishesMissingFromArming(t *testing.T) {
+	t.Parallel()
+	at := time.Unix(0, 0)
+	occupancy := memoryProofConcurrentOccupancy{armed: at}
+	if first, full := occupancy.times(); first.Observed || full.Observed {
+		t.Fatalf("unobserved times: first=%v full=%v", first, full)
+	}
+	occupancy.observe(at, [2]int64{16, 16}, 16)
+	want := memoryProofElapsed{Observed: true}
+	if first, full := occupancy.times(); first != want || full != want {
+		t.Fatalf("reads at arming: first=%v full=%v; want observed zero durations", first, full)
 	}
 }
