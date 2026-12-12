@@ -65,6 +65,24 @@ func (j *racingRoleClaimUpdateJS) Update(ctx context.Context, key string, value 
 	return j.KeyValue.Update(ctx, key, value, revision)
 }
 
+func (kv *staleLostWriteKV) watching(inner jetstream.KeyValue) jetstream.KeyValue {
+	return &staleLostWriteJS{KeyValue: inner, kv: kv}
+}
+
+// staleLostWriteJS is staleLostWriteKV's jetstream twin: the first update of the role is lost the
+// same way, over the wrapper's own state (staleLostWriteKV.loseFirstUpdate).
+type staleLostWriteJS struct {
+	jetstream.KeyValue
+	kv *staleLostWriteKV
+}
+
+func (j *staleLostWriteJS) Update(ctx context.Context, key string, value []byte, revision uint64) (uint64, error) {
+	if lost, err := j.kv.loseFirstUpdate(key); lost {
+		return 0, err
+	}
+	return j.KeyValue.Update(ctx, key, value, revision)
+}
+
 func (kv *sweepRouteRoleKV) watching(inner jetstream.KeyValue) jetstream.KeyValue {
 	return &sweepRouteRoleJS{KeyValue: inner, kv: kv}
 }
