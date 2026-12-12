@@ -189,11 +189,15 @@ type releaseStopped struct {
 //   - A phase owner behind that entry is sent the work of that entry at that entry
 //     (sendOwedEntry, with the ruleResume mark), as the resume by rule sends it.
 //   - A phase owner level with its entry — its phase unfinished, nothing owed — gets one start of
-//     its phase carrying the phase's resume task (Engine.ResumeTask, marked ResumeTask) and the
-//     ruleResume mark: its turn ended with nothing pending, and readyWorkerTask, which gives such
-//     a worker that same task once it reports ready, would otherwise write it a second start.
-//     The outbox delivers no resume task to a claim that still holds a task of the phase, so a
-//     claim whose turn the release cut is sent its own kept task on the resume and not this one.
+//     its phase carrying the phase's resume task (Engine.ResumeTask, marked ResumeTask), a level
+//     resume of the entry its phases row names (resend) and the ruleResume mark: its turn ended
+//     with nothing pending, and readyWorkerTask, which gives such a worker that same task once it
+//     reports ready, would otherwise write it a second start. The ruleResume mark makes the outbox
+//     read the claim's phase completion first and give it no task its session completed; a turn
+//     the release's ask interrupted records none (supervise.Machine.ReleaseAnswered), so that
+//     owner is given the task again. The outbox delivers no resume task to a claim that still
+//     holds a task of the phase, so a claim whose turn the release cut is sent its own kept task
+//     on the resume and not this one.
 //   - Every other claim — an architect, a sub-architect, a role of an earlier phase, the owner of
 //     a phase its terminating fact has met, a role of a parent waiting in awaiting_children, a
 //     phase no role works (phase.RoleFor), whose held start alone gives its worker work again
@@ -530,11 +534,14 @@ func (e *Engine) startStoppedClaim(ctx context.Context, tx pgx.Tx, project strin
 		}
 		// Level with its entry: the phase's resume task rides this start, so readyWorkerTask finds
 		// the task held once the worker reports ready and writes no second start. It is enqueued
-		// directly, as readyWorkerTask's is, and built by the same builder (startRequest) with the
-		// same marks, a level resume (record.SuperviseRequest.LevelResume): it names its step's plan
-		// task, its row fences the phases row's entry while its delivery carries entry zero, and the
-		// outbox gives it no task its session already completed (the daemon's start, which reads the
-		// claim's phase completion for a rule resume of a level entry).
+		// directly, as readyWorkerTask's is, and built by the same builder (startRequest), so it names
+		// its step's plan task. Its marks are those of the boot's resume of a suspended owner level
+		// with its entry (startSuspendedOwner, which adds reasserts), a level resume
+		// (record.SuperviseRequest.LevelResume) marked ruleResume: its row fences the phases row's
+		// entry while its delivery carries entry zero, and the ruleResume mark is what makes the
+		// outbox read the claim's phase completion first and give it no task its session completed
+		// (the daemon's start). readyWorkerTask's start carries no ruleResume, so it reads none. A turn
+		// the release's ask interrupted records no completion (supervise.Machine.ReleaseAnswered).
 		resume, err := e.ResumeTask(ctx, tx, scope)
 		if err != nil {
 			return err

@@ -10156,7 +10156,7 @@ The boot then starts each claim the release stopped, once, at the daemon's wake 
 
 - a phase owner that stands behind the entry its phases row names is sent that entry's work, as admission's pass sends it;
 
-- a phase owner level with its entry starts with its phase's resume task;
+- a phase owner level with its entry starts with its phase's resume task, unless its session completed that assignment: the release's taking its answer marks the assignment that answer's turn held as interrupted, as an update round's answer does (`ReleaseAnswered`, `packages/daemon/internal/supervise/release_task.go`), so a turn the release's ask ended counts as no completion and the owner is given the task again;
 
 - a claim whose turn the bound cut is sent the task of that turn again, which it kept;
 

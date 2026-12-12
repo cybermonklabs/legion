@@ -30,7 +30,10 @@ body: |-
   that stop holds the issue, the boot does not start the claim of the role whose step that task
   stands at, and no delivery for that claim waits on the boot: the claim gets its work when the
   task, started again, reaches that step. A task stopped at the architect's acceptance stands at no
-  role's step, so the boot starts the architect's claim.
+  role's step, so the boot starts the architect's claim. A phase owner that answered the release's
+  ask from inside its assignment's turn is given its phase's task again at the boot: the answer
+  marks that assignment interrupted, as an update round's answer does, so the turn it ended counts
+  as no completion of it.
   Those starts reach each new issue pod's start gate as starts no request raised: the first starts
   at once, and of those that wait behind its load the role working the issue's phase loads its
   session first.

@@ -1685,14 +1685,15 @@ type SuperviseRequest struct {
 	// architect's start names no phase (Phase above), so the outbox holds it to the generation
 	// and the claim's given entry alone. A start may carry the entry its role's row already names
 	// without raising it: the send of an owed entry, the sweep's start of a root architect behind
-	// its entry, a held phase's retry, or a level-entry resume. A level resume uses the entry as
-	// the row's fence and provenance; the delivery itself uses entry zero.
-	// Entry is zero for an operation that hands no numbered entry's work, including a plain
+	// its entry, a held phase's retry, or a level-entry resume, the boot's start of a phase owner
+	// the project release stopped level with its entry among them (workflow's startStoppedClaim). A
+	// level resume uses the entry as the row's fence and provenance; the delivery itself uses entry
+	// zero. Entry is zero for an operation that hands no numbered entry's work, including a plain
 	// architect start, a production check look (and the boot's start of the open look again), a
 	// pod wake, a cancelled idle release's resume, the boot's start of a claim the project release
-	// stopped other than a phase owner behind its entry (workflow's startReleaseStopped), the start
-	// of such a claim put in place of a start of its role that would otherwise end unrun
-	// (ReleaseStoppedStart), and a start queued only for design news.
+	// stopped that owns no open step (workflow's startReleaseStopped), the start of such a claim put
+	// in place of a start of its role that would otherwise end unrun (ReleaseStoppedStart), and a
+	// start queued only for design news.
 	Entry int64 `json:"entry,omitempty"`
 	// News marks a start queued for news of the approved design alone: the reconcile of a tree's
 	// news (the daemon's design_changes executor) queues it as a row of its own (Store.Enqueue),

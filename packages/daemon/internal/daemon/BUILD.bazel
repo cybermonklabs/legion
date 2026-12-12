@@ -752,6 +752,7 @@ go_test(
         "project_move_fixture_test.go",
         "project_move_rig_test.go",
         "project_move_test.go",
+        "project_release_answer_test.go",
         "project_release_background_report_test.go",
         "project_release_background_test.go",
         "project_release_boot_hold_test.go",

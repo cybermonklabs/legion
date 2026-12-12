@@ -488,11 +488,18 @@ func (r *projectReleaser) AskRound() string {
 // Answer is api.ProjectRelease's record of an asked role's answer. The claim is read from its
 // machine's published view, which waits on no decision in flight, and held to the session and the
 // generation the answer names, as the machine holds every agent request (fenceRequest). The answer
-// is recorded on the release, never on the claim, and wakes its pod's wait at once. An answer that
-// comes once its pod's bound has passed is accepted and not recorded: the line keeps the bound,
-// which is what decided the pod. A role the bound took off its pod's line, since the ask reached no
-// session of it by then and it had not answered (passBound), is one the release did not ask, and
-// its answer is refused as any such claim's is.
+// is recorded on the release, never on the claim's round, and wakes its pod's wait at once. An
+// answer that comes once its pod's bound has passed is accepted and not recorded: the line keeps
+// the bound, which is what decided the pod. A role the bound took off its pod's line, since the
+// ask reached no session of it by then and it had not answered (passBound), is one the release did
+// not ask, and its answer is refused as any such claim's is.
+//
+// Every answer the release takes, a late one included, first invalidates on the claim the phase
+// assignment its turn could hold (supervise.Machine.ReleaseAnswered), as an update round's answer
+// does: the ask told the role to end its turn and start no new work, so that turn's result
+// certifies no completion, and the boot's level resume gives the role its phase's task again. A
+// claim write that fails is the answer's error, and nothing is recorded on the release, so the
+// role answers again.
 func (r *projectReleaser) Answer(ctx context.Context, token claim.Token, session string, generation uint64, head string) error {
 	run := r.current()
 	if run == nil {
@@ -509,18 +516,20 @@ func (r *projectReleaser) Answer(ctx context.Context, token claim.Token, session
 	if held.Session != "" && session != held.Session {
 		return fmt.Errorf("ready_for_update for %s as session %q, the claim resumes %q: %w", token, session, held.Session, claim.SameAgentRefusal)
 	}
-	run.mu.Lock()
-	asked, ok := run.asked[token]
-	entry := -1
-	if ok {
-		entry = slices.IndexFunc(run.result.Sandboxes[asked.line].Asked, func(ask api.ReleasedAsk) bool { return ask.Token == token })
+	if _, ok := run.askOf(token); !ok {
+		return &supervise.RefusedError{State: held.State, Request: "ready_for_update",
+			Reason: "the project release " + projectReleaseRound(run.id) + " did not ask this claim; it holds no answer from it"}
 	}
-	if entry < 0 {
+	if err := m.ReleaseAnswered(ctx, projectReleaseRound(run.id)); err != nil {
+		return fmt.Errorf("record on %s that the release's ask ended its turn's assignment: %w", token, err)
+	}
+	run.mu.Lock()
+	ask, ok := run.askOfLocked(token)
+	if !ok {
 		run.mu.Unlock()
 		return &supervise.RefusedError{State: held.State, Request: "ready_for_update",
 			Reason: "the project release " + projectReleaseRound(run.id) + " did not ask this claim; it holds no answer from it"}
 	}
-	ask := &run.result.Sandboxes[asked.line].Asked[entry]
 	if ask.Bound {
 		run.mu.Unlock()
 		r.log.Info("project release: an asked role answered after its pod's bound; the release keeps the bound",
@@ -531,11 +540,41 @@ func (r *projectReleaser) Answer(ctx context.Context, token claim.Token, session
 		at := r.now().UTC()
 		ask.AnsweredAt = &at
 	}
+	nudgeOf := run.asked[token].nudge
 	run.mu.Unlock()
 	r.log.Info("project release: an asked role answered", "release", run.id, "claim", token, "head", head)
 	r.record(ctx, run)
-	nudge(asked.nudge)
+	nudge(nudgeOf)
 	return nil
+}
+
+// askOf is the ask the release holds of token on its pod's line, read under the run's lock
+// (askOfLocked), and whether it holds one: an ask the release wrote and that the bound has not
+// taken off the line.
+func (run *releaseRun) askOf(token claim.Token) (api.ReleasedAsk, bool) {
+	run.mu.Lock()
+	defer run.mu.Unlock()
+	ask, ok := run.askOfLocked(token)
+	if !ok {
+		return api.ReleasedAsk{}, false
+	}
+	return *ask, true
+}
+
+// askOfLocked is askOf's read under the run's lock, which its caller holds: the entry of token on
+// the line its ask names (releaseRun.asked), found by token, since lines drop entries the bound
+// or a failed write took off.
+func (run *releaseRun) askOfLocked(token claim.Token) (*api.ReleasedAsk, bool) {
+	asked, ok := run.asked[token]
+	if !ok {
+		return nil, false
+	}
+	line := run.result.Sandboxes[asked.line].Asked
+	entry := slices.IndexFunc(line, func(ask api.ReleasedAsk) bool { return ask.Token == token })
+	if entry < 0 {
+		return nil, false
+	}
+	return &line[entry], true
 }
 
 func (r *projectReleaser) release(run *releaseRun, takenOver []store.TakenOverIdleRelease) {

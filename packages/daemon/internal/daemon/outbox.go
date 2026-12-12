@@ -96,8 +96,11 @@ const (
 	// than an operator, and then for the branch row a re-admission queued for the child
 	// (startRoot), whose own failures that row logs. A delivery row waiting for a launch the wake
 	// pacing parked (parkedWait), which that launch's turn ends, or for a release of the claim's
-	// pod still standing, or a start queued to bring the role back (wakeForDelivery), which ends
-	// as that release or start does. A controller notice of a project with no controller
+	// pod still standing, or for a start of its role queued to run, a marked merger start among
+	// them, which holds the delivery even with an open resume (wakeForDelivery), which ends as that
+	// release or start does. An unconditional merger-start row waiting for the marked merger start
+	// to finish its launch (waitForMarkedMergerStart), which that launch ends. A controller notice
+	// of a project with no controller
 	// registered (controllerHolds), which the controller liveness sweep already reports. A role
 	// message a pause held waiting for the role a pause stopped to hold its topic (roleMessage's
 	// wait on notify.ErrNoHolder), which the role's return or an end of its debt ends
@@ -3475,7 +3478,10 @@ func (r *outbox) updateAsk(ctx context.Context, row record.OutboxRow, payload re
 // an ask ended at once would leave the pod's work to be deleted with no session asked to push it.
 // At or after the bound such a row finishes with its own line, and the release, whose pod's line
 // keeps at the bound only the roles the ask reached and those that answered (passBound), leaves a
-// pod whose line keeps none (takePod). Every other failure keeps the ordinary retry.
+// pod whose line keeps none (takePod). A message the listener refuses for itself
+// (notify.ErrMessageRefused) ends the row at that run with one ERROR line and no follow-up
+// (messageRefused, permanentRefusal, finishRefused), as an update round's ask does; every other
+// failure keeps the ordinary retry.
 func (r *outbox) publishReleaseAsk(ctx context.Context, row record.OutboxRow, payload record.UpdateAsk, asks releaseAskHook, token claim.Token, topic string, fields []any) error {
 	r.log.Info("outbox update ask of the running project release; it is published without the claim's round", fields...)
 	waits := r.now().Before(asks.bound)
