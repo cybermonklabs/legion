@@ -82,6 +82,7 @@ test.describe("awaited saves", () => {
         const width = await assertProjectViewport(page, testInfo);
         const act = AWAITED_ACTS[row.id];
         if (act === undefined) throw new Error(`no act drives the awaited-save row "${row.id}"`);
+        const isolateTurns = row.id === "answer-decline-clarify-ask";
         if (pageKind === "new") await withIssuePage(page.context(), "alice");
         // Today's request window ends no earlier than the event feed's 100 ms batch flush after
         // the act. Observe that flush on every document load of today's page, identically on both
@@ -105,6 +106,8 @@ test.describe("awaited saves", () => {
           }
           const tag = `${row.id}-${pageKind}-${width}-run-${String(run).padStart(2, "0")}`;
           const atStart = await largeIssueArms();
+          const socketLogOffset = isolateTurns ? serverLogOffset() : 0;
+          const socketsFrom = liveSockets.opened.length;
           const prepared = await act.prepare({
             liveSockets,
             page,
@@ -291,6 +294,16 @@ test.describe("awaited saves", () => {
           // The turn passes once the head's count work for this run is done, so none of it slows
           // the other side's save.
           if (!AWAITED_ON_MAIN) await countWorkQuiet(`${name} after the run`);
+          const pageIssue = /^\/issues\/([^/]+)/.exec(new URL(page.url()).pathname)?.[1] ?? null;
+          if (isolateTurns) {
+            await page.goto("about:blank");
+            // Playwright drops a socket's close event when its document goes; the server logs
+            // the upgrade's completion only once its handler and socket have closed.
+            await awaitAccessLines(
+              socketLogOffset,
+              liveSockets.opened.slice(socketsFrom).map(() => ({ method: "GET", path: "/ws/live" }))
+            );
+          }
           turns?.pass(scheduled);
 
           console.log(
@@ -320,7 +333,7 @@ test.describe("awaited saves", () => {
                 input: stamps.input,
                 input_at: hundredths(stamps.input_at),
               },
-              page_issue: /^\/issues\/([^/]+)/.exec(new URL(page.url()).pathname)?.[1] ?? null,
+              page_issue: pageIssue,
               playwright_ms: hundredths(playwrightMs),
               preparation_quiet: preparationQuiet,
               quiet_before_ms: hundredths(quietBeforeMs),

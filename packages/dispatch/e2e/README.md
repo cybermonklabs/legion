@@ -62,6 +62,10 @@ servers' lines from (`e2e/backlink-count-pages.e2e.ts`,
 `e2e/backlink-count.multiprocess.e2e.ts`). A run of more stacks keeps each
 stack's logs under the run's own directory.
 
+The corpus-backed Answer save cases leave the reused page at `about:blank` between runs, so the next run's fixture writes cannot make the previous document read the Inbox.
+They navigate only after the previous run's complete request window and per-run checks, before passing its turn, and keep the page object, context and cache.
+Playwright reports no socket-close event after a document is replaced, so these cases wait for the server's completed `/ws/live` access lines instead.
+
 `DATABASE_URL` is a one-stack run's input unless it names a Postgres of its own
 (stacks, below), and must name an isolated
 loopback database: `e2e/seed.ts` empties it before every row by default (the paragraph of the
