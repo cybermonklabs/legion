@@ -343,8 +343,30 @@ func TestPollHoldReleaseAppliesNoPositionShortOfTheTarget(t *testing.T) {
 		t.Fatal("Held() = false after seeding a behind record, want it held")
 	}
 
+	// The check must reject a short position applied while held, including a zero floor.
+	for _, control := range []struct {
+		name  string
+		floor int64
+	}{
+		{"zero", 0},
+		{"below-target", target - 1},
+	} {
+		positions := &positionCounter{admission: admission}
+		if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", "dispatch-position:control:"+control.name,
+			intake.DispatchConsumerPosition{AckFloorStream: control.floor}, engine, admission, positions); err != nil {
+			t.Fatalf("apply the %s control position: %v", control.name, err)
+		}
+		if short := positions.shortOf(target); !slices.Equal(short, []int64{control.floor}) {
+			t.Fatalf("shortOf(%d) = %v, want [%d]: the check must reject the %s control position",
+				target, short, control.floor, control.name)
+		}
+		if !admission.Held() {
+			t.Fatalf("the %s short control position released the hold", control.name)
+		}
+	}
+
 	reader := &movingPositionReader{reach: target}
-	positions := &positionCounter{}
+	positions := &positionCounter{admission: admission}
 	w := &workflowRuntime{
 		pool: pool, admission: admission, handlers: []intake.Handler{engine, admission, positions},
 		dispatchProject: "CAPTURE", bootID: "test-boot", log: log, holdPollInterval: 5 * time.Millisecond,
@@ -357,6 +379,12 @@ func TestPollHoldReleaseAppliesNoPositionShortOfTheTarget(t *testing.T) {
 	testwait.Eventually(t, "the poll releases the hold once the floor reaches the target", func() bool { return !admission.Held() })
 	cancel()
 	<-done
+	// The poll's closing pass applies an empty position once the hold clears, but only when a tick
+	// comes before cancel. Apply that position here, so the counter must omit it on every run.
+	if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", "dispatch-position:control:released",
+		intake.DispatchConsumerPosition{}, engine, admission, positions); err != nil {
+		t.Fatalf("apply the released control position: %v", err)
+	}
 
 	if short := positions.shortOf(target); len(short) > 0 {
 		t.Fatalf("the poll applied %d position(s) short of target %d (ack floors %v), want none: each runs a whole pass and releases nothing",
@@ -382,16 +410,18 @@ func (r *movingPositionReader) DispatchPosition(context.Context) (intake.Dispatc
 	return intake.DispatchConsumerPosition{AckFloorStream: r.floor}, nil
 }
 
-// positionCounter records the ack floor of every DispatchConsumerPosition fact a transaction
-// applied it in, and nothing of any other fact.
+// positionCounter records the ack floor of each committed DispatchConsumerPosition applied while
+// admission was held, and nothing of any other fact.
 type positionCounter struct {
-	mu     sync.Mutex
-	floors []int64
+	admission *admit.Admission
+	mu        sync.Mutex
+	floors    []int64
 }
 
 func (c *positionCounter) Apply(ctx context.Context, _ pgx.Tx, fact intake.Fact) (intake.Result, error) {
 	position, ok := fact.(intake.DispatchConsumerPosition)
-	if !ok {
+	// Admission clears its hold in an earlier commit hook, so decide before commit.
+	if !ok || !c.admission.Held() {
 		return intake.Result{}, nil
 	}
 	store.OnCommit(ctx, func() {
@@ -402,14 +432,14 @@ func (c *positionCounter) Apply(ctx context.Context, _ pgx.Tx, fact intake.Fact)
 	return intake.Result{}, nil
 }
 
-// count is how many position facts committed.
+// count is how many position facts applied while held committed.
 func (c *positionCounter) count() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return len(c.floors)
 }
 
-// shortOf is the ack floors of the committed position facts below target.
+// shortOf is the ack floors below target of position facts applied while held and committed.
 func (c *positionCounter) shortOf(target int64) []int64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
