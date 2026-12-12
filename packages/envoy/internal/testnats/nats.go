@@ -1271,6 +1271,11 @@ func serverOptions(path string, serverArgs []string, store, host string, authent
 	if opts.AuthCallout != nil && !settings.keepShortFirstPing {
 		opts.DisableShortFirstPing = true
 	}
+	for _, user := range opts.Nkeys {
+		if user.Permissions != nil && user.Permissions.Publish != nil {
+			user.Permissions.Publish.Deny = nil
+		}
+	}
 	return opts, nil
 }
 
