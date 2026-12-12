@@ -36,6 +36,7 @@ const stall = {
 };
 const reducerIds = [
   "pi-envoy.answers",
+  "pi-envoy.answers-takes",
   "pi-envoy.askgate-experiment",
   "pi-envoy.branch-started",
   "pi-envoy.card-reads",
