@@ -89,6 +89,17 @@ func TakeExclusive(ctx context.Context, tx pgx.Tx) error {
 	return treelock.Take(ctx, tx, treelock.Exclusive())
 }
 
+// Held is ctx carrying a held record of Project, for a test that calls a function taking the
+// barrier (treelifecycle, treelock) on a transaction it began itself rather than through the
+// store, whose transactions carry their own: such a caller states its project. The record ends
+// with the test.
+func Held(t testing.TB, ctx context.Context) context.Context {
+	t.Helper()
+	ctx = treelock.WithHeld(ctx, Project, pgx.ReadCommitted)
+	t.Cleanup(treelock.HeldOf(ctx).End)
+	return ctx
+}
+
 // Main encloses the package's tests so their clones and initial schema are dropped before
 // the process exits. A package with another TestMain wrapper composes them:
 //
