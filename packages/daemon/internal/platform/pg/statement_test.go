@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/poolguard"
+	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
@@ -322,8 +323,20 @@ func TestALockStatementTakesOnlyARegistryKey(t *testing.T) {
 	}
 
 	t.Run("only Lock and LockEach build a lock statement", func(t *testing.T) {
-		builders := statementBuilders(t, ".")
+		dir := testcheckout.Dir(t)
+		builders := statementBuilders(t, dir)
 		want := map[string]Kind{"Write": KindWrite, "Read": KindRead, "Observe": KindObserve, "Lock": KindLock, "LockEach": KindLock}
+		exported := exportedStatementConstructors(t, dir)
+		for name := range exported {
+			if _, ok := want[name]; !ok {
+				t.Errorf("exported constructor %s returns Statement but is not in %v", name, want)
+			}
+		}
+		for name := range want {
+			if !exported[name] {
+				t.Errorf("exported constructor %s does not return Statement", name)
+			}
+		}
 		for name, kinds := range builders {
 			for _, kind := range kinds {
 				if want[name] != kind {
