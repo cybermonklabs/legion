@@ -256,9 +256,8 @@ func (w podWaiter) key() podWaitKey { return podWaitKey{role: w.role, slot: w.sl
 // waitBegan reads through waitReasons (startPodLack). A claim is named with the slot and the lack
 // awaitingPodClaims read of it, and the pod is not read of it again: a pod replaced between two
 // reads would leave a claim the first took with no lack to name. A launch that waits on the pod
-// for another cause, a pod with no exchange identity or a reviewer's pod below the contract floor,
-// is no wait here: every notice the walk words from these waits says what the pod was made without
-// or before (podMadeList).
+// for another cause, a pod with no exchange identity, is no wait here: every notice the walk words
+// from these waits says what the pod was made without or before (podMadeList).
 func (s *supervision) waitingRoles(issue, pod string, group []supervise.Claim, waiting []record.WaitingStart) []podWaiter {
 	var waiters []podWaiter
 	named := func(key podWaitKey) bool {

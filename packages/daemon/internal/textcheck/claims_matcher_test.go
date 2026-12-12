@@ -35,7 +35,7 @@ func TestTheClaimsMatcherNamesEachStatementAsItIsSent(t *testing.T) {
 		t.Errorf("a statement of issues matches %v, want none", found)
 	}
 	const holds = "internal/store Store.PausePodHoldsSince 1"
-	const ofIssues = " and h.issue = any($5::text[])"
+	const ofIssues = " and h.issue = any($4::text[])"
 	at := slices.IndexFunc(result.Statements, func(s claimwalk.Statement) bool {
 		return s.Key() == holds && !strings.Contains(s.Text, ofIssues)
 	})
