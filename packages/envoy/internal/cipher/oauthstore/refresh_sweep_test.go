@@ -219,12 +219,15 @@ const refreshDeleteByTheRule = `delete from oauth_refresh_tokens t where signatu
 // stands for (refreshDeleteByTheRule) over a table of families, each a case the rule decides: a
 // family keeps every row while one of them is redeemable, and loses every row once none is. Rows
 // sit on the rule's boundaries: a grace that ends at now() is still running, and an expiry at
-// now() has passed. Everything runs in one transaction, so every statement sees the same now().
-// The rule's delete runs first, under a savepoint the test then rolls back, and must leave the
-// rows the cases keep, or the fixture does not hold the case it names; Sweep must then leave the
-// same rows. A family kept for its replay still serves it after the sweep: its rotated token
-// reads as inactive with its request, and revoking the family hands its credential to Reused and
-// ends every one of its rows.
+// now() has passed. Two families hold the ended branch a retry inside the grace leaves, as
+// RotateRefreshToken leaves it: the first redemption's successor, inactive and never rotated,
+// which keeps neither family. One keeps its rows for the retry's own successor, and the other,
+// whose retry's successor has expired, loses them. Everything runs in one transaction, so every
+// statement sees the same now(). The rule's delete runs first, under a savepoint the test then
+// rolls back, and must leave the rows the cases keep, or the fixture does not hold the case it
+// names; Sweep must then leave the same rows. A family kept for its replay still serves it after
+// the sweep: its rotated token reads as inactive with its request, and revoking the family hands
+// its credential to Reused and ends every one of its rows.
 func TestTheRefreshSweepDeletesExactlyTheRowsTheRuleDeletes(t *testing.T) {
 	ctx := context.Background()
 	s, pool := newStore(t)
@@ -262,6 +265,9 @@ func TestTheRefreshSweepDeletesExactlyTheRowsTheRuleDeletes(t *testing.T) {
 		{"inactive-beside-live-new", "inactive-beside-live", true, nil, day, true},
 		{"expired-beside-live-old", "expired-beside-live", true, nil, -1, true},
 		{"expired-beside-live-new", "expired-beside-live", true, nil, day, true},
+		{"retried-old", "retried", true, secs(-1), day, true},
+		{"retried-ended", "retried", false, nil, day, true},
+		{"retried-new", "retried", true, nil, day, true},
 		{"spent-1", "spent", true, secs(-1), day, false},
 		{"revoked-old", "revoked", false, secs(-1), day, false},
 		{"revoked-new", "revoked", false, nil, day, false},
@@ -272,6 +278,9 @@ func TestTheRefreshSweepDeletesExactlyTheRowsTheRuleDeletes(t *testing.T) {
 		{"head-revoked-old", "head-revoked", true, secs(-1), day, false},
 		{"head-revoked-new", "head-revoked", false, nil, day, false},
 		{"in-grace-lapsed-1", "in-grace-lapsed", true, secs(30), -1, false},
+		{"retried-lapsed-old", "retried-lapsed", true, secs(-1), day, false},
+		{"retried-lapsed-ended", "retried-lapsed", false, nil, day, false},
+		{"retried-lapsed-new", "retried-lapsed", true, nil, -1, false},
 	}
 	// The replayed family's rows are written through the store, so they hold a real request and
 	// name the credential a revoke of the family ends.
