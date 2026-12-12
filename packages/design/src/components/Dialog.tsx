@@ -173,33 +173,33 @@ export function DialogPopup({
   );
   return (
     <BaseDialog.Portal>
-        {modal && (
-          <BaseDialog.Backdrop
-            className={[
-              backdrop?.tone === "light"
-                ? "fixed inset-0 z-modal bg-backdrop/25"
-                : DIALOG_BACKDROP_CLASS,
-              backdrop?.className,
-            ]
-              .filter(Boolean)
-              .join(" ")}
-            data-testid={backdrop?.testId}
-          />
-        )}
-        <BaseDialog.Popup
-          aria-modal={modal ? "true" : undefined}
-          {...props}
-          {...(panelMarker ? { [PANEL_ATTRIBUTE]: "" } : {})}
-          ref={attach}
-          initialFocus={irreversible ? (cancelRef ?? initialFocus) : initialFocus}
-          finalFocus={finalFocus}
-          className={[DIALOG_FRAME_CLASS, DIALOG_PLACEMENT_CLASS[placement], className]
+      {modal && (
+        <BaseDialog.Backdrop
+          className={[
+            backdrop?.tone === "light"
+              ? "fixed inset-0 z-modal bg-backdrop/25"
+              : DIALOG_BACKDROP_CLASS,
+            backdrop?.className,
+          ]
             .filter(Boolean)
             .join(" ")}
-        >
-          <OverlayModalProvider modal={open}>{children}</OverlayModalProvider>
-        </BaseDialog.Popup>
-      </BaseDialog.Portal>
+          data-testid={backdrop?.testId}
+        />
+      )}
+      <BaseDialog.Popup
+        aria-modal={modal ? "true" : undefined}
+        {...props}
+        {...(panelMarker ? { [PANEL_ATTRIBUTE]: "" } : {})}
+        ref={attach}
+        initialFocus={irreversible ? (cancelRef ?? initialFocus) : initialFocus}
+        finalFocus={finalFocus}
+        className={[DIALOG_FRAME_CLASS, DIALOG_PLACEMENT_CLASS[placement], className]
+          .filter(Boolean)
+          .join(" ")}
+      >
+        <OverlayModalProvider modal={open}>{children}</OverlayModalProvider>
+      </BaseDialog.Popup>
+    </BaseDialog.Portal>
   );
 }
 

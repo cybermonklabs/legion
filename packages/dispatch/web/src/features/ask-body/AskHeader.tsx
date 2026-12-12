@@ -14,11 +14,7 @@ import { useAgentPerson } from "../refs/AgentName";
 import { askResolutionBadge } from "../refs/actor";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { relativeTimeLabel } from "../refs/relative-time";
-import {
-  buildDispatchReference,
-  type DocumentOwner,
-  itemRoute,
-} from "../refs/routes";
+import { buildDispatchReference, type DocumentOwner, itemRoute } from "../refs/routes";
 import { useRelativeTimeTick } from "../refs/Timestamp";
 import { AskAnchorHeader } from "./AskAnchorLink";
 import { AskAsker } from "./AskAsker";

@@ -26,12 +26,7 @@ import { conversationItemId } from "../issue/pins";
 import { ThreadCard } from "../margin/ThreadCard";
 import type { CommentActionFailure } from "../margin/useCommentActionQueue";
 import type { Thread as CommentThread } from "../margin/useMarginItems";
-import {
-  AgentName,
-  type AgentPart,
-  type AgentText,
-  useAgentText,
-} from "../refs/AgentName";
+import { AgentName, type AgentPart, type AgentText, useAgentText } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { PostBody } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";

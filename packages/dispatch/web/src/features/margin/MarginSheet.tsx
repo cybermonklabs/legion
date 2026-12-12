@@ -458,78 +458,78 @@ export function MarginSheet({
             </>
           )}
           <TabPanel className="contents" keepMounted value="comments">
-          {/* Keyed by its document and its compose: a newer compose on the document is the host's
+            {/* Keyed by its document and its compose: a newer compose on the document is the host's
               move for the one before it, so it draws a composer of its own, which takes nothing
               of that compose's draft, while Send, a kind switch and a re-written mark keep the
               one the reader is writing in. */}
-          {composer === undefined ? null : (
-            <MarginComposerSlot
-              composer={composer}
-              hidden={tab.value !== "comments"}
-              isClosed={isClosed}
-              key={`${composer.anchor.artifact}:${composer.seq ?? ""}`}
-              onClose={actions.closeComposer}
-              onKindChange={actions.onComposerKindChange}
-              onScreen={
-                !covered &&
-                tab.value === "comments" &&
-                (drawer ? drawerOpen : sheet.expanded || !isCompactViewport)
-              }
-            />
-          )}
-          {/* With no compose open on the document, what the margin's compose kept for its words
+            {composer === undefined ? null : (
+              <MarginComposerSlot
+                composer={composer}
+                hidden={tab.value !== "comments"}
+                isClosed={isClosed}
+                key={`${composer.anchor.artifact}:${composer.seq ?? ""}`}
+                onClose={actions.closeComposer}
+                onKindChange={actions.onComposerKindChange}
+                onScreen={
+                  !covered &&
+                  tab.value === "comments" &&
+                  (drawer ? drawerOpen : sheet.expanded || !isCompactViewport)
+                }
+              />
+            )}
+            {/* With no compose open on the document, what the margin's compose kept for its words
               is drawn here: the compose that held it ended with nothing the reader pressed - a
               reload, a sign-in after a lapse, its issue's closing - and nothing else would show
               it until the next compose on the document. */}
-          {composer === undefined && visibleArtifact !== undefined ? (
-            <MarginKeptDrafts
-              drafts={keptDrafts}
-              hidden={tab.value !== "comments"}
-              onDiscard={actions.discardKeptDraft}
-            />
-          ) : null}
-          {tab.value === "comments" &&
-          !covered &&
-          owner !== undefined &&
-          visibleArtifact !== undefined ? (
-            <CommentsTab
-              actionFailure={actionFailure}
-              answeredAsksPending={answeredAsksPending}
-              arriving={arriving}
-              artifactSlug={visibleArtifact.slug}
-              asksPending={asksPending}
-              commentsError={commentsError}
-              commentsPending={commentsPending}
-              decisions={decisions}
-              expandedThreadKey={selection.expandedThreadKey}
-              editingCommentId={selection.editingCommentId}
-              savingCommentEditId={selection.savingCommentEditId}
-              onEditingChange={actions.onEditingChange}
-              historicalAsks={historicalAsks}
-              hoveredItemId={selection.hoveredItemId}
-              hoveredMarkId={selection.hoveredMarkId}
-              isClosed={isClosed}
-              owner={owner}
-              markPlacements={placement.markPlacements}
-              blockPlacements={placement.blockPlacements}
-              needsYou={needsYou}
-              onAction={actions.onAction}
-              onEdit={actions.onEdit}
-              onRetryAction={actions.onRetryAction}
-              onRetryAnsweredAsk={actions.onRetryAnsweredAsk}
-              onRetryComments={actions.onRetryComments}
-              onSelectCard={onSelectCard}
-              onToggleResolved={actions.onToggleResolved}
-              onToggleThread={actions.onToggleThread}
-              pendingActionIds={pendingActionIds}
-              resolvedThreads={resolvedThreads}
-              foldedAskCount={foldedAskCount}
-              selectedItemId={selection.selectedItemId}
-              showResolved={selection.showResolved}
-              threads={threads}
-              viewerLogin={viewerLogin}
-            />
-          ) : null}
+            {composer === undefined && visibleArtifact !== undefined ? (
+              <MarginKeptDrafts
+                drafts={keptDrafts}
+                hidden={tab.value !== "comments"}
+                onDiscard={actions.discardKeptDraft}
+              />
+            ) : null}
+            {tab.value === "comments" &&
+            !covered &&
+            owner !== undefined &&
+            visibleArtifact !== undefined ? (
+              <CommentsTab
+                actionFailure={actionFailure}
+                answeredAsksPending={answeredAsksPending}
+                arriving={arriving}
+                artifactSlug={visibleArtifact.slug}
+                asksPending={asksPending}
+                commentsError={commentsError}
+                commentsPending={commentsPending}
+                decisions={decisions}
+                expandedThreadKey={selection.expandedThreadKey}
+                editingCommentId={selection.editingCommentId}
+                savingCommentEditId={selection.savingCommentEditId}
+                onEditingChange={actions.onEditingChange}
+                historicalAsks={historicalAsks}
+                hoveredItemId={selection.hoveredItemId}
+                hoveredMarkId={selection.hoveredMarkId}
+                isClosed={isClosed}
+                owner={owner}
+                markPlacements={placement.markPlacements}
+                blockPlacements={placement.blockPlacements}
+                needsYou={needsYou}
+                onAction={actions.onAction}
+                onEdit={actions.onEdit}
+                onRetryAction={actions.onRetryAction}
+                onRetryAnsweredAsk={actions.onRetryAnsweredAsk}
+                onRetryComments={actions.onRetryComments}
+                onSelectCard={onSelectCard}
+                onToggleResolved={actions.onToggleResolved}
+                onToggleThread={actions.onToggleThread}
+                pendingActionIds={pendingActionIds}
+                resolvedThreads={resolvedThreads}
+                foldedAskCount={foldedAskCount}
+                selectedItemId={selection.selectedItemId}
+                showResolved={selection.showResolved}
+                threads={threads}
+                viewerLogin={viewerLogin}
+              />
+            ) : null}
           </TabPanel>
         </SheetBody>
       </Tabs>
@@ -625,7 +625,9 @@ export function MarginPhoneThread({
             onAction={actions.onAction}
             onEdit={actions.onEdit}
             onRetryAction={actions.onRetryAction}
-            onSelect={() => onSelectCard(phoneThread.key, phoneThread.anchor?.block_id ?? undefined)}
+            onSelect={() =>
+              onSelectCard(phoneThread.key, phoneThread.anchor?.block_id ?? undefined)
+            }
             onToggle={sheet.closeThread}
             owner={owner}
             pendingAction={pendingActionIds.has(phoneThread.key)}

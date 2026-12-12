@@ -3150,7 +3150,9 @@ test("one draft and editor survive desktop, compact collapsed, expanded, and des
     if (composer === null) throw new Error("The draft has no composer");
     expect(noteIn(composer)).toBe("refused");
     const stops = [
-      ...sheet.querySelectorAll<HTMLElement>("button, a[href], textarea, input, select, [tabindex]"),
+      ...sheet.querySelectorAll<HTMLElement>(
+        "button, a[href], textarea, input, select, [tabindex]"
+      ),
     ].map((element) => [element, element.getAttribute("tabindex")] as const);
     const outside = screen.getByRole("button", { name: "Reader outside the margin" });
     act(() => field.focus());
@@ -3195,11 +3197,13 @@ test("one draft and editor survive desktop, compact collapsed, expanded, and des
       if (document.activeElement !== null) focused.add(document.activeElement);
     }
     expect(focused.size).toBeGreaterThan(1);
-    act(() => within(dialog).getByRole("button", { name: /^Close review panel/ }).focus());
-    await user.keyboard("{Escape}");
-    await waitFor(() =>
-      expect(screen.queryByRole("dialog", { name: "Review panel" })).toBeNull()
+    act(() =>
+      within(dialog)
+        .getByRole("button", { name: /^Close review panel/ })
+        .focus()
     );
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Review panel" })).toBeNull());
     await waitFor(() => expect(outside).toHaveFocus());
     expect(document.documentElement).not.toHaveAttribute("data-margin-sheet-expanded");
 
@@ -3220,7 +3224,10 @@ test("one draft and editor survive desktop, compact collapsed, expanded, and des
     view.unmount();
     window.matchMedia = originalMatchMedia;
     if (innerWidthDescriptor === undefined) {
-      Object.defineProperty(window, "innerWidth", { configurable: true, value: originalInnerWidth });
+      Object.defineProperty(window, "innerWidth", {
+        configurable: true,
+        value: originalInnerWidth,
+      });
     } else {
       Object.defineProperty(window, "innerWidth", innerWidthDescriptor);
     }
@@ -3286,9 +3293,7 @@ test("an expanded phone thread refuses Back and Escape while its reply is out, t
     expect(screen.getByRole("dialog", { name: "Review panel" })).toBe(review);
     await waitFor(() => expect(reviewToggle).toHaveFocus());
     await user.keyboard("{Escape}");
-    await waitFor(() =>
-      expect(screen.queryByRole("dialog", { name: "Review panel" })).toBeNull()
-    );
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Review panel" })).toBeNull());
     await waitFor(() => expect(outside).toHaveFocus());
   } finally {
     answer.resolve(comment);

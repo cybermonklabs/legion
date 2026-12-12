@@ -38,13 +38,7 @@ import { AskHeader, useNotchRoom } from "./AskHeader";
 import { AskOptionList } from "./AskOptionList";
 import { AskAgent, AskResolutionActor } from "./ask-agent";
 import { ASK_LINK_WORDS, ASK_RECORD_WORDS } from "./ask-body-words";
-import {
-  type AskPalette,
-  AskText,
-  ownWords,
-  type TextMarks,
-  type TextReading,
-} from "./ask-text";
+import { type AskPalette, AskText, ownWords, type TextMarks, type TextReading } from "./ask-text";
 
 /**
  * The colours of the settled record, and of an ask's earlier wordings and answers, by the

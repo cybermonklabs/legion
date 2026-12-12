@@ -140,7 +140,12 @@ export function AskChoiceRow({
           checked={checked}
           data-ask-option={hotkey ? "" : undefined}
           label={
-            <OptionText option={option} palette={palette} textReading={textReading} source={source} />
+            <OptionText
+              option={option}
+              palette={palette}
+              textReading={textReading}
+              source={source}
+            />
           }
           name={name}
           onCheckedChange={onChange}
@@ -149,7 +154,12 @@ export function AskChoiceRow({
         <Radio
           data-ask-option={hotkey ? "" : undefined}
           label={
-            <OptionText option={option} palette={palette} textReading={textReading} source={source} />
+            <OptionText
+              option={option}
+              palette={palette}
+              textReading={textReading}
+              source={source}
+            />
           }
           value={option.label}
         />

@@ -38,9 +38,7 @@ const PATHS: CardPaths = {
 };
 
 /** Draws the selected stored text as is, so a row reads which text the card shows. */
-const renderText = (text: DecisionText) => (
-  <p data-testid="decision-words">{text.markdown}</p>
-);
+const renderText = (text: DecisionText) => <p data-testid="decision-words">{text.markdown}</p>;
 
 function drawCard(
   decision: CardDecision,

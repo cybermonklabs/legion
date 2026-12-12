@@ -244,13 +244,7 @@ function ItemBody({
     case "stale":
       return <StaleItem document={item.document} issue={issue} />;
     case "decision":
-      return (
-        <DecisionItem
-          decision={item.decision}
-          issue={issue}
-          names={names}
-        />
-      );
+      return <DecisionItem decision={item.decision} issue={issue} names={names} />;
     case "thread":
       return (
         <ThreadItem

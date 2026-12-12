@@ -52,8 +52,8 @@ import { KeptReply } from "../conversation/KeptReply";
 import { MentionComposer } from "../conversation/MentionComposer";
 import { passageItem, ReplyQuote } from "../conversation/ReplyQuote";
 import type { SaveCommentEdit } from "../conversation/send-request";
-import { useTabAgents } from "../conversation/tab-values";
 import { capabilitiesForTarget } from "../conversation/TargetedMessageCard";
+import { useTabAgents } from "../conversation/tab-values";
 import { useUnsentDrafts } from "../conversation/unsent-drafts";
 import { AgentName, type AgentPart, AgentParts, useAgentPerson } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
@@ -341,7 +341,9 @@ function CommentBody({
       ) : null}
       {children}
       {showReference && reference !== undefined ? (
-        <div className="mt-2"><CopyRefButton route={reference} /></div>
+        <div className="mt-2">
+          <CopyRefButton route={reference} />
+        </div>
       ) : null}
     </>
   );
@@ -702,14 +704,16 @@ export function ThreadCard({
           ? [
               ...(root.anchor === null
                 ? []
-                : [{
-                    kind: "button" as const,
-                    id: "accept",
-                    label: "Accept",
-                    accessibleLabel: "Accept suggestion",
-                    variant: "secondary" as const,
-                    onPress: () => onAction(root.id, "accept"),
-                  }]),
+                : [
+                    {
+                      kind: "button" as const,
+                      id: "accept",
+                      label: "Accept",
+                      accessibleLabel: "Accept suggestion",
+                      variant: "secondary" as const,
+                      onPress: () => onAction(root.id, "accept"),
+                    },
+                  ]),
               {
                 kind: "button",
                 id: "reject",
@@ -908,7 +912,9 @@ export function ThreadCard({
               {rootSuggestion !== null && root.anchor !== null ? (
                 <>
                   {root.anchor.orphaned ? (
-                    <p className={`mb-2 type-meta font-medium ${inlineWarningText}`}>Text changed.</p>
+                    <p className={`mb-2 type-meta font-medium ${inlineWarningText}`}>
+                      Text changed.
+                    </p>
                   ) : null}
                   <span className="block space-y-1 font-mono type-meta">
                     <SuggestionDiff clamp quote={root.anchor.quote} suggestion={rootSuggestion} />

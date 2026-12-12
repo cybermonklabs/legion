@@ -512,12 +512,7 @@ function DecisionActs({
     <div className="space-y-2">
       <div className="flex gap-2">
         {keep === undefined ? null : (
-          <Button
-            disabled={keep.pending}
-            onClick={keep.keep}
-            type="button"
-            {...marks?.pageChrome}
-          >
+          <Button disabled={keep.pending} onClick={keep.keep} type="button" {...marks?.pageChrome}>
             {DECISION_ACT_WORDS.keep}
           </Button>
         )}
@@ -667,7 +662,10 @@ function ChangeForm({
       onSubmit={submit}
       {...marks?.authorText}
     >
-      <blockquote className={`border-l-2 pl-2 type-body ${tones.quote}`} data-testid="decision-quote">
+      <blockquote
+        className={`border-l-2 pl-2 type-body ${tones.quote}`}
+        data-testid="decision-quote"
+      >
         {/* The decision's own words, as they are: the reading list's `anchor-quote`. */}
         {change.quote}
       </blockquote>

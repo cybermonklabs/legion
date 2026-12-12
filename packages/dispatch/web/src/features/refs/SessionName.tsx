@@ -191,7 +191,11 @@ export interface AgentStateWords {
 }
 
 /** The state mark's own words, on every surface whose host gives none. */
-export const STATE_WORDS: AgentStateWords = { labels: STATE_LABEL, notes: STATE_NOTE, seen: " · seen " };
+export const STATE_WORDS: AgentStateWords = {
+  labels: STATE_LABEL,
+  notes: STATE_NOTE,
+  seen: " · seen ",
+};
 
 function AgentStateMark({
   lastSeen,

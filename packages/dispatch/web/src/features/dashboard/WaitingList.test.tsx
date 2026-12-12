@@ -394,7 +394,9 @@ test("a waiting decision's ordered title keeps the original number of its first 
   try {
     const card = screen.getByTestId("dashboard-item-decision-ordered-title");
     const heading = within(card).getByRole("heading", { level: 3 });
-    await waitFor(() => expect(heading.querySelector("ol > li strong")).toHaveTextContent("Keep this step."));
+    await waitFor(() =>
+      expect(heading.querySelector("ol > li strong")).toHaveTextContent("Keep this step.")
+    );
     expect(heading.querySelector("ol")).toHaveAttribute("start", "5");
     expect(heading.querySelectorAll("ol > li")).toHaveLength(1);
     expect(heading).not.toHaveTextContent("This item is not part of the title.");
@@ -416,7 +418,9 @@ test("a waiting decision's quoted title keeps its quote container and emphasis",
   try {
     const card = screen.getByTestId("dashboard-item-decision-quoted-title");
     const heading = within(card).getByRole("heading", { level: 3 });
-    await waitFor(() => expect(heading.querySelector("blockquote strong")).toHaveTextContent("Keep the record."));
+    await waitFor(() =>
+      expect(heading.querySelector("blockquote strong")).toHaveTextContent("Keep the record.")
+    );
     expect(heading.querySelectorAll("blockquote p")).toHaveLength(1);
     expect(heading).not.toHaveTextContent("This second paragraph is not in the title.");
     expect(await within(card).findByText("A restart must not lose the record.")).toBeDefined();
@@ -440,7 +444,9 @@ test("a waiting decision's title preserves a hard break instead of joining its l
     expect(heading.querySelectorAll("br")).toHaveLength(1);
     expect(heading.querySelector("br")?.previousSibling?.textContent).toBe("Keep the first line.");
     expect(heading.querySelector("br")?.nextSibling?.textContent).toBe("Keep the next line.");
-    expect(await within(card).findByText("Both lines belong to the decision's title.")).toBeDefined();
+    expect(
+      await within(card).findByText("Both lines belong to the decision's title.")
+    ).toBeDefined();
   } finally {
     view.unmount();
   }
@@ -459,7 +465,10 @@ test("a waiting decision's title picture opens full-size and retires its lightbo
     const card = screen.getByTestId("dashboard-item-decision-picture-title");
     const heading = within(card).getByRole("heading", { level: 3 });
     const picture = await within(heading).findByRole("img", { name: "snapshot.png" });
-    expect(picture).toHaveAttribute("src", "/api/v1/issues/CORE-1/artifacts/heading-png/versions/1");
+    expect(picture).toHaveAttribute(
+      "src",
+      "/api/v1/issues/CORE-1/artifacts/heading-png/versions/1"
+    );
     await user.click(picture);
     const lightbox = screen.getByTestId("picture-lightbox") as HTMLDialogElement;
     expect(lightbox.open).toBe(true);

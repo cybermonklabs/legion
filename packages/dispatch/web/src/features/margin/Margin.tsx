@@ -420,69 +420,69 @@ function DetailsDrawer({
       restoreFocusTo={() => (restorePhone() === null ? false : undefined)}
     >
       <OverlayModalProvider modal={phoneOpen}>
-      {createPortal(
-      <aside
-        aria-label={page?.words.details}
-        className={`relative flex h-dvh max-w-full flex-col border-l shadow-[var(--shadow-popup)] bg-surface border-border text-text ${
-          isPhoneViewport ? "w-full" : ""
-        }`}
-        data-testid="desktop-margin-shell"
-        {...(phoneOpen ? {} : { [DETAILS_ATTRIBUTE]: "" })}
-        {...{ [NO_HOVER_PREVIEW_ATTRIBUTE]: "" }}
-        hidden={!open}
-        ref={(element) => {
-          box.current = element;
-        }}
-        style={isPhoneViewport ? undefined : { width: `${width}px` }}
-      >
-        {isPhoneViewport ? null : (
-          <DetailsResizeHandle onWidthChange={onWidthChange} width={width} />
+        {createPortal(
+          <aside
+            aria-label={page?.words.details}
+            className={`relative flex h-dvh max-w-full flex-col border-l shadow-[var(--shadow-popup)] bg-surface border-border text-text ${
+              isPhoneViewport ? "w-full" : ""
+            }`}
+            data-testid="desktop-margin-shell"
+            {...(phoneOpen ? {} : { [DETAILS_ATTRIBUTE]: "" })}
+            {...{ [NO_HOVER_PREVIEW_ATTRIBUTE]: "" }}
+            hidden={!open}
+            ref={(element) => {
+              box.current = element;
+            }}
+            style={isPhoneViewport ? undefined : { width: `${width}px` }}
+          >
+            {isPhoneViewport ? null : (
+              <DetailsResizeHandle onWidthChange={onWidthChange} width={width} />
+            )}
+            {page === undefined ? null : (
+              <div className="flex shrink-0 items-center gap-2 border-b border-border px-4 py-3">
+                <h2 className="flex-1 type-body font-semibold" {...page.chrome}>
+                  {page.words.details}
+                </h2>
+                <Button
+                  className="rounded-control border-border-strong bg-surface text-text-muted"
+                  data-testid="details-close"
+                  onClick={() => setOpen(false, "reader")}
+                  ref={closeButton}
+                  type="button"
+                  {...page.chrome}
+                >
+                  {page.words.close}
+                </Button>
+              </div>
+            )}
+            <MarginSheet drawer model={model} />
+          </aside>,
+          content.container
         )}
-        {page === undefined ? null : (
-          <div className="flex shrink-0 items-center gap-2 border-b border-border px-4 py-3">
-            <h2 className="flex-1 type-body font-semibold" {...page.chrome}>
-              {page.words.details}
-            </h2>
-            <Button
-              className="rounded-control border-border-strong bg-surface text-text-muted"
-              data-testid="details-close"
-              onClick={() => setOpen(false, "reader")}
-              ref={closeButton}
-              type="button"
-              {...page.chrome}
-            >
-              {page.words.close}
-            </Button>
-          </div>
-        )}
-        <MarginSheet drawer model={model} />
-      </aside>,
-      content.container
-      )}
-      <div
-        className={`fixed inset-y-0 right-0 z-modal max-w-full ${isPhoneViewport ? "w-full" : ""}`}
-        hidden={!open || content.inDialog}
-        ref={content.ordinaryRef}
-      />
-      {phoneOpen ? (
-        <DialogPopup
-          aria-label={page?.words.details}
-          backdrop={{
-            tone: "light",
-            className: "hidden max-[761px]:block",
-            testId: "details-shade",
-          }}
-          className="w-full gap-0! border-0! p-0!"
-          {...{ [DETAILS_ATTRIBUTE]: "" }}
-          initialFocus={closeButton}
-          placement="right"
-          panelMarker={false}
-          ref={content.popupRef}
-          render={<aside />}
-        >
-          <MarginPhoneThread drawer model={model} />
-        </DialogPopup>
-      ) : null}
+        <div
+          className={`fixed inset-y-0 right-0 z-modal max-w-full ${isPhoneViewport ? "w-full" : ""}`}
+          hidden={!open || content.inDialog}
+          ref={content.ordinaryRef}
+        />
+        {phoneOpen ? (
+          <DialogPopup
+            aria-label={page?.words.details}
+            backdrop={{
+              tone: "light",
+              className: "hidden max-[761px]:block",
+              testId: "details-shade",
+            }}
+            className="w-full gap-0! border-0! p-0!"
+            {...{ [DETAILS_ATTRIBUTE]: "" }}
+            initialFocus={closeButton}
+            placement="right"
+            panelMarker={false}
+            ref={content.popupRef}
+            render={<aside />}
+          >
+            <MarginPhoneThread drawer model={model} />
+          </DialogPopup>
+        ) : null}
       </OverlayModalProvider>
     </Dialog>
   );

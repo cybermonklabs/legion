@@ -432,7 +432,9 @@ describe("attached card title lifetime", () => {
       expectRetiredMarkdownTitle(original);
       await act(() => worker.answer(1));
       await waitFor(() => {
-        expect(within(replacement).getByText("Current title", { selector: "strong" })).toBeDefined();
+        expect(
+          within(replacement).getByText("Current title", { selector: "strong" })
+        ).toBeDefined();
         expect(replacement).not.toHaveAttribute("data-markdown-pending");
       });
       expect(replacement).not.toHaveAttribute("data-markdown-fallback");
@@ -474,10 +476,15 @@ describe("attached card title lifetime", () => {
       expect(rich).toHaveAttribute("elementtiming", "attached-title");
 
       view.rerender(draw("plain"));
-      expect(within(view.container).getByRole("heading", { name: "Plain title", level: 3 })).toBeDefined();
+      expect(
+        within(view.container).getByRole("heading", { name: "Plain title", level: 3 })
+      ).toBeDefined();
       expectRetiredMarkdownTitle(rich);
       view.rerender(draw("link"));
-      const linked = within(view.container).getByRole("heading", { name: "Linked title", level: 3 });
+      const linked = within(view.container).getByRole("heading", {
+        name: "Linked title",
+        level: 3,
+      });
       expect(within(linked).getByRole("link", { name: "Linked title" })).toHaveAttribute(
         "href",
         "/issues/CORE-9"
