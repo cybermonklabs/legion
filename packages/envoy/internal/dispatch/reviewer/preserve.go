@@ -514,8 +514,8 @@ var recordTags = []string{
 var bareReference = regexp.MustCompile(`dispatch://[^\s<>()\[\]"'` + "`" + `]+`)
 
 // syntaxFacts is what a rewrite keeps of a text's syntax, as the editor's parser reads the text:
-// the line of each container directive's opening and of the fence that closes it, each line of a
-// paragraph that holds only pictures, and each address once.
+// the line of each container directive's opening and of the fence that closes it, each line that
+// holds only pictures of its paragraph (pictureLines), and each address once.
 type syntaxFacts struct {
 	fences, pictureLines, links []string
 }
@@ -549,11 +549,7 @@ func readSyntaxFacts(text string) (syntaxFacts, error) {
 				read.fences = append(read.fences, lineAt(text, node.To-1))
 			}
 		case "paragraph":
-			if holdsOnlyPictures(node) {
-				for line := range strings.Lines(text[lineStart(text, node.From):node.To]) {
-					read.pictureLines = append(read.pictureLines, strings.TrimSuffix(line, "\n"))
-				}
-			}
+			read.pictureLines = append(read.pictureLines, pictureLines(text, node)...)
 		case "link", "image":
 			if node.URL != nil {
 				addLink(*node.URL)
@@ -573,24 +569,40 @@ func (read syntaxFacts) holdsLink(text, link string) bool {
 	return slices.Contains(read.links, link) || strings.Contains(text, link)
 }
 
-// holdsOnlyPictures reports whether a paragraph holds pictures and nothing else but the space and
-// the line breaks between them.
-func holdsOnlyPictures(paragraph *pmdoc.SyntaxNode) bool {
-	pictures := 0
-	for index := range paragraph.Children {
-		switch child := &paragraph.Children[index]; child.Type {
-		case "image", "imageReference":
-			pictures++
-		case "break":
-		case "text":
-			if child.Value == nil || strings.TrimSpace(*child.Value) != "" {
-				return false
-			}
-		default:
-			return false
+// pictureLines is each line of text that a paragraph spans and that holds pictures of the
+// paragraph and nothing else of it but space: no word of its text and no other inline node.
+func pictureLines(text string, paragraph *pmdoc.SyntaxNode) []string {
+	var found []string
+	for start := lineStart(text, paragraph.From); start < paragraph.To; {
+		end := len(text)
+		if feed := strings.IndexByte(text[start:], '\n'); feed >= 0 {
+			end = start + feed
 		}
+		pictures, other := 0, false
+		for index := range paragraph.Children {
+			child := &paragraph.Children[index]
+			if child.From < 0 || child.To <= start || child.From >= end {
+				continue
+			}
+			switch child.Type {
+			case "image", "imageReference":
+				if child.From >= start && child.To <= end {
+					pictures++
+				} else {
+					other = true
+				}
+			default:
+				if strings.TrimSpace(text[max(child.From, start):min(child.To, end)]) != "" {
+					other = true
+				}
+			}
+		}
+		if pictures > 0 && !other {
+			found = append(found, text[start:end])
+		}
+		start = end + 1
 	}
-	return pictures > 0
+	return found
 }
 
 // lineStart is the offset of the start of the line of text that offset stands on.

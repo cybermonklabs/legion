@@ -2914,25 +2914,26 @@ func replacementMarkdown(tree *pmdoc.Node, r pmdoc.Range, find, with string, byM
 
 // escapedMarkerExample is the caller's own text with its opening marker, with[:width], written
 // as pmdoc's writer writes that marker at the start of a paragraph's text: with the escape that
-// keeps prose that merely looks like a marker (`1999. was a year`) text. Everything after the
-// marker stays as written: an example the caller cannot paste back verbatim teaches the wrong
-// escape. An error is the Markdown engine's.
+// keeps prose that merely looks like a marker (`1999. was a year`) text. The spaces before the
+// marker and everything after it stay as written: an example the caller cannot paste back
+// verbatim teaches the wrong escape. An error is the Markdown engine's.
 func escapedMarkerExample(with string, width int) (string, error) {
+	indent := width - len(strings.TrimLeft(with[:width], " \t"))
 	// The marker is written with a word after it, since the writer writes a paragraph's text
 	// that ends in its separator otherwise, and the word is taken off again.
 	const word = "x"
 	written, err := pmdoc.Render(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{{
 		Type:     "paragraph",
-		Children: []*pmdoc.Node{{Type: "text", Text: with[:width] + word}},
+		Children: []*pmdoc.Node{{Type: "text", Text: with[indent:width] + word}},
 	}}})
 	if err != nil {
 		return "", err
 	}
 	marker, wrote := strings.CutSuffix(strings.TrimSuffix(written, "\n"), word)
-	if !wrote || marker == with[:width] {
+	if !wrote || marker == with[indent:width] {
 		return "`" + with + "`", nil
 	}
-	return "`" + marker + with[width:] + "`", nil
+	return "`" + with[:indent] + marker + with[width:] + "`", nil
 }
 
 // invalidSchemaOp reports a tree operation that would leave a container outside

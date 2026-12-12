@@ -212,7 +212,7 @@ func (s *server) changeIssueStatusFrom(w http.ResponseWriter, r *http.Request, i
 		partialWriteRecipients(ctx)
 	}
 	run := &statusChangeRun{
-		server: s, key: key, change: change, writer: writer, caller: statusChangeCaller(writer.actor),
+		server: s, key: key, change: change, writer: writer, caller: statusChangeCallerWords(writer.actor),
 		outliving: outlivingTheClient(r), resumed: resumed, pointed: resumed != nil,
 		adviceRoute: routeName(r.Context()),
 	}
@@ -578,13 +578,13 @@ func (s *server) planStatusChangeUnderLocks(
 }
 
 // statusChangeRun is one attempt of a status change that runs its steps. caller is the words the
-// comments of its steps name the caller with (statusChangeCaller). resumed is the recovery point of the
-// earlier attempt this one resumes (resumedStatusChange), nil for a first attempt. pointed is that
-// the request key holds a recovery point, which the call marks finished after its last step: the
-// point this attempt resumed, or one a step of this keyed attempt wrote. named is the result of
-// the named issue's own step, when this attempt ran it (namedRan). moved is what each step of an
-// option that this attempt ran changed, in the order the steps committed, which the comment on the
-// named issue lists (namedComment).
+// comments of its steps name the caller with (statusChangeCallerWords). resumed is the recovery
+// point of the earlier attempt this one resumes (resumedStatusChange), nil for a first attempt.
+// pointed is that the request key holds a recovery point, which the call marks finished after its
+// last step: the point this attempt resumed, or one a step of this keyed attempt wrote. named is
+// the result of the named issue's own step, when this attempt ran it (namedRan). moved is what
+// each step of an option that this attempt ran changed, in the order the steps committed, which
+// the comment on the named issue lists (namedComment).
 type statusChangeRun struct {
 	server      *server
 	key         string
@@ -977,13 +977,13 @@ func (run *statusChangeRun) call(step statusChangeStep, fence *issueWriteFence, 
 	return call
 }
 
-// statusChangeCaller is the caller a status change's comments name, from what the request's
+// statusChangeCallerWords is the caller a status change's comments name, from what the request's
 // credential proved alone, as plain text: a person's login, the person a token acts for (Owner),
 // the service a token proves (Service), or a session a broker-issued token proved (Proven). Any
 // other caller is a session that only the request's body named, under a credential that proves
 // none (the deployment's shared token): its id is the caller's own text, in a comment that
 // Dispatch's system actor signs, so the comment quotes it as code (claimedSessionName).
-func statusChangeCaller(actor model.Actor) commentWords {
+func statusChangeCallerWords(actor model.Actor) commentWords {
 	switch {
 	case actor.Kind == "user":
 		return commentWords{}.text(actor.ID)
