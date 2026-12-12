@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // An old event republished after a stream restore is not the end of the Dispatch log's lost range:
@@ -119,9 +120,13 @@ func TestRepairGiveUpKeepsAttemptsAcrossRestart(t *testing.T) {
 		calls++
 		return Result{}, errors.New("still failing")
 	})
-	outcome, err := consumers.repairDispatchEvent(ctx, message.Consumer, event, raw, []Handler{handler})
+	// A repair that never gives the event up retries it forever, so the call is bounded: it then
+	// answers the context's error instead of hanging the package to its timeout.
+	repairCtx, cancel := context.WithTimeout(ctx, testwait.Bounded(t, 30*time.Second, 30*time.Second))
+	defer cancel()
+	outcome, err := consumers.repairDispatchEvent(repairCtx, message.Consumer, event, raw, []Handler{handler})
 	if err != nil || outcome != repairGivenUp {
-		t.Fatalf("repair = %v, %v; want the event given up", outcome, err)
+		t.Fatalf("repair = %v, %v after %d handler runs; want the event given up", outcome, err, calls)
 	}
 	if calls != 1 {
 		t.Fatalf("handler ran %d times, want one: the earlier two failed deliveries count toward the bound", calls)
