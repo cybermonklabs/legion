@@ -81,14 +81,37 @@ func roleLaneProject(rest []string) string {
 	return RoleProject(rest[0])
 }
 
-// subjectProjectRow reads one family's names for their project: family is the pattern naming all
-// of it, and read is handed the tokens after the family's prefix.
+// subjectProjectRow reads one family's names for their project. By default read is handed the
+// tokens after the family's literal prefix; match recognizes a non-prefix family's addresses,
+// including malformed addresses that must read as NoProject.
 type subjectProjectRow struct {
 	family string
 	read   func(rest []string) (project, repo string)
+	match  func(subject string) (rest []string, ok bool)
 }
 
 func noProject([]string) (string, string) { return NoProject, "" }
+
+// privateWakeTokens recognizes the private Legion wake lane, including missing or extra address
+// tokens. Other private lanes, such as role and daemon state, are not this family.
+func privateWakeTokens(subject string) ([]string, bool) {
+	if !strings.HasPrefix(subject, "private.") {
+		return nil, false
+	}
+	rest := strings.Split(subject[len("private."):], ".")
+	for i := 0; i+2 < len(rest); i++ {
+		if rest[i] != "notifications" || rest[i+1] != "legion" {
+			continue
+		}
+		for _, token := range rest[i+2:] {
+			if token == "wake" {
+				return rest, true
+			}
+		}
+		return nil, false
+	}
+	return nil, false
+}
 
 // subjectProjectRows has one row for every family the notification stream carries and for the
 // role lanes, which it does not. A family with no row reads as no project, which is never a guess
@@ -127,6 +150,19 @@ func init() {
 				return legionTokenProject(rest[0]), ""
 			}
 			return NoProject, ""
+		}},
+		// The outer project is one literal NATS token, not necessarily a Dispatch key.
+		// Preserve its spelling and require the inner token to be its normalized spelling.
+		{family: "private.*.notifications.legion.*.wake", match: privateWakeTokens, read: func(rest []string) (string, string) {
+			if len(rest) != 5 || rest[1] != "notifications" || rest[2] != "legion" || rest[4] != "wake" ||
+				!isLiteral(rest[0]) || !isLiteral(rest[3]) || strings.ContainsAny(rest[0], " \t\r\n") {
+				return NoProject, ""
+			}
+			token, err := LegionProjectToken(rest[0], "project")
+			if err != nil || rest[3] != token {
+				return NoProject, ""
+			}
+			return rest[0], ""
 		}},
 		// A repository's events: the name holds no project, so the reader gets the repository alone.
 		{family: "notifications.github.>", read: func(rest []string) (string, string) {
@@ -201,13 +237,18 @@ func SubjectProjectFamilies() []string {
 // slack, whatsapp, ghostwispr, team, the store-service fanout.owner, context, authority, deadletter
 // and writer families and the literal agentinput.cut - and any subject this build does not know
 // answer NoProject, never "unknown": a reader that cannot name a family must not be free to guess.
-// A wildcard where a project would be answers NoProject too. ok is false only for a subject that
-// is no notification topic at all (it does not begin notifications.), which no delivery carries.
+// A wildcard where a project would be answers NoProject too. The private Legion wake family
+// preserves its outer project only when its inner token agrees with LegionProjectToken.
+// ok is false for a subject outside notifications. and that private wake family.
 func SubjectProject(subject string) (project, repo string, ok bool) {
-	if !strings.HasPrefix(subject, "notifications.") {
-		return "", "", false
-	}
 	for _, row := range subjectProjectRows {
+		if row.match != nil {
+			if rest, matched := row.match(subject); matched {
+				project, repo = row.read(rest)
+				return project, repo, true
+			}
+			continue
+		}
 		prefix, wildcard := strings.CutSuffix(row.family, ">")
 		if !wildcard {
 			if subject == prefix {
@@ -220,6 +261,9 @@ func SubjectProject(subject string) (project, repo string, ok bool) {
 			project, repo = row.read(strings.Split(subject[len(prefix):], "."))
 			return project, repo, true
 		}
+	}
+	if !strings.HasPrefix(subject, "notifications.") {
+		return "", "", false
 	}
 	return NoProject, "", true
 }

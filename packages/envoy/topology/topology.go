@@ -135,11 +135,11 @@ const (
 // Version is the version of the table's rules, which every store's rendered configuration carries
 // under VersionMetadataKey. Each change of a row takes a new version and a new pinned rendering,
 // testdata/version-<Version>.json (TestTheTopologyEqualsItsVersionsPinnedRendering).
-const Version = "3"
+const Version = "4"
 
 // StreamGeneration is 1000 plus Version, stamped on Stream under StreamGenerationMetadataKey.
 // This range is above the retired owning builds' generations, so they leave the stream unchanged.
-const StreamGeneration = "1003"
+const StreamGeneration = "1004"
 
 // The metadata keys the table stamps on every store's rendered configuration (Config).
 const (

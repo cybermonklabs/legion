@@ -7,6 +7,7 @@
     "notifications.agent.>",
     "notifications.role.>",
     "notifications.legion.>",
+    "private.*.notifications.legion.*.wake",
     "notifications.github.>",
     "notifications.slack.>",
     "notifications.ghostwispr.>",
@@ -203,6 +204,190 @@
     { "subject": "notifications.legion.wake", "project": "_", "repo": "", "ok": true },
     { "subject": "notifications.legion.INFRA.wake", "project": "_", "repo": "", "ok": true },
     { "subject": "notifications.legion.ßk.wake", "project": "_", "repo": "", "ok": true },
+    {
+      "subject": "private.INFRA.notifications.legion.infra.wake",
+      "project": "INFRA",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "private.Acme-2.notifications.legion.acme2.wake",
+      "project": "Acme-2",
+      "repo": "",
+      "ok": true
+    },
+    { "subject": "private.7.notifications.legion.7.wake", "project": "7", "repo": "", "ok": true },
+    {
+      "subject": "private.PROJECT1234567890.notifications.legion.project1234567890.wake",
+      "project": "PROJECT1234567890",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "private.\u0130stanbul.notifications.legion.istanbul.wake",
+      "project": "\u0130stanbul",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "private.INFRA.notifications.legion.priv.wake",
+      "project": "_",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "private.INFRA.notifications.legion.INFRA.wake",
+      "project": "_",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "private.*.notifications.legion.infra.wake",
+      "project": "_",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "private.>.notifications.legion.infra.wake",
+      "project": "_",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "private.INFRA.notifications.legion.*.wake",
+      "project": "_",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "private.INFRA.notifications.legion.>.wake",
+      "project": "_",
+      "repo": "",
+      "ok": true
+    },
+    { "subject": "private.*.notifications.legion.*.wake", "project": "_", "repo": "", "ok": true },
+    {
+      "subject": "private..notifications.legion.infra.wake",
+      "project": "_",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "private.INFRA.notifications.legion..wake",
+      "project": "_",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "private._.notifications.legion.infra.wake",
+      "project": "_",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "private.IN FRA.notifications.legion.infra.wake",
+      "project": "_",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "private.IN\tFRA.notifications.legion.infra.wake",
+      "project": "_",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "private.IN\nFRA.notifications.legion.infra.wake",
+      "project": "_",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "private.IN\rFRA.notifications.legion.infra.wake",
+      "project": "_",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "private.notifications.legion.infra.wake",
+      "project": "_",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "private.INFRA.notifications.legion.wake",
+      "project": "_",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "private.IN.FRA.notifications.legion.infra.wake",
+      "project": "_",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "private.INFRA.notifications.legion.in.fra.wake",
+      "project": "_",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "private.INFRA.notifications.legion.infra.wake.extra",
+      "project": "_",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "private.INFRA.notifications.legion.infra.wake.",
+      "project": "_",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "private.INFRA.notifications.legion.infra.state",
+      "project": "",
+      "repo": "",
+      "ok": false
+    },
+    {
+      "subject": "private.INFRA.notifications.legion.infra.controller",
+      "project": "",
+      "repo": "",
+      "ok": false
+    },
+    {
+      "subject": "private.INFRA.notifications.role.INFRA.reviewer",
+      "project": "",
+      "repo": "",
+      "ok": false
+    },
+    {
+      "subject": "private.INFRA.notifications.agent.ses_a",
+      "project": "",
+      "repo": "",
+      "ok": false
+    },
+    {
+      "subject": "private.INFRA.notifications.github.acme.widgets.pr.1",
+      "project": "",
+      "repo": "",
+      "ok": false
+    },
+    {
+      "subject": "private.INFRA.notifications.legions.infra.wake",
+      "project": "",
+      "repo": "",
+      "ok": false
+    },
+    {
+      "subject": "private.INFRA.notifications.legionx.infra.wake",
+      "project": "",
+      "repo": "",
+      "ok": false
+    },
+    { "subject": "private.INFRA", "project": "", "repo": "", "ok": false },
+    { "subject": "private.", "project": "", "repo": "", "ok": false },
     {
       "subject": "notifications.github.acme.widgets.pull_request.4.opened",
       "project": "",

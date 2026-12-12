@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  A session may register no interest that reaches the private Legion wake lane, private.*.notifications.legion.*.wake, which is for a project's daemon.
+time: 2026-12-12T03:56:11Z
+custom:
+    Issue: private-project-wake-storage

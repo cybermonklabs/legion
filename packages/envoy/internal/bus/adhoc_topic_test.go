@@ -2,7 +2,6 @@ package bus
 
 import (
 	"errors"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -169,19 +168,6 @@ func TestThePublishPathOfEachTopicKind(t *testing.T) {
 		}
 		check(t, &Client{}, rows)
 	})
-}
-
-// StreamCaptures reads each stream subject as a literal prefix and `.>`, or a literal subject.
-// Any other shape needs a matcher that splits tokens.
-func TestEveryStreamSubjectIsALiteralPrefixAndWildcard(t *testing.T) {
-	t.Parallel()
-	for _, subject := range streamCarriedSubjects {
-		prefix := strings.TrimSuffix(subject, ".>")
-		tokens := strings.Split(prefix, ".")
-		if prefix == "" || slices.Contains(tokens, "*") || slices.Contains(tokens, ">") {
-			t.Errorf("stream subject %q is neither a literal subject nor a literal prefix followed by .>", subject)
-		}
-	}
 }
 
 func TestStoreServiceLanesAreCarriedButNotDeliveredOrRegistered(t *testing.T) {

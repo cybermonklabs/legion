@@ -2,6 +2,7 @@ package bus
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -36,6 +37,74 @@ func TestSubjectsCaptureMatchesByNATSWildcardRules(t *testing.T) {
 	} {
 		if got := subjectsCapture(tc.subjects, tc.topic); got != tc.want {
 			t.Errorf("subjectsCapture(%q, %q) = %t, want %t", tc.subjects, tc.topic, got, tc.want)
+		}
+	}
+}
+
+// The private wake capture is narrow, and is not a filter for ordinary session consumers.
+// Token agreement is the decoder's job; capture is determined by the subject shape alone.
+func TestPrivateLegionWakesAreCapturedWithoutSessionFilters(t *testing.T) {
+	t.Parallel()
+	const pattern = "private.*.notifications.legion.*.wake"
+	count := 0
+	for _, subject := range StreamCarriedSubjects() {
+		if strings.HasPrefix(subject, "private.") {
+			count++
+			if subject != pattern {
+				t.Errorf("the stream carries private pattern %q, want only %q", subject, pattern)
+			}
+		}
+	}
+	if count != 1 {
+		t.Errorf("the stream carries %d private patterns, want exactly one", count)
+	}
+	for _, topic := range []string{
+		"private.INFRA.notifications.legion.infra.wake",
+		"private.Acme-2.notifications.legion.acme2.wake",
+		"private.INFRA.notifications.legion.other.wake",
+	} {
+		if !StreamCaptures(topic) || !subjectsCapture(StreamCarriedSubjects(), topic) {
+			t.Errorf("the stream does not capture private wake %q", topic)
+		}
+		if subjectsCapture(StreamSubjects(), topic) || CanFilterOn(topic) {
+			t.Errorf("an ordinary session consumer filter takes private wake %q", topic)
+		}
+		if !ReachesPrivateStreamSubject("ses_a", topic, []string{"legion-infra-controller"}) {
+			t.Errorf("a controller may register private wake %q as a session interest", topic)
+		}
+	}
+	for _, topic := range []string{
+		"private.INFRA.notifications.legion.infra.state",
+		"private.INFRA.notifications.legion.infra.controller",
+		"private.INFRA.notifications.role.INFRA.reviewer",
+		"private.INFRA.notifications.envoy.exceptions.notifications.role.INFRA.reviewer",
+		"private.INFRA.notifications.agent.ses_a",
+		"private.INFRA.notifications.legion.wake",
+		"private.INFRA.notifications.legion.infra.wake.extra",
+		"private.IN.FRA.notifications.legion.infra.wake",
+		"private.INFRA.notifications.legion.in.fra.wake",
+		"private.INFRA.notifications.legions.infra.wake",
+		"notifications.role.INFRA.reviewer",
+		"notifications.envoy.exceptions.notifications.role.INFRA.reviewer",
+	} {
+		if StreamCaptures(topic) || subjectsCapture(StreamCarriedSubjects(), topic) {
+			t.Errorf("the stream captures unrelated lane %q", topic)
+		}
+	}
+}
+
+func TestStreamCaptureRejectsMalformedTokenShapes(t *testing.T) {
+	t.Parallel()
+	for _, topic := range []string{
+		"private..notifications.legion.infra.wake",
+		"private.INFRA.notifications.legion..wake",
+		"private.INFRA.notifications.legion.infra.wake.",
+		"private.IN FRA.notifications.legion.infra.wake",
+		"notifications.envoy.fanout.owner.",
+		"notifications.github..checks",
+	} {
+		if StreamCaptures(topic) || subjectsCapture(StreamCarriedSubjects(), topic) {
+			t.Errorf("the stream captures malformed subject %q", topic)
 		}
 	}
 }

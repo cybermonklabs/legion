@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  subjectProject reads a private Legion wake, private.<project>.notifications.legion.<token>.wake.
+  It answers the outer project only when the inner token is legionProjectToken of that project; another wake address names no project.
+  Every other private subject stays outside the notification families.
+time: 2026-12-12T03:56:11Z
+custom:
+    Issue: private-project-wake-storage

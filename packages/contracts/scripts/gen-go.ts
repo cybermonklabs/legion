@@ -196,6 +196,7 @@ import {
   LEGION_PLAN_RATING_LEAST,
   LEGION_PLAN_RATING_MOST,
   LEGION_PLAN_REASON_MAX,
+  legionProjectToken,
 } from "../src/legion-roles";
 import {
   agentSubject,
@@ -305,6 +306,16 @@ const controllerRoleToken = goConcat(
   splitAtSentinels(controllerToken(projectSentinel), projectSentinel),
   ["project"]
 );
+// Take the field-labelled refusal from the TypeScript contract rather than copying its words.
+const legionProjectTokenError = (() => {
+  try {
+    legionProjectToken("", "%s");
+  } catch (error) {
+    if (error instanceof Error) return error.message;
+    throw error;
+  }
+  throw new Error("legionProjectToken must refuse an empty value");
+})();
 // The warning interpolates a topic and a session id, reading neither, so any text that appears
 // nowhere else in the sentence stands in for them.
 const topicSentinel = "zztopiczz";
@@ -1230,6 +1241,23 @@ func NowMillis() int64 {
 	return time.Now().UnixMilli()
 }
 
+// LegionProjectToken lowercases value and keeps only ASCII letters and digits, refusing an
+// empty result with a field-labelled error. Generated from legionProjectToken in
+// packages/contracts/src/legion-roles.ts; both languages run fixtures/project-tokens.json.
+func LegionProjectToken(value, field string) (string, error) {
+	token := strings.Map(func(r rune) rune {
+		r = unicode.ToLower(r)
+		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
+			return r
+		}
+		return -1
+	}, value)
+	if token == "" {
+		return "", fmt.Errorf(${JSON.stringify(legionProjectTokenError)}, field)
+	}
+	return token, nil
+}
+
 // DispatchIssueSubject names an issue's event under its project and then its key
 // (notifications.dispatch.issue.INFRA.INFRA-12.comment.created), AgentSubject one session's
 // message under its project, RoleSubject a role's lane under the project it works for, each with
@@ -1692,6 +1720,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/listenerwire"

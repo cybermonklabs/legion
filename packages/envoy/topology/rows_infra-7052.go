@@ -138,7 +138,7 @@ func ciEventsSizing() *Sizing {
 
 // notificationSubjects are Stream's subjects, as internal/bus carries them
 // (bus.StreamCarriedSubjects): the notification subjects every consumer filter takes, then the
-// listener's own kept, resume and takeover lanes, then the store-service records.
+// private daemon wake lane, the listener's own kept, resume and takeover lanes, and store records.
 func notificationSubjects() []string {
 	return []string{
 		"notifications.agent.>",
@@ -151,6 +151,7 @@ func notificationSubjects() []string {
 		"notifications.team.>",
 		"notifications.envoy.exceptions.notifications.agent.>",
 		"notifications.envoy.exceptions.notifications.team.>",
+		"private.*.notifications.legion.*.wake",
 		"notifications.envoy.kept.>",
 		"notifications.envoy.resume.>",
 		"notifications.envoy.takeover.>",

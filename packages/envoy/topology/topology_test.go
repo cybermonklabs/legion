@@ -483,6 +483,19 @@ func TestTheTopologyHoldsOneNotificationStream(t *testing.T) {
 	if got, want := subjects, bus.StreamCarriedSubjects(); !slices.Equal(got, want) {
 		t.Fatalf("ENVOY_NOTIFICATIONS carries %v, internal/bus %v", got, want)
 	}
+	const privateWake = "private.*.notifications.legion.*.wake"
+	privateCount := 0
+	for _, subject := range subjects {
+		if strings.HasPrefix(subject, "private.") {
+			privateCount++
+			if subject != privateWake {
+				t.Errorf("ENVOY_NOTIFICATIONS carries private pattern %q, want only %q", subject, privateWake)
+			}
+		}
+	}
+	if privateCount != 1 {
+		t.Errorf("ENVOY_NOTIFICATIONS carries %d private patterns, want exactly one", privateCount)
+	}
 	// Native store records are retained without widening the stream to the mailbox namespace.
 	captures := func(patterns []string, topic string) bool {
 		return slices.ContainsFunc(patterns, func(pattern string) bool { return bus.SubjectContains(pattern, topic) })
@@ -496,6 +509,8 @@ func TestTheTopologyHoldsOneNotificationStream(t *testing.T) {
 		"notifications.envoy.writer.role-service.0",
 		"notifications.envoy.agentinput.cut",
 		"notifications.legion.infra.input.v1.ses_a.message",
+		"private.INFRA.notifications.legion.infra.wake",
+		"private.Acme-2.notifications.legion.acme2.wake",
 	} {
 		count := 0
 		for _, subject := range subjects {
@@ -511,6 +526,15 @@ func TestTheTopologyHoldsOneNotificationStream(t *testing.T) {
 		"notifications.envoy.mailbox.ses_a.ctx_a",
 		"notifications.envoy.agentinput.cut.extra",
 		"notifications.envoy.agentinput.cutaway",
+		"notifications.role.INFRA.reviewer",
+		"private.INFRA.notifications.role.INFRA.reviewer",
+		"private.INFRA.notifications.agent.ses_a",
+		"private.INFRA.notifications.legion.infra.state",
+		"private.INFRA.notifications.legion.infra.controller",
+		"private.INFRA.notifications.legion.wake",
+		"private.INFRA.notifications.legion.infra.wake.extra",
+		"private.IN.FRA.notifications.legion.infra.wake",
+		"private.INFRA.notifications.legion.in.fra.wake",
 	} {
 		if captures(subjects, topic) {
 			t.Errorf("ENVOY_NOTIFICATIONS captures %s, want it excluded", topic)

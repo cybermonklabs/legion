@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"os"
 	"slices"
-	"strings"
 	"testing"
 )
 
@@ -153,6 +152,34 @@ func TestEachFamilysNameIsReadForItsProject(t *testing.T) {
 	}
 }
 
+func TestLegionProjectTokenMatchesTheSharedFixture(t *testing.T) {
+	t.Parallel()
+	raw, err := os.ReadFile("../../../contracts/fixtures/project-tokens.json")
+	if err != nil {
+		t.Fatalf("read the shared project tokens: %v", err)
+	}
+	var fixture struct {
+		Tokens  map[string]string `json:"tokens"`
+		Refused []string          `json:"refused"`
+	}
+	if err := json.Unmarshal(raw, &fixture); err != nil {
+		t.Fatalf("decode the shared project tokens: %v", err)
+	}
+	for value, want := range fixture.Tokens {
+		if got, err := LegionProjectToken(value, "project"); err != nil || got != want {
+			t.Errorf("LegionProjectToken(%q, project) = %q, %v; want %q, nil", value, got, err, want)
+		}
+	}
+	for _, value := range fixture.Refused {
+		for _, field := range []string{"project", "LEGION_PROJECT", "field %s"} {
+			want := field + " must include at least one alphanumeric character"
+			if got, err := LegionProjectToken(value, field); got != "" || err == nil || err.Error() != want {
+				t.Errorf("LegionProjectToken(%q, %q) = %q, %v; want empty token and %q", value, field, got, err, want)
+			}
+		}
+	}
+}
+
 func TestAnOldFormTopicReadsAsItsNewForm(t *testing.T) {
 	t.Parallel()
 	fixture := readSubjectProjectFixture(t)
@@ -254,19 +281,11 @@ func TestAClaimsProjectIsItsRolesOrTheOneItAsksFor(t *testing.T) {
 	}
 }
 
-// Every family is a literal prefix followed by .>, or a literal subject with no wildcard token.
-// The bus census compares these patterns with the stream's subjects.
-func TestEverySubjectProjectFamilyIsAPrefixAndWildcard(t *testing.T) {
+// SubjectProjectFamilies names the decoder's families in the shared contract fixture.
+func TestSubjectProjectFamiliesMatchTheSharedFixture(t *testing.T) {
 	t.Parallel()
 	families := SubjectProjectFamilies()
 	if want := readSubjectProjectFixture(t).Families; !slices.Equal(families, want) {
 		t.Fatalf("SubjectProjectFamilies = %q, want the shared cases' %q", families, want)
-	}
-	for _, family := range families {
-		prefix := strings.TrimSuffix(family, ".>")
-		tokens := strings.Split(prefix, ".")
-		if prefix == "" || slices.Contains(tokens, "*") || slices.Contains(tokens, ">") {
-			t.Errorf("family %q is neither a literal subject nor a literal prefix followed by .>", family)
-		}
 	}
 }

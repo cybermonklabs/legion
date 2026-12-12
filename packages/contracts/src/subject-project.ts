@@ -1,5 +1,5 @@
 import { PROJECT_KEY_PATTERN } from "./dispatch-tools";
-import { DISPATCH_KEY_PATTERN, isLegionProjectToken } from "./legion-roles";
+import { DISPATCH_KEY_PATTERN, isLegionProjectToken, legionProjectToken } from "./legion-roles";
 import {
   AGENT_TOPIC_PREFIX,
   DISPATCH_ISSUE_TOPIC_PREFIX,
@@ -65,16 +65,29 @@ export interface SubjectProject {
   readonly project: string;
   /** A GitHub name's repository, `owner/name` as the name writes both (sanitized), else "". */
   readonly repo: string;
-  /** False only for a name that is no notification topic at all. */
+  /** False for a name outside notifications. and the private Legion wake family. */
   readonly ok: boolean;
 }
 
 interface SubjectProjectRow {
   readonly family: string;
   readonly read: (rest: readonly string[]) => { project: string; repo?: string };
+  readonly match?: (subject: string) => readonly string[] | undefined;
 }
 
 const none = () => ({ project: NO_PROJECT });
+
+/** Recognizes malformed private wake addresses too, but not private role or daemon state lanes. */
+function privateWakeTokens(subject: string): readonly string[] | undefined {
+  if (!subject.startsWith("private.")) return undefined;
+  const rest = subject.slice("private.".length).split(".");
+  for (let i = 0; i + 2 < rest.length; i++) {
+    if (rest[i] === "notifications" && rest[i + 1] === "legion") {
+      return rest.includes("wake", i + 2) ? rest : undefined;
+    }
+  }
+  return undefined;
+}
 
 /**
  * One row for every family the notification stream carries and for the role lanes, which it does
@@ -110,6 +123,31 @@ const SUBJECT_PROJECT_ROWS: readonly SubjectProjectRow[] = [
   {
     family: "notifications.legion.>",
     read: (rest) => ({ project: rest.length >= 2 ? legionTokenProject(rest[0]) : NO_PROJECT }),
+  },
+  // The outer project is one literal NATS token, not necessarily a Dispatch key.
+  // Preserve its spelling and require the inner token to be its normalized spelling.
+  {
+    family: "private.*.notifications.legion.*.wake",
+    match: privateWakeTokens,
+    read: (rest) => {
+      const project = rest[0];
+      if (
+        rest.length !== 5 ||
+        rest[1] !== "notifications" ||
+        rest[2] !== "legion" ||
+        rest[4] !== "wake" ||
+        !isLiteral(project) ||
+        !isLiteral(rest[3]) ||
+        /[ \t\r\n]/.test(project)
+      ) {
+        return none();
+      }
+      try {
+        return rest[3] === legionProjectToken(project, "project") ? { project } : none();
+      } catch {
+        return none();
+      }
+    },
   },
   {
     family: "notifications.github.>",
@@ -169,12 +207,19 @@ export function subjectProjectFamilies(): string[] {
 /**
  * The project a message name belongs to. Every family the stream carries, and the role lanes,
  * have a row (`subjectProjectFamilies`); a family with none, and a wildcard where a project
- * would be, answer `NO_PROJECT`. `ok` is false only for a name that does not begin
- * `notifications.`, which no delivery carries.
+ * would be, answer `NO_PROJECT`. Private wakes preserve their outer project only when the inner
+ * token is its normalized spelling. `ok` is false outside `notifications.` and that private lane.
  */
 export function subjectProject(subject: string): SubjectProject {
-  if (!subject.startsWith(NOTIFICATIONS)) return { project: "", repo: "", ok: false };
   for (const row of SUBJECT_PROJECT_ROWS) {
+    if (row.match !== undefined) {
+      const rest = row.match(subject);
+      if (rest !== undefined) {
+        const read = row.read(rest);
+        return { project: read.project, repo: read.repo ?? "", ok: true };
+      }
+      continue;
+    }
     const wildcard = row.family.endsWith(">");
     const prefix = wildcard ? row.family.slice(0, -1) : row.family;
     if (
@@ -185,6 +230,7 @@ export function subjectProject(subject: string): SubjectProject {
       return { project: read.project, repo: read.repo ?? "", ok: true };
     }
   }
+  if (!subject.startsWith(NOTIFICATIONS)) return { project: "", repo: "", ok: false };
   return { project: NO_PROJECT, repo: "", ok: true };
 }
 

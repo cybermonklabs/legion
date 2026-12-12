@@ -1,4 +1,20 @@
 [
+  { "sessionID": "ses_a", "topic": "private.INFRA.notifications.legion.infra.wake", "want": true },
+  {
+    "sessionID": "ses_a",
+    "topic": "private.INFRA.notifications.legion.infra.wake",
+    "roles": ["legion-infra-controller"],
+    "want": true
+  },
+  { "sessionID": "ses_a", "topic": "private.*.notifications.legion.*.wake", "want": true },
+  { "sessionID": "ses_a", "topic": "private.INFRA.>", "want": true },
+  { "sessionID": "ses_a", "topic": "private.INFRA.notifications.legion.infra.state", "want": false },
+  { "sessionID": "ses_a", "topic": "private.INFRA.notifications.role.reviewer", "want": false },
+  {
+    "sessionID": "ses_a",
+    "topic": "private.INFRA.notifications.legion.infra.wake.extra",
+    "want": false
+  },
   { "sessionID": "ses_a", "topic": "notifications.envoy.fanout.owner.0", "want": true },
   { "sessionID": "ses_a", "topic": "notifications.envoy.context.ses_a.ctx_a", "want": true },
   {

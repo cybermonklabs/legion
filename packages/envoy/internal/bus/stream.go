@@ -653,8 +653,8 @@ func ParseKeptRoleSubject(subject string) (role string, keepFor time.Duration, o
 const streamDuplicateWindow = contracts.DeliveryDuplicateWindow
 
 // streamSubjects are the notification subjects every consumer filter takes (StreamSubjects).
-// The stream also carries the listener's own lanes and the store-service lanes, which no
-// consumer filter takes (streamCarriedSubjects).
+// The stream also carries the private daemon wake lane, the listener's own lanes and the
+// store-service lanes, which no ordinary consumer filter takes (streamCarriedSubjects).
 var streamSubjects = []string{
 	"notifications.agent.>",
 	DispatchTopicPrefix + ">",
@@ -675,6 +675,10 @@ var streamSubjects = []string{
 	ExceptionTopicPrefix + contracts.AgentTopicPrefix + ">",
 	ExceptionTopicPrefix + "notifications.team.>",
 }
+
+// privateLegionWakeSubject is the private wake lane retained for a project's daemon. It is
+// deliberately absent from streamSubjects: ordinary session consumers never take it.
+const privateLegionWakeSubject = "private.*.notifications.legion.*.wake"
 
 // listenerOwnStreamLanes are the subjects the stream carries for the listener itself: the kept
 // lane, holding the role messages it could not deliver and the per-role drain cursors over them
@@ -757,8 +761,8 @@ func StoreServiceLaneOf(topic string) string {
 }
 
 // streamCarriedSubjects is every subject the stream itself carries: the notification subjects,
-// the listener's own lanes and the store-service lanes.
-var streamCarriedSubjects = slices.Concat(streamSubjects, listenerOwnStreamLanes, storeServiceStreamLanes)
+// the private daemon wake lane, the listener's own lanes and the store-service lanes.
+var streamCarriedSubjects = slices.Concat(streamSubjects, []string{privateLegionWakeSubject}, listenerOwnStreamLanes, storeServiceStreamLanes)
 
 // privateStreamSubjects are the carried subjects reserved for one session's payload or for
 // internal protocol records. A session may register no interest reaching one but its own agent
@@ -777,6 +781,8 @@ var privateStreamSubjects = slices.Concat([]string{
 	// controller, which only the session holding that project's controller role may register
 	// (ControllerNoticeRole), and no other session may.
 	contracts.LegionNoticeTopicPrefix + ">",
+	// Private project wakes are for the project's daemon, never a session's interest.
+	privateLegionWakeSubject,
 	// A failed delivery's report, carrying the undelivered message's payload and the session it
 	// was for (cmd/listener publishDeliveryException); a session's own lane included.
 	ExceptionTopicPrefix + contracts.AgentTopicPrefix + ">",
@@ -904,31 +910,24 @@ func OverlapsPrivateStreamSubject(topic string) bool {
 	return false
 }
 
-// StreamSubjects reports the notification subjects every consumer filter takes. Role lanes,
-// the listener's own lanes and store-service records are excluded. StreamCarriedSubjects names
-// everything retained by the stream, including its non-deliverable records.
+// StreamSubjects reports the notification subjects every ordinary consumer filter takes. Role
+// lanes, private daemon wakes, the listener's own lanes and store-service records are excluded.
+// StreamCarriedSubjects names everything retained by the stream.
 func StreamSubjects() []string {
 	return slices.Clone(streamSubjects)
 }
 
 // StreamCarriedSubjects reports every subject the stream itself carries (streamCarriedSubjects):
-// notification subjects, the listener's own lanes and store-service records. A caller that
-// builds or checks the stream takes it; a consumer's filter takes StreamSubjects.
+// notification subjects, private daemon wakes, the listener's own lanes and store-service records.
+// A caller that builds or checks the stream takes it; an ordinary filter takes StreamSubjects.
 func StreamCarriedSubjects() []string {
 	return slices.Clone(streamCarriedSubjects)
 }
 
-// StreamCaptures reports whether the stream retains a publish to topic. Each compiled subject is
-// a literal prefix followed by `.>`, or a literal subject
-// (TestEveryStreamSubjectIsALiteralPrefixAndWildcard), so no subject needs splitting. A topic
-// is read literally: a `*` or `>` in it is a character, not a wildcard.
+// StreamCaptures reports whether the stream retains topic under NATS token rules
+// (SubjectContains), including the private daemon wake lane's single-token wildcards.
 func StreamCaptures(topic string) bool {
-	for _, subject := range streamCarriedSubjects {
-		if _, ok := capturesLiterally(subject, topic); ok {
-			return true
-		}
-	}
-	return false
+	return subjectsCapture(streamCarriedSubjects, topic)
 }
 
 // capturesLiterally matches a literal subject or a literal prefix followed by `.>` against topic,
@@ -941,24 +940,15 @@ func capturesLiterally(subject, topic string) (prefix string, ok bool) {
 	return prefix, len(topic) > len(prefix) && strings.HasPrefix(topic, prefix)
 }
 
-// subjectsCapture reports whether a stream carrying subjects retains a publish to topic: some
-// subject matches it, token by token, a `*` matching one token and a trailing `>` one or more. It
-// takes any subject shape, since the subjects it is given are the deployed stream's, which a newer
-// build may have shaped otherwise than StreamCaptures assumes. A topic is read literally, as
-// StreamCaptures reads it.
+// subjectsCapture reports whether one of subjects contains topic under NATS token rules.
+// Empty tokens and whitespace name no valid subject. Compiled and deployed inventories use
+// the same containment rule.
 func subjectsCapture(subjects []string, topic string) bool {
-	topicTokens := strings.Split(topic, ".")
+	if !validSubject(topic) {
+		return false
+	}
 	return slices.ContainsFunc(subjects, func(subject string) bool {
-		subjectTokens := strings.Split(subject, ".")
-		for index, token := range subjectTokens {
-			if token == ">" {
-				return len(topicTokens) > index
-			}
-			if index >= len(topicTokens) || (token != "*" && token != topicTokens[index]) {
-				return false
-			}
-		}
-		return len(subjectTokens) == len(topicTokens)
+		return SubjectContains(subject, topic)
 	})
 }
 

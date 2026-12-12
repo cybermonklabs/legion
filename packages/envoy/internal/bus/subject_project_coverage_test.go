@@ -37,10 +37,12 @@ var subjectProjectCensus = map[string][]string{
 	"notifications.github.>": {"notifications.github.>"},
 	"notifications.slack.>":  {"notifications.slack.>"},
 	// The Legion daemon's controller and issue notices, and the listener's wake lane.
-	"notifications.legion.>":     {"notifications.legion.>"},
-	"notifications.ghostwispr.>": {"notifications.ghostwispr.>"},
-	"notifications.whatsapp.>":   {"notifications.whatsapp.>"},
-	"notifications.team.>":       {"notifications.team.>"},
+	"notifications.legion.>": {"notifications.legion.>"},
+	// The private project wake prerequisite; its producer and durable are supplied separately.
+	"private.*.notifications.legion.*.wake": {"private.*.notifications.legion.*.wake"},
+	"notifications.ghostwispr.>":            {"notifications.ghostwispr.>"},
+	"notifications.whatsapp.>":              {"notifications.whatsapp.>"},
+	"notifications.team.>":                  {"notifications.team.>"},
 	// A failed delivery's report on an agent subject and on a team topic.
 	"notifications.envoy.exceptions.notifications.agent.>": {"notifications.envoy.exceptions.notifications.agent.>"},
 	"notifications.envoy.exceptions.notifications.team.>":  {"notifications.envoy.exceptions.notifications.team.>"},
@@ -89,8 +91,14 @@ func TestEveryFamilyTheBusCarriesHasASubjectProjectRow(t *testing.T) {
 			if !SubjectContains(subject, family) {
 				t.Errorf("the census puts family %q under %q, which does not contain it", family, subject)
 			}
-			if !slices.ContainsFunc(rows, func(row string) bool { return SubjectContains(row, family) }) {
-				t.Errorf("family %q has no contracts.SubjectProject row, so every name of it reads as no project", family)
+			count := 0
+			for _, row := range rows {
+				if SubjectContains(row, family) {
+					count++
+				}
+			}
+			if count != 1 {
+				t.Errorf("family %q has %d contracts.SubjectProject rows, want exactly one", family, count)
 			}
 		}
 	}
