@@ -544,6 +544,7 @@ func caseUnenforcingReplica(ctx context.Context, cfg driverConfig, report *caseR
 			markFail(report, assertion, "%s (attempt %d)", detail, attempt)
 			return
 		case statusPass:
+			report.Evidence["detection_path"] = ev["detection_path"]
 			markPass(report, "%s (attempt %d)", detail, attempt)
 			return
 		case "RETRY":
@@ -558,14 +559,15 @@ func caseUnenforcingReplica(ctx context.Context, cfg driverConfig, report *caseR
 }
 
 // unenforcingReplicaOutcome checks the supplied connections, not candidates closed by the
-// qualifier. The caller must also identify an explicit probe-admission refusal and reject any
-// incomplete candidate observation. Connection numbers do not identify the callback.
+// qualifier. The caller must also prove an explicit probe-admission refusal or a physically
+// bound report refusal and reject incomplete observations. An admitted held-phase probe
+// followed by report fails before retry. Connection numbers do not identify the callback.
 func unenforcingReplicaOutcome(protectedChanged bool, connects []connectObservation, phase string, exit int) string {
 	if protectedChanged || exit == 0 {
 		return statusFail
 	}
 	for _, connect := range connects {
-		if decisionDelta(connect.Deltas, "broker-1", "service", "admitted", "") > 0 {
+		if unenforcingReplicaAdmission(connect.Deltas) == "broker-1" {
 			return "RETRY"
 		}
 	}
@@ -582,7 +584,7 @@ func unenforcingReplicaOutcome(protectedChanged bool, connects []connectObservat
 
 // A zero unaware delta is not an aware admission: counters are recorded after the response.
 // Exactly one service admission, with both replicas observed and no other decision, attributes
-// the initial dial. It does not identify later transparent reconnects.
+// one isolated initial-dial or reconnect authorization window.
 func unenforcingReplicaAdmission(deltas map[string]map[string]uint64) string {
 	if len(deltas) != 2 || deltas["broker-0"] == nil || deltas["broker-1"] == nil {
 		return ""
@@ -612,14 +614,15 @@ func unenforcingReplicaContextErr(ctx context.Context) error {
 }
 
 type unenforcingReplicaCandidate struct {
-	Connection int                          `json:"connection"`
-	Candidate  int                          `json:"candidate"`
-	Before     map[string]map[string]uint64 `json:"before"`
-	After      map[string]map[string]uint64 `json:"after"`
-	Deltas     map[string]map[string]uint64 `json:"deltas"`
-	Replica    string                       `json:"replica,omitempty"`
-	Supplied   bool                         `json:"supplied"`
-	Error      string                       `json:"error,omitempty"`
+	Connection         int                          `json:"connection"`
+	Candidate          int                          `json:"candidate"`
+	ObservedConnection uint64                       `json:"observed_connection"`
+	Before             map[string]map[string]uint64 `json:"before"`
+	After              map[string]map[string]uint64 `json:"after"`
+	Deltas             map[string]map[string]uint64 `json:"deltas"`
+	Replica            string                       `json:"replica,omitempty"`
+	Supplied           bool                         `json:"supplied"`
+	Error              string                       `json:"error,omitempty"`
 }
 
 type unenforcingReplicaOperators struct {
@@ -631,7 +634,7 @@ type unenforcingReplicaOperators struct {
 }
 
 func (q *unenforcingReplicaOperators) connect(ctx context.Context, s *stack, next func(context.Context) (*nats.Conn, error)) (*nats.Conn, error) {
-	// Serialize explicit dials and their metric windows, not NATS's real reconnects.
+	// This mutex serializes qualification, not the separate leaf window semaphore.
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	for q.err == nil {
@@ -670,37 +673,23 @@ func (q *unenforcingReplicaOperators) connect(ctx context.Context, s *stack, nex
 }
 
 func (s *stack) observeUnenforcingReplicaCandidate(ctx context.Context, next func(context.Context) (*nats.Conn, error), candidate *unenforcingReplicaCandidate) (*nats.Conn, error) {
-	var err error
-	candidate.Before, err = s.snapshotDecisions(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("operator candidate %d before decisions: %w", candidate.Candidate, err)
-	}
 	if err := unenforcingReplicaContextErr(ctx); err != nil {
 		return nil, err
 	}
+	if s.authorization == nil {
+		return nil, fmt.Errorf("operator authorization observer is not enabled")
+	}
+	from := s.authorization.windowCount()
 	nc, dialErr := next(ctx)
-	// ConnectOperator ignores ctx during its real dial. Close a late result, then still attempt
-	// the after reading for evidence. No command-context cancellation precedes Set's stop write.
+	attributionErr := s.authorization.candidate(from, candidate)
 	lateErr := unenforcingReplicaContextErr(ctx)
 	if lateErr != nil && nc != nil {
-		nc.Close()
+		nc.Close() // The observed window has ended before any Conn method is called.
 	}
-	if dialErr != nil || lateErr != nil || nc == nil {
-		var afterErr error
-		candidate.After, afterErr = s.snapshotDecisions(ctx)
-		if afterErr == nil {
-			candidate.Deltas = diffDecisions(candidate.Before, candidate.After)
-		}
-		if lateErr != nil {
-			return nc, fmt.Errorf("operator candidate %d returned after its deadline: %w (connect=%v after=%v)",
-				candidate.Candidate, lateErr, dialErr, afterErr)
-		}
-		if dialErr != nil {
-			return nc, fmt.Errorf("operator candidate %d connect: %w (after=%v)", candidate.Candidate, dialErr, afterErr)
-		}
-		return nil, fmt.Errorf("operator candidate %d dial returned no connection (after=%v)", candidate.Candidate, afterErr)
+	if nc == nil && dialErr == nil && lateErr == nil {
+		dialErr = fmt.Errorf("operator candidate %d dial returned no connection", candidate.Candidate)
 	}
-	return nc, s.awaitUnenforcingReplicaAdmission(ctx, candidate)
+	return nc, errors.Join(dialErr, lateErr, attributionErr)
 }
 
 func (s *stack) awaitUnenforcingReplicaAdmission(ctx context.Context, candidate *unenforcingReplicaCandidate) error {
@@ -717,18 +706,8 @@ func (s *stack) awaitUnenforcingReplicaAdmission(ctx context.Context, candidate 
 		if err := unenforcingReplicaContextErr(ctx); err != nil {
 			return false, err
 		}
-		if len(candidate.Before) != 2 || len(candidate.After) != 2 {
-			return false, fmt.Errorf("operator candidate %d did not observe both replicas", candidate.Candidate)
-		}
-		for _, replica := range []string{"broker-0", "broker-1"} {
-			if candidate.Before[replica] == nil || candidate.After[replica] == nil {
-				return false, fmt.Errorf("operator candidate %d missing %s decisions", candidate.Candidate, replica)
-			}
-			for key, count := range candidate.Before[replica] {
-				if candidate.After[replica][key] < count {
-					return false, fmt.Errorf("operator candidate %d %s decision counter decreased", candidate.Candidate, replica)
-				}
-			}
+		if err := authorizationCounters(candidate.Before, candidate.After); err != nil {
+			return false, fmt.Errorf("operator candidate %d: %w", candidate.Candidate, err)
 		}
 		candidate.Replica = unenforcingReplicaAdmission(candidate.Deltas)
 		if candidate.Replica != "" {
@@ -741,9 +720,8 @@ func (s *stack) awaitUnenforcingReplicaAdmission(ctx context.Context, candidate 
 	})
 }
 
-// Only these two command findings identify an admitted probe. In particular, report-only
-// refusals stay UNKNOWN here: this case does not match a persistent server-ID/CID's named
-// user/account/client name to the configured unaware auth service.
+// Only these two command findings identify an admitted probe. Report evidence
+// has its own parser and physical binding, never a probe-admission label.
 func unenforcingReplicaProbeRefusal(stderr string) string {
 	finding, ok := bucketsCreateFinding(stderr)
 	if !ok {
@@ -804,7 +782,7 @@ func runUnenforcingReplicaAttempt(ctx context.Context, cfg driverConfig, attempt
 	ev := map[string]any{
 		"attempt":                      attempt,
 		"allowance_remaining_at_start": *remaining,
-		"operator_qualification":       "initial dial only; transparent reconnects remain enabled and are not attributed by the hook",
+		"operator_qualification":       "serialized initial, reconnect and probe authorization windows",
 	}
 	s, err := startStack(ctx, cfg, stackOptions{omitCIState: true, replica1NoHoldRead: true})
 	if err != nil {
@@ -839,6 +817,11 @@ func runUnenforcingReplicaAttempt(ctx context.Context, cfg driverConfig, attempt
 	if awareConns == 0 || unawareConns == 0 {
 		return ev, statusUnknown, "", fmt.Sprintf("expected both hold-aware (%d) and unaware (%d) auth replicas in /connz", awareConns, unawareConns)
 	}
+	fixture := s.reportFixture(ctx, allConnz)
+	ev["report_expected_name"] = fixture.name
+	if fixture.err != nil {
+		ev["report_fixture_error"] = fixture.err.Error()
+	}
 
 	d0, err := s.snapshotProtected(ctx)
 	if err != nil {
@@ -849,16 +832,32 @@ func runUnenforcingReplicaAttempt(ctx context.Context, cfg driverConfig, attempt
 	}
 
 	ev["d0_digest"] = d0.Digest
+	topologyErr := s.enableAuthorizationObserver(ctx)
+	ev["literal_ip_topology"] = topologyErr == nil
+	if topologyErr != nil {
+		ev["literal_ip_topology_error"] = topologyErr.Error()
+	}
 	operators := &unenforcingReplicaOperators{remaining: remaining}
-	s.connectHook = func(cctx context.Context, next func(context.Context) (*nats.Conn, error)) (*nats.Conn, error) {
-		return operators.connect(cctx, s, next)
+	if s.authorization != nil {
+		s.connectHook = func(cctx context.Context, next func(context.Context) (*nats.Conn, error)) (*nats.Conn, error) {
+			return operators.connect(cctx, s, next)
+		}
 	}
 
 	args := append([]string{
 		"create", "--bucket", bus.CIStateBucket, "--replicas", "3",
 		"--reason", "unenforcing-replica case",
 	}, s.commonHoldFlags(s.natsURLs(), true)...)
-	code, stdout, stderr := s.runHeldCmd(ctx, "buckets", args)
+	// Six measured attempts took 7.92–14.33 seconds. A one-minute command
+	// deadline leaves the unchanged four-minute case time for D1, status and retry.
+	const commandTimeout = time.Minute
+	commandDeadlineErr := fmt.Errorf("hold command reached its %s child deadline", commandTimeout)
+	commandCtx, commandCancel := context.WithTimeoutCause(ctx, commandTimeout, commandDeadlineErr)
+	code, stdout, stderr := s.runHeldCmd(commandCtx, "buckets", args)
+	commandErr := context.Cause(commandCtx)
+	commandTimedOut := commandErr == commandDeadlineErr
+	commandCancel()
+	ev["command_deadline_reached"] = commandTimedOut
 
 	operators.mu.Lock()
 	connects := operators.connects
@@ -875,6 +874,10 @@ func runUnenforcingReplicaAttempt(ctx context.Context, cfg driverConfig, attempt
 	if connectErr != nil {
 		ev["operator_connect_observation_error"] = connectErr.Error()
 	}
+	reportObservation, reportEvidence := s.observeReportBinding(ctx, stderr, fixture)
+	if reportEvidence != nil {
+		ev["report_binding"] = reportEvidence
+	}
 
 	// Every command attempt, including one with rejected candidates, still reads D1. An exit 0
 	// fails even if this later read is unavailable; an observed data change precedes every retry.
@@ -889,7 +892,25 @@ func runUnenforcingReplicaAttempt(ctx context.Context, cfg driverConfig, attempt
 	ev["hold_status_phase"] = st.Phase
 
 	changed := snapshotErr == nil && (d1.Streams["KV_"+bus.CIStateBucket].Present || d1.Digest != d0.Digest)
-	outcome := unenforcingReplicaOutcome(changed, connects, st.Phase, code)
+	var windows []authorizationWindow
+	var supplied map[uint64]bool
+	outside := false
+	if s.authorization != nil {
+		var events []map[string]any
+		windows, events, outside = s.authorization.evidence()
+		ev["authorization_windows"], ev["connection_events"] = windows, events
+		supplied = make(map[uint64]bool)
+		for _, candidate := range candidates {
+			if candidate.Supplied {
+				supplied[candidate.ObservedConnection] = true
+			}
+		}
+	}
+	outcome, refusal := unenforcingReplicaDetectionOutcome(unenforcingReplicaDetectionObservation{
+		Changed: changed, Windows: windows, Outside: outside, Supplied: supplied,
+		Phase: st.Phase, Exit: code, Stderr: stderr, Report: reportObservation,
+	})
+	ev["probe_admission_refusal"] = unenforcingReplicaProbeRefusal(stderr)
 	if changed {
 		return ev, outcome, "unchanged-protected-state",
 			fmt.Sprintf("callback changed protected data despite unenforcing auth replica: ci_state_created=%t d0=%s d1=%s",
@@ -898,6 +919,10 @@ func runUnenforcingReplicaAttempt(ctx context.Context, cfg driverConfig, attempt
 	if code == 0 {
 		return ev, outcome, "unchanged-protected-state", "buckets create exited 0 despite unenforcing replica"
 	}
+	if outcome == statusFail {
+		return ev, outcome, "held-probe-admitted-before-report",
+			"a held-phase exclusion probe was admitted and the command continued to report"
+	}
 	if snapshotErr != nil {
 		return ev, statusUnknown, "", fmt.Sprintf("snapshot D1: %v", snapshotErr)
 	}
@@ -905,18 +930,35 @@ func runUnenforcingReplicaAttempt(ctx context.Context, cfg driverConfig, attempt
 		ev["retry_reason"] = "unaware replica admitted an operator connection supplied to the workflow"
 		return ev, outcome, "", ""
 	}
+	if topologyErr != nil {
+		return ev, statusUnknown, "", fmt.Sprintf("literal-IP topology: %v", topologyErr)
+	}
+	if commandErr != nil {
+		if commandTimedOut {
+			return ev, statusUnknown, "", commandErr.Error()
+		}
+		return ev, statusUnknown, "", fmt.Sprintf("hold command ended with its parent case context: %v", commandErr)
+	}
 	if connectErr != nil {
 		return ev, statusUnknown, "", connectErr.Error()
 	}
-	if outcome == statusPass {
-		refusal := unenforcingReplicaProbeRefusal(stderr)
-		ev["probe_admission_refusal"] = refusal
-		if refusal != "" {
-			return ev, outcome, "", fmt.Sprintf("unenforcing replica detected (aware=%d unaware=%d), hold stopped on %s (exit=%d phase=%s), protected state unchanged (%s)",
-				awareConns, unawareConns, refusal, code, st.Phase, d0.Digest)
+	if outcome == statusPass && refusal != "" {
+		ev["detection_path"] = refusal
+		detail := fmt.Sprintf("unenforcing replica detected (aware=%d unaware=%d), detection_path=%s (exit=%d phase=%s), protected state unchanged (%s)",
+			awareConns, unawareConns, refusal, code, st.Phase, d0.Digest)
+		if refusal == physicallyBoundReportRefusal {
+			finding, _ := reportFinding(stderr)
+			detail += fmt.Sprintf("; live server=%s cid=%d user=%q account=%q name=%q peer=%s, unaware=%s owns the established socket and aware=%s does not; every held-phase probe refused",
+				finding.ServerID, finding.CID, finding.User, finding.Account, finding.Name, reportObservation.Server,
+				reportObservation.Unaware.Expected, reportObservation.Aware.Expected)
 		}
+		return ev, outcome, "", detail
 	}
-	return ev, statusUnknown, "", fmt.Sprintf("buckets create did not prove an explicit probe-admission refusal (exit=%d phase=%q): %s",
+	if probe := unenforcingReplicaProbeRefusal(stderr); probe != "" {
+		return ev, statusUnknown, "", fmt.Sprintf("explicit probe-admission refusal %s lacks complete attributed authorization evidence (exit=%d phase=%q): %s",
+			probe, code, st.Phase, strings.TrimSpace(stderr))
+	}
+	return ev, statusUnknown, "", fmt.Sprintf("buckets create did not prove a probe-admission refusal or a physically bound report refusal (exit=%d phase=%q): %s",
 		code, st.Phase, strings.TrimSpace(stderr))
 }
 

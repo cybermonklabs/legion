@@ -67,6 +67,13 @@ Its environment may contain credentials and must not be printed in proof output.
 A physical restart uses the same `*Process`; it does not overwrite the old generation or log.
 The process name is a logical identity, while PID plus starttime identifies one actual child.
 
+`Process.ReadTCP(ctx, expectedGeneration, peer)` reads that generation's IPv4 TCP sockets to one loopback peer.
+It uses the same fd/inode ownership reader as `Reach`, checks the live PID and starttime around the read, and rechecks each returned descriptor.
+It returns both endpoints, kernel state, inode and fd, with the before/after process identities.
+It never adopts a PID or substitutes a restarted generation.
+Only kernel state `01` proves an established connection.
+An error invalidates an empty reading as well as a nonempty reading.
+
 ## Physical evidence supplied to the core
 
 - `Servers` returns the ordered declaration, including a declared server that is down.
@@ -146,6 +153,18 @@ No attempt starts after either absolute cap, and expiry remains a failure naming
 Error text masks credentials, and failed setup retains the bounded sanitized child evidence described below.
 The four-minute case limit, remaining creates and production bus retry behavior are unchanged.
 
+Two native-reader regressions use real owned client children, another child's connection and a foreign parent connection:
+
+```sh
+go -C packages/envoy/infra test -race -p=1 -count=1 -v -run '^TestOwnedTCPReading(ExcludesAnotherProcessesEstablishedSocket|RejectsAStoppedOrReplacedGeneration)$' ./writerhold/holdnative
+```
+
+The first regression rejects namespace-only ownership, a different remote endpoint and a LISTEN socket.
+It also requires distinct sockets for two live child generations.
+The second rejects stopped and replaced generations while accepting the replacement's own socket.
+The `differentPeer` absence assertion fails if `ReadTCP`'s remote-endpoint filter is removed.
+It then finds the child's real socket to another peer instead of an empty reading.
+
 The package tests cover concurrent first-key publication, exact-child socket ownership, observed nonzero/forced exits, retained restart identities, a first start's and a restarted generation's exit before it listens, and pinned directory replacement.
 They are not the external writer-exclusion proof.
 The full writerhold/buckets race runs remain CI-only.
@@ -162,3 +181,28 @@ Missing binaries, checksums or Postgres fail the test; no case may skip or reuse
 Set `BROKER_TEST_DATABASE_URL` (or `LEGION_TEST_PG_DSN` / `DATABASE_URL` for this target).
 The five error-path tests in `writerhold/error_paths_test.go` exercise production refusals
 through controllable dependencies. The in-process forced-order tests remain separate.
+
+## Unenforcing-replica detection
+
+Each passing attempt names its deciding path: `held-row-probe`, `restarted-server-own-address-probe`, or `physically-bound-report-refusal`.
+The first two paths require the command's exact probe-admission finding and complete attributed authorization windows.
+They remain valid detectors when the probe was admitted.
+
+The report path requires the command's exact report refusal, exit 1, an unchanged protected-data digest, a held row and complete attributed operator windows.
+Before the command, the driver identifies the unaware broker's exact client name from its own process-owned socket and live connection listing.
+It checks the launched generation, executable and callout configuration without printing the environment.
+After the refusal, signed row reads bracket a fresh `/varz`, live `/connz` and kernel socket reading on the named server.
+The server ID, CID, user, account, exact name and both TCP endpoints must match.
+Exactly one established socket must belong to the launched unaware generation, and no socket of the aware generation may match.
+The evidence records those identities, endpoints, socket inodes, fds, row readings and the configured hold-awareness booleans.
+Missing, changed, ambiguous or unavailable evidence is UNKNOWN.
+
+The serialized dial observer reads the signed row immediately before each real probe dial.
+Prepare admission must succeed.
+Every held-phase exclusion dial must have a measured authorization refusal for the report path.
+An unplaced phase, incomplete window, transport error or missing refusal counter cannot prove that condition.
+An admitted held-phase probe followed by report is FAIL before any operator-attribution RETRY, even without report ownership evidence.
+Changed protected data and exit 0 remain FAIL first.
+Only the existing measured operator-attribution rule permits RETRY.
+The four-minute case bound and shared allowance of 20 do not change.
+

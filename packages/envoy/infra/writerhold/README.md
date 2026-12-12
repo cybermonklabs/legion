@@ -113,6 +113,60 @@ service refuses a held operator whose name lacks the word (`cmd/cipherd/README.m
 service's client-name words"). A build that holds no commit names the word alone after
 `envoy-infra hold`.
 
+### Harness authorization observations
+
+The runtime-exclusion harness can give its own host an observer from `writerhold/internal/dialobserve`.
+The production command cannot import that package or set an observer through a flag, exported field or setter.
+`RealDeps()` leaves observation disabled.
+With no observer, operator and probe connections keep their original nats.go options and credential checks.
+
+The `unenforcing-replica` case enables observation only after two topology checks.
+Its immutable server configuration must bind and advertise clients and routes only at declared literal-IP endpoints, with a fixed configured route list.
+`cluster.no_advertise` must suppress advertising client connect URLs.
+It does not disable implicit route discovery.
+The harness also reads each server's `/varz` once and requires `server_name` and client `port` to match that declared server.
+Every listed `connect_urls` entry must belong to the declared client endpoints.
+Matching responses can omit `connect_urls` or return null or an empty list, as client URL advertising is disabled.
+A failed check leaves the original, unobserved constructor path and makes the case UNKNOWN.
+Every observed initial URL must be plain `nats://<literal-IP>:<port>` inside that set.
+On the operator alone, a detection-only reconnect callback checks pool URLs before nats.go resolves a hostname.
+It returns no server and no delay, so nats.go retains its selection and backoff; the operator's unlimited reconnect count prevents callback-driven pool filtering.
+The no-reconnect probe gets no such callback.
+A later dial outside the declared set is still dialled without filtering or rerouting, but makes the case UNKNOWN, never PASS or RETRY.
+The observed dial uses the same timeout and default MPTCP choice as nats.go for those literal-IP TCP endpoints.
+
+One semaphore per case serializes each initial operator dial, each transparent reconnect and each probe dial.
+Each window reads both auth replicas' decision counters before the dial and after authorization completes.
+A connection wrapper ends the window at the complete PONG or `-ERR` after CONNECT, a read or write error, close, the same connection's next dial, or its completion timer.
+The timer allows the TCP timeout and handshake timeout plus one second; it changes no socket deadline.
+Partial protocol reads are joined for observation without changing the bytes returned to nats.go.
+An incomplete handshake, overlapping windows, failed counter read or attribution timeout cannot establish attribution.
+No observer or window-lock holder calls a `*nats.Conn` method.
+The observer reads the signed row immediately before each real probe dial and records that dial's row phase.
+Prepare admission must succeed.
+For the report detector, every held-phase exclusion dial must have a measured authorization refusal.
+A probe phase that cannot be read remains unplaced and cannot prove the report path.
+
+A rejected initial candidate attributed to the unaware replica is closed before the command can use it and consumes the shared allowance.
+Supplied connections retain nats.go's real reconnect path.
+Changed protected data or command exit 0 is FAIL.
+An admitted held-phase probe followed by the command's report step is also FAIL, before any RETRY, even without physical report evidence.
+An isolated initial or reconnect authorization of a supplied operator connection, attributed by exactly one service admission to the unaware replica, is RETRY.
+With a held row, exit 1 and unchanged protected data, PASS requires complete attributed windows, at least one attributed probe window, and every supplied operator authorization attributed to the aware replica.
+Either exact probe-admission refusal remains a valid detector: the held-row probe or the restarted server's own-address probe, including when that detector observed admission.
+The physically bound report refusal is a separate accepted path.
+Its command finding must identify exactly one server ID, CID, user, account and exact client name.
+A live `/connz` read on that server while the row remains held must match every field.
+Both endpoints of its ESTABLISHED TCP socket must belong to the unaware broker generation the case launched with `BROKER_NATS_HOLD_READ=false`.
+The physical PID, starttime and generation must match around the read, and no socket of the aware broker may match.
+The report path also requires every held-phase exclusion probe dial to end in a measured authorization refusal.
+A missing, changed, ambiguous or unavailable binding is UNKNOWN, as is any unplaced probe phase.
+Other observations are UNKNOWN.
+Evidence records each window's kind, connection and dial identities, row phase, before and after counters, deltas, and attributed replica or missing-attribution reason.
+Each PASS names its deciding detection path, and report evidence includes the nonsecret connz, process and socket facts that bind its connection.
+The command has a one-minute child deadline inside the unchanged four-minute case deadline, leaving time for the protected-state read, status and a retry.
+New stack attempts and rejected candidates still share one allowance of 20.
+
 ### The serving broker's read
 
 `hold set` and `hold broker-check` take the serving broker as the window's selection names it:
@@ -589,10 +643,14 @@ The setup depends on neither stream placement order nor a system-account stepdow
 
 ## CI proof groups and shards
 
-The producer `envoy-infra-hold / envoy-infra-hold` owns two configured groups: `envoy-infra-hold/writer-hold` and `envoy-infra-hold/runtime-exclusion`.
+The job `envoy-infra-hold` owns two configured groups: `envoy-infra-hold/writer-hold` and `envoy-infra-hold/runtime-exclusion`.
 It uses the same Bazel plan as the other CI jobs, with no label, path filter or separate selector.
 `.github/ci/configurations.json` declares their populations, race flags, disabled test-result cache and 900-second test timeout.
-Both groups use one executor with a 32-minute job timeout.
+The job runs a literal matrix of seven coordinates: writer-hold legs `1` to `5`, `runtime-exclusion` and `forced-order`.
+The planner divides the sorted writer-hold population into five contiguous shares before graph reach, and the `runtime-exclusion` coordinate runs that group's leg 1.
+Each producer job is named `envoy-infra-hold / envoy-infra-hold (leg <coordinate>)`.
+A coordinate with no planned work sets up no Go, cache, service read-back or Bazel and runs no proof step.
+Each coordinate is a runner of its own, with its own Postgres service and the unchanged 32-minute job timeout.
 That limit is not a measured timing or capacity result.
 `envoy-infra-build` retains its other tests, vets and component-input proof, excluding the hold-owned subtrees.
 `envoy-infra-go` retains its live-test group.
@@ -612,7 +670,7 @@ It covers each of these 13 cases on both deployed releases, 2.15.1 and 2.15.3:
 - `operator-auth-only`, `queued-work`, `server-originated-write`, `unknown-row`;
 - `unenforcing-replica`, `incomplete-restart`, `unsupported-topology`, `release`, `abort`.
 
-When the writer-hold group is planned, one step runs the existing forced-order commands concurrently.
+When the writer-hold group is planned, the `forced-order` leg runs the existing forced-order commands concurrently in one step.
 The profiles are linked 2.15.3 (no `-server` flag), 2.15.1 and 2.10.29, each over `./writerhold/ ./streams/` in `packages/envoy/infra`.
 Each child has private temporary work and event directories.
 The commands retain every forced row and its control:
@@ -626,7 +684,7 @@ The commands retain every forced row and its control:
 - `TestForcedOrderCensusBarrier`.
 
 A head whose change reaches none of the required targets has no result for these proofs.
-The job refuses a planned group with missing or empty action labels or target lists.
+Each proof leg refuses its planned share with missing or empty action labels or target lists.
 It also refuses missing test logs and skipped selected tests.
 
 ## Reading the CI proofs
@@ -660,10 +718,11 @@ Retain the complete evidence directory before expiry for parser-only offline rea
 
 The reader requires the named targets and rows, complete writer shard coverage, and executed race results with no skipped test.
 It reads `configured-plan/configured-plan.json` and its digest-bound label files.
-The runner records each forced-order invocation in `go-test-events/writer-hold-forced-order.json`.
+It binds each selected leg to its own successful producer job, that job's attempt and interval, and the leg's artifact and native Bazel invocation times.
+The runner records each forced-order invocation in `writer-hold-forced-order.json` of the forced-order leg's own `go-test-events-<check-run-id>/` artifact.
 That manifest binds the head, run and attempt to the actual argv, child exit code, UTC start and completion times, and event-file SHA256.
 Each invocation owns exactly one flat `forced-order-XXXXXX.jsonl` file, with its original basename.
-The reader checks each invocation against the common job step and every Go event against its invocation's time window.
+The reader checks each invocation against the forced-order leg's step and every Go event against its invocation's time window.
 A missing, duplicate, mixed, failed, skipped or cached result exits nonzero.
 In online mode, exit 0 reports `state: "proven"` and `live_ci_proof: true`.
 Each command prints its verdict as one JSON object on standard output and a one-line summary on standard error.
@@ -685,17 +744,17 @@ The meta-barrier row still runs in each profile.
 A driver-only run is insufficient.
 `streams-operator-made` reads the writer-hold group's Bazel record and the linked census-barrier row.
 It adds no fixed target population and does not replace the owning packages' mandatory suite checks.
-Both forced-order modes require all three invocations of the common step.
+Both forced-order modes require all three invocations of the forced-order leg's step.
 
 `--offline <directory>` judges retained evidence without a GitHub read.
 An offline exit 0 reports `mode: "parser-only"`, `state: "parser-passed"` and `live_ci_proof: false`.
 It does not establish live CI proof.
 Offline mode expects the layout written by online mode:
 
-- `run.json` and `job.json`;
+- `run.json`, the run's latest jobs in `jobs.json`, and `artifacts.json`;
 - `configured-plan/`, containing `configured-plan.json` and its digest-bound label files;
-- each planned leg's `bazel-bep-envoy-infra-hold-<unit>-<leg>/` artifact;
-- the `go-test-events-<check-run-id>/` artifact, including the forced-order manifest when the mode requires it.
+- each selected leg's `bazel-bep-envoy-infra-hold-<unit>-<leg>/` artifact;
+- the forced-order leg's `go-test-events-<check-run-id>/` artifact, with its forced-order manifest, when the mode requires it.
 
 An altered or synthetic evidence directory is a parser test, not CI proof.
 

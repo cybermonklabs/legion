@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/infra/writerhold/internal/dialobserve"
 )
 
 func TestUnenforcingReplicaOutcomeKeepsInconclusiveEvidenceUnknown(t *testing.T) {
@@ -117,6 +119,95 @@ func TestUnenforcingReplicaOutcomeDoesNotInferCallbackFromConnectionCount(t *tes
 		if got := unenforcingReplicaOutcome(false, connects, "held", 1); got != statusPass {
 			t.Fatalf("%d supplied aware connections = %s, want qualifying observations; caller must still prove the exact refusal", count, got)
 		}
+	}
+}
+
+func TestUnenforcingReplicaOutcomeAuthorizationWindows(t *testing.T) {
+	t.Parallel()
+	aware := admittedBy(1, "broker-0")
+	mixed := admittedBy(2, "broker-0")
+	mixed.Deltas["broker-1"]["kind=service,outcome=admitted,reason="] = 1
+	overlapping := admittedBy(2, "broker-1")
+	overlapping.Deltas["broker-1"]["kind=service,outcome=admitted,reason="] = 2
+	anotherDecision := admittedBy(2, "broker-1")
+	anotherDecision.Deltas["broker-0"]["kind=service,outcome=refused,reason=held"] = 1
+
+	// connectObservation has no connection identity or lifecycle event.
+	// Reconnect rows supply an additional authorization window, not proof of a reconnect.
+	// An aware-only PASS means eligibility for the caller's separate exact-refusal check.
+	for _, row := range []struct {
+		name     string
+		connects []connectObservation
+		want     string
+	}{
+		{
+			name:     "aware-only authorizations remain eligible for refusal evidence",
+			connects: []connectObservation{aware, admittedBy(2, "broker-0")},
+			want:     statusPass,
+		},
+		{
+			name:     "attributed unaware initial authorization",
+			connects: []connectObservation{admittedBy(1, "broker-1")},
+			want:     "RETRY",
+		},
+		{
+			name:     "attributed unaware authorization supplied as a reconnect",
+			connects: []connectObservation{aware, admittedBy(2, "broker-1")},
+			want:     "RETRY",
+		},
+		{
+			name:     "unattributed authorization supplied as a reconnect",
+			connects: []connectObservation{aware, {Attempt: 2}},
+			want:     statusUnknown,
+		},
+		{
+			name:     "missing authorization window cannot be renumbered away",
+			connects: []connectObservation{aware, admittedBy(3, "broker-0")},
+			want:     statusUnknown,
+		},
+		{
+			name:     "mixed aware and unaware window cannot attribute a reconnect",
+			connects: []connectObservation{aware, mixed},
+			want:     statusUnknown,
+		},
+		{
+			name:     "overlapping unaware admissions cannot identify the operator",
+			connects: []connectObservation{aware, overlapping},
+			want:     statusUnknown,
+		},
+		{
+			name:     "unaware admission overlapping another decision is unattributed",
+			connects: []connectObservation{aware, anotherDecision},
+			want:     statusUnknown,
+		},
+		{
+			name: "unaware admission without the aware replica reading is unattributed",
+			connects: []connectObservation{aware, {
+				Attempt: 2,
+				Deltas: map[string]map[string]uint64{
+					"broker-1": {"kind=service,outcome=admitted,reason=": 1},
+				},
+			}},
+			want: statusUnknown,
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Run("verdict", func(t *testing.T) {
+				if got := unenforcingReplicaOutcome(false, row.connects, "held", 1); got != row.want {
+					t.Fatalf("unenforcingReplicaOutcome = %s, want %s", got, row.want)
+				}
+			})
+			t.Run("changed protected state fails first", func(t *testing.T) {
+				if got := unenforcingReplicaOutcome(true, row.connects, "held", 1); got != statusFail {
+					t.Fatalf("unenforcingReplicaOutcome = %s, want %s", got, statusFail)
+				}
+			})
+			t.Run("command exit zero fails first", func(t *testing.T) {
+				if got := unenforcingReplicaOutcome(false, row.connects, "held", 0); got != statusFail {
+					t.Fatalf("unenforcingReplicaOutcome = %s, want %s", got, statusFail)
+				}
+			})
+		})
 	}
 }
 
@@ -303,7 +394,10 @@ func TestUnenforcingReplicaCandidateErrorsConsumeTheSharedAllowanceWithoutRetry(
 		reads++
 		return unenforcingReplicaAdmissionMetric(0), nil
 	})
+	s.authorization, _ = newAuthorizationObserver(t.Context(), s, nil)
 	next := func(context.Context) (*nats.Conn, error) {
+		end := s.authorization.start(dialobserve.Attempt{Connection: 1, Kind: dialobserve.OperatorInitial})
+		defer end(dialobserve.Result{Unattributed: "dial failed before CONNECT"})
 		dials++
 		return nil, nats.ErrDisconnected
 	}
@@ -336,9 +430,12 @@ func TestUnenforcingReplicaHookChecksDeadlineBeforeAndAfterTheRealDial(t *testin
 				s := unenforcingReplicaMetricStack(func(*http.Request) (string, error) {
 					return unenforcingReplicaAdmissionMetric(0), nil
 				})
+				s.authorization, _ = newAuthorizationObserver(ctx, s, nil)
 				remaining, dials := 2, 0
 				operators := &unenforcingReplicaOperators{remaining: &remaining}
 				nc, err := operators.connect(ctx, s, func(context.Context) (*nats.Conn, error) {
+					end := s.authorization.start(dialobserve.Attempt{Connection: 1, Kind: dialobserve.OperatorInitial})
+					defer end(dialobserve.Result{Unattributed: "dial did not complete"})
 					dials++
 					// The production dial does not honor ctx. Check the returned result; do not
 					// assert that the hook can interrupt the call at the one-second deadline.

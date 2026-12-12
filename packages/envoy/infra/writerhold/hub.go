@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/infra/internal/flagerr"
 	"github.com/sjawhar/envoy/infra/internal/operatorname"
 	"github.com/sjawhar/envoy/infra/seed"
+	"github.com/sjawhar/envoy/infra/writerhold/internal/dialobserve"
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
 	"github.com/sjawhar/envoy/internal/holdrecord"
 	"github.com/sjawhar/envoy/natscred"
@@ -259,9 +260,23 @@ func ConnectOperator(urls []string, tokenFile string) (*nats.Conn, error) {
 
 // connectOperatorNamed is ConnectOperator's connection presenting clientName as it is given.
 func connectOperatorNamed(urls []string, tokenFile, clientName string) (*nats.Conn, error) {
+	return connectObservedOperator(urls, tokenFile, clientName, nil)
+}
+
+func operatorOptions(tokenFile, name string, timeout time.Duration) []nats.Option {
 	credential, _ := natscred.Service(natscred.ServiceFile(tokenFile, "--token-file"))
-	return nats.Connect(strings.Join(urls, ","), credential, nats.CustomInboxPrefix(natsgrant.OperatorInbox),
-		nats.Name(clientName), nats.Timeout(10*time.Second), nats.MaxReconnects(-1))
+	return []nats.Option{credential, nats.CustomInboxPrefix(natsgrant.OperatorInbox),
+		nats.Name(name), nats.Timeout(timeout), nats.MaxReconnects(-1)}
+}
+
+func connectObservedOperator(urls []string, tokenFile, name string, observer *dialobserve.Observer) (*nats.Conn, error) {
+	timeout := 10 * time.Second
+	options := operatorOptions(tokenFile, name, timeout)
+	dialer, observed := observer.Options(dialobserve.OperatorInitial, urls, timeout)
+	options = append(options, observed...)
+	nc, err := nats.Connect(strings.Join(urls, ","), options...)
+	dialer.Connected(err)
+	return nc, err
 }
 
 // NewOperator is the operator's reach of the hub h names through host: the hub's client URLs
@@ -269,11 +284,16 @@ func connectOperatorNamed(urls []string, tokenFile, clientName string) (*nats.Co
 // credential (--probe-token-file), as every run of the hold's commands reads them. It sets no
 // Kubernetes client (Operator.Kube).
 func NewOperator(h HubFlags, host Host) *Operator {
+	var observer *dialobserve.Observer
+	if provider, ok := host.(dialobserve.Provider); ok {
+		observer = provider.DialObserver()
+	}
 	return &Operator{
-		Hub:  Hub{Host: host},
-		URLs: h.NATS,
+		Hub:      Hub{Host: host},
+		URLs:     h.NATS,
+		observer: observer,
 		Connect: func(context.Context) (*nats.Conn, error) {
-			return ConnectOperator(h.NATS, h.TokenFile)
+			return connectObservedOperator(h.NATS, h.TokenFile, operatorname.Name(), observer)
 		},
 		ProbeToken: natscred.ServiceFile(h.ProbeTokenFile, "--probe-token-file").Read,
 	}

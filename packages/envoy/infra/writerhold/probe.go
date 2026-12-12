@@ -14,6 +14,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/infra/writerhold/internal/dialobserve"
 	"github.com/sjawhar/envoy/internal/holdrecord"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/natscred"
@@ -109,17 +110,45 @@ func (op *Operator) probeToken() (string, error) {
 
 // dialProbe dials url once, presenting token as the probe's credential in CONNECT's password
 // (natscred.ServiceUser), and answers the dial's error: nil when the server admitted it, one
-// wrapping nats.ErrAuthorization when it refused it. Only Probe and the probe's first run read it;
-// a test's probeDial stands in for it.
+// wrapping nats.ErrAuthorization when it refused it. url may list several servers joined by
+// commas, as the held-row probe gives the hub's client URLs. Only Probe and the probe's first run
+// read it; a test's probeDial stands in for it.
 func (op *Operator) dialProbe(ctx context.Context, url, token string) error {
 	if op.probeDial != nil {
 		return op.probeDial(ctx, url, token)
 	}
-	nc, err := nats.Connect(url, nats.UserInfo(natscred.ServiceUser, token), nats.Name("envoy-infra hold probe"), nats.NoReconnect(), nats.Timeout(ProbeTimeout))
+	timeout := ProbeTimeout
+	options := probeOptions(token, timeout)
+	var urls []string
+	if op.observer != nil {
+		urls = connectURLs(url)
+	}
+	dialer, observed := op.observer.Options(dialobserve.Probe, urls, timeout)
+	options = append(options, observed...)
+	nc, err := nats.Connect(url, options...)
+	dialer.Connected(err)
 	if err == nil {
 		nc.Close()
 	}
 	return err
+}
+
+// connectURLs are the servers nats.Connect dials for url: its comma-separated parts, each trimmed
+// of spaces, the empty ones left out (nats.go's processUrlString). The probe's observer checks
+// these exact initial URLs.
+func connectURLs(url string) []string {
+	var urls []string
+	for part := range strings.SplitSeq(url, ",") {
+		if part = strings.TrimSpace(part); part != "" {
+			urls = append(urls, part)
+		}
+	}
+	return urls
+}
+
+func probeOptions(token string, timeout time.Duration) []nats.Option {
+	return []nats.Option{nats.UserInfo(natscred.ServiceUser, token), nats.Name("envoy-infra hold probe"),
+		nats.NoReconnect(), nats.Timeout(timeout)}
 }
 
 // Probe dials url once as the hold's probe (Restart's probe), reading the probe's

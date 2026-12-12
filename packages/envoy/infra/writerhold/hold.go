@@ -12,6 +12,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"k8s.io/client-go/kubernetes"
 
+	"github.com/sjawhar/envoy/infra/writerhold/internal/dialobserve"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/holdrecord"
 	"github.com/sjawhar/envoy/internal/streamset"
@@ -52,6 +53,8 @@ type Operator struct {
 	// probeKeys are the recorded issuer's published keys, read at the first dial whose token is
 	// not the admitted one, and kept for the command's other dials.
 	probeKeys probeKeys
+	// observer is available only through a host's internal harness capability.
+	observer *dialobserve.Observer
 }
 
 func (op *Operator) wait(ctx context.Context, d time.Duration) error {

@@ -21,6 +21,20 @@ The action refuses a missing or empty workflow file.
 An edit to another workflow does not change this job's runtime identity; an edit to either central pin file changes every caller's identity.
 The identity only invalidates results: it does not make the result of a test of a server the job starts eligible for reuse, and `.github/ci-notes/ci-caches.md`, "Test-result inputs and execution evidence", says which tests carry `external` for that reason and when one may become eligible.
 
+The writer-hold proofs run in the single `envoy-infra-hold` reusable-workflow call.
+Its literal matrix has five writer-hold legs, a `runtime-exclusion` leg and a `forced-order` leg, each on its own runner and Postgres service under the same 32-minute limit.
+The configured planner divides the full sorted writer-hold target population into contiguous shares before graph reach; a coordinate with no planned work sets up no Go, cache, service read-back or Bazel and runs no proof step.
+Runtime exclusion uses unit leg 1 on its separate runner.
+Forced order runs only when writer-hold is planned and keeps all three concurrent server profiles and their receipts.
+Each matrix leg counts as a physical job; this route makes no claim about an aggregate job-count bound or measured timing.
+
+`.github/scripts/writer_hold_proofs.py` reads `writer-hold`, `runtime-exclusion` or `streams-operator-made` with `--head <40hex>` and optional `--run <id>` and `--evidence <new-directory>`.
+Retained evidence contains `run.json`, the latest jobs API array in `jobs.json`, `artifacts.json`, `configured-plan/`, every selected unit-leg's `bazel-bep-envoy-infra-hold-<unit>-<leg>/` and the forced-order producer's `go-test-events-<check-run-id>/` where required.
+The reader resolves each selected entry's matrix coordinate to its own successful producer, requires the artifact creation and native Bazel execution inside that producer's interval and matches its invocation attempt exactly.
+An earlier successful leg can remain evidence after a failed-only rerun only when its own job, invocation and immutable plan bindings still match.
+Every selected leg is evaluated; missing, repeated, skipped, cached or wrong-producer hold evidence refuses the proof.
+`--offline <retained-directory>` runs only the parser and never establishes live CI proof.
+
 To read one Bazel leg's logs or one job's `go-test-events` artifact:
 
 ```sh
