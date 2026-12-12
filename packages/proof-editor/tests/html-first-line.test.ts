@@ -448,6 +448,40 @@ describe("the first-write repair witnesses", () => {
     });
   }
 
+  test("both writers judge multiline HTML after the safe text before it on a hard break's line", async () => {
+    const engine = await createHeadlessProof({ blockSchema: serverBlockSchema });
+    // The live editor's own text writer leaves the `#` of this whitespace-ending text unescaped,
+    // so its first writing opens a heading on the line above `c">`; the safe second writing does
+    // not, and must not keep the indentation chosen for that first writing.
+    const tree: DocumentJSON = {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [html("<div>"), hardBreak, text("# x "), html('<span a="b\nc">')],
+        },
+        after,
+      ],
+    };
+    const got: unknown[] = [];
+    await withMarksEditor(
+      "",
+      ({ handle }) => {
+        for (const writer of [headlessWriter(engine), liveWriter(handle)]) {
+          const written = writer.write(tree);
+          got.push([writer.name, written, shown(engineRead(engine, written))]);
+        }
+      },
+      EDITOR_OPTIONS
+    );
+    const written = '[]()<div>\\\n\\# x <span a="b\nc">\n\nAfter\n';
+    const want = treeJSON(engine, tree);
+    expect(got).toEqual([
+      ["the headless engine", written, want],
+      ["the live editor", written, want],
+    ]);
+  });
+
   test("the live writer keeps ordinary text-first space and tab bytes unchanged", async () => {
     const got: string[] = [];
     await withMarksEditor(
