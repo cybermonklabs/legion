@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -216,6 +217,8 @@ func TestBootReconcileHoldsATodoUnderAnUnreleasedChildOfALiveTree(t *testing.T) 
 		Project: "CAPTURE", Repositories: []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion")}, AckWait: time.Second, NakDelay: time.Millisecond, Logger: log,
 		ReadDispatchEvent:        dispatchtest.NoStoredEventsReader(t, "the boot reconcile's consumers"),
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the boot reconcile's consumers"),
+		ReadDispatchLog:          dispatchtest.NoStoredEventLogReader(t, "the boot reconcile's consumers"),
+		RepairGitHub:             githubtest.NoCoverageRepair(t, "the boot reconcile's consumers"),
 	})
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)

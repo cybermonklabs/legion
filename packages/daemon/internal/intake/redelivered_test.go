@@ -115,6 +115,8 @@ func TestADeliveryNATSRefusedIsRedeliveredByTheSweepAndApplied(t *testing.T) {
 		AckWait: 30 * time.Second, NakDelay: time.Second, Logger: log,
 		ReadDispatchEvent:        dispatchtest.NoStoredEventsReader(t, "the redelivery's consumers"),
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the redelivery's consumers"),
+		ReadDispatchLog:          dispatchtest.NoStoredEventLogReader(t, "the redelivery's consumers"),
+		RepairGitHub:             githubtest.NoCoverageRepair(t, "the redelivery's consumers"),
 	})
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)

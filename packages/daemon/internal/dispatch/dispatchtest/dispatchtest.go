@@ -59,6 +59,15 @@ func NoStoredEventLog(t testing.TB, standIn string, after int64, limit int) ([]j
 	return nil, err
 }
 
+// NoStoredEventLogReader is a global-log reader (intake.ConsumerSpec.ReadDispatchLog) for a spec
+// whose consumers lose no stream range, so no coverage repair reads the log: a read fails t where
+// it is not nil and answers a failed read.
+func NoStoredEventLogReader(t testing.TB, standIn string) func(context.Context, int64, int) ([]json.RawMessage, error) {
+	return func(_ context.Context, after int64, limit int) ([]json.RawMessage, error) {
+		return NoStoredEventLog(t, standIn, after, limit)
+	}
+}
+
 // Feed is the events a stand-in of Dispatch stores, by issue key and id, which a test fills
 // before it publishes each one, as Dispatch stores an event before it publishes it. Read is the
 // reader of Dispatch's events (intake.ConsumerSpec.ReadDispatchEvent, dispatch.Client.IssueEvent):

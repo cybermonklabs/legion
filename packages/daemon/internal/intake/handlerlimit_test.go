@@ -147,12 +147,15 @@ var otherFactBoundedReads = map[string]string{
 	"ReadDispatchProjectEvent": "a project rank cue reads one stored project event before it applies (readDispatchFact), instead of ReadDispatchEvent, and takes no preparation: one bounded window",
 }
 
-// consumerSpecNotReads are the ConsumerSpec function fields that are no read at all, by field
-// name, with what each is instead. Nothing bounds them and nothing in the limit answers for them.
+// consumerSpecNotReads are the ConsumerSpec function fields that no fact's handling reads, by field
+// name, with what each is instead: no read at all, or a read made outside every handling, which
+// the handler limit therefore does not answer for.
 var consumerSpecNotReads = map[string]string{
-	"Now":        "the clock Consumers reads when it records a consumer opened or a message handled and when Lag measures an age; it leaves neither the process nor the handling's own goroutine",
-	"RankWatch":  "admission's watch of another project's issue, which the decode asks whether its current decision's read set, or a read still out, names the issue or a blocker of it (Admission.RankWatch); it reads a map in the process under a mutex and waits on nothing else",
-	"WakeOutbox": "the outbox lane's wake a give-up calls once its transaction has committed a notice, after the handling; it signals a channel and waits on nothing",
+	"Now":             "the clock Consumers reads when it records a consumer opened or a message handled and when Lag measures an age; it leaves neither the process nor the handling's own goroutine",
+	"RankWatch":       "admission's watch of another project's issue, which the decode asks whether its current decision's read set, or a read still out, names the issue or a blocker of it (Admission.RankWatch); it reads a map in the process under a mutex and waits on nothing else",
+	"WakeOutbox":      "the outbox lane's wake a give-up calls once its transaction has committed a notice, after the handling; it signals a channel and waits on nothing",
+	"ReadDispatchLog": "a coverage repair's read of Dispatch's global log (repairDispatch, dispatchLogStart), made by the repair loop beside the fetch and outside every message's handling; a failed read is tried again after retryDelay, and the events it reads apply under HandlerLimit each (repairDispatchEvent)",
+	"RepairGitHub":    "a GitHub coverage repair's start read (repairGap), made by the repair loop outside every message's handling; a failed read is tried again after retryDelay and given up at the bound",
 }
 
 // recordedPullRequestRead is the one bounded read of a review's handling that reflection cannot

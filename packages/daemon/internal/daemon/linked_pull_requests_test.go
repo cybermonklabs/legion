@@ -690,7 +690,9 @@ func TestALinkUnderAnOldRepositoryNameTakesItsPullRequestsEventsUnderTheNewName(
 	consumers, err := intake.OpenConsumers(ctx, js, pool, intake.ConsumerSpec{Project: "CAPTURE", Repositories: heard,
 		AckWait: hangGuardAckWait(t), NakDelay: 10 * time.Millisecond, Logger: quietLogger(), ReviewPermission: rig.w.reviewerCanWrite,
 		ReadDispatchEvent:        dispatchtest.NoStoredEventsReader(t, "the renamed link's consumers"),
-		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the renamed link's consumers")})
+		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the renamed link's consumers"),
+		ReadDispatchLog:          dispatchtest.NoStoredEventLogReader(t, "the renamed link's consumers"),
+		RepairGitHub:             githubtest.NoCoverageRepair(t, "the renamed link's consumers")})
 	if err != nil {
 		t.Fatalf("open the intake consumers: %v", err)
 	}
