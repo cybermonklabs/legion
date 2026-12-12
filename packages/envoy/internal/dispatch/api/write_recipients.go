@@ -437,8 +437,9 @@ func (s *server) maskWriteRecipients(ctx context.Context, answer *model.WriteRec
 
 // These are the existing person and role rules. The role function reads its holders as owner,
 // so row security cannot turn a hidden holder into an apparently unheld, visible role.
-var writeRecipientPartiesQuery = `select 'person', listed.id from unnest($1::text[]) as listed(id)
-	where ` + access.PersonClause("listed.id", "(select dispatch_viewer())") + `
+// PersonClause uses listed for project access, so keep the person alias distinct.
+var writeRecipientPartiesQuery = `select 'person', recipient_person.id from unnest($1::text[]) as recipient_person(id)
+	where ` + access.PersonClause("recipient_person.id", "(select dispatch_viewer())") + `
 	union all
 	select 'role', listed.id from unnest($2::text[]) as listed(id)
 	where public.dispatch_role_visible(listed.id)`
