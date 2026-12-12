@@ -1,6 +1,7 @@
 package envoyload
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -380,6 +383,7 @@ func routes(requests []controlRequest) []string {
 // stop acts on the line it is timed to within 1 s and undoes its act 3 minutes later, a late act
 // fails its stop, P4 reads no clock while its process is down and seeds the restarted probe before
 // its first send, and P5 answers one message at 58 s at each phase of the scrape it can reach.
+// P1, P2, P3 and P5's hold of a receipt hold also on the head capture's lines and answers.
 func TestEachProbeStopIsTimedToItsPhase(t *testing.T) {
 	t.Parallel()
 	const run = "run0"
@@ -873,6 +877,211 @@ func TestEachProbeStopIsTimedToItsPhase(t *testing.T) {
 			}
 		})
 	})
+
+	// The head capture's probe (probe-control/, TestTheProbeControlClientReadsEachCapturedAnswer)
+	// holds the calls of P1, P2 and P3 and of P5's hold, each beside the lines the probe wrote:
+	// each such stop, fed the probe's captured lines up to its act, is timed to the captured line
+	// and makes the captured calls, and the lines of the calls between its act and its undo show
+	// the stop. The test makes those calls, the clock moves a run's pacer makes, through the
+	// client in the capture's order. The capture kills no probe, so P4 and P5's restart are on the
+	// lines the rows above write; it holds no Prometheus, so P5's lastScrape is the row's.
+	t.Run("on the captured lines", func(t *testing.T) {
+		t.Parallel()
+		captured := readCapturedProbe(t)
+		// replay feeds lines the probe's captured output before the from-th call, marks the
+		// stop's phase there, feeds the output of the calls from there to the act-th, and replays
+		// the calls from the act-th to the last-th.
+		replay := func(t *testing.T, clk *clocktest.Fake, from, act, last int) (*ProbeLines, LineMark, *probeReplay) {
+			t.Helper()
+			lines := NewProbeLines(clk)
+			if _, err := lines.Write(captured.output(0, from)); err != nil {
+				t.Fatal(err)
+			}
+			mark := lines.Mark()
+			if _, err := lines.Write(captured.output(from, act)); err != nil {
+				t.Fatal(err)
+			}
+			return lines, mark, newProbeReplay(t, lines, captured.calls[act:last+1])
+		}
+		// pace makes the captured calls through control, as the run's pacer and its other stops
+		// would, and answers each clock they read.
+		pace := func(t *testing.T, control *ProbeControlClient, calls []capturedProbeCall) []ProbeClock {
+			t.Helper()
+			var read []ProbeClock
+			for _, call := range calls {
+				got, _, err := capturedClientCall(t, call)(testwait.Context(t), control)
+				if err != nil {
+					t.Fatalf("%s: %v", call.name, err)
+				}
+				if got != nil {
+					read = append(read, *got)
+				}
+			}
+			return read
+		}
+		receivedEach := func(ids []string, lines []ProbeLine) error {
+			for _, id := range ids {
+				if !slices.ContainsFunc(lines, func(l ProbeLine) bool { return l.Event == "receipt" && l.ID == id }) {
+					return fmt.Errorf("the undo's lines hold no receipt of %s", id)
+				}
+			}
+			return nil
+		}
+		type capturedRow struct {
+			stop            string
+			run             func(ProbeStops, context.Context, *ProbeProcess, LineMark) ProbeStopRecord
+			from, act, undo string
+			// trigger is the event of the line the stop is timed to and its message's path and
+			// number.
+			trigger string
+			// stopped holds the lines from the act on to the undo, the undo's lines and the
+			// clocks read between to the stop.
+			stopped func(trigger ProbeLine, between, undone []ProbeLine, read []ProbeClock) error
+		}
+		for _, row := range []capturedRow{
+			{
+				stop: "P1", run: ProbeStops.RolePath,
+				from: "clock-advance-45s-to-age", act: "role-release", undo: "role-claim", trigger: "receipt role-5",
+				stopped: func(_ ProbeLine, between, undone []ProbeLine, _ []ProbeClock) error {
+					var sent []string
+					for _, l := range between {
+						switch {
+						case l.Path != probe.PathRole:
+						case l.Event == "receipt":
+							return fmt.Errorf("the role path received %s while its claim was released", l.ID)
+						case l.Event == "send":
+							sent = append(sent, l.ID)
+						}
+					}
+					if len(sent) == 0 || !slices.ContainsFunc(between, func(l ProbeLine) bool { return l.Event == "receipt" && l.Path == probe.PathDirect }) {
+						return fmt.Errorf("the lines %+v hold no role send or no direct receipt while the role's claim was released", between)
+					}
+					return receivedEach(sent, undone)
+				},
+			},
+			{
+				stop: "P2", run: ProbeStops.BothPaths,
+				from: "holds-release-direct", act: "holds-both", undo: "holds-release-both", trigger: "receipt direct-2",
+				stopped: func(_ ProbeLine, between, undone []ProbeLine, _ []ProbeClock) error {
+					var held []string
+					paths := map[string]bool{}
+					for _, l := range between {
+						switch l.Event {
+						case "receipt":
+							return fmt.Errorf("the probe received %s while both paths were held", l.ID)
+						case "held":
+							held, paths[l.Path] = append(held, l.ID), true
+						}
+					}
+					if !paths[probe.PathDirect] || !paths[probe.PathRole] {
+						return fmt.Errorf("the probe held %q, not a message of each path", held)
+					}
+					return receivedEach(held, undone)
+				},
+			},
+			{
+				stop: "P3", run: ProbeStops.Sends,
+				from: "clock-advance-15s", act: "sends-pause", undo: "sends-resume", trigger: "send direct-1",
+				stopped: func(trigger ProbeLine, between, _ []ProbeLine, read []ProbeClock) error {
+					if i := slices.IndexFunc(between, func(l ProbeLine) bool { return l.Event == "send" }); i >= 0 {
+						return fmt.Errorf("the probe sent %s while its sends were paused", between[i].ID)
+					}
+					if len(read) == 0 || read[len(read)-1].Now.Before(trigger.SentAt.Add(probe.DefaultInterval)) {
+						return fmt.Errorf("the clock read %+v while the sends were paused, not past the send an interval after %s", read, trigger.SentAt)
+					}
+					return nil
+				},
+			},
+		} {
+			t.Run(row.stop, func(t *testing.T) {
+				t.Parallel()
+				from, act, undo := captured.index(t, row.from), captured.index(t, row.act), captured.index(t, row.undo)
+				clk := clocktest.New(probeTestBase)
+				lines, mark, replayed := replay(t, clk, from, act, undo)
+				acted := lines.Mark()
+				done := stopOf(func() ProbeStopRecord {
+					return row.run(ProbeStops{Clock: clk}, testwait.Context(t), &ProbeProcess{Control: replayed.control(clk), Lines: lines}, mark)
+				})
+				replayed.await(t, row.stop+"'s act", 1)
+				read := pace(t, replayed.control(clk), captured.calls[act+1:undo])
+				between := lines.All()[acted.Index:]
+				clk.AwaitArmedAt(t, row.stop+"'s 3-minute hold", probeTestBase.Add(hold))
+				clk.Advance(hold)
+				record := testwait.Receive(t, row.stop+"'s record", done)
+				undone := lines.All()[acted.Index+len(between):]
+				event, id, _ := strings.Cut(row.trigger, " ")
+				if record.Stop != row.stop || record.Verdict != "pass" || record.Failure != nil || record.Line == nil || record.Line.Event != event || !strings.HasSuffix(record.Line.ID, "-"+id) ||
+					record.TimedToLineAt == nil || !record.TimedToLineAt.Equal(*record.Line.moment()) ||
+					record.ActionAt == nil || !record.ActionAt.Equal(probeTestBase) || record.EndedAt == nil || !record.EndedAt.Equal(probeTestBase.Add(hold)) {
+					t.Fatalf("%s's record is %+v, want a pass timed to the captured %s, acting at once and ending 3 minutes later", row.stop, record, row.trigger)
+				}
+				if len(record.Calls) != 2 {
+					t.Fatalf("%s made %+v, want the capture's %s and %s", row.stop, record.Calls, row.act, row.undo)
+				}
+				for i, call := range []capturedProbeCall{captured.calls[act], captured.calls[undo]} {
+					made := record.Calls[i]
+					if strings.TrimSpace(made.Method+" "+made.Route+" "+string(made.Body)) != call.what() || made.Status != call.answer.status {
+						t.Fatalf("%s made %+v, want the capture's %s answered %d", row.stop, made, call.what(), call.answer.status)
+					}
+				}
+				if err := row.stopped(*record.Line, between, undone, read); err != nil {
+					t.Fatalf("the captured lines of %s: %v", row.stop, err)
+				}
+			})
+		}
+
+		// P5's hold of the next direct receipt to 58 s: the capture held it once message 3's frame
+		// had come and before message 4 was sent, and message 4's receipt came 58 s after its send.
+		// The row's lastScrape is 2 s before that receipt, so P5 plans message 4 for the phase just
+		// after a scrape.
+		t.Run("P5", func(t *testing.T) {
+			t.Parallel()
+			from, act, last := captured.index(t, "clock-advance-15s-held-both"), captured.index(t, "holds-next-direct"), captured.index(t, "clock-advance-15s-released")
+			after := NewProbeLines(clocktest.New(probeTestBase))
+			if _, err := after.Write(captured.output(act, last+1)); err != nil {
+				t.Fatal(err)
+			}
+			i := slices.IndexFunc(after.All(), func(l ProbeLine) bool { return l.Event == "held" && l.At != nil })
+			if i < 0 {
+				t.Fatal("the capture held no receipt to an age")
+			}
+			aged := after.All()[i]
+			scrape := aged.At.Add(-2 * time.Second)
+			clk := clocktest.New(probeTestBase)
+			lines, mark, replayed := replay(t, clk, from, act, last)
+			paced := &PacedProbe{clock: clk, process: &ProbeProcess{Control: replayed.control(clk), Lines: lines}, gens: make([]PacerGeneration, 1)}
+			stops := ProbeStops{Clock: clk, Scrapes: func(generation int) []time.Time {
+				if generation != 1 {
+					return nil
+				}
+				return []time.Time{scrape}
+			}}
+			done := stopOf(func() ProbeStopRecord {
+				record := newStopRecord(stopLate, "", mark)
+				record.Receipts = []ProbeLateReceipt{}
+				stops.lateOnGrid(testwait.Context(t), &record, paced, mark.Index, []string{ScrapePhaseJustAfter})
+				return record
+			})
+			replayed.await(t, "P5's hold", 1)
+			pace(t, replayed.control(clk), captured.calls[act+1:last+1])
+			record := testwait.Receive(t, "P5's record", done)
+			if record.Verdict != "pass" || record.Failure != nil || len(record.Receipts) != 1 || len(record.Calls) != 1 {
+				t.Fatalf("P5's record is %+v, want a pass holding one receipt", record)
+			}
+			late, holdCall := record.Receipts[0], record.Calls[0]
+			if strings.TrimSpace(holdCall.Method+" "+holdCall.Route+" "+string(holdCall.Body)) != captured.calls[act].what() || holdCall.Status != captured.calls[act].answer.status {
+				t.Fatalf("P5 made %+v, want the capture's %s", holdCall, captured.calls[act].what())
+			}
+			if late.Phase != ScrapePhaseJustAfter || late.Generation != 1 || late.ID != aged.ID || late.Failure != nil || late.Receipt == nil || late.Receipt.At == nil || !late.Receipt.At.Equal(*aged.At) ||
+				late.ScrapeAt == nil || !late.ScrapeAt.Equal(scrape) || late.OffsetS == nil || *late.OffsetS != 2 || late.Reached != ScrapePhaseJustAfter {
+				t.Fatalf("P5's late receipt is %+v, want %s's captured receipt at %s, 2 s after the scrape at %s", late, aged.ID, aged.At, scrape)
+			}
+			prefix, n, ok := probeMessage(aged.ID)
+			if record.Line == nil || record.Line.ID != prefix+"-"+strconv.FormatUint(n-1, 10) || !ok {
+				t.Fatalf("P5 is timed to %+v, want the frame of the message before %s", record.Line, aged.ID)
+			}
+		})
+	})
 }
 
 // followScript writes JSON lines of the probe's form to standard output, and lines that would
@@ -1187,4 +1396,457 @@ func TestTheJudgeReadsADeliveryEvery15sOnEachPath(t *testing.T) {
 		lines[i] = slices.DeleteFunc(lines[i], func(l fedLine) bool { return l.Path == probe.PathRole })
 	}
 	readProbeClause(t, "a path with no send", id, probeSection(t, directOnly.intervals, directOnly.stops, lines...), ClauseIncomplete, "role")
+}
+
+// capturedProbeCall is one call the head capture made of the probe's control (probe-control/): its
+// file's name there, the method and route and the body the capture's curl sent, read from the
+// capture's manifest, the probe's answer, and the probe's standard output from the call on to the
+// next call, which the call's .lines holds.
+type capturedProbeCall struct {
+	name    string
+	request string
+	body    string
+	answer  capturedAnswer
+	lines   []byte
+}
+
+// what is the call's request and body, as replayed and as a failure names it.
+func (c capturedProbeCall) what() string { return strings.TrimSpace(c.request + " " + c.body) }
+
+// capturedProbe is the head capture's probe of the observation build: the control address the
+// capture called, the probe's standard output before its first call, and each call in order.
+type capturedProbe struct {
+	addr   string
+	before []byte
+	calls  []capturedProbeCall
+}
+
+// index is the index of the call named name, without its number.
+func (c capturedProbe) index(t *testing.T, name string) int {
+	t.Helper()
+	i := slices.IndexFunc(c.calls, func(call capturedProbeCall) bool { return strings.TrimLeft(call.name, "0123456789-") == name })
+	if i < 0 {
+		t.Fatalf("the capture made no call %s of the probe's control", name)
+	}
+	return i
+}
+
+// output is the probe's standard output before the from-th call, with from 0, or of the calls from
+// the from-th to the one before the to-th.
+func (c capturedProbe) output(from, to int) []byte {
+	var out []byte
+	if from == 0 {
+		out = slices.Clone(c.before)
+	}
+	for _, call := range c.calls[from:to] {
+		out = append(out, call.lines...)
+	}
+	return out
+}
+
+// capturedCurl is a curl command of the capture's manifest: its method, its body, quoted as the
+// shell's printf %q quotes it, the control's address and the route.
+var capturedCurl = regexp.MustCompile(`-X (\S+) (?:--data-binary (\S+) )?http://([^/\s]+)(/\S*)$`)
+
+// shellQuoted is one character the shell's printf %q escapes.
+var shellQuoted = regexp.MustCompile(`\\(.)`)
+
+// readCapturedProbe reads the head capture's calls of the probe's control in the manifest's order,
+// and fails the test unless the calls' .lines are, in that order, the probe's whole standard output
+// from its first call on.
+func readCapturedProbe(t *testing.T) capturedProbe {
+	t.Helper()
+	const control = "probe-control/"
+	const dir = headCapture + "/" + control
+	var captured capturedProbe
+	for line := range strings.Lines(string(capturedFixture(t, headCapture+"/manifest.jsonl"))) {
+		var entry struct {
+			Path    string `json:"path"`
+			Command string `json:"command"`
+		}
+		if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			t.Fatal(err)
+		}
+		name, ok := strings.CutPrefix(entry.Path, control)
+		name, answered := strings.CutSuffix(name, ".http")
+		if !ok || !answered || strings.Contains(name, "/") {
+			continue
+		}
+		curl := capturedCurl.FindStringSubmatch(entry.Command)
+		if curl == nil {
+			t.Fatalf("the capture's %s came of %q, no curl of the probe's control", entry.Path, entry.Command)
+		}
+		if captured.addr == "" {
+			captured.addr = curl[3]
+		} else if curl[3] != captured.addr {
+			t.Fatalf("the capture's %s called %s, its other calls %s", entry.Path, curl[3], captured.addr)
+		}
+		captured.calls = append(captured.calls, capturedProbeCall{
+			name:    name,
+			request: curl[1] + " " + curl[4],
+			body:    shellQuoted.ReplaceAllString(curl[2], "$1"),
+			answer:  readCapturedAnswer(t, dir+name+".http"),
+			lines:   capturedFixture(t, dir+name+".lines"),
+		})
+	}
+	if len(captured.calls) == 0 {
+		t.Fatal("the capture's manifest names no call of the probe's control")
+	}
+	// Before is still empty, so output is every call's lines.
+	before, ok := bytes.CutSuffix(capturedFixture(t, dir+"processes/probe-obs/stdout"), captured.output(0, len(captured.calls)))
+	if !ok {
+		t.Fatal("the .lines of the capture's calls are not the probe's standard output from its first call on")
+	}
+	captured.before = before
+	return captured
+}
+
+// probeReplay is a probe control that replays captured calls: it takes each request only as the
+// next captured call made it, writes that call's lines to lines, as the probe wrote them while the
+// call ran and after, and answers the probe's captured answer. A request out of the capture's order
+// fails the test, and ends a wait for the replay's calls.
+type probeReplay struct {
+	server *httptest.Server
+
+	mu      sync.Mutex
+	calls   []capturedProbeCall
+	next    int
+	refused string
+}
+
+func newProbeReplay(t *testing.T, lines io.Writer, calls []capturedProbeCall) *probeReplay {
+	t.Helper()
+	r := &probeReplay{calls: calls}
+	r.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		body, _ := io.ReadAll(req.Body)
+		request := strings.TrimSpace(req.Method + " " + req.URL.RequestURI() + " " + string(body))
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if r.next == len(r.calls) || request != r.calls[r.next].what() {
+			r.refused = request
+			t.Errorf("the probe's control took %s, which is not the capture's next call", request)
+			http.Error(w, "not captured", http.StatusTeapot)
+			return
+		}
+		call := r.calls[r.next]
+		r.next++
+		if lines != nil {
+			_, _ = lines.Write(call.lines)
+		}
+		if call.answer.contentType != "" {
+			w.Header().Set("Content-Type", call.answer.contentType)
+		}
+		w.WriteHeader(call.answer.status)
+		_, _ = w.Write(call.answer.body)
+	}))
+	t.Cleanup(r.server.Close)
+	return r
+}
+
+// await waits until the replay has answered n calls, and fails the test once it has refused one.
+func (r *probeReplay) await(t *testing.T, what string, n int) {
+	t.Helper()
+	refused := testwait.Until(t, what, func() (string, bool) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		return r.refused, r.next >= n || r.refused != ""
+	})
+	if refused != "" {
+		t.Fatalf("%s: the replay refused %s", what, refused)
+	}
+}
+
+// control is a client of the replay, its calls stamped on clk.
+func (r *probeReplay) control(clk clock.Clock) *ProbeControlClient {
+	return NewProbeControlClient(strings.TrimPrefix(r.server.URL, "http://"), clk)
+}
+
+// capturedClientCall is the client's call that makes the captured call: each route and body the
+// capture sent is one method of ProbeControlClient. It answers the clock a clock call read.
+func capturedClientCall(t *testing.T, call capturedProbeCall) func(context.Context, *ProbeControlClient) (*ProbeClock, ProbeControlCall, error) {
+	t.Helper()
+	var body struct {
+		Advance *string    `json:"advance"`
+		Set     *time.Time `json:"set"`
+		Paused  *bool      `json:"paused"`
+		Paths   []string   `json:"paths"`
+		Path    string     `json:"path"`
+		Age     string     `json:"age"`
+		Claim   *bool      `json:"claim"`
+	}
+	if call.body != "" {
+		if err := json.Unmarshal([]byte(call.body), &body); err != nil {
+			t.Fatalf("the capture's %s sent %s: %v", call.name, call.body, err)
+		}
+	}
+	duration := func(text string) time.Duration {
+		d, err := time.ParseDuration(text)
+		if err != nil {
+			t.Fatalf("the capture's %s sent %s: %v", call.name, call.body, err)
+		}
+		return d
+	}
+	read := func(do func(context.Context, *ProbeControlClient) (ProbeClock, ProbeControlCall, error)) func(context.Context, *ProbeControlClient) (*ProbeClock, ProbeControlCall, error) {
+		return func(ctx context.Context, c *ProbeControlClient) (*ProbeClock, ProbeControlCall, error) {
+			got, made, err := do(ctx, c)
+			if err != nil {
+				return nil, made, err
+			}
+			return &got, made, nil
+		}
+	}
+	other := func(do func(context.Context, *ProbeControlClient) (ProbeControlCall, error)) func(context.Context, *ProbeControlClient) (*ProbeClock, ProbeControlCall, error) {
+		return func(ctx context.Context, c *ProbeControlClient) (*ProbeClock, ProbeControlCall, error) {
+			made, err := do(ctx, c)
+			return nil, made, err
+		}
+	}
+	switch {
+	case call.request == "GET /test/clock" && call.body == "":
+		return read(func(ctx context.Context, c *ProbeControlClient) (ProbeClock, ProbeControlCall, error) {
+			return c.ReadClock(ctx)
+		})
+	case call.request == "POST /test/clock" && body.Advance != nil:
+		d := duration(*body.Advance)
+		return read(func(ctx context.Context, c *ProbeControlClient) (ProbeClock, ProbeControlCall, error) {
+			return c.AdvanceClock(ctx, d)
+		})
+	case call.request == "POST /test/clock" && body.Set != nil:
+		return read(func(ctx context.Context, c *ProbeControlClient) (ProbeClock, ProbeControlCall, error) {
+			return c.SetClock(ctx, *body.Set)
+		})
+	case call.request == "POST /test/sends" && body.Paused != nil:
+		return other(func(ctx context.Context, c *ProbeControlClient) (ProbeControlCall, error) {
+			return c.PauseSends(ctx, *body.Paused)
+		})
+	case call.request == "POST /test/holds" && body.Paths != nil:
+		return other(func(ctx context.Context, c *ProbeControlClient) (ProbeControlCall, error) {
+			return c.HoldPaths(ctx, body.Paths...)
+		})
+	case call.request == "POST /test/holds/release" && body.Paths != nil:
+		return other(func(ctx context.Context, c *ProbeControlClient) (ProbeControlCall, error) {
+			return c.ReleasePaths(ctx, body.Paths...)
+		})
+	case call.request == "POST /test/holds/next" && body.Path != "":
+		age := duration(body.Age)
+		return other(func(ctx context.Context, c *ProbeControlClient) (ProbeControlCall, error) {
+			return c.HoldNextReceipt(ctx, body.Path, age)
+		})
+	case call.request == "POST /test/role" && body.Claim != nil:
+		return other(func(ctx context.Context, c *ProbeControlClient) (ProbeControlCall, error) {
+			return c.ClaimRole(ctx, *body.Claim)
+		})
+	}
+	t.Fatalf("the capture's %s made %s, which no method of the probe's control client makes", call.name, call.what())
+	return nil
+}
+
+// probeLineEvents are the events of the probe's standard output (cmd/envoy-probe/README.md,
+// "Standard output").
+var probeLineEvents = []string{"listening", "ready", "send", "receipt", "overdue", "duplicate", "held", "foreign"}
+
+// TestTheProbeControlClientReadsEachCapturedAnswer replays the head capture's calls of the probe's
+// control (probe-control/, the probe's observation build at the harness commit): the client makes
+// each call with the capture's request and body, at the control address the probe's listening
+// line names, and reads the probe's answer as the capture holds it; ProbeLines reads each line the
+// call caused whole; and each call answered otherwise fails as a probe answering so fails it. The
+// normal build, started with the control's setting, names no control and exits 2.
+func TestTheProbeControlClientReadsEachCapturedAnswer(t *testing.T) {
+	t.Parallel()
+	captured := readCapturedProbe(t)
+
+	t.Run("each captured answer", func(t *testing.T) {
+		t.Parallel()
+		ctx := testwait.Context(t)
+		clk := clocktest.New(probeTestBase)
+		lines := NewProbeLines(clk)
+		if _, err := lines.Write(captured.before); err != nil {
+			t.Fatal(err)
+		}
+		listening, err := lines.Await(ctx, 0, "listening line of the control", func(l ProbeLine) bool { return l.Event == "listening" && l.Server == "control" })
+		if err != nil || listening.Addr != captured.addr {
+			t.Fatalf("the probe named its control at %+v (%v), the capture called %s", listening, err, captured.addr)
+		}
+		// The plan's capture holds a call of each route and each kind of move and hold.
+		for _, kind := range []string{
+			`GET /test/clock`, `POST /test/clock {"advance":`, `POST /test/clock {"set":`,
+			`POST /test/sends {"paused":true}`, `POST /test/sends {"paused":false}`,
+			`POST /test/holds {"paths":["direct"]}`, `POST /test/holds/release {"paths":["direct"]}`,
+			`POST /test/holds {"paths":["direct","role"]}`, `POST /test/holds/release {"paths":["direct","role"]}`,
+			`POST /test/holds/next {"path":"direct","age":"58s"}`, `POST /test/role {"claim":false}`, `POST /test/role {"claim":true}`,
+		} {
+			if !slices.ContainsFunc(captured.calls, func(c capturedProbeCall) bool { return strings.HasPrefix(c.what(), kind) }) {
+				t.Errorf("the capture made no call %s of the probe's control", kind)
+			}
+		}
+		control := newProbeReplay(t, lines, captured.calls).control(clk)
+		var first, last *ProbeClock
+		for _, call := range captured.calls {
+			mark := lines.Mark()
+			read, made, err := capturedClientCall(t, call)(ctx, control)
+			if got := strings.TrimSpace(made.Method + " " + made.Route + " " + string(made.Body)); got != call.what() || made.Status != call.answer.status {
+				t.Fatalf("%s: the client recorded %s answered %d, the capture %s answered %d", call.name, got, made.Status, call.what(), call.answer.status)
+			}
+			switch call.answer.status {
+			case http.StatusOK:
+				var want ProbeClock
+				if err := json.Unmarshal(call.answer.body, &want); err != nil {
+					t.Fatalf("%s: the captured clock %s: %v", call.name, call.answer.body, err)
+				}
+				if err != nil || read == nil || !read.Now.Equal(want.Now) || !slices.EqualFunc(read.Armed, want.Armed, time.Time.Equal) {
+					t.Fatalf("%s: the client read %+v (%v), the captured answer %s", call.name, read, err, call.answer.body)
+				}
+				if !slices.IsSortedFunc(read.Armed, time.Time.Compare) || last != nil && read.Now.Before(last.Now) {
+					t.Fatalf("%s: the clock %+v after %+v is not earliest first and never back", call.name, read, last)
+				}
+				if first == nil {
+					first = read
+				}
+				last = read
+			case http.StatusNoContent:
+				if err != nil || read != nil || made.Error != nil || made.Answer != "" {
+					t.Fatalf("%s: the client read %+v and %+v (%v) of a 204", call.name, read, made, err)
+				}
+			default:
+				var refused *ProbeControlError
+				if !errors.As(err, &refused) || errors.Is(err, ErrNoProbeControl) || refused.Call.Answer != strings.TrimSpace(string(call.answer.body)) ||
+					made.Error == nil || *made.Error != err.Error() || read != nil {
+					t.Fatalf("%s: the client read %+v and %v of the probe's refusal %d %s", call.name, made, err, call.answer.status, call.answer.body)
+				}
+			}
+			got := lines.All()[mark.Index:]
+			raws := strings.Split(strings.TrimSuffix(string(call.lines), "\n"), "\n")
+			if len(call.lines) == 0 {
+				raws = nil
+			}
+			if len(got) != len(raws) {
+				t.Fatalf("%s: ProbeLines read %d lines of the %d the call caused", call.name, len(got), len(raws))
+			}
+			for i, raw := range raws {
+				var want, back map[string]any
+				encoded, err := json.Marshal(got[i])
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := errors.Join(json.Unmarshal([]byte(raw), &want), json.Unmarshal(encoded, &back)); err != nil {
+					t.Fatalf("%s: %v", call.name, err)
+				}
+				delete(back, "read_at")
+				if !reflect.DeepEqual(back, want) || !slices.Contains(probeLineEvents, got[i].Event) || !got[i].ReadAt.Equal(probeTestBase) {
+					t.Fatalf("%s: ProbeLines read %s as %s", call.name, raw, encoded)
+				}
+			}
+		}
+		// The first clock the capture read arms the probe's first send as the pacer's start reads
+		// it, the last deadline past the overdue scan a second on, and the first sends are sent at it.
+		sends := slices.DeleteFunc(lines.All(), func(l ProbeLine) bool { return l.Event != "send" })
+		if first == nil || len(first.Armed) == 0 || !first.Armed[len(first.Armed)-1].After(first.Now.Add(probeOverdueScan)) ||
+			len(sends) == 0 || sends[0].SentAt == nil || !sends[0].SentAt.Equal(first.Armed[len(first.Armed)-1]) {
+			t.Fatalf("the capture's first clock %+v arms no first send its first send line %+v was sent at", first, sends)
+		}
+	})
+
+	// Each call answered otherwise fails as a probe answering so fails it: a 404, as the normal
+	// build's mux answers every /test/ route, is no control; a 502 with the listener's answer, as
+	// the probe answers a role release or claim the listener refused, is the control's refusal; a
+	// clock answer with no clock, or cut short, reads no clock; and a 200 where the route answers
+	// 204 is no success of that route.
+	const listenerAnswer = `{"error":"listener unavailable"}`
+	for _, change := range []struct {
+		what   string
+		answer func(capturedAnswer) (capturedAnswer, bool)
+		failed func(error) bool
+	}{
+		{
+			what: "a 404",
+			answer: func(capturedAnswer) (capturedAnswer, bool) {
+				return capturedAnswer{status: http.StatusNotFound, body: []byte("404 page not found\n")}, true
+			},
+			failed: func(err error) bool { return errors.Is(err, ErrNoProbeControl) },
+		},
+		{
+			what: "a 502 with the listener's answer",
+			answer: func(capturedAnswer) (capturedAnswer, bool) {
+				return capturedAnswer{status: http.StatusBadGateway, contentType: "application/json", body: []byte(listenerAnswer)}, true
+			},
+			failed: func(err error) bool {
+				var refused *ProbeControlError
+				return errors.As(err, &refused) && refused.Call.Status == http.StatusBadGateway && refused.Call.Answer == listenerAnswer && !errors.Is(err, ErrNoProbeControl)
+			},
+		},
+		{
+			what: "a clock answer with no clock",
+			answer: func(a capturedAnswer) (capturedAnswer, bool) {
+				a.body = []byte(`{"armed":[]}`)
+				return a, a.status == http.StatusOK
+			},
+			failed: func(err error) bool { return strings.Contains(err.Error(), "no clock") },
+		},
+		{
+			what: "a clock answer cut short",
+			answer: func(a capturedAnswer) (capturedAnswer, bool) {
+				a.body = a.body[:len(a.body)/2]
+				return a, a.status == http.StatusOK
+			},
+			failed: func(err error) bool { return strings.Contains(err.Error(), "no clock") },
+		},
+		{
+			what: "a 200 where the route answers 204",
+			answer: func(a capturedAnswer) (capturedAnswer, bool) {
+				return capturedAnswer{status: http.StatusOK, contentType: "application/json", body: []byte(`{"now":"2026-12-12T09:00:00Z","armed":[]}`)}, a.status == http.StatusNoContent
+			},
+			failed: func(err error) bool {
+				var refused *ProbeControlError
+				return errors.As(err, &refused) && refused.Call.Status == http.StatusOK
+			},
+		},
+	} {
+		t.Run(change.what, func(t *testing.T) {
+			t.Parallel()
+			var calls []capturedProbeCall
+			for _, call := range captured.calls {
+				if answer, ok := change.answer(call.answer); ok {
+					call.answer = answer
+					calls = append(calls, call)
+				}
+			}
+			if len(calls) == 0 {
+				t.Fatalf("the capture holds no answer to change to %s", change.what)
+			}
+			control := newProbeReplay(t, nil, calls).control(clocktest.New(probeTestBase))
+			for _, call := range calls {
+				read, made, err := capturedClientCall(t, call)(testwait.Context(t), control)
+				if err == nil || !change.failed(err) || read != nil || made.Error == nil || *made.Error != err.Error() || made.Status != call.answer.status {
+					t.Errorf("%s answered %s: the client read %+v and %+v (%v)", call.name, change.what, read, made, err)
+				}
+			}
+		})
+	}
+
+	// The normal build refuses the control's setting at its start: it exits 2 having written no
+	// line, so it names no control to call, and its standard error names the setting.
+	t.Run("the normal build", func(t *testing.T) {
+		t.Parallel()
+		const dir = headCapture + "/probe-control/processes/probe-normal/"
+		var process struct {
+			Env []string `json:"env"`
+		}
+		var exit struct {
+			Signal     *string `json:"signal"`
+			WaitStatus int     `json:"wait_status"`
+		}
+		if err := errors.Join(json.Unmarshal(capturedFixture(t, dir+"process.json"), &process), json.Unmarshal(capturedFixture(t, dir+"exit.json"), &exit)); err != nil {
+			t.Fatal(err)
+		}
+		lines := NewProbeLines(clocktest.New(probeTestBase))
+		if _, err := lines.Write(capturedFixture(t, dir+"stdout")); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.ContainsFunc(process.Env, func(v string) bool { return strings.HasPrefix(v, probe.ControlAddrSetting+"=") }) {
+			t.Fatalf("the capture started the normal build with %q, not %s", process.Env, probe.ControlAddrSetting)
+		}
+		if exit.Signal != nil || exit.WaitStatus != 2 || len(lines.All()) != 0 || !strings.Contains(string(capturedFixture(t, dir+"stderr")), probe.ControlAddrSetting) {
+			t.Fatalf("the normal build ended %+v with lines %+v, want exit 2, no line, and its standard error naming %s", exit, lines.All(), probe.ControlAddrSetting)
+		}
+	})
 }

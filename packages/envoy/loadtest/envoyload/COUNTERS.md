@@ -1040,7 +1040,8 @@ The paced probe's first process is the generation the run started before its rul
 Each process's control client (`ProbeControlClient`) calls its generation's control address, and its lines follow its generation's spooled standard output.
 So a run of P4 and P5 names three generations of the probe, the first and one for each restart.
 
-`TestEachProbeStopIsTimedToItsPhase` holds P1 to P5 on the captured lines, and P4 on a fake of the run's probe control; `TestTheProbeControlClientReadsEachCapturedAnswer` reads `probe-control/`; `TestThePacedProbeClockFollowsTheWallClock` runs on real processes.
+`TestEachProbeStopIsTimedToItsPhase` holds P1 to P5 on lines it writes, P4 also on a fake of the run's probe control, and P1, P2, P3 and P5's hold of a receipt to 58 s also on the head capture's lines and answers (`probe-control/`), each captured call replayed in the capture's order; the capture kills no probe and has no Prometheus, so P4, P5's restart and P5's `lastScrape` are on the test's own.
+`TestTheProbeControlClientReadsEachCapturedAnswer` reads each answer of `probe-control/` with the lines its call caused, fails each changed answer as its call would fail, and reads the normal build's refusal of `ENVOY_PROBE_CONTROL_ADDR`; `TestThePacedProbeClockFollowsTheWallClock` runs on real processes.
 The stops are the live alert controls of `h-v-probe`: each makes its alert fire, and normal delivery makes none.
 The probe's receipts, hand-over receipts, open receipts and moves compare as H10 says.
 
