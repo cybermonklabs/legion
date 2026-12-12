@@ -6,4 +6,4 @@ body: |-
   filters. The other filters and all six alarms, their metrics and their actions are unchanged.
 time: 2026-12-09T22:06:13Z
 custom:
-  Issue: pr8534
+  Issue: pr9276
