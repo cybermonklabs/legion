@@ -867,7 +867,10 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 									t.Errorf("%s's every-word name scan supplies %.0f rows to its depth+1 limit, want %.0f visible names:\n%s",
 										reader.login, node.Rows, want, explaintest.Outline(t, plan))
 								}
-							case node.Relation == "search_items" && node.Type == "Tid Scan":
+							// A candidate's score read from its text (alias candidate_text) is the score's
+							// fallback, not the title branch: TestBM25RestrictedSearchScoresEveryCandidateFromText
+							// judges it.
+							case node.Relation == "search_items" && node.Type == "Tid Scan" && node.Alias != "candidate_text":
 								ctidLoops += node.Loops
 								ctidRows += node.Loops * node.Rows
 							case node.Index == searchBM25KindNameIndex("issue"):
@@ -1184,7 +1187,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 							t.Errorf("%s's every-word name scan supplies %.0f rows to its depth+1 limit, want %.0f visible names:\n%s",
 								reader.login, node.Rows, want, explaintest.Outline(t, plan))
 						}
-					case node.Relation == "search_items" && node.Type == "Tid Scan":
+					case node.Relation == "search_items" && node.Type == "Tid Scan" && node.Alias != "candidate_text":
 						ctidLoops += node.Loops
 					case node.Index == searchBM25KindNameIndex("issue"):
 						rankedLoops += node.Loops
