@@ -27,6 +27,10 @@ pilot_restriction_start=
 pilot_restriction_applied=
 pilot_restoration_start=
 pilot_restoration_end=
+pilot_capture_only=false
+if [ "${GITHUB_EVENT_NAME:-}/${GITHUB_REF:-}" = workflow_dispatch/refs/heads/scratch/infra-8856-control-observation-9a365d08 ]; then
+  pilot_capture_only=true
+fi
 
 pilot_snapshot() {
   local phase=$1 failed=0
@@ -98,6 +102,17 @@ pilot_recorded_identity() {
     sleep 0.01
   done
   return 1
+}
+
+pilot_start_collector() {
+  local identity_file=$1
+  shift
+  pilot_launch_starting=true
+  sh -c "$record_pid_sh" record-pid "$identity_file" "$@" &
+  pilot_collector_pid=$!
+  pilot_collector_identity=$(pilot_recorded_identity "$identity_file" "$pilot_collector_pid")
+  pilot_launch_starting=false
+  if [ -n "$pilot_pending_signal" ]; then pilot_signal "$pilot_pending_signal" "$pilot_pending_status"; fi
 }
 
 pilot_server_command() {
@@ -203,6 +218,14 @@ pilot_exit() {
   fi
   # Reap the native client and establish server command termination before restoration.
   pilot_stop_test || cleanup=1
+  if [ "$pilot_capture_only" = true ]; then
+    # No snapshot, restore, canary judge or ownership verdict runs on this path.
+    # Cleanup facts cannot change a native success/failure/cancellation status.
+    pilot_stop_collector || cleanup=1
+    python3 .github/scripts/pi-control-observation.py finalize --out "$out" \
+      --status "$status" --cleanup-status "$cleanup" || :
+    exit "$status"
+  fi
   pilot_cleanup_canaries || cleanup=1
   pilot_stop_collector || cleanup=1
   # Restore before retention, even when shutdown or another cleanup failed.
@@ -234,6 +257,7 @@ trap 'pilot_signal TERM 143' TERM
 pilot_prepare() {
   local tool source_head try warm_status=0
   local -a warm startup_args=() missing_sources=()
+  if [ "$pilot_capture_only" = true ]; then pilot_capture_prepare; return; fi
   [ "$JOB/$UNIT/$LEG/$COMMAND" = pi-envoy/pi-envoy/1/test ]
   printf '%s\n' "$SERVICES_JSON" >"$pilot_proof/job-services.json"
   jq -e '. == null or (type == "object" and length == 0)' "$pilot_proof/job-services.json" >/dev/null
@@ -290,13 +314,8 @@ pilot_prepare() {
   python3 .github/scripts/pi-ownership-diagnostics.py bind --out "$out" --state "$pilot_diagnostic_state" \
     --execution-root "$execution_root" || :
   pilot_server_command before
-  pilot_launch_starting=true
-  sh -c "$record_pid_sh" record-pid "$pilot_proof/collector.identity" \
-    python3 .github/scripts/pi-ownership-receipts.py collect-docker --image "$pilot_canary_image" --out "$pilot_proof" &
-  pilot_collector_pid=$!
-  pilot_collector_identity=$(pilot_recorded_identity "$pilot_proof/collector.identity" "$pilot_collector_pid")
-  pilot_launch_starting=false
-  if [ -n "$pilot_pending_signal" ]; then pilot_signal "$pilot_pending_signal" "$pilot_pending_status"; fi
+  pilot_start_collector "$pilot_proof/collector.identity" \
+    python3 .github/scripts/pi-ownership-receipts.py collect-docker --image "$pilot_canary_image" --out "$pilot_proof"
   for (( try = 0; try < 100; try++ )); do
     [ ! -f "$pilot_proof/docker-collector.ready" ] || break
     incarnation_pid "$pilot_collector_identity" >/dev/null
@@ -344,6 +363,7 @@ pilot_enter() {
 
 pilot_wait() {
   local status=0 proof_status=0 identity current
+  if [ "$pilot_capture_only" = true ]; then pilot_capture_wait; return; fi
   pilot_test_identity=$(pilot_recorded_identity "$pilot_proof/test-client.identity" "$pilot_test_pid")
   pilot_launch_starting=false
   if [ -n "$pilot_pending_signal" ]; then pilot_signal "$pilot_pending_signal" "$pilot_pending_status"; fi
@@ -374,4 +394,58 @@ pilot_wait() {
   pilot_finished=true
   [ "$status" -eq 0 ] || return "$status"
   return "$proof_status"
+}
+
+# Capture-only preparation reuses the native option expansion and same-server
+# barrier. All command/aquery/environment metadata stays in private OUT.
+pilot_capture_prepare() {
+  local warm_status=0 execution_root tool try
+  local -a warm startup_args=()
+  [ "$JOB/$UNIT/$LEG/$COMMAND" = pi-envoy/pi-envoy/1/test ]
+  python3 .github/scripts/pi-ownership-receipts.py require-pidfd --out "$pilot_proof"
+  for tool in "${startup[@]}"; do startup_args+=("--startup=$tool"); done
+  python3 .github/scripts/pi-ownership-pilot.py prepare-argv --out "$out/preparation" \
+    "${startup_args[@]}" -- "${flags[@]}"
+  mapfile -d '' -t warm <"$out/preparation/prebuild.options.nul"
+  "$PI_OWNERSHIP_REAL_BAZEL" "${startup[@]}" build --config=ci "${warm[@]}" \
+    >"$out/preparation/prebuild.log" 2>&1 || warm_status=$?
+  printf '%s\n' "$warm_status" >"$out/preparation/prebuild.exit"
+  [ "$warm_status" -eq 0 ] || return "$warm_status"
+  execution_root=$("$PI_OWNERSHIP_REAL_BAZEL" "${startup[@]}" info --config=ci execution_root)
+  python3 .github/scripts/pi-ownership-pilot.py metadata \
+    --workflow "$WORKFLOW_FILE" --out "$out/pre-test" --targets "$out/targets.txt" \
+    --bazel-command "$COMMAND" -- "${flags[@]}"
+  python3 .github/scripts/pi-ownership-diagnostics.py bind --out "$out" \
+    --state "$pilot_diagnostic_state" --execution-root "$execution_root" || :
+  # Use an interruptible wait and the existing descriptor-bound child cleanup.
+  pilot_start_collector "$pilot_proof/capability-probe.identity" \
+    python3 .github/scripts/pi-control-observation.py prepare --out "$out"
+  wait "$pilot_collector_pid" || :
+  pilot_collector_pid=
+  pilot_collector_identity=
+  pilot_server_command before
+  pilot_start_collector "$pilot_proof/collector.identity" \
+    python3 .github/scripts/pi-control-observation.py observe --out "$out" \
+      --server "$pilot_server_identity"
+  # The observer publishes readiness after its bounded event-attach attempt.
+  for (( try = 0; try < 100; try++ )); do
+    [ ! -f "$out/ownership/control-observer.ready" ] || break
+    incarnation_pid "$pilot_collector_identity" >/dev/null || break
+    sleep 0.05
+  done
+}
+
+pilot_capture_wait() {
+  local status=0 barrier=0
+  pilot_test_identity=$(pilot_recorded_identity "$pilot_proof/test-client.identity" "$pilot_test_pid")
+  pilot_launch_starting=false
+  if [ -n "$pilot_pending_signal" ]; then pilot_signal "$pilot_pending_signal" "$pilot_pending_status"; fi
+  wait "$pilot_test_pid" || status=$?
+  printf '%s\n' "$status" >"$pilot_proof/native-bazel.exit"
+  pilot_server_command terminal || barrier=$?
+  pilot_test_pid=
+  pilot_test_identity=
+  pilot_stop_collector || pilot_cleanup_status=1
+  [ "$barrier" -eq 0 ] || pilot_cleanup_status=1
+  return "$status"
 }

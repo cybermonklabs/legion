@@ -98,8 +98,25 @@ jobs:
           unit: pi-envoy
           pilot-job-services: ${{ toJSON(job.services) }}
           pilot-docker-images: ${{ steps.proof-canary.outputs.images }}
+      # Host finalization follows the native action's cancellation diagnostics.
+      # Both finalizer batches are retained before the only capture upload.
+      - name: Export only typed control observations
+        if: always() && fromJSON(inputs.ci-ok-changes || '{}').outputs.pi_envoy_control_observation == 'true'
+        shell: bash
+        env:
+          OUT: ${{ runner.temp }}/bazel-test/pi-envoy-pi-envoy-1
+        run: |
+          python3 .github/scripts/pi-control-observation.py finalize --out "$OUT" || :
+      - name: Keep capture-only typed facts
+        if: always() && fromJSON(inputs.ci-ok-changes || '{}').outputs.pi_envoy_control_observation == 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: pi-envoy-control-observation
+          path: ${{ runner.temp }}/pi-envoy-control-observation-safe
+          if-no-files-found: error
+          retention-days: 7
       - name: Exercise delayed native stop in an isolated auxiliary session
-        if: always() && !cancelled() && fromJSON(inputs.ci-ok-changes || '{}').outputs.pi_envoy_pilot == 'true'
+        if: always() && !cancelled() && fromJSON(inputs.ci-ok-changes || '{}').outputs.pi_envoy_control_observation != 'true' && fromJSON(inputs.ci-ok-changes || '{}').outputs.pi_envoy_pilot == 'true'
         timeout-minutes: 5
         shell: bash
         run: |
@@ -108,7 +125,7 @@ jobs:
             --proof "$RUNNER_TEMP/bazel-test/pi-envoy-pi-envoy-1/ownership" \
             --out "$RUNNER_TEMP/pi-envoy-delayed-stop-control"
       - name: Keep the auxiliary lifecycle control separately
-        if: always() && !cancelled() && fromJSON(inputs.ci-ok-changes || '{}').outputs.pi_envoy_pilot == 'true'
+        if: always() && !cancelled() && fromJSON(inputs.ci-ok-changes || '{}').outputs.pi_envoy_control_observation != 'true' && fromJSON(inputs.ci-ok-changes || '{}').outputs.pi_envoy_pilot == 'true'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: pi-envoy-delayed-stop-control
@@ -120,6 +137,7 @@ jobs:
       # pack target has no tarball, and uploads none. Nothing in CI reads it.
       # why: .github/ci-notes/ci-caches.md#test-result-inputs-and-execution-evidence
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: fromJSON(inputs.ci-ok-changes || '{}').outputs.pi_envoy_control_observation != 'true'
         with:
           name: pi-envoy-pr
           path: ${{ runner.temp }}/bazel-test/pi-envoy-pi-envoy-1/testlogs/packages/pi-envoy/pack/test.outputs/*.tgz

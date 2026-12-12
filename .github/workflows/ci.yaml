@@ -145,8 +145,9 @@ jobs:
       held_back: ${{ steps.select.outputs.held_back }}
       pull_request_legs: ${{ steps.select.outputs.pull_request_legs }}
       ref_is_main: ${{ steps.ref.outputs.is_main }}
-      # The exact diagnostic ref alone suppresses the three native fallback lanes.
+      # The exact diagnostic and control-observation refs suppress the three native fallback lanes.
       pi_envoy_pilot: ${{ steps.scope.outputs.pi_envoy_pilot }}
+      pi_envoy_control_observation: ${{ steps.scope.outputs.pi_envoy_control_observation }}
       pull_request: ${{ github.event_name == 'pull_request' && 'true' || '' }}
       base: ${{ steps.base.outputs.sha }}
     steps:
@@ -168,8 +169,11 @@ jobs:
         run: |
           [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ -n "$TWO_BUILDS_PREVIOUS" ] && t=true || t=
           # Record exact scratch scope even when input validation below fails.
-          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$GITHUB_REF" = refs/heads/scratch/infra-8856-diagnostic-pi-envoy-73360480 ]; then
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && { [ "$GITHUB_REF" = refs/heads/scratch/infra-8856-diagnostic-pi-envoy-73360480 ] || [ "$GITHUB_REF" = refs/heads/scratch/infra-8856-control-observation-9a365d08 ]; }; then
             echo "pi_envoy_pilot=true" >> "$GITHUB_OUTPUT"
+          fi
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$GITHUB_REF" = refs/heads/scratch/infra-8856-control-observation-9a365d08 ]; then
+            echo "pi_envoy_control_observation=true" >> "$GITHUB_OUTPUT"
           fi
           if [ -n "$t" ] && [[ $IS_MAIN == true || $EVERY_JOB == true ]]; then
             echo "::error::two-builds-previous runs the two-build job alone: dispatch a tag or a branch, not main, and without every-job" >&2

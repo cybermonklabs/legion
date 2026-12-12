@@ -25,6 +25,7 @@ RECIPE_COMMIT = "ec9e040e9e617a88dd67e5eb078a9beaf2e9ecf4"
 PREPARATION_MERGE = "cd3e64d25d3440a33f7dfe43e0e90c16ef7dc50f"
 DIAGNOSTIC_BASE = "733604809f3b804441fdc361346696188fd0c4d3"
 DIAGNOSTIC_REF = "refs/heads/scratch/infra-8856-diagnostic-pi-envoy-73360480"
+CONTROL_REF = "refs/heads/scratch/infra-8856-control-observation-9a365d08"
 DIAGNOSTIC_FILES = (
     "BUILD.bazel",
     ".github/scripts/pi-ownership-diagnostics.py",
@@ -62,15 +63,16 @@ def capture():
     spec = importlib.util.spec_from_file_location("pi_pilot_capture", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    module.DEFAULT_EXPECTED = ROOT / "tools/bazelci/testdata/own-servers/own-servers-targets.json"
     module.manifest(module.DEFAULT_EXPECTED)
-    # Adapt only the frozen module's ref locator; its source/manifest bytes stay
-    # frozen. Every entry point below first requires the exact diagnostic ref.
-    module.REF_PREFIX = DIAGNOSTIC_REF
+    # Adapt only the manifest/ref locators, never the frozen module's bytes.
+    # require_pilot below checks either complete source-bound scratch ref.
+    module.REF_PREFIX = CONTROL_REF if os.environ.get("GITHUB_REF") == CONTROL_REF else DIAGNOSTIC_REF
     return module
 
 
 def require_pilot(module):
-    if os.environ.get("GITHUB_REF") != DIAGNOSTIC_REF:
+    if os.environ.get("GITHUB_REF") not in (DIAGNOSTIC_REF, CONTROL_REF):
         raise ValueError("Pi pilot requires its exact source-bound scratch ref")
     if module.require_scratch():
         raise ValueError("Pi pilot requires empty as-pull-request-labels, not []")

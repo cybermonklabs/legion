@@ -83,7 +83,13 @@ def launch(words):
     # persisted environment dump nor another command/selection implementation.
     with tempfile.TemporaryDirectory(prefix="pi-own-", dir=os.environ["RUNNER_TEMP"]) as scratch:
         directory = Path(scratch)
-        native = subprocess.Popen(words, env=dict(os.environ, PI_OWNERSHIP_RENDEZVOUS=scratch))
+        capture_only = (os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch" and
+                        os.environ.get("GITHUB_REF") == "refs/heads/scratch/infra-8856-control-observation-9a365d08")
+        # Native stdout can include argv and arbitrary test diagnostics. The
+        # capture exports typed case observations instead; private BEP stays native.
+        native = subprocess.Popen(words, env=dict(os.environ, PI_OWNERSHIP_RENDEZVOUS=scratch),
+                                  stdout=subprocess.DEVNULL if capture_only else None,
+                                  stderr=subprocess.DEVNULL if capture_only else None)
         native_fd = os.pidfd_open(native.pid, 0)
         hook_fd = None
         forwarded = False

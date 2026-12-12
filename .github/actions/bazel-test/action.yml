@@ -21,7 +21,7 @@ inputs:
     required: false
     default: ""
   unit:
-    description: The configured unit name (after `<caller>/` in .github/ci/configurations.json).
+    description: The configured unit name, which follows the caller and a slash in the from value of a pattern set in .github/ci/configurations.json.
     required: true
   leg:
     description: Which leg of the unit this runner takes, from 1.
@@ -122,7 +122,7 @@ runs:
         fi
         bazel build --config=ci //tools/bazelci/cmd/bazel-cache
         reader="$(bazel info bazel-bin)/tools/bazelci/cmd/bazel-cache/bazel-cache_/bazel-cache"
-        if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$GITHUB_REF" = refs/heads/scratch/infra-8856-diagnostic-pi-envoy-73360480 ] && [ "$JOB/$UNIT/$LEG" = pi-envoy/pi-envoy/1 ]; then
+        if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && { [ "$GITHUB_REF" = refs/heads/scratch/infra-8856-diagnostic-pi-envoy-73360480 ] || [ "$GITHUB_REF" = refs/heads/scratch/infra-8856-control-observation-9a365d08 ]; } && [ "$JOB/$UNIT/$LEG" = pi-envoy/pi-envoy/1 ]; then
           export PI_OWNERSHIP_OUT="$out"
           # Own the pinned Bazel client itself, not bazelisk's forwarding process.
           # Both locator and digest are the actual setup-bazel outputs, not another pin.
@@ -158,7 +158,10 @@ runs:
     # Each target's testlogs directory, found by the test.log the BEP file names for it, so the
     # path holds whatever configuration the unit's flags chose.
     - name: Keep each target's test.xml, test.log and outputs beside the BEP file
-      if: always() && inputs.list-only != 'true'
+      if: >-
+        always() && inputs.list-only != 'true' &&
+        !(fromJSON(inputs.changes || '{}').outputs.pi_envoy_control_observation == 'true' &&
+          inputs.job == 'pi-envoy' && inputs.unit == 'pi-envoy' && inputs.leg == '1')
       shell: bash
       env:
         OUT: ${{ runner.temp }}/bazel-test/${{ inputs.job }}-${{ inputs.unit }}-${{ inputs.leg }}
@@ -194,7 +197,10 @@ runs:
     # test2json -t keeps each test's Elapsed. Use the result's BEP time for package Elapsed and
     # drop conversion-time Time stamps, so go_cpu_record.py still takes its window from CPU rows.
     - name: Keep each Go test target's test2json events
-      if: always() && inputs.list-only != 'true'
+      if: >-
+        always() && inputs.list-only != 'true' &&
+        !(fromJSON(inputs.changes || '{}').outputs.pi_envoy_control_observation == 'true' &&
+          inputs.job == 'pi-envoy' && inputs.unit == 'pi-envoy' && inputs.leg == '1')
       shell: bash
       env:
         OUT: ${{ runner.temp }}/bazel-test/${{ inputs.job }}-${{ inputs.unit }}-${{ inputs.leg }}
@@ -263,7 +269,10 @@ runs:
     # testlogs/.github/, which upload-artifact leaves out by default. The directory holds only the
     # BEP file, the leg's lists of targets and the testlogs directories the step
     # "Keep each target's test.xml, test.log and outputs beside the BEP file" copied there.
-    - if: always() && inputs.list-only != 'true'
+    - if: >-
+        always() && inputs.list-only != 'true' &&
+        !(fromJSON(inputs.changes || '{}').outputs.pi_envoy_control_observation == 'true' &&
+          inputs.job == 'pi-envoy' && inputs.unit == 'pi-envoy' && inputs.leg == '1')
       uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
       with:
         name: bazel-bep-${{ inputs.job }}-${{ inputs.unit }}-${{ inputs.leg }}

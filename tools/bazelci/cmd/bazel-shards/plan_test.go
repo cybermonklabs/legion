@@ -978,3 +978,23 @@ func TestPlanOwnershipPilotRefusesChangedSources(t *testing.T) {
 		})
 	}
 }
+
+func TestControlObservationExactRefAdmission(t *testing.T) {
+	for _, tc := range []struct {
+		event string
+		ref   string
+		want  bool
+	}{
+		{"workflow_dispatch", controlObservationRef, true},
+		{"workflow_dispatch", pilotRef, true},
+		{"push", controlObservationRef, false},
+		{"pull_request", controlObservationRef, false},
+		{"workflow_dispatch", controlObservationRef + "-other", false},
+		{"workflow_dispatch", "refs/heads/main", false},
+		{"workflow_dispatch", "", false},
+	} {
+		if got := ownershipScratchRequested(tc.event, tc.ref); got != tc.want {
+			t.Fatalf("scratch admission (%q, %q)=%v, want %v", tc.event, tc.ref, got, tc.want)
+		}
+	}
+}

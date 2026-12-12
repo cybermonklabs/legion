@@ -1123,6 +1123,9 @@ job_steps_test(
         "//packages/pi-legion:scripts/skill-scenarios/rig.sh",
         "//packages/pi-legion:scripts/skill-scenarios/rig-world.json",
         "//scripts:e2e/stage1-skeleton.sh",
+        # The capture's source identity hashes its manifest and BUILD declaration.
+        "//tools:BUILD.bazel",
+        "//tools:own_servers_manifest",
         "//:.github/workflows/ci-job-pi-envoy.yaml",
     ],
 )

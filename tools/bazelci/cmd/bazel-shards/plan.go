@@ -234,7 +234,7 @@ func runPlan(args []string, stdout, stderr io.Writer, d dependencies) int {
 	}
 	// Scratch-only proof: retain native provenance, then admit in memory before
 	// the normal writer freezes any labels that consumers may list or execute.
-	if err == nil && os.Getenv("GITHUB_EVENT_NAME") == "workflow_dispatch" && os.Getenv("GITHUB_REF") == pilotRef {
+	if err == nil && ownershipScratchRequested(os.Getenv("GITHUB_EVENT_NAME"), os.Getenv("GITHUB_REF")) {
 		if placementErr != nil {
 			err = fmt.Errorf("ownership pilot requires successful native placement: %w", placementErr)
 		} else {
@@ -414,6 +414,11 @@ func callerOutput(caller string) string {
 }
 
 const pilotRef = "refs/heads/scratch/infra-8856-diagnostic-pi-envoy-73360480"
+const controlObservationRef = "refs/heads/scratch/infra-8856-control-observation-9a365d08"
+
+func ownershipScratchRequested(event, ref string) bool {
+	return event == "workflow_dispatch" && (ref == pilotRef || ref == controlObservationRef)
+}
 
 var pilotProofFlags = []string{"--nocache_test_results", "--noremote_accept_cached", "--noremote_upload_local_results", "--remote_download_outputs=all"}
 

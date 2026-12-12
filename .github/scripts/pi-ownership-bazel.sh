@@ -11,7 +11,11 @@ flags=()
 # Install cancellation/restoration before preparation or any restriction.
 # shellcheck source=.github/scripts/pi-ownership-pilot.sh
 source .github/scripts/pi-ownership-pilot.sh
-STARTUP_FLAGS=$(python3 .github/scripts/pi-ownership-pilot.py bind-invocation --out "$out" -- "$@")
+if [ "$pilot_capture_only" = true ]; then
+  STARTUP_FLAGS=$(python3 .github/scripts/pi-control-observation.py bind --out "$out" -- "$@")
+else
+  STARTUP_FLAGS=$(python3 .github/scripts/pi-ownership-pilot.py bind-invocation --out "$out" -- "$@")
+fi
 while [ "$#" -gt 0 ] && [ "$1" != test ]; do
   startup+=("$1")
   shift
@@ -21,7 +25,7 @@ shift 2
 flags=("$@")
 export STARTUP_FLAGS
 pilot_prepare
-pilot_enter
+if [ "$pilot_capture_only" != true ]; then pilot_enter; fi
 # Publish this actual client's PID and kernel start ticks atomically before
 # exec; pidfd-stop additionally verifies it is still this shell's direct child.
 pilot_launch_starting=true
