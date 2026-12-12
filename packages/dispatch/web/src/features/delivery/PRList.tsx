@@ -1,3 +1,4 @@
+import { Button, Tooltip } from "@legion/design";
 import {
   DataTable,
   type DataTableNames,
@@ -136,7 +137,7 @@ type ColumnId =
   | "rework";
 
 /** Every column, in the order the table opens with, at the width the list drew it before the
- *  shared table: each fits its longest usual content at `text-xs`, "deployed
+ *  shared table: each fits its longest usual content at `type-meta`, "deployed
  *  Sep 26, 10:48 PM", "ACME-1028 · No priority", a parent agent's title, and a sortable header's
  *  label with its arrow. Title is the one the table fills its box with (`fillColumn`): never
  *  narrower than its 128 px, it takes whatever the box has over the others, so the columns come
@@ -220,6 +221,22 @@ const PR_NOUN: RowNoun = {
 const NO_GROUPING: GroupingState = [];
 const ONE_PAGE: PaginationState = { pageIndex: 0, pageSize: Number.MAX_SAFE_INTEGER };
 
+/** The registered series roles as CSS references, shared with the canvas's token names. */
+const SERIES_BACKGROUND: { readonly [Token in SeriesToken]: `var(${Token})` } = {
+  "--color-series-1": "var(--color-series-1)",
+  "--color-series-2": "var(--color-series-2)",
+  "--color-series-3": "var(--color-series-3)",
+  "--color-series-4": "var(--color-series-4)",
+  "--color-series-5": "var(--color-series-5)",
+  "--color-series-6": "var(--color-series-6)",
+  "--color-series-7": "var(--color-series-7)",
+  "--color-series-8": "var(--color-series-8)",
+  "--color-series-9": "var(--color-series-9)",
+  "--color-series-10": "var(--color-series-10)",
+  "--color-series-placeholder": "var(--color-series-placeholder)",
+  "--color-series-other": "var(--color-series-other)",
+};
+
 const DEPLOYED_TONE: Record<DeliveryPR["deployed_status"], string> = {
   deployed: successText,
   waiting: inlineWarningText,
@@ -266,9 +283,10 @@ function Deployed({
         label
       ) : (
         // The list's way to a deploy's drill-down, which the chart offers only to a pointer.
-        <button
+        <Button
           aria-label={`Open deploy run #${runId}`}
           className="underline"
+          variant="ghost"
           onClick={(event) => {
             event.stopPropagation();
             onSelectRun(runId);
@@ -276,7 +294,7 @@ function Deployed({
           type="button"
         >
           {label}
-        </button>
+        </Button>
       )}
       {row.deployedMs === undefined ? null : (
         <span className={textSecondaryOnSurface}> {dateTime.format(row.deployedMs)}</span>
@@ -312,15 +330,17 @@ function usePRColumns(inputs: PRCellInputs): ColumnDef<PRListRow>[] {
   return useMemo(() => {
     const renderings: Record<ColumnId, Partial<ColumnDef<PRListRow>>> = {
       color: {
-        cell: ({ row }) => (
-          <span
-            aria-hidden="true"
-            className="block size-2 rounded-full"
-            style={{
-              backgroundColor: `var(${live.current.colorScale.get(colorKeyFor(row.original.pr, live.current.colorBy)) ?? PLACEHOLDER_COLOR})`,
-            }}
-          />
-        ),
+        cell: ({ row }) => {
+          const key = colorKeyFor(row.original.pr, live.current.colorBy);
+          const token = live.current.colorScale.get(key) ?? PLACEHOLDER_COLOR;
+          return (
+            <span
+              aria-hidden="true"
+              className="block size-2 rounded-full"
+              style={{ backgroundColor: SERIES_BACKGROUND[token] }}
+            />
+          );
+        },
       },
       merged: {
         accessorFn: (row) => row.mergedMs,
@@ -328,25 +348,26 @@ function usePRColumns(inputs: PRCellInputs): ColumnDef<PRListRow>[] {
         sortUndefined: "last",
         cell: ({ row }) =>
           row.original.mergedMs === undefined ? null : (
-            <span title={new Date(row.original.mergedMs).toLocaleString()}>
-              {dateTime.format(row.original.mergedMs)}
-            </span>
+            <Tooltip content={new Date(row.original.mergedMs).toLocaleString()}>
+              <span>{dateTime.format(row.original.mergedMs)}</span>
+            </Tooltip>
           ),
       },
       pr: {
         accessorFn: (row) => row.prLabel,
         sortingFn: byText,
         cell: ({ row }) => (
-          <a
-            className={`truncate hover:underline ${linkText}`}
-            href={row.original.pr.url}
-            onClick={(event) => event.stopPropagation()}
-            rel="noreferrer"
-            target="_blank"
-            title={row.original.pr.id}
-          >
-            {row.original.prLabel}
-          </a>
+          <Tooltip content={row.original.pr.id}>
+            <a
+              className={`truncate hover:underline ${linkText}`}
+              href={row.original.pr.url}
+              onClick={(event) => event.stopPropagation()}
+              rel="noreferrer"
+              target="_blank"
+            >
+              {row.original.prLabel}
+            </a>
+          </Tooltip>
         ),
       },
       title: {
@@ -357,9 +378,11 @@ function usePRColumns(inputs: PRCellInputs): ColumnDef<PRListRow>[] {
         // is no control and no stop for the focus; the press goes up to the row's own, which
         // opens the details as a pointer press anywhere on the row does.
         cell: ({ row }) => (
-          <span className="truncate" data-pr-open="" title={row.original.pr.title}>
-            {row.original.pr.title}
-          </span>
+          <Tooltip content={row.original.pr.title}>
+            <span className="truncate" data-pr-open="">
+              {row.original.pr.title}
+            </span>
+          </Tooltip>
         ),
       },
       issue: {
@@ -379,12 +402,13 @@ function usePRColumns(inputs: PRCellInputs): ColumnDef<PRListRow>[] {
         sortingFn: byText,
         sortUndefined: "last",
         cell: ({ row }) => (
-          <span
-            className={`truncate ${row.original.parentAgentSort === undefined ? textMutedOnSurface : ""}`}
-            title={row.original.parentAgentLabel}
-          >
-            {row.original.parentAgentLabel}
-          </span>
+          <Tooltip content={row.original.parentAgentLabel}>
+            <span
+              className={`truncate ${row.original.parentAgentSort === undefined ? textMutedOnSurface : ""}`}
+            >
+              {row.original.parentAgentLabel}
+            </span>
+          </Tooltip>
         ),
       },
       author: {
@@ -416,9 +440,9 @@ function usePRColumns(inputs: PRCellInputs): ColumnDef<PRListRow>[] {
         sortUndefined: "last",
         cell: ({ row }) =>
           row.original.leadTimeMinutes === undefined ? null : (
-            <span className="tabular-nums" title="Merge to production">
-              {formatMinutes(row.original.leadTimeMinutes)}
-            </span>
+            <Tooltip content="Merge to production">
+              <span className="tabular-nums">{formatMinutes(row.original.leadTimeMinutes)}</span>
+            </Tooltip>
           ),
       },
       rework: {
@@ -682,7 +706,7 @@ function PRRow({
     >
       {row.getVisibleCells().map((cell) => (
         <td
-          className={`overflow-hidden border-b px-1.5 py-0 text-xs whitespace-nowrap ${borderDefault} ${selected ? surfaceMutedBg : ""}`}
+          className={`overflow-hidden border-b px-2 py-0 type-meta whitespace-nowrap ${borderDefault} ${selected ? surfaceMutedBg : ""}`}
           key={cell.id}
           style={{ width: cell.column.getSize() }}
         >

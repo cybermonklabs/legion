@@ -1,16 +1,13 @@
-import { useDialog } from "@legion/design/shell/useDialog";
+import { Button, Dialog, DialogPopup } from "@legion/design";
 import { inlineWarningText, textPrimaryOnSurface } from "@legion/design/theme/classes";
 import {
-  borderStrong,
   dangerText,
-  dismissButtonText,
   linkText,
-  surfaceBg,
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "@legion/design/theme/shell-classes";
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useRef } from "react";
+import { type ReactNode, useLayoutEffect, useRef } from "react";
 import { Link } from "react-router-dom";
 import { deliveryRunQuery } from "../../api/queries";
 import type {
@@ -29,7 +26,7 @@ import { issuePriorityLabel, leadTimeMinutes } from "./lib/prList";
 import { storedSessionTitle } from "./lib/sessionTitles";
 import type { TimelineSelection } from "./Timeline";
 
-const sectionLabel = `mt-2 text-xs uppercase ${textMutedOnSurface}`;
+const sectionLabel = `mt-2 type-meta uppercase ${textMutedOnSurface}`;
 
 function fmt(iso: string | null): string {
   return iso === null ? "\u2014" : new Date(iso).toLocaleString();
@@ -72,17 +69,17 @@ function PRDetail({
   }
   return (
     <div className="flex flex-col gap-2">
-      <h3 className={`pr-6 text-lg font-semibold ${textPrimaryOnSurface}`}>
+      <h3 className={`pr-6 type-title font-semibold ${textPrimaryOnSurface}`}>
         {pr.id}{" "}
         {pr.rework ? (
-          <span className={`ml-2 align-middle text-xs ${inlineWarningText}`}>rework</span>
+          <span className={`ml-2 align-middle type-meta ${inlineWarningText}`}>rework</span>
         ) : null}
       </h3>
       <p className={textSecondaryOnSurface}>{pr.title}</p>
       <a className={`${linkText} underline`} href={pr.url} rel="noreferrer" target="_blank">
         Open on GitHub
       </a>
-      <dl className={`grid grid-cols-2 gap-x-4 gap-y-1 text-sm ${textPrimaryOnSurface}`}>
+      <dl className={`grid grid-cols-2 gap-x-4 gap-y-1 type-body ${textPrimaryOnSurface}`}>
         <dt className={textMutedOnSurface}>Author</dt>
         <dd>{pr.author}</dd>
         <dt className={textMutedOnSurface}>Dispatch issue</dt>
@@ -132,12 +129,12 @@ function PRDetail({
         <dd>{leadTimeText(pr)}</dd>
       </dl>
       {pr.partial ? (
-        <p className={`text-sm ${textMutedOnSurface}`}>
+        <p className={`type-body ${textMutedOnSurface}`}>
           Still completing: some fields await the next reconcile pass.
         </p>
       ) : null}
       {pr.unfetchable_reason === null ? null : (
-        <p className={`text-sm ${textMutedOnSurface}`}>
+        <p className={`type-body ${textMutedOnSurface}`}>
           Can no longer be fetched from GitHub: {pr.unfetchable_reason}
         </p>
       )}
@@ -148,14 +145,16 @@ function PRDetail({
 /** Every job of the run, with each result, read once the drill-down opens. */
 function RunJobs({ runId, durations }: { runId: number; durations: boolean }): ReactNode {
   const detail = useQuery(deliveryRunQuery(runId));
-  if (detail.isPending) return <div className={`text-sm ${textMutedOnSurface}`}>Loading…</div>;
+  if (detail.isPending) return <div className={`type-body ${textMutedOnSurface}`}>Loading…</div>;
   if (detail.isError) {
-    return <div className={`text-sm ${textMutedOnSurface}`}>The run's jobs could not be read.</div>;
+    return (
+      <div className={`type-body ${textMutedOnSurface}`}>The run's jobs could not be read.</div>
+    );
   }
   return (detail.data.jobs ?? []).map((job) => {
     const durationMs = jobDurationMs(job);
     return (
-      <div className="flex justify-between gap-2 text-sm" key={job.name}>
+      <div className="flex justify-between gap-2 type-body" key={job.name}>
         <span className={textPrimaryOnSurface}>{job.name}</span>
         <span className={job.conclusion === "failure" ? dangerText : textSecondaryOnSurface}>
           {job.conclusion}
@@ -169,7 +168,7 @@ function RunJobs({ runId, durations }: { runId: number; durations: boolean }): R
 function DeployDetail({ run }: { run: DeliveryRun }): ReactNode {
   return (
     <div className="flex flex-col gap-2">
-      <h3 className={`pr-6 text-lg font-semibold ${textPrimaryOnSurface}`}>
+      <h3 className={`pr-6 type-title font-semibold ${textPrimaryOnSurface}`}>
         Deploy: run #{run.id}
       </h3>
       <a className={`${linkText} underline`} href={run.url} rel="noreferrer" target="_blank">
@@ -178,7 +177,7 @@ function DeployDetail({ run }: { run: DeliveryRun }): ReactNode {
       <div>
         <div className={sectionLabel}>PRs shipped ({(run.prs ?? []).length})</div>
         {(run.prs ?? []).map((pr) => (
-          <div className={`text-sm ${textPrimaryOnSurface}`} key={pr.id}>
+          <div className={`type-body ${textPrimaryOnSurface}`} key={pr.id}>
             {pr.id} {`\u2014 ${pr.title}`}
           </div>
         ))}
@@ -194,7 +193,7 @@ function DeployDetail({ run }: { run: DeliveryRun }): ReactNode {
 function FailureDetail({ run }: { run: DeliveryRun }): ReactNode {
   return (
     <div className="flex flex-col gap-2">
-      <h3 className={`pr-6 text-lg font-semibold ${dangerText}`}>
+      <h3 className={`pr-6 type-title font-semibold ${dangerText}`}>
         Pipeline failure: run #{run.id}
       </h3>
       <a className={`${linkText} underline`} href={run.url} rel="noreferrer" target="_blank">
@@ -203,12 +202,12 @@ function FailureDetail({ run }: { run: DeliveryRun }): ReactNode {
       <div>
         <div className={sectionLabel}>Failed jobs</div>
         {(run.failed_jobs ?? []).map((job) => (
-          <div className={`text-sm ${dangerText}`} key={job.name}>
+          <div className={`type-body ${dangerText}`} key={job.name}>
             {job.name} at {fmt(job.completed_at)}
           </div>
         ))}
         {(run.failed_jobs ?? []).length === 0 && run.production?.conclusion === "failure" ? (
-          <div className={`text-sm ${dangerText}`}>
+          <div className={`type-body ${dangerText}`}>
             the production job at {fmt(run.production.completed_at)}
           </div>
         ) : null}
@@ -222,9 +221,9 @@ function FailureDetail({ run }: { run: DeliveryRun }): ReactNode {
 }
 
 /** The timeline and the list's shared drill-down: a PR, a deploy, or a pipeline failure, in a
- *  full-height panel at the right edge with a close button. It is a dialog (`useDialog`): focus
+ *  full-height panel at the right edge with a close button. It is a foundation Dialog: focus
  *  starts on the close button and stays inside, Escape closes it, and closing hands focus back to
- *  whatever opened it. */
+ *  whatever opened it, a list row itself included. */
 export function DrillDown({
   prs,
   runs,
@@ -244,11 +243,15 @@ export function DrillDown({
   onClose: () => void;
 }): ReactNode {
   const closeButtonRef = useRef<HTMLButtonElement>(null);
-  const dialog = useDialog<HTMLElement>({
-    initialFocusRef: closeButtonRef,
-    onClose,
-    open: selection !== null,
-  });
+  const open = selection !== null;
+  // What had the focus as the drill-down opened. Closing focuses it again itself: the
+  // foundation's own return moves focus from a row, which is no Tab stop, to the row's first link.
+  const opener = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    if (!open) return;
+    const active = document.activeElement;
+    opener.current = active instanceof HTMLElement ? active : null;
+  }, [open]);
   if (selection === null) return null;
 
   let body: ReactNode;
@@ -273,23 +276,36 @@ export function DrillDown({
   }
 
   return (
-    <aside
-      aria-label="Details"
-      aria-modal="true"
-      className={`fixed top-0 right-0 z-30 h-full w-96 max-w-full overflow-y-auto border-l p-4 shadow-xl ${borderStrong} ${surfaceBg}`}
-      ref={dialog.containerRef}
-      role="dialog"
+    <Dialog
+      open
+      onOpenChange={(next) => {
+        if (!next) onClose();
+      }}
+      restoreFocusTo={() => {
+        if (opener.current?.isConnected) opener.current.focus();
+        return false;
+      }}
     >
-      <button
-        aria-label="Close details"
-        className={`float-right ${dismissButtonText}`}
-        onClick={onClose}
-        ref={closeButtonRef}
-        type="button"
+      <DialogPopup
+        aria-label="Details"
+        className="block! w-96 max-w-full overflow-y-auto rounded-none! border-0! border-l! border-border-strong"
+        initialFocus={closeButtonRef}
+        placement="right"
+        render={<aside />}
       >
-        ✕
-      </button>
-      {body}
-    </aside>
+        <Button
+          aria-label="Close details"
+          className="float-right"
+          iconOnly
+          onClick={onClose}
+          ref={closeButtonRef}
+          type="button"
+          variant="ghost"
+        >
+          ✕
+        </Button>
+        {body}
+      </DialogPopup>
+    </Dialog>
   );
 }

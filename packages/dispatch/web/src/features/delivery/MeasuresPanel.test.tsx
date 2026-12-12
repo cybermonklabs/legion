@@ -122,7 +122,8 @@ function card(title: string): HTMLElement {
   return found;
 }
 
-test("the panel shows the six KPI cards, each with its badge, number and target", () => {
+test("the panel shows the six KPI cards, each with its badge, number and target", async () => {
+  const user = userEvent.setup();
   renderPanel(fixtureMeasures);
 
   const grid = screen.getByLabelText("KPI targets");
@@ -161,7 +162,8 @@ test("the panel shows the six KPI cards, each with its badge, number and target"
   expect(p0.getByText("1")).toBeDefined();
   const link = p0.getByRole("link", { name: "ACME-103" });
   expect(link).toHaveAttribute("href", "/issues/ACME-103");
-  expect(link).toHaveAttribute("title", "Production deploy gate flakes");
+  await user.hover(link);
+  expect((await screen.findByRole("tooltip")).textContent).toBe("Production deploy gate flakes");
   expect(p0.getByText(/^no claim or route, as of /)).toBeDefined();
 });
 
@@ -213,7 +215,9 @@ test("with stored flags the change failure rate card shows the upper bound and t
     },
   });
   const cfr = within(card("Change failure rate"));
-  expect(cfr.getByText("40.00%", { selector: "span.text-lg" })).toBeDefined();
+  const confirmed = cfr.getByText("confirmed", { exact: true }).parentElement;
+  if (confirmed === null) throw new Error("the confirmed figure has no containing line");
+  expect(within(confirmed).getByText("40.00%", { selector: "span" })).toBeDefined();
   expect(
     cfr.getByText(
       (_, element) =>
@@ -227,7 +231,8 @@ test("with stored flags the change failure rate card shows the upper bound and t
   expect(cfr.queryByText("Flags arrive with flag confirmation")).not.toBeInTheDocument();
 });
 
-test("more than six unowned P0 issues list six and name the rest", () => {
+test("more than six unowned P0 issues list six and name the rest", async () => {
+  const user = userEvent.setup();
   const unowned = Array.from({ length: 8 }, (_, i) => ({
     key: `ACME-${i + 1}`,
     title: `P0 ${i + 1}`,
@@ -237,7 +242,8 @@ test("more than six unowned P0 issues list six and name the rest", () => {
   expect(p0.getByText("8")).toBeDefined();
   expect(p0.getAllByRole("link")).toHaveLength(6);
   const more = p0.getByText("+2 more");
-  expect(more).toHaveAttribute("title", "ACME-7, ACME-8");
+  await user.hover(more);
+  expect((await screen.findByRole("tooltip")).textContent).toBe("ACME-7, ACME-8");
 });
 
 test("the strip shows the five headline numbers", () => {

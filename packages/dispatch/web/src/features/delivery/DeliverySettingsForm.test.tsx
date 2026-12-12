@@ -827,9 +827,8 @@ test("Save keeps the focus once the save lands and draws the stored record, and 
   }
 });
 
-// Held by `aria-disabled` while its save is out, Save draws as a control that cannot be pressed:
-// its look is the `refused:` variant's (`styles.css`), which covers `aria-disabled` as it covers
-// `disabled`. A `disabled:` look would leave the held Save drawn as one that can be pressed.
+// Held while its save is out, Save cannot be pressed: the foundation Button holds it by
+// `aria-disabled`, never `disabled`, so it keeps its Tab stop.
 test("a Save held while its save is out draws as one that cannot be pressed", async () => {
   const user = userEvent.setup();
   const answer = Promise.withResolvers<DeliverySettings>();
@@ -845,9 +844,6 @@ test("a Save held while its save is out draws as one that cannot be pressed", as
     await afterFrameAndTasks();
     expect(save).toHaveAttribute("aria-disabled", "true");
     expect(save).not.toBeDisabled();
-    expect(save.className.split(/\s+/)).toEqual(
-      expect.arrayContaining(["refused:cursor-not-allowed", "refused:opacity-50"])
-    );
   } finally {
     answer.resolve(record);
     cleanup();

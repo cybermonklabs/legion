@@ -1,3 +1,4 @@
+import { Tooltip } from "@legion/design";
 import { textMutedOnCanvas } from "@legion/design/theme/classes";
 import { dangerText } from "@legion/design/theme/shell-classes";
 import { type ReactNode, useEffect, useState } from "react";
@@ -36,27 +37,27 @@ export function SourceFreshness({
 
   return (
     <section aria-label="Source freshness">
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 type-meta">
         {rows.map((row) => (
           // `min-w-0`: the row's text is one `truncate` line (`white-space: nowrap`), so its
           // min-content width is the whole sentence, and a flex item's automatic minimum size is
           // that width. Without this, a row naming a reconcile error stands at its full length
           // past the column, and a phone, whose layout follows its widest content, widens and
           // scrolls the whole page under the reader rather than clipping it (INFRA-1260).
-          <span
-            className={`flex max-w-[36rem] min-w-0 items-center gap-1 ${row.red ? dangerText : textMutedOnCanvas}`}
-            data-red={row.red}
-            data-source={row.name}
-            key={row.name}
-            title={row.detail}
-          >
+          <Tooltip content={row.detail} key={row.name}>
             <span
-              aria-hidden="true"
-              className={`h-1.5 w-1.5 shrink-0 rounded-full ${row.red ? connectionDotFailed : connectionDotConnected}`}
-            />
-            {/* The page's own line on how fresh a source is. */}
-            <span className="truncate">{row.text}</span>
-          </span>
+              className={`flex max-w-xl min-w-0 items-center gap-1 ${row.red ? dangerText : textMutedOnCanvas}`}
+              data-red={row.red}
+              data-source={row.name}
+            >
+              <span
+                aria-hidden="true"
+                className={`h-1.5 w-1.5 shrink-0 rounded-full ${row.red ? connectionDotFailed : connectionDotConnected}`}
+              />
+              {/* The page's own line on how fresh a source is. */}
+              <span className="truncate">{row.text}</span>
+            </span>
+          </Tooltip>
         ))}
       </div>
       <p className="sr-only" role="status">

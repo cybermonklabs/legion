@@ -1,3 +1,4 @@
+import { Button, Switch } from "@legion/design";
 import { ControlRow } from "@legion/design/components/ControlRow";
 import type { FilterChip } from "@legion/design/components/filter-chips";
 import { ARM_ON_PRESS, useFocusPlace } from "@legion/design/components/focus-place";
@@ -6,7 +7,6 @@ import {
   dragHandleBg,
   textMutedOnCanvas,
   textPrimaryOnSurface,
-  textPrimaryOnSurfaceMuted,
 } from "@legion/design/theme/classes";
 import {
   borderStrong,
@@ -32,7 +32,6 @@ import {
   useAddressUpdate,
   useRepeatableAddressParams,
 } from "../../lib/page-address";
-import { switchOffBg, switchOnBg, switchThumbBg } from "../../theme/classes";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { DeliverySettingsForm } from "./DeliverySettingsForm";
 import { DrillDown } from "./DrillDown";
@@ -261,21 +260,23 @@ function useDeliveryUrlState(): [DeliveryUrlState, (next: DeliveryUrlState) => v
 /** The Timeline | List segmented toggle. */
 function ModeToggle({ mode, onChange }: { mode: Mode; onChange: (mode: Mode) => void }): ReactNode {
   const item = (value: Mode, label: string) => (
-    <button
+    <Button
       aria-pressed={mode === value}
-      className={`h-8 px-3 text-sm font-medium first:rounded-l-md last:rounded-r-md ${
-        mode === value ? `${surfaceMutedBg} ${textPrimaryOnSurfaceMuted}` : textSecondaryOnCanvas
-      }`}
+      className={mode === value ? "bg-surface-hover! font-medium" : undefined}
+      variant="ghost"
       onClick={() => onChange(value)}
       type="button"
     >
       {label}
-    </button>
+    </Button>
   );
   return (
-    <fieldset aria-label="View" className={`mr-4 flex rounded-md border ${borderStrong}`}>
+    <fieldset
+      aria-label="View"
+      className={`mr-4 flex items-center gap-1 rounded-control border p-1 ${borderStrong}`}
+    >
       {item("timeline", "Timeline")}
-      <span aria-hidden="true" className={`w-px ${dragHandleBg}`} />
+      <span aria-hidden="true" className={`w-px self-stretch ${dragHandleBg}`} />
       {item("list", "List")}
     </fieldset>
   );
@@ -290,20 +291,9 @@ function LanesSwitch({
   onChange: (checked: boolean) => void;
 }): ReactNode {
   return (
-    <label className="ml-4 flex cursor-pointer items-center gap-2">
-      <button
-        aria-checked={checked}
-        className={`inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${checked ? switchOnBg : switchOffBg}`}
-        onClick={() => onChange(!checked)}
-        role="switch"
-        type="button"
-      >
-        <span
-          className={`block h-4 w-4 rounded-full shadow-lg transition-transform ${switchThumbBg} ${checked ? "translate-x-4.5" : "translate-x-0.5"}`}
-        />
-      </button>
-      <span className={textPrimaryOnCanvas}>Swimlanes</span>
-    </label>
+    <span className="ml-4">
+      <Switch checked={checked} label="Swimlanes" onCheckedChange={onChange} />
+    </span>
   );
 }
 
@@ -350,7 +340,7 @@ function OwnColourPicker({
       selected={selected}
       size="compact"
       triggerAriaLabel={`Own colour and lane: ${state}`}
-      triggerClassName={`flex items-center rounded border text-sm ${borderStrong} ${surfaceBg} ${textPrimaryOnSurface}`}
+      triggerClassName={`flex items-center rounded-control border type-body ${borderStrong} ${surfaceBg} ${textPrimaryOnSurface}`}
     >
       <span className="truncate">Own colour: {state}</span>
     </MultiSelect>
@@ -374,8 +364,8 @@ const FACETS: { key: FacetKey; label: string }[] = [
   ...COLUMN_FACETS.map((key) => ({ key, label: columnHeader(key) })),
 ];
 
-const facetLabelClass = `mb-1 block text-xs tracking-wide uppercase ${textMutedOnCanvas}`;
-const facetTriggerClass = `flex w-full items-center justify-between rounded border text-left text-xs ${borderStrong} ${surfaceBg} ${textPrimaryOnSurface}`;
+const facetLabelClass = `mb-1 block type-meta tracking-wide uppercase ${textMutedOnCanvas}`;
+const facetTriggerClass = `flex w-full items-center justify-between rounded-control border text-left type-meta ${borderStrong} ${surfaceBg} ${textPrimaryOnSurface}`;
 
 /** One facet's searchable checkbox list: "Any <facet>" until something is picked, each value
  *  with its count, the picked values first and then the rest in the order `values` gives. A
@@ -586,13 +576,14 @@ function DeliveryControls({
                 />
               ))}
               {data === undefined ? null : (
-                <button
-                  className={`text-xs underline ${linkText}`}
+                <Button
+                  className={`type-meta underline ${linkText}`}
+                  variant="ghost"
                   onClick={() => setEditingGroups(true)}
                   type="button"
                 >
                   Edit groups
-                </button>
+                </Button>
               )}
             </>
           ),
@@ -805,7 +796,7 @@ export function DeliveryPage(): ReactNode {
   const windowCounted = answeredWindowRef.current === viewWindow;
   return (
     // From `xl` the page is the window's height and the chart takes what its header leaves, never
-    // less than its own `min-h-[28rem]`. Where the window is too short for both - 1280x800 and
+    // less than its own minimum height. Where the window is too short for both - 1280x800 and
     // 1280x720 - the page scrolls inside this box, rather than spill past the shell, which made
     // the document scroll on past it and took the shell's Navigation off the top of the screen.
     // Firefox makes a box that scrolls and holds controls a Tab stop of its own, which Chromium
@@ -813,7 +804,7 @@ export function DeliveryPage(): ReactNode {
     // list's are the Tab stops that bring each part into view, and the arrow keys scroll the box
     // from any of them.
     <section
-      className="flex flex-col gap-3 xl:h-[calc(100dvh-3rem)] xl:overflow-y-auto"
+      className="flex flex-col gap-3 xl:h-[calc(100dvh-var(--space-6)-var(--space-6))] xl:overflow-y-auto"
       tabIndex={-1}
     >
       {/* biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the focus handler only notes which control of the header took the focus, for the hand-off when a commit takes that control away (`useFocusPlace`), and the capture handlers only arm that hand-off at a press inside the header (`armOnPress`), so the header needs no role of its own. */}
@@ -822,7 +813,7 @@ export function DeliveryPage(): ReactNode {
         {...ARM_ON_PRESS}
         onFocus={noteFocus}
       >
-        <h1 className={`text-xl font-bold ${textPrimaryOnCanvas}`}>Delivery timeline</h1>
+        <h1 className={`type-title font-bold ${textPrimaryOnCanvas}`}>Delivery timeline</h1>
         {notConfigured ? null : (
           <WindowControl
             onChange={(window) => setState({ ...state, window, brush: null })}
@@ -831,18 +822,19 @@ export function DeliveryPage(): ReactNode {
           />
         )}
         {data === undefined ? null : (
-          <div className={`text-xs ${textMutedOnCanvas}`} ref={generatedLine}>
+          <div className={`type-meta ${textMutedOnCanvas}`} ref={generatedLine}>
             Generated {new Date(answeredAt).toLocaleString()} · window{" "}
             {new Date(data.window.from).toLocaleDateString()}–
             {new Date(data.window.to).toLocaleDateString()}
             {state.brush === null ? null : (
-              <button
+              <Button
                 className={`ml-3 underline ${linkText}`}
+                variant="ghost"
                 onClick={() => setState({ ...state, brush: null })}
                 type="button"
               >
                 clear brush window
-              </button>
+              </Button>
             )}
           </div>
         )}
@@ -851,12 +843,12 @@ export function DeliveryPage(): ReactNode {
       {notConfigured ? (
         <section aria-labelledby="delivery-setup-heading" className="max-w-4xl">
           <h2
-            className={`text-base font-semibold ${textPrimaryOnCanvas}`}
+            className={`type-body font-semibold ${textPrimaryOnCanvas}`}
             id="delivery-setup-heading"
           >
             Set up the delivery timeline
           </h2>
-          <p className={`mt-1 text-sm ${textSecondaryOnCanvas}`}>
+          <p className={`mt-1 type-body ${textSecondaryOnCanvas}`}>
             Once set, this page shows the merged pull requests of the authors you name, the
             production deploys that shipped them, and the pipeline failures in between.
           </p>
@@ -886,7 +878,7 @@ export function DeliveryPage(): ReactNode {
           )}
 
           {drawn ? (
-            <div className="flex flex-wrap items-center gap-2 text-sm">
+            <div className="flex flex-wrap items-center gap-2 type-body">
               <ModeToggle
                 mode={state.view.mode}
                 onChange={(mode) => setView({ ...state.view, mode })}
@@ -914,7 +906,7 @@ export function DeliveryPage(): ReactNode {
                   options={COLOR_FACETS}
                   searchLabel="Search color choices"
                   size="compact"
-                  triggerClassName={`rounded border text-left ${surfaceMutedBg} ${borderStrong} ${textPrimaryOnCanvas}`}
+                  triggerClassName={`rounded-control border text-left ${surfaceMutedBg} ${borderStrong} ${textPrimaryOnCanvas}`}
                   value={state.view.colorBy}
                 />
               </div>
@@ -952,7 +944,7 @@ export function DeliveryPage(): ReactNode {
 
           {drawn ? (
             <div className="flex min-h-0 flex-1 flex-col gap-4 xl:flex-row">
-              <div className="flex h-[75dvh] min-h-[28rem] min-w-0 flex-col xl:h-auto xl:flex-1">
+              <div className="flex h-[75dvh] min-h-112 min-w-0 flex-col xl:h-auto xl:flex-1">
                 {state.view.mode === "timeline" ? (
                   <Timeline
                     chosen={chosenAgents}

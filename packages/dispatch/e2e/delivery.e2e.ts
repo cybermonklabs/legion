@@ -243,14 +243,23 @@ test("colour by priority with swimlanes splits the merges into one column per pr
 
   const lanes = page.getByRole("switch", { name: "Swimlanes" });
   await expect(lanes).toHaveAttribute("aria-checked", "false");
-  await expect(page.getByTitle("Merges (2)")).toBeVisible();
+  const lane = (label: string) =>
+    page
+      .getByTestId("delivery-chart")
+      .locator("../..")
+      .getByText(label, { exact: true })
+      .locator("..");
+  await lane("Merges").hover();
+  await expect(page.getByRole("tooltip")).toHaveText("Merges (2)");
   await pickFromList(listTrigger(page, "Color merges by"), "Priority");
   await lanes.click();
 
   await expect(page).toHaveURL(/colorBy=priority/);
   await expect(page).toHaveURL(/lanes=1/);
-  await expect(page.getByTitle("P0 (1)")).toBeVisible();
-  await expect(page.getByTitle("No issue (1)")).toBeVisible();
+  await lane("P0").hover();
+  await expect(page.getByRole("tooltip")).toHaveText("P0 (1)");
+  await lane("No issue").hover();
+  await expect(page.getByRole("tooltip")).toHaveText("No issue (1)");
   await context.close();
 });
 
