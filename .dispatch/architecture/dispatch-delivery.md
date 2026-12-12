@@ -22,4 +22,4 @@ The executor creates fresh owned scratch under a caller-owned parent and a tempo
 The captured source is never modified or deleted; its remotes and credentials are not imported, and there is no network or GitHub fallback.
 Missing commits or blobs return error answers, never a silent clean result.
 `LocalExecutor.Close` stops new calls, waits for in-flight calls and canonical maintenance, then removes only its owned directories, leaving caller-created inputs intact.
-These boundaries alone establish no recorded-week coverage or R24 result.
+These boundaries alone establish neither coverage of a recorded week of pull requests nor a replay result for that week.

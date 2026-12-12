@@ -3,20 +3,28 @@ description: >-
   A step at the end of a CI job of this repository, and the one action that reports a CI job's
   results of the checks of .dispatch/spec. It writes one result to Dispatch for each check whose
   test.job is the job that checkrunjob.JobOf (R5) maps the job's check run to, with the job's own
-  GitHub Actions OIDC token, at the commit Dispatch's results route takes a result of that token
-  for: the head_sha of the job's check run, which on a pull request's run is the pull request's
-  head. With `report`, each check whose runner is go takes its verdict from the job's go test
+  GitHub Actions OIDC token. Ordinary results use the authenticated check run's head_sha, which
+  on a pull request's run is the pull request's head.
+  The standalone deep workflow can instead pass retained manager-API Job records through
+  `job-results`, with `report` and `outcomes` empty.
+  That path reports each Job's checked commit, which may precede the reporting run's head.
+  With `report`, each check whose runner is go takes its verdict from the job's go test
   -json files, as packages/envoy's ci-report plans it; with `outcomes`, each listed check takes the
   verdict of its step's outcome: success gives pass, failure gives fail, and any other outcome
   could_not_run. README.md beside this file says how a job calls it.
 
-  On an event other than pull_request, merge_group, schedule and pull_request_review, on a pull
-  request into another branch than the repository's default branch (the base the event's payload
-  names, .pull_request.base.ref, against its .repository.default_branch, on both pull request
-  events, since GitHub sets GITHUB_BASE_REF on pull_request and pull_request_target alone), whose
-  run tests its head merged into code the default branch does not hold, and in a job the runner
-  gives no token (a fork's pull request, whose secrets are empty too), it prints why as a notice
-  and stops before it reads `config` and before it asks GitHub for a token. Otherwise it masks
+  Ordinary CI accepts only pull_request, merge_group, schedule and pull_request_review.
+  A workflow_dispatch run proceeds only through the narrow Job-record path from the standalone
+  deep workflow on the repository's default branch.
+  Other events, including workflow_dispatch without `job-results`, print a notice and stop
+  before the action reads `config` or asks GitHub for a token.
+  A pull request into another branch, or a job the runner gives no token, also stops there.
+  A fork's pull request gets no token and no secret.
+  On both pull request events, the action compares the payload's .pull_request.base.ref with
+  .repository.default_branch, since GitHub sets GITHUB_BASE_REF on pull_request and
+  pull_request_target alone.
+  A pull request into another branch tests its head merged into code the default branch does not hold.
+  Otherwise it masks
   each string value of `config` and its URL without trailing slashes, then refuses a field the
   run's event needs that is missing or empty, naming the field
   and never its value. Where `report` matches no file, it prints a warning and stops. It asks
@@ -28,8 +36,9 @@ description: >-
   workflow_ref and workflow_sha too,
   reads that check run's name and head_sha from GitHub's API, reads the job's workflow file at
   job_workflow_sha, on pull_request_review the workflow file the run entered through
-  (large-pr-lanes.yaml) at workflow_sha, and the spec files at head_sha through git, fetching a
-  commit the checkout does not hold, and lists the checks of the check run's job with
+  (large-pr-lanes.yaml) at workflow_sha, and reads spec files through git at head_sha for ordinary
+  results or at each Job's checked commit for `job-results`.
+  It fetches a commit the checkout does not hold and lists the checks of the check run's job with
   packages/envoy's spec-check, given that entry file as its --caller-workflow on
   pull_request_review. Where no
   check names the job, it prints why as a notice and stops before it installs Bun or joins the
@@ -58,6 +67,9 @@ inputs:
       `tailnet`, which holds for each of `pull_request`, `merge_group`, `schedule` and
       `pull_request_review` the `client_id` and the `audience` of the tailnet's federated
       identity of a run of that event.
+      A manually dispatched deep Job-record report also requires `tailnet.workflow_dispatch`,
+      with `client_id` and `audience`.
+      Its federated identity must admit the standalone deep workflow on the default branch.
       Each is private, so the action masks every string value of the object before it prints
       anything, and a refused field is named and its value never printed.
     required: true
@@ -65,7 +77,9 @@ inputs:
     description: >-
       The job's `go test -json` files: one or more paths or glob patterns, one a line, each read
       from the checkout when relative, and each file that a pattern matches passed to ci-report as
-      its own report. The action takes `report` or `outcomes`, exactly one. A check of
+      its own report. Ordinary CI passes `report` or `outcomes`, exactly one.
+      The separate `job-results` source requires both to stay empty.
+      A check of
       .dispatch/spec names only a job whose go test lines pass no -v and no -test.v but the
       -test.v=test2json that -json passes itself: under -v, Go's converter turns a line a test
       prints, such as `--- PASS: <name>`, into a pass event of that test, and no reporter can tell
@@ -75,14 +89,18 @@ inputs:
   outcomes:
     description: >-
       One line for each check, `<check id>=<step outcome>`, the outcome GitHub gives the step that
-      ran the check. A check of the job that it does not list gets no result, and a listed id that
+      ran the check. Use it in place of `report`, with `job-results` empty.
+      A check of the job that it does not list gets no result, and a listed id that
       is no check of the job writes nothing.
     default: ''
   job-results:
     description: >-
       A JSON file of retained manager-API Job records and their durable row outcomes, for the
-      standalone formal-models-deep-jobs workflow on the default branch only. The file is one JSON
-      array, and each record in it has Job and Outcome. The checked commit comes only from
+      standalone formal-models-deep-jobs workflow on the default branch only, on schedule or workflow_dispatch.
+      Leave `report` and `outcomes` empty for this separate source.
+      Its checked commits may precede the reporting run's authenticated head, after GitHub proves ancestry.
+      The file is one JSON array, and each record in it has Job and Outcome.
+      The checked commit comes only from
       Job.metadata.annotations["formal-model/commit"]. Outcome.Commit and Outcome.CheckedHead must
       agree with it. No arbitrary commit override is accepted. Each result line the action writes
       to $RUNNER_TEMP/dispatch-results.jsonl for these records carries commit, its batch's checked

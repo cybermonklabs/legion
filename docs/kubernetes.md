@@ -1072,7 +1072,7 @@ its identity is the workflow file at the ref it was read from, and its source re
 A dispatch, also on `main`, that finds the tag keeps it and attests nothing.
 The image therefore carries `main`'s attestation only where a run on `main` built it.
 If another run pushed a non-release commit's tag first, a later run on `main` keeps it without adding `main`'s attestation.
-Agent-infra's legion-pins check refuses a hand pin of that image: pin a release's image, or the image of a later `main` commit whose tag `main`'s own run pushed first.
+The deployment repository's legion-pins check refuses a hand pin of that image: pin a release's image, or the image of a later `main` commit whose tag `main`'s own run pushed first.
 To accept a digest only when a run on `main` built it from commit `<C>`, the commit its `sha-` tag names:
 
 ```bash

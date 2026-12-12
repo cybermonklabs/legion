@@ -3819,7 +3819,9 @@ message gives no result.
 The executor gives the leg's Go steps one absolute trace directory of that leg alone
 (`LEGION_TEST_MODEL_TRACE_CACHE`, passed with `--test_env` and made writable with
 `--sandbox_writable_path`), so the baseline and the faults decode one set of Quint traces.
-The directory holds traces only: `--nocache_test_results` stays, and every comparison runs.
+The directory holds traces only.
+`mergewindow_model_test` inherits the `external` tag from `mergewindow_test`, so Bazel executes every selected comparison on each invocation.
+`model-results.py` also refuses reused test results.
 Every fault requires its unpatched baseline from the same leg.
 Build failure, panic, unavailable model or database, skipped tests and incomplete output detect no fault.
 

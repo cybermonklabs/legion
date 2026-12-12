@@ -16,9 +16,8 @@ ci-caches.yaml fills the Actions caches ci.yaml's jobs restore, so a pull reques
 finds them warm. ci.yaml runs on no push to main: the queue tests every change on the tree it
 lands as, so a run on a push to main would only test that tree again
 (.github/ci-notes/ci.md#why-the-router-runs-on-these-events-and-no-others says it).
-No step of that workflow saves a cache entry any more, and the actions it calls save only in a
-dispatched or a scheduled run, so the caches it restores need a filler of their own, and
-ci-caches.yaml is it.
+With caching enabled, setup-bazel saves its per-job disk cache after a successful same-repository pull request job on a cache miss.
+Its pull-request scope cannot replace ci-caches.yaml's default-branch fill.
 
 Why the filler runs on a push: a run reads the cache scope of its own branch and that of the default
 branch, and only an event that writes the default branch's scope - a push to main among them -
@@ -313,7 +312,7 @@ The envoy job's time limit. Warm, on its newest entry, the listener and natsd bu
 leg (jobs 138290290861, 138290290676). Cold, from an empty module and build cache, the same build:
 61 s and 48 s, the build 37 s and 25 s, before a save of about 0.5 GB (probe run 45375660275, jobs
 138381154486 and 138381153841). The x64 leg with the listing has no measured hosted time. A builds
-Job, infra8482-k4-cache-proof-rskhn, estimated it cold at 167.4 s against the 10-minute limit:
+Job estimated it cold at 167.4 s against the 10-minute limit:
 135.4 s measured, plus 32 s for the hosted setup and save.
 
 ## Why go-envoy-test is filled in a job of its own

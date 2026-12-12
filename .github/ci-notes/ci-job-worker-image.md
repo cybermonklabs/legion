@@ -293,7 +293,7 @@ It keeps the image and attests nothing, so it cannot replace the image the relea
 
 A dispatch on main also keeps an existing tag without attesting it, so the image has main's attestation only where a run on main built it.
 If another run pushed a non-release commit's tag first, a later main run keeps that image without adding main's attestation.
-Agent-infra's legion-pins check refuses a hand pin of that image.
+The deployment repository's legion-pins check refuses a hand pin of that image.
 Pin a release's image, or the image of a later main commit whose tag main's own run pushed first.
 
 `.github/scripts/check-image-trigger-paths.sh` reads the build step's `if:` as a gate, and its PINNED_IMAGE_GATES entry for the term `steps.kept.outputs.digest == ''` gives the argument that admits it.
