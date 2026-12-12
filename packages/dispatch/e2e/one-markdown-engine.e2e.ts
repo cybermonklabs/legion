@@ -67,9 +67,10 @@ test("server-tree first screen precedes parser requests and the first edit loads
   );
   expect(firstScreen, "the server tree's first screen was never marked").toBeDefined();
   for (const request of await parserRequests(page)) {
-    expect(request.startTime, `${request.name} started before the first screen`).toBeGreaterThanOrEqual(
-      firstScreen as number
-    );
+    expect(
+      request.startTime,
+      `${request.name} started before the first screen`
+    ).toBeGreaterThanOrEqual(firstScreen as number);
   }
 
   // The parser that loaded serves the edit: Tab nests the second item under the first.

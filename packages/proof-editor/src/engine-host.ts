@@ -15,8 +15,11 @@
 
 import type { Node as ProseMirrorNode } from "@milkdown/prose/model";
 import { defaultHandlers, type Handle, type Info, type State } from "mdast-util-to-markdown";
+import { type AskBlock, readAskBlocks } from "./ask-block-reader.js";
 import type { BlockSchema } from "./block-schema.js";
 import { type DocumentJSON, documentFromJSON } from "./document-json.js";
+import { countElements, type ElementBudget } from "./element-budget.js";
+import type { EngineReadOptions } from "./engine-read-options.js";
 import { joinSplitReferences } from "./inline-attention.js";
 import {
   createHeadlessProof,
@@ -24,12 +27,9 @@ import {
   type RawHtml,
   type SoftBreaks,
 } from "./lib-headless.js";
-import type { MarkdownParsedSpec } from "./proof-schema.js";
-import { type AskBlock, readAskBlocks } from "./ask-block-reader.js";
-import { countElements, type ElementBudget } from "./element-budget.js";
-import type { EngineReadOptions } from "./engine-read-options.js";
-import { closeUnchecked, type ParserStackLike, readRefusal } from "./server-checks.js";
 import { TYPED_BLOCK_OPENING } from "./paragraph-lines.js";
+import type { MarkdownParsedSpec } from "./proof-schema.js";
+import { closeUnchecked, type ParserStackLike, readRefusal } from "./server-checks.js";
 import { closingFenceOf, markdownSource, openingLineOf } from "./typed-block-drawing.js";
 
 /** What the host throws to end a syntax-only read once the remark steps have left their tree. */
@@ -94,7 +94,13 @@ export type EngineAnswer =
     }
   | { readonly markdown: string; readonly blocks: BlockSpan[] }
   | Record<string, never>
-  | { readonly refusal: { readonly message: string; readonly line?: number; readonly kind?: string } }
+  | {
+      readonly refusal: {
+        readonly message: string;
+        readonly line?: number;
+        readonly kind?: string;
+      };
+    }
   | { readonly error: { readonly message: string; readonly stack: string } };
 
 export interface EngineHost {

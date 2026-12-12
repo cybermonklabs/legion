@@ -105,10 +105,7 @@ export async function buildDisplay(): Promise<MarkdownDisplay> {
   };
 }
 
-export function buildEngine(
-  proof: HeadlessProofEditor,
-  display: MarkdownDisplay
-): MarkdownEngine {
+export function buildEngine(proof: HeadlessProofEditor, display: MarkdownDisplay): MarkdownEngine {
   return {
     ...display,
     schema: proof.schema,

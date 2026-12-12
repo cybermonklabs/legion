@@ -77,11 +77,8 @@ import { textareaListKey } from "../conversation/textarea-list-tab";
 import type { SessionSends } from "../conversation/useSessionSends";
 import { placeInView } from "../doc/readers-place";
 import { AgentName } from "../refs/AgentName";
-import {
-  useWarmMarkdownEngineAfterPaint,
-  warmMarkdownRenderer,
-} from "../refs/markdown-engine";
 import { MarkdownBody } from "../refs/MarkdownBody";
+import { useWarmMarkdownEngineAfterPaint, warmMarkdownRenderer } from "../refs/markdown-engine";
 import { DeletedBody, EditedMark } from "../refs/PostMarks";
 import type { PostDeletion } from "../refs/post-marks";
 import { ErrorBoundary } from "../shell/ErrorBoundary";

@@ -270,8 +270,10 @@ test("a live read draws what the read-only read draws and keeps the server's att
   const unknown = ":::nothing{}\ntext\n:::\n";
   const [live, readOnly] = (["live", "readOnly"] as const).map(
     (typedBlocks) =>
-      answered(host.call({ op: "read", markdown: unknown, policy: { ...strict, typedBlocks } }), "doc")
-        .doc
+      answered(
+        host.call({ op: "read", markdown: unknown, policy: { ...strict, typedBlocks } }),
+        "doc"
+      ).doc
   );
   expect(live).toEqual(readOnly);
 });

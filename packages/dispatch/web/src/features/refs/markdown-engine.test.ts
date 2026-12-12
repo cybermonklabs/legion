@@ -46,10 +46,12 @@ test("a server tree draws with display-only operations, while a missing tree loa
     "**not the server's words**",
     {
       type: "doc",
-      content: [{
-        type: "paragraph",
-        content: [{ type: "text", text: "Server words", marks: [{ type: "strong" }] }],
-      }],
+      content: [
+        {
+          type: "paragraph",
+          content: [{ type: "text", text: "Server words", marks: [{ type: "strong" }] }],
+        },
+      ],
     },
     "space",
     "refuse",

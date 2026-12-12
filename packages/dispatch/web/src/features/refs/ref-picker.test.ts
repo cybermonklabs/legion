@@ -400,7 +400,9 @@ test("an insertion replaces the trigger through the caret and keeps the text aft
   const caret = "see #CO".length;
   const trigger = readTrigger(text.slice(0, caret));
   if (trigger === undefined) throw new Error("the trigger reads nothing");
-  const insertion = inserted(insertionFor(row("issue", "Fix", "dispatch://CORE-1"), trigger, caret));
+  const insertion = inserted(
+    insertionFor(row("issue", "Fix", "dispatch://CORE-1"), trigger, caret)
+  );
 
   expect(insertion).toEqual({
     end: 7,

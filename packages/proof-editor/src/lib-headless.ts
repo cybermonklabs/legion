@@ -26,9 +26,9 @@ import { dispatchMarkHandler } from "./dispatch-marks.js";
 import { type BlockIdGenerator, mintBlockId, withBlockIds } from "./editor/schema/block-ids";
 import { withoutLeafMarks } from "./editor/schema/leaf-marks";
 import { nonInterruptingSublistJoin } from "./empty-list-paragraph.js";
+import { applyEngineReadOptions, type EngineReadOptions } from "./engine-read-options.js";
 import { hardBreakHandlers } from "./hard-break-before-html.js";
 import { attentionHandlers } from "./inline-attention.js";
-import { applyEngineReadOptions, type EngineReadOptions } from "./engine-read-options.js";
 import type { RawHtml, SoftBreaks } from "./markdown-policies.js";
 import { proofMarkHandler } from "./proof-mark-writer.js";
 import { createProofSchema, type MarkdownParsedSpec } from "./proof-schema.js";
@@ -379,6 +379,12 @@ export async function createHeadlessProof(
   return { schema, parseMarkdown, parseSyntax, serializeMarkdown };
 }
 
+export {
+  type AskBlock,
+  type AskBlockTree,
+  askBlockNodes,
+  readAskBlocks,
+} from "./ask-block-reader.js";
 export type {
   BlockAttributeKind,
   BlockAttributeSchema,
@@ -393,11 +399,5 @@ export {
   isIdentifiedBlock,
   withBlockIds,
 } from "./editor/schema/block-ids";
-export {
-  type AskBlock,
-  type AskBlockTree,
-  askBlockNodes,
-  readAskBlocks,
-} from "./ask-block-reader.js";
 
 export default createHeadlessProof;

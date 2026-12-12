@@ -29,8 +29,8 @@ import type {
 } from "../../api/types";
 import * as markdownEngine from "./markdown-engine";
 import { type MarkdownEngine, warmMarkdownRenderer } from "./markdown-engine";
-import { Unfurl } from "./Unfurl";
 import * as textReferences from "./text-references";
+import { Unfurl } from "./Unfurl";
 import { useTextReferences } from "./useTextReferences";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in

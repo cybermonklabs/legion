@@ -74,7 +74,9 @@ test("every row of the server's head table is cut as the one parser reads its li
   });
   expect(differing).toEqual([]);
   expect(
-    HEAD_ROWS.filter((row) => ENGINE_HEADS[row.name] !== undefined).map((row) => row.name).sort()
+    HEAD_ROWS.filter((row) => ENGINE_HEADS[row.name] !== undefined)
+      .map((row) => row.name)
+      .sort()
   ).toEqual(Object.keys(ENGINE_HEADS).sort());
 });
 

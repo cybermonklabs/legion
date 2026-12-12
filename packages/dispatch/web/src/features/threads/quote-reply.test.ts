@@ -45,7 +45,8 @@ function readBack(quote: string): unknown[] {
   blockquote?.forEach((block) => {
     const marks: string[] = [];
     block.descendants((node) => {
-      for (const mark of node.marks) if (!marks.includes(mark.type.name)) marks.push(mark.type.name);
+      for (const mark of node.marks)
+        if (!marks.includes(mark.type.name)) marks.push(mark.type.name);
       return true;
     });
     blocks.push({ marks, text: block.textContent, type: block.type.name });

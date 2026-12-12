@@ -91,7 +91,8 @@ test("a fenced code block carries its fence lines and their widths, a closing on
 });
 
 test("a container directive carries its fence lines, a closing one where a fence of its own closes it", async () => {
-  const markdown = ':::callout{kind="note"}  \nwords\n:::\n\n::::outer\n:::inner\nx\n:::\n::::\n\n:::open\ny';
+  const markdown =
+    ':::callout{kind="note"}  \nwords\n:::\n\n::::outer\n:::inner\nx\n:::\n::::\n\n:::open\ny';
   const { parseSyntax } = await createHeadlessProof({});
   const directives = nodesOf(parseSyntax(markdown))
     .filter((node) => node.type === "containerDirective")
@@ -175,14 +176,14 @@ test("a parse that mints no id keeps none but the ids its Markdown names", async
 // the text: a name written twice is two attributes, a character reference stands as written, and
 // a quoted value holds its quotes and its spaces.
 test("a container directive carries where its attributes, their names, separators and values stand", async () => {
-  const markdown = ':::ask{#q1 .wide state="a b" answer=x&amp;y state=\'z\' multiple}\nWhich?\n:::';
+  const markdown = ":::ask{#q1 .wide state=\"a b\" answer=x&amp;y state='z' multiple}\nWhich?\n:::";
   const { parseSyntax } = await createHeadlessProof({});
   const [directive] = nodesOf(parseSyntax(markdown)).filter(
     (node) => node.type === "containerDirective"
   );
   const facts = directive?.facts?.directiveAttributes;
   expect(facts === undefined ? undefined : markdown.slice(facts.start, facts.end)).toBe(
-    '{#q1 .wide state="a b" answer=x&amp;y state=\'z\' multiple}'
+    "{#q1 .wide state=\"a b\" answer=x&amp;y state='z' multiple}"
   );
   const at = (span: { start: number; end: number } | undefined) =>
     span === undefined ? undefined : markdown.slice(span.start, span.end);

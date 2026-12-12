@@ -28,7 +28,7 @@
  *   service holds the tree to its rules itself and refuses it in its own words.
  */
 
-import type { Node as ProseMirrorNode, NodeType } from "@milkdown/prose/model";
+import type { NodeType, Node as ProseMirrorNode } from "@milkdown/prose/model";
 import { htmlBlockNames, htmlRawNames } from "micromark-util-html-tag-name";
 import { type BlockSchema, typedBlockRefusal, unsupportedDirectiveReason } from "./block-schema.js";
 import { firstRefusedParagraphLine, TYPED_BLOCK_OPENING } from "./paragraph-lines.js";
@@ -151,13 +151,19 @@ function refuseNesting(tree: BlockNode, source: string): void {
       const at = child.position?.start?.offset;
       if (TEXTBLOCKS[child.type] === true) {
         if (inlineDepth(child) > MAX_INLINE_NESTING) {
-          throw readRefusal(`line ${lineAt(source, at ?? 0)}: text nested past the inline bound`, "inlineNesting");
+          throw readRefusal(
+            `line ${lineAt(source, at ?? 0)}: text nested past the inline bound`,
+            "inlineNesting"
+          );
         }
         if (child.type === "paragraph" && at !== undefined) {
           const text = source.slice(at);
           const opens = text.startsWith(">") ? 1 : LIST_OPENER.test(text) ? 2 : 0;
           if (opens > 0 && blocks + opens > MAX_BLOCK_NESTING) {
-            throw readRefusal(`line ${lineAt(source, at)}: a block opens past the block bound`, "nesting");
+            throw readRefusal(
+              `line ${lineAt(source, at)}: a block opens past the block bound`,
+              "nesting"
+            );
           }
         }
         continue;
@@ -170,7 +176,11 @@ function refuseNesting(tree: BlockNode, source: string): void {
 
 /** A footnote label as the service compares two: its whitespace runs one space, case folded. */
 function labelKey(label: string): string {
-  return label.replace(/[\t\n\r ]+/g, " ").trim().toLowerCase().toUpperCase();
+  return label
+    .replace(/[\t\n\r ]+/g, " ")
+    .trim()
+    .toLowerCase()
+    .toUpperCase();
 }
 
 /**
@@ -185,7 +195,8 @@ function refuseLabelMatches(tree: BlockNode): void {
   const visit = (node: BlockNode): void => {
     for (const child of node.children ?? []) {
       if (child.type === "footnoteDefinition" && child.identifier !== undefined) {
-        if (!definitions.has(child.identifier)) definitions.set(child.identifier, child.label ?? "");
+        if (!definitions.has(child.identifier))
+          definitions.set(child.identifier, child.label ?? "");
       }
       if (child.type === "footnoteReference") references.push(child);
       visit(child);
@@ -233,14 +244,16 @@ export function remarkServerRefusals(checks: ServerChecks, blockSchema: BlockSch
     const unclosed = unclosedTypedBlock(tree, file);
     const definition = firstRefusedTypedDefinition(tree);
     let refusedDefinition = tree;
-    for (const index of definition?.path ?? []) refusedDefinition = refusedDefinition.children![index]!;
+    for (const index of definition?.path ?? [])
+      refusedDefinition = refusedDefinition.children![index]!;
     const visit = (node: BlockNode, inDefinition: boolean): void => {
       for (const [index, child] of (node.children ?? []).entries()) {
         if (paragraph !== undefined && paragraphOffset <= (child.position?.start?.offset ?? -1)) {
           throw new Error(paragraph);
         }
         if (node === tree && unclosed?.index === index) throw new Error(unclosed.reason);
-        if (definition !== undefined && child === refusedDefinition) throw new Error(definition.reason);
+        if (definition !== undefined && child === refusedDefinition)
+          throw new Error(definition.reason);
         if (child.type === "table") {
           const width = child.children?.[0]?.children?.length ?? 0;
           for (const row of child.children?.slice(1) ?? []) {
@@ -265,7 +278,10 @@ export function remarkServerRefusals(checks: ServerChecks, blockSchema: BlockSch
         }
         if (child.type === "definition") {
           const footnoteLike = (child.label ?? "").startsWith("^");
-          throw readRefusal(footnoteLike ? SPACED_FOOTNOTE_REFUSAL : DEFINITION_REFUSAL, "unsupportedBlock");
+          throw readRefusal(
+            footnoteLike ? SPACED_FOOTNOTE_REFUSAL : DEFINITION_REFUSAL,
+            "unsupportedBlock"
+          );
         }
         if (child.type === "footnoteDefinition" && inDefinition) {
           throw readRefusal(NESTED_DEFINITION_REFUSAL, "unsupportedBlock");
@@ -315,8 +331,12 @@ function refuseMisplaced(tree: BlockNode, blockSchema: BlockSchema): void {
   if (parentsOf.size === 0) return;
   const visit = (node: BlockNode): void => {
     for (const child of node.children ?? []) {
-      const parents = child.type === "containerDirective" ? parentsOf.get(child.name ?? "") : undefined;
-      if (parents !== undefined && !(node.type === "containerDirective" && parents.includes(node.name ?? ""))) {
+      const parents =
+        child.type === "containerDirective" ? parentsOf.get(child.name ?? "") : undefined;
+      if (
+        parents !== undefined &&
+        !(node.type === "containerDirective" && parents.includes(node.name ?? ""))
+      ) {
         const id = JSON.stringify(child.attributes?.id ?? "");
         throw new Error(
           `typed block ${JSON.stringify(child.name ?? "")} ${id} stands only at the end of ${parents.map(blockName).join(" or ")}, after that block's own content`

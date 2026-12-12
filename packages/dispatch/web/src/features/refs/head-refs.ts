@@ -218,11 +218,7 @@ function closeCut(
  *  the longest start of its parsed words (a picture: of its caption) that fits within the
  *  characters of `windowed` up to `cut`, its target and title kept. Nothing where no such link
  *  holds the cut, where no word of it fits, or where the head would not read as that link. */
-function closeLink(
-  windowed: string,
-  written: readonly Extent[],
-  cut: number
-): string | undefined {
+function closeLink(windowed: string, written: readonly Extent[], cut: number): string | undefined {
   const link = [...inlineLinks(windowed)]
     .sort((one, other) => linkStart(one) - linkStart(other))
     .find((one) => linkStart(one) < cut && cut < one.close);

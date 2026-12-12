@@ -387,10 +387,7 @@ export function onQuote(name: string, wake: () => void): () => void {
  * after commit, so a composer whose own effect prefills a new reply runs that prefill before the
  * quote lands at its end.
  */
-export function useQuoteIntake(
-  name: string | undefined,
-  receive: (quote: string) => void
-): void {
+export function useQuoteIntake(name: string | undefined, receive: (quote: string) => void): void {
   const intake = useRef(receive);
   intake.current = receive;
   const [, setWake] = useState(0);

@@ -208,7 +208,9 @@ function remarkTypedBlocksPolicy(
     case "strict": {
       const refuse = remarkTypedBlocks(options.blockSchema);
       const drawUnfit =
-        options.serverChecks === undefined ? remarkUnfitTypedBlocks(options.getSchema()) : undefined;
+        options.serverChecks === undefined
+          ? remarkUnfitTypedBlocks(options.getSchema())
+          : undefined;
       return (tree: MdastNode, file: { toString(): string }): void => {
         const unclosed = unclosedTypedBlock(tree, file);
         // Go names the first refusal it meets in document order, a node before its children. It

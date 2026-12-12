@@ -48,7 +48,9 @@ function blockName(node: ProseMirrorNode): string {
     case "code_block":
       return attrs.language ? `code_block ${attrs.language}` : "code_block";
     case "list_item":
-      return typeof attrs.checked === "boolean" ? `list_item checked=${attrs.checked}` : "list_item";
+      return typeof attrs.checked === "boolean"
+        ? `list_item checked=${attrs.checked}`
+        : "list_item";
     default:
       return node.type.name;
   }
@@ -69,7 +71,10 @@ function runsOf(block: ProseMirrorNode): string {
     const names = node.marks.map((mark) =>
       mark.type.name === "link" ? `link ${mark.attrs.href}` : mark.type.name
     );
-    runs += names.reduceRight((text, name) => `[${name}]${text}[/${name.split(" ")[0]}]`, node.text ?? "");
+    runs += names.reduceRight(
+      (text, name) => `[${name}]${text}[/${name.split(" ")[0]}]`,
+      node.text ?? ""
+    );
   });
   return runs;
 }
@@ -127,7 +132,9 @@ test("each paragraph is a block of its own, its line breaks and runs of space on
 
 test("bold, italics and strikethrough keep their marks, outside the spaces at their edges", () => {
   expect(
-    seen("<p><strong>Recommended: Flip.</strong> It is <em>much </em>cheaper, <del>not</del> so.</p>")
+    seen(
+      "<p><strong>Recommended: Flip.</strong> It is <em>much </em>cheaper, <del>not</del> so.</p>"
+    )
   ).toEqual([
     "paragraph: [strong]Recommended: Flip.[/strong] It is [emphasis]much[/emphasis] cheaper, [strike_through]not[/strike_through] so.",
   ]);
@@ -155,9 +162,15 @@ test("a code span holds its text as it reads, whatever backticks it holds", () =
   expect(seen("<p>Run <code>__tests__/*.ts</code> first</p>")).toEqual([
     "paragraph: Run [inlineCode]__tests__/*.ts[/inlineCode] first",
   ]);
-  expect(seen("<p><code>a `b` c</code></p>")).toEqual(["paragraph: [inlineCode]a `b` c[/inlineCode]"]);
-  expect(seen("<p><code>`tick`</code></p>")).toEqual(["paragraph: [inlineCode]`tick`[/inlineCode]"]);
-  expect(seen("<p>press <kbd>q</kbd></p>")).toEqual(["paragraph: press [inlineCode]q[/inlineCode]"]);
+  expect(seen("<p><code>a `b` c</code></p>")).toEqual([
+    "paragraph: [inlineCode]a `b` c[/inlineCode]",
+  ]);
+  expect(seen("<p><code>`tick`</code></p>")).toEqual([
+    "paragraph: [inlineCode]`tick`[/inlineCode]",
+  ]);
+  expect(seen("<p>press <kbd>q</kbd></p>")).toEqual([
+    "paragraph: press [inlineCode]q[/inlineCode]",
+  ]);
 });
 
 test("a code block is one block: its language, and its lines as they are", () => {
@@ -235,7 +248,9 @@ test("each list item is an item of its list, numbered from its place in the list
 
 test("a nested list and an item's later paragraph stay in their item", () => {
   expect(
-    seen("<ul><li><p>outer</p><p>more</p><ul><li><p>inner</p></li></ul></li><li><p>next</p></li></ul>")
+    seen(
+      "<ul><li><p>outer</p><p>more</p><ul><li><p>inner</p></li></ul></li><li><p>next</p></li></ul>"
+    )
   ).toEqual([
     "bullet_list > list_item > paragraph: outer",
     "bullet_list > list_item > paragraph: more",
@@ -246,7 +261,9 @@ test("a nested list and an item's later paragraph stay in their item", () => {
 
 test("a task list item keeps its box", () => {
   expect(
-    seen('<ul><li><input type="checkbox" checked> done</li><li><input type="checkbox"> open</li></ul>')
+    seen(
+      '<ul><li><input type="checkbox" checked> done</li><li><input type="checkbox"> open</li></ul>'
+    )
   ).toEqual([
     "bullet_list > list_item checked=true > paragraph: done",
     "bullet_list > list_item checked=false > paragraph: open",
@@ -393,28 +410,34 @@ test("what the page lays out as a block is a block, whatever element draws it", 
 });
 
 test("text that keeps its own line breaks reads one block a line", () => {
-  expect(
-    seen('<p style="white-space: pre-wrap">first line\nsecond *line*\n\nthird</p>')
-  ).toEqual(["paragraph: first line", "paragraph: second *line*", "paragraph: third"]);
+  expect(seen('<p style="white-space: pre-wrap">first line\nsecond *line*\n\nthird</p>')).toEqual([
+    "paragraph: first line",
+    "paragraph: second *line*",
+    "paragraph: third",
+  ]);
 });
 
 test("the serializer writes the selection's tree, and nothing else writes Markdown", () => {
-  expect(markdownOf("<p><strong>Recommended: Flip.</strong> It is <em>much</em> cheaper.</p>")).toBe(
-    engine().serialize(
-      engine().schema.nodeFromJSON({
-        content: [
-          {
-            content: [
-              { marks: [{ type: "strong" }], text: "Recommended: Flip.", type: "text" },
-              { text: " It is ", type: "text" },
-              { marks: [{ type: "emphasis" }], text: "much", type: "text" },
-              { text: " cheaper.", type: "text" },
-            ],
-            type: "paragraph",
-          },
-        ],
-        type: "doc",
-      })
-    ).replace(/\n+$/u, "")
+  expect(
+    markdownOf("<p><strong>Recommended: Flip.</strong> It is <em>much</em> cheaper.</p>")
+  ).toBe(
+    engine()
+      .serialize(
+        engine().schema.nodeFromJSON({
+          content: [
+            {
+              content: [
+                { marks: [{ type: "strong" }], text: "Recommended: Flip.", type: "text" },
+                { text: " It is ", type: "text" },
+                { marks: [{ type: "emphasis" }], text: "much", type: "text" },
+                { text: " cheaper.", type: "text" },
+              ],
+              type: "paragraph",
+            },
+          ],
+          type: "doc",
+        })
+      )
+      .replace(/\n+$/u, "")
   );
 });

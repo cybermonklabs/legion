@@ -5,8 +5,8 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import type { DisplayTree } from "../../api/types";
-import { textareaListKey } from "../conversation/textarea-list-tab";
 import { useDraftPills } from "../conversation/draft-pills";
+import { textareaListKey } from "../conversation/textarea-list-tab";
 import { useNodeLine } from "../issue-page/node-line";
 import { RowText } from "../issue-page/RowText";
 import * as markdownEngine from "./markdown-engine";
@@ -64,10 +64,17 @@ test("RowText starts no parser load with a server tree and starts one when the t
 test("useNodeLine starts no parser load with a server tree and starts one when the tree is missing", async () => {
   const parser = coldParser();
   const context = providers();
-  const node = { id: "comment", source: undefined, text: "Fallback words", type: "comment" as const };
-  const view = renderHook(({ tree }: { tree: DisplayTree | undefined }) => useNodeLine(
-    { ...node, tree }, { surface: "node-row-first-line" }
-  ), { ...context, initialProps: { tree: TREE as DisplayTree | undefined } });
+  const node = {
+    id: "comment",
+    source: undefined,
+    text: "Fallback words",
+    type: "comment" as const,
+  };
+  const view = renderHook(
+    ({ tree }: { tree: DisplayTree | undefined }) =>
+      useNodeLine({ ...node, tree }, { surface: "node-row-first-line" }),
+    { ...context, initialProps: { tree: TREE as DisplayTree | undefined } }
+  );
   try {
     await waitFor(() => expect(view.result.current.line).toBe("Server words"));
     expect(parser.warm).not.toHaveBeenCalled();
@@ -84,7 +91,8 @@ test("useDraftPills starts no parser load for an empty draft and starts one for 
   const parser = coldParser();
   const context = providers();
   const view = renderHook(({ draft }) => useDraftPills(draft, undefined), {
-    ...context, initialProps: { draft: "" },
+    ...context,
+    initialProps: { draft: "" },
   });
   try {
     expect(parser.warm).not.toHaveBeenCalled();
