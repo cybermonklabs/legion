@@ -258,17 +258,31 @@ var (
 	// InternalError is INTERNAL. It is not named after the code alone: the leak guard's
 	// private-host rule (.github/private-names.toml, private_host_rule) reads a selector of that
 	// name followed by a method call as a host under the internal domain, and refuses the push.
-	InternalError        = both("INTERNAL", http.StatusInternalServerError)
-	InvalidAdvances      = both("INVALID_ADVANCES", http.StatusBadRequest)
-	InvalidAnchor        = both("INVALID_ANCHOR", http.StatusBadRequest)
-	InvalidAnswer        = both("INVALID_ANSWER", http.StatusBadRequest)
-	InvalidArtifact      = both("INVALID_ARTIFACT", http.StatusBadRequest)
-	InvalidAsk           = both("INVALID_ASK", http.StatusBadRequest)
-	InvalidAskBlock      = both("INVALID_ASK_BLOCK", http.StatusBadRequest)
-	InvalidAskState      = both("INVALID_ASK_STATE", http.StatusBadRequest)
-	InvalidAskThread     = both("INVALID_ASK_THREAD", http.StatusBadRequest)
-	InvalidAuthor        = both("INVALID_AUTHOR", http.StatusBadRequest)
-	InvalidBody          = both("INVALID_BODY", http.StatusBadRequest)
+	InternalError    = both("INTERNAL", http.StatusInternalServerError)
+	InvalidAdvances  = both("INVALID_ADVANCES", http.StatusBadRequest)
+	InvalidAnchor    = both("INVALID_ANCHOR", http.StatusBadRequest)
+	InvalidAnswer    = both("INVALID_ANSWER", http.StatusBadRequest)
+	InvalidArtifact  = both("INVALID_ARTIFACT", http.StatusBadRequest)
+	InvalidAsk       = both("INVALID_ASK", http.StatusBadRequest)
+	InvalidAskBlock  = both("INVALID_ASK_BLOCK", http.StatusBadRequest)
+	InvalidAskState  = both("INVALID_ASK_STATE", http.StatusBadRequest)
+	InvalidAskThread = both("INVALID_ASK_THREAD", http.StatusBadRequest)
+	InvalidAuthor    = both("INVALID_AUTHOR", http.StatusBadRequest)
+	InvalidBody      = both("INVALID_BODY", http.StatusBadRequest)
+	// InvalidCICheck is INVALID_CI_CHECK.
+	//
+	// A document write leaves a check block carrying `ci_check` that breaks one of the four rules of a check CI proves (`docs.CICheckRuleIn`), and the message names the block, its `ci_check` and the rule: `check <id> (ci_check "<name>"): <rule>`.
+	// The rules, in the order they are read: `a check proved by CI carries no run`; `ci_check takes when of before_merge`; `a check proved by CI names its negative control`;
+	// and, read in the write's transaction, `this check already holds a recorded result, so it does not become CI's; write a new check block under a new id and delete this one`.
+	// A write that leaves a check block carrying `ci_repo` that breaks one of the two rules of `ci_repo` (`docs`' `ciRepoRule`) is refused the same way, and the message names the block, its `ci_repo` and the rule: `check <id> (ci_repo "<value>"): <rule>`.
+	// Those rules, in the order they are read: `ci_repo names the repository whose CI runs ci_check, so a check carrying ci_repo carries ci_check`;
+	// and `ci_repo names one GitHub repository as owner/repo`, an owner and a name GitHub allows (`refs.SplitGitHubRepo`), so `acme`, `acme/widgets/extra` and `acme/..` each break it.
+	// A block is held to the three rules of `ci_check` that read the block alone, then to the two of `ci_repo`, and last to the recorded result.
+	// Every route that writes a document refuses it - an issue's create, an upload of a document or a version, `POST /edits` and its attribute operations (never wrapped into `INVALID_OP`), and a rebuild from supplied markdown - for each check block the write adds and each one whose `ci_check`, `ci_repo`, `run`, `when` or `negative_control` it changes, compared by block id with the document before the write;
+	// an edit elsewhere in a document never meets another writer's block.
+	// A blank `ci_check` names no run, and a blank `ci_repo` names no repository.
+	// This build creates no `ci_repo`, which block schema version 17 creates, so it holds the rules of `ci_repo` in a document that already holds one.
+	// A browser's edit is never refused: settlement removes the `ci_check` and the `ci_repo` of a block whose `ci_check` breaks a rule, and the `ci_repo` alone of a block whose `ci_repo` breaks one, and posts one `block.invalid` naming the block, the rule as `reason` and `block_type: "check"`.
 	InvalidCICheck       = both("INVALID_CI_CHECK", http.StatusBadRequest)
 	InvalidClosedBefore  = both("INVALID_CLOSED_BEFORE", http.StatusBadRequest)
 	InvalidClosedSince   = both("INVALID_CLOSED_SINCE", http.StatusBadRequest)
@@ -428,6 +442,7 @@ var (
 	SearchCoverageNotFilled        = both("SEARCH_COVERAGE_NOT_FILLED", http.StatusServiceUnavailable)
 	SearchCoverageTimeout          = both("SEARCH_COVERAGE_TIMEOUT", http.StatusServiceUnavailable)
 	SearchBusy                     = both("SEARCH_BUSY", http.StatusServiceUnavailable)
+	SearchItemsNotFilled           = both("SEARCH_ITEMS_NOT_FILLED", http.StatusServiceUnavailable)
 	SearchTimeout                  = both("SEARCH_TIMEOUT", http.StatusServiceUnavailable)
 	SessionGroupIDInput            = both("SESSION_GROUP_ID_INPUT", http.StatusBadRequest)
 	SessionGroupInput              = both("SESSION_GROUP_INPUT", http.StatusBadRequest)
@@ -922,9 +937,9 @@ var (
 	AskHoldsState        = v1Only("ASK_HOLDS_STATE", http.StatusConflict)
 	ConstraintInput      = v1Only("CONSTRAINT_INPUT", http.StatusBadRequest)
 	FindingInput         = v1Only("FINDING_INPUT", http.StatusBadRequest)
-	LensInput            = v1Only("LENS_INPUT", http.StatusBadRequest)
-	LensKindRequired     = v1Only("LENS_KIND_REQUIRED", http.StatusBadRequest)
-	NodeGone             = v1Only("NODE_GONE", http.StatusConflict)
+	LensInput            = both("LENS_INPUT", http.StatusBadRequest)
+	LensKindRequired     = both("LENS_KIND_REQUIRED", http.StatusBadRequest)
+	NodeGone             = both("NODE_GONE", http.StatusConflict)
 	NodeNotProposed      = v1Only("NODE_NOT_PROPOSED", http.StatusConflict)
 	NodeStateNotWritable = v1Only("NODE_STATE_NOT_WRITABLE", http.StatusConflict)
 	PointerInput         = v1Only("POINTER_INPUT", http.StatusBadRequest)

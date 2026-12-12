@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -126,7 +127,10 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		}
 	}
 	input.Project = strings.TrimSpace(input.Project)
-	input.Title = strings.TrimSpace(input.Title)
+	// The title is stored with line feeds alone (pmdoc.LineFeeds), as every text a write stores
+	// is, read so before it is trimmed, so the duplicate check and the near-copy row read the title
+	// the issue stores.
+	input.Title = strings.TrimSpace(pmdoc.LineFeeds(input.Title))
 	parentKey := ""
 	if input.Parent != nil {
 		parentKey = strings.TrimSpace(*input.Parent)
@@ -235,6 +239,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		capExceeded(w, r, "title", length, contracts.IssueTitleMax)
 		return
 	}
+	warnOfALoneCR(r, "labels", input.Labels...)
 	labels, err := normalizeIssueLabels(input.Labels)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -719,8 +724,9 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	if advice != nil && input.Spec != nil && strings.TrimSpace(*input.Spec) != "" {
 		advice.documentBlocks = documentBlocksFor(documentReadBack, markdown)
 	}
-	// The check runs after the write commits. Its result rides the advice even if the advice read fails.
-	suggestions := s.relatedCheck(r.Context(), relatedInput{
+	// The check runs after the write commits, for the caller's own access (relatedCheckOf). Its
+	// result rides the advice even if the advice read fails.
+	suggestions := s.relatedCheckOf(r, relatedInput{
 		project: input.Project,
 		text:    input.Title + "\n" + markdown,
 		title:   input.Title,

@@ -39,11 +39,12 @@ job that built what it publishes, a names job holds the term list no build job m
 build needs the plugin pair legion_build decides, and the attestation, which holds id-token and
 attestations: write, cannot run in the job that ran the Dockerfile.
 
-worker_image_release waits for worker_image_attest because it names the image only once that
-attestation verifies ("What names the worker image on the legion release", below).
+worker_image_release waits for worker_image_attest, then verifies the digest's attestation
+before naming the image ("What names the worker image on the legion release", below).
 
-Every job condition downstream of a skippable job takes one shape: `always() &&
-needs.<job>.result == 'success' && …` before it reads that job's outputs. GitHub gives an `if:`
+Every job condition downstream of a skippable job uses `always()` and explicitly tests the result of every job whose outputs it reads.
+The admitted results depend on the downstream contract; see [What names the worker image on the legion release](#what-names-the-worker-image-on-the-legion-release).
+GitHub gives an `if:`
 that calls no status function an implicit `success()`, false whenever any job upstream through
 `needs`, at any distance, was skipped (actions/runner#491), so a condition reading a build's
 `skip` output without `always()` never decides anything once some plugin job upstream skipped:
@@ -69,19 +70,23 @@ also one of the paths after --.
 The Envoy Oh My Pi plugin. The seed before the first pi-envoy-v* tag is the version line this
 package continues, @sjawhar/pi-legion-envoy, which it was split from: its own name on npm holds
 only a placeholder 0.0.0 until its first publish, so reading it would restart the line at 0.x.
-scripts/pi-plugin-prepack.sh copies this plugin's eleven skills into dist/skills, which every
+scripts/pi-plugin-prepack.sh copies this plugin's skills into dist/skills, which every
 Oh My Pi session loads as the plugin's skills, so a commit there releases whatever its type. Its
-notices generator, the prepack itself and patches/ (the bundle inlines nats.js with
+notices generator, the prepack itself with the module it runs to list the packages a tarball
+bundles whole (scripts/bundled-dependencies.ts), and patches/ (the bundle inlines nats.js with
 patches/nats@2.29.3.patch applied) are shipped build inputs too, so they get the same patch
 release.
 
 ## The Legion plugin's version arguments
 
 The Legion Oh My Pi plugin, seeded as the Envoy one is. scripts/pi-plugin-prepack.sh copies
-this plugin's six skills into dist/skills, which a Legion pane's prompts load, so a commit
-there releases whatever its type. Its notices generator, the prepack itself and patches/ (the
-bundle inlines nats.js through envoy-client, with its patch applied) are shipped build inputs
-too, so they get the same patch release.
+into dist/skills each Legion skill a row of the role skill table names
+(packages/pi-shared/src/role-skills.json), which a Legion pane's prompts load, so a commit
+there releases whatever its type. The community skill packages the tarball
+bundles whole are pinned in packages/pi-legion/package.json. Its notices generator, the prepack
+itself with the module it runs to list those bundled packages (scripts/bundled-dependencies.ts),
+and patches/ (the bundle inlines nats.js through envoy-client, with its patch applied) are
+shipped build inputs too, so they get the same patch release.
 
 ## The Claude plugin's version arguments and the list they come from
 
@@ -89,17 +94,18 @@ The Claude Code plugin, @sjawhar/claude-envoy. Its build runs from
 packages/claude-envoy/scripts/build-inputs.txt, the one statement of what can change this
 plugin's bundles and its generated legion/ plugin, so the paths of `CLAUDE_ENVOY_VERSION_ARGS` are that list's, in this
 order: this package, the workspace packages its bundles inline, pi-legion's agents and all of
-skills/ (scripts/pi-plugin-prepack.sh stages pi-legion's share into legion/skills and this
-package's skills/ links into skills/), the notices generator, the prepack and patches/ (the
-bundles inline nats.js with patches/nats@2.29.3.patch applied). Everything after
-packages/claude-envoy/ is content the plugin ships rather than documentation, so a docs:
+skills/ (scripts/build.ts copies each role's Legion skills into legion/roles/<role>/legion/skills,
+and this package's skills/ links into skills/), the notices generator and patches/ (the bundles
+inline nats.js with patches/nats@2.29.3.patch applied). The community
+skills each role's plugin copies come from the releases this package's manifest pins. Everything
+after packages/claude-envoy/ is content the plugin ships rather than documentation, so a docs:
 commit there still releases: each is a --patch-path. Nothing has been published under this
 name, so --first-npm seeds the line at npm's 0.0.0 and the first release bumps from the whole
 history.
 
 ## The Go legion's version arguments and the command that prints its envoy packages
 
-The Go `legion`. The binary embeds its prompts (internal/prompts/roles and go), so a docs:
+The Go `legion`. The binary embeds its prompts (`internal/prompts/roles`), so a docs:
 commit there still releases. The notices scripts and the target list are runtime inputs of the
 release archives and worker image, so any change to one needs a new tag rather than a CI-only
 rebuild. The envoy packages of `LEGION_VERSION_ARGS` are every package `go list -deps ./cmd/legion` reaches
@@ -121,8 +127,8 @@ and fails naming each package the list misses, with the targets that link it, or
 links any longer. It fails too naming each module file the build reads that no listed path
 covers: the go.mod of each first-party module it links, and go.work. ci.yaml's lint job holds the
 list to what the release builds legion from (.github/scripts/check-legion-release-paths.sh) on
-every change from which Bazel reaches the targets of its go_notices step gate (the lint job's
-`BAZEL_TARGETS` for its go-notices unit), and runs it after the go-notices restore of the module
+every change from which Bazel reaches the targets of its go_notices step gate (the `lint/go-notices`
+pattern set in `.github/ci/configurations.json`), and runs it after the go-notices restore of the module
 cache: it reads the step that
 expands LEGION_VERSION_ARGS as GitHub Actions runs it, the paths release-push.sh parses out of it,
 and the files git reads them as, so it also holds go.work, the release scripts and the target list,
@@ -501,40 +507,53 @@ version and tag are the job's outputs, which worker_image_release names the work
 
 ## What the worker image build is given and what it pushes
 
-The worker image, built from this run's commit with the plugin pair legion_build decided (empty
-off main, where legion_build skips and the Dockerfile links none) and labelled with the legion
-version legion_build decided (`legion_version`; empty when legion_build skips or has nothing to
-release, which leaves the label `sha-<short>`). This first call of worker-image.yaml builds and
-pushes the image's sha- tag only (`skip_attest`): worker_image_attest attests it and
-worker_image_release tags it with that version and names it on the legion release once publish
-released it and that attestation verifies.
+The worker image of this run's commit. This first call of worker-image.yaml builds it with the
+plugin pair legion_build decided (empty off main, where legion_build skips and the Dockerfile
+links none), labels it with the legion version legion_build decided (`legion_version`; empty when
+legion_build skips or has nothing to release, which leaves the label `sha-<short>`) and pushes its
+sha- tag only (`skip_attest`): worker_image_attest attests a digest this call built and pushed,
+and worker_image_release tags it with that version and names it on the legion release once
+publish released it and its attestation verifies. Where the tag already exists, the call keeps
+or replaces its image under the rule in
+.github/ci-notes/ci-job-worker-image.md#why-the-build-keeps-the-image-its-commits-tag-already-names.
 
 ## Why the worker image call declares every scope worker-image.yaml names
 
-No `secrets:`: the called workflow reads only GITHUB_TOKEN, which it receives automatically;
-`inherit` would hand every secret the run can read to a job that runs a
-PR-authored Dockerfile. This job's permissions must cover every scope `.github/workflows/worker-image.yaml#permissions:` blocks declare, even for the `attest` job this call skips: its workflow-level
-block (the build, with actions: read and checks: write for the ci-ok report its build runs
-only on ci.yaml's merge_group call,
-.github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-only) and its `attest` job's (id-token and attestations:
-write, for the image's GitHub attestation).
+No `secrets:`: the called workflow reads the cache secrets only in the Bazel steps of ci.yaml's
+calls, which pass the three cache secrets by name and which this call skips, and otherwise
+reads only GITHUB_TOKEN, which it receives automatically; `inherit` would hand every secret the
+run can read to a job that runs a PR-authored Dockerfile. This job's permissions must cover
+every scope `.github/workflows/worker-image.yaml#permissions:` blocks declare, even for the
+`attest` job this call skips: its workflow-level
+block, which applies to the build (packages: write, actions: read and checks: write for the
+ci-ok report its build receives on ci.yaml's merge-group and daily calls,
+.github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-and-the-daily-full-run, id-token:
+write for the Bazel cache of those calls' Bazel steps,
+.github/ci-notes/ci-caches.md#the-remote-cache, and attestations:
+read for its kept step's read of the image's attestations on a release build), and the block its `attest` job
+declares for itself (id-token and attestations: write, for the image's GitHub attestation).
 worker_image_release needs contents: write for `gh release edit`, which writes the release note.
 It needs packages: write for the legion version tag on ghcr.io.
 
 ## Why the image attestation is a second call of worker-image.yaml
 
 The worker image's GitHub attestation: a second call of worker-image.yaml, whose attest job
-attests the digest worker_image pushed (`attest_digest`; its build job then skips). It stays in
+attests the digest worker_image gave (`attest_digest`; its build job then skips). It stays in
 worker-image.yaml, whose file the consumers' `gh attestation verify --cert-identity` names
 (docs/kubernetes.md, "Pin by digest, never by tag"), and it holds id-token and attestations:
 write, so it cannot run in the job that ran the Dockerfile. It waits on publish so an image
-attested on main never links a plugin version that did not publish: on main it attests only
-when publish's pair_ok says both plugins it links are on npm. That condition is the
-`skip_attest` input rather than this job's `if:`, because check-image-trigger-paths.sh reads
-the `if:` of a job calling worker-image.yaml as an image gate and refuses one that tests another
-job's outputs or the ref. Off main (a workflow_dispatch from a branch) publish skips and the
-image is attested, as a branch dispatch's image always was; on a branch named `Main` or `MAIN`,
-which that `github.ref` comparison takes for main, publish skips and the image is not attested.
+worker_image built is attested on main only once both plugins it links are on npm: on main it
+attests only when publish's pair_ok says so of the pair legion_build decided, which that image
+links. That condition is the `skip_attest` input rather than this job's `if:`, because
+check-image-trigger-paths.sh reads the `if:` of a job calling worker-image.yaml as an image gate
+and refuses one that tests another job's outputs or the ref. Off main (a workflow_dispatch from a
+branch) publish skips and an image this run built and pushed is attested; on a
+branch named `Main` or `MAIN`, which that `github.ref` comparison takes for main, publish skips
+and the image is not attested.
+The call also sets `skip_attest` when worker_image's `kept` output is `true`: it attests nothing when the build call kept an image.
+When the build call kept an image, the attest-only call's build and attest jobs both skip, so the call reports `skipped`.
+worker_image_release admits that result only together with worker_image's `kept=true`, then verifies the kept digest before tagging or naming it.
+The rule is in .github/ci-notes/ci-job-worker-image.md#why-the-build-keeps-the-image-its-commits-tag-already-names.
 
 This call needs the same scopes as worker_image.
 The grant must cover every permissions block in worker-image.yaml, including the build job that this call skips.
@@ -544,7 +563,7 @@ The grant must cover every permissions block in worker-image.yaml, including the
 The image repository the attestation names. worker-image.yaml derives it from
 $GITHUB_REPOSITORY in its build job, which this call skips (attest_digest), and its attest
 job holds id-token and attestations: write, so it runs no script to derive it for itself.
-The build-only call, the worker_image job, reported the repository it pushed to as its `image` output, so
+The build-only call, the worker_image job, reported the pushed or kept image's repository as its `image` output, so
 this call hands that value back: both calls name one image, whatever the repository is
 called.
 
@@ -553,15 +572,17 @@ called.
 Names the worker image on the legion release this run made: tags the image's digest with the
 legion version on ghcr.io, so a version tag still means "released", and writes the digest
 reference into the release notes. It runs when legion released in this run, even when a later
-package in publish failed, and only once worker_image_attest succeeded: its `if:` is on
-`always()`, so a job skipped upstream does not skip it, and it tests the result of each job it
-needs. So a run whose worker_image_attest call fails or is skipped names no version.
+package in publish failed, and only when worker_image succeeded and worker_image_attest either
+succeeded or reported `skipped` together with worker_image's `kept=true`.
+Its `if:` uses `always()`, so a job skipped upstream does not skip it, and tests the allowed results of each job it needs.
+A failed or cancelled worker_image_attest call names no version, even with `kept=true`.
+A skipped call without `kept=true` also names no version.
 
-A successful call is no proof that an attestation exists: under `skip_attest` the call's inner
-attest job skips and attests nothing, and the call's own result need not show it. The job's
-"Verify the image's attestation" step refuses that case too. After the registry login and before
-the steps that tag and name the image, it runs the consumers' `gh attestation verify`
-(docs/kubernetes.md, "Pin by digest, never by tag") over the digest worker_image pushed: the
+An admitted call is no proof that an attestation exists: a `skipped` call admitted with `kept=true`
+ran no attest job, since `skip_attest` skipped it.
+The job's "Verify the image's attestation" step refuses a digest without a passing attestation, whether the call attested nothing because it kept the image or because its plugin pair did not publish.
+After the registry login and before the steps that tag and name the image, it runs the consumers' `gh attestation verify`
+(docs/kubernetes.md, "Pin by digest, never by tag") over the digest worker_image gave: the
 attestation must name worker-image.yaml at `refs/heads/main` as its signer, `refs/heads/main` as
 its source ref and this run's commit as its source digest, from a GitHub-hosted runner. A digest
 with no such attestation fails that step, and the steps after it, which carry no `if:`, do not

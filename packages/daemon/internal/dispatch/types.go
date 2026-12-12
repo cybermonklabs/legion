@@ -23,6 +23,9 @@ type Client interface {
 	// DeliveryRank reads Dispatch's decision for exactly the given line, slot holders and keys of
 	// the line that wait for a slot.
 	DeliveryRank(ctx context.Context, project string, returned, starting, holding, waiting []string) (DeliveryRankAnswer, error)
+	// ForwardMerges reads one pair through Dispatch's conflict worker. A failed or unsupported
+	// remote read is recorded by the caller, not retried as an outbox delivery failure.
+	ForwardMerges(ctx context.Context, repo, base, from, to string) (ForwardMergeAnswer, error)
 	// ParkedLabelled is the project's issues that carry LegionLabel and stand in one of
 	// ParkedStatuses, as Dispatch's listing answers them: the issues among which a person's approval
 	// can queue that person's handover, read with none of an issue's documents, asks or children.
@@ -224,11 +227,15 @@ type StepWrite struct {
 	Model      *string       `json:"model,omitempty"`
 	SetModel   *string       `json:"set_model,omitempty"`
 	Answers    *[]ModelCalls `json:"answers,omitempty"`
-	StartedAt  *time.Time    `json:"started_at,omitempty"`
-	EndedAt    *time.Time    `json:"ended_at,omitempty"`
-	Result     *string       `json:"result,omitempty"`
-	ReturnedTo *int          `json:"returned_to,omitempty"`
-	Report     *string       `json:"report,omitempty"`
+	// Profile is the role profile the launch of the step's agent ran (`legacy` or `rebuilt`),
+	// left out where the end read none. A Dispatch before the field refuses no write over it: it
+	// takes no key it does not know and drops it.
+	Profile    *string    `json:"profile,omitempty"`
+	StartedAt  *time.Time `json:"started_at,omitempty"`
+	EndedAt    *time.Time `json:"ended_at,omitempty"`
+	Result     *string    `json:"result,omitempty"`
+	ReturnedTo *int       `json:"returned_to,omitempty"`
+	Report     *string    `json:"report,omitempty"`
 }
 
 // identity is w's identity fields alone, every field the write may not know left out: the body a

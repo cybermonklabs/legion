@@ -10,18 +10,26 @@ name: CI job envoy-e2e-local
 # (.github/ci-notes/ci.md#two-jobs-that-call-one-file), and both build the same listener and
 # natsd from the go-envoy cache.
 #
-# Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
-# request a change to this file runs these two jobs whole, and envoy-go-build, ci-filters and
-# test run the targets that read every workflow file (//:github_workflows); a change to ci.yaml
-# runs every job whole. A slow suite the lane terms hold back on a pull request, test among
-# them, runs there only under its lane label
-# (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
+# Keeping these steps in a file of their own keeps ci.yaml within its size cap.
+# On pull requests, a workflow edit requests its configured populations whole before measured
+# placement in .github/ci/pull-request-held-back.json holds named slow producers and legs.
+# An edit of ci.yaml requests every eligible configured population before that placement.
+# Merge groups request the full required eligible population; native fallbacks run whole.
+# (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
 #
 # Each job's last step reports ci-ok for its caller: on a merge-group run the job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
 # ci.yaml ends. `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
 on:
   workflow_call:
+    # why: .github/ci-notes/ci-caches.md#the-remote-cache
+    secrets:
+      LEGION_CACHE_BUCKET:
+        required: false
+      LEGION_CACHE_REGION:
+        required: false
+      LEGION_CACHE_WRITER_ROLE:
+        required: false
     inputs:
       job:
         description: >-
@@ -51,16 +59,16 @@ jobs:
     timeout-minutes: 10
     env:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-      BAZEL_UNIT: envoy-e2e-local/envoy-e2e-local
-      BAZEL_TARGETS: >-
-        //packages/envoy/scripts:e2e_local_test
-        //.github/ci/jobs:envoy-e2e-local_steps
+      # The native acceptance step reads the inputs held by this configured population's
+      # step target: e2e-local.sh, its GitHub fixtures, the Go sources it builds, and the
+      # install and Bun sources it imports. The target supplies graph admission, not execution.
+      CONFIGURED_GROUP: envoy-e2e-local/envoy-e2e-local
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # The refusal test and the acceptance run both run in the checkout and import nats from
-      # the node_modules this install writes there.
+      # The acceptance run runs in the checkout and imports nats from the node_modules this
+      # install writes there.
       - uses: ./.github/actions/setup-bun
       - run: bun install --frozen-lockfile --ignore-scripts
       - id: setup-go
@@ -79,26 +87,6 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-{0}-{1}-', runner.os, runner.arch) }}
-      - name: Set up Bazel
-        uses: ./.github/actions/setup-bazel
-        with:
-          job: envoy-e2e-local
-          export-go-env: 'true'
-      # scripts/e2e-local.test.sh drives the driver's refusals, which the acceptance run below
-      # never reaches: an unknown option, --help, and an E2E_NATS_PORT, E2E_PORT or E2E_SESSION_PORT
-      # another process already holds, which the driver uses as given and fails on rather than
-      # replacing it or running against a server it did not start. It needs the bun and go this job
-      # already has, and it runs first because it is seconds (INFRA-250).
-      - name: Refusal test for e2e-local.sh
-        uses: ./.github/actions/bazel-test
-        with:
-          workflow: ${{ job.workflow_file_path }}
-          job: envoy-e2e-local
-          changes: ${{ inputs.ci-ok-changes }}
-          unit: envoy-e2e-local
-      # The acceptance run stays a step: the refusal test's target holds every file it reads
-      # (e2e-local.sh and the Go and Bun sources it builds and imports), so a change that reaches
-      # those starts this job and this step with it.
       - name: Local end-to-end acceptance
         run: bash scripts/e2e-local.sh
         working-directory: packages/envoy
@@ -129,10 +117,7 @@ jobs:
     # 5 minutes. The budget adds 6 minutes for them.
     timeout-minutes: 46
     env:
-      BAZEL_UNIT: envoy-refill/envoy-refill
-      BAZEL_TARGETS: >-
-        //packages/envoy/scripts:e2e_refill
-        //.github/ci/jobs:envoy-refill_steps
+      CONFIGURED_GROUP: envoy-refill/envoy-refill
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -157,6 +142,9 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: envoy-refill
+          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
+          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
+          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
           export-go-env: 'true'
       # Every scenario of the proof (INFRA-261): reread, interrupt (stop and restart),
       # recreate-live (both shapes) and refuse (//packages/envoy/scripts:e2e_refill). The script

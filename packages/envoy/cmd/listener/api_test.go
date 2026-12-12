@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -44,11 +45,11 @@ type fakeStreamInfo struct {
 	err            error
 	stream         string
 	subjectsFilter string
-	calls          int
+	calls          atomic.Int64
 }
 
 func (f *fakeStreamInfo) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
-	f.calls++
+	f.calls.Add(1)
 	f.stream = stream
 	if len(opts) > 0 {
 		if request, ok := opts[0].(*nats.StreamInfoRequest); ok {
@@ -1134,7 +1135,7 @@ func TestTheInterestReaperWhoseSessionCacheTrailsTheBucketKeepsALiveSessionsInte
 
 	sweep, err := observer.registry.Reap(func(sessionID string) (bool, error) {
 		return sessionMayBeLive(clock.Real(), observer.sessions, sessionID)
-	}, 10*time.Minute)
+	}, interestLastWrite(observer.registry), 10*time.Minute)
 	if err != nil || sweep != (store.InterestSweep{Reaped: 1}) {
 		t.Fatalf("Reap = %+v, %v; want only the interest whose session left the bucket deleted", sweep, err)
 	}
@@ -2272,8 +2273,8 @@ func TestSubscribeHandlerWarnsWhenGitHubRepositoryIsUnwired(t *testing.T) {
 	if inspector.stream != "notifications" || inspector.subjectsFilter != "notifications.github.example-org.example-repo.>" {
 		t.Fatalf("stream inspection = stream %q subjects_filter %q", inspector.stream, inspector.subjectsFilter)
 	}
-	if inspector.calls != 1 {
-		t.Fatalf("stream inspector calls = %d, want one per repository", inspector.calls)
+	if inspector.calls.Load() != 1 {
+		t.Fatalf("stream inspector calls = %d, want one per repository", inspector.calls.Load())
 	}
 }
 
@@ -2388,8 +2389,8 @@ func TestUnwiredRepositoryWarningSkipsWildcardRepositorySegment(t *testing.T) {
 	if warning := unwiredRepositoryWarning(context.Background(), deps, "notifications.github.*.example-repo.pr.>", logging.New("test")); warning != "" {
 		t.Fatalf("warning = %q, want no warning for invalid repository segment", warning)
 	}
-	if inspector.calls != 0 {
-		t.Fatalf("stream inspector calls = %d, want zero for invalid repository segment", inspector.calls)
+	if inspector.calls.Load() != 0 {
+		t.Fatalf("stream inspector calls = %d, want zero for invalid repository segment", inspector.calls.Load())
 	}
 }
 
@@ -2400,8 +2401,13 @@ func subscribeWarnings(t *testing.T, state *listenerDeps, topics ...string) []st
 	body := consumerRegistration("ses_subscriber", "e", topics...)
 	recorder := httptest.NewRecorder()
 	subscribeHandler(state, "test-machine", logging.New("test")).ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(body)))
+	return decodeSubscribeWarnings(t, recorder, fmt.Sprintf("subscribe %v", topics))
+}
+
+func decodeSubscribeWarnings(t *testing.T, recorder *httptest.ResponseRecorder, label string) []string {
+	t.Helper()
 	if recorder.Code != http.StatusOK {
-		t.Fatalf("subscribe %v: status %d, body %s", topics, recorder.Code, recorder.Body.String())
+		t.Fatalf("%s: status %d, body %s", label, recorder.Code, recorder.Body.String())
 	}
 	var response struct {
 		Warnings []string `json:"warnings"`
@@ -2526,12 +2532,12 @@ func TestSubscribeHandlerReadsADefaultBranchWorkflowTopicsRepositoryWithoutWarni
 			filter: "notifications.github.example-org.site_io.>",
 		},
 	} {
-		calls := inspector.calls
+		calls := inspector.calls.Load()
 		if got := subscribeWarnings(t, state, tc.topic); len(got) != 0 {
 			t.Errorf("subscribe %s: warnings %q, want none", tc.topic, got)
 		}
-		if inspector.calls != calls+1 || inspector.subjectsFilter != tc.filter {
-			t.Errorf("subscribe %s read the stream %d times, the last for %q; want once, for %q", tc.topic, inspector.calls-calls, inspector.subjectsFilter, tc.filter)
+		if inspector.calls.Load() != calls+1 || inspector.subjectsFilter != tc.filter {
+			t.Errorf("subscribe %s read the stream %d times, the last for %q; want once, for %q", tc.topic, inspector.calls.Load()-calls, inspector.subjectsFilter, tc.filter)
 		}
 	}
 }
@@ -2542,13 +2548,16 @@ func TestSubscribeHandlerReadsADefaultBranchWorkflowTopicsRepositoryWithoutWarni
 // (listenerDeps.clock), and the registration answers 200 with a warning that the wiring could not
 // be verified. The route runs on a fake clock: the lookup is issued with a deadline nats.go reads,
 // the bound is armed at exactly unwiredRepositoryWarningTimeout past the fake's start, and the
-// route answers once the fake moves past it, and not before. The lookup itself ends with the
-// check: once the route has answered, the context the lookup was issued on has ended, so no bound
-// other than the check's keeps the lookup running (a context of the lookup's own, detached from
-// the check's, would). The route has ended that context before it answers, so the read waits on no
-// clock. The deadline the lookup's context reports is, on the fake, the one
-// clock.WithShownDeadline shows, which bounds nothing (a fake keeps its own deadlines to itself),
-// so the row reads the lookup's end rather than how far off its deadline is.
+// route answers once the fake moves past it, and not before. The deps carry a repository warning
+// cache, so the lookup is the cache's shared one (repositoryWarningCache): it runs on a context of
+// its own, detached from the check's so that a registration ending first leaves it running for the
+// others, and bounded on the same route clock at the same bound, unwiredRepositoryWarningTimeout.
+// The one move of the fake past that bound ends both the check's context and the lookup's, and the
+// move returns only once it has ended each, so the lookup's context has ended before the test reads
+// the route's answer: no bound other than unwiredRepositoryWarningTimeout on the route's clock keeps
+// the lookup running, and the read waits on no clock. The deadline the lookup's context reports is,
+// on the fake, the one clock.WithShownDeadline shows, which bounds nothing (a fake keeps its own
+// deadlines to itself), so the row reads the lookup's end rather than how far off its deadline is.
 func TestSubscribeHandlerDoesNotBlockOnUnwiredRepositoryCheck(t *testing.T) {
 	t.Parallel()
 	client := setupPublishTestClient(t)
@@ -2558,13 +2567,14 @@ func TestSubscribeHandlerDoesNotBlockOnUnwiredRepositoryCheck(t *testing.T) {
 	start := time.Now()
 	fake := clocktest.New(start)
 	state := &listenerDeps{
-		client:     client,
-		registry:   registry,
-		sessions:   sessions,
-		clock:      fake,
-		consumers:  setupSessionConsumers(t, client),
-		streamName: "notifications",
-		streamInfo: lookup,
+		client:             client,
+		registry:           registry,
+		sessions:           sessions,
+		clock:              fake,
+		consumers:          setupSessionConsumers(t, client),
+		streamName:         "notifications",
+		streamInfo:         lookup,
+		repositoryWarnings: &repositoryWarningCache{},
 	}
 
 	answered := serveOnItsOwn(subscribeHandler(state, "test-machine", logging.New("test")), httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(`{
@@ -3374,6 +3384,89 @@ func TestMessageHandlersAnswerAMessageNATSCannotTakeWholeWith413(t *testing.T) {
 				t.Fatalf("body = %.300s, want it to name the server's max payload", got)
 			}
 		})
+	}
+}
+
+// A message NATS cannot take whole is refused before either message route asks the bus anything,
+// so its 413 does not depend on what is left of the route's deadline, and costs no bus request.
+// Each oversized message is sent twice. Once its request arrives with its context's deadline
+// already past: both routes take their deadline from the request's own context, so this is the
+// state a route reaches every time when the reading and encoding of a large message on loaded CPUs
+// have spent its budget before the publish. A refusal made by the publish itself answered such a
+// request the bus-unavailable 503, "envoy: the message bus did not answer: context deadline
+// exceeded": nats.go reads a JetStream publish's context before it measures the message, so the
+// bus, never asked, was reported silent. Once with a live deadline, where the refusal made by the
+// publish came only after the route's reads: a send to a live session in consumer delivery probes
+// its connection, and a send to a stopped session that only its known-session record names reads
+// the session bucket. The rows are those two sends and a topic publish. Every request must be 413
+// naming the server's max payload, with no Retry-After, and the connection every bus call of the
+// routes runs on, which sends nothing of its own here (newQuietKnownSessionRig), must send nothing
+// for any of them. The control is the same three with a message within the max payload and a live
+// deadline: each is published, and the same count sees each go out, so a count that could not see
+// a request cannot pass the refusals.
+func TestAMessageNATSCannotTakeWholeIs413BeforeTheBusIsAskedWhateverIsLeftOfTheDeadline(t *testing.T) {
+	t.Parallel()
+	rig := newQuietKnownSessionRig(t)
+	const live, stopped = "ses_413_live", "ses_413_stopped"
+	rig.register(t, live, deliveryModes(nil))
+	rig.register(t, stopped, deliveryModes(nil))
+	rig.stop(t, stopped)
+	rig.awaitNoConsumer(t, stopped)
+	rows := []struct {
+		name string
+		path string
+		body map[string]string
+	}{
+		{"a topic publish", "/v1/messages/publish", map[string]string{"topic": "notifications.team.too-large"}},
+		{"a send to a live session", "/v1/messages/send", map[string]string{"target_session": live}},
+		{"a send to a stopped session", "/v1/messages/send", map[string]string{"target_session": stopped}},
+	}
+	conn := rig.harness.client.Conn
+	// request serves one request through the rig's routes and answers it with how many messages
+	// the listener's connection sent while the route ran.
+	request := func(ctx context.Context, path string, fields map[string]string, message string) (*httptest.ResponseRecorder, uint64) {
+		body := map[string]string{"source": "agent", "message": message}
+		maps.Copy(body, fields)
+		encoded, err := json.Marshal(body)
+		if err != nil {
+			t.Fatalf("marshal request: %v", err)
+		}
+		recorder := httptest.NewRecorder()
+		sentBefore := conn.Stats().OutMsgs
+		rig.mux.ServeHTTP(recorder, httptest.NewRequestWithContext(ctx, http.MethodPost, path, bytes.NewReader(encoded)))
+		return recorder, conn.Stats().OutMsgs - sentBefore
+	}
+
+	spent, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+	oversized := strings.Repeat("m", 2<<20)
+	for _, row := range rows {
+		for _, deadline := range []struct {
+			name string
+			ctx  context.Context
+		}{{"its deadline spent", spent}, {"its deadline live", context.Background()}} {
+			recorder, sent := request(deadline.ctx, row.path, row.body, oversized)
+			if recorder.Code != http.StatusRequestEntityTooLarge || !strings.Contains(recorder.Body.String(), "max payload of 1048576 bytes") {
+				t.Errorf("%s of a message past the max payload, %s: status = %d, want 413 naming the server's max payload; body = %.300s",
+					row.name, deadline.name, recorder.Code, recorder.Body.String())
+			}
+			if retry := recorder.Header().Get("Retry-After"); retry != "" {
+				t.Errorf("%s, %s, carries Retry-After %q: the same message is refused however often it is sent", row.name, deadline.name, retry)
+			}
+			if sent != 0 {
+				t.Errorf("%s of a message past the max payload, %s, sent %d messages on the listener's connection, want none", row.name, deadline.name, sent)
+			}
+		}
+	}
+
+	for _, row := range rows {
+		recorder, sent := request(context.Background(), row.path, row.body, "a message within the max payload")
+		if recorder.Code != http.StatusOK {
+			t.Errorf("control: %s of a message within the max payload: status = %d, want 200; body = %.300s", row.name, recorder.Code, recorder.Body.String())
+		}
+		if sent == 0 {
+			t.Errorf("control: %s was answered %d and the listener's connection counted no message sent, so the count sees nothing", row.name, recorder.Code)
+		}
 	}
 }
 

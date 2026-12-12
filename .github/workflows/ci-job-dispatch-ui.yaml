@@ -5,12 +5,12 @@ name: CI job dispatch-ui
 # `if:` that decides whether this file runs at all. Inside it, each of the two jobs below reads
 # its own unit's presence in the `changes` job's `bazel_units`.
 #
-# Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
-# request a change to this file runs this job whole, and envoy-go-build, ci-filters and test run
-# the targets that read every workflow file (//:github_workflows); a change to ci.yaml runs every
-# job whole. A slow suite the lane terms hold back on a pull request, test among them, runs there
-# only under its lane label
-# (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
+# Keeping these steps in a file of their own keeps ci.yaml within its size cap.
+# On pull requests, a workflow edit requests its configured populations whole before measured
+# placement in .github/ci/pull-request-held-back.json holds named slow producers and legs.
+# An edit of ci.yaml requests every eligible configured population before that placement.
+# Merge groups request the full required eligible population; native fallbacks run whole.
+# (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
 #
 # The file holds two jobs, and both run under ci.yaml's dispatch-ui at once, each on a runner of
 # its own: dispatch-ui runs the proof editor's checks, the dashboard's web lane, its build, its
@@ -24,6 +24,14 @@ name: CI job dispatch-ui
 # ci.yaml ends. `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
 on:
   workflow_call:
+    # why: .github/ci-notes/ci-caches.md#the-remote-cache
+    secrets:
+      LEGION_CACHE_BUCKET:
+        required: false
+      LEGION_CACHE_REGION:
+        required: false
+      LEGION_CACHE_WRITER_ROLE:
+        required: false
     inputs:
       ci-ok-changes:
         description: >-
@@ -35,20 +43,12 @@ on:
 jobs:
   dispatch-ui:
     name: dispatch-ui-share
-    if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-ui']['dispatch-ui'] != null
+    if: github.event_name != 'pull_request' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-ui']['dispatch-ui'] != null
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 17
     env:
       JOB_TIMEOUT_MINUTES: 17 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-      BAZEL_UNIT: dispatch-ui/dispatch-ui
-      BAZEL_TARGETS: >-
-        //packages/proof-editor:typecheck
-        //packages/proof-editor:check_copies
-        //packages/proof-editor:bun_test
-        //packages/dispatch:bun_test
-        //packages/dispatch:bun_test_web_sign_out
-        //packages/dispatch:build
-        //.github/ci/jobs:dispatch-ui_steps
+      CONFIGURED_GROUP: dispatch-ui/dispatch-ui
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -69,10 +69,14 @@ jobs:
       - name: Check the web package's guides and scripts
         run: bun run census:structure --group guidance --group scripts
         working-directory: packages/dispatch
-      - name: Set up Bazel
+      - &setup_bazel
+        name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
           job: dispatch-ui
+          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
+          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
+          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
       # The proof editor's typecheck, its copies' check (`bun run check:copies`) and its tests; the
       # dashboard's web lanes, the second and the third commands of packages/dispatch's `test`
       # script (the third runs web/src/app-sign-out.test.tsx alone under a guard of its own, and the
@@ -111,16 +115,14 @@ jobs:
     runs-on: ubuntu-24.04-arm
     # Frozen sample: 2026-11-26T04:30:20Z to 2026-12-03T04:30:20Z, with 1,033 successful queue runs
     # plus saved successful jobs from other runs. The 863 s job spent 34 s in Zsh, leaving 829 s.
-    # This measurement does not guarantee future run times.
+    # This measurement does not guarantee future run times. It predates the remote cache, whose
+    # start waits at most 30 s (setup-bazel's BAZEL_REMOTE_WAIT_SECONDS) and whose drain, after the
+    # last step, at most 60 s.
     # https://github.com/cybermonklabs/legion/actions/runs/46490968302/job/142112855767
-    timeout-minutes: 15 # 829 s + 60 s for Zsh = 889 s < 900 s.
+    timeout-minutes: 17 # 829 s + 60 s for Zsh + 30 s for the cache start + 60 s for the cache drain = 979 s < 1020 s.
     env:
-      JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-      BAZEL_UNIT: dispatch-ui/dispatch-ui-harness
-      BAZEL_TARGETS: >-
-        //packages/dispatch:bun_test_harness
-        //packages/dispatch:typecheck
-        //packages/dispatch:check_programs
+      JOB_TIMEOUT_MINUTES: 17 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      CONFIGURED_GROUP: dispatch-ui/dispatch-ui-harness
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -132,10 +134,7 @@ jobs:
       - name: Install zsh
         timeout-minutes: 1
         uses: ./.github/actions/install-zsh
-      - name: Set up Bazel
-        uses: ./.github/actions/setup-bazel
-        with:
-          job: dispatch-ui
+      - *setup_bazel
       # The database cases of e2e/__tests__/psql-session.test.ts and harness-stacks.test.ts skip
       # themselves where LEGION_TEST_PG_DSN names no server, so in this job they do not run: it
       # has no `postgres:` service. A container of the pinned image for
