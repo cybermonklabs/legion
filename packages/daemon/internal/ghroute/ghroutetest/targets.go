@@ -747,17 +747,17 @@ var SelectorKindReads = func() []SelectorKindRead {
 }()
 
 // LeafCommandCall is one row of ghroute's TestTargetOfNamesTheLeafCommand: a call, and the leaf
-// TargetOf names it runs (ghroute.Target.Command), nil for none.
+// TargetOf names it runs (ghroute.Target.Command), or whose help it prints, nil for none.
 type LeafCommandCall struct {
 	Argv, Command []string
 }
 
 // LeafCommandCalls are the leaf table's rows: a cobra alias, read as its command, and gh api, each
-// naming its leaf; and a leaf's --help, a group alone, gh's version and `gh help` of a leaf, which
-// run none.
+// naming its leaf; a leaf's --help, naming the leaf whose help gh prints; and a group alone, gh's
+// version and `gh help` of a leaf, which name none.
 var LeafCommandCalls = []LeafCommandCall{
 	{[]string{"pr", "ls", "-R", "sjawhar/legion"}, []string{"pr", "list"}},
-	{[]string{"-R", "sjawhar/legion", "pr", "view", "1", "--help"}, nil},
+	{[]string{"-R", "sjawhar/legion", "pr", "view", "1", "--help"}, []string{"pr", "view"}},
 	{[]string{"api", "repos/sjawhar/legion"}, []string{"api"}},
 	{[]string{"pr"}, nil},
 	{[]string{"--version"}, nil},

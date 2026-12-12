@@ -46,6 +46,7 @@ go_test(
         "//packages/daemon/internal/fixturegit",
         "//packages/daemon/internal/ghconfig",
         "//packages/daemon/internal/ghroute/ghroutetest",
+        "//packages/daemon/internal/leakguard",
         "//packages/daemon/internal/programbound",
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/runtime/shellprefix",

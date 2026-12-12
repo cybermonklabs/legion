@@ -1,0 +1,35 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "dispatchtool",
+    srcs = [
+        "dispatchtool.go",
+        "rules.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/dispatchtool",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/config",
+        "//packages/daemon/internal/ghtool",
+        "//packages/daemon/internal/intake",
+        "//packages/daemon/internal/store",
+        "@com_github_google_uuid//:uuid",
+    ],
+)
+
+go_test(
+    name = "dispatchtool_test",
+    srcs = ["dispatchtool_test.go"],
+    data = [
+        "//packages/contracts:src/dispatch-tools-constants.ts",  # keep
+    ],
+    embed = [":dispatchtool"],
+    deps = [
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/config",
+        "//packages/daemon/internal/ghconfig",
+        "//packages/daemon/internal/ghrepo",
+        "//packages/daemon/internal/ghtool",
+        "//packages/daemon/internal/store",
+    ],
+)

@@ -42,8 +42,8 @@ const (
 // kinds' among them, which writes outbox_kind_check again from its table, and the task copies',
 // which writes the check again last, over the seeded merge read, which both lists keep. The store
 // holds no migration above 20261203030347, so no way back of one runs here.
-// It is then exactly the store the release before migrated, every migration below this one, which
-// is the store that release boots on.
+// It then holds every migration below this one and the answer records, whose migrations carry
+// no way back, which is the store that release boots on after the rollback.
 //
 // The negative controls are the migration absent, where each of the three is refused after Migrate
 // as before and the test fails at the first, and the way back without its restore of the defects'
@@ -85,7 +85,7 @@ func TestTheMigrationOfMergedNewWork(t *testing.T) {
 	}
 
 	released := emptyStore(t)
-	migrateThrough(t, released, mergedNewWorkVersion-1)
+	migrateThroughKeepingTheAnswerRecords(t, released, mergedNewWorkVersion-1)
 	releasedShape := schemaShape(t, released)
 	for _, tc := range []struct {
 		name  string
@@ -149,8 +149,8 @@ func TestTheMigrationOfMergedNewWork(t *testing.T) {
 // migrated through 20261204000400_tree_run, and the way back of each migration above this one that
 // it recorded runs first, newest first, as a rollback past them runs them
 // (runTheWaysBackFromTheTreeRunThroughTheTaskCopies). The store holds no migration above
-// 20261204000400, so no way back of one runs here. So the release before done-by-checks is the
-// database of every migration below 20261201223437.
+// 20261204000400, so no way back of one runs here. After the rollback, the database holds every
+// migration below 20261201223437 and the answer records, whose migrations carry no way back.
 //
 // It fails on the migration before the guard: the way back's first notice reads the dropped
 // defects table and the whole transaction rolls back with SQLSTATE 42P01.
@@ -174,7 +174,7 @@ func TestTheWayBackOfMergedNewWorkRunsAfterTheDoneByChecksBlocks(t *testing.T) {
 	}
 
 	released := emptyStore(t)
-	migrateThrough(t, released, doneByChecksVersion-1)
+	migrateThroughKeepingTheAnswerRecords(t, released, doneByChecksVersion-1)
 	if got, want := schemaShape(t, store), schemaShape(t, released); !reflect.DeepEqual(got, want) {
 		extra, missing := shapeDiff(got, want)
 		t.Fatalf("the store after the way back is not the store the release before done-by-checks migrated:\nit holds besides: %q\nit lacks: %q", extra, missing)

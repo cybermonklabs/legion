@@ -1,0 +1,24 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "omprpc",
+    srcs = [
+        "commands.go",
+        "frames.go",
+        "omprpc.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/omprpc",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = ["//packages/daemon/internal/procgroup"],
+)
+
+go_test(
+    name = "omprpc_test",
+    srcs = ["omprpc_test.go"],
+    embed = [":omprpc"],
+    deps = [
+        "//packages/daemon/internal/procgroup",
+        "//packages/daemon/internal/testbin",
+        "@org_golang_x_sys//unix",
+    ],
+)
