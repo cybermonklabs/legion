@@ -18,7 +18,7 @@ GATE_RECORD = "search-gate-record.json"
 DRY_RECORD = "search-gate-dry-run.json"
 METRIC = "nDCG@10"
 AGENT_INTERVAL_FLOOR = -0.05
-MIN_HELD_OUT_CLASS_SIZE = 20
+MIN_CLASS_SIZE = 20
 NO_ESTIMATE = Estimate(0, None, None, None)
 RUN_LABEL = re.compile(r"[A-Za-z0-9_.-]+")
 
@@ -77,15 +77,20 @@ def start_check(issue, classes):
     return kept, count
 
 
-def mode_numbers(paired, aimed, class_sizes):
-    """Read the held-out verdict from the paired nDCG estimates for one mode."""
+def confident_class_loss(size, upper):
+    """Only a class meeting the set-size minimum can have a confident loss."""
+    return size >= MIN_CLASS_SIZE and upper is not None and upper < 0
+
+
+def mode_numbers(paired, aimed, class_sizes, *, half="held-out"):
+    """Read the verdict from one half's paired nDCG estimates for one mode."""
     def estimate(part, query_class=None):
-        return paired.get((part, query_class, "held-out"), {}).get(METRIC, NO_ESTIMATE)
+        return paired.get((part, query_class, half), {}).get(METRIC, NO_ESTIMATE)
 
     agents = estimate("a")
     reasons = []
     if agents.mean is None:
-        reasons.append("Agent part has no paired held-out nDCG@10")
+        reasons.append(f"Agent part has no paired {half} nDCG@10")
     else:
         if agents.mean < 0:
             reasons.append("Agent mean is below 0")
@@ -96,13 +101,13 @@ def mode_numbers(paired, aimed, class_sizes):
     for name in CLASSES:
         value = estimate("a", name)
         size = class_sizes.get(name, 0)
-        if size >= MIN_HELD_OUT_CLASS_SIZE and value.hi is not None and value.hi < 0:
+        if confident_class_loss(size, value.hi):
             reasons.append(f"Agent class {name} interval is wholly below 0")
-        agent_classes[name] = {**asdict(value), "held_out_size": size}
+        agent_classes[name] = {**asdict(value), f"{half.replace('-', '_')}_size": size}
 
     people = {}
     for part in ("b", "c"):
-        if (part, None, "held-out") in paired:
+        if (part, None, half) in paired:
             value = estimate(part)
             if value.hi is not None and value.hi < 0:
                 reasons.append(f"People's part ({part}) interval is wholly below 0")
@@ -168,8 +173,8 @@ def print_comparison(numbers):
         for name, value in reading["agent_classes"].items():
             if value["held_out_size"] or name in reading["aimed_classes"]:
                 note = " (aimed)" if name in reading["aimed_classes"] else ""
-                if value["held_out_size"] < MIN_HELD_OUT_CLASS_SIZE:
-                    note += f" (reported only: fewer than {MIN_HELD_OUT_CLASS_SIZE} held-out queries in the set version)"
+                if value["held_out_size"] < MIN_CLASS_SIZE:
+                    note += f" (reported only: fewer than {MIN_CLASS_SIZE} held-out queries in the set version)"
                 show(f"Agent class {name}{note}", value)
         for part, value in reading["people"].items():
             show(f"People's part ({part})", value)

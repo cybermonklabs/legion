@@ -17,7 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from dispatch_read import NoRedirect, ReadOnlyDispatch, SEARCH_QUALITY_VERSION, SEARCH_USER_AGENT
-from quality_set import jsonl_object_lines
+from quality_set import HALF_CHOICES, REFERENCE_SET_ISSUE, jsonl_object_lines, read_set, select_half
 
 MODES = ("full", "keywords_only")
 
@@ -60,7 +60,7 @@ def write_saved_run(path, header, lines):
             stream.write(json.dumps(line) + "\n")
 
 
-def read_saved_run(path) -> SavedRun:
+def read_saved_run(path, *, query_set=None) -> SavedRun:
     rows = _gzip_rows(path, "saved run")
     header = next(rows, (0, {}))[1].get("saved_run")
     if not isinstance(header, dict) or header.get("mode") not in MODES or type(header.get("set_version")) is not int:
@@ -72,6 +72,8 @@ def read_saved_run(path) -> SavedRun:
         qid = line.get("id")
         if not isinstance(qid, str) or not qid or qid in seen:
             raise RunRefused(f"saved run line {number}: expected a unique query id")
+        if query_set is not None and not query_set.keeps_query(qid):
+            continue
         requests, results = line.get("requests"), line.get("results")
         if (not isinstance(requests, list) or not 1 <= len(requests) <= 2
                 or any(not isinstance(row, dict) or 'status' not in row for row in requests)):
@@ -103,20 +105,25 @@ def baseline_label(mode):
     return f"baseline-{mode}"
 
 
-def read_baseline_answers(path) -> dict[str, SavedRun]:
-    return _read_baseline(path)
+def read_baseline_answers(path, *, query_set=None) -> dict[str, SavedRun]:
+    return _read_baseline(path, query_set=query_set)
 
 
-def read_baseline_data(data):
+def read_baseline_data(data, *, query_set=None):
     """Read the baseline directly from a downloaded artifact."""
-    return _read_baseline(io.BytesIO(data))
+    return _read_baseline(io.BytesIO(data), query_set=query_set)
 
 
-def _read_baseline(path):
+def _read_baseline(path, *, query_set=None):
     by_query = {}
     for number, row in _gzip_rows(path, "baseline"):
-        qid, mode = row.get("id"), row.get("mode")
-        if not isinstance(qid, str) or not qid or mode not in (*MODES, "full_rerun"):
+        qid = row.get("id")
+        if not isinstance(qid, str) or not qid:
+            raise RunRefused(f"baseline line {number}: expected a query id and mode")
+        if query_set is not None and not query_set.keeps_query(qid):
+            continue
+        mode = row.get("mode")
+        if mode not in (*MODES, "full_rerun"):
             raise RunRefused(f"baseline line {number}: expected a query id and mode")
         if (not {"ts", "status", "took_ms", "degraded"} <= row.keys()
                 or (row["status"] is not None and type(row["status"]) is not int)):
@@ -174,12 +181,29 @@ def check_search_query(qid, text, filters):
         raise RunRefused(f"query {qid}: cannot encode search parameters as UTF-8") from error
 
 
-def _run_input(path):
-    rows = _gzip_rows(path, "set")
+def _run_input(path, *, half="all", set_issue=REFERENCE_SET_ISSUE):
+    if half not in HALF_CHOICES:
+        raise RunRefused("half: expected all or tuning")
+    data = Path(path).read_bytes()
+    rows = iter(_gzip_rows(io.BytesIO(data), "set"))
     meta = next(rows, (0, {}))[1].get("meta")
     version = meta.get("version") if isinstance(meta, dict) else None
     if type(version) is not int or version < 1:
         raise RunRefused("set header: expected a positive integer meta.version")
+    canonical = any(name in meta for name in ("judge_model", "judge_prompt", "grades", "held_out_rule", "class_rule",
+                                             "frozen_at", "based_on"))
+    if not canonical:
+        rows = list(rows)
+        canonical = any(any(name in row for name in ("held_out", "part", "class", "context")) for _, row in rows)
+    if canonical:
+        query_set = select_half(read_set(data, set_issue), half)
+        queries = [(query.id, query.text, query.filters) for query in query_set.queries]
+        for qid, text, filters in queries:
+            check_search_query(qid, text, filters)
+        return query_set.version, queries
+    if half != "all":
+        raise RunRefused("half tuning requires a canonical set with authoritative held_out selection")
+    # Copy-runner inputs intentionally carry only meta.version and query id/text/filters.
     queries = []
     seen = set()
     for number, row in rows:
@@ -203,7 +227,7 @@ class _SearchDispatch(ReadOnlyDispatch):
         super().__init__(base=base, token=token, user_agent=SEARCH_USER_AGENT)
         self.opener = urllib.request.build_opener(NoRedirect())
 
-    def search(self, parameters):
+    def search(self, parameters, *, result_hook=None):
         path = "/api/v1/search/results?" + urllib.parse.urlencode(parameters)
         request = urllib.request.Request(self.base + path, method="GET", headers={
             "Authorization": "Bearer " + self.token, "User-Agent": self.user_agent,
@@ -226,10 +250,17 @@ class _SearchDispatch(ReadOnlyDispatch):
         if status == 200 and not isinstance(body, dict):
             raise RunRefused("search answered 200 without an object")
         body = body or {}
-        return started, {
+        results = body.get("results") or []
+        candidate_receipt = None
+        if status == 200 and result_hook is not None and not parameters.get("keywords_only") and results:
+            results, candidate_receipt = result_hook(parameters["q"], parameters.get("project"), results)
+        receipt = {
             "at": at, "status": status, "took_ms": body.get("took_ms"), "wall_ms": wall_ms,
             "degraded": body.get("degraded"), "error": error_name,
-        }, [_result(row, rank) for rank, row in enumerate(body.get("results") or [], 1)]
+        }
+        if candidate_receipt is not None:
+            receipt["candidate"] = candidate_receipt
+        return started, receipt, [_result(row, rank) for rank, row in enumerate(results, 1)]
 
 
 def _result(row, rank):
@@ -279,7 +310,7 @@ def _check_output(path):
 
 
 def run_set(set_path, base_url, bearer_file, mode, pace_s, label, out_path, commit=None, settings=None,
-            limit=50, retry_wait_s=10.0):
+            limit=50, retry_wait_s=10.0, *, half="all", set_issue=REFERENCE_SET_ISSUE, result_hook=None):
     if mode not in MODES:
         raise RunRefused(f"mode: expected one of {', '.join(MODES)}")
     if not all(math.isfinite(wait) and wait >= 0 for wait in (pace_s, retry_wait_s)):
@@ -291,11 +322,13 @@ def run_set(set_path, base_url, bearer_file, mode, pace_s, label, out_path, comm
     check_search_url(base_url, "--url")
     token = read_search_token(bearer_file, "--bearer-file")
     _check_output(out_path)
-    version, queries = _run_input(set_path)
+    version, queries = _run_input(set_path, half=half, set_issue=set_issue)
     dispatch = _SearchDispatch(base_url, token)
     header = {"label": label, "set_version": version, "mode": mode,
               "program_version": SEARCH_QUALITY_VERSION, "started_at": _now(),
               "limit": limit, "pace_s": float(pace_s)}
+    if half != "all":
+        header["half"] = half
     if commit is not None:
         header["commit"] = commit
     if settings is not None:
@@ -320,7 +353,7 @@ def run_set(set_path, base_url, bearer_file, mode, pace_s, label, out_path, comm
             if remaining > 0:
                 time.sleep(remaining)
             try:
-                last_start, request, results = dispatch.search(parameters)
+                last_start, request, results = dispatch.search(parameters, result_hook=result_hook)
             except RunRefused as error:
                 raise RunRefused(f"query {qid}: {error}") from None
             last_end = last_start + request["wall_ms"] / 1000

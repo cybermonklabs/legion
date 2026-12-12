@@ -249,7 +249,7 @@ jobs:
       - name: Test the Dispatch census script
         run: .github/scripts/bun_test_run.py scripts-dispatch bun test scripts/dispatch
       - name: Test the search-measure helpers
-        run: python3 -m unittest -v pg_test stream_test measure_test quality_set_test quality_run_test quality_score_test quality_judge_test quality_outcome_test quality_gate_test quality_candidates_test dispatch_read_test
+        run: python3 -m unittest -v pg_test stream_test measure_test quality_set_test quality_run_test quality_score_test quality_judge_test quality_rerank_test quality_outcome_test quality_gate_test quality_candidates_test dispatch_read_test
         working-directory: scripts/search-measure
 
       # Native fixture builds use this Go toolchain.

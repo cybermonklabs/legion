@@ -697,6 +697,31 @@ class JudgeTest(unittest.TestCase):
                 with self.assertRaisesRegex(ScoreRefused, reason):
                     check(judge, parse(tested), second)
 
+    def test_moonshot_family_allows_all_candidates_and_refuses_moonshot_under_test(self):
+        candidates = ("cohere/rerank-v4.0-pro", "cohere/rerank-v4.0-fast",
+                      "google/semantic-ranker-default-005", "claude-opus-5-5")
+        second = "kimi-k3.1-pro"
+        self.assertEqual(model_family(second), "moonshot")
+        self.assertEqual(model_family("moonshot/kimi-k3.1-pro"), "moonshot")
+        out, _ = self.score("--judge-model", OTHER_MODEL, "--second-judge", second, models=candidates)
+        self.assertIn(f"Judge {OTHER_MODEL}@", out)
+        self.assertIn(f"second judge {second}:", out)
+        self.assertEqual({call["model"] for call in self.calls}, {OTHER_MODEL, second})
+        calls, writes = len(self.calls), len(self.written())
+        for primary, models, reason in (
+            (OTHER_MODEL, (*candidates, "kimi-k3.1-pro"), "second judge .* shares the moonshot family"),
+            (OTHER_MODEL, (*candidates, "moonshot/another-model"), "second judge .* shares the moonshot family"),
+            ("moonshot/kimi-primary", candidates, "second judge .* shares the moonshot family with judge"),
+        ):
+            with self.subTest(primary=primary, models=models):
+                _, err = self.score("--judge-model", primary, "--second-judge", second,
+                                    models=models, expected=1)
+                self.assertRegex(err, reason)
+                self.assertEqual(len(self.calls), calls)
+                self.assertEqual(len(self.written()), writes)
+        with self.assertRaisesRegex(ScoreRefused, "unknown model route"):
+            model_family("unknownroute/kimi-k3.1-pro")
+
     def test_no_judge_also_checks_the_default_second_judge(self):
         (self.directory / f"{ISSUE}.1.judge2-sample-v1.jsonl").unlink()
         _, err = self.score("--no-judge", models=("gpt-4",), expected=1)

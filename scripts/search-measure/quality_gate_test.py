@@ -32,8 +32,8 @@ DRY_ISSUE = "ACME-101"
 BAD = "issue:ACME-2"
 
 
-def paired(values, part="a", query_class=None):
-    return {(part, query_class, "held-out"): {METRIC: Estimate(len(values), *boot_ci(values))}}
+def paired(values, part="a", query_class=None, *, half="held-out"):
+    return {(part, query_class, half): {METRIC: Estimate(len(values), *boot_ci(values))}}
 
 
 class VerdictTest(unittest.TestCase):
@@ -63,6 +63,30 @@ class VerdictTest(unittest.TestCase):
         self.assertEqual(numbers["verdict"], "fail")
         self.assertEqual(numbers["reasons"], ["People's part (b) interval is wholly below 0"])
         self.assertEqual(mode_numbers(paired([.01]) | paired([-.02, 0], part="b"), [], {})["verdict"], "pass")
+
+    def test_tuning_verdict_keeps_agent_and_people_thresholds(self):
+        held = (paired([-.9]) | paired([-.9], part="b") | paired([-.9], part="c")
+                | paired([-.9], query_class="short"))
+        for agents, people, reasons in (
+            ([0], {}, []),
+            ([-.01], {}, ["Agent mean is below 0"]),
+            ([-.05, .07], {}, ["Agent interval lower end is not above -0.05"]),
+            ([-.049, .069], {}, []),
+            ([], {}, ["Agent part has no paired tuning nDCG@10"]),
+            ([.01], {"b": [-.01]}, ["People's part (b) interval is wholly below 0"]),
+            ([.01], {"c": [-.01]}, ["People's part (c) interval is wholly below 0"]),
+            ([.01], {"b": [-.02, 0], "c": [.01]}, []),
+        ):
+            with self.subTest(agents=agents, people=people):
+                tuning = paired(agents, half="tuning")
+                for part, values in people.items():
+                    tuning |= paired(values, part=part, half="tuning")
+                numbers = mode_numbers(held | tuning, ["short"], {"short": 20}, half="tuning")
+                self.assertEqual(numbers["verdict"], "fail" if reasons else "pass")
+                self.assertEqual(numbers["reasons"], reasons)
+                self.assertEqual(set(numbers["people"]), set(people))
+                self.assertEqual(numbers["agent_classes"]["short"]["n"], 0)
+                self.assertEqual(numbers["aimed_classes"]["short"]["tuning_size"], 20)
 
 
 def artifact_path(issue, name):
