@@ -42,15 +42,23 @@ Build in a clone of cybermonklabs/legion of its own, outside the carried checkou
 
 ```bash
 src=$(mktemp -d) && git clone --quiet --depth 1 --filter=blob:none --sparse https://github.com/cybermonklabs/legion.git "$src"
-git -C "$src" sparse-checkout set tools
+git -C "$src" sparse-checkout set --no-cone /tools/ /packages/envoy/go.mod
 GOWORK=off GOTOOLCHAIN=local go -C "$src/tools" mod download
 bin="$HOME/.local/bin/legion-carry"
 GOWORK=off GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off go -C "$src/tools" build -o "$(dirname "$bin")/" ./moves/cmd/legion-carry tool
 rm -rf -- "$src"
 ```
 
-`GOWORK=off` builds the tools module alone: under the root `go.work`, `go mod download` would fetch the modules of every module the workspace uses.
-`go mod download` fetches the modules `tools/go.sum` pins, checked against it; the `GOPROXY=off` build then reads the module cache alone, so a dependency update never changes a reviewed move.
+`GOWORK=off` excludes the root workspace from the build.
+Without it, `go mod download` fetches the modules of every workspace member.
+`tools/go.mod` replaces Envoy with `../packages/envoy`.
+Go needs `packages/envoy/go.mod` to load that module graph.
+The sparse checkout and archive include that file beside `tools/`.
+Building `legion-carry` needs no Envoy package source.
+
+`go mod download` checks external modules against `tools/go.sum`.
+The `GOPROXY=off` build then uses the module cache, so a dependency update cannot change a reviewed move.
+Go neither downloads the local Envoy replacement nor records it in `tools/go.sum`.
 The build writes `legion-carry`, `buildozer` and `buildifier` into the directory that holds `$bin`; `tools/go.mod` pins the two buildtools commands with `tool` directives.
 The Go build makes no Gazelle binary.
 The source-build route also needs native Bazel on `PATH`: use the Bazelisk launcher selected by the `bazelisk` row of `.github/ci-tools.yaml` as `bazel`.
@@ -58,7 +66,7 @@ Put the directory that holds `$bin`, buildozer and buildifier on `PATH` before c
 `bazel_format` uses the transformed checkout's own native Gazelle target and configuration.
 
 In a jj workspace of cybermonklabs/legion, set `src` to a temporary directory outside the workspace so jj does not snapshot build files into `@`.
-After `jj git fetch --remote origin --branch main`, extract `main`'s `tools/` into `src` with `git --git-dir="$(jj git root)" archive origin/main tools | tar -x -C "$src"`.
+After `jj git fetch --remote origin --branch main`, extract `main`'s `tools/` and `packages/envoy/go.mod` into `src` with `git --git-dir="$(jj git root)" archive origin/main tools packages/envoy/go.mod | tar -x -C "$src"`.
 Set `bin="$src/legion-carry"` and run the two Go commands above on that copy, without resetting `bin`.
 Call the built binary by its path, `"$bin"`.
 Remove the temporary directory when the merge attempt finishes or you stop.
@@ -590,10 +598,12 @@ Selection fails open when `changes` did not succeed; otherwise `bazel_units` mus
 With no selected unit the job is skipped before the matrix expands.
 `fail-fast: false` keeps either row running if the other fails.
 Shared setup runs on each row.
-The image pulls, natslive-tag listing and live test each require the live row and the live unit's existing presence/fail-open term.
+Each unit is a configuration of `.github/ci/configurations.json`: `envoy-infra-go` and `envoy-infra-go-native-clock`, whose source `envoy-infra-go/native-clock` the job names in `CONFIGURED_GROUP_2`.
+Each gives its row as its executor's `unit` coordinate.
+The image pulls and the live test each require the live row and the live unit's existing presence/fail-open term.
 The budget step and native build each require the native row and the native unit's existing presence/fail-open term.
-A clock-only selection pulls no image and lists no natslive test.
-The live unit keeps its targets, natslive-only filter and flags.
+A clock-only selection pulls no image.
+The live unit keeps its configuration: its patterns, its flags and the natslive filter the plan derives from its `tag`.
 The clock unit has no infra-only filter and runs no existing formatter test again.
 
 The live row keeps the check name `envoy-infra-go / envoy-infra-go-share`.
@@ -603,11 +613,12 @@ GitHub makes the caller's result, which ci-ok reads, from every row; a failed or
 When the job is skipped under the `envoy-infra-build` caller or with no selected unit, GitHub shows the skipped check under the `name:` expression's text, as daemon-go's legs do.
 None of these check-run names is required.
 
-On a pull request, the normal Bazel selection must reach this unit and `lane:envoy_infra_go` must admit the job.
+`.github/ci/pull-request-held-back.json` holds the whole `envoy-infra-go` caller on a pull request, so neither row runs there.
+Merge groups, the daily run and ordinary dispatches request every configured population, so each of their calls runs both rows.
 The unit's fixed target is `//.github/ci/jobs:legion_carry_native_clock`, outside text-checks' `//tools/...` patterns.
 Its data edges cover the carry's test and transitive Go sources, including the tagged test file, the native setup/tool/configuration inputs and the infra source tree.
 There is no extra path selector or command/ref workflow input.
-The caller, lane label, unit IDs, per-unit BEP artifact names (`bazel-bep-envoy-infra-go-<unit>-1`), cache keys and ci-ok dependency are unchanged.
+The caller, unit IDs, per-unit BEP artifact names (`bazel-bep-envoy-infra-go-<unit>-1`), cache keys and ci-ok dependency are unchanged.
 No new caller, workflow or required check is added.
 
 The workflow supplies `CARRY_NATIVE_CLOCK_HEAD_SHA` from the event's pull-request head, merge-group head or tested commit, and `TMPDIR` from runner scratch.
@@ -628,12 +639,7 @@ An additional native Bazel rc sets `build --jobs=2`; host Go uses `GOMAXPROCS=2`
 
 Both rows pass `job: envoy-infra-go` to `.github/actions/setup-bazel/action.yml`, so they share cache keys.
 The repository cache is restore-only.
-The disk cache is restore-only for merge groups, fork pull requests, dispatches and schedules.
-On a same-repository pull request, `actions/cache` v6.1.0 restores the disk cache and saves it at job end only on success (`post-if: success()`).
-Both rows usually miss the key because it includes the commit.
-The first row to finish successfully saves it; the other row's save of the same key produces a warning, not a job failure.
-The saved disk-cache entry holds that one row's outputs; the two runners' disk caches do not merge.
-A row can save even when the other row fails.
+The disk cache is restore-only except on a same-repository pull request, where the caller does not run, so neither row saves one.
 Where setup-bazel starts the shared remote cache (`.github/ci-notes/ci-caches.md#the-remote-cache`), the lines it adds to the preserved `~/.bazelrc` also give the nested fixture Bazel that cache.
 `cache-policy.txt` records only the two local cache-path lines; `runner-bazelrc.sha256` hashes the whole file, remote-cache lines included.
 
@@ -651,15 +657,16 @@ If the script itself gets SIGKILL, no trap runs: writer termination and scratch 
 Each row uses its own `ubuntu-24.04-arm` standard runner and its own unchanged 32-minute job limit.
 On the native row, the workflow calls `_gh_read_deadline` from `.github/scripts/gh-read.sh` in its own shell, where the actual `Runner.Worker` ancestry is available.
 The helper reads that row's start, so live work no longer reduces the native allowance.
-The workflow leaves 60 seconds before the whole-job deadline for the action's evidence upload and ci-ok report, then caps the remaining allowance at 1,500 seconds.
-It passes that fixed absolute deadline as `CARRY_NATIVE_CLOCK_DEADLINE` and the corresponding allowance as the outer target's `timeout`, including setup, all five controls and the positive scenario.
+The workflow leaves 60 seconds before the whole-job deadline for the action's evidence upload and ci-ok report, then caps the remaining allowance at 1,500 seconds, the configuration's `--test_timeout`.
+It passes that fixed absolute deadline to the test as `CARRY_NATIVE_CLOCK_DEADLINE`, so Bazel startup and other time already spent cannot reset it.
 An unreadable deadline or an allowance of at most 60 seconds fails by name, rather than skipping the unit or starting a fresh 1,500-second budget.
-The same 32-minute row limit also covers the job's post steps: the disk-cache save where it applies, and the remote-cache drain where setup-bazel started that cache.
-The drain waits up to 60 seconds for queued uploads, and the workflow's 60-second reserve does not guarantee that either post step finishes.
-The expanded outer invocation uses that computed `timeout`:
+A configuration's flags are literal (`tools/bazelci/configurations`), so the outer target's own `--test_timeout` stays 1,500 seconds even where less remains: a hang in setup or the controls, before the positive scenario, is cut by that timeout or by the 32-minute row limit.
+The same 32-minute row limit also covers the job's post steps: the remote-cache drain where setup-bazel started that cache.
+The drain waits up to 60 seconds for queued uploads, and the workflow's 60-second reserve does not guarantee that it finishes.
+The outer invocation takes the configuration's flags:
 
 ```bash
-bazel test --config=ci --test_timeout="$timeout" \
+bazel test --config=ci --test_timeout=1500 \
   --test_env=HOME --test_env=TMPDIR --test_env=CARRY_NATIVE_CLOCK_HEAD_SHA --test_env=CARRY_NATIVE_CLOCK_DEADLINE \
   //.github/ci/jobs:legion_carry_native_clock
 ```
@@ -774,7 +781,7 @@ A move M and each `priority` pull request P it would break merge in this order: 
    ```
 
    P is broken when that merge conflicts, or when its tree fails `go build ./...` of the module and `go vet` of the packages P changes (for TypeScript, the package's typecheck).
-   In a Legion issue pod, run that whole-module `go build ./...` where your deployment's instructions send heavy work (`skill://legion-worker/references/tools.md`), never in the pod; `go vet` of the packages P changes and one package's TypeScript typecheck stay in the pod.
+   In a Legion issue pod, run that whole-module `go build ./...` where your deployment's instructions send heavy work (`packages/daemon/internal/prompts/roles/pod.md`), never in the pod; `go vet` of the packages P changes and one package's TypeScript typecheck stay in the pod.
    `.github/scripts/priority-conflicts.sh` sees only text conflicts, so it passes a P whose only overlap is a new caller of the moved package; this check catches it.
 
 2. **P merges** at whatever head its own review approves.
@@ -815,7 +822,7 @@ If the selected binary refuses a map as `unsupported-kind`, or refuses a map tha
 Build at most once for one carry.
 For any other refusal, failure or conflict, follow the handling below, and do not build.
 
-- If neither tip adds a map, use the [plain merge](../../skills/legion-worker/references/conflicts-and-rewrites-steps.md#the-forward-merge).
+- If neither tip adds a map, make a plain merge: one new commit of the issue bookmark and `"$target"` (`jj new "legion/<KEY>" "$target" -m "<message>"`), left as `@`.
 
 - If the branch adds one map the target lacks, run `"$bin" apply <id> "$target"` in jj.
   Use the map's directory name as `<id>`.

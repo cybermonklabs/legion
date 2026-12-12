@@ -628,7 +628,9 @@ marked with tags or annotations:
   `github-installations` for GitHub installation tokens a minter outside the broker stores
   ([Requests and grants](#requests-and-grants)),
   `google-login` for a Google authorized-user login, `azure-login` for the Entra tenant and client
-  ids of the one secret the deployment names in `BROKER_AZURE_LOGIN_SECRET`, released with the
+  ids of an Azure identity, released with a one-hour token of the secret's own Kubernetes
+  ServiceAccount (`system:serviceaccount:cipher-azure:<secret name>`, while `BROKER_AZURE_ISSUER`
+  is set), or, for the one secret the deployment names in `BROKER_AZURE_LOGIN_SECRET`, with the
   broker's own projected Azure token at human tier alone, `google-service-account` for one Google
   service account the broker mints a token as, or `anthropic-federation` for an Anthropic token
   the broker gets by federation as one Google service account. For each of the last two, the
@@ -855,7 +857,19 @@ makes and any caller may send right after writing a secret, and a request naming
 broker does not serve yet, which makes it reread that one name before refusing it (up to ten such
 rereads at once per session in each broker process, refilled one every ten seconds:
 `DefaultMissRereads` in `packages/envoy/internal/cipher/requests/machine_state.go`), so a secret
-created a moment ago is served on its first request.
+created a moment ago is served on its first request. On a 1Password store, which keeps to a daily
+budget of requests, that request's reread answers the broker's last good read of the vault.
+It makes no call even if reloads fail and that read is older than six minutes. A secret made
+since without `agent-secrets secret`, as in the 1Password app, is served from the next successful
+reload ([Operate](/legion/broker/operate/#what-to-run)).
+
+The 1Password request budget is a hard ceiling shared by all broker replicas, including Describe
+requests made under an earlier or another replica's larger allowance. Metadata holds earlier
+to reserve requests for value reads. At the ceiling, a reload fails before calling 1Password
+and keeps the policy's last good result; an uncached value read also returns a budget error.
+A value the cache can still serve makes no request and
+keeps its existing freshness rule: the budget never extends the six-minute lifetime of a kept
+value. Calls resume once the moving request window has room.
 
 The reread route tells a caller what the broker now serves only when an enrolled session signs
 the call. A call with no proof is answered `202` with `"accepted":true` and one fixed `reason` at
@@ -2828,8 +2842,10 @@ Three things the log does not say, which a reviewer has to be told:
 - A grant that reaches its own `expires_at` writes no row at all. What says when it ended is its
   `request.granted` row and that row's `lifetime_seconds`.
 - A minted token — `github-app`, `google-login` and `google-service-account` alike — lives its own
-  hour from the moment it was minted, an `azure-login` token until the broker's projected token it
-  carries ends, an `anthropic-federation` token as long as Anthropic's answer gave it, and a
+  hour from the moment it was minted, an `azure-login` token until the token it carries ends (an
+  hour after its mint, or the end of the broker's projected token for the one secret
+  `BROKER_AZURE_LOGIN_SECRET` names), an `anthropic-federation` token as long as Anthropic's
+  answer gave it, and a
   `github-installations` token until the `expires_at` its minter stored, the broker handing it over
   only while more than 20 minutes of that are left.
   Revoking the grant stops the next release; it does not revoke a token the broker

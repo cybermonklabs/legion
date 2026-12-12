@@ -123,6 +123,18 @@ export function commentBody() {
   };
 }
 
+/** `GET /api/v1/comments/{id}/followers`: the session that wrote in the thread, with its title,
+ *  and one that follows it and stamped none, so the record holds a line of each and the `-` of a
+ *  field with no value. */
+export function commentFollowersBody() {
+  return {
+    followers: [
+      { session_id: SESSION, title: "Record the command surface", how: "writer" },
+      { session_id: "session-2", title: "", how: "explicit" },
+    ],
+  };
+}
+
 export function messageBody() {
   return {
     id: UUID,

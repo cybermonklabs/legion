@@ -20,7 +20,9 @@ import (
 // The order proofs of the retro row of TestPendingBasisWaitsOnTheAncestorRequest. P stands at
 // accepting with its open child R, whose spec step waits on P's approval request; P's sign-off is
 // refused while R waits; the person moves P to retro on Dispatch's board. The settle of that move
-// can queue two outbox rows in one transaction, and the outbox runs them in no fixed order:
+// queues R's seed, and the admission pass the move owes, which the timed owed pass
+// (intake.OwedPass) runs at most one rest later, queues P's status write in a transaction of its
+// own. The outbox runs the two rows in no fixed order:
 //
 //   - R's pending-basis seed, which reads P on Dispatch and ends R's wait when P shows retro
 //     (seedPendingBasis);
@@ -175,9 +177,13 @@ func TestAPersonsRetroEndsTheWaitWhenTheSeedRunsAfterPsStatusWrite(t *testing.T)
 	r, run := retroWorld(t, held, []string{"Compost bay thermometer", "Allotment soil stewardship"})
 	held.hold(run.root.Key, record.OutboxKindPendingBasisSeed)
 	r.setStatus(run.parent.Key, "retro")
-	// The settle of the person's move queues P's status write in the transaction that applies the
-	// move's event; once the event is applied, it is queued.
+	// The move's event owes the admission pass. That pass, which the timed owed pass runs at most
+	// one rest later, moves P to awaiting_children and queues its status write in a transaction of
+	// its own, so P recorded there says the write is queued.
 	r.applied(r.newestEvent(run.parent.Key, "issue.updated", func(e scratchEvent) bool { return e.status() == "retro" }))
+	testwait.Eventually(t, "the pass "+run.parent.Key+"'s retro owes to move it to awaiting_children", func() bool {
+		return r.record(run.parent.Key).Phase == phase.AwaitingChildren
+	})
 	r.seedRanAfterStatusWrite(held, run)
 	t.Logf("the person's retro of %s ended the wait of %s with the seed run after %s's status rows", run.parent.Key, run.root.Key, run.parent.Key)
 }
@@ -191,8 +197,13 @@ func TestAPersonsRetroEndsTheWaitWhenTheSeedRunsBeforePsStatusWrite(t *testing.T
 	held.hold(run.parent.Key, record.OutboxKindDispatchStatus)
 	r.setStatus(run.parent.Key, "retro")
 	r.pendingEnded(run.basisRun, run.ask, "", true, phase.Admitted)
-	// The status write is queued in the move's settle and cannot run while held, so a row here says
-	// the wait ended while P's status write waited behind it.
+	// The move's event owes the admission pass. That pass, which the timed owed pass runs at most
+	// one rest later, moves P to awaiting_children and queues its status write in a transaction of
+	// its own, so P recorded there says the write is queued. Held, the write cannot run, so a row
+	// here says the wait ended while P's status write waited behind it.
+	testwait.Eventually(t, "the pass "+run.parent.Key+"'s retro owes to move it to awaiting_children", func() bool {
+		return r.record(run.parent.Key).Phase == phase.AwaitingChildren
+	})
 	if rows := r.outboxCount(run.parent.Key, record.OutboxKindDispatchStatus); rows == 0 {
 		t.Fatalf("the outbox holds no status row of %s after the wait of %s ended: there was no status write to hold, so this run proves no order", run.parent.Key, run.root.Key)
 	}

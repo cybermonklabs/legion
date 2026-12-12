@@ -236,6 +236,8 @@ packages/envoy:
       - internal/dispatch/mergewindow/conflicts/conflictstest
       - internal/nettimeout
       - legiontasks
+      - cievidence
+      - cievidence/kvask
       - tlstimeout/tlstimeouttest
       - cmd/dev-oidc-issuer                     # 5 s
       - internal/roles                          # 5 s
@@ -247,7 +249,8 @@ packages/envoy:
       - cmd/natsprobe                           # 2 s
       - cmd/dev-proxy-stands                    # 2 s
       - internal/mcpbridge                      # 1 s
-      - internal/testwait                       # 1 s
+      - internal/testwait
+      - testwait
       - agentloop                               # 1 s
       - natsversion                             # 1 s
       - internal/oidc/oidctest
@@ -305,7 +308,6 @@ packages/envoy:
       - going/goingtest
       - internal/buildversion
       - internal/bus/bustest
-      - internal/docnumbers
       - oplimit
       - internal/dpopproof
       - internal/fixtureenv
@@ -336,6 +338,7 @@ packages/envoy:
       - internal/clock
       - internal/clock/clocktest
       - internal/shapetest
+      - internal/sockettest
       - testparallel
       - testpool
       - testexec

@@ -231,8 +231,9 @@ func (s *server) projectOfIssue(ctx context.Context, q queryer, r *http.Request)
 // statement. An empty project with no error means that no issue has the key (scanProjectKey). It
 // serves the pre-handler check of an issue's address (projectOfIssue), the results routes' check
 // of a check's issue (checkIssueProject), a status change's check of its named issue under its
-// locks (planStatusChangeUnderLocks), and the reads under the locks of a parent
-// (validateIssueParent) and of a blocked_by target (writeBlockedBy). A write check that needs more
+// locks (planStatusChangeUnderLocks), the reads under the locks of a parent (validateIssueParent)
+// and of a blocked_by target (writeBlockedBy), and, through projectOfIssue, the subscriber reads'
+// check that the caller reads the issue's project (readsProjectOf). A write check that needs more
 // of the issue's row reads the project and its visibility in a statement of its own, as a
 // create's read of its parent under its locks does (readCreateParent).
 func issueProject(ctx context.Context, q queryer, key string) (project string, private bool, err error) {
@@ -528,9 +529,12 @@ func (s *server) refusesAnotherSession(w http.ResponseWriter, r *http.Request, r
 // refusesSessionOtherThanProved holds one session a route's write goes into, addressed, to the
 // session the caller's credential proved, whatever OAuth scopes the row declares: it answers 403
 // SESSION_SCOPE and reports true when the credential proved a session other than addressed, and
-// otherwise writes nothing and reports false. A credential that proves no session (callerSession)
-// is held to none. gateV2Authorities holds each session a /api/v2 body names to it
-// (sessionAddressing), and refusesAnotherSession holds a path's session to it on a row that
+// otherwise writes nothing and reports false. The refusal names the route and addressed, which the
+// request itself names, and not the session the credential proved, which only the token carries:
+// it points the caller at GET /api/v1/whoami, which names that session, as the
+// ACTOR_SESSION_MISMATCH refusals do (bearerSessionActor). A credential that proves no session
+// (callerSession) is held to none. gateV2Authorities holds each session a /api/v2 body names to
+// it (sessionAddressing), and refusesAnotherSession holds a path's session to it on a row that
 // declares no OAuth scopes.
 func (s *server) refusesSessionOtherThanProved(w http.ResponseWriter, r *http.Request, route apiRoute, addressed string) bool {
 	proved, provedOne := s.callerSession(r)
@@ -538,8 +542,8 @@ func (s *server) refusesSessionOtherThanProved(w http.ResponseWriter, r *http.Re
 		return false
 	}
 	writeError(w, r, apicode.SessionScope, fmt.Sprintf(
-		"this request's credential acts for session %s; %s %s writes into session %s",
-		proved, route.Method, route.Pattern, addressed))
+		"this request's credential acts for a session of its own. %s %s writes into session %s. GET /api/v1/whoami names the credential's session",
+		route.Method, route.Pattern, addressed))
 	return true
 }
 
