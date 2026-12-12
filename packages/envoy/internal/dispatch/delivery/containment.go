@@ -83,14 +83,13 @@ func ProductionApplies(runs []DeliveryRun, jobsByRun map[int64][]DeliveryRunJob,
 	for _, run := range runs {
 		jobs := jobsByRun[run.RunID]
 		for _, job := range jobs {
-			if job.Conclusion != nil && *job.Conclusion == DeliveryJobConclusionSuccess &&
-				slices.Contains(production.JobNames, job.Name) {
+			if passed(job.Conclusion) && slices.Contains(production.JobNames, job.Name) {
 				real[job.Name] = true
 			}
 		}
 		match := production.Job(jobs)
 		if match == nil {
-			if run.Conclusion != nil && *run.Conclusion == DeliveryRunConclusionSuccess {
+			if passed(run.Conclusion) {
 				m := missing{run: run}
 				for _, job := range jobs {
 					for _, name := range production.JobNames {
@@ -105,12 +104,11 @@ func ProductionApplies(runs []DeliveryRun, jobsByRun map[int64][]DeliveryRunJob,
 		}
 		// The selected fallback can be unsuccessful but still proves this listed name is not a typo.
 		real[match.Name] = true
-		if production.ApplyStep != nil && match.Conclusion != nil && *match.Conclusion == DeliveryJobConclusionSuccess &&
+		if production.ApplyStep != nil && passed(match.Conclusion) &&
 			match.ApplyStep != nil && *match.ApplyStep == *production.ApplyStep && match.ApplyStepConclusion == nil {
 			judged.StepMissing = append(judged.StepMissing, run)
 		}
-		conclusion := production.Conclusion(*match)
-		if conclusion == nil || *conclusion != DeliveryJobConclusionSuccess || match.CompletedAt == nil {
+		if !passed(production.Conclusion(*match)) || match.CompletedAt == nil {
 			continue
 		}
 		judged.Applies = append(judged.Applies, Apply{RunID: run.RunID, CompletedAt: *match.CompletedAt, CreatedAt: run.Created()})
