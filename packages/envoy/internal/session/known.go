@@ -146,9 +146,12 @@ var knownSessionKeys = store.JSONKeys(reflect.TypeFor[KnownSession]())
 type KnownSessionsOption func(*knownSessionsOpts)
 
 type knownSessionsOpts struct {
-	replicas int
-	log      *slog.Logger
-	now      func() time.Time
+	// bucketWrap is the test build's bucket wrapper, empty in production. It comes first because
+	// a final zero-sized field can still pad the production struct.
+	bucketWrap bucketWrapHook
+	replicas   int
+	log        *slog.Logger
+	now        func() time.Time
 	// clock arms the background repair's waits and the sweep and marker-pass ticks
 	// (repairUntilStopped, sweepUntilStopped): the wall clock unless a test sets a fake.
 	clock envoyclock.Clock
@@ -172,8 +175,6 @@ type knownSessionsOpts struct {
 	touches KnownSessionTouches
 	// counters are WithKnownSessionCounters', none unless the listener passes them.
 	counters KnownSessionCounters
-	// bucketWrap is the test build's bucket wrapper, empty in production.
-	bucketWrap bucketWrapHook
 }
 
 // WithKnownSessionReplicas sets the copies the bucket is created with, as the deployment's replica

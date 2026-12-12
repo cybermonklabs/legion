@@ -257,6 +257,9 @@ type SessionRegistryOption func(*sessionRegistryOpts)
 const sessionBucketRequestWait = 10 * time.Second
 
 type sessionRegistryOpts struct {
+	// bucketWrap is the test build's bucket wrapper, empty in production. It comes first because
+	// a final zero-sized field can still pad the production struct.
+	bucketWrap        bucketWrapHook
 	replicas          int
 	ttl               time.Duration
 	maxAge            time.Duration
@@ -271,8 +274,6 @@ type sessionRegistryOpts struct {
 	// clock arms the expiry timer (armExpiryLocked): the wall clock (clock.Real) unless a test
 	// sets a fake (withSessionFakeClock, export_test.go).
 	clock envoyclock.Clock
-	// bucketWrap is the test build's bucket wrapper, empty in production.
-	bucketWrap bucketWrapHook
 }
 
 func WithSessionReplicas(n int) SessionRegistryOption {

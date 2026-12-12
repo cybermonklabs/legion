@@ -3,8 +3,9 @@ name: CI caches
 # why: .github/ci-notes/ci-caches.md#why-a-workflow-of-its-own-fills-the-caches-on-a-push-to-main
 # why: .github/ci-notes/ci-caches.md#the-go-families-their-readers-and-their-runners
 
-# Pushes to main fill scope `all`, without paths filters. A dispatch can select only
-# Dispatch builds after a release (`dispatch-builds`), or only Bazel (`bazel`).
+# Pushes to main write the default branch's cache scope and count as `all`, without paths
+# filters. A dispatch can select only Dispatch builds after a release (`dispatch-builds`), or only
+# Bazel (`bazel`).
 # Bazel jobs skip dispatch-builds; Dispatch builds run only on main and skip bazel.
 # Every other job requires all.
 # why: .github/ci-notes/ci-caches.md#when-the-workflow-runs-and-why-it-has-no-paths
