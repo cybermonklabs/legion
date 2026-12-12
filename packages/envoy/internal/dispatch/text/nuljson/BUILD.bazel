@@ -11,4 +11,5 @@ go_test(
     name = "nuljson_test",
     srcs = ["nuljson_test.go"],
     embed = [":nuljson"],
+    tags = ["native-envoy-go"],
 )

@@ -18,4 +18,5 @@ go_test(
         "netaddr_test.go",
     ],
     embed = [":netaddr"],
+    tags = ["native-envoy-go"],
 )

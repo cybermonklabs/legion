@@ -26,6 +26,7 @@ go_test(
         "purge_test.go",
     ],
     embed = [":kvchunk"],
+    tags = ["native-envoy-go"],
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/kvchunk/kvchunktest",

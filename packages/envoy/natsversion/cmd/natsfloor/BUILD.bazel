@@ -21,6 +21,7 @@ go_test(
         "parallel_rule_test.go",
     ],
     embed = [":natsfloor_lib"],
+    tags = ["native-envoy-go"],
     deps = [
         "//packages/envoy/natsversion",
         "//packages/envoy/testparallel",

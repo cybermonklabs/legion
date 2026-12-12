@@ -578,6 +578,7 @@ go_test_part(
     deadline = 600,
     tags = [
         "exclusive",
+        "native-envoy-go",
         "no-sandbox",
         "requires-network",
     ],

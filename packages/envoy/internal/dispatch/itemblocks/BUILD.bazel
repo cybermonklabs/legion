@@ -35,6 +35,7 @@ go_test(
         "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",  # keep
     ],
     embed = [":itemblocks"],
+    tags = ["native-envoy-go"],
     deps = [
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/pmdoc",

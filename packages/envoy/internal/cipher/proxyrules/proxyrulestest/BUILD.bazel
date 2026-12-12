@@ -25,6 +25,7 @@ go_test(
         "github_test.go",
     ],
     embed = [":proxyrulestest"],
+    tags = ["native-envoy-go"],
     deps = [
         "//packages/envoy/agentloop",
         "//packages/envoy/internal/cipher/githubname",

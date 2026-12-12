@@ -80,6 +80,7 @@ go_test(
     embed = [":onepassword"],
     # build_test.go runs the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
+        "native-envoy-go",
         "no-sandbox",
         "requires-network",
     ],  # keep

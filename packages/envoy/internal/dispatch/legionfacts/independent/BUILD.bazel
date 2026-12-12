@@ -21,7 +21,10 @@ go_test(
     srcs = ["independent_test.go"],
     # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
     # input of the test's action holds that server's state, so no pass of it is reused.
-    tags = ["external"],  # keep
+    tags = [
+        "external",
+        "native-envoy-go",
+    ],  # keep
     deps = [
         ":independent",
         "//packages/envoy/internal/dispatch/legion/legiontest",

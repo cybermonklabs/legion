@@ -11,5 +11,6 @@ go_test(
     name = "tlsalert_test",
     srcs = ["tlsalert_test.go"],
     embed = [":tlsalert"],
+    tags = ["native-envoy-go"],
     deps = ["//packages/envoy/internal/tlsalert/tlsalerttest"],
 )

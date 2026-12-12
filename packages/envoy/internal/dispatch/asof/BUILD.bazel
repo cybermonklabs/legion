@@ -41,7 +41,10 @@ go_test(
     ],
     # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
     # input of the test's action holds that server's state, so no pass of it is reused.
-    tags = ["external"],  # keep
+    tags = [
+        "external",
+        "native-envoy-go",
+    ],  # keep
     deps = [
         ":asof",
         "//packages/envoy/internal/dispatch/deliveryrank",

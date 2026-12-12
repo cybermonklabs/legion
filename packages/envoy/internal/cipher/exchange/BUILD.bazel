@@ -27,6 +27,7 @@ go_test(
         "restricted_test.go",
         "signin_principal_test.go",
     ],
+    tags = ["native-envoy-go"],
     deps = [
         ":exchange",
         "//packages/envoy/internal/cipher/identity",

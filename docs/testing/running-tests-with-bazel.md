@@ -16,7 +16,7 @@ The `targets` job of `.github/workflows/ci.yaml` runs `.github/scripts/ci-target
 A test's tags give its class: `browser`, then `x86_64`, and arm64 for a test with neither; the job `test-<class>` runs the class's tests, spread over its legs.
 A pull request leaves out the tests tagged `slow` (a hold the times table records) or `merge-group-placement`.
 What a test needs beyond `bazel test --config=ci` is an attribute of its target: `race = "on"`, a Go build tag (`gotags`, or `go_tagged_test`), a `deadline`, and the variables it reads in `env_inherit`, as the top of `.bazelrc` says.
-The envoy-go legs and the document service's race legs still run natively, in the jobs `envoy-go-legs` and `envoy-go-race-docs`.
+The envoy-go legs and the document service's race legs still run natively, in the jobs `envoy-go-legs` and `envoy-go-race-docs`; no run selects a Bazel target tagged `native-envoy-go`, every test of which one of those jobs runs.
 
 Run `bazel run //:gazelle` whenever a Go change adds or removes a file or changes imports:
 the target `//:gazelle_test` fails on drift, and the `targets` job runs `bazel/test-inventory.sh`.

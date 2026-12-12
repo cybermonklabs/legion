@@ -8,7 +8,8 @@
 # two in agreement: one case per route and per refusal, each run through this script and through
 # every job's `if:` with .github/scripts/workflow_expressions.py.
 #
-# The routes, and what `targets` selects on each (.github/scripts/ci-targets/targets.py):
+# The routes, and what `targets` selects on each (.github/scripts/ci-targets/targets.py), every one
+# without the targets tagged native-envoy-go, whose tests a retained native leg job runs:
 #   pull_request  a pull_request event: the tests bazel-diff finds impacted against the base,
 #                 without the targets tagged slow or merge-group-placement. Every job starts.
 #   group         a merge_group event, or a workflow_dispatch of a refs/heads/force-march/ ref that

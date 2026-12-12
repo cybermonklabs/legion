@@ -40,6 +40,7 @@ go_test(
     ],
     # Under --config=natslive its live tests start NATS containers through testcontainers.
     tags = [
+        "native-envoy-go",
         "no-sandbox",
         "requires-network",
     ],  # keep

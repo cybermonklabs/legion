@@ -26,6 +26,7 @@ go_test(
         "faults_test.go",
         "guard_test.go",
     ],
+    tags = ["native-envoy-go"],
     deps = [
         ":onepasswordtest",
         "//packages/envoy/internal/cipher/secretstore",

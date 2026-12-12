@@ -1657,8 +1657,8 @@ harness_test(
     ],
 )
 
-# The targets job's selection: each route's population, the classes, the slow, merge-group-placement
-# and merge-group-excluded exclusions, the release population, the bootstrap's dealt partition and
+# The targets job's selection: each route's population, the classes, the slow, merge-group-placement,
+# merge-group-excluded and native-envoy-go exclusions, the release population, the bootstrap's dealt partition and
 # the times table's packed one, each leg's flags and time limit, the manifest and the browser rows
 # it writes, the slow tags held to the table's holds and each hold to its evidence, the placements
 # that need no hold, and bazel-diff's invocation, over a fixture graph a fake `bazel query` answers

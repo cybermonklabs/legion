@@ -18,5 +18,6 @@ go_test(
         "projects_test.go",
         "valid_for_test.go",
     ],
+    tags = ["native-envoy-go"],
     deps = [":oauthwire"],
 )

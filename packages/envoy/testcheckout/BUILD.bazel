@@ -11,4 +11,5 @@ go_test(
     name = "testcheckout_test",
     srcs = ["testcheckout_test.go"],
     embed = [":testcheckout"],
+    tags = ["native-envoy-go"],
 )

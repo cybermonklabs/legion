@@ -13,6 +13,7 @@ go_test(
     srcs = ["digests_test.go"],
     data = glob(["testdata/**"]),
     embed = [":heavybodies"],
+    tags = ["native-envoy-go"],
 )
 
 # The digest table e2e/__tests__/heavy-bodies-digests.test.ts of //packages/dispatch reads.

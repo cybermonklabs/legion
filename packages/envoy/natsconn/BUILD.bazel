@@ -12,5 +12,6 @@ go_test(
     name = "natsconn_test",
     srcs = ["connection_test.go"],
     embed = [":natsconn"],
+    tags = ["native-envoy-go"],
     deps = ["@com_github_nats_io_nats_go//:nats_go"],
 )

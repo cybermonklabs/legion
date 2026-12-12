@@ -40,6 +40,7 @@ go_test(
         "//packages/contracts:fixtures/go-unicode-isspace.json",  # keep
     ],
     embed = [":text"],
+    tags = ["native-envoy-go"],
 )
 
 # Files the tests of other packages read, each named in the data of that test.

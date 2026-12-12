@@ -17,4 +17,5 @@ go_test(
     ],
     data = glob(["testdata/**"]),
     embed = [":ste"],
+    tags = ["native-envoy-go"],
 )

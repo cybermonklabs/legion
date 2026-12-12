@@ -22,6 +22,7 @@ go_test(
     ],
     data = glob(["testdata/**"]),
     embed = [":githubrate"],
+    tags = ["native-envoy-go"],
     deps = [
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/logtest",

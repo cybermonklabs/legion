@@ -17,6 +17,7 @@ go_test(
     name = "docspeer_test",
     srcs = ["docspeer_test.go"],
     embed = [":docspeer"],
+    tags = ["native-envoy-go"],
     deps = [
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testwait",

@@ -16,6 +16,7 @@ go_test(
     name = "wake_test",
     srcs = ["envoy_test.go"],
     embed = [":wake"],
+    tags = ["native-envoy-go"],
     deps = [
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testport",

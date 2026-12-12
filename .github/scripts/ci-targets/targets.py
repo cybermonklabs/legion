@@ -11,14 +11,17 @@ select --route <route> [--job <job>] [--impacted <file>] --out <dir>
      them, //..., where it wrote that pattern), and //... on every other route.
   2. The classes, from the tags: `browser`; `x86_64` without browser; arm64, the rest. Each class
      is one test job: test-browser, test-x86_64 and test-arm64.
-  3. What the route leaves out or keeps: pull_request leaves out the tests tagged slow (held to the
-     merge group) and those tagged merge-group-placement (a placement and no hold: the work the two
-     dispatch-two-builds jobs ran in the merge group before the graph chose CI's work, and the
-     worker image, the image job of the suite whose tests need an image built at the head); group
-     leaves out the tests tagged merge-group-excluded; full keeps every test; release keeps only
-     the tests tagged release-comparison, which must all be x86_64, since the route starts
-     test-x86_64 alone; named keeps only the named job's class, slow and merge-group-placement
-     included (a retained native leg job selects nothing here).
+  3. What the route leaves out or keeps: every route leaves out the tests tagged native-envoy-go,
+     whose tests the retained native envoy-go-legs or envoy-go-race-docs job runs, so no test runs
+     twice in a run (the change that moves such a job's tests to Bazel takes the tag off with the
+     job); pull_request leaves out the tests tagged slow (held to the merge group) and those tagged
+     merge-group-placement (a placement and no hold: the work the two dispatch-two-builds jobs ran
+     in the merge group before the graph chose CI's work, and the worker image, the image job of
+     the suite whose tests need an image built at the head); group leaves out the tests tagged
+     merge-group-excluded; full keeps every other test; release keeps only the tests tagged
+     release-comparison, which must all be x86_64, since the route starts test-x86_64 alone; named
+     keeps only the named job's class, slow and merge-group-placement included (a retained native
+     leg job selects nothing here).
   4. The partition of each class across its job's legs, which decides only where a test runs,
      never whether: with .github/ci/test-times.json, longest-processing-time packing over each
      test's pack_s, and a test the table holds no row for refuses the partition by name; without
@@ -71,6 +74,8 @@ JOBS = {"test-arm64": ("arm64", 3), "test-x86_64": ("x86_64", 2), "test-browser"
 ROUTES = ("pull_request", "group", "full", "release", "named")
 # The retained native leg jobs a dispatch may name: they select no test of the graph.
 NATIVE_JOBS = ("envoy-go-legs", "envoy-go-race-docs")
+# The tag of the tests a retained native leg job runs: no route selects them.
+NATIVE_TAG = "native-envoy-go"
 TIMES = Path(".github/ci/test-times.json")
 # The tests that need unprivileged user namespaces, which the leg's preparation allows with
 # `sysctl kernel.apparmor_restrict_unprivileged_userns=0` before any test runs: the machine
@@ -288,6 +293,8 @@ def select(args):
     for label in sorted(tests):
         tags = tests[label]["tags"]
         klass = class_of(tags)
+        if NATIVE_TAG in tags:
+            continue
         if args.route == "pull_request" and ("slow" in tags or "merge-group-placement" in tags):
             continue
         if args.route == "group" and "merge-group-excluded" in tags:

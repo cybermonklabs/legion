@@ -11,4 +11,5 @@ go_test(
     name = "roleholder_test",
     srcs = ["roleholder_test.go"],
     embed = [":roleholder"],
+    tags = ["native-envoy-go"],
 )

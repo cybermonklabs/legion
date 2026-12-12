@@ -22,6 +22,7 @@ go_test(
     data = [
         "//packages/contracts:fixtures/agent-stream-stop.json",  # keep
     ],
+    tags = ["native-envoy-go"],
     deps = [
         ":agentstream",
         "//packages/envoy/internal/bus",

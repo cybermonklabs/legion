@@ -564,6 +564,13 @@ go_test_part(
         "-test.run",
         anchored(GROUPS[0]),
     ],
+    # Its own tags, with native-envoy-go, which docs_test lacks: the native race legs run every test
+    # of this group, and docs_test also runs tests they skip.
+    tags = [
+        "native-envoy-go",
+        "no-sandbox",
+        "requires-network",
+    ],
 )
 
 # keep
@@ -573,6 +580,13 @@ go_test_part(
     args = [
         "-test.run",
         anchored(GROUPS[1]),
+    ],
+    # Its own tags, with native-envoy-go, which docs_test lacks: the native race legs run every test
+    # of this group, and docs_test also runs tests they skip.
+    tags = [
+        "native-envoy-go",
+        "no-sandbox",
+        "requires-network",
     ],
 )
 

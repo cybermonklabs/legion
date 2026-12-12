@@ -119,6 +119,7 @@ go_test(
         "//packages/envoy/scripts:files_fixtures_github_any",  # keep
     ],
     embed = [":contracts"],
+    tags = ["native-envoy-go"],
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/logtest",

@@ -11,4 +11,5 @@ go_test(
     name = "principal_test",
     srcs = ["principal_test.go"],
     embed = [":principal"],
+    tags = ["native-envoy-go"],
 )

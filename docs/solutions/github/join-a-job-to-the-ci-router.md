@@ -56,6 +56,9 @@ and each job's gate. That job is gone, and every place the guide listed went wit
      before the graph chose CI's work, which keeps that place (the two dispatch-two-builds jobs'
      tests and the worker image's build). It is no hold, and a test carries it or `slow`, never
      both.
+   - `native-envoy-go`: left out of every run, because the retained native `envoy-go-legs` or
+     `envoy-go-race-docs` job runs every test of the target; the change that moves that job's
+     tests to Bazel takes the tag off with the job.
    - `merge-group-excluded`: left out of merge groups.
    - `exclusive`: Bazel runs it alone on its runner.
    - `ci-inner`: an inner test, which only its wrapper runs.

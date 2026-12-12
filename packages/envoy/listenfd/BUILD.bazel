@@ -33,6 +33,7 @@ go_test(
         "inspect_test.go",
     ],
     embed = [":listenfd"],
+    tags = ["native-envoy-go"],
     deps = select({
         "@rules_go//go/platform:android": [
             "//packages/envoy/internal/testtmp",

@@ -11,4 +11,5 @@ go_test(
     name = "bytelru_test",
     srcs = ["bytelru_test.go"],
     embed = [":bytelru"],
+    tags = ["native-envoy-go"],
 )

@@ -21,6 +21,7 @@ go_test(
         "supervisor_linux_test.go",
     ],
     embed = [":procgroup"],
+    tags = ["native-envoy-go"],
     deps = select({
         "@rules_go//go/platform:android": [
             "//packages/envoy/internal/testwait",

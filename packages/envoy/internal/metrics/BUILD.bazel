@@ -14,4 +14,5 @@ go_test(
         "stalled_scrape_test.go",
     ],
     embed = [":metrics"],
+    tags = ["native-envoy-go"],
 )

@@ -10,5 +10,6 @@ go_library(
 go_test(
     name = "goroutinetest_test",
     srcs = ["goroutinetest_test.go"],
+    tags = ["native-envoy-go"],
     deps = [":goroutinetest"],
 )

@@ -21,6 +21,7 @@ go_test(
         "contract_mutants_test.go",
         "writer_mutants_test.go",
     ],
+    tags = ["native-envoy-go"],
     deps = [
         ":secretstoretest",
         "//packages/envoy/internal/cipher/secretstore",

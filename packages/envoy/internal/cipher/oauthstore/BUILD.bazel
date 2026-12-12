@@ -43,7 +43,10 @@ go_test(
     embed = [":oauthstore"],
     # Its tests use the Postgres server BROKER_TEST_DATABASE_URL names, which the job runs: no
     # input of the test's action holds that server's state, so no pass of it is reused.
-    tags = ["external"],  # keep
+    tags = [
+        "external",
+        "native-envoy-go",
+    ],  # keep
     deps = [
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/store",

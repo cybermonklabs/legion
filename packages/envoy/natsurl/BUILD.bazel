@@ -11,4 +11,5 @@ go_test(
     name = "natsurl_test",
     srcs = ["natsurl_test.go"],
     embed = [":natsurl"],
+    tags = ["native-envoy-go"],
 )

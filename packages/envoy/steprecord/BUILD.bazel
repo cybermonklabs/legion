@@ -12,4 +12,5 @@ go_test(
     name = "steprecord_test",
     srcs = ["steprecord_test.go"],
     embed = [":steprecord"],
+    tags = ["native-envoy-go"],
 )

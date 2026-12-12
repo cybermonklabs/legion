@@ -29,4 +29,5 @@ go_test(
         "//packages/envoy:go_tree",  # keep
     ],
     embed = [":cievidence"],
+    tags = ["native-envoy-go"],
 )

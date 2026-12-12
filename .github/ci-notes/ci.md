@@ -127,6 +127,9 @@ admits; its header lists both. The routes:
 | release | a `workflow_dispatch` off main naming `two-builds-previous` and no `job` | the tests tagged `release-comparison`, all of them `x86_64` | `targets` and `test-x86_64` |
 | named | a `workflow_dispatch` naming one work job | that job's whole class, `slow` and `merge-group-placement` included | `targets` and that job |
 
+Every route also leaves out the tests tagged `native-envoy-go`, every test of which a retained
+native leg job runs ([what the envoy-go job runs](#what-the-envoy-go-job-runs)).
+
 ci-route.sh decides nothing any other job reads: every job of ci.yaml reads the same event fields
 directly in its `if:`, and no `needs` output. With ALL standing for
 
@@ -168,10 +171,12 @@ the plain name `ci-ok` on that branch's head.
 2. The classes, from the tags in the BUILD files: `browser`; `x86_64` without `browser`; arm64,
    the rest. Each class is one test job (`.github/scripts/ci-targets/targets.py#JOBS` holds each
    job's class and its number of legs, which must equal the job's literal matrix).
-3. What the route leaves out or keeps: pull_request leaves out the tests tagged `slow` or
-   `merge-group-placement` ([holds and placements](#what-a-pull-request-leaves-out-holds-and-placements));
-   group leaves out those tagged `merge-group-excluded`; full keeps every test; release keeps only
-   the tests tagged `release-comparison`; named keeps the named job's class alone, `slow` and
+3. What the route leaves out or keeps: every route leaves out the tests tagged `native-envoy-go`,
+   which a retained native leg job runs ([what the envoy-go job runs](#what-the-envoy-go-job-runs));
+   pull_request leaves out the tests tagged `slow` or `merge-group-placement`
+   ([holds and placements](#what-a-pull-request-leaves-out-holds-and-placements)); group leaves
+   out those tagged `merge-group-excluded`; full keeps every other test; release keeps only the
+   tests tagged `release-comparison`; named keeps the named job's class alone, `slow` and
    `merge-group-placement` included.
 4. The partition of each class across its job's legs, which decides only where a test runs, never
    whether: with the times table, .github/ci/test-times.json, longest-processing-time packing over
@@ -1351,6 +1356,16 @@ Envoy test, the race lane but the document service, the container-backed NATS ma
 integration suite, the timing-sensitive rows and the plain runs the race build cannot make, is a
 Bazel target that a test leg runs where the graph places it. The legs stay native until their port
 to Bazel targets lands. Every admitted call runs all five.
+
+The Bazel targets whose every test these legs, or the document service's race legs, already run
+carry the tag `native-envoy-go`, and `targets` selects none of them on any route, so a test runs
+once in a run. A target that also runs a test the legs skip (the unit step's `-skip`, or what the
+race build cannot run) carries no tag and stays selected, and its other tests run twice until its
+port lands; so does a target that runs its tests in another build than the leg's, under the race
+detector or compiled with `-l`. The change that moves a native job's tests to Bazel targets takes
+the tag off its targets with the job.
+
+    bazel query 'attr(tags, "\bnative-envoy-go\b", tests(//...))'
 
 No leg installs Bun. pmdoc's Go tests read the browser editor's answers from
 testdata/engine-answers.json, which the target `//packages/envoy/internal/dispatch/pmdoc/gen:check`

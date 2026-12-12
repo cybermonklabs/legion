@@ -28,6 +28,7 @@ go_test(
     embed = [":topology"],
     # Its isolation tests build calloutd with the host go in the checkout (cmdtest), with the runner's module cache.
     tags = [
+        "native-envoy-go",
         "no-sandbox",
         "requires-network",
     ],  # keep

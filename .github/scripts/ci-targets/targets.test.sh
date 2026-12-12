@@ -3,13 +3,13 @@
 # programs over a fixture graph a fake `bazel query` answers (and, for impacted.sh, a fake
 # bazel-diff over a real git repository), so no Bazel runs here.
 #
-# select: each route's population (pull_request leaves out slow and merge-group-placement, which
-# every other route keeps; a merge-group fixture and a train fixture leave out merge-group-excluded;
-# pull-request, schedule and named test-x86_64 fixtures keep e2e_ask_card; the release fixture
-# selects exactly the release-comparison set), the refusals (a release-comparison test outside
-# x86_64, a browser test with no identity or two, a test the times table lacks), the bootstrap's
-# dealt partition and the table's packed one, each leg's flags and daily list, the time limits, and
-# the manifest and part files every leg validates.
+# select: each route's population (every route leaves out native-envoy-go; pull_request leaves out
+# slow and merge-group-placement, which every other route keeps; a merge-group fixture and a train
+# fixture leave out merge-group-excluded; pull-request, schedule and named test-x86_64 fixtures keep
+# e2e_ask_card; the release fixture selects exactly the release-comparison set), the refusals (a
+# release-comparison test outside x86_64, a browser test with no identity or two, a test the times
+# table lacks), the bootstrap's dealt partition and the table's packed one, each leg's flags and
+# daily list, the time limits, and the manifest and part files every leg validates.
 # slow: the tag held to the table's holds both ways, with and without the table; a hold without the
 # evidence it was read from before it refuses (a pull-request p90 above 600 s with its runs and its
 # samples, on a pre-cut hold as on a pull-request one), a row measured above 600 s that holds no
@@ -122,6 +122,8 @@ GRAPH = {
     "//packages/dispatch:e2e_chromium_bus": {"kind": "sh_test",
                                             "tags": ["browser", "e2e-project:chromium-bus", "exclusive"],
                                             "data": [E2E_DATA]},
+    # A test whose tests a retained native leg job runs: no route selects it.
+    "//packages/envoy/internal/cistore:cistore_test": {"kind": "go_test", "tags": ["native-envoy-go"]},
 }
 ARM = ["//.github/scripts:disk_watch_test", "//a:api_test", "//a:arm2_test", "//a:arm_test", "//b:wrapped_test"]
 X86 = ["//packages/dispatch:e2e_ask_card", "//packages/dispatch:e2e_cross_build_previous",
@@ -253,6 +255,20 @@ class Routes(unittest.TestCase):
             want = {"pull_request": set(), "release": set(PLACED) - {
                 "//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test"}}.get(route, set(PLACED))
             self.assertEqual(placed, want, route)
+
+    def test_native_envoy_go_is_left_out_of_every_route(self):
+        native = "//packages/envoy/internal/cistore:cistore_test"
+        for route, kwargs in (("pull_request", {"impacted": EVERYTHING}),
+                              ("group", {"impacted": EVERYTHING, "event": "merge_group",
+                                         "ref": "refs/heads/gh-readonly-queue/main/pr-1-abc"}),
+                              ("full", {"event": "schedule", "ref": "refs/heads/main"}),
+                              ("named", {"job": "test-arm64", "event": "workflow_dispatch", "ref": "refs/heads/feature"})):
+            graph = Graph()
+            self.assertEqual(graph.select(route, **kwargs).returncode, 0, graph.stderr)
+            self.assertNotIn(native, [label for job in ("test-arm64", "test-x86_64", "test-browser")
+                                      for label in graph.labels(job)], route)
+            if route != "named":
+                self.assertIn("//a:arm_test", graph.labels("test-arm64"), route)
 
     def test_named_takes_the_whole_class_of_its_job(self):
         graph = Graph()

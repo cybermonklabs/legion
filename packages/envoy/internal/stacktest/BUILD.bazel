@@ -11,4 +11,5 @@ go_test(
     name = "stacktest_test",
     srcs = ["stacktest_test.go"],
     embed = [":stacktest"],
+    tags = ["native-envoy-go"],
 )

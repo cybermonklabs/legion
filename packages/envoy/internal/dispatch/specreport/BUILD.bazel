@@ -13,6 +13,7 @@ go_test(
     srcs = ["report_test.go"],
     data = glob(["testdata/**"]),
     embed = [":specreport"],
+    tags = ["native-envoy-go"],
     deps = ["//packages/envoy/internal/dispatch/specgraph"],
 )
 

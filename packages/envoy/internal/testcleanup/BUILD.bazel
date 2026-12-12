@@ -19,4 +19,5 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest:tree",  # keep
     ],
     embed = [":testcleanup"],
+    tags = ["native-envoy-go"],
 )

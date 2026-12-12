@@ -29,6 +29,7 @@ go_test(
         "trusted_proxy_test.go",
     ],
     embed = [":auth"],
+    tags = ["native-envoy-go"],
     deps = [
         "//packages/envoy/internal/cipher/netaddr",
         "//packages/envoy/internal/dispatch/accesslog",

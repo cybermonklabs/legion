@@ -10,6 +10,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 
 - CI chooses its tests from the Bazel graph alone, in the `targets` job of `.github/workflows/ci.yaml`:
   a pull request runs the tests its change reaches, less those tagged `slow` or `merge-group-placement`; a merge group runs the tests its change reaches, those included; a scheduled run and a dispatch of `main` run every test.
+  No run selects a test tagged `native-envoy-go`, every test of which a native envoy-go job of `ci.yaml` runs.
   Labels do not change what runs.
 
 - Every tracked path has a class, the attribute `quality-class` of the root `.gitattributes`.

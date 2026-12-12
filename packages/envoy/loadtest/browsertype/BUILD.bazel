@@ -27,5 +27,6 @@ go_test(
         "main_test.go",
     ],
     embed = [":browsertype_lib"],
+    tags = ["native-envoy-go"],
     deps = ["@com_github_reearth_ygo//crdt"],
 )

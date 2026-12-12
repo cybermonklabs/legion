@@ -11,4 +11,5 @@ go_test(
     name = "routefile_test",
     srcs = ["routefile_test.go"],
     embed = [":routefile"],
+    tags = ["native-envoy-go"],
 )

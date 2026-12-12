@@ -10,5 +10,6 @@ go_library(
 go_test(
     name = "settingsfields_test",
     srcs = ["fields_test.go"],
+    tags = ["native-envoy-go"],
     deps = [":settingsfields"],
 )
