@@ -38,7 +38,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
-	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
 func TestAReviewerFirstMessageWaitsForItsPullRequest(t *testing.T) {
@@ -61,10 +60,26 @@ func TestAReviewerFirstMessageWaitsForItsPullRequest(t *testing.T) {
 		t.Fatalf("scratch issue %q is not in daemon project %s", created.Key, r.cfg.Project)
 	}
 	issue := created.Key
+	// A second issue, whose reviewer waits for a pull request until the issue leaves the
+	// workflow (subtest leaves-workflow). Both are seeded before the boot, so the stand-in
+	// Dispatch the daemon reads holds both (rig_live_test.go, rigOptions.dispatch).
+	var second struct {
+		Key string `json:"key"`
+	}
+	dispatchCall(t, r.scratch.base, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": r.cfg.Project, "title": "Reviewer wait leaves-workflow", "labels": []string{"legion"}}, &second)
+	if second.Key == "" || !claim.KeyOfProject(r.cfg.Project, second.Key) {
+		t.Fatalf("scratch issue %q is not in daemon project %s", second.Key, r.cfg.Project)
+	}
+	issue2 := second.Key
 	implementer := r.token(issue, claim.RoleImplementer)
 	reviewer := r.token(issue, claim.RoleReviewer)
-	r.seed(rigSeed{issue: issue, phase: phase.Implementing, role: claim.RoleImplementer, task: "Implement the issue."})
+	implementer2 := r.token(issue2, claim.RoleImplementer)
+	reviewer2 := r.token(issue2, claim.RoleReviewer)
+	r.seed(rigSeed{issue: issue, phase: phase.Implementing, role: claim.RoleImplementer, task: "Implement the issue."},
+		rigSeed{issue: issue2, phase: phase.Implementing, role: claim.RoleImplementer, task: "Implement the issue."})
 	seedFirstMessagePlan(t, r, issue, implementer)
+	seedFirstMessagePlan(t, r, issue2, implementer2)
 	// The GitHub stand-in answers GET /pulls/86 for the PR the in-keep step records, and the
 	// repository-role ref read every launch makes.
 	const prNumber = 86
@@ -76,9 +91,12 @@ func TestAReviewerFirstMessageWaitsForItsPullRequest(t *testing.T) {
 
 	// No pull request is recorded yet.
 	assertNoFirstMessageClaim(t, r, reviewer)
+	assertNoFirstMessageClaim(t, r, reviewer2)
 	r.boot()
 	r.awaitReady(implementer)
+	r.awaitReady(implementer2)
 	assertNoFirstMessageClaim(t, r, reviewer)
+	assertNoFirstMessageClaim(t, r, reviewer2)
 
 	// Send the reviewer's first message while no PR exists.
 	r.step("in-keep", func() {
@@ -115,43 +133,8 @@ func TestAReviewerFirstMessageWaitsForItsPullRequest(t *testing.T) {
 	})
 
 	r.step("leaves-workflow", func() {
-		// Create a second issue whose reviewer's message is sent before any PR, then close it.
-		var second struct {
-			Key string `json:"key"`
-		}
-		dispatchCall(t, r.scratch.base, http.MethodPost, "/api/v1/issues",
-			map[string]any{"project": r.cfg.Project, "title": "Reviewer wait leaves-workflow", "labels": []string{"legion"}}, &second)
-		if second.Key == "" {
-			t.Fatal("no second issue created")
-		}
-		issue2 := second.Key
-		implementer2 := r.token(issue2, claim.RoleImplementer)
-		reviewer2 := r.token(issue2, claim.RoleReviewer)
-
-		if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			if err := r.records.PutIssue(ctx, tx, record.Issue{
-				Key: issue2, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: issue2,
-				Project: r.cfg.Project, Title: "Reviewer wait leaves-workflow", Phase: phase.Implementing, Generation: 1, Status: "in_progress",
-				DispatchStatus: "in_progress", Rank: "V", LastDispatchSeq: 1, HandedOver: true,
-			}); err != nil {
-				return err
-			}
-			return r.admit(context.Background(), tx, issue2)
-		}); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := r.st.OpenTreeLifecycle(context.Background(), r.project, issue2, treelifecycle.AuthorityWorkflow); err != nil {
-			t.Fatalf("open the lifecycle of %s: %v", issue2, err)
-		}
-		seedFirstMessagePlan(t, r, issue2, implementer2)
-		if _, err := r.st.AdmitClaim(context.Background(), supervise.Claim{
-			Token: implementer2, Project: r.project, Tree: issue2, Issue: issue2, Role: claim.RoleImplementer,
-			Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken("interrupted-leaves"),
-			ServingGeneration: 1,
-		}); err != nil {
-			t.Fatalf("admit implementer2: %v", err)
-		}
-
+		// The second issue's reviewer is sent its first message while no pull request exists,
+		// then the issue leaves the workflow before one is recorded.
 		text2 := "REVIEWER-LEAVES-" + issue2
 		if err := rigPublishKept(testwait.Context(t), r.front.url, r.listenerToken, "notifications.role."+string(reviewer2), text2, nil, "reviewer-leaves-"+issue2); err != nil {
 			t.Fatal(err)
@@ -161,12 +144,20 @@ func TestAReviewerFirstMessageWaitsForItsPullRequest(t *testing.T) {
 			return found && view.State == string(supervise.StateLaunching) &&
 				strings.Contains(view.LastStartFailure, "no pull request is recorded")
 		})
-		// Close the issue through Dispatch, so the daemon's intake processes the event and
-		// suspends the claim. A direct PutIssue does not reach the daemon's intake.
-		dispatchCall(t, r.scratch.base, http.MethodPatch, "/api/v1/issues/"+issue2,
-			map[string]any{"status": "backlog"}, nil)
-		// Wait for the claim to leave launching.
-		r.await("the second reviewer's claim suspended or retired", time.Minute, func() bool {
+		// A person moves the issue to backlog: the stand-in Dispatch the daemon reads moves, and
+		// Dispatch's own issue.updated event reaches the daemon's intake, as the other live
+		// proofs drive a status change (admission_issues_live_test.go, publishStatus).
+		r.board.place(issue2, "backlog", "", true)
+		r.publishDispatch("notifications.dispatch.issue."+issue2+".issue.updated", map[string]any{
+			"issue_key": issue2, "project": r.cfg.Project, "seq": 2, "type": "issue.updated",
+			"actor": map[string]string{"kind": "user", "id": "operator"}, "notify": true,
+			"created_at": time.Now().UTC().Format(time.RFC3339Nano),
+			"payload": map[string]any{
+				"key": issue2, "status": "backlog", "title": "the rig's issue " + issue2, "parent": "", "rank": "U",
+				"labels": liveDispatchLabels(true), "last_seq": 2, "project": r.cfg.Project, "resolved_repo": liveRepo,
+			},
+		})
+		r.await("the second reviewer's claim suspended or retired", 2*time.Minute, func() bool {
 			view, found := r.heldClaim(reviewer2)
 			if !found {
 				return true
