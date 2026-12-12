@@ -6599,11 +6599,17 @@ configured `duration_s` and the existing tail.
 | `restart` | `pg_ctl stop -m fast`: sessions end, a shutdown checkpoint runs | `database system was shut down at`, and no crash recovery |
 | `failover` | `pg_ctl stop -m immediate`: no shutdown checkpoint | `database system was interrupted` or `not properly shut down`, and `automatic recovery in progress` |
 
-With the cluster stopped, `short-transactions.ts page-cache` asks the kernel with
-`posix_fadvise(POSIX_FADV_DONTNEED)` to drop every regular file of the data directory from the page
-cache. It reads each file's residency with `mincore(2)` before and after, tallied for the cluster,
+With the cluster stopped, `short-transactions.ts page-cache` writes back each regular file of the
+data directory with `fdatasync(2)` and then asks the kernel with
+`posix_fadvise(POSIX_FADV_DONTNEED)` to drop it from the page cache.
+The hint leaves a dirty page in place, and an immediate stop writes no shutdown checkpoint, so its
+files can hold pages written and not yet written back.
+The write-back puts the stopped cluster's own pages on its disk, which a takeover's disk holds;
+the start still runs WAL recovery, since no shutdown checkpoint was written.
+It reads each file's residency with `mincore(2)` before and after, tallied for the cluster,
 the run's database, `embeddings` and every index, and `document_search` with its GIN and other
-indexes (`residency.json`).
+indexes (`residency.json`), beside how many files it synced and hinted and every error; the drop
+is applied only when every file was synced and hinted with no error.
 The emulated failover requires a reading of zero resident pages for every named target file;
 the whole-database one-percent tolerance is not proof that a target file is cold.
 This is a page-cache reading, not control of device, controller or hypervisor caches.
@@ -6655,6 +6661,18 @@ can still see a backend the shutdown has not ended yet.
 So a transaction last seen by the old postmaster's exit, and first missed only after the new
 postmaster's start, ended by that exit, not when the first sample after the start missed it, and
 it is no transaction of the window after the start.
+The deliberate outage starts at the earlier of `stop_us` and PostgreSQL's own receipt of the stop:
+the last `LOG:  received (smart|fast|immediate) shutdown request` line of
+`logs/postgresql-before.log` after the window's start and at or before `stopped_us`, to its
+millisecond in UTC.
+The recipe reads `stop_us` just before it asks for the stop, and that read can land after the
+server has begun to shut down and to refuse its clients.
+That start bounds the samplers' errors and gaps the outage excuses, the activity sampler's gap at
+the stop among them; `stop_us` itself still orders the stop against the loads, the embedder's
+pause and the old postmaster's exit.
+`cold_case.outage` records `stop_us` (`stop`), the receipt (`stop_received`, null where the log
+holds none) and the start used (`outage_start`), and a note gives both times where the receipt
+came first.
 `recovery-snapshot.json` retains the barrier's raw proofs and restoration hashes.
 The analysis adds these rules to the drive's:
 
@@ -6679,6 +6697,27 @@ The analysis adds these rules to the drive's:
   R3's reading after the event (`r3.json`) starts at the new postmaster's start to the
   microsecond, `pg_postmaster_start_time()` given to the reader with its fraction, so it takes in
   no record of the outage from before that start.
+- **R3's records of the outage.** The outage ends at the client release of a failover with a
+  valid barrier, else at readiness: the new start admits no client before it.
+  R3's watch opens a candidate on a connection only once that connection has connected, when it
+  writes a message that can open a transaction, and a coverage record's `From` is the start of
+  that call on the client's side; so a record of either reading whose `From` is before the
+  outage's end ran on a connection of the old postmaster, which ended it by its exit.
+  Its end is bounded above by `stopped_us`, or by its pid's `FATAL:  terminating connection due
+  to administrator command` (or `... due to immediate shutdown command`) line in
+  `logs/postgresql-before.log` between the server's receipt of the stop and `stopped_us`, if that
+  line is earlier, and its length bound is that end less `From`, unclamped.
+  Under 5 s, the stop ended it within 5 s; zero or less, it began after its backend had ended,
+  and the server held no transaction for it.
+  Either way it is listed apart in `cold_case.r3_outage`, with its reason, pid, `From`, end bound,
+  the bound's source, the length bound, why and its code path, and is none of its reading's
+  problems.
+  A gap of either reading wholly within `stopped_us` to the outage's end hides no client
+  transaction, since every backend of the old postmaster is gone and the new one admits no
+  client: it is listed apart the same way.
+  A record whose bound is 5 s or more, whose `From` cannot be read or whose `From` is at or after
+  the outage's end, and a gap that reaches outside that span, stay problems; each reading's
+  coverage line and `cold_phase.unknown` count what stays.
 - **The I/O pair.** Its first real counters are captured behind the barrier before application
   work; its end counters are the read after the tail (`statements.json`), at the judged window's
   end, so they include the whole post-start window's work, commits that drain in the tail among
@@ -6880,7 +6919,7 @@ come after the generator.
 | File | What it is |
 | --- | --- |
 | `run.json` | The server commit and binary's sha256, the recipe's commit, the fixture, the application role, the times of the first boot, the window, both phases' loads, a drive's load span's end and when the reads there began (`load_span_end_us`, `load_span_read_us`) and its lock-wait phase (microseconds since the epoch), the lock-wait phase's exit status, the fills' bound and record, R3's reader and its sha256, and the inputs; a drive with `--lock-waits none` has no lock-wait phase's times, and a cold case's has `cold_case` in place of the load span and the lock-wait phase |
-| `residency.json`, `recovery.txt`, `statements-before-stop.json`, `prime.json`, `logs/pg-stop.log`, `logs/pg-start.log`, `logs/prime.log`, `logs/load-measured.log`, `logs/postgresql-before.log` | A cold case's page-cache hint and residency, the new start's log lines of the shutdown it found and the recovery it ran, `pg_stat_statements` before the stop, the priming's forms tried and the one executed, `pg_ctl`'s output, the priming's output, the measured load's output, and PostgreSQL's log before the stop (`logs/postgresql.log` is the one after the start) |
+| `residency.json`, `recovery.txt`, `statements-before-stop.json`, `prime.json`, `logs/pg-stop.log`, `logs/pg-start.log`, `logs/prime.log`, `logs/load-measured.log`, `logs/postgresql-before.log` | A cold case's page-cache write-back, hint and residency, the new start's log lines of the shutdown it found and the recovery it ran, `pg_stat_statements` before the stop, the priming's forms tried and the one executed, `pg_ctl`'s output, the priming's output, the measured load's output, and PostgreSQL's log before the stop, whose receipt of the stop and ended backends the analysis reads (`logs/postgresql.log` is the one after the start) |
 | `recovery-snapshot.json`, `logs/recovery-barrier.log`, `load/setup/` | Emulated failover's isolated post-recovery block-level buffer snapshot, HBA rules, rejected-login probes, session censuses, exact restoration hashes and separate recovery/counter/snapshot/release boundaries; the retained pre-crash setup load and its requests |
 | `inputs.json`, `preflight.json`, `postgres-settings.json` | The inputs, the preflight's answers, and the PostgreSQL settings the run read, each as `SHOW` gives it, with `shared_buffers` in bytes beside it |
 | `resources.json` | What the drive ran on: the processors the machine reports (a container sees the host's whatever its quota), the cgroup's CPU and memory limits as its files say them, the limits a Job hands in through its Downward API as `ST_LIMITS_CPU` and `ST_LIMITS_MEMORY`, and `GOMAXPROCS` as the drive's shell had it; a value no file or variable holds is empty, which the analysis reports as unknown. The servers run with Go's own `GOMAXPROCS`, which `lib-baseline.sh` leaves to Go and the server reports nowhere, so it stays unknown |
@@ -7134,7 +7173,8 @@ writes `analysis.json` and `analysis.md`:
   code path (`base_r3_coverage`, and a section of `analysis.md` above the failures), and still
   fails on a gap, a span short of its part or a verdict it cannot read. Under every other
   expectation a coverage record fails the run as any other problem of its reading does: the head
-  fails on one in the measured reading.
+  fails on one in the measured reading. A cold case lists apart the coverage records and gaps
+  only its deliberate outage explains (R3's records of the outage, in the cold case's rules).
   `r3.log_lines` and `r3_cold.log_lines` keep each verdict's transaction and coverage records as
   JSON strings, every one.
 - **R3's observer.** The serving process's observer reads a candidate 4.5 s after it opened, once
@@ -7225,9 +7265,10 @@ writes `analysis.json` and `analysis.md`:
   of its statements past 5 s in PostgreSQL's log (its top node's shared buffers hit and read and
   the time the reads took) and its statements' cold-phase means in `pg_stat_statements` by
   `query_id`. `cold_phase.r3_unmatched` lists what R3 confirmed long there that no sample saw, and
-  `cold_phase.unknown` keeps every R3 coverage record and gap of the cold reading, the rows there
-  that name no transaction and the count not judged against 5 s: while any stands, no transaction
-  of the cold phase is proven within 5 s. The cold phase's 5xx and unanswered requests are listed
+  `cold_phase.unknown` keeps every R3 coverage record and gap of the cold reading, but for those a
+  cold case lists apart as its outage's (`cold_case.r3_outage`), the rows there that name no
+  transaction and the count not judged against 5 s: while any stands, no transaction of the cold
+  phase is proven within 5 s. The cold phase's 5xx and unanswered requests are listed
   beside it (`phases.cold.server_errors`). The inventory does not itself fail the head's measured
   window; nor does listing a case resolve it. Every cold long transaction, including those outside
   R1 and moved waits, needs the restart/failover proof or explicit authorization required by

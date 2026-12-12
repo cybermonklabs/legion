@@ -454,10 +454,13 @@ interface ColdCase {
   embedderResumedUs?: number;
   recoverySnapshot?: ((snapshot: RecoverySnapshot) => void) | null;
   /**
-   * The last sample time after the stop, COLD_STOP by default: a fast shutdown ends its sessions
-   * after the stop is asked for, so a sample before COLD_STOPPED can still see them.
+   * The last sample time around the stop, COLD_STOP by default: a fast shutdown ends its sessions
+   * after the stop is asked for, so a sample before COLD_STOPPED can still see them, and a server
+   * that received the stop before stop_us refuses the sampler from that receipt on.
    */
   sampledUntil?: number;
+  /** PostgreSQL's log of the stopped server (logs/postgresql-before.log); none by default. */
+  serverLog?: readonly string[];
 }
 
 const COLD_STOP = LOAD_START + 0.3 * S;
@@ -1304,6 +1307,13 @@ function writeRun(c: Case): string {
     const recovery =
       c.coldCase.recovery === undefined ? RECOVERY[c.coldCase.case] : c.coldCase.recovery;
     if (recovery !== null) writeFileSync(join(dir, "recovery.txt"), `${recovery.join("\n")}\n`);
+    if (c.coldCase.serverLog !== undefined) {
+      mkdirSync(join(dir, "logs"), { recursive: true });
+      writeFileSync(
+        join(dir, "logs", "postgresql-before.log"),
+        `${c.coldCase.serverLog.join("\n")}\n`
+      );
+    }
     if (failover) {
       if (c.coldCase.recoverySnapshot !== null) {
         const snapshot = recoverySnapshot();
@@ -5762,9 +5772,9 @@ test.each([
 test.each([
   ["no residency record", { case: "failover", residency: null }, /^residency\.json is missing/],
   [
-    "a hint not applied",
+    "a write-back and hint not applied",
     { case: "failover", residency: { ...RESIDENCY, applied: false } },
-    /records no page-cache hint applied/,
+    /records no page-cache write-back and hint applied/,
   ],
   ["no recovery record", { case: "failover", recovery: null }, /^recovery\.txt is missing/],
   [
@@ -5889,6 +5899,229 @@ test("a cold case's head fails on a census path's transaction past 5 s after the
   );
   // The drive keeps its census: the same path's long transaction in a drive's measured window
   // fails nothing there ("an unrelated path's confirmed long transaction goes into the census").
+});
+
+/** logTime is a time as PostgreSQL's log line prefix writes it (%m): to the millisecond, in UTC. */
+function logTime(us: number): string {
+  return isoOf(us).replace("T", " ").replace("Z", " UTC");
+}
+
+/** The postmaster's log line of its receipt of a stop, with postgres-start's prefix. */
+function stopReceivedLine(us: number, mode: "fast" | "immediate"): string {
+  return `${logTime(us)} [5532] @  xid=0 LOG:  received ${mode} shutdown request`;
+}
+
+/** A backend's log line of its end by a fast stop, with postgres-start's prefix. */
+function backendEndedLine(us: number, pid: number): string {
+  return `${logTime(us)} [${pid}] dispatch@st_run dispatch-rooms xid=0 FATAL:  terminating connection due to administrator command`;
+}
+
+/** PostgreSQL's receipt of a restart's stop, 757 ms before the recipe read stop_us. */
+const STOP_RECEIVED = COLD_STOP - 757_000;
+
+test("a cold case's outage starts at PostgreSQL's own receipt of the stop where its log records one before stop_us", () => {
+  // From the receipt on, the server refused the samplers: the activity sampler took no sample and
+  // each of the clock sampler's queries failed, until the new start.
+  const shuttingDown = "FATAL: the database system is shutting down (SQLSTATE 57P03)";
+  const clockErrors = Array.from({ length: 14 }, (_, n) => {
+    const at = STOP_RECEIVED + (n + 1) * 50_000;
+    const paced: TestPaced = [at, at, at + 1, at + 20_000];
+    return { t_us: at + 20_000, paced, message: shuttingDown };
+  });
+  const run = (serverLog: readonly string[]) =>
+    analyzeCold(
+      writeRun({
+        coldCase: { case: "restart", sampledUntil: STOP_RECEIVED, serverLog },
+        clock: { gaps: [{ from: STOP_RECEIVED, to: COLD_STOP + 10_000 }], errors: clockErrors },
+        transactions: [COLD_LONG_COMMIT],
+      }),
+      "control"
+    );
+  // A receipt of an earlier stop, before the window, and the stop's other lines start no outage.
+  const earlier = stopReceivedLine(WINDOW_START - 60 * S, "fast");
+  const ended = [
+    `${logTime(STOP_RECEIVED + 9_000)} [5532] @  xid=0 LOG:  aborting any active transactions`,
+    backendEndedLine(STOP_RECEIVED + 9_000, 24403),
+  ];
+  const received = run([earlier, stopReceivedLine(STOP_RECEIVED, "fast"), ...ended]);
+  expect(received.failures).toEqual([]);
+  expect(received.verdict).toBe("reproduced");
+  expect(received.samples.max_gap_ms).toBeLessThanOrEqual(100);
+  expect(received.cold_case).toMatchObject({
+    outage: {
+      stop: isoOf(COLD_STOP),
+      stop_received: isoOf(STOP_RECEIVED),
+      outage_start: isoOf(STOP_RECEIVED),
+    },
+  });
+  expect(received.notes).toContainEqual(
+    `PostgreSQL's log records its receipt of the stop at ${isoOf(STOP_RECEIVED)}, 757 ms before stop_us (${isoOf(COLD_STOP)}): the outage starts at the receipt`
+  );
+  // Without the receipt, stop_us starts the outage: the clock sampler's failures, the activity
+  // sampler's errors and both samplers' gaps from the receipt to stop_us count against the run.
+  const unreceived = run([earlier, ...ended]);
+  expect(unreceived.failures).toEqual([
+    expect.stringMatching(
+      /^the clock sampler failed 14 times outside the deliberate PostgreSQL outage: /
+    ),
+    "activity sampler: coverage gap exceeds 100 ms beside the deliberate PostgreSQL outage",
+    "clock sampler: coverage gap exceeds 100 ms beside the deliberate PostgreSQL outage",
+    "the sampler failed 15 times inside the window",
+  ]);
+  expect(unreceived.samples.max_gap_ms).toBeGreaterThan(700);
+  expect(unreceived.cold_case).toMatchObject({
+    outage: { stop_received: null, outage_start: isoOf(COLD_STOP) },
+  });
+  // A receipt after stop_us leaves stop_us the start: the failures before it stand, and the
+  // activity sampler's error between stop_us and the receipt is still the outage's.
+  const late = run([earlier, stopReceivedLine(COLD_STOP + 90_000, "fast")]);
+  expect(late.failures).toEqual(unreceived.failures);
+  expect(late.cold_case).toMatchObject({
+    outage: { stop_received: isoOf(COLD_STOP + 90_000), outage_start: isoOf(COLD_STOP) },
+  });
+  expect(late.notes).not.toContainEqual(expect.stringMatching(/receipt of the stop/));
+});
+
+test("a cold case lists apart an R3 coverage record of the old postmaster that the stop ended within 5 s", () => {
+  // The record's candidate began 4.95 s before PostgreSQL's log ended its backend, and 5.041 s
+  // before the old postmaster's exit (stopped_us). R3 writes From to the nanosecond.
+  const endedUs = COLD_STOP + 9_000;
+  const coverage = (pid: number, fromUs: number) => ({
+    Kind: "coverage",
+    Reason: "unresolved",
+    PID: pid,
+    From: isoOf(fromUs).replace("Z", "000412Z"),
+    Tx: "",
+    Path: "dispatch/api.(*server).begin server.go:2736 < dispatch/api.(*server).applyEdits",
+  });
+  const old = coverage(811, endedUs - 4_950_000);
+  // A candidate that began once the new start admitted clients (ready_us) is none of the old
+  // postmaster's.
+  const after = coverage(812, COLD_START + 100_000);
+  const run = (serverLog: readonly string[]) =>
+    analyzeCold(
+      writeRun({
+        coldCase: { case: "restart", serverLog },
+        transactions: [COLD_LONG_COMMIT],
+        r3: { Coverage: [old, after] },
+        r3Cold: { Coverage: [old] },
+      }),
+      "control"
+    );
+  const received = stopReceivedLine(COLD_STOP + 5_000, "fast");
+  const ended = run([received, backendEndedLine(endedUs, 811)]);
+  expect(ended.failures).toEqual([
+    "R3 reports 1 coverage records, observation it left incomplete: unresolved",
+  ]);
+  const apart = {
+    reason: "unresolved",
+    pid: 811,
+    from: old.From,
+    ended_by: isoOf(endedUs),
+    bound: "the FATAL line that ended pid 811 (logs/postgresql-before.log)",
+    length_bound_ms: 4950,
+    why: "the stop ended it within 5 s",
+    code_path: old.Path,
+  };
+  expect(ended.cold_case).toMatchObject({
+    r3_outage: {
+      cold: { coverage: [apart], gaps: [] },
+      measured: { coverage: [apart], gaps: [] },
+    },
+  });
+  expect(ended.cold_phase.unknown.r3_coverage).toEqual([]);
+  // With no line ending its backend, stopped_us bounds it at 5.041 s, which proves no transaction
+  // within 5 s: it stays a coverage problem of both readings.
+  const unbounded = run([received]);
+  expect(unbounded.failures).toEqual([
+    "R3 reports 2 coverage records, observation it left incomplete: unresolved; unresolved",
+  ]);
+  expect(unbounded.cold_case).toMatchObject({
+    r3_outage: { cold: { coverage: [] }, measured: { coverage: [] } },
+  });
+  expect(unbounded.cold_phase.unknown.r3_coverage).toHaveLength(1);
+  expect(unbounded.notes).toContainEqual(
+    expect.stringMatching(/^the cold phase's observation is incomplete: 1 R3 coverage records, /)
+  );
+});
+
+test("a failover lists apart an R3 gap wholly inside its outage and a record begun in it, and keeps those that reach outside it", () => {
+  // From the old postmaster's exit to the client release, no backend of the old server is left
+  // and the new one admits no client.
+  const gap = (fromUs: number, toUs: number) => ({
+    Process: "p1",
+    From: isoOf(fromUs),
+    To: isoOf(toUs),
+    Reason: "incomplete observation",
+  });
+  const inside = gap(COLD_STOPPED + 50_000, COLD_STOPPED + 250_000);
+  const startsBefore = gap(COLD_STOPPED - 50_000, COLD_STOPPED + 150_000);
+  const endsAfter = gap(COLD_STOPPED + 250_000, CLIENT_RELEASE + 50_000);
+  const coverage = (reason: string, pid: number, fromUs: number) => ({
+    Kind: "coverage",
+    Reason: reason,
+    PID: pid,
+    From: isoOf(fromUs),
+    Tx: "",
+  });
+  // The observer's own read was open at the immediate stop, which logs no line per backend: the
+  // old postmaster's exit bounds it.
+  const ownRead = coverage("own read", 815, COLD_STOPPED - 233_000);
+  // A call that began after that exit but before the client release ran on a connection of the
+  // old postmaster, whose backend had already ended: the server held no transaction for it.
+  const begunInOutage = coverage("unresolved", 816, COLD_STOPPED + 100_000);
+  // One that began after the client release can be on a connection of the new postmaster.
+  const begunAfter = coverage("unresolved", 817, CLIENT_RELEASE + 50_000);
+  const coverageLine = "R3 reports 1 coverage records, observation it left incomplete: unresolved";
+  const run = (gaps: Record<string, unknown>[]) =>
+    analyzeCold(
+      writeRun({
+        coldCase: {
+          case: "failover",
+          serverLog: [stopReceivedLine(COLD_STOP + 50_000, "immediate")],
+        },
+        r3: { Coverage: [ownRead, begunInOutage, begunAfter], Gaps: gaps },
+      }),
+      "head"
+    );
+  const within = run([inside]);
+  expect(within.failures).toEqual([coverageLine]);
+  expect(within.cold_case).toMatchObject({
+    r3_outage: {
+      measured: {
+        coverage: [
+          {
+            reason: "own read",
+            pid: 815,
+            ended_by: isoOf(COLD_STOPPED),
+            bound: "stopped_us",
+            length_bound_ms: 233,
+            why: "the stop ended it within 5 s",
+          },
+          {
+            reason: "unresolved",
+            pid: 816,
+            from: begunInOutage.From,
+            ended_by: isoOf(COLD_STOPPED),
+            bound: "stopped_us",
+            length_bound_ms: -100,
+            why: "its backend had ended before it began: the server held no transaction for it",
+          },
+        ],
+        gaps: [{ process: "p1", from: inside.From, to: inside.To, reason: inside.Reason }],
+      },
+    },
+  });
+  // A gap that starts before the old postmaster's exit, or ends after the client release, can
+  // hide a client transaction: each stays a problem of the reading.
+  const reaching = run([startsBefore, inside, endsAfter]);
+  expect(reaching.failures).toEqual([
+    coverageLine,
+    `R3's coverage does not hold its span: p1 ${startsBefore.From} to ${startsBefore.To}: incomplete observation; p1 ${endsAfter.From} to ${endsAfter.To}: incomplete observation`,
+  ]);
+  expect(reaching.cold_case).toMatchObject({
+    r3_outage: { measured: { gaps: [{ from: inside.From, to: inside.To }] } },
+  });
 });
 
 // Verification v12: samples prove a node pause only through their four recorded timestamps.

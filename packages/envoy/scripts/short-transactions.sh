@@ -2460,7 +2460,7 @@ SQL
   st_log "every file of $data dropped from the page cache, its residency read with mincore (residency.json)"
   st_pg page-cache --data "$data" --database-oid "$oid" --relations "$st_work/relations.json" \
     --out "$st_out/residency.json" ||
-    st_log "the page-cache hint failed on a file or found the database empty (residency.json): the analysis keeps the case incomplete"
+    st_log "the page-cache write-back or hint failed on a file or found the database empty (residency.json): the analysis keeps the case incomplete"
   st_pg ctl "$st_case_pgbin" -D "$data" -l "$st_case_dir/postmaster.log" -w -t 900 \
     -o "-c shared_buffers=$shared_buffers" start >"$st_out/logs/pg-start.log" 2>&1 ||
     st_die "PostgreSQL did not start: $(tail -n 20 "$st_case_dir/postmaster.log")"

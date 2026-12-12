@@ -21,8 +21,8 @@
 //              arms or a second boot of the server waits
 //   analyze    reads one run directory and judges it against the baseline or the head expectation,
 //              or a cold case's against the head or the control expectation
-//   page-cache asks the kernel to drop every file of a stopped cluster from the page cache, and
-//              reads each file's residency before and after (a cold case's stop)
+//   page-cache writes back and asks the kernel to drop every file of a stopped cluster from the
+//              page cache, and reads each file's residency before and after (a cold case's stop)
 //   postgres-record  reads the memory and CPU of the container it runs in, whether the
 //              postmaster runs there and, once, the block device under the data directory
 //   prime      runs the embedding commit's statement once with no rows, in the form whose queryid
@@ -45,6 +45,7 @@ import {
   createReadStream,
   createWriteStream,
   existsSync,
+  fdatasyncSync,
   constants as fsConstants,
   fstatSync,
   openSync,
@@ -2431,16 +2432,21 @@ interface PageCacheTally {
 }
 
 /**
- * runPageCache asks the kernel, with posix_fadvise(POSIX_FADV_DONTNEED), to drop from the page cache
- * every regular file under a stopped cluster's data directory, and reads each file's pages in the
- * page cache with mincore(2) before and after; a cold case runs it between PostgreSQL's stop and its
- * start. It tallies the whole cluster, the database --database-oid names (base/<oid>) and each
- * relation --relations names by its filenode. A file the caller neither owns nor may write is left
- * unmeasured: since Linux 5.0 mincore reports residency only for such a file. The hint asks and the
- * reading reports; neither proves the pages left the machine: device, controller and hypervisor
- * caches are not controlled, and no privileged drop_caches runs. It refuses a running cluster
- * (postmaster.pid), whose shared buffers no hint empties. Exit 1 where a hint failed or the
- * database holds no file.
+ * runPageCache drops from the page cache every regular file under a stopped cluster's data
+ * directory: it writes each file's dirty pages back with fdatasync(2), which Linux allows on the
+ * read-only descriptor it opens, then asks the kernel with posix_fadvise(POSIX_FADV_DONTNEED) to
+ * drop the file, a hint the kernel does not apply to a dirty page. An immediate stop writes no
+ * shutdown checkpoint, so its files can hold pages written and not yet written back. The write-back
+ * puts the stopped cluster's own pages on its disk, which a takeover's disk holds; the start still
+ * runs WAL recovery, since no shutdown checkpoint was written. It reads each file's pages in the
+ * page cache with mincore(2) before the write-back and after the hint; a cold case runs it between
+ * PostgreSQL's stop and its start. It tallies the whole cluster, the database --database-oid names
+ * (base/<oid>) and each relation --relations names by its filenode. A file the caller neither owns
+ * nor may write is left unmeasured: since Linux 5.0 mincore reports residency only for such a
+ * file. The hint asks and the reading reports; neither proves the pages left the machine: device,
+ * controller and hypervisor caches are not controlled, and no privileged drop_caches runs. It
+ * refuses a running cluster (postmaster.pid), whose shared buffers no hint empties. Exit 1 where a
+ * write-back or a hint failed or the database holds no file.
  */
 async function runPageCache(flags: Flags): Promise<number> {
   refuseUnknown(flags, ["--data", "--database-oid", "--relations", "--out"]);
@@ -2500,6 +2506,7 @@ async function runPageCache(flags: Flags): Promise<number> {
     resident_after: number | null;
   }[] = [];
   const errors: string[] = [];
+  let synced = 0;
   let hinted = 0;
   const databaseDir = `${data}/base/${oid}`;
   const pending = [data];
@@ -2529,6 +2536,13 @@ async function runPageCache(flags: Flags): Promise<number> {
           }
         }
         before = measurable ? resident(fd, size) : null;
+        // The hint leaves a dirty page in the page cache: write the file's back first.
+        try {
+          fdatasyncSync(fd);
+          synced++;
+        } catch (error) {
+          errors.push(`${path.slice(data.length + 1)}: fdatasync failed: ${messageOf(error)}`);
+        }
         const status = libc.symbols.posix_fadvise(fd, 0, 0, 4);
         if (status === 0) hinted++;
         else errors.push(`${path.slice(data.length + 1)}: posix_fadvise answered error ${status}`);
@@ -2569,11 +2583,12 @@ async function runPageCache(flags: Flags): Promise<number> {
     canonical({
       schema: "short-transactions/page-cache/v1",
       label:
-        "posix_fadvise(POSIX_FADV_DONTNEED) on every regular file of the stopped cluster's data directory, residency read with mincore(2) before and after: a hint and a page-cache reading, not proof of physical eviction; device, controller and hypervisor caches are not controlled, and no privileged drop_caches ran",
-      applied: hinted === cluster.files && errors.length === 0,
+        "fdatasync(2), then posix_fadvise(POSIX_FADV_DONTNEED), on every regular file of the stopped cluster's data directory, residency read with mincore(2) before and after: the write-back puts the stopped cluster's own pages on its disk, which a takeover's disk holds, so the hint can drop them; a hint and a page-cache reading, not proof of physical eviction; device, controller and hypervisor caches are not controlled, and no privileged drop_caches ran",
+      applied: synced === cluster.files && hinted === cluster.files && errors.length === 0,
       data_directory: data,
       database_oid: oid,
       page_size: pageSize,
+      synced_files: synced,
       hinted_files: hinted,
       errors,
       cluster,
@@ -14103,7 +14118,16 @@ interface R3Verdict {
   Pass: boolean;
   Records: { Kind: string; [key: string]: unknown }[] | null;
   Transactions: R3Transaction[] | null;
-  Coverage: { Reason?: string; Tx?: string; Path?: string; [key: string]: unknown }[] | null;
+  Coverage:
+    | {
+        Reason?: string;
+        Tx?: string;
+        Path?: string;
+        PID?: number;
+        From?: string;
+        [key: string]: unknown;
+      }[]
+    | null;
   Gaps: { Reason?: string; Process?: string; From?: string; To?: string }[] | null;
   Acknowledgements?: number;
 }
@@ -14773,6 +14797,10 @@ export interface NodePauseInput {
   clock: ClockSamples | null;
   locks: ClockSamples | null;
   waits: WaitRecord[];
+  /**
+   * A cold case's deliberate outage: stop is its start, the earlier of stop_us and PostgreSQL's
+   * own receipt of the stop, and ready its end, when the new start accepts clients again.
+   */
   outage: { stop: number; ready: number } | null;
 }
 
@@ -16027,11 +16055,180 @@ async function readPlans(path: string, database: string, pids: Set<number>): Pro
   return plans;
 }
 
+/**
+ * ServerStop is what PostgreSQL's own log of the stopped server says of a cold case's stop: when
+ * its postmaster received the stop request, and when it ended each backend it terminated for it.
+ */
+interface ServerStop {
+  /** The receipt's time, to its line's millisecond; null where the log holds no receipt. */
+  receivedUs: number | null;
+  /** Each pid the log ends between the receipt and stopped_us, at its earliest such line. */
+  terminated: Map<number, number>;
+}
+
+/**
+ * readServerStop reads, from PostgreSQL's log of the stopped server (logs/postgresql-before.log),
+ * the last `LOG:  received (smart|fast|immediate) shutdown request` line after fromUs and at or
+ * before stoppedUs, and the `FATAL:  terminating connection due to administrator command` (a smart
+ * or fast stop) or `... due to immediate shutdown command` line of each backend the server ended
+ * between that receipt and stoppedUs. Each time is the line's own (postgres-start's prefix,
+ * `%m [%p] ...`), to the millisecond in UTC. A missing log, or one with no receipt there, names
+ * no receipt and no ended backend.
+ */
+async function readServerStop(
+  path: string,
+  fromUs: number,
+  stoppedUs: number
+): Promise<ServerStop> {
+  const stop: ServerStop = { receivedUs: null, terminated: new Map() };
+  if (!existsSync(path)) return stop;
+  const message =
+    /^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2}(?:\.\d+)?) UTC \[(\d+)\] .*(?:LOG: {2}received (?:smart|fast|immediate) shutdown request|(FATAL): {2}terminating connection due to (?:administrator|immediate shutdown) command)$/;
+  const ended: { pid: number; atUs: number }[] = [];
+  const reader = createInterface({
+    input: createReadStream(path),
+    crlfDelay: Number.POSITIVE_INFINITY,
+  });
+  for await (const line of reader) {
+    // The log is mostly statements and plans: only the two messages read here are matched.
+    if (!line.includes("shutdown request") && !line.includes("terminating connection due to"))
+      continue;
+    const match = message.exec(line);
+    if (match === null) continue;
+    const atUs = Date.parse(`${match[1]}T${match[2]}Z`) * 1000;
+    if (!(atUs > fromUs && atUs <= stoppedUs)) continue;
+    if (match[4] === "FATAL") ended.push({ pid: Number(match[3]), atUs });
+    else stop.receivedUs = atUs;
+  }
+  const received = stop.receivedUs;
+  if (received === null) return stop;
+  for (const { pid, atUs } of ended) {
+    const earlier = stop.terminated.get(pid);
+    if (atUs >= received && (earlier === undefined || atUs < earlier))
+      stop.terminated.set(pid, atUs);
+  }
+  return stop;
+}
+
 /** One R3 coverage record as the base lists it apart from its failures (base_r3_coverage). */
 interface R3CoverageListed {
   reason: string;
   tx: string | null;
   code_path: string | null;
+}
+
+/**
+ * R3Outage is a cold case's deliberate outage as R3's records are judged against it
+ * (r3OutageApart).
+ */
+interface R3Outage {
+  /** stopped_us: the old postmaster and every backend of it had exited by then. */
+  stoppedUs: number;
+  /**
+   * The analysis's outage end (outageEnd): the new start admits no client before it, so a
+   * connection made before it is one of the old postmaster's.
+   */
+  endUs: number;
+  /** PostgreSQL's log of the stop (readServerStop). */
+  stop: ServerStop;
+}
+
+/** An old postmaster's R3 coverage record that the deliberate stop explains, listed apart. */
+interface R3OutageRecord {
+  reason: string;
+  pid: number | null;
+  /** When its candidate's transaction began, from the client's side, as R3 wrote it. */
+  from: string;
+  /** The latest its transaction can have ended: stopped_us, or that line's time if earlier. */
+  ended_by: string;
+  /** What bounds that end: "stopped_us", or the log's line that ended its pid. */
+  bound: string;
+  /**
+   * ended_by less from, unclamped: zero or less where the candidate began after its backend had
+   * already ended.
+   */
+  length_bound_ms: number;
+  /** Why it is no long transaction: the stop ended it within 5 s, or it held none. */
+  why: string;
+  code_path: string | null;
+}
+
+/** An R3 gap wholly inside a cold case's outage, listed apart. */
+interface R3OutageGap {
+  process: string | null;
+  from: string;
+  to: string;
+  reason: string;
+}
+
+/** R3OutageSplit is one R3 reading's coverage records and gaps, split by r3OutageApart. */
+interface R3OutageSplit {
+  /** The records and gaps that stay problems of the reading. */
+  coverage: NonNullable<R3Verdict["Coverage"]>;
+  gaps: NonNullable<R3Verdict["Gaps"]>;
+  /** What only the deliberate outage explains, listed apart. */
+  apart: { coverage: R3OutageRecord[]; gaps: R3OutageGap[] };
+}
+
+/**
+ * r3OutageApart splits one R3 reading of a cold case into what only the deliberate outage
+ * explains and what stays a problem of the reading. R3's watch (store/transaction_watch.go) keeps
+ * each connection apart and opens a candidate on one only once it has connected, when it writes a
+ * message that can open a transaction; the candidate's From is the start of that call, or the
+ * moment of that write, never before the connection was made. A record whose From is before the
+ * outage's end is therefore on a connection made before the new start admitted any client: one of
+ * the old postmaster's, whose backend had ended by stopped_us, or by the log's FATAL line that
+ * ended its pid after the stop's receipt if that is earlier. Its end bound is the earlier of the
+ * two, and its length bound that end less From: under 5 s, the stop ended it within 5 s; zero or
+ * less, it began after its backend had ended, and the server held no transaction for it. A gap
+ * wholly inside stopped_us to the outage's end hides no client transaction: every backend of the
+ * old postmaster had gone, and the new one accepted no client connection. A record whose bound is
+ * 5 s or more or whose From cannot be read, one whose From is at or after the outage's end, and a
+ * gap that reaches outside that span, stay.
+ */
+function r3OutageApart(verdict: R3Verdict, outage: R3Outage): R3OutageSplit {
+  const split: R3OutageSplit = { coverage: [], gaps: [], apart: { coverage: [], gaps: [] } };
+  for (const record of verdict.Coverage ?? []) {
+    const fromUs = typeof record.From === "string" ? rfc3339Micros(record.From) : Number.NaN;
+    const pid = typeof record.PID === "number" ? record.PID : null;
+    const lineUs = pid === null ? undefined : outage.stop.terminated.get(pid);
+    const byLine = lineUs !== undefined && lineUs < outage.stoppedUs;
+    const endUs = byLine ? lineUs : outage.stoppedUs;
+    if (Number.isFinite(fromUs) && fromUs < outage.endUs && endUs - fromUs < LONG_US) {
+      split.apart.coverage.push({
+        reason: record.Reason ?? "no reason",
+        pid,
+        from: String(record.From),
+        ended_by: isoOf(endUs),
+        bound: byLine
+          ? `the FATAL line that ended pid ${pid} (logs/postgresql-before.log)`
+          : "stopped_us",
+        length_bound_ms: (endUs - fromUs) / 1000,
+        why:
+          endUs <= fromUs
+            ? "its backend had ended before it began: the server held no transaction for it"
+            : "the stop ended it within 5 s",
+        code_path: record.Path === undefined || record.Path === "" ? null : record.Path,
+      });
+    } else {
+      split.coverage.push(record);
+    }
+  }
+  for (const gap of verdict.Gaps ?? []) {
+    const fromUs = rfc3339Micros(gap.From ?? "");
+    const toUs = rfc3339Micros(gap.To ?? "");
+    if (fromUs >= outage.stoppedUs && toUs <= outage.endUs) {
+      split.apart.gaps.push({
+        process: gap.Process === undefined || gap.Process === "" ? null : gap.Process,
+        from: String(gap.From),
+        to: String(gap.To),
+        reason: gap.Reason ?? "no reason",
+      });
+    } else {
+      split.gaps.push(gap);
+    }
+  }
+  return split;
 }
 
 /** R3Reading is one run of R3's reading program over a span, as the drive kept it. */
@@ -16045,6 +16242,11 @@ interface R3Reading {
    * those records apart (baseR3Coverage) and fails nothing on them.
    */
   problemsBeyondCoverage: string[];
+  /**
+   * The span's coverage records and gaps that stay its problems, and, in a cold case, those only
+   * the deliberate outage explains, listed apart (r3OutageApart).
+   */
+  kept: R3OutageSplit;
   /** Each long transaction it confirmed, by the identity the samples name a transaction by. */
   byKey: Map<string, R3Transaction>;
   unnamed: R3Transaction[];
@@ -16056,7 +16258,8 @@ interface R3Reading {
  * them) and what it says of the observation there, whatever path its records name: a coverage
  * record or a gap is observation left incomplete, and a span that does not hold from..to judged
  * less than the span it stands for (spanWhat). label opens each problem of a span other than the
- * measured window's.
+ * measured window's. In a cold case (outage), a coverage record or a gap that only the deliberate
+ * outage explains is listed apart and is none of the span's problems (r3OutageApart).
  */
 function readR3(
   dir: string,
@@ -16064,7 +16267,8 @@ function readR3(
   from: number,
   to: number,
   spanWhat: string,
-  label: string
+  label: string,
+  outage: R3Outage | null
 ): R3Reading {
   const status = readIfPresent(`${dir}/${name}.status`)?.trim() ?? "";
   let verdict: R3Verdict | null = null;
@@ -16097,6 +16301,15 @@ function readR3(
     if (identity === null) unnamed.push(tx);
     else byKey.set(`${identity[1]}:${identity[2]}:${identity[3]}`, tx);
   }
+  // In a cold case, what only the deliberate outage explains is listed apart from the problems.
+  const kept: R3OutageSplit =
+    verdict !== null && outage !== null
+      ? r3OutageApart(verdict, outage)
+      : {
+          coverage: verdict?.Coverage ?? [],
+          gaps: verdict?.Gaps ?? [],
+          apart: { coverage: [], gaps: [] },
+        };
   // The line of the span's coverage records, kept apart from its other problems: the base lists
   // those records rather than failing on them. Other expectations keep their existing rules.
   const coverageProblems: string[] = [];
@@ -16110,8 +16323,8 @@ function readR3(
   } else if (verdict === null) {
     problems.push(`${label}R3's reading program produced no readable verdict (${name}.json)`);
   } else {
-    const coverageRecords = verdict.Coverage ?? [];
-    const gaps = verdict.Gaps ?? [];
+    const coverageRecords = kept.coverage;
+    const gaps = kept.gaps;
     if (coverageRecords.length > 0) {
       coverageProblems.push(
         `${label}R3 reports ${coverageRecords.length} coverage records, observation it left incomplete: ${coverageRecords
@@ -16147,6 +16360,7 @@ function readR3(
     verdict,
     problems: [...coverageProblems, ...problems],
     problemsBeyondCoverage: problems,
+    kept,
     byKey,
     unnamed,
     lines,
@@ -16551,6 +16765,36 @@ async function runAnalyze(flags: Flags): Promise<number> {
       : coldCase.case === "failover" && recoveryProblems.length === 0
         ? (coldCase.client_release_us ?? coldCase.postmaster_start_us)
         : (coldCase.ready_us ?? coldCase.postmaster_start_us);
+  // A cold case's outage starts at the earlier of stop_us and PostgreSQL's own receipt of the
+  // stop, which its log records: the recipe reads stop_us just before it asks for the stop, and
+  // that read can land after the server has begun to shut down and to refuse its clients. stop_us
+  // itself still orders the stop against the loads, the embedder's pause and the old postmaster's
+  // exit.
+  const serverStop: ServerStop =
+    coldCase === null
+      ? { receivedUs: null, terminated: new Map() }
+      : await readServerStop(`${dir}/logs/postgresql-before.log`, windowStart, coldCase.stopped_us);
+  const outageStart =
+    coldCase === null
+      ? null
+      : Math.min(coldCase.stop_us, serverStop.receivedUs ?? coldCase.stop_us);
+  if (
+    coldCase !== null &&
+    serverStop.receivedUs !== null &&
+    serverStop.receivedUs < coldCase.stop_us
+  )
+    notes.push(
+      `PostgreSQL's log records its receipt of the stop at ${isoOf(serverStop.receivedUs)}, ${(coldCase.stop_us - serverStop.receivedUs) / 1000} ms before stop_us (${isoOf(coldCase.stop_us)}): the outage starts at the receipt`
+    );
+  // Each R3 reading of a cold case lists apart what only the deliberate outage explains.
+  const r3Outage: R3Outage | null =
+    coldCase === null
+      ? null
+      : {
+          stoppedUs: coldCase.stopped_us,
+          endUs: outageEnd ?? coldCase.postmaster_start_us,
+          stop: serverStop,
+        };
   const coldLoadStart = run.cold_load_start_us;
   if (
     coldLoadStart === undefined ||
@@ -16787,7 +17031,11 @@ async function runAnalyze(flags: Flags): Promise<number> {
     }
     const tUs = record.t_us ?? 0;
     if (record.type === "error") {
-      if (coldCase !== null && tUs >= coldCase.stop_us && tUs <= (outageEnd ?? 0)) {
+      if (
+        coldCase !== null &&
+        tUs >= (outageStart ?? coldCase.stop_us) &&
+        tUs <= (outageEnd ?? 0)
+      ) {
         outageErrors++;
       } else if (tUs >= windowStart && tUs <= windowEnd) {
         sampleErrors++;
@@ -16800,12 +17048,13 @@ async function runAnalyze(flags: Flags): Promise<number> {
       continue;
     }
     if (record.type !== "sample") continue;
-    // A cold case's outage: the stop was asked for at stop_us and the old postmaster had exited by
-    // stopped_us, so no backend was open then, and no client transaction after it begins before the
-    // new start accepts connections (ready_us, else the postmaster's start). The first sample after
-    // the start stands behind an empty sample at stopped_us, which ends each transaction the last
-    // sample before the stop saw, and the gaps judged are the stop's (stop_us less the last sample
-    // before it) and the start's (this sample less ready_us), never the outage or the recovery.
+    // A cold case's outage: it starts at outageStart, the stop's request (stop_us) or PostgreSQL's
+    // receipt of it if earlier, and the old postmaster had exited by stopped_us, so no backend was
+    // open then, and no client transaction after it begins before the new start accepts
+    // connections (ready_us, else the postmaster's start). The first sample after the start stands
+    // behind an empty sample at stopped_us, which ends each transaction the last sample before the
+    // stop saw, and the gaps judged are the stop's (outageStart less the last sample before it) and
+    // the start's (this sample less ready_us), never the outage or the recovery.
     if (
       coldCase !== null &&
       !outageCrossed &&
@@ -16813,7 +17062,7 @@ async function runAnalyze(flags: Flags): Promise<number> {
       previousUs < coldCase.postmaster_start_us &&
       tUs >= coldCase.postmaster_start_us
     ) {
-      judgeGap(Math.max(0, coldCase.stop_us - previousUs), previousUs, null);
+      judgeGap(Math.max(0, (outageStart ?? coldCase.stop_us) - previousUs), previousUs, null);
       sampleIndex++;
       for (const tx of awaitingAfterFirst) tx.afterFirstUs = coldCase.stopped_us;
       for (const tx of awaitingAfterGone) tx.afterGoneUs = coldCase.stopped_us;
@@ -17113,7 +17362,7 @@ async function runAnalyze(flags: Flags): Promise<number> {
       coldCase === null
         ? null
         : {
-            stop: coldCase.stop_us,
+            stop: outageStart ?? coldCase.stop_us,
             ready: outageEnd ?? coldCase.postmaster_start_us,
           },
   });
@@ -17240,14 +17489,16 @@ async function runAnalyze(flags: Flags): Promise<number> {
 
   // R3's reading program's verdicts, which the drive keeps as the reader wrote them: r3.json
   // over the measured window and the tail after the lock-wait phase, and r3-cold.json over the
-  // cold phase, up to the measured window's start.
+  // cold phase, up to the measured window's start. In a cold case each lists apart what only the
+  // deliberate outage explains (r3OutageApart).
   const r3 = readR3(
     dir,
     "r3",
     measuredStart,
     windowEnd,
     `the measured window's start (${isoOf(measuredStart)}) through the tail after the lock-wait phase (${isoOf(windowEnd)})`,
-    ""
+    "",
+    r3Outage
   );
   const r3Cold = readR3(
     dir,
@@ -17255,7 +17506,8 @@ async function runAnalyze(flags: Flags): Promise<number> {
     coldLoadStart ?? windowStart,
     measuredStart,
     `the cold phase's load (${isoOf(coldLoadStart ?? windowStart)}) through the measured window's start (${isoOf(measuredStart)})`,
-    "in the cold phase, "
+    "in the cold phase, ",
+    r3Outage
   );
   const r3Problems = r3.problems;
   // Every long transaction R3 confirmed in either span, the measured window's last: one open
@@ -18131,12 +18383,13 @@ async function runAnalyze(flags: Flags): Promise<number> {
     );
   }
   // What the cold phase's observation left unknown, kept whole: R3's coverage records and gaps
-  // there, and the rows there that name no transaction. The measured window's verdict does not
-  // read them, and each leaves the cold phase's transactions not proven within 5 s.
+  // there, but for those a cold case lists apart as the deliberate outage's (cold_case.r3_outage),
+  // and the rows there that name no transaction. The measured window's verdict does not read them,
+  // and each leaves the cold phase's transactions not proven within 5 s.
   const coldSuspects = suspects.filter((row) => row.atUs < measuredStart);
   const coldUnknown = {
-    r3_coverage: r3Cold.verdict?.Coverage ?? [],
-    r3_gaps: r3Cold.verdict?.Gaps ?? [],
+    r3_coverage: r3Cold.kept.coverage,
+    r3_gaps: r3Cold.kept.gaps,
     r3_problems: r3Cold.problems,
     rows_naming_none_unsettled: coldSuspects.map((row) => ({
       pid: row.pid,
@@ -18520,7 +18773,7 @@ async function runAnalyze(flags: Flags): Promise<number> {
       caseIncomplete.push(`${coldCase.residency} is missing: the run records no page-cache drop`);
     } else if (member(residency, "applied") !== true || typeof files !== "number" || !(files > 0)) {
       caseIncomplete.push(
-        `${coldCase.residency} records no page-cache hint applied to every file of the database`
+        `${coldCase.residency} records no page-cache write-back and hint applied to every file of the database`
       );
     } else if (member(database, "unmeasured_files") !== 0) {
       caseIncomplete.push(
@@ -18766,6 +19019,10 @@ async function runAnalyze(flags: Flags): Promise<number> {
       incomplete: caseIncomplete,
       outage: {
         stop: isoOf(coldCase.stop_us),
+        // PostgreSQL's own receipt of the stop (logs/postgresql-before.log), and the outage's
+        // start the analysis used, the earlier of it and stop_us.
+        stop_received: serverStop.receivedUs === null ? null : isoOf(serverStop.receivedUs),
+        outage_start: isoOf(outageStart ?? coldCase.stop_us),
         stopped: isoOf(coldCase.stopped_us),
         postmaster_start: isoOf(coldCase.postmaster_start_us),
         stop_to_start_ms: (coldCase.postmaster_start_us - coldCase.stop_us) / 1000,
@@ -18778,6 +19035,9 @@ async function runAnalyze(flags: Flags): Promise<number> {
         primed_calls: coldCase.primed_calls ?? null,
         commit_calls_landed_before_first_read: landedBeforeBaseline,
       },
+      // Each reading's R3 coverage records and gaps that only the deliberate outage explains,
+      // listed apart from its problems (r3OutageApart).
+      r3_outage: { cold: r3Cold.kept.apart, measured: r3.kept.apart },
       residency:
         residency === null
           ? null
@@ -19679,6 +19939,7 @@ async function runAnalyze(flags: Flags): Promise<number> {
     pressureLines.push(
       `- cold case ${coldCase?.case} (${coldCase?.stop_mode} stop): ${verdict}${caseIncomplete.length > 0 ? `, incomplete: ${caseIncomplete.join("; ")}` : ""}`,
       `- the stop and the start: ${JSON.stringify(caseReport.outage)}`,
+      `- R3's coverage records and gaps that only the deliberate outage explains (listed apart; they fail nothing): ${JSON.stringify(caseReport.r3_outage)}`,
       `- the page cache after the hint (mincore): ${JSON.stringify(caseReport.residency)}`,
       `- the start's log lines: ${JSON.stringify(caseReport.recovery_lines)}`,
       `- the embedding commit's time per block read after the start: ${JSON.stringify(caseReport.storage)}`,
