@@ -8,8 +8,11 @@ body: |-
   `startService` is true, the default, deletes `<N>-census`, `<N>-census-task` and
   `<N>-census-log-group` at its first apply of this release, the log group with its logs, whatever its
   program sets or exports; a stack with `startService` false holds none of them. To keep those logs,
-  set `retainOnDelete` on the `<N>-census-log-group` child with `transforms` and apply once before the
-  upgrade.
+  apply once before the upgrade, on the release the stack runs, with a resource transform on the
+  component that sets `retainOnDelete` on the child named `<N>-census-log-group` of type
+  `aws:cloudwatch/logGroup:LogGroup` alone; the upgrade then takes the log group out of the stack's
+  state and leaves it, with its logs, in CloudWatch. Set on the component itself, `retainOnDelete`
+  reaches every child.
 time: 2026-12-12T19:50:00Z
 custom:
   Issue: INFRA-8890
