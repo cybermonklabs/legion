@@ -4867,6 +4867,27 @@ the rebuilt `asks_approval_kind_check` then requires the array, each entry held 
 Every statement locks `asks` alone, the index build taking `SHARE`, so an ask write waits for it;
 it refuses no stored row and rewrites only the approval blobs it fills in.
 
+Migration `20261210180602_asks_fill_approved_carries_version` fills a missing `asks.approval.approved.carries_version` from the stored review.
+Its trigger, `asks_normalize_approved_carries_version`, runs before an insert or an update of `approval`, for an approval ask whose `approved` is an object missing that member.
+It fills only when exactly one approved review matches the document id, version, exact timestamp and actor id.
+The value is that review's `carries_version`, JSON null for a review that is no carry, including a plan review.
+An explicit member, null included, is never overwritten.
+The backfill updates `approval` alone through the same trigger; events are never rewritten.
+A well-formed identity matching zero or several reviews keeps the member absent in storage, and an ask read answers it null.
+The trigger also leaves an unreadable identity unchanged: a document id that is no UUID, a version that is no valid integer, a time that is no valid RFC 3339 timestamp, or an actor id that is no nonempty string.
+One function, `asks_approved_review_identity_readable`, reads an identity for the trigger and for the migration's refusal below.
+The migration refuses inside its own transaction, after creating the trigger and before the backfill, so a refused deploy applies nothing of it and records no version.
+It refuses first when `pg_total_relation_size('asks')`, the heap, indexes and TOAST together, is above 1 GiB (SQLSTATE `54000`); exactly 1 GiB is admitted, and the size is read before any row is scanned.
+The backfill is one unbounded update under a lock that holds off every ask write, so a larger table needs a batched fill in place of this migration.
+It then refuses any stored approval request that lacks the member and whose identity is unreadable (SQLSTATE `23514`), naming how many and up to 20 ask ids.
+Unmatched or ambiguous well-formed identities, and a request with an explicit member over an unreadable identity, are not refusals.
+To clear an unreadable request, set its member explicitly on the release still serving, to the version its review carries or to null, for example `update asks set approval = jsonb_set(approval, '{approved,carries_version}', 'null') where id = '<id>';`, and deploy again.
+Creating the trigger takes `SHARE ROW EXCLUSIVE` on `asks`, and the update takes `ROW EXCLUSIVE`, held until the migration commits; the runner bounds lock waits to five seconds.
+`artifact_reviews` is read only, under `ACCESS SHARE`, through its document-leading index.
+The release before reads past the added member, and the trigger fills a missing member on its later writes during a roll.
+Rolling back the image needs no schema rollback; the `.down.sql` drops the trigger and both functions and keeps every filled member.
+The script leaves this migration's row in `schema_migrations`, so rebooting the same release does not reapply it.
+
 Migration `20261102110200_artifact_review_kinds` gives `artifact_reviews` a not-null `kind` defaulted `person`, the other value being `plan_review`:
 the approval a plan review records of a plan version (`POST /api/v1/artifacts/{id}/plan-reviews`), which no human is ever asked to give.
 A plan review's state is `approved`, so `0120`'s trigger gives its row a sequence as it gives every other review one, and the approval goes stale at a later version exactly as a spec's does.
@@ -5864,6 +5885,9 @@ Phase 3 holds a lock of its own, apart from the one a booting process waits for,
 The restore's and the conversion's carry of the spec's approval (`restoreCase`, `conversionCase` in `docs/approval_carry_cases.go`) reach the step's own versions alone, which carry the step's mark, and take out only what that write added: its ask blocks, its decisions, the `shaped` pointers it gave an answered ask, and the pointer line it took out.
 An agent's write making the same change carries nothing by them, and neither does an agent's change the step's version keeps.
 `envoy-dispatch restore-answered-asks --project <KEY> [--dry-run]` runs the first two phases and then the restore alone for one project, and `envoy-dispatch convert-decisions --project <KEY> [--dry-run]` runs them and then the whole third phase; each waits for the step's lock, runs whatever `DISPATCH_TEST_HOLD_DECISIONS_STEP` says, refuses to run the third phase while another commit is live (exit 1), and prints one line for each issue it touched (`issue=… restored=… moved=… new_ids=… declined=… declined_asks=<ask>@<person>@v<version>,… decisions=… readings=… dropped=… removed=… left=… retired=… spec_version=… decisions_version=… other_versions=… spec_approval=… superseded=… dry_run=…`): `declined` counts the asks the restore did not write back because a person removed them, and `removed` the sections deleted because the ask they cite is one a person removed.
+Each `superseded` entry is `<document>/review=<id>/approved_version=<N>/carries_version=<N-or-null>/asks=<ask-addresses>/nodes=<block-addresses>`, with entries separated by semicolons.
+`approved_version` is the superseded review's version; `carries_version` is the version that review carries, or the literal `null` for an approval that is no carry.
+The `dispatch: decisions step superseded an approval` log records the same `approved_version` and `carries_version` values beside the document, review, asks and nodes.
 An issue the third phase left for its block index prints `<command>: issue=<KEY> left: <reason>` and makes the command exit 1, since work is still owed.
 Where it touched no issue, left none and none failed, it prints one line saying so (`issues=0 project=<KEY> dry_run=…`), so a run that owed nothing reads apart from one that printed nothing; a `--project` that names no row of `projects` by its exact key is refused (exit 2, naming it) before any phase runs.
 `--dry-run` writes nothing: it applies no migration, refuses (exit 1) while the database has a migration of this build to apply or the first phase owes a row, runs no catch-up, and rolls back the rewrite of the gated steps and each issue's transaction.
@@ -7965,6 +7989,81 @@ Optional `DISPATCH_HARNESS_COMMIT` is only an expectation: it must equal this ch
 
 One `basebuild` test runs in CI: the `dispatch-two-builds` job runs `TestNoReadReachesTheDecisionsDocument` (`document_gone_test.go`) against the build of commit `62110c253b58ea2c852b60b85a7cd371f4951eac`, which it builds with `build-dispatch-build.sh` and links at `$TMPDIR/base-dispatch`, where `baseRelease` reads it.
 No other `basebuild` test runs in CI.
+
+### Restoring legacy approvals
+
+`TestTheRestoreCarriesOrSupersedesTheApprovalOfBothDocuments` runs under `basebuild`.
+Its fixed comparison baseline is `db3dc1a40c24cf7cae401d611683e515de2ca8ad`.
+Its required legacy fixture producer is the distinct commit `e0bf5265e3e2287d5370c810804873390272ed94`.
+There is no producer fallback.
+Build each historical binary from its own public source archive and stamp it with its full commit.
+Use Bash from `packages/envoy`, with `TMPDIR` outside the checkout:
+
+```bash
+(
+  set -e
+  set -o pipefail
+  export BASELINE_SHA=db3dc1a40c24cf7cae401d611683e515de2ca8ad
+  export RESTORE_PRODUCER_SHA=e0bf5265e3e2287d5370c810804873390272ed94
+  HEAD_SHA=$(git rev-parse HEAD)
+  export HEAD_SHA
+  export DISPATCH_TEST_DATABASE_URL="${LEGION_TEST_PG_DSN:?run-owned test Postgres server}"
+  export EVIDENCE_DIR="${TMPDIR:?}/restore-evidence"
+  source=$(mktemp -d "$TMPDIR/restore-source.XXXXXX")
+  trap 'rm -rf -- "$source"' EXIT
+  for role in baseline restore-producer; do
+    if [ "$role" = baseline ]; then
+      sha=$BASELINE_SHA; binary=base-dispatch
+    else
+      sha=$RESTORE_PRODUCER_SHA; binary=restore-producer-dispatch
+    fi
+    mkdir "$source/$role"
+    git -C ../.. archive --format=tar "$sha" > "$source/$role.tar"
+    tar -xf "$source/$role.tar" -C "$source/$role"
+    (cd "$source/$role/packages/envoy" && GOWORK="$source/$role/go.work" GOTOOLCHAIN=auto \
+      go build -ldflags "-X main.buildCommit=$sha" -o "$TMPDIR/$binary" ./cmd/dispatch)
+  done
+  name=TestTheRestoreCarriesOrSupersedesTheApprovalOfBothDocuments
+  mkdir -p "$EVIDENCE_DIR"
+  log="$EVIDENCE_DIR/native.log"
+  go test -tags basebuild -timeout 30m ./cmd/dispatch -run "^${name}$" -count=1 -v 2>&1 | tee "$log" &&
+    grep -q "^--- PASS: ${name} " "$log" &&
+    ! grep -q -- '--- SKIP' "$log"
+)
+```
+
+Build failures stop the subshell without closing the interactive parent shell.
+The subshell removes only its own temporary source directory, including both archives, on success or failure.
+It retains the binaries, log and evidence.
+All three pass conditions must hold:
+
+- `go test` exits 0, with `pipefail` preserving failures through `tee`, including a failed teardown.
+
+- The log contains the exact test's own `--- PASS:` line.
+
+- The log contains no `--- SKIP` line.
+
+The test creates every legacy fixture independently through the producer's real HTTP routes on a fresh `storetest.Empty` database.
+It checks the producer's health and build announcement against `RESTORE_PRODUCER_SHA`.
+It waits for SIGTERM, process exit and zero live registrations before any head migration or restore.
+Missing inputs, incorrect identities and unreadable binary stamps fail with `could not run:` and never skip.
+
+Unlike ordinary named-build comparisons, this restore test permits recorded source changes and `HEAD_SHA=BASELINE_SHA` for baseline-red.
+It requires the actual checkout's HEAD to equal `HEAD_SHA` and refuses `ENVOY_TEST_GO_OVERLAY`.
+It records the exact patch from `git -c core.quotePath=true diff --binary --full-index --no-ext-diff --no-textconv "$HEAD_SHA" --`.
+It keeps even an empty patch, with its SHA-256, and records each untracked source path and content digest.
+Source snapshots before and after the build and run must agree, including after a failure.
+Other named-build comparisons still require distinct commits and strict clean source.
+
+The tested head retains `headBuildStamp` (`1150115011501150115011501150115011501150`), separate from its source commit.
+The restore commands and head server use that same recorded binary.
+The existing per-test evidence directory retains `manifest.json`, source patches and raw health answers on every outcome.
+The manifest includes raw producer announcement evidence and the actual binary stamps read from Go build information.
+Baseline and producer entries include their committed source-archive digests.
+The `tested_head` entry instead identifies the actual source commit, recorded changes and tested binary.
+Without `EVIDENCE_DIR`, the verbose Go log retains the manifest and tracked patch bytes.
+Without a persistent patch file, `source_patch_file` is explicitly empty.
+The log prints the full tracked patch before building, and prints it again only when the bytes change.
 
 ### Standalone version readers
 
