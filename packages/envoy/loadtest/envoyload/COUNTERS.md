@@ -339,12 +339,21 @@ Each record is checked against the harness's own reads, comparing times on the s
 - **A `same` record** follows an earlier bind by the same process, and agrees with the reads around its judgment unless both show the same other process holding the binding, the durable's creation time is the same in both, and that process neither stopped nor wrote a `relay_end` of cause `binding_lost` between them: the delivery change judges the holder first, so a bind that finds another holder is `holder`, never `same`.
 
 - **The reads around a judgment** are the last read before `read_at` and the first after it; where `read_at_source` is `stream_info`, the last read before the process's start and the first read after `read_at`.
+  A read is placed by its answer's timestamp of the machine's durable, on the server's clock as `read_at` is.
+  A read between the two with no answer of the durable, a chosen read whose `/connz` was not answered whole, or a run whose `/varz` reads measured no offset leaves the record's checks incomplete.
 
 - **Each carried `consumer_created`** equals the server's `created` of that consumer, read after the relay start; a recreation between the two, seen in the consumer advisories, makes the comparison incomplete.
 
 - **Each carried `consumer_delivered`** is at least the delivery tap's deliveries from that consumer before the judging read (before the process's start for a `stream_info` read), less the margin, and at most those it saw by the relay start.
 
-State table "Bind records": B1 to B7 in `TestTheBindRuleCountsEachGainsStarts`, B8 to B18 in `TestEachBindRecordAgreesWithTheHarnessReads`.
+- **A relay start of a gain whose `bind_id` names no bind record of its process** fails `events.binding-rule`: R1's rule cannot count it, and the binding series has no harness value.
+
+- **The judge reads both clauses again from `comparison.binding`** (`binding.go`).
+  `events.binding-rule` applies R1's rule again to each bind's joined starts, and requires the section's count and the binding series row's harness value to equal it, beside the row's own comparison within 1%.
+  `events.bind-records` takes each bind's check of the rule its branch must meet (`holder-evidence` for `holder`, `no-other-holder-throughout` for `none` and `same`), finds a `same` record's earlier bind of its process among the section's binds by the order of their lines, and compares each joined start's carried values again with its `server_created` and the tap's two counts; a missing check or value is incomplete.
+  Each bind keeps its `no-other-holder-throughout` check whatever its branch, computed from the reads, so a copy that changes a branch is judged against the original reads.
+
+State table "Bind records": B1 to B7 in `TestTheBindRuleCountsEachGainsStarts`, B8 to B18 in `TestEachBindRecordAgreesWithTheHarnessReads`; the copies of the never-relayed control in `TestTheBindingCopiesFail`.
 
 ### The never-relayed population
 
@@ -370,6 +379,10 @@ Side A's supervisor captures each listener's unfiltered stdout and stderr from b
 
 - **The replacement's starts** satisfy the bind-id, creation and delivered-count rules: its `bind` shows `holder` with `read_at_source=consumer_info`, and each planted `relay_start` carries `consumer_created` at or after its `process_start` and `consumer_delivered` 0.
   The population is at least one tenth of the restart's moves.
+
+- **The judge reads the population again from its record.**
+  `events.unrelayed-population` reads `comparison.never_relayed` (`r7_evidence.go`): it passes only at `admission_stage` `post_drain`, with `planted_ids`, an arm acknowledgement from each earlier process holding exactly those ids with its process id, an engaged report of each planted id, no `earlier_records`, no failure, and a `count` of at least one and at least a tenth of `restart_moves`.
+  A spool that is not complete, with its relay log on and both positive witnesses, leaves it incomplete; setup-only or pre-drain evidence, or a record with no planted ids, arm acknowledgements or engaged reports, fails it.
 
 State table "Never-relayed plant", rows U1 to U17, is held by `TestPlantUnrelayedAtBindRegistersBeforeTheBind`, `TestAnOldHoldersEmptyRelayDoesNotQualifyAsNeverRelayed` and `TestUnrelayedPopulationRequiresCompleteR7Evidence`; `TestNeverRelayedAdmissionWaitsForTheThirdReplica` holds a population pending while a third earlier listener still serves.
 
@@ -1316,8 +1329,8 @@ The three schemas refer to each other by their `$id` (`urn:envoyload:comparison-
 | `series` | every inventoried series of every program, with its program and harness values (or range), class, source, tolerance, verdict and `blocked_by` | `compare.go`, `durables.go` |
 | `alerts` | each rule's expected and observed states and times, and its clause | `compare.go`, from side A's evaluator |
 | `receipts` | relays and their records, stream readings and brackets, first receipts by class, `done` replies to forgotten frames, open sets, moves, the excess, missing records, the tap's completeness | `receipts.go` |
-| `binding` | bind records, their checks and joined starts, R1's count against the series, true, false and missed moves, the clock margin | `binding.go` |
-| `never_relayed` | `planted_ids`, `arm`, `engaged`, `spool`, `admission_stage`, `count`, `restart_moves`, `earlier_records`, verdict | `r7_evidence.go`, `binding.go` |
+| `binding` | bind records, their checks and joined starts, the starts of a gain whose bind id no bind record holds (`unjoined_starts`), R1's count against the series, true, false and missed moves, the clock margin | `binding.go` |
+| `never_relayed` | `planted_ids`, `arm`, `engaged`, `spool`, `admission_stage`, `count`, `restart_moves`, `earlier_records`, verdict | `r7_evidence.go` |
 | `not_available` | each comparison a `before_counters: true` build cannot make, with its clause | `receipts.go` |
 | `api` | measured lifetimes with identity, connections, installation, cuts, intervals and samples; modes not run; observers; denial log parts and attributions; operation outcomes; the same-head proof | `api_cuts.go`, `api_compare.go`, `api_operations.go`, `api_proof.go`, `program_lifetimes.go`, `denial_logs.go` |
 | `census` | the authoritative committed records, each program's observations, per-identity completion, segments and resets | `census_evidence.go`, `census_compare.go`, `settle.go` |

@@ -6,10 +6,10 @@ package envoyload
 // of the series it names (the inventory's ComparatorRow.Clauses); an alert clause reads its alert
 // rows; a clause a section of the record decides reads the reader its section's file registers
 // (RegisterCountersClauseReader). A clause with no verdict from any of them is incomplete, never a
-// pass. It also registers the copy kinds of h-v-events' never-relayed control, whose changes of
-// the bind records binding.go reads, and, once clauses.go's manifest lists it, the judge of this
-// branch's production check hb-v-production, which reads the record's builds, cluster, evaluator
-// and comparison.
+// pass. It also registers the copy kinds of h-v-events' never-relayed control, whose transforms
+// of the bind records and R1's count binding.go makes (bindingCopy), and, once clauses.go's
+// manifest lists it, the judge of this branch's production check hb-v-production, which reads the
+// record's builds, cluster, evaluator and comparison.
 
 import (
 	"cmp"
@@ -72,8 +72,6 @@ var alertClauses = []string{
 var countersClauseOwners = map[string]string{
 	"events.records":              "receipts.go, from comparison.receipts (missing records and relay ids)",
 	"events.excess":               "receipts.go, from comparison.receipts.excess",
-	"events.bind-records":         "binding.go, from comparison.binding",
-	"events.unrelayed-population": "r7_evidence.go and binding.go, from comparison.never_relayed",
 	"counters.forget-case":        "receipts.go, from comparison.receipts (the forget case's relay)",
 	"counters.api-source-proof":   "api_proof.go, from comparison.api.proof",
 	"recipients.eligibility":      "census_compare.go, from comparison.census",
@@ -136,14 +134,6 @@ const (
 
 // countersCopyKinds are side B's copy kinds.
 var countersCopyKinds = []string{CopyOwnMoves, CopyBranchNone, CopyZeroDelivered, CopyAddedSame}
-
-// bindingCopy is the copy kind kind: each changes the bind records or the rule's view that
-// binding.go reads from comparison.binding, so it refuses until that reader exists.
-func bindingCopy(kind string) CopyTransformFunc {
-	return func(*EndRecord) (*EndRecord, error) {
-		return nil, fmt.Errorf("the copy %s changes the bind records and R1's rule view that binding.go reads from comparison.binding, and this head has no binding.go", kind)
-	}
-}
 
 func init() {
 	for _, c := range countersChecks {

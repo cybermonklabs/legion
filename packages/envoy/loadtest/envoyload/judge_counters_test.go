@@ -2,6 +2,7 @@ package envoyload
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -120,9 +121,11 @@ func outcomeRows(t *testing.T, served, harness map[string]float64) []SeriesRow {
 // a clause with no verdict in the record is incomplete, naming the file that gives it; a must_pass
 // control that fails a clause fails; an exercised series that is not exempt with no source or no
 // comparator row is refused; a build before the delivery change reads its receipt clauses
-// not_available from the record, and never passes; and each control's expected failures expand,
+// not_available from the record, and never passes; each control's expected failures expand,
 // through the manifest's aggregates, to COUNTERS.md's expanded expect_fail, the committed control
-// run files' expect_fail among them.
+// run files' expect_fail among them; and the never-relayed population passes only where it was
+// admitted after the final drain, never at the setup or before the drain, with its planted ids,
+// arm acknowledgements and engaged reports.
 func TestTheJudgeReadsEachCountersCheckFromItsRecord(t *testing.T) {
 	t.Parallel()
 	t.Run("each check judges the clause ids COUNTERS.md lists", func(t *testing.T) {
@@ -354,8 +357,8 @@ func TestTheJudgeReadsEachCountersCheckFromItsRecord(t *testing.T) {
 				t.Errorf("the copy kind %s is not registered", kind)
 				continue
 			}
-			if _, err := transform(&EndRecord{}); err == nil || !strings.Contains(err.Error(), "binding.go") {
-				t.Errorf("the copy %s makes a copy before binding.go exists: %v", kind, err)
+			if _, err := transform(&EndRecord{}); err == nil || !strings.Contains(err.Error(), "never-relayed population") {
+				t.Errorf("the copy %s makes a copy of a record with no never-relayed population: %v", kind, err)
 			}
 		}
 		files, err := filepath.Glob("runs/controls/*.yaml")
@@ -380,6 +383,40 @@ func TestTheJudgeReadsEachCountersCheckFromItsRecord(t *testing.T) {
 				t.Errorf("%s is a control of side B that COUNTERS.md's table does not list", path)
 			case !slices.ContainsFunc(sets, func(set []string) bool { return slices.Equal(set, rf.ExpectFail) }):
 				t.Errorf("%s expects %v, COUNTERS.md's table %v", path, rf.ExpectFail, sets)
+			}
+		}
+	})
+
+	t.Run("the never-relayed population is admitted only after the final drain, with its planted ids, arm acknowledgements and engaged reports", func(t *testing.T) {
+		t.Parallel()
+		valid := validNeverRelayed("p1", "p2")
+		if err := comparisonSchemaError(t, "#/$defs/never_relayed", valid); err != nil {
+			t.Errorf("the population violates comparison-v1: %v", err)
+		}
+		for _, row := range []struct {
+			name   string
+			change func(nr *NeverRelayed)
+			want   ClauseStatus
+			detail string
+		}{
+			{"a population admitted after the final drain from complete evidence", func(*NeverRelayed) {}, ClausePass, ""},
+			{"setup-only evidence", func(nr *NeverRelayed) { nr.AdmissionStage = AdmissionSetup }, ClauseFail, "final drain"},
+			{"pre-drain evidence", func(nr *NeverRelayed) { nr.AdmissionStage = AdmissionPreDrain }, ClauseFail, "final drain"},
+			{"no planted_ids", func(nr *NeverRelayed) { nr.PlantedIDs = []string{} }, ClauseFail, "no planted id"},
+			{"no arm acknowledgements", func(nr *NeverRelayed) { nr.Arm = []NeverRelayedArm{} }, ClauseFail, "no arm acknowledgement"},
+			{"no engaged reports", func(nr *NeverRelayed) { nr.Engaged = []NeverRelayedEngaged{} }, ClauseFail, "no engaged report"},
+		} {
+			nr := validNeverRelayed("p1", "p2")
+			row.change(&nr)
+			rec := NewComparisonRecord([]string{"h-v-events"}, []string{"core", "counters"}, false)
+			data, err := json.Marshal(nr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rec.NeverRelayed = data
+			_, verdicts := countersReport(t, "h-v-events", countersRecord(t, "h-v-events", rec, func(m jobj) { m["run"].(jobj)["variant"] = VariantUnrelayedPlant }))
+			if v := verdicts["events.unrelayed-population"]; v.Status != row.want || !strings.Contains(v.Detail, row.detail) {
+				t.Errorf("%s: events.unrelayed-population reads %s (%s), want %s naming %q", row.name, v.Status, v.Detail, row.want, row.detail)
 			}
 		}
 	})
