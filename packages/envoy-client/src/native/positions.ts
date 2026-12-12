@@ -59,9 +59,10 @@ import { wireText } from "./wire-text";
  * After that every write is a compare-and-set on the revision last read or written, so a write
  * that rests on an older copy of the record is refused at the leader; the keeper then reads the
  * record again and applies the events not yet written to what that read returns, under the same
- * rule, and writes again. A write whose answer never came may have landed: the keeper sends the
- * same record again on the same revision, and a refusal of it reads again, where a record that is
- * the one it sent is that write, which landed, and no further write is made for it.
+ * rule, and writes again. A write whose answer never came may have landed: the keeper reads the
+ * key by its direct get and sends the same record again on the same revision; a refusal confirms
+ * the write when that read held the record, and otherwise reads again, where a record that is the
+ * one it sent is that write, which landed, and no further write is made for it.
  *
  * A context that has handled no session copy has no source yet: its record names the source as
  * `source_stream_id` "" with `source_seq` 0, the two together. The record is written from the
@@ -356,6 +357,17 @@ export interface StoredPosition {
   readonly position?: EnvoyNativePosition;
 }
 
+/** Whether `stored` holds `record`: the same bytes as the contracts' codec writes them. */
+function holds(
+  stored: StoredPosition | undefined,
+  record: EnvoyNativePosition
+): stored is StoredPosition {
+  return (
+    stored?.position !== undefined &&
+    encodeEnvoyNativePosition(stored.position) === encodeEnvoyNativePosition(record)
+  );
+}
+
 /** A write refused because the record's revision moved since it was read. */
 export class PositionConflict extends Error {
   constructor() {
@@ -479,8 +491,9 @@ interface PositionWrite {
  * leader confirm it; `apply` takes an event and schedules the write; `commit` takes one and
  * resolves once the record that holds it is durable (at once while no record can be written yet,
  * or while no pending event carries an outcome). Writes go one at a time, each a compare-and-set;
- * a write that fails other than by a conflict is sent again as itself, on the same revision, after
- * `unavailableRetryMs` of the injected clock, or at once when another event is applied.
+ * a write that fails other than by a conflict is read by the direct get and sent again as itself,
+ * on the same revision, after `unavailableRetryMs` of the injected clock, or at once when another
+ * event is applied.
  */
 export class PositionKeeper {
   private readonly store: NativePositionStore;
@@ -503,7 +516,7 @@ export class PositionKeeper {
   private closed = false;
   private cancelRetry: (() => void) | undefined;
   /** The write whose answer never came, which may have landed: it is sent again as itself until
-   *  an answer, or a read after a refusal, settles it. */
+   *  an answer, the read before it goes again or a read after a refusal settles it. */
   private unsettled: PositionWrite | undefined;
   /** When the keeper last moved the watermark, on the injected clock. */
   private watermarkMovedAt: number | undefined;
@@ -664,17 +677,27 @@ export class PositionKeeper {
   private async writeLoop(): Promise<void> {
     try {
       while (!this.closed && this.pending.length > 0) {
-        const attempt = this.unsettled ?? this.nextWrite();
+        const resend = this.unsettled;
+        const attempt = resend ?? this.nextWrite();
         if (attempt === undefined) {
           this.settleWaiters();
           return;
         }
+        // A write whose answer was lost is read by the direct get before it goes again on the
+        // revision its first attempt rested on: where it landed and the replica that answers has
+        // applied it, the read holds the record, and the refusal of the write confirms it.
+        const held = resend === undefined ? undefined : await this.readHolding(resend);
         const appliedBefore = this.applied;
         let revision: number;
         try {
           revision = await this.store.write(attempt.record, attempt.revision);
         } catch (error) {
           if (error instanceof PositionConflict) {
+            if (held !== undefined) {
+              this.unsettled = undefined;
+              this.took(attempt, held.revision);
+              continue;
+            }
             if (await this.reread()) continue;
           } else {
             // The write may have landed with only its answer lost: it goes again as itself.
@@ -736,17 +759,24 @@ export class PositionKeeper {
     if (unsettled !== undefined) {
       if ((stored?.revision ?? 0) <= unsettled.revision) return true;
       this.unsettled = undefined;
-      // The same bytes as the contracts' codec writes them: the record it sent.
-      if (
-        stored?.position !== undefined &&
-        encodeEnvoyNativePosition(stored.position) === encodeEnvoyNativePosition(unsettled.record)
-      ) {
+      if (holds(stored, unsettled.record)) {
         this.took(unsettled, stored.revision);
         return true;
       }
     }
     this.take(stored);
     return true;
+  }
+
+  /** Reads the record by the direct get: the read when it holds `write`'s record, undefined when
+   *  it holds another or the read failed. */
+  private async readHolding(write: PositionWrite): Promise<StoredPosition | undefined> {
+    try {
+      const stored = await this.store.read();
+      return holds(stored, write.record) ? stored : undefined;
+    } catch {
+      return undefined;
+    }
   }
 
   /** Takes `stored`, as a read returned it, as the durable record and its revision. */

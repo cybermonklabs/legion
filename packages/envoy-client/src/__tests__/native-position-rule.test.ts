@@ -91,14 +91,16 @@ interface SentWrite {
  * through the contracts' codec, so a record no reader reads is refused as the bucket's writer
  * refuses it, as a compare-and-set on the revision it rests on; a write given no revision, which
  * the library never sends, lands with no condition, as a KV put with no expected last subject
- * sequence does. It keeps each record that landed (`writes`, the one at index i is revision i + 1)
- * and each write it was sent (`sent`). A test puts a record as another writer would (`put`), loses
- * the next write's answer after the write landed or before (`loseNextAnswer`), and has the next
- * read answered by a replica that holds the key only through an earlier revision (`lagNextRead`).
+ * sequence does. It keeps each record that landed (`writes`, the one at index i is revision i + 1),
+ * each write it was sent (`sent`), and each read and write in the order it got them (`calls`). A
+ * test puts a record as another writer would (`put`), loses the next write's answer after the
+ * write landed or before (`loseNextAnswer`), and has the next read answered by a replica that
+ * holds the key only through an earlier revision (`lagNextRead`).
  */
 function memoryStore() {
   const writes: EnvoyNativePosition[] = [];
   const sent: SentWrite[] = [];
+  const calls: ("read" | "write")[] = [];
   let lost: { readonly landed: boolean } | undefined;
   let lag: number | undefined;
   const land = (position: EnvoyNativePosition): number => {
@@ -108,6 +110,7 @@ function memoryStore() {
   return {
     writes,
     sent,
+    calls,
     put: land,
     loseNextAnswer(landed: boolean): void {
       lost = { landed };
@@ -116,12 +119,14 @@ function memoryStore() {
       lag = revision;
     },
     async read(): Promise<StoredPosition | undefined> {
+      calls.push("read");
       const revision = lag ?? writes.length;
       lag = undefined;
       const position = writes[revision - 1];
       return position === undefined ? undefined : { revision, position };
     },
     async write(position: EnvoyNativePosition, expected: number | undefined): Promise<number> {
+      calls.push("write");
       sent.push({ position, revision: expected });
       const answer = lost;
       lost = undefined;
@@ -373,10 +378,11 @@ describe("the position keeper", () => {
   });
 });
 
-// A write whose acknowledgement is lost may have landed. The keeper sends the same record again
-// on the revision the first attempt rested on, and a refusal reads again, where a record that is
-// the one it sent is that write: one position stands in each run. The confirmation of a position
-// read at the start is a step of its own (above).
+// A write whose acknowledgement is lost may have landed. The keeper reads the key by its direct
+// get, then sends the same record again on the revision the first attempt rested on; a refusal
+// confirms the write when that read held the record, and otherwise reads again, where a record
+// that is the one it sent is that write: one position stands in each run. The confirmation of a
+// position read at the start is a step of its own (above).
 describe("a position write whose acknowledgement is lost", () => {
   const next: PositionEvent = {
     type: "copy",
@@ -387,8 +393,8 @@ describe("a position write whose acknowledgement is lost", () => {
 
   /** Commits `next` on a registered keeper whose write of it loses its answer, after the write
    *  landed or before, with the next read answered by a replica behind the leader when `lagging`;
-   *  then checks that every attempt was that record on the first attempt's revision and that one
-   *  position stands. */
+   *  then checks that a read came between the lost attempt and the next, that every attempt was
+   *  that record on the first attempt's revision and that one position stands. */
   async function loseAnswer(landed: boolean, lagging: boolean): Promise<void> {
     const { clock, periods, store, keeper } = await registered();
     const base = store.writes.length;
@@ -396,6 +402,7 @@ describe("a position write whose acknowledgement is lost", () => {
     store.loseNextAnswer(landed);
     if (lagging) store.lagNextRead(base);
     const sentBefore = store.sent.length;
+    const callsBefore = store.calls.length;
     const committed = keeper.commit(next);
     await until("the lost write's retry armed", () =>
       clock.pending().some((timer) => timer.ms === periods.unavailableRetryMs)
@@ -405,6 +412,8 @@ describe("a position write whose acknowledgement is lost", () => {
     // One position stands: one revision more than before the loss, holding the record sent.
     expect(store.writes).toHaveLength(base + 1);
     expect(store.writes.at(-1)).toEqual(expected);
+    // The lost attempt, then the direct get, then the write again.
+    expect(store.calls.slice(callsBefore, callsBefore + 3)).toEqual(["write", "read", "write"]);
     // Every attempt was that record on the revision the first attempt rested on.
     const attempts = store.sent.slice(sentBefore);
     expect(attempts.length).toBeGreaterThanOrEqual(2);
@@ -418,15 +427,15 @@ describe("a position write whose acknowledgement is lost", () => {
     keeper.close();
   }
 
-  test("where the write landed while a replica has not applied it: the write goes again on the first attempt's revision and is refused, the read again finds the record it sent, and one position stands", async () => {
+  test("where the write landed while a replica has not applied it: the direct get after the loss reads the older record, the write again on the first attempt's revision is refused, the read again finds the record it sent, and one position stands", async () => {
     await loseAnswer(true, true);
   });
 
-  test("where the write had not landed while a replica has not applied it: the write again on the first attempt's revision lands, and one position stands", async () => {
+  test("where the write had not landed while a replica has not applied it: the direct get after the loss reads the older record, the write again on the first attempt's revision lands, and one position stands", async () => {
     await loseAnswer(false, true);
   });
 
-  test("where the write landed and the direct get after the loss returns its new revision: the write again on the first attempt's revision is refused, and no further position revision is written", async () => {
+  test("where the write landed and the direct get after the loss returns its new revision: the write again on the first attempt's revision is refused, which that read confirms, and no further position revision is written", async () => {
     await loseAnswer(true, false);
   });
 });
