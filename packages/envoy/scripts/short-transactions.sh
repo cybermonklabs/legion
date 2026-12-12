@@ -461,7 +461,7 @@ st_check_postgres() {
       st_die "could not read PostgreSQL's lock/slow-statement logging settings"
     [[ "$logging" == t ]] || st_die "the recipe needs log_lock_waits on and log_min_duration_statement between 0 and 5000 ms; it changes neither setting"
   fi
-  st_admin_psql -tAc "select json_object_agg(name, current_setting(name))::jsonb || jsonb_build_object('shared_buffers_bytes', pg_size_bytes(current_setting('shared_buffers'))) from pg_settings where name in ('server_version', 'fsync', 'synchronous_commit', 'full_page_writes', 'track_activity_query_size', 'track_io_timing', 'shared_preload_libraries', 'shared_buffers', 'work_mem', 'maintenance_work_mem', 'max_connections', 'max_wal_size', 'effective_cache_size', 'max_parallel_workers_per_gather', 'max_worker_processes', 'dynamic_shared_memory_type', 'auto_explain.log_min_duration', 'auto_explain.log_analyze', 'log_min_duration_statement', 'log_lock_waits', 'pg_stat_statements.track', 'debug_io_direct')" \
+  st_admin_psql -tAc "select json_object_agg(name, current_setting(name))::jsonb || jsonb_build_object('shared_buffers_bytes', pg_size_bytes(current_setting('shared_buffers'))) from pg_settings where name in ('server_version', 'fsync', 'synchronous_commit', 'full_page_writes', 'track_activity_query_size', 'track_io_timing', 'shared_preload_libraries', 'shared_buffers', 'work_mem', 'maintenance_work_mem', 'autovacuum_work_mem', 'autovacuum_max_workers', 'max_connections', 'max_wal_size', 'effective_cache_size', 'max_parallel_workers_per_gather', 'max_worker_processes', 'dynamic_shared_memory_type', 'auto_explain.log_min_duration', 'auto_explain.log_analyze', 'log_min_duration_statement', 'log_lock_waits', 'pg_stat_statements.track', 'debug_io_direct')" \
     >"$st_out/postgres-settings.json" || st_die "could not record the server's settings"
 }
 
@@ -1024,10 +1024,21 @@ st_r3_reading() {
 
 # --- postgres-start, postgres-stop -----------------------------------------------------------------
 
+# ST_MAINTENANCE_WORK_MEM is production's maintenance_work_mem: its Cloud SQL instance holds
+# PostgreSQL's default, 64 MB (pgmigrate.IndexBuildMaintenanceWorkMem cites the reading), and the
+# server raises each of its own concurrent index builds to 1 GB. A restored fixture's cluster can
+# name another size in its configuration files: the sealed fixture names 16 GB, under which the
+# head's background build of the search indexes outgrew PostgreSQL's container and was killed, and
+# autovacuum, which takes maintenance_work_mem, could too. So every start of the recipe's
+# PostgreSQL passes production's size, and both arms run with it.
+ST_MAINTENANCE_WORK_MEM=64MB
+
 # st_postgres_start: initdb where --dir holds no cluster yet, writing the recipe's settings, and
 # start it. A --shared-buffers given is passed to the server at every start (-c), so it holds on a
 # cluster made earlier or restored from an archive, whose postgresql.conf names the size it was
 # made with; with none given, a new cluster gets 2GB and an existing one keeps its own.
+# maintenance_work_mem is passed at every start too (ST_MAINTENANCE_WORK_MEM), whatever the
+# cluster's files name.
 st_postgres_start() {
   local pgbin="" dir="" port="" shared_buffers="" max_connections=400
   while [[ $# -gt 0 ]]; do
@@ -1069,7 +1080,7 @@ port = $port
 unix_socket_directories = '$dir'
 max_connections = $max_connections
 shared_buffers = '${shared_buffers:-2GB}'
-maintenance_work_mem = '2GB'
+maintenance_work_mem = '$ST_MAINTENANCE_WORK_MEM'
 max_wal_size = '16GB'
 checkpoint_timeout = '15min'
 fsync = on
@@ -1099,8 +1110,9 @@ log_checkpoints = on
 log_autovacuum_min_duration = 1000
 CONF
   fi
-  local options=()
-  [[ -z "$shared_buffers" ]] || options=(-o "-c shared_buffers=$shared_buffers")
+  local settings="-c maintenance_work_mem=$ST_MAINTENANCE_WORK_MEM"
+  [[ -z "$shared_buffers" ]] || settings+=" -c shared_buffers=$shared_buffers"
+  local options=(-o "$settings")
   "$pgbin/pg_ctl" -D "$dir/data" -l "$dir/postmaster.log" -w -t 300 "${options[@]}" start >/dev/null ||
     st_die "the server did not start: $(tail -n 20 "$dir/postmaster.log")"
   local admin="postgres://postgres@127.0.0.1:$port/postgres?sslmode=disable"
@@ -2423,8 +2435,12 @@ st_cold_window() {
   st_stub_paused=1
   embedder_paused_us="$(st_now_us)"
   sleep "$st_embed_drain_s"
-  local shared_buffers before_log after_log oid
+  local shared_buffers maintenance_work_mem before_log after_log oid
+  # The start after the stop passes the sizes the stopped server ran with, which postgres-start
+  # set on its command line, so the cluster's own files cannot change them across the event.
   shared_buffers="$(st_admin_psql -tAc 'show shared_buffers')" || st_die "could not read shared_buffers"
+  maintenance_work_mem="$(st_admin_psql -tAc 'show maintenance_work_mem')" ||
+    st_die "could not read maintenance_work_mem"
   before_log="$(st_admin_psql -tAc 'select pg_current_logfile()')" || before_log=""
   local before_log_size=0 before_log_inode=""
   if [[ -n "$before_log" && -f "$before_log" ]]; then
@@ -2462,7 +2478,8 @@ SQL
     --out "$st_out/residency.json" ||
     st_log "the page-cache write-back or hint failed on a file or found the database empty (residency.json): the analysis keeps the case incomplete"
   st_pg ctl "$st_case_pgbin" -D "$data" -l "$st_case_dir/postmaster.log" -w -t 900 \
-    -o "-c shared_buffers=$shared_buffers" start >"$st_out/logs/pg-start.log" 2>&1 ||
+    -o "-c shared_buffers=$shared_buffers -c maintenance_work_mem=$maintenance_work_mem" start \
+    >"$st_out/logs/pg-start.log" 2>&1 ||
     st_die "PostgreSQL did not start: $(tail -n 20 "$st_case_dir/postmaster.log")"
   if [[ "$st_case" == failover ]]; then
     st_pg barrier none --action snapshot --state "$st_barrier_state" \

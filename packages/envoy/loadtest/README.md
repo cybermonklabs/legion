@@ -5347,30 +5347,38 @@ for them before it exits. The directory, run output and temporary files named in
 on the shared volume, at identical paths. Without the flag the commands still run locally, but
 their result cannot count.
 
-Keep the base run's `shared_buffers` (2 GiB), work_mem (4 MiB), rate and concurrency (16).
-The repaired fixture's `embeddings_cosine` is 11,205,263,360 bytes, 5.218 times shared_buffers;
-the required minimum remains 2.58. The Job limit is computed, in MiB, as:
+Keep the base run's work_mem (4 MiB), rate and concurrency (16). `shared_buffers` is the size the
+share rule sets (`c-cause-named` step 2): the counted runs use 384 MiB, and the sealed fixture's
+`embeddings_cosine` (11,165,097,984 bytes) is 27.72 times that; the required minimum remains 2.58.
+Every start of PostgreSQL passes production's `maintenance_work_mem`, 64 MiB
+(`ST_MAINTENANCE_WORK_MEM` in `short-transactions.sh`), whatever the cluster's own configuration
+names. The sealed fixture's names 16 GiB: under it, the head's background build of the search
+indexes grew past the container's limit and PostgreSQL was killed, and autovacuum, which takes
+`maintenance_work_mem`, could grow the same way. The server raises each of its own concurrent
+index builds to 1 GiB (`pgmigrate.IndexBuildMaintenanceWorkMem`), as it does in production. The
+Job limit is computed, in MiB, as, at 384 MiB of `shared_buffers`:
 
 ```
-shared_buffers                                      2048
+shared_buffers                                       384
 other shared memory allowance                         256
 active working memory: (16 clients + 8 background)
   * 4 work_mem allocations * 3 parallel participants
   * 4 MiB                                           1152
 idle/backend allowance: 256 backends * 2 MiB            512
-maintenance working-set allowance                     512
+maintenance working-set allowance: one index build
+  at 1024 + 3 autovacuum workers * 64               1216
 page-cache allowance                                1024
-PostgreSQL memory.max                               5504
-runner memory.max: 52 * 1024 - 5504                 47744
+PostgreSQL memory.max                               4544
+runner memory.max: 52 * 1024 - 4544                 48704
 ```
 
-These working-set allowances are sizing estimates, not new PostgreSQL limits. In particular
-the restored maintenance_work_mem setting is unchanged; an operation can demand more than the
-allowance. The result records actual memory use, and any PostgreSQL OOM kill prevents a counted
-verdict. Even if all private-memory allowances were unused, memory.max less PostgreSQL's actual
-shared memory must be below embeddings_cosine's size. Reclamation limits page cache; the measured
-time per block still decides whether storage is slow enough. Both containers get 8 CPU, with
-requests equal to limits, and the pod retains the recipe's 400 GiB persistent scratch volume.
+These working-set allowances are sizing estimates, not new PostgreSQL limits: an operation can
+demand more than its allowance. The result records actual memory use, and any PostgreSQL OOM kill
+prevents a counted verdict. Even if all private-memory allowances were unused, memory.max less
+PostgreSQL's actual shared memory must be below embeddings_cosine's size. Reclamation limits page
+cache; the measured time per block still decides whether storage is slow enough. Both containers
+get 8 CPU, with requests equal to limits, and the pod retains the recipe's 400 GiB persistent
+scratch volume.
 
 Each run records `postgres-container.json` (mode, data directory, actual shared memory size and
 the supervisor's restore receipt), `postgres-start.json` (findmnt and lsblk name, model, rota,
