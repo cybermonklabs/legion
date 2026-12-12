@@ -40,7 +40,7 @@ import {
 import { expectNoneOf } from "./none-of";
 import { engineTables } from "./read-back";
 import { isPhone, READING_PANE_WIDTH } from "./reading-pane";
-import { expandedComment, referenceSession } from "./reference-surfaces";
+import { conversationTurn, expandedComment, referenceSession } from "./reference-surfaces";
 import { settledValue } from "./settled";
 import { expect, type Locator, type TestInfo, test } from "./test";
 import { assertPageFits } from "./unclipped";
@@ -378,7 +378,18 @@ test("a header is as wide and as tall before its controls come as after @phone",
   });
   const { comment, issue } = await seedTableSpecAndComment();
   await expectHeadersKeepTheirBoxes((await openSpecTables(page, issue.key)).first(), "spec");
-  await expectHeadersKeepTheirBoxes(await openCommentTable(page, issue.key, comment.id), "comment");
+  let commentTable: Locator;
+  if (isPhone(page)) {
+    await page.goto(`/issues/${issue.key}/conversation`);
+    // Open with the keyboard so pointer entry cannot activate the frame before this idle read.
+    await conversationTurn(page, "comment", comment.id)
+      .getByRole("button", { name: "Expand thread" })
+      .press("Enter");
+    commentTable = page.getByRole("dialog", { name: "Thread" }).locator(POST_TABLE);
+  } else {
+    commentTable = await openCommentTable(page, issue.key, comment.id);
+  }
+  await expectHeadersKeepTheirBoxes(commentTable, "comment");
 });
 
 /** One column of a table as the page draws it, and its cells' widths on one line. */
