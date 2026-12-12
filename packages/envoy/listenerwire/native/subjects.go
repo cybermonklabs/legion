@@ -183,13 +183,40 @@ func DeadLetterSubject(sid, ctx string) (string, error) {
 	return underContext(DeadLetterPrefix, sid, ctx)
 }
 
-// TransferKeySubject is the subject of a session's transfer key, sid in the envoy_transfers bucket.
-func TransferKeySubject(sid string) (string, error) {
-	key, err := TransferKey(sid)
+// keySubject is the subject of key in bucket, $KV.<bucket>.<key>, the one subject a write of the
+// key publishes to, or err when the key's builder refused it.
+func keySubject(bucket, key string, err error) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return "$KV." + TransfersBucket + "." + key, nil
+	return "$KV." + bucket + "." + key, nil
+}
+
+// TransferKeySubject is the subject of a session's transfer key, sid in the envoy_transfers bucket.
+func TransferKeySubject(sid string) (string, error) {
+	key, err := TransferKey(sid)
+	return keySubject(TransfersBucket, key, err)
+}
+
+// PresenceKeySubject is the subject of a client instance's presence key in the envoy_presence
+// bucket (PresenceKey): the missing-instance key's for an empty clientInstanceID.
+func PresenceKeySubject(sid, clientInstanceID string) (string, error) {
+	key, err := PresenceKey(sid, clientInstanceID)
+	return keySubject(PresenceBucket, key, err)
+}
+
+// LegacyPositionKeySubject is the subject of a session's legacy position key, <sid>.legacy in the
+// envoy_session_positions bucket (LegacyPositionKey).
+func LegacyPositionKeySubject(sid string) (string, error) {
+	key, err := LegacyPositionKey(sid)
+	return keySubject(PositionsBucket, key, err)
+}
+
+// NativePositionKeySubject is the subject of a native context's position key, <sid>.<ctx> in the
+// envoy_session_positions bucket (NativePositionKey).
+func NativePositionKeySubject(sid, ctx string) (string, error) {
+	key, err := NativePositionKey(sid, ctx)
+	return keySubject(PositionsBucket, key, err)
 }
 
 // legionToken refuses token unless it is a Legion project token.

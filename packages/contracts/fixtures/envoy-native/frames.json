@@ -3494,5 +3494,1078 @@
       "context_cap": 870,
       "service_frame_header_max_bytes": 61595
     }
+  ],
+  "fanout_markers": [
+    {
+      "name": "a registration marker",
+      "input": {
+        "kind": "registration",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_stream_id": "mbx-2026a",
+        "source_stream_id": "src-1",
+        "source_seq": "40",
+        "fence_partition": "3",
+        "fence_seq": "4481"
+      },
+      "id": "06df5268bb357f221620f083d5e91eab37fc76ad9e9da9200bc78f1091e1c9ca",
+      "headers": [
+        ["Nats-TTL", "72h"],
+        [
+          "Nats-Msg-Id",
+          "envoy-fanout:06df5268bb357f221620f083d5e91eab37fc76ad9e9da9200bc78f1091e1c9ca"
+        ],
+        ["Nats-Expected-Last-Subject-Sequence", "4481"],
+        ["Nats-Expected-Last-Subject-Sequence-Subject", "notifications.envoy.mailbox.fence.3"],
+        ["Envoy-Mailbox-Stream-Id", "mbx-2026a"],
+        ["Envoy-Marker", "registration"],
+        ["Envoy-Source-Stream-Id", "src-1"],
+        ["Envoy-Source-Seq", "40"]
+      ],
+      "republish": [
+        ["Nats-Stream", "ENVOY_MAILBOXES"],
+        [
+          "Nats-Subject",
+          "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"
+        ],
+        ["Nats-Sequence", "43"],
+        ["Nats-Time-Stamp", "2026-12-12T04:00:00.123456789Z"],
+        ["Nats-Last-Sequence", "42"]
+      ],
+      "frame": {
+        "kind": "republished",
+        "mailbox": "session",
+        "subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "sequence": "43",
+        "stored_at_ns": "1797048000123456789",
+        "last_sequence": "42",
+        "mailbox_stream_id": "mbx-2026a",
+        "item": {
+          "type": "marker",
+          "marker": "registration",
+          "marker_source": {
+            "stream_id": "src-1",
+            "seq": "40"
+          }
+        }
+      }
+    },
+    {
+      "name": "a rebuild_complete marker",
+      "input": {
+        "kind": "rebuild_complete",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_stream_id": "mbx-2026a",
+        "recovery_id": "restore-2026-12-01T08:00Z",
+        "fence_partition": "3",
+        "fence_seq": "4481"
+      },
+      "id": "f50f387a4a9679c92fcc5d55740ef30973a382efe238bd091e8579f54c223294",
+      "headers": [
+        ["Nats-TTL", "72h"],
+        [
+          "Nats-Msg-Id",
+          "envoy-fanout:f50f387a4a9679c92fcc5d55740ef30973a382efe238bd091e8579f54c223294"
+        ],
+        ["Nats-Expected-Last-Subject-Sequence", "4481"],
+        ["Nats-Expected-Last-Subject-Sequence-Subject", "notifications.envoy.mailbox.fence.3"],
+        ["Envoy-Mailbox-Stream-Id", "mbx-2026a"],
+        ["Envoy-Marker", "rebuild_complete"]
+      ],
+      "republish": [
+        ["Nats-Stream", "ENVOY_MAILBOXES"],
+        [
+          "Nats-Subject",
+          "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"
+        ],
+        ["Nats-Sequence", "43"],
+        ["Nats-Time-Stamp", "2026-12-12T04:00:00.123456789Z"],
+        ["Nats-Last-Sequence", "42"]
+      ],
+      "frame": {
+        "kind": "republished",
+        "mailbox": "session",
+        "subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "sequence": "43",
+        "stored_at_ns": "1797048000123456789",
+        "last_sequence": "42",
+        "mailbox_stream_id": "mbx-2026a",
+        "item": {
+          "type": "marker",
+          "marker": "rebuild_complete"
+        }
+      }
+    },
+    {
+      "name": "a retention gap marker",
+      "input": {
+        "kind": "retention",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_stream_id": "mbx-2026a",
+        "gap_stream_id": "src-1",
+        "gap_first_seq": "17",
+        "fence_partition": "3",
+        "fence_seq": "4481"
+      },
+      "id": "946abb8105f568bd50c2af760038dbf640837f7a9546e7d05b90760a7b3a9bf5",
+      "headers": [
+        ["Nats-TTL", "72h"],
+        [
+          "Nats-Msg-Id",
+          "envoy-fanout:946abb8105f568bd50c2af760038dbf640837f7a9546e7d05b90760a7b3a9bf5"
+        ],
+        ["Nats-Expected-Last-Subject-Sequence", "4481"],
+        ["Nats-Expected-Last-Subject-Sequence-Subject", "notifications.envoy.mailbox.fence.3"],
+        ["Envoy-Mailbox-Stream-Id", "mbx-2026a"],
+        ["Envoy-Marker", "gap"],
+        ["Envoy-Gap-Kind", "retention"]
+      ],
+      "republish": [
+        ["Nats-Stream", "ENVOY_MAILBOXES"],
+        [
+          "Nats-Subject",
+          "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"
+        ],
+        ["Nats-Sequence", "43"],
+        ["Nats-Time-Stamp", "2026-12-12T04:00:00.123456789Z"],
+        ["Nats-Last-Sequence", "42"]
+      ],
+      "frame": {
+        "kind": "republished",
+        "mailbox": "session",
+        "subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "sequence": "43",
+        "stored_at_ns": "1797048000123456789",
+        "last_sequence": "42",
+        "mailbox_stream_id": "mbx-2026a",
+        "item": {
+          "type": "gap",
+          "gap": {
+            "kind": "retention"
+          }
+        }
+      }
+    },
+    {
+      "name": "a stream_replaced gap marker",
+      "input": {
+        "kind": "stream_replaced",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_stream_id": "mbx-2026a",
+        "gap_stream_id": "src-1",
+        "gap_first_seq": "17",
+        "fence_partition": "3",
+        "fence_seq": "4481"
+      },
+      "id": "2aedfa8d2ba593e824edf2b5b1869e5c21caa9b38fdea9f66b822de858055d4f",
+      "headers": [
+        ["Nats-TTL", "72h"],
+        [
+          "Nats-Msg-Id",
+          "envoy-fanout:2aedfa8d2ba593e824edf2b5b1869e5c21caa9b38fdea9f66b822de858055d4f"
+        ],
+        ["Nats-Expected-Last-Subject-Sequence", "4481"],
+        ["Nats-Expected-Last-Subject-Sequence-Subject", "notifications.envoy.mailbox.fence.3"],
+        ["Envoy-Mailbox-Stream-Id", "mbx-2026a"],
+        ["Envoy-Marker", "gap"],
+        ["Envoy-Gap-Kind", "stream_replaced"]
+      ],
+      "republish": [
+        ["Nats-Stream", "ENVOY_MAILBOXES"],
+        [
+          "Nats-Subject",
+          "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"
+        ],
+        ["Nats-Sequence", "43"],
+        ["Nats-Time-Stamp", "2026-12-12T04:00:00.123456789Z"],
+        ["Nats-Last-Sequence", "42"]
+      ],
+      "frame": {
+        "kind": "republished",
+        "mailbox": "session",
+        "subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "sequence": "43",
+        "stored_at_ns": "1797048000123456789",
+        "last_sequence": "42",
+        "mailbox_stream_id": "mbx-2026a",
+        "item": {
+          "type": "gap",
+          "gap": {
+            "kind": "stream_replaced"
+          }
+        }
+      }
+    },
+    {
+      "name": "a repository_withheld gap marker",
+      "input": {
+        "kind": "repository_withheld",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_stream_id": "mbx-2026a",
+        "gap_stream_id": "src-1",
+        "gap_first_seq": "17",
+        "fence_partition": "3",
+        "fence_seq": "4481"
+      },
+      "id": "fb517908176cb0453410e1b8c2455ad5a5d1cc36ef592092d709185210c7f867",
+      "headers": [
+        ["Nats-TTL", "72h"],
+        [
+          "Nats-Msg-Id",
+          "envoy-fanout:fb517908176cb0453410e1b8c2455ad5a5d1cc36ef592092d709185210c7f867"
+        ],
+        ["Nats-Expected-Last-Subject-Sequence", "4481"],
+        ["Nats-Expected-Last-Subject-Sequence-Subject", "notifications.envoy.mailbox.fence.3"],
+        ["Envoy-Mailbox-Stream-Id", "mbx-2026a"],
+        ["Envoy-Marker", "gap"],
+        ["Envoy-Gap-Kind", "repository_withheld"]
+      ],
+      "republish": [
+        ["Nats-Stream", "ENVOY_MAILBOXES"],
+        [
+          "Nats-Subject",
+          "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"
+        ],
+        ["Nats-Sequence", "43"],
+        ["Nats-Time-Stamp", "2026-12-12T04:00:00.123456789Z"],
+        ["Nats-Last-Sequence", "42"]
+      ],
+      "frame": {
+        "kind": "republished",
+        "mailbox": "session",
+        "subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "sequence": "43",
+        "stored_at_ns": "1797048000123456789",
+        "last_sequence": "42",
+        "mailbox_stream_id": "mbx-2026a",
+        "item": {
+          "type": "gap",
+          "gap": {
+            "kind": "repository_withheld"
+          }
+        }
+      }
+    },
+    {
+      "name": "a registration marker re-stored under a nonce",
+      "input": {
+        "kind": "registration",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_stream_id": "mbx-2026a",
+        "source_stream_id": "src-1",
+        "source_seq": "40",
+        "fence_partition": "3",
+        "fence_seq": "4481",
+        "nonce": "0123456789abcdef0123456789abcdef"
+      },
+      "id": "06df5268bb357f221620f083d5e91eab37fc76ad9e9da9200bc78f1091e1c9ca",
+      "headers": [
+        ["Nats-TTL", "72h"],
+        [
+          "Nats-Msg-Id",
+          "envoy-fanout:06df5268bb357f221620f083d5e91eab37fc76ad9e9da9200bc78f1091e1c9ca:0123456789abcdef0123456789abcdef"
+        ],
+        ["Nats-Expected-Last-Subject-Sequence", "4481"],
+        ["Nats-Expected-Last-Subject-Sequence-Subject", "notifications.envoy.mailbox.fence.3"],
+        ["Envoy-Mailbox-Stream-Id", "mbx-2026a"],
+        ["Envoy-Marker", "registration"],
+        ["Envoy-Source-Stream-Id", "src-1"],
+        ["Envoy-Source-Seq", "40"]
+      ],
+      "republish": [
+        ["Nats-Stream", "ENVOY_MAILBOXES"],
+        [
+          "Nats-Subject",
+          "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"
+        ],
+        ["Nats-Sequence", "43"],
+        ["Nats-Time-Stamp", "2026-12-12T04:00:00.123456789Z"],
+        ["Nats-Last-Sequence", "42"]
+      ],
+      "frame": {
+        "kind": "republished",
+        "mailbox": "session",
+        "subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "sequence": "43",
+        "stored_at_ns": "1797048000123456789",
+        "last_sequence": "42",
+        "mailbox_stream_id": "mbx-2026a",
+        "item": {
+          "type": "marker",
+          "marker": "registration",
+          "marker_source": {
+            "stream_id": "src-1",
+            "seq": "40"
+          }
+        }
+      }
+    }
+  ],
+  "fanout_marker_ids": [
+    {
+      "name": "a registration marker",
+      "input": {
+        "kind": "registration",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_stream_id": "mbx-2026a",
+        "source_stream_id": "src-1",
+        "source_seq": "40",
+        "fence_partition": "3",
+        "fence_seq": "4481"
+      },
+      "id": "06df5268bb357f221620f083d5e91eab37fc76ad9e9da9200bc78f1091e1c9ca"
+    },
+    {
+      "name": "a registration marker under another fence and mailbox stream identity, which keeps its id",
+      "input": {
+        "kind": "registration",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_stream_id": "mbx-2026b",
+        "source_stream_id": "src-1",
+        "source_seq": "40",
+        "fence_partition": "1",
+        "fence_seq": "9"
+      },
+      "id": "06df5268bb357f221620f083d5e91eab37fc76ad9e9da9200bc78f1091e1c9ca"
+    },
+    {
+      "name": "a registration marker re-stored under a nonce, which keeps its id",
+      "input": {
+        "kind": "registration",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_stream_id": "mbx-2026a",
+        "source_stream_id": "src-1",
+        "source_seq": "40",
+        "fence_partition": "3",
+        "fence_seq": "4481",
+        "nonce": "0123456789abcdef0123456789abcdef"
+      },
+      "id": "06df5268bb357f221620f083d5e91eab37fc76ad9e9da9200bc78f1091e1c9ca"
+    },
+    {
+      "name": "a registration marker into another session's mailbox",
+      "input": {
+        "kind": "registration",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_b.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_stream_id": "mbx-2026a",
+        "source_stream_id": "src-1",
+        "source_seq": "40",
+        "fence_partition": "3",
+        "fence_seq": "4481"
+      },
+      "id": "bbf0d33269a34371719ccca1b4865d878668b1f83c6c3609c40fd9854e8c8efd"
+    },
+    {
+      "name": "a registration marker of another record sequence",
+      "input": {
+        "kind": "registration",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_stream_id": "mbx-2026a",
+        "source_stream_id": "src-1",
+        "source_seq": "41",
+        "fence_partition": "3",
+        "fence_seq": "4481"
+      },
+      "id": "cf592071965b1e575a63a5077660880f8aeb16d8e81021507cf4fe6c3e4b567f"
+    },
+    {
+      "name": "a registration marker of another record stream",
+      "input": {
+        "kind": "registration",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_stream_id": "mbx-2026a",
+        "source_stream_id": "src-2",
+        "source_seq": "40",
+        "fence_partition": "3",
+        "fence_seq": "4481"
+      },
+      "id": "2bddfc82b30f5481c3bb815aa9be4df938fddf674d618484252ccc2f2258774a"
+    },
+    {
+      "name": "a rebuild_complete marker",
+      "input": {
+        "kind": "rebuild_complete",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_stream_id": "mbx-2026a",
+        "recovery_id": "restore-1",
+        "fence_partition": "3",
+        "fence_seq": "4481"
+      },
+      "id": "78b20bcf1443288c31327adcf0a586b45adfdac6697ecdbec495961b638152fb"
+    },
+    {
+      "name": "a rebuild_complete marker under another fence and mailbox stream identity, which keeps its id",
+      "input": {
+        "kind": "rebuild_complete",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_stream_id": "mbx-2026b",
+        "recovery_id": "restore-1",
+        "fence_partition": "1",
+        "fence_seq": "9"
+      },
+      "id": "78b20bcf1443288c31327adcf0a586b45adfdac6697ecdbec495961b638152fb"
+    },
+    {
+      "name": "a rebuild_complete marker re-stored under a nonce, which keeps its id",
+      "input": {
+        "kind": "rebuild_complete",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_stream_id": "mbx-2026a",
+        "recovery_id": "restore-1",
+        "fence_partition": "3",
+        "fence_seq": "4481",
+        "nonce": "0123456789abcdef0123456789abcdef"
+      },
+      "id": "78b20bcf1443288c31327adcf0a586b45adfdac6697ecdbec495961b638152fb"
+    },
+    {
+      "name": "a rebuild_complete marker into another session's mailbox",
+      "input": {
+        "kind": "rebuild_complete",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_b.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_stream_id": "mbx-2026a",
+        "recovery_id": "restore-1",
+        "fence_partition": "3",
+        "fence_seq": "4481"
+      },
+      "id": "c5254e04a9ec2fa00378abd87f5f45b3279c876822efb9e9e445a6d7f70bbee9"
+    },
+    {
+      "name": "a rebuild_complete marker of another recovery",
+      "input": {
+        "kind": "rebuild_complete",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_stream_id": "mbx-2026a",
+        "recovery_id": "restore-2",
+        "fence_partition": "3",
+        "fence_seq": "4481"
+      },
+      "id": "7dd72738bfcd6505d0506b6b7fce444d6b68166e1156bfcf1092e4a4f0c52eec"
+    },
+    {
+      "name": "a retention gap marker",
+      "input": {
+        "kind": "retention",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_stream_id": "mbx-2026a",
+        "gap_stream_id": "src-1",
+        "gap_first_seq": "17",
+        "fence_partition": "3",
+        "fence_seq": "4481"
+      },
+      "id": "946abb8105f568bd50c2af760038dbf640837f7a9546e7d05b90760a7b3a9bf5"
+    },
+    {
+      "name": "a retention gap marker under another fence and mailbox stream identity, which keeps its id",
+      "input": {
+        "kind": "retention",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_stream_id": "mbx-2026b",
+        "gap_stream_id": "src-1",
+        "gap_first_seq": "17",
+        "fence_partition": "1",
+        "fence_seq": "9"
+      },
+      "id": "946abb8105f568bd50c2af760038dbf640837f7a9546e7d05b90760a7b3a9bf5"
+    },
+    {
+      "name": "a retention gap marker re-stored under a nonce, which keeps its id",
+      "input": {
+        "kind": "retention",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_stream_id": "mbx-2026a",
+        "gap_stream_id": "src-1",
+        "gap_first_seq": "17",
+        "fence_partition": "3",
+        "fence_seq": "4481",
+        "nonce": "0123456789abcdef0123456789abcdef"
+      },
+      "id": "946abb8105f568bd50c2af760038dbf640837f7a9546e7d05b90760a7b3a9bf5"
+    },
+    {
+      "name": "a retention gap marker into another session's mailbox",
+      "input": {
+        "kind": "retention",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_b.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_stream_id": "mbx-2026a",
+        "gap_stream_id": "src-1",
+        "gap_first_seq": "17",
+        "fence_partition": "3",
+        "fence_seq": "4481"
+      },
+      "id": "f5163c571aa41627aed8243ab8733ec6d1d485e32db520cae68442f96333cfc9"
+    },
+    {
+      "name": "a retention gap marker of another first sequence",
+      "input": {
+        "kind": "retention",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_stream_id": "mbx-2026a",
+        "gap_stream_id": "src-1",
+        "gap_first_seq": "18",
+        "fence_partition": "3",
+        "fence_seq": "4481"
+      },
+      "id": "7276d2e409aa04c0cbc80699ba2f1bcbb051f166c65e0a42a18449eef41b294d"
+    },
+    {
+      "name": "a retention gap marker of another stream",
+      "input": {
+        "kind": "retention",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_stream_id": "mbx-2026a",
+        "gap_stream_id": "src-2",
+        "gap_first_seq": "17",
+        "fence_partition": "3",
+        "fence_seq": "4481"
+      },
+      "id": "4a66f31370e1bfd5adb828137e2cdbbeaaeff737bfbae78ba264655f1437fbff"
+    },
+    {
+      "name": "a stream_replaced gap marker",
+      "input": {
+        "kind": "stream_replaced",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_stream_id": "mbx-2026a",
+        "gap_stream_id": "src-1",
+        "gap_first_seq": "17",
+        "fence_partition": "3",
+        "fence_seq": "4481"
+      },
+      "id": "2aedfa8d2ba593e824edf2b5b1869e5c21caa9b38fdea9f66b822de858055d4f"
+    },
+    {
+      "name": "a stream_replaced gap marker under another fence and mailbox stream identity, which keeps its id",
+      "input": {
+        "kind": "stream_replaced",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_stream_id": "mbx-2026b",
+        "gap_stream_id": "src-1",
+        "gap_first_seq": "17",
+        "fence_partition": "1",
+        "fence_seq": "9"
+      },
+      "id": "2aedfa8d2ba593e824edf2b5b1869e5c21caa9b38fdea9f66b822de858055d4f"
+    },
+    {
+      "name": "a stream_replaced gap marker re-stored under a nonce, which keeps its id",
+      "input": {
+        "kind": "stream_replaced",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_stream_id": "mbx-2026a",
+        "gap_stream_id": "src-1",
+        "gap_first_seq": "17",
+        "fence_partition": "3",
+        "fence_seq": "4481",
+        "nonce": "0123456789abcdef0123456789abcdef"
+      },
+      "id": "2aedfa8d2ba593e824edf2b5b1869e5c21caa9b38fdea9f66b822de858055d4f"
+    },
+    {
+      "name": "a stream_replaced gap marker into another session's mailbox",
+      "input": {
+        "kind": "stream_replaced",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_b.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_stream_id": "mbx-2026a",
+        "gap_stream_id": "src-1",
+        "gap_first_seq": "17",
+        "fence_partition": "3",
+        "fence_seq": "4481"
+      },
+      "id": "847527b9ff32c89c93cfdbedba3d5dea78ba201f6a02c136055894018bbfa926"
+    },
+    {
+      "name": "a stream_replaced gap marker of another first sequence",
+      "input": {
+        "kind": "stream_replaced",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_stream_id": "mbx-2026a",
+        "gap_stream_id": "src-1",
+        "gap_first_seq": "18",
+        "fence_partition": "3",
+        "fence_seq": "4481"
+      },
+      "id": "d446e1bf77790199227677e1ecf4fb1394834c3409b2d35f2578e69aa7c92cb8"
+    },
+    {
+      "name": "a stream_replaced gap marker of another stream",
+      "input": {
+        "kind": "stream_replaced",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_stream_id": "mbx-2026a",
+        "gap_stream_id": "src-2",
+        "gap_first_seq": "17",
+        "fence_partition": "3",
+        "fence_seq": "4481"
+      },
+      "id": "7ea5d86cd773268ae259036ac8d1e93050b74a5dad62f490b964b57f78528813"
+    },
+    {
+      "name": "a repository_withheld gap marker",
+      "input": {
+        "kind": "repository_withheld",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_stream_id": "mbx-2026a",
+        "gap_stream_id": "src-1",
+        "gap_first_seq": "17",
+        "fence_partition": "3",
+        "fence_seq": "4481"
+      },
+      "id": "fb517908176cb0453410e1b8c2455ad5a5d1cc36ef592092d709185210c7f867"
+    },
+    {
+      "name": "a repository_withheld gap marker under another fence and mailbox stream identity, which keeps its id",
+      "input": {
+        "kind": "repository_withheld",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_stream_id": "mbx-2026b",
+        "gap_stream_id": "src-1",
+        "gap_first_seq": "17",
+        "fence_partition": "1",
+        "fence_seq": "9"
+      },
+      "id": "fb517908176cb0453410e1b8c2455ad5a5d1cc36ef592092d709185210c7f867"
+    },
+    {
+      "name": "a repository_withheld gap marker re-stored under a nonce, which keeps its id",
+      "input": {
+        "kind": "repository_withheld",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_stream_id": "mbx-2026a",
+        "gap_stream_id": "src-1",
+        "gap_first_seq": "17",
+        "fence_partition": "3",
+        "fence_seq": "4481",
+        "nonce": "0123456789abcdef0123456789abcdef"
+      },
+      "id": "fb517908176cb0453410e1b8c2455ad5a5d1cc36ef592092d709185210c7f867"
+    },
+    {
+      "name": "a repository_withheld gap marker into another session's mailbox",
+      "input": {
+        "kind": "repository_withheld",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_b.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_stream_id": "mbx-2026a",
+        "gap_stream_id": "src-1",
+        "gap_first_seq": "17",
+        "fence_partition": "3",
+        "fence_seq": "4481"
+      },
+      "id": "946c6c31af58938e9be3d458fa1749cfd6eccb851dda112a3856ab31832692f0"
+    },
+    {
+      "name": "a repository_withheld gap marker of another first sequence",
+      "input": {
+        "kind": "repository_withheld",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_stream_id": "mbx-2026a",
+        "gap_stream_id": "src-1",
+        "gap_first_seq": "18",
+        "fence_partition": "3",
+        "fence_seq": "4481"
+      },
+      "id": "b9f8ffbb8447a2b02d0eed34317af85a9aff85a9c4facf305dae5ff2fae3fe1d"
+    },
+    {
+      "name": "a repository_withheld gap marker of another stream",
+      "input": {
+        "kind": "repository_withheld",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_stream_id": "mbx-2026a",
+        "gap_stream_id": "src-2",
+        "gap_first_seq": "17",
+        "fence_partition": "3",
+        "fence_seq": "4481"
+      },
+      "id": "826cf0ac0f3fe58f328dd216f93ce31418f8ce85fd5f6c2099e66558e239828d"
+    }
+  ],
+  "fanout_marker_refusals": [
+    {
+      "name": "a marker into a role mailbox",
+      "input": {
+        "kind": "registration",
+        "mailbox_subject": "notifications.envoy.mailbox.role.INFRA.legion-infra-architect",
+        "mailbox_stream_id": "mbx-2026a",
+        "source_stream_id": "src-1",
+        "source_seq": "40",
+        "fence_partition": "3",
+        "fence_seq": "4481"
+      }
+    },
+    {
+      "name": "a marker into a session mailbox whose context id is upper case",
+      "input": {
+        "kind": "registration",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_a.9D3F0C1E9D3F0C1E9D3F0C1E9D3F0C1E9D3F0C1E9D3F0C1E9D3F0C1E9D3F0C1E",
+        "mailbox_stream_id": "mbx-2026a",
+        "source_stream_id": "src-1",
+        "source_seq": "40",
+        "fence_partition": "3",
+        "fence_seq": "4481"
+      }
+    },
+    {
+      "name": "a mailbox stream identity holding a space",
+      "input": {
+        "kind": "registration",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_stream_id": "mbx 2026a",
+        "source_stream_id": "src-1",
+        "source_seq": "40",
+        "fence_partition": "3",
+        "fence_seq": "4481"
+      }
+    },
+    {
+      "name": "a mailbox stream identity past its bound",
+      "input": {
+        "kind": "registration",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_stream_id": "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm",
+        "source_stream_id": "src-1",
+        "source_seq": "40",
+        "fence_partition": "3",
+        "fence_seq": "4481"
+      }
+    },
+    {
+      "name": "a fence sequence past the largest sequence",
+      "input": {
+        "kind": "registration",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_stream_id": "mbx-2026a",
+        "source_stream_id": "src-1",
+        "source_seq": "40",
+        "fence_partition": "3",
+        "fence_seq": "18446744073709551616"
+      }
+    },
+    {
+      "name": "a negative fence partition",
+      "input": {
+        "kind": "registration",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_stream_id": "mbx-2026a",
+        "source_stream_id": "src-1",
+        "source_seq": "40",
+        "fence_partition": "-1",
+        "fence_seq": "4481"
+      }
+    },
+    {
+      "name": "a registration marker without its record's stream identity",
+      "input": {
+        "kind": "registration",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_stream_id": "mbx-2026a",
+        "source_seq": "40",
+        "fence_partition": "3",
+        "fence_seq": "4481"
+      }
+    },
+    {
+      "name": "a registration marker whose record's stream identity holds a space",
+      "input": {
+        "kind": "registration",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_stream_id": "mbx-2026a",
+        "source_stream_id": "src 1",
+        "source_seq": "40",
+        "fence_partition": "3",
+        "fence_seq": "4481"
+      }
+    },
+    {
+      "name": "a registration marker at record sequence 0",
+      "input": {
+        "kind": "registration",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_stream_id": "mbx-2026a",
+        "source_stream_id": "src-1",
+        "source_seq": "0",
+        "fence_partition": "3",
+        "fence_seq": "4481"
+      }
+    },
+    {
+      "name": "a registration marker naming a recovery",
+      "input": {
+        "kind": "registration",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_stream_id": "mbx-2026a",
+        "source_stream_id": "src-1",
+        "source_seq": "40",
+        "recovery_id": "restore-1",
+        "fence_partition": "3",
+        "fence_seq": "4481"
+      }
+    },
+    {
+      "name": "a registration marker naming a gap's stream identity",
+      "input": {
+        "kind": "registration",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_stream_id": "mbx-2026a",
+        "source_stream_id": "src-1",
+        "source_seq": "40",
+        "gap_stream_id": "src-1",
+        "fence_partition": "3",
+        "fence_seq": "4481"
+      }
+    },
+    {
+      "name": "a rebuild_complete marker without its recovery id",
+      "input": {
+        "kind": "rebuild_complete",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_stream_id": "mbx-2026a",
+        "fence_partition": "3",
+        "fence_seq": "4481"
+      }
+    },
+    {
+      "name": "a rebuild_complete marker whose recovery id holds a space",
+      "input": {
+        "kind": "rebuild_complete",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_stream_id": "mbx-2026a",
+        "recovery_id": "restore 1",
+        "fence_partition": "3",
+        "fence_seq": "4481"
+      }
+    },
+    {
+      "name": "a rebuild_complete marker whose recovery id holds a control character",
+      "input": {
+        "kind": "rebuild_complete",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_stream_id": "mbx-2026a",
+        "recovery_id": "restore\u00011",
+        "fence_partition": "3",
+        "fence_seq": "4481"
+      }
+    },
+    {
+      "name": "a rebuild_complete marker naming a registration record",
+      "input": {
+        "kind": "rebuild_complete",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_stream_id": "mbx-2026a",
+        "source_stream_id": "src-1",
+        "source_seq": "40",
+        "recovery_id": "restore-1",
+        "fence_partition": "3",
+        "fence_seq": "4481"
+      }
+    },
+    {
+      "name": "a rebuild_complete marker naming a gap's first sequence",
+      "input": {
+        "kind": "rebuild_complete",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_stream_id": "mbx-2026a",
+        "recovery_id": "restore-1",
+        "gap_first_seq": "17",
+        "fence_partition": "3",
+        "fence_seq": "4481"
+      }
+    },
+    {
+      "name": "a retention gap marker without its stream identity",
+      "input": {
+        "kind": "retention",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_stream_id": "mbx-2026a",
+        "gap_first_seq": "17",
+        "fence_partition": "3",
+        "fence_seq": "4481"
+      }
+    },
+    {
+      "name": "a retention gap marker at first sequence 0",
+      "input": {
+        "kind": "retention",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_stream_id": "mbx-2026a",
+        "gap_stream_id": "src-1",
+        "gap_first_seq": "0",
+        "fence_partition": "3",
+        "fence_seq": "4481"
+      }
+    },
+    {
+      "name": "a retention gap marker naming a registration record",
+      "input": {
+        "kind": "retention",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_stream_id": "mbx-2026a",
+        "source_stream_id": "src-1",
+        "source_seq": "40",
+        "gap_stream_id": "src-1",
+        "gap_first_seq": "17",
+        "fence_partition": "3",
+        "fence_seq": "4481"
+      }
+    },
+    {
+      "name": "a stream_replaced gap marker naming a registration record",
+      "input": {
+        "kind": "stream_replaced",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_stream_id": "mbx-2026a",
+        "source_stream_id": "src-1",
+        "source_seq": "40",
+        "gap_stream_id": "src-1",
+        "gap_first_seq": "17",
+        "fence_partition": "3",
+        "fence_seq": "4481"
+      }
+    },
+    {
+      "name": "a repository_withheld gap marker naming a recovery",
+      "input": {
+        "kind": "repository_withheld",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_stream_id": "mbx-2026a",
+        "recovery_id": "restore-1",
+        "gap_stream_id": "src-1",
+        "gap_first_seq": "17",
+        "fence_partition": "3",
+        "fence_seq": "4481"
+      }
+    },
+    {
+      "name": "a marker of kind gap, which names no gap kind",
+      "input": {
+        "kind": "gap",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_stream_id": "mbx-2026a",
+        "fence_partition": "0",
+        "fence_seq": "0"
+      }
+    },
+    {
+      "name": "a gap marker of the role gap kind expired",
+      "input": {
+        "kind": "expired",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_stream_id": "mbx-2026a",
+        "gap_stream_id": "src-1",
+        "gap_first_seq": "17",
+        "fence_partition": "3",
+        "fence_seq": "4481"
+      }
+    },
+    {
+      "name": "a marker of a kind fan-out does not write",
+      "input": {
+        "kind": "context_retired",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_stream_id": "mbx-2026a",
+        "gap_stream_id": "src-1",
+        "gap_first_seq": "17",
+        "fence_partition": "3",
+        "fence_seq": "4481"
+      }
+    },
+    {
+      "name": "a re-store nonce in upper case",
+      "input": {
+        "kind": "registration",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_stream_id": "mbx-2026a",
+        "source_stream_id": "src-1",
+        "source_seq": "40",
+        "fence_partition": "3",
+        "fence_seq": "4481",
+        "nonce": "0123456789ABCDEF0123456789ABCDEF"
+      }
+    }
+  ],
+  "fanout_marker_frame_refusals": [
+    {
+      "name": "the registration marker's frame without Envoy-Source-Stream-Id",
+      "marker": "a registration marker",
+      "headers": [
+        ["Nats-TTL", "72h"],
+        [
+          "Nats-Msg-Id",
+          "envoy-fanout:06df5268bb357f221620f083d5e91eab37fc76ad9e9da9200bc78f1091e1c9ca"
+        ],
+        ["Nats-Expected-Last-Subject-Sequence", "4481"],
+        ["Nats-Expected-Last-Subject-Sequence-Subject", "notifications.envoy.mailbox.fence.3"],
+        ["Envoy-Mailbox-Stream-Id", "mbx-2026a"],
+        ["Envoy-Marker", "registration"],
+        ["Envoy-Source-Seq", "40"],
+        ["Nats-Stream", "ENVOY_MAILBOXES"],
+        [
+          "Nats-Subject",
+          "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"
+        ],
+        ["Nats-Sequence", "43"],
+        ["Nats-Time-Stamp", "2026-12-12T04:00:00.123456789Z"],
+        ["Nats-Last-Sequence", "42"]
+      ],
+      "refused": {
+        "reason": "missing_header",
+        "header": "Envoy-Source-Stream-Id"
+      }
+    },
+    {
+      "name": "the registration marker's frame without Envoy-Source-Seq",
+      "marker": "a registration marker",
+      "headers": [
+        ["Nats-TTL", "72h"],
+        [
+          "Nats-Msg-Id",
+          "envoy-fanout:06df5268bb357f221620f083d5e91eab37fc76ad9e9da9200bc78f1091e1c9ca"
+        ],
+        ["Nats-Expected-Last-Subject-Sequence", "4481"],
+        ["Nats-Expected-Last-Subject-Sequence-Subject", "notifications.envoy.mailbox.fence.3"],
+        ["Envoy-Mailbox-Stream-Id", "mbx-2026a"],
+        ["Envoy-Marker", "registration"],
+        ["Envoy-Source-Stream-Id", "src-1"],
+        ["Nats-Stream", "ENVOY_MAILBOXES"],
+        [
+          "Nats-Subject",
+          "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"
+        ],
+        ["Nats-Sequence", "43"],
+        ["Nats-Time-Stamp", "2026-12-12T04:00:00.123456789Z"],
+        ["Nats-Last-Sequence", "42"]
+      ],
+      "refused": {
+        "reason": "missing_header",
+        "header": "Envoy-Source-Seq"
+      }
+    },
+    {
+      "name": "the rebuild_complete marker's frame carrying Envoy-Source-Seq",
+      "marker": "a rebuild_complete marker",
+      "headers": [
+        ["Nats-TTL", "72h"],
+        [
+          "Nats-Msg-Id",
+          "envoy-fanout:f50f387a4a9679c92fcc5d55740ef30973a382efe238bd091e8579f54c223294"
+        ],
+        ["Nats-Expected-Last-Subject-Sequence", "4481"],
+        ["Nats-Expected-Last-Subject-Sequence-Subject", "notifications.envoy.mailbox.fence.3"],
+        ["Envoy-Mailbox-Stream-Id", "mbx-2026a"],
+        ["Envoy-Marker", "rebuild_complete"],
+        ["Envoy-Source-Seq", "40"],
+        ["Nats-Stream", "ENVOY_MAILBOXES"],
+        [
+          "Nats-Subject",
+          "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"
+        ],
+        ["Nats-Sequence", "43"],
+        ["Nats-Time-Stamp", "2026-12-12T04:00:00.123456789Z"],
+        ["Nats-Last-Sequence", "42"]
+      ],
+      "refused": {
+        "reason": "forbidden_header",
+        "header": "Envoy-Source-Seq"
+      }
+    }
   ]
 }

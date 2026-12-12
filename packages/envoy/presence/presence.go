@@ -14,10 +14,10 @@ import (
 
 // Write is the one write of a client instance's presence: record, which must be session sid's,
 // encoded by native.EncodePresence and published to its key's subject,
-// $KV.envoy_presence.<key> (native.PresenceKey), on conn as a request under ctx (kvpublish.Put).
-// It returns the revision the bucket's stream stored it at, the sequence its publish
-// acknowledgement names. A record the codec refuses, or one of another session, is refused before
-// anything is sent.
+// $KV.envoy_presence.<key> (native.PresenceKeySubject), on conn as a request under ctx
+// (kvpublish.Put). It returns the revision the bucket's stream stored it at, the sequence its
+// publish acknowledgement names. A record the codec refuses, or one of another session, is
+// refused before anything is sent.
 //
 // Write opens no bucket handle and sends no $JS.API subject, so it runs on a connection of an
 // account without JetStream that imports the bucket's key subjects as a service, a native
@@ -30,7 +30,7 @@ func Write(ctx context.Context, conn *nats.Conn, sid string, record native.Prese
 	if record.SessionID != sid {
 		return 0, &Refused{Op: op, Err: fmt.Errorf("the record is the presence of session %q", record.SessionID)}
 	}
-	key, err := record.Key()
+	subject, err := native.PresenceKeySubject(record.SessionID, record.ClientInstanceID)
 	if err != nil {
 		return 0, &Refused{Op: op, Err: err}
 	}
@@ -38,7 +38,7 @@ func Write(ctx context.Context, conn *nats.Conn, sid string, record native.Prese
 	if err != nil {
 		return 0, &Refused{Op: op, Err: err}
 	}
-	revision, err := kvpublish.Put(ctx, conn, native.PresenceBucket, key, value)
+	revision, err := kvpublish.Put(ctx, conn, subject, value)
 	if err != nil {
 		return 0, writeFailure(op, err)
 	}

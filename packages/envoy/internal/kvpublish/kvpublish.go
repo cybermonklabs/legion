@@ -1,10 +1,10 @@
 // Package kvpublish writes the entries of a NATS KV bucket by a publish to each key's subject,
-// $KV.<bucket>.<key>, on a NATS connection, as a request, and reads the JetStream publish
-// acknowledgement the bucket's stream answers it with. It opens no bucket handle and sends no
-// $JS.API subject, so a connection that may publish the key's subject and subscribe its reply
-// inbox is all a write needs: one in an account without JetStream that imports the bucket's key
-// subjects as a service from the account that holds the bucket writes the same way, and the same
-// bytes, as one in that account.
+// $KV.<bucket>.<key>, which the caller builds and passes, on a NATS connection, as a request, and
+// reads the JetStream publish acknowledgement the bucket's stream answers it with. It opens no
+// bucket handle and sends no $JS.API subject, so a connection that may publish the key's subject
+// and subscribe its reply inbox is all a write needs: one in an account without JetStream that
+// imports the bucket's key subjects as a service from the account that holds the bucket writes the
+// same way, and the same bytes, as one in that account.
 //
 // A write fails as an outage, which asking again can clear (IsOutage), or as a refusal, which
 // asking again cannot. Among the refusals, a conditional write whose revision is not the key's is
@@ -31,37 +31,33 @@ const (
 	deleteOperation = "DEL"
 )
 
-// Put publishes value as key's entry in bucket, whatever the key holds, and returns the revision
-// the bucket's stream stored it at.
-func Put(ctx context.Context, conn *nats.Conn, bucket, key string, value []byte) (uint64, error) {
-	return publish(ctx, conn, &nats.Msg{Subject: subject(bucket, key), Data: value})
+// Put publishes value as the entry of the key whose subject is subject, $KV.<bucket>.<key>,
+// whatever the key holds, and returns the revision the bucket's stream stored it at.
+func Put(ctx context.Context, conn *nats.Conn, subject string, value []byte) (uint64, error) {
+	return publish(ctx, conn, &nats.Msg{Subject: subject, Data: value})
 }
 
-// Update publishes value as key's entry in bucket only while the key's last revision is revision,
-// 0 for a key whose subject holds nothing, and returns the revision the bucket's stream stored it
-// at. The publish carries revision as its Nats-Expected-Last-Subject-Sequence, which the stream
-// compares with the last sequence of the key's subject.
-func Update(ctx context.Context, conn *nats.Conn, bucket, key string, value []byte, revision uint64) (uint64, error) {
-	return publish(ctx, conn, &nats.Msg{Subject: subject(bucket, key), Data: value, Header: expectedAt(revision)})
+// Update publishes value as the entry of the key whose subject is subject, $KV.<bucket>.<key>,
+// only while the key's last revision is revision, 0 for a key whose subject holds nothing, and
+// returns the revision the bucket's stream stored it at. The publish carries revision as its
+// Nats-Expected-Last-Subject-Sequence, which the stream compares with the last sequence of the
+// key's subject.
+func Update(ctx context.Context, conn *nats.Conn, subject string, value []byte, revision uint64) (uint64, error) {
+	return publish(ctx, conn, &nats.Msg{Subject: subject, Data: value, Header: expectedAt(revision)})
 }
 
-// Delete publishes a delete marker of key in bucket, a header-only message under KV-Operation:
-// DEL, only while the key's last revision is revision. A revision of 0 is refused before anything
-// is sent: a delete names a revision the key held, and 0 would name a key whose subject holds
-// nothing.
-func Delete(ctx context.Context, conn *nats.Conn, bucket, key string, revision uint64) error {
+// Delete publishes a delete marker of the key whose subject is subject, $KV.<bucket>.<key>, a
+// header-only message under KV-Operation: DEL, only while the key's last revision is revision. A
+// revision of 0 is refused before anything is sent: a delete names a revision the key held, and 0
+// would name a key whose subject holds nothing.
+func Delete(ctx context.Context, conn *nats.Conn, subject string, revision uint64) error {
 	if revision == 0 {
-		return fmt.Errorf("delete %s at revision 0: a delete names the revision the caller read", key)
+		return fmt.Errorf("delete %s at revision 0: a delete names the revision the caller read", subject)
 	}
 	header := expectedAt(revision)
 	header.Set(operationHeader, deleteOperation)
-	_, err := publish(ctx, conn, &nats.Msg{Subject: subject(bucket, key), Header: header})
+	_, err := publish(ctx, conn, &nats.Msg{Subject: subject, Header: header})
 	return err
-}
-
-// subject is key's subject in bucket.
-func subject(bucket, key string) string {
-	return "$KV." + bucket + "." + key
 }
 
 // expectedAt is the header of a publish the stream takes only while its subject's last sequence is

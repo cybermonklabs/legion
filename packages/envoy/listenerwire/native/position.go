@@ -33,7 +33,8 @@ type NativePosition struct {
 	RegistrationSeq uint64
 	// ReadSeq is the context's merged-view cursor.
 	ReadSeq uint64
-	// SourceStreamID and SourceSeq are the highest source the context handled.
+	// SourceStreamID and SourceSeq are the highest source the context handled: "" and 0 together
+	// before it handles its first copy, and neither alone.
 	SourceStreamID string
 	SourceSeq      uint64
 	// AccountedSeq and AccountedAt are the retention watermark: AccountedAt is a catch-up service
@@ -157,8 +158,10 @@ func EncodeNativePosition(p NativePosition) ([]byte, error) {
 
 // DecodeNativePosition reads a native context's position the bucket stores. It refuses an
 // unknown protocol version or outcome, a missing or unknown field, a mailbox subject that is no
-// session context's, a sequence past JSONSequenceMax, a time that is not canonical, and an
-// accounted_seq above 0 with no accounted_at.
+// session context's, a sequence past JSONSequenceMax, a time that is not canonical, an
+// accounted_seq above 0 with no accounted_at, and a source of which one half names no source and
+// the other does: an empty source_stream_id with a source_seq above 0, or a stream identity with
+// source_seq 0.
 func DecodeNativePosition(raw []byte) (NativePosition, error) {
 	r := readRecord("native position", raw, 0)
 	r.keys([]string{"protocol", "mailbox_stream_id", "mailbox_subject", "mailbox_seq", "registration_seq", "read_seq", "source_stream_id", "source_seq", "accounted_seq", "outcome", "repeats"}, "accounted_at")
@@ -168,10 +171,17 @@ func DecodeNativePosition(raw []byte) (NativePosition, error) {
 		MailboxSeq:      r.integer("mailbox_seq", JSONSequenceMax),
 		RegistrationSeq: r.integer("registration_seq", JSONSequenceMax),
 		ReadSeq:         r.integer("read_seq", JSONSequenceMax),
-		SourceStreamID:  r.streamIdentity("source_stream_id"),
-		SourceSeq:       r.integer("source_seq", JSONSequenceMax),
-		AccountedSeq:    r.integer("accounted_seq", JSONSequenceMax),
-		Repeats:         r.integer("repeats", JSONSequenceMax),
+		SourceStreamID: r.matching("source_stream_id", func(value string) bool {
+			return value == "" || ValidStreamID(value)
+		}, "a stream identity or empty"),
+		SourceSeq:    r.integer("source_seq", JSONSequenceMax),
+		AccountedSeq: r.integer("accounted_seq", JSONSequenceMax),
+		Repeats:      r.integer("repeats", JSONSequenceMax),
+	}
+	// A context that has handled no copy yet names no source: an empty source_stream_id and
+	// source_seq 0, which only come together.
+	if (p.SourceStreamID == "") != (p.SourceSeq == 0) {
+		r.fail("source_stream_id is empty exactly when source_seq is 0, for a context that has handled no copy yet")
 	}
 	if r.decode("mailbox_subject", &p.MailboxSubject, "a string") {
 		if _, _, ok := parseSessionMailbox(p.MailboxSubject); !ok {

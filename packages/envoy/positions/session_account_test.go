@@ -104,6 +104,21 @@ func (s *sessionAccounts) last(t *testing.T, key string) *jetstream.RawStreamMsg
 	return message
 }
 
+// revision is the revision key holds in the positions bucket, the sequence of its last message, or
+// 0 when its subject holds nothing, read from its stream by the admin.
+func (s *sessionAccounts) revision(t *testing.T, key string) uint64 {
+	t.Helper()
+	ctx := testnats.Context(t)
+	stream, err := s.js.Stream(ctx, "KV_"+native.PositionsBucket)
+	require.NoError(t, err)
+	message, err := stream.GetLastMsgForSubject(ctx, "$KV."+native.PositionsBucket+"."+key)
+	if errors.Is(err, jetstream.ErrMsgNotFound) {
+		return 0
+	}
+	require.NoError(t, err, "the last message under %s", key)
+	return message.Sequence
+}
+
 // granted runs request, what, on a goroutine of its own with a context under testnats.Context's,
 // and returns its error. A permissions violation among errs, the asynchronous errors of the
 // connection request uses, fails the test at once naming it, since a refused request draws no
@@ -164,19 +179,23 @@ func refusedRequest(t *testing.T, errs <-chan error, what string, request func(c
 // A native session writes its positions on its own connection, from an account with no JetStream
 // that imports the positions bucket's key subjects as a service, on one server of two accounts
 // (sessionAccountsConfig), whose session user may publish ses_a's keys alone:
-//   - WriteLegacy and WriteNative of each of ses_a's position vectors as that user store the
-//     vector's exact bytes under its key at the revision the write answered, which the admin reads
-//     back and native's codec decodes to the vector's record; no permissions violation comes of
-//     them (granted);
-//   - the same user's WriteLegacy of ses_b's position draws the server's permissions violation of
-//     the key's subject, which WriteLegacy answers as *Refused naming that violation, and ses_b's
-//     key keeps the entry the admin wrote;
+//   - UpdateLegacy and UpdateNative of each of ses_a's position vectors as that user, each at the
+//     revision its key holds, store the vector's exact bytes under its key at the revision the
+//     write answered, which the admin reads back and native's codec decodes to the vector's
+//     record; no permissions violation comes of them (granted);
+//   - the same user's UpdateLegacy of ses_b's position at the revision ses_b's key holds draws the
+//     server's permissions violation of the key's subject, which UpdateLegacy answers as *Refused
+//     naming that violation, and ses_b's key keeps the entry the admin wrote;
 //   - the same user's open of the bucket's handle, jetstream.KeyValue, which first sends
 //     $JS.API.STREAM.INFO.KV_envoy_session_positions, is refused, so a write through a handle
 //     could not run there;
 //   - UpdateLegacy at a revision the key has moved past is the conflict, for which
 //     errors.Is(err, jetstream.ErrKeyRevisionMismatch) holds, a *Refused and never an *Outage,
 //     and the key keeps the write that moved it;
+//   - UpdateNative at revision 0 of a key whose subject holds nothing, and then at the revision it
+//     answered, stores each position under the key at the revision the write answered;
+//   - UpdateNative at a revision the key has moved past is the same conflict, and the key keeps the
+//     write that moved it;
 //   - DeleteLegacy at the key's current revision leaves a delete marker last under the key.
 func TestPositionWriteFromTheSessionAccount(t *testing.T) {
 	vectors := positionVectors(t)
@@ -195,6 +214,26 @@ func TestPositionWriteFromTheSessionAccount(t *testing.T) {
 		t.Fatalf("the shared vectors hold no legacy position of %s", sid)
 		return positionVector{}, native.LegacyPosition{}
 	}
+	// nativeOf is two of ses_a's native positions of distinct values, each moved to the mailbox of
+	// ses_a's context contextID, and that context's key.
+	nativeOf := func(t *testing.T, contextID string) (first, second native.NativePosition, key string) {
+		t.Helper()
+		mailbox, err := native.SessionMailboxSubject("ses_a", contextID)
+		require.NoError(t, err)
+		var taken []native.NativePosition
+		for _, v := range vectors.Native {
+			position, err := native.DecodeNativePosition([]byte(v.Value))
+			require.NoError(t, err)
+			position.MailboxSubject = mailbox
+			if v.SID == "ses_a" && (len(taken) == 0 || position != taken[0]) {
+				taken = append(taken, position)
+			}
+		}
+		require.GreaterOrEqual(t, len(taken), 2, "the shared vectors hold two native positions of ses_a")
+		key, err = native.NativePositionKey("ses_a", contextID)
+		require.NoError(t, err)
+		return taken[0], taken[1], key
+	}
 	// stored is key's value, which must be its last message, stored at revision.
 	stored := func(t *testing.T, key string, revision uint64) string {
 		t.Helper()
@@ -203,16 +242,42 @@ func TestPositionWriteFromTheSessionAccount(t *testing.T) {
 		require.Empty(t, message.Header.Get("KV-Operation"), "the last message under %s is a marker", key)
 		return string(message.Data)
 	}
+	// write is a write as the session user, which must be taken, and the revision it answered.
+	write := func(t *testing.T, what string, request func(ctx context.Context) (uint64, error)) uint64 {
+		t.Helper()
+		var revision uint64
+		err := granted(t, s.errs, what, func(ctx context.Context) error {
+			var err error
+			revision, err = request(ctx)
+			return err
+		})
+		require.NoError(t, err, what)
+		return revision
+	}
+	// encoded is position as the bucket stores it.
+	encoded := func(t *testing.T, position native.NativePosition) string {
+		t.Helper()
+		raw, err := native.EncodeNativePosition(position)
+		require.NoError(t, err)
+		return string(raw)
+	}
+	// conflict requires err to be the conflict of a write at a revision the key moved past: a
+	// *Refused for which errors.Is(err, jetstream.ErrKeyRevisionMismatch) holds, never an *Outage.
+	conflict := func(t *testing.T, err error) {
+		t.Helper()
+		require.ErrorIs(t, err, jetstream.ErrKeyRevisionMismatch, "an update at a revision the key moved past")
+		var outage *positions.Outage
+		require.NotErrorAs(t, err, &outage, "the conflict is an outage")
+		var refused *positions.Refused
+		require.ErrorAs(t, err, &refused)
+	}
 
 	t.Run("the session's writes store each vector's value under its key", func(t *testing.T) {
 		v, position := legacyOf(t, "ses_a")
-		var revision uint64
-		err := granted(t, s.errs, "the session's write of "+v.Key, func(ctx context.Context) error {
-			var err error
-			revision, err = positions.WriteLegacy(ctx, s.session, "ses_a", position)
-			return err
+		held := s.revision(t, v.Key)
+		revision := write(t, "the session's write of "+v.Key, func(ctx context.Context) (uint64, error) {
+			return positions.UpdateLegacy(ctx, s.session, "ses_a", position, held)
 		})
-		require.NoError(t, err)
 		value := stored(t, v.Key, revision)
 		require.Equal(t, v.Value, value)
 		read, err := native.DecodeLegacyPosition([]byte(value))
@@ -227,13 +292,10 @@ func TestPositionWriteFromTheSessionAccount(t *testing.T) {
 			t.Run(v.Name, func(t *testing.T) {
 				position, err := native.DecodeNativePosition([]byte(v.Value))
 				require.NoError(t, err)
-				var revision uint64
-				err = granted(t, s.errs, "the session's write of "+v.Key, func(ctx context.Context) error {
-					var err error
-					revision, err = positions.WriteNative(ctx, s.session, position)
-					return err
+				held := s.revision(t, v.Key)
+				revision := write(t, "the session's write of "+v.Key, func(ctx context.Context) (uint64, error) {
+					return positions.UpdateNative(ctx, s.session, position, held)
 				})
-				require.NoError(t, err)
 				value := stored(t, v.Key, revision)
 				require.Equal(t, v.Value, value)
 				read, err := native.DecodeNativePosition([]byte(value))
@@ -247,10 +309,10 @@ func TestPositionWriteFromTheSessionAccount(t *testing.T) {
 
 	t.Run("the session's write to another session's key is refused", func(t *testing.T) {
 		v, position := legacyOf(t, "ses_b")
-		held, err := positions.WriteLegacy(ctx, s.store, "ses_b", position)
+		held, err := positions.UpdateLegacy(ctx, s.store, "ses_b", position, s.revision(t, v.Key))
 		require.NoError(t, err, "the admin's write of ses_b's legacy position")
 		err = refusedRequest(t, s.errs, `Publish to "$KV.`+native.PositionsBucket+"."+v.Key+`"`, func(ctx context.Context) error {
-			_, err := positions.WriteLegacy(ctx, s.session, "ses_b", position)
+			_, err := positions.UpdateLegacy(ctx, s.session, "ses_b", position, held)
 			return err
 		})
 		var refused *positions.Refused
@@ -272,20 +334,9 @@ func TestPositionWriteFromTheSessionAccount(t *testing.T) {
 	t.Run("an update at a stale revision is a conflict, not an outage", func(t *testing.T) {
 		v, first := legacyOf(t, "ses_a")
 		_, second := legacyOf(t, "ses_b")
-		// write is a write of ses_a's legacy position as the session user, which must be taken.
-		write := func(t *testing.T, what string, request func(ctx context.Context) (uint64, error)) uint64 {
-			t.Helper()
-			var revision uint64
-			err := granted(t, s.errs, what, func(ctx context.Context) error {
-				var err error
-				revision, err = request(ctx)
-				return err
-			})
-			require.NoError(t, err, what)
-			return revision
-		}
+		held := s.revision(t, v.Key)
 		written := write(t, "the session's write of "+v.Key, func(ctx context.Context) (uint64, error) {
-			return positions.WriteLegacy(ctx, s.session, "ses_a", first)
+			return positions.UpdateLegacy(ctx, s.session, "ses_a", first, held)
 		})
 		moved := write(t, "the session's update of "+v.Key, func(ctx context.Context) (uint64, error) {
 			return positions.UpdateLegacy(ctx, s.session, "ses_a", second, written)
@@ -296,12 +347,39 @@ func TestPositionWriteFromTheSessionAccount(t *testing.T) {
 			_, err := positions.UpdateLegacy(ctx, s.session, "ses_a", first, written)
 			return err
 		})
-		require.ErrorIs(t, err, jetstream.ErrKeyRevisionMismatch, "an update at a revision the key moved past")
-		var outage *positions.Outage
-		require.NotErrorAs(t, err, &outage, "the conflict is an outage")
-		var refused *positions.Refused
-		require.ErrorAs(t, err, &refused)
+		conflict(t, err)
 		require.Equal(t, movedValue, stored(t, v.Key, moved), "the conflicting update changed the key")
+	})
+
+	t.Run("a native write at revision 0 and then at the revision it answered", func(t *testing.T) {
+		first, second, key := nativeOf(t, strings.Repeat("0f", 32))
+		require.Zero(t, s.revision(t, key), "the key's subject holds nothing before the first write")
+		created := write(t, "the session's first write of "+key, func(ctx context.Context) (uint64, error) {
+			return positions.UpdateNative(ctx, s.session, first, 0)
+		})
+		require.Equal(t, encoded(t, first), stored(t, key, created))
+		moved := write(t, "the session's update of "+key, func(ctx context.Context) (uint64, error) {
+			return positions.UpdateNative(ctx, s.session, second, created)
+		})
+		require.Equal(t, encoded(t, second), stored(t, key, moved))
+	})
+
+	t.Run("a native update at a stale revision is a conflict, not an outage", func(t *testing.T) {
+		first, second, key := nativeOf(t, strings.Repeat("1e", 32))
+		require.Zero(t, s.revision(t, key), "the key's subject holds nothing before the first write")
+		written := write(t, "the session's write of "+key, func(ctx context.Context) (uint64, error) {
+			return positions.UpdateNative(ctx, s.session, first, 0)
+		})
+		moved := write(t, "the session's update of "+key, func(ctx context.Context) (uint64, error) {
+			return positions.UpdateNative(ctx, s.session, second, written)
+		})
+
+		err := granted(t, s.errs, "the session's update of "+key+" at a stale revision", func(ctx context.Context) error {
+			_, err := positions.UpdateNative(ctx, s.session, first, written)
+			return err
+		})
+		conflict(t, err)
+		require.Equal(t, encoded(t, second), stored(t, key, moved), "the conflicting update changed the key")
 	})
 
 	t.Run("a delete at the current revision deletes", func(t *testing.T) {

@@ -1,6 +1,7 @@
 import {
   COPY_ID_TAG,
   COVERED_COPY_STATES,
+  FANOUT_MARKER_ID_TAG,
   GAP_DIGEST_TAG,
   GAP_RANGE_DIGEST_TAG,
   PUBLICATION_DIGEST_HEADER,
@@ -102,11 +103,12 @@ package native
 
 import "regexp"
 
-${constBlock("// The domain tags of the native digests (digest.go, gap.go).", [
+${constBlock("// The domain tags of the native digests (digest.go, gap.go, header.go).", [
   ["PublicationDigestTag", PUBLICATION_DIGEST_TAG],
   ["CopyIDTag", COPY_ID_TAG],
   ["GapDigestTag", GAP_DIGEST_TAG],
   ["GapRangeDigestTag", GAP_RANGE_DIGEST_TAG],
+  ["FanoutMarkerIDTag", FANOUT_MARKER_ID_TAG],
 ])}
 // PublicationIDKind is the kind byte of a publication id, which the publication digest hashes
 // before the id's text: a source's Nats-Msg-Id, or the stream position of a source that carries

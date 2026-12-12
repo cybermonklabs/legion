@@ -9,6 +9,7 @@ import {
   gapRangeDigest,
 } from "./envoy-native-digest";
 import {
+  buildFanoutMarkerHeader,
   buildServiceFrame,
   type CatchupGap,
   copyHeaderFits,
@@ -17,8 +18,13 @@ import {
   decodeFrame,
   encodeStoredReadPage,
   FANOUT_COPY_HEADER_BASE_BYTES,
+  FANOUT_COPY_TTL,
+  FANOUT_MSG_ID_PREFIX,
+  type FanoutMarkerInput,
+  type FanoutMarkerKind,
   type FrameRefusal,
   fanoutCopyHeaderMaxBytes,
+  fanoutMarkerId,
   formatNatsTimeStamp,
   headerBlockBytes,
   JETSTREAM_HEADER_MAX_BYTES,
@@ -42,6 +48,7 @@ import {
   storedReadPageBudgetBytes,
   storedReadPageTake,
 } from "./envoy-native-frames";
+import { mailboxFenceSubject } from "./envoy-native-subjects";
 import { SUBJECT_MAX_BYTES } from "./subject";
 
 // fixtures/envoy-native/frames.json and fixtures/envoy-native/budgets.json, which the Go twin runs
@@ -72,6 +79,20 @@ type BuildVector = {
   refused?: FrameRefusal;
 };
 type GapVector = { name: string; role_mailbox_subject: string; mailbox_stream_id: string };
+/** A fan-out marker's builder input as a vector writes it, each sequence a decimal string. */
+type FanoutMarkerVector = {
+  kind: string;
+  mailbox_subject: string;
+  mailbox_stream_id: string;
+  source_stream_id?: string;
+  source_seq?: string;
+  recovery_id?: string;
+  gap_stream_id?: string;
+  gap_first_seq?: string;
+  fence_partition: string;
+  fence_seq: string;
+  nonce?: string;
+};
 
 const frames = read<{
   builds: BuildVector[];
@@ -95,6 +116,22 @@ const frames = read<{
   session_service_frame_header_base_bytes: number;
   role_service_frame_header_max_bytes: number;
   service_frame_header_bounds: { context_cap: number; service_frame_header_max_bytes: number }[];
+  fanout_markers: {
+    name: string;
+    input: FanoutMarkerVector;
+    id: string;
+    headers: Pair[];
+    republish: Pair[];
+    frame: unknown;
+  }[];
+  fanout_marker_ids: { name: string; input: FanoutMarkerVector; id: string }[];
+  fanout_marker_refusals: { name: string; input: FanoutMarkerVector }[];
+  fanout_marker_frame_refusals: {
+    name: string;
+    marker: string;
+    headers: Pair[];
+    refused: FrameRefusal;
+  }[];
 }>("frames.json");
 
 const budgets = read<{
@@ -183,6 +220,37 @@ function serviceFrameInput(vector: BuildVector): ServiceFrameInput {
   };
 }
 
+/** A vector's fan-out marker input in the builder's own spelling, each sequence a bigint. A kind
+ *  the builder does not take is handed to it as it stands, for it to refuse. */
+function fanoutMarkerInput(vector: FanoutMarkerVector): FanoutMarkerInput {
+  const seq = (text: string | undefined) => (text === undefined ? undefined : BigInt(text));
+  return {
+    kind: vector.kind as FanoutMarkerKind,
+    mailboxSubject: vector.mailbox_subject,
+    mailboxStreamId: vector.mailbox_stream_id,
+    sourceStreamId: vector.source_stream_id,
+    sourceSeq: seq(vector.source_seq),
+    recoveryId: vector.recovery_id,
+    gapStreamId: vector.gap_stream_id,
+    gapFirstSeq: seq(vector.gap_first_seq),
+    fencePartition: BigInt(vector.fence_partition),
+    fenceSeq: BigInt(vector.fence_seq),
+    nonce: vector.nonce,
+  };
+}
+
+/** The `Nats-Msg-Id` fan-out stores a marker of `id` under, with `:<nonce>` on a re-store. */
+function msgIdOf(id: string, nonce: string | undefined): string {
+  return `${FANOUT_MSG_ID_PREFIX}${id}${nonce === undefined ? "" : `:${nonce}`}`;
+}
+
+/** `headers` without `Envoy-Source-Stream-Id` and `Envoy-Source-Seq`. */
+function withoutSourceLines(headers: readonly Pair[]): Pair[] {
+  return headers.filter(
+    ([name]) => name !== "Envoy-Source-Stream-Id" && name !== "Envoy-Source-Seq"
+  );
+}
+
 /** How many context ids a header block's `Envoy-Session-Contexts` names, 0 for none. */
 function contextIdsOf(headers: readonly Pair[]): number {
   const value = headers.find(([name]) => name === SESSION_CONTEXTS_HEADER)?.[1];
@@ -215,6 +283,10 @@ const least = {
   range_digests: 8,
   current_history: 9,
   catchup_gaps: 17,
+  fanout_markers: 6,
+  fanout_marker_ids: 29,
+  fanout_marker_refusals: 25,
+  fanout_marker_frame_refusals: 3,
 } as const;
 
 for (const [section, count] of Object.entries(least)) {
@@ -300,6 +372,103 @@ describe("decodeFrame", () => {
         expect(result.value.item).not.toHaveProperty("copy");
         expect(result.value.item.gap).not.toHaveProperty("publication_digest");
       }
+    });
+  }
+});
+
+// The fan-out marker vectors, which the Go twin runs in TestFanoutMarkerHeaderVectors
+// (fanout_marker_vectors_test.go).
+describe("buildFanoutMarkerHeader", () => {
+  for (const vector of frames.fanout_markers) {
+    test(`${vector.name} is built byte for byte and decodes as its kind's marker`, () => {
+      const input = fanoutMarkerInput(vector.input);
+      const headers = buildFanoutMarkerHeader(input);
+      expect(headers).toEqual(vector.headers);
+      expect(fanoutMarkerId(input)).toBe(vector.id);
+      // The block opens with the lines buildFanoutCopyHeader opens a copy with.
+      expect(headers.slice(0, 4)).toEqual([
+        ["Nats-TTL", FANOUT_COPY_TTL],
+        ["Nats-Msg-Id", msgIdOf(vector.id, vector.input.nonce)],
+        ["Nats-Expected-Last-Subject-Sequence", vector.input.fence_seq],
+        [
+          "Nats-Expected-Last-Subject-Sequence-Subject",
+          mailboxFenceSubject(Number(vector.input.fence_partition)),
+        ],
+      ]);
+      expect(copyHeaderFits(headerBlockBytes(headers), 1)).toBe(true);
+
+      const result = decodeFrame([...vector.headers, ...vector.republish]);
+      if (!result.ok) throw new Error(`refused: ${JSON.stringify(result.refusal)}`);
+      expect(asVector(result.value)).toEqual(vector.frame);
+      const { item } = result.value;
+      if (input.kind === "registration") {
+        expect(item).toEqual({
+          type: "marker",
+          marker: "registration",
+          marker_source: {
+            stream_id: input.sourceStreamId as string,
+            seq: input.sourceSeq as bigint,
+          },
+        });
+      } else if (input.kind === "rebuild_complete") {
+        expect(item).toEqual({ type: "marker", marker: "rebuild_complete" });
+      } else {
+        expect(item).toEqual({ type: "gap", gap: { kind: input.kind } });
+      }
+    });
+  }
+
+  test("every kind of marker fan-out writes has a vector", () => {
+    expect(new Set(frames.fanout_markers.map((vector) => vector.input.kind))).toEqual(
+      new Set([
+        "registration",
+        "rebuild_complete",
+        "retention",
+        "stream_replaced",
+        "repository_withheld",
+      ])
+    );
+  });
+
+  for (const vector of frames.fanout_marker_ids) {
+    test(`${vector.name} has its committed id`, () => {
+      const input = fanoutMarkerInput(vector.input);
+      expect(fanoutMarkerId(input)).toBe(vector.id);
+      expect(buildFanoutMarkerHeader(input)[1]).toEqual([
+        "Nats-Msg-Id",
+        msgIdOf(vector.id, vector.input.nonce),
+      ]);
+    });
+  }
+
+  test("two markers share an id exactly when they differ only in fence, mailbox stream identity and nonce", () => {
+    const ids = new Map<string, string>();
+    for (const vector of frames.fanout_marker_ids) {
+      const { fence_partition, fence_seq, mailbox_stream_id, nonce, ...read } = vector.input;
+      const key = JSON.stringify(read);
+      expect({ name: vector.name, id: ids.get(key) ?? vector.id }).toEqual({
+        name: vector.name,
+        id: vector.id,
+      });
+      ids.set(key, vector.id);
+    }
+    expect(new Set(ids.values()).size).toBe(ids.size);
+  });
+
+  for (const vector of frames.fanout_marker_refusals) {
+    test(`${vector.name} is refused`, () => {
+      expect(() => buildFanoutMarkerHeader(fanoutMarkerInput(vector.input))).toThrow();
+    });
+  }
+
+  for (const vector of frames.fanout_marker_frame_refusals) {
+    test(`${vector.name} is refused for its source alone, ${vector.refused.reason} ${vector.refused.header}`, () => {
+      expect(decodeFrame(vector.headers)).toEqual({ ok: false, refusal: vector.refused });
+      const base = frames.fanout_markers.find((marker) => marker.name === vector.marker);
+      if (base === undefined) throw new Error(`no fan-out marker vector ${vector.marker}`);
+      expect(withoutSourceLines(vector.headers)).toEqual(
+        withoutSourceLines([...base.headers, ...base.republish])
+      );
     });
   }
 });

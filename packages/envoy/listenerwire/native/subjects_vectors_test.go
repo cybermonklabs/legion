@@ -117,17 +117,21 @@ var subjectBuilders = map[string]func(args []any) (string, error){
 		p, err := partition(args)
 		return native.MailboxFenceSubject(p), err
 	},
-	"transferKeySubject":   oneText(native.TransferKeySubject),
-	"daemonReadSubject":    oneText(native.DaemonReadSubject),
-	"daemonReplyPrefix":    oneText(native.DaemonReplyPrefix),
-	"agentSubject":         twoTexts(func(project, sid string) (string, error) { return contracts.AgentSubject(project, sid), nil }),
-	"authorityPassSubject": func([]any) (string, error) { return native.AuthorityPassSubject, nil },
-	"agentInputCutSubject": func([]any) (string, error) { return native.AgentInputCutSubject, nil },
+	"transferKeySubject":       oneText(native.TransferKeySubject),
+	"presenceKeySubject":       twoTexts(native.PresenceKeySubject),
+	"legacyPositionKeySubject": oneText(native.LegacyPositionKeySubject),
+	"nativePositionKeySubject": twoTexts(native.NativePositionKeySubject),
+	"daemonReadSubject":        oneText(native.DaemonReadSubject),
+	"daemonReplyPrefix":        oneText(native.DaemonReplyPrefix),
+	"agentSubject":             twoTexts(func(project, sid string) (string, error) { return contracts.AgentSubject(project, sid), nil }),
+	"authorityPassSubject":     func([]any) (string, error) { return native.AuthorityPassSubject, nil },
+	"agentInputCutSubject":     func([]any) (string, error) { return native.AgentInputCutSubject, nil },
 }
 
 // Every native subject is the one its vector names, each argument a vector refuses is refused,
-// every native family answers no project, a role mailbox holds its project as a token of its own,
-// and a session id is one the vectors take.
+// every native family and the transfer key subject answer no project while a presence or position
+// key subject names no row of SubjectProject, a role mailbox holds its project as a token of its
+// own, and a session id is one the vectors take.
 func TestNativeSubjectVectors(t *testing.T) {
 	t.Parallel()
 	var vectors struct {
@@ -140,8 +144,8 @@ func TestNativeSubjectVectors(t *testing.T) {
 		} `json:"sessionIds"`
 	}
 	readVectors(t, "subjects", &vectors)
-	atLeast(t, "builders", len(vectors.Builders), 23)
-	atLeast(t, "refusals", len(vectors.Refused), 22)
+	atLeast(t, "builders", len(vectors.Builders), 28)
+	atLeast(t, "refusals", len(vectors.Refused), 27)
 	atLeast(t, "session ids", len(vectors.SessionIDs), 20)
 	if got := native.Families(); !slices.Equal(got, vectors.Families) {
 		t.Errorf("Families() = %q, want the shared %q", got, vectors.Families)
@@ -156,10 +160,19 @@ func TestNativeSubjectVectors(t *testing.T) {
 		if err != nil || got != row.Want {
 			t.Errorf("%s(%v) = %q, %v; want %q", row.Fn, row.Args, got, err, row.Want)
 		}
-		if strings.HasPrefix(row.Want, "notifications.envoy.") || strings.HasPrefix(row.Want, "$KV.") {
-			if project, _, ok := contracts.SubjectProject(row.Want); project != contracts.NoProject || !ok {
+		project, repo, ok := contracts.SubjectProject(row.Want)
+		switch {
+		case strings.HasPrefix(row.Want, "notifications.envoy."), strings.HasPrefix(row.Want, "$KV."+native.TransfersBucket+"."):
+			if project != contracts.NoProject || !ok {
 				t.Errorf("SubjectProject(%q) = %q, %t; want no project", row.Want, project, ok)
 			}
+		case strings.HasPrefix(row.Want, "$KV."+native.PresenceBucket+"."), strings.HasPrefix(row.Want, "$KV."+native.PositionsBucket+"."):
+			// Only the transfer keys have a row; a row for these buckets fails here.
+			if project != "" || repo != "" || ok {
+				t.Errorf("SubjectProject(%q) = %q, %q, %t; want no row", row.Want, project, repo, ok)
+			}
+		case strings.HasPrefix(row.Want, "$KV."):
+			t.Errorf("%s(%v) = %q, a key subject of a bucket this test names no SubjectProject answer for", row.Fn, row.Args, row.Want)
 		}
 		if row.Fn == "roleMailboxSubject" {
 			if tokens := strings.Split(row.Want, "."); len(tokens) != 6 || tokens[4] != row.Args[0] {
