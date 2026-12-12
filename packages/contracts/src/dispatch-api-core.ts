@@ -28,6 +28,7 @@ export type DispatchSetting =
   | (WritableSetting & {
       readonly shape: "object";
       readonly fields: readonly string[];
+      readonly readOnlyFields: readonly string[];
       readonly requiredStringFields?: readonly string[];
       readonly unset: "delete" | "unsupported";
     });
@@ -122,6 +123,7 @@ export const DISPATCH_SETTINGS = {
     write: "/settings/new-issue",
     shape: "object",
     fields: ["label", "session"],
+    readOnlyFields: [],
     requiredStringFields: ["label", "session"],
     unset: "delete",
     noContentOnDelete: true,
@@ -142,6 +144,13 @@ export const DISPATCH_SETTINGS = {
       "staging_e2e_job_name",
       "staging_apply_job_name",
       "pr_checks_rollup_job_name",
+    ],
+    readOnlyFields: [
+      "last_event_at",
+      "last_reconcile_at",
+      "last_error",
+      "updated_by",
+      "updated_at",
     ],
     unset: "unsupported",
   },

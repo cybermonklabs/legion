@@ -371,13 +371,50 @@ describe("config setting shapes through the CLI", () => {
     expect(requests.filter((request) => request.method !== "GET")).toHaveLength(1);
   });
 
+  test.each(["new-issue", "delivery"])(
+    "writes back a %s read without server fields",
+    async (setting) => {
+      const writable =
+        setting === "new-issue"
+          ? { label: "intake", session: "session-1" }
+          : {
+              deploy_repo: "acme/widgets",
+              deploy_workflow_path: ".github/workflows/deploy.yml",
+              production_job_names: ["deploy"],
+              pr_checks_workflow_path: ".github/workflows/ci.yml",
+              population_authors: ["bot"],
+            };
+      if (setting === "new-issue") newIssue = writable as { label: string; session: string };
+      else
+        delivery = {
+          ...writable,
+          last_event_at: null,
+          last_reconcile_at: "2025-01-01T00:00:00Z",
+          last_error: "previous error",
+          updated_by: { kind: "session", id: "other" },
+          updated_at: "2025-01-01T00:00:00Z",
+        };
+      const read = await run("get", setting);
+      expect(read.code).toBe(0);
+      const set = await run("set", setting, read.stdout);
+      expect(set.code, set.stdout + set.stderr).toBe(0);
+      const writes = requests.filter(({ method }) => method === "PUT");
+      expect(writes).toHaveLength(1);
+      expect(writes[0]?.body).toEqual({
+        ...writable,
+        actor: expect.objectContaining({ kind: "session", id: actor }),
+      });
+      const after = await run("get", setting);
+      expect(JSON.parse(after.stdout)).toEqual(writable);
+    }
+  );
+
   // encoding/json matches a field name whatever its case and keeps the last duplicate, so a key
   // spelled Actor after actor would name the writer the server records.
   test.each(["actor", "Actor", "ACTOR", "deploy_repo_typo"])(
     "refuses a %s key that no delivery field declares, and sends nothing",
     async (key) => {
       const value = {
-        actor: 0,
         [key]: { kind: "session", id: "another-session" },
         deploy_repo: "acme/widgets",
         deploy_workflow_path: ".github/workflows/deploy.yml",

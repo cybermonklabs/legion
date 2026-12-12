@@ -1436,10 +1436,12 @@ function configProblem(value: unknown): string | undefined {
     }
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
       return "Expected a JSON object.";
-    // Dispatch's JSON decoder matches a member to a field whatever its case, so a key no field
-    // names, such as Actor, could set the writer: each key must be one of the setting's fields.
+    // Compare exactly: Dispatch's decoder folds case, so Actor must not name the writer.
+    // Read-only response fields are accepted for read-to-write, but never sent to Dispatch.
     const fields: readonly string[] = entry.fields;
-    const strays = Object.keys(parsed).filter((key) => !fields.includes(key));
+    const strays = Object.keys(parsed).filter(
+      (key) => !fields.includes(key) && !entry.readOnlyFields.includes(key)
+    );
     if (strays.length > 0)
       return `${strays.map((key) => JSON.stringify(key)).join(", ")} ${strays.length === 1 ? "is no field" : "are no fields"} of ${name}, which takes ${fields.join(", ")}.`;
     if (
@@ -3411,7 +3413,7 @@ export const dispatchToolSpecs = [
       "sets and unsets its own project's default-assignee, proven-sessions, architecture-sources, spec-sources and delivery-rank-order without it. " +
       "Adding an architecture source imports nothing until the scheduled import or dispatch architecture-sync; " +
       "removing it also removes the components it projected. " +
-      "Structured values are JSON objects that hold only the setting's own fields; any other key, an actor key among them, is refused, since this session is always the writer. " +
+      "Structured values are JSON objects with the setting's fields; server-owned read-only fields may be sent back and are dropped. Any other key, including actor, is refused, since this session is always the writer. " +
       "Delivery JSON replaces the whole record, so read the current value first; omitted optional fields are cleared. " +
       "gated-steps is read-only: the daemon publishes its configured steps at every boot. " +
       "delivery-rank-order takes priority_first or board_rank_alone; unset restores the database default. " +
