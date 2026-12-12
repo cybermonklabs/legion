@@ -498,16 +498,16 @@
     "text": "see [x](https://example.com/a,[y](dispatch://CORE-1/plan \"T\") then",
     "limit": 20,
     "ellipsis": "…",
-    "head": "see…",
-    "note": "The display tree the page draws (pmdoc, goldmark's link parser) reads [x] as one link whose address runs to the space before the title, its ( unclosed, and [y](... as text of that address, so the reference in it is in [x]'s link. A copy that held the address to CommonMark's balanced parentheses would read no link at [x] and cut the line by length."
+    "head": "see [x](https://exa…",
+    "note": "The editor's parser reads https://example.com/a,[y as a bare URL it links (GFM), which takes the [ of [y, so neither [x] nor [y] is a link and dispatch://CORE-1/plan is a bare address after the URL. The cut falls in the URL, a link to nowhere Dispatch holds, and crosses no reference, so the cut by length stands."
   },
   {
     "name": "a cut in the words of a bracket an unbalanced address holds",
     "text": "see [x](https://example.com/a,[y](dispatch://CORE-1/plan \"T\") then",
     "limit": 33,
     "ellipsis": "…",
-    "head": "see…",
-    "note": "The cut falls in [y]'s words, which are text of [x]'s address as the display tree reads it, so it moves back to [x]'s [. A copy that read [y](... as a link of its own would move it back to [y]'s [ instead."
+    "head": "see [x](https://example.com/a,[y…",
+    "note": "As the parser reads this text, the bare URL https://example.com/a,[y takes the [ of [y and no link holds dispatch://CORE-1/plan, which starts after the cut. The cut falls at the URL's end and crosses no reference, so the cut by length stands."
   },
   {
     "name": "a link the ellipsis follows still holding a reference that names what its address named",
@@ -530,8 +530,8 @@
     "text": "see [x](a (T [y](dispatch://CORE-1)) now",
     "limit": 20,
     "ellipsis": "…",
-    "head": "see [x](a (T…",
-    "note": "A title in parentheses holds no unescaped ( (CommonMark, and goldmark under the display tree), so [x] is no link and [y](dispatch://CORE-1) is: the cut in it moves back to [y]'s [. A copy that closed the title at its first ) would read [x] as one link and move the cut back to its [."
+    "head": "see…",
+    "note": "The editor's parser closes a title in parentheses at its first ), even with a ( inside it, so [x] is one link whose title is T [y](dispatch://CORE-1 and the address in the title is inside [x]'s link. The cut falls in that link, so it moves back to [x]'s [."
   },
   {
     "name": "a backslash before a space in a link's address escapes nothing, so the address ends there and no link is read",
