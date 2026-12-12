@@ -17,7 +17,8 @@ import {
   keepNatsCredential,
   type NatsCredential,
 } from "@legion/envoy-client/nats-credential"
-import { type ConnectionOptions, connect, type NatsConnection } from "nats"
+import type { ConnectionOptions, NatsConnection } from "@nats-io/nats-core"
+import { connect } from "@nats-io/transport-node"
 import type { ChannelConnection } from "./channel-topics"
 import type { SessionIdentity } from "./session-identity"
 
@@ -120,8 +121,9 @@ export type ChannelInboundSettings = ChannelNatsSettings | ChannelRelaySettings
  * a hub's refusal of the session's broker token on the broker-token backoff (`connectNats`);
  * each redial is warned of, naming the servers by their setting and the credential it presented
  * beside why it failed, as a log may print both
- * (`natsDialFailure`: no part of a server's text, and the reason nats.js's code or the server's
- * fixed refusal, never text derived from what the servers were set to or what the client sent),
+ * (`natsDialFailure`: no part of a server's text, and the reason nats.js's fixed words or the
+ * server's fixed refusal, never text derived from what the servers were set to or what the client
+ * sent),
  * and `warn` is handed the failed dial's error with its line; a dial whose refusal dropped the
  * session's broker token is warned of at the drop (`NATS_DIAL_TOKEN_DROPPED`). A dial that fails
  * for good (an authorization refusal of a seed or of no credential, or the end of a finite `plan`)

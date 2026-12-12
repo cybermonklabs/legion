@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { connect, createInbox, Events, headers, type Msg, type NatsConnection, nkeys } from "nats";
+import { createInbox, headers, type Msg, type NatsConnection, nkeys } from "@nats-io/nats-core";
+import { connect } from "@nats-io/transport-node";
 import {
   NATS_START_HOOK_MS,
   NATS_STOP_HOOK_MS,
@@ -12,9 +13,6 @@ import {
 import { createConsumerDelivery, deliverSubject } from "../consumer-delivery";
 import { natsAuthOptions } from "../nats-auth";
 import { RelayHeader } from "../relay-frame";
-
-/** nats.js types its `nkeys` export `any`. */
-const testKeys: { createUser(): { getSeed(): Uint8Array; getPublicKey(): string } } = nkeys;
 
 const serverDirectory = useNatsServerDirectory();
 
@@ -73,10 +71,10 @@ const CLOSE_MS = 5_000;
 //
 // Docker-backed: CI runs this package's tests with LEGION_E2E=1 after pulling the image.
 describe.skipIf(process.env.LEGION_E2E !== "1")("a session's replies under its own grant", () => {
-  const user = testKeys.createUser();
+  const user = nkeys.createUser();
   const seed = new TextDecoder().decode(user.getSeed());
   /** The listener's stand-in: an nkey user the server grants everything. */
-  const requesterUser = testKeys.createUser();
+  const requesterUser = nkeys.createUser();
   const requesterSeed = new TextDecoder().decode(requesterUser.getSeed());
   const server = natsServerWithConfig(
     serverDirectory,
@@ -122,7 +120,7 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("a session's replies under its o
       const refusals: string[] = [];
       void (async () => {
         for await (const status of session.status()) {
-          if (status.type === Events.Error) refusals.push(String(status.data));
+          if (status.type === "error") refusals.push(status.error.name);
         }
       })();
       const requester = await connect({
@@ -137,7 +135,9 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("a session's replies under its o
       open.push(requester);
       const heard: Array<readonly [string, string]> = [];
       requester.subscribe("_INBOX.>", {
-        callback: (_error, message) => heard.push([message.subject, message.string()]),
+        callback: (_error, message) => {
+          heard.push([message.subject, message.string()]);
+        },
       });
       await answered(requester.flush(), deadline, "the server's answer to the requester's flush");
 
@@ -201,9 +201,9 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("a session's replies under its o
       await answered(session.flush(), deadline, "the server's answer to the session's flush");
       await answered(requester.flush(), deadline, "the server's answer to the requester's flush");
       expect(refusals).toEqual([
-        "PERMISSIONS_VIOLATION",
-        "PERMISSIONS_VIOLATION",
-        "PERMISSIONS_VIOLATION",
+        "PermissionViolationError",
+        "PermissionViolationError",
+        "PermissionViolationError",
       ]);
       expect(answersOn(counterFrame)).toEqual([]);
       expect(answersOn(plainProbe)).toEqual([]);

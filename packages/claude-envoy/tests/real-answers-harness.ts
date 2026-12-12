@@ -21,7 +21,8 @@ import {
   sendRelayFrame,
 } from "@legion/pi-shared/test/omp-harness"
 import { until } from "@legion/test-fixtures/wait"
-import { connect, headers, StringCodec } from "nats"
+import { headers } from "@nats-io/nats-core"
+import { connect } from "@nats-io/transport-node"
 import { replayStateFile } from "../src/replay-state"
 import { roleStateFile } from "../src/session-identity"
 import { sessionTitleFile } from "../src/session-state"
@@ -520,7 +521,6 @@ export async function heldRelay(session: string, cleanup: Cleanup, url: string) 
   const connection = await connect({ servers: url })
   cleanup.push(() => connection.close())
   await deleteRelayCapturingStreams(connection)
-  const codec = StringCodec()
   let seq = 0
   const released: string[] = []
   return {
@@ -531,7 +531,9 @@ export async function heldRelay(session: string, cleanup: Cleanup, url: string) 
       issue: boolean | string = false,
       target?: string,
     ) {
-      const payload = codec.encode(dispatchEnvelope(session, message, mode, issue, target))
+      const payload = new TextEncoder().encode(
+        dispatchEnvelope(session, message, mode, issue, target),
+      )
       return {
         async release() {
           released.push(message.id)

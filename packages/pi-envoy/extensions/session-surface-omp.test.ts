@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { readFile } from "node:fs/promises";
@@ -21,7 +21,8 @@ import {
 import { shellQuote } from "@legion/pi-shared/test/test-paths";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { settled, span, until as waitUntil } from "@legion/test-fixtures/wait";
-import { connect, ErrorCode, headers, type NatsConnection, NatsError, StringCodec } from "nats";
+import { errors, headers, type NatsConnection } from "@nats-io/nats-core";
+import { connect } from "@nats-io/transport-node";
 import { z } from "zod";
 import { SHELL_RECORD_FILE, type ShellCommandRecord } from "../src/typed-shell";
 import { NO_WINDOW_MODEL } from "../test/no-window-provider";
@@ -39,10 +40,6 @@ import { NO_WINDOW_MODEL } from "../test/no-window-provider";
 // LEGION_TEST_OMP names the binary, as in card-delivery-omp.test.ts, and LEGION_TEST_NATS_URL the
 // NATS server. A run without both skips, except on GitHub Actions, where the pi-envoy job
 // supplies both.
-// This file needs a `bun test` process of its own (in packages/pi-envoy,
-// `bun test extensions/session-surface-omp.test.ts`): envoy.test.ts's `mock.module("nats", …)`
-// replaces `nats` for the whole process, and a file loaded after it gets the mock's `connect`,
-// which the check below turns into one clear failure.
 const omp = process.env.LEGION_TEST_OMP;
 const natsUrl = process.env.LEGION_TEST_NATS_URL;
 const onActions = process.env.GITHUB_ACTIONS === "true";
@@ -56,23 +53,6 @@ function setup(): { readonly binary: string; readonly nats: string } {
   if (natsUrl === undefined) throw new Error("LEGION_TEST_NATS_URL is unset on GitHub Actions");
   return { binary: omp, nats: natsUrl };
 }
-
-// The real `connect`'s connection reports the server it reached (`getServer`); the mock's has no
-// such method. Checked once, before any case spends a binary's startup on a connection that
-// reaches no server. The hook is bounded by the command's one guard, as each case is.
-beforeAll(async () => {
-  if (skip) return;
-  const probe = await connect({ servers: setup().nats });
-  try {
-    if (typeof probe.getServer !== "function") {
-      throw new Error(
-        "`nats` here is envoy.test.ts's mock: run this file in its own process with `bun run test`"
-      );
-    }
-  } finally {
-    await probe.close();
-  }
-});
 
 /** How often one session may put its context usage on the wire in these cases, the interval the
  *  check names (`ENVOY_CONTEXT_FRAME_INTERVAL_MS`). */
@@ -361,7 +341,7 @@ async function startSession(
   // No stream another suite left on this server may answer the frames
   // (`deleteRelayCapturingStreams`).
   await deleteRelayCapturingStreams(connection);
-  const codec = StringCodec();
+  const encoder = new TextEncoder();
   const subject = `notifications.agent.${sid}`;
   const control = `agentstream.${sid}.control`;
 
@@ -373,7 +353,7 @@ async function startSession(
   const stream = connection.subscribe(framesSubject);
   void (async () => {
     for await (const message of stream) {
-      const frame = JSON.parse(codec.decode(message.data));
+      const frame = message.json<Record<string, unknown>>();
       if (typeof frame.flushMarker === "string") {
         markers.add(frame.flushMarker);
         continue;
@@ -386,11 +366,11 @@ async function startSession(
   const askReplay = async (timeout: number): Promise<Record<string, unknown> | undefined> => {
     const asked = JSON.stringify({ type: "replay", v: 1 });
     try {
-      const answer = await connection.request(control, codec.encode(asked), { timeout });
-      return JSON.parse(codec.decode(answer.data)) as Record<string, unknown>;
+      const answer = await connection.request(control, asked, { timeout });
+      return answer.json<Record<string, unknown>>();
     } catch (error) {
-      if (error instanceof NatsError && error.code === ErrorCode.NoResponders) return undefined;
-      if (error instanceof NatsError && error.code === ErrorCode.Timeout) return undefined;
+      if (error instanceof errors.RequestError && error.isNoResponders()) return undefined;
+      if (error instanceof errors.TimeoutError) return undefined;
       throw error;
     }
   };
@@ -427,7 +407,7 @@ async function startSession(
           newHeaders: headers,
           sessionID: sid,
           subject,
-          payload: codec.encode(envelope),
+          payload: encoder.encode(envelope),
           seq: streamSeq,
           stopped: closed,
         });
@@ -513,7 +493,7 @@ async function startSession(
         closed
       );
       const ping = setInterval(() => {
-        connection.publish(control, codec.encode(JSON.stringify({ type: "watch", v: 1 })));
+        connection.publish(control, JSON.stringify({ type: "watch", v: 1 }));
       }, 5_000);
       cleanup.push(async () => clearInterval(ping));
     },
@@ -533,7 +513,7 @@ async function startSession(
       // on the frames subscription, so once it is read, so is every one of them.
       await session.replay();
       const marker = randomUUID();
-      connection.publish(framesSubject, codec.encode(JSON.stringify({ flushMarker: marker })));
+      connection.publish(framesSubject, JSON.stringify({ flushMarker: marker }));
       await until(
         "this test's marker behind the session's frames",
         () => (markers.has(marker) ? true : undefined),

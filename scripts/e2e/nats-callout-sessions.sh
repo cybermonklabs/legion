@@ -234,7 +234,7 @@ source "$root/packages/envoy/scripts/lib/rig-banner.sh"
 for tool in bun psql curl jq python3; do
   command -v "$tool" >/dev/null || refuse "$tool is not on PATH"
 done
-[ -f "$root/node_modules/nats/package.json" ] || refuse "$root/node_modules has no nats package: run bun install"
+[ -f "$root/node_modules/@nats-io/transport-node/package.json" ] || refuse "$root/node_modules has no @nats-io/transport-node package: run bun install"
 # lib/model-endpoint.sh's own messages go out through these two.
 note() { echo "   $*"; }
 fail() { refuse "$*"; }

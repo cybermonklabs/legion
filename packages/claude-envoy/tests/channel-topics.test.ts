@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { connect } from "nats"
+import { connect } from "@nats-io/transport-node"
 import { type ChannelTopics, createChannelTopics, deliveryIdentity } from "../src/channel-topics"
 import { FakeNatsServer } from "./fake-nats-server"
 

@@ -1,14 +1,17 @@
-import { describe, expect, test } from "bun:test";
-import { nkeys } from "nats";
+import { afterEach, describe, expect, test } from "bun:test";
+import { settled, until } from "@legion/test-fixtures/wait";
+import { type NatsConnection, nkeys } from "@nats-io/nats-core";
+import { connect } from "@nats-io/transport-node";
 import { natsConnectionOptions } from "../nats-connection";
+import { type FakeNatsBehaviour, type FakeNatsServer, startFakeNats } from "./fake-nats-server";
 
 // R12 of the auth service's spec (unchanged without the callout): a hub configured with no auth
 // service, and clients configured with none, run exactly as they run today. Today (the merge base,
 // 1610472cb1) a session that connects with a stored nkey seed, or with no credential, and that the
 // hub refuses twice in a row closes for good: nats.js's default, `ignoreAuthErrorAbort: false`
-// (options.js:50, acted on at protocol.js:657-661). No client of slice E1 presents a credential the
-// auth service decides - the TypeScript broker credential is slice E2's - so this option changes
-// only these clients, and only on a hub with no auth service.
+// (options.js `defaultOptions`, acted on in protocol.js `handleAuthError`). No client of slice E1
+// presents a credential the auth service decides - the TypeScript broker credential is slice E2's -
+// so this option changes only these clients, and only on a hub with no auth service.
 //
 // Measured at 40c57f5ee5 on nats:2.15.1 (testnats.HubImage at that commit) with static nkey users
 // only, the hub restarted without the client's user for 12 s: natsConnectionOptions at the merge
@@ -40,5 +43,79 @@ describe("natsConnectionOptions without a credential the auth service decides (R
     expect(options.ignoreAuthErrorAbort).not.toBe(true);
     expect(options.reconnectDelayHandler).toBeUndefined();
     expect(options.reconnectTimeWait).toBe(2_000);
+  });
+});
+
+// The same rule on real nats.js, against a server that refuses chosen reconnects: two
+// authorization refusals in a row close the connection, while nats-server's authentication
+// timeout, which says a CONNECT came late rather than that the credential was refused, neither
+// closes it nor counts toward the two (patches/@nats-io%2Fnats-core@3.5.0.patch, `handleAuthError`).
+// The reconnect wait is cut to 200 ms; `ignoreAuthErrorAbort` is natsConnectionOptions' own.
+describe("a connection with no credential that the server refuses on reconnect, on real nats.js", () => {
+  const servers: FakeNatsServer[] = [];
+  const connections: NatsConnection[] = [];
+  afterEach(async () => {
+    for (const nc of connections.splice(0)) await nc.close().catch(() => undefined);
+    for (const server of servers.splice(0)) server.stop();
+  });
+
+  /** A connection one {@link droppedOnce} dropped, its server, and how it ended. */
+  interface Dropped {
+    readonly server: FakeNatsServer;
+    readonly nc: NatsConnection;
+    readonly ended: "reconnected" | "closed";
+  }
+
+  /** Connects with no credential to a server whose n-th connection meets `behaviour(n)`, then
+   *  drops the connection, and returns once the connection reconnected or closed for good. */
+  async function droppedOnce(behaviour: (n: number) => FakeNatsBehaviour): Promise<Dropped> {
+    const server = startFakeNats(behaviour);
+    servers.push(server);
+    const nc = await connect({
+      ...natsConnectionOptions({
+        servers: [server.url],
+        name: "r12-reconnects",
+        credential: { kind: "none" },
+      }),
+      reconnectTimeWait: 200,
+      reconnectJitter: 0,
+    });
+    connections.push(nc);
+    let reconnected = false;
+    void (async () => {
+      for await (const status of nc.status()) if (status.type === "reconnect") reconnected = true;
+    })();
+    let closed = false;
+    void nc.closed().then(() => {
+      closed = true;
+    });
+    server.dropAll();
+    const ended = await until(
+      "the reconnect, or the close for good",
+      (): Dropped["ended"] | undefined =>
+        reconnected ? "reconnected" : closed ? "closed" : undefined
+    );
+    return { server, nc, ended };
+  }
+
+  test("keeps reconnecting after an authentication timeout and then one authorization refusal", async () => {
+    const { server, nc, ended } = await droppedOnce(
+      (n) => (["serve", "refuse", "refuse-authorization"] as const)[n] ?? "serve"
+    );
+    expect(ended).toBe("reconnected");
+    expect(server.connections()).toBe(4);
+    expect(nc.isClosed()).toBe(false);
+  });
+
+  test("still closes for good at two authorization refusals in a row", async () => {
+    const { server, nc, ended } = await droppedOnce(
+      (n) => (["serve", "refuse-authorization", "refuse-authorization"] as const)[n] ?? "serve"
+    );
+    expect(ended).toBe("closed");
+    expect(server.connections()).toBe(3);
+    const closedWith = await settled("the connection's close", nc.closed());
+    expect(
+      closedWith instanceof Error ? [closedWith.name, closedWith.message] : closedWith
+    ).toEqual(["AuthorizationError", "Authorization Violation"]);
   });
 });

@@ -1,0 +1,162 @@
+{
+  "description": "A tail check's answer: the identity, tail and time captured together, or a refusal: retired with the retirement record's sequence, unknown for a context subject with no record, unavailable with its retry interval, or bad_request.",
+  "type": "CatchupTailAnswer",
+  "valid": [
+    {
+      "name": "the identity, tail and time",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\"}}"
+    },
+    {
+      "name": "an empty stream",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":0,\"tail_at\":\"2026-12-12T10:00:00Z\"}}"
+    },
+    {
+      "name": "retired",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"retired\",\"retirement_seq\":4211}}"
+    },
+    {
+      "name": "unknown",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"unknown\"}}"
+    },
+    {
+      "name": "unavailable",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"unavailable\",\"retry_after_ms\":1000}}"
+    },
+    {
+      "name": "bad_request",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"bad_request\"}}"
+    },
+    {
+      "name": "fields the decoder does not know, in the answer, the result and the refusal",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"later\":1},\"later\":[]}",
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\"}}"
+    },
+    {
+      "name": "white space between the tokens",
+      "value": "{ \"request_id\" : \"0123456789abcdef0123456789abcdef\" , \"refusal\" : { \"code\" : \"unknown\" , \"later\" : null } }",
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"unknown\"}}"
+    }
+  ],
+  "refused": [
+    {
+      "name": "not JSON",
+      "value": "{"
+    },
+    {
+      "name": "a list, not an object",
+      "value": "[]"
+    },
+    {
+      "name": "null",
+      "value": "null"
+    },
+    {
+      "name": "two JSON values",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\"}} {}"
+    },
+    {
+      "name": "no request id",
+      "value": "{\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\"}}"
+    },
+    {
+      "name": "a request id of 31 characters",
+      "value": "{\"request_id\":\"123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\"}}"
+    },
+    {
+      "name": "a request id in upper case",
+      "value": "{\"request_id\":\"0123456789ABCDEF0123456789ABCDEF\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\"}}"
+    },
+    {
+      "name": "a request id that is a number",
+      "value": "{\"request_id\":1,\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\"}}"
+    },
+    {
+      "name": "a request id of null",
+      "value": "{\"request_id\":null,\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\"}}"
+    },
+    {
+      "name": "a request id with an escaped lone surrogate",
+      "value": "{\"request_id\":\"\\ud800123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\"}}"
+    },
+    {
+      "name": "neither result nor refusal",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\"}"
+    },
+    {
+      "name": "both result and refusal",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\"},\"refusal\":{\"code\":\"unknown\"}}"
+    },
+    {
+      "name": "a refusal of an unlisted code",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"busy\"}}"
+    },
+    {
+      "name": "unavailable with no retry interval",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"unavailable\"}}"
+    },
+    {
+      "name": "unavailable with a retry interval of 0",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"unavailable\",\"retry_after_ms\":0}}"
+    },
+    {
+      "name": "unavailable with a retry interval of 1.0",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"unavailable\",\"retry_after_ms\":1.0}}"
+    },
+    {
+      "name": "unknown with a retry interval",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"unknown\",\"retry_after_ms\":1000}}"
+    },
+    {
+      "name": "retired with no retirement sequence",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"retired\"}}"
+    },
+    {
+      "name": "retired at sequence 0",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"retired\",\"retirement_seq\":0}}"
+    },
+    {
+      "name": "unknown with a retirement sequence",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"unknown\",\"retirement_seq\":4}}"
+    },
+    {
+      "name": "bad_request naming a topic",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"bad_request\",\"subject\":\"notifications.ci.x\"}}"
+    },
+    {
+      "name": "a refusal that is a string",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":\"unknown\"}"
+    },
+    {
+      "name": "a result with no tail",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_at\":\"2026-12-12T09:30:00.5Z\"}}"
+    },
+    {
+      "name": "a tail of -1",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":-1,\"tail_at\":\"2026-12-12T09:30:00.5Z\"}}"
+    },
+    {
+      "name": "a tail of 1e3",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1e3,\"tail_at\":\"2026-12-12T09:30:00.5Z\"}}"
+    },
+    {
+      "name": "a tail past the largest JSON sequence",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":9007199254740992,\"tail_at\":\"2026-12-12T09:30:00.5Z\"}}"
+    },
+    {
+      "name": "a stream identity holding a space",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd 2pQ\",\"tail_seq\":1,\"tail_at\":\"2026-12-12T09:30:00.5Z\"}}"
+    },
+    {
+      "name": "a time with an offset",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1,\"tail_at\":\"2026-12-12T09:30:00.5+00:00\"}}"
+    },
+    {
+      "name": "a time with a trailing zero in its fraction",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1,\"tail_at\":\"2026-12-12T09:30:00.50Z\"}}"
+    },
+    {
+      "name": "Go's zero time",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1,\"tail_at\":\"0001-01-01T00:00:00Z\"}}"
+    }
+  ]
+}

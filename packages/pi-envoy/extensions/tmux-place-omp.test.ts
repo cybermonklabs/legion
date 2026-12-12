@@ -29,8 +29,8 @@ import { until as waitUntil } from "@legion/test-fixtures/wait";
 // card-delivery-omp.test.ts (`ompNatsGuard`); a tmux on PATH is the third thing this file needs,
 // since the session runs the one it finds there itself, and it is guarded the same way. A run
 // without all three skips, except on GitHub Actions, where the pi-envoy job supplies them.
-// This file imports no `nats`: the session's NATS connection is the binary's own, in a process of
-// its own, which no mock in a test process reaches.
+// This file imports no nats.js module (`@nats-io/*`): the session's NATS connection is the
+// binary's own, in a process of its own, which no mock in a test process reaches.
 const ompNats = ompNatsGuard();
 const tmuxBinary = Bun.which("tmux");
 const skip = ompNats.skip || (tmuxBinary === null && !ompNats.onActions);

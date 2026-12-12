@@ -11,13 +11,16 @@
 //     prints the consumer the session's selection record names now (readCurrent), or an empty
 //     line when it names none
 import {
-  connect,
-  type NatsConnection,
-  type NatsError,
+  JetStreamApiCodes,
+  JetStreamApiError,
+  jetstreamManager,
   StorageType,
   type StoredMsg,
   type StreamInfo,
-} from "nats";
+} from "@nats-io/jetstream";
+import { Kvm } from "@nats-io/kv";
+import type { NatsConnection } from "@nats-io/nats-core";
+import { connect } from "@nats-io/transport-node";
 import {
   natsDialFailure,
   natsServersForLog,
@@ -33,13 +36,10 @@ function refuse(message: string): never {
 export const sessionBucket = "envoy_session_consumers";
 export const sentinelKey = "envoy.bucket";
 
-// The JetStream API's error codes these steps read: a stream that does not exist, and a stream
-// message get that found no message.
-const streamNotFound = 10059;
-const noMessageFound = 10037;
-
+/** The JetStream API's code of the error this step reads, `undefined` for any other error: a
+ *  stream that does not exist is `JetStreamApiCodes.StreamNotFound`. */
 function apiErrorCode(error: unknown): number | undefined {
-  return (error as Partial<NatsError> | undefined)?.api_error?.err_code;
+  return error instanceof JetStreamApiError ? error.code : undefined;
 }
 
 /**
@@ -68,14 +68,14 @@ export async function createSessionBucket(
   stream: string,
   seconds: number
 ): Promise<SessionBucketState> {
-  const jsm = await nc.jetstreamManager();
+  const jsm = await jetstreamManager(nc);
   const deadline = Date.now() + Math.ceil(seconds * 1000);
   let info: StreamInfo | undefined;
   while (info === undefined) {
     try {
       info = await jsm.streams.info(stream);
     } catch (error) {
-      if (apiErrorCode(error) !== streamNotFound) throw error;
+      if (apiErrorCode(error) !== JetStreamApiCodes.StreamNotFound) throw error;
       if (Date.now() >= deadline)
         throw new Error(`the stream ${stream} did not exist within ${seconds} s`);
       await Bun.sleep(250);
@@ -90,12 +90,12 @@ export async function createSessionBucket(
   const exists = await jsm.streams.info(`KV_${sessionBucket}`).then(
     () => true,
     (error: unknown) => {
-      if (apiErrorCode(error) === streamNotFound) return false;
+      if (apiErrorCode(error) === JetStreamApiCodes.StreamNotFound) return false;
       throw error;
     }
   );
   if (exists) throw new Error(`the bucket ${sessionBucket} exists already`);
-  const kv = await nc.jetstream().views.kv(sessionBucket, {
+  const kv = await new Kvm(nc).create(sessionBucket, {
     description: "Envoy session consumers' selection records: each session's current consumer name",
     history: 1,
     storage: StorageType.File,
@@ -116,16 +116,12 @@ export async function createSessionBucket(
  * does not exist.
  */
 export async function readCurrent(nc: NatsConnection, sessionId: string): Promise<string> {
-  const jsm = await nc.jetstreamManager();
-  let message: StoredMsg;
-  try {
-    message = await jsm.streams.getMessage(`KV_${sessionBucket}`, {
-      last_by_subj: `$KV.${sessionBucket}.${sessionId}`,
-    });
-  } catch (error) {
-    if (apiErrorCode(error) === noMessageFound) return "";
-    throw error;
-  }
+  const jsm = await jetstreamManager(nc);
+  // nats.js answers a get that found no message (the JetStream API's NoMessageFound) with none.
+  const message: StoredMsg | null = await jsm.streams.getMessage(`KV_${sessionBucket}`, {
+    last_by_subj: `$KV.${sessionBucket}.${sessionId}`,
+  });
+  if (message === null) return "";
   const operation = message.header?.get("KV-Operation");
   if (operation === "DEL" || operation === "PURGE")
     throw new Error(

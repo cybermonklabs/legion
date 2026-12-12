@@ -1,0 +1,92 @@
+{
+  "description": "A permanent refusal's request: the refused copy's mailbox sequence, the reason and an optional detail.",
+  "type": "CatchupDeadLetterRequest",
+  "valid": [
+    {
+      "name": "an agent-input refusal with its case",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_seq\":1187,\"reason\":\"agent_input_refused\",\"detail\":\"role_mailbox\"}"
+    },
+    {
+      "name": "a refusal with no detail",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_seq\":1,\"reason\":\"host_refused\"}"
+    },
+    {
+      "name": "a detail of multi-byte text",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_seq\":1187,\"reason\":\"host-refused\",\"detail\":\"Le message est illisible: \\\"x\\\"\"}"
+    }
+  ],
+  "refused": [
+    {
+      "name": "not JSON",
+      "value": "{"
+    },
+    {
+      "name": "a list, not an object",
+      "value": "[]"
+    },
+    {
+      "name": "null",
+      "value": "null"
+    },
+    {
+      "name": "two JSON values",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_seq\":1,\"reason\":\"r\"} {}"
+    },
+    {
+      "name": "no request id",
+      "value": "{\"mailbox_seq\":1,\"reason\":\"r\"}"
+    },
+    {
+      "name": "a request id of 31 characters",
+      "value": "{\"request_id\":\"123456789abcdef0123456789abcdef\",\"mailbox_seq\":1,\"reason\":\"r\"}"
+    },
+    {
+      "name": "a request id in upper case",
+      "value": "{\"request_id\":\"0123456789ABCDEF0123456789ABCDEF\",\"mailbox_seq\":1,\"reason\":\"r\"}"
+    },
+    {
+      "name": "a request id that is a number",
+      "value": "{\"request_id\":1,\"mailbox_seq\":1,\"reason\":\"r\"}"
+    },
+    {
+      "name": "a request id of null",
+      "value": "{\"request_id\":null,\"mailbox_seq\":1,\"reason\":\"r\"}"
+    },
+    {
+      "name": "a request id with an escaped lone surrogate",
+      "value": "{\"request_id\":\"\\ud800123456789abcdef0123456789abcdef\",\"mailbox_seq\":1,\"reason\":\"r\"}"
+    },
+    {
+      "name": "mailbox_seq 0",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_seq\":0,\"reason\":\"agent_input_refused\",\"detail\":\"role_mailbox\"}"
+    },
+    {
+      "name": "a reason in upper case",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_seq\":1187,\"reason\":\"Refused\",\"detail\":\"role_mailbox\"}"
+    },
+    {
+      "name": "a reason past its bound",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_seq\":1187,\"reason\":\"reeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\",\"detail\":\"role_mailbox\"}"
+    },
+    {
+      "name": "a reason opened by a digit",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_seq\":1187,\"reason\":\"1refused\",\"detail\":\"role_mailbox\"}"
+    },
+    {
+      "name": "an empty detail",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_seq\":1187,\"reason\":\"agent_input_refused\",\"detail\":\"\"}"
+    },
+    {
+      "name": "a detail holding a line feed",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_seq\":1187,\"reason\":\"agent_input_refused\",\"detail\":\"a\\nb\"}"
+    },
+    {
+      "name": "a detail past its bound",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_seq\":1187,\"reason\":\"agent_input_refused\",\"detail\":\"ddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\"}"
+    },
+    {
+      "name": "no reason",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_seq\":1}"
+    }
+  ]
+}

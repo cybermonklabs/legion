@@ -18,6 +18,7 @@
 import { expect, spyOn, test } from "bun:test"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import type { SubscribeInput } from "@legion/envoy-client/transport"
+import { ProtocolHandler } from "@nats-io/nats-core/internal"
 import { startChannelSession } from "../src/envoy-channel-server"
 import * as sessionIdentity from "../src/session-identity"
 import { SessionIdentity, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
@@ -37,9 +38,10 @@ isolatePaneEnvironment()
 
 const scratchState = useScratchState()
 
-/** nats.js's error for a server's refusal, as it reaches a subscription or the closed connection. */
-function serverRefusal(code: string, text: string): Error {
-  return Object.assign(new Error(text), { name: "NatsError", code })
+/** nats.js's error for a server's `-ERR` `text` (protocol.js `toError`), as it reaches a
+ *  subscription or the closed connection. */
+function serverRefusal(text: string): Error {
+  return ProtocolHandler.toError(text)
 }
 
 function notices(notifier: FakeNotifier, heading: string): string[] {
@@ -74,10 +76,7 @@ test("a relay subscription the server ends with an error is told as an outage na
     const failedAt = registrations.length
     nats.failSubscription(
       RELAY,
-      serverRefusal(
-        "PERMISSIONS_VIOLATION",
-        `Permissions Violation for Subscription to "${RELAY}"`,
-      ),
+      serverRefusal(`Permissions Violation for Subscription to "${RELAY}"`),
     )
     await waitFor(
       async () => notices(notifier, "Envoy inbound restored").length === 1,
@@ -155,10 +154,7 @@ for (const lost of [
         }),
       }),
     )
-    const refusal = serverRefusal(
-      "PERMISSIONS_VIOLATION",
-      `Permissions Violation for Subscription to "${RELAY}"`,
-    )
+    const refusal = serverRefusal(`Permissions Violation for Subscription to "${RELAY}"`)
     let sentAt = registrations.length
     const counts = () => ({
       restored: notices(notifier, "Envoy inbound restored").length,
@@ -248,9 +244,7 @@ test("a connection closed for good between a /clear's deregistration and its reg
         },
         unregisterSession: async ({ sessionID }) => {
           if (sessionID === SESSION) {
-            await first.closeForGood(
-              serverRefusal("AUTHORIZATION_VIOLATION", "'Authorization Violation'"),
-            )
+            await first.closeForGood(serverRefusal("Authorization Violation"))
           }
         },
       }),
@@ -404,9 +398,7 @@ test(
     )
     try {
       expect((await session.follow([TOPIC])).added).toEqual([TOPIC])
-      await first.closeForGood(
-        serverRefusal("AUTHORIZATION_VIOLATION", "'Authorization Violation'"),
-      )
+      await first.closeForGood(serverRefusal("Authorization Violation"))
       await reopenAsked.promise
       await writeSessionHandoff(handoff, NEXT)
       // A heartbeat in the outage fails, as the registration has no relay, and arms its one retry.
@@ -475,9 +467,7 @@ test(
       const read = await readHandoff(file)
       if (armed && read === NEXT) {
         armed = false
-        await first.closeForGood(
-          serverRefusal("AUTHORIZATION_VIOLATION", "'Authorization Violation'"),
-        )
+        await first.closeForGood(serverRefusal("Authorization Violation"))
         await reopenAsked.promise
         reopened.resolve()
         await waitFor(
@@ -571,10 +561,7 @@ test("a registration queued behind a held listener call as the session shuts dow
     // held one, and would refuse itself and name the outage.
     nats.failSubscription(
       RELAY,
-      serverRefusal(
-        "PERMISSIONS_VIOLATION",
-        `Permissions Violation for Subscription to "${RELAY}"`,
-      ),
+      serverRefusal(`Permissions Violation for Subscription to "${RELAY}"`),
     )
     await waitFor(async () => nats.liveSubscriptions(RELAY) === 0, "the relay subscription ended")
 

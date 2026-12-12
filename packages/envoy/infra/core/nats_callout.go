@@ -35,10 +35,12 @@ type AuthCallout struct {
 // first PING 2 s after it connects, plus up to 20% (server/client.go setFirstPingTimer), also while
 // the client's CONNECT still waits for the callout, and nats.go's handshake reads anything but PONG
 // as an error ("nats: expected 'PONG', got 'PING'"), so a Go client fails at about 2 s whatever
-// timeout is set (nats_callout_timeout_live_test.go). nats.js 2.29.3 waits out that PING and was
-// admitted on an answer at 1.0 s, 1.8 s and, under a 5 s timeout, 3.5 s. No nats-server 2.15.1
-// setting delays the first PING past 2 s: a ping_interval below 2 s moves it earlier, and
-// DisableShortFirstPing is `json:"-"` in server/opts.go (server/client.go:7122-7139).
+// timeout is set (nats_callout_timeout_live_test.go). nats.js answers that PING and goes on waiting
+// for its PONG (nats-core 3.5.0's protocol.js, processPing); measured on nats.js 2.29.3, which
+// read it the same way, it was admitted on an answer at 1.0 s, 1.8 s and, under a 5 s timeout,
+// 3.5 s. No nats-server 2.15.1 setting delays the first PING past 2 s: a ping_interval below 2 s
+// moves it earlier, and DisableShortFirstPing is `json:"-"` in server/opts.go
+// (server/client.go:7122-7139).
 
 // calloutPingLines are the top-level options a callout adds after the authorization block: the
 // hub's backstop that drops a replica of the auth service that hangs from the callout's queue

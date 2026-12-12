@@ -217,7 +217,7 @@ describe("consumer delivery", () => {
           rowProbe(() => found().length > 0)
         );
         expect(found()).toEqual([
-          "warn envoy: a registration found that this session holds no relay subject, because its relay subject could not be opened: CONNECTION_REFUSED",
+          "warn envoy: a registration found that this session holds no relay subject, because its relay subject could not be opened: connection refused",
         ]);
         expect(logged.filter((line) => RECEIVED_NOTHING.test(line))).toEqual([]);
         expect(told()).toEqual({ cards: 0, notes: 0 });

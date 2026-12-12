@@ -106,7 +106,7 @@ import { RoleClaimStoppingError } from "@legion/pi-shared/role-claim-stopping"
 import { Server } from "@modelcontextprotocol/sdk/server/index.js"
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js"
-import { connect } from "nats"
+import { connect } from "@nats-io/transport-node"
 import { z } from "zod"
 import {
   type ModContentBlock,
@@ -1345,7 +1345,8 @@ async function closeErrorOf(connection: ChannelConnection): Promise<unknown> {
 
 /**
  * Flushes `connection`, asking again while the connection redials: nats.js rejects every pending
- * flush with DISCONNECT each time it redials (`protocol.js`'s `prepare`), and a hub that is
+ * flush with its `RequestError` "connection disconnected" each time it redials (protocol.js
+ * `resetOutbound`, which `prepare` calls), and a hub that is
  * restarting, or whose auth service is away, as a channel server starts is a hub it reconnects to,
  * not one that fails the session's start. Resolves undefined once a flush reached the server. The
  * start ends the moment `signal` aborts (the process is stopping), with `START_STOPPING`. A
@@ -2969,8 +2970,8 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   /**
    * Follows `watched`, the connection the session holds. nats.js resubscribes by itself after a
    * reconnect; what was published while it was away is in the stream, and the relay restarts at
-   * its ack floor on the new epoch's registration. nats.js 2.29.3 never ends a connection's status
-   * readers, even after it closes, so this reader stays parked on a closed connection; the close
+   * its ack floor on the new epoch's registration. nats.js ends a connection's status readers when
+   * it closes (protocol.js `close`), so this reader ends with the connection; the close itself
    * is read from `closed()`, and a close for good is `connectionClosed`'s.
    */
   function watchConnection(watched: ChannelConnection): void {

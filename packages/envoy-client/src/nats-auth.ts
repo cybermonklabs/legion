@@ -1,9 +1,6 @@
-import { type Authenticator, nkeyAuthenticator, nkeys } from "nats";
+import { type Authenticator, nkeyAuthenticator, nkeys } from "@nats-io/nats-core";
 import { messageFor } from "./errors";
 import type { NatsCredential } from "./nats-credential";
-
-/** The part of nats.js's `nkeys` export this module uses; nats.js types the export `any`. */
-const seedKeys: { fromSeed(seed: Uint8Array): { getPublicKey(): string } } = nkeys;
 
 /** The `connect` options naming the credential a client connects with (`envoySettings`'s
  * `natsCredential`): the nkey user a seed names, the session's broker token
@@ -23,7 +20,7 @@ export function natsAuthOptions(credential: NatsCredential): {
       const bytes = new TextEncoder().encode(seed.value);
       let publicKey: string;
       try {
-        publicKey = seedKeys.fromSeed(bytes).getPublicKey();
+        publicKey = nkeys.fromSeed(bytes).getPublicKey();
       } catch (error) {
         throw new Error(`${seed.source} does not hold a valid nkey seed: ${messageFor(error)}`);
       }

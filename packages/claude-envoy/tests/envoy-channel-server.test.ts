@@ -21,8 +21,8 @@ import {
 } from "@legion/pi-shared/dispatch-user-turn"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import { nkeys } from "@nats-io/nats-core"
 import type { Server, Subprocess } from "bun"
-import { nkeys } from "nats"
 import { z } from "zod"
 import codexMarketplace from "../../../.agents/plugins/marketplace.json" with { type: "json" }
 import marketplace from "../../../.claude-plugin/marketplace.json" with { type: "json" }

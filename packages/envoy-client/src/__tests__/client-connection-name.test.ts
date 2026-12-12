@@ -6,7 +6,7 @@ import { afterEach, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { connect } from "nats";
+import { connect } from "@nats-io/transport-node";
 import { clientBuild, clientConnectionName, natsConnectionOptions } from "../nats-connection";
 import { type AuthHub, startAuthHub } from "./fake-nats-server";
 

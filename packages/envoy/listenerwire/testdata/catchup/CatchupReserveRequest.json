@@ -1,0 +1,77 @@
+{
+  "description": "A sender reservation's request: the logical publication's id and the message's source; the sender is the request subject's session.",
+  "type": "CatchupReserveRequest",
+  "valid": [
+    {
+      "name": "an agent's message",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"publication_id\":\"00112233445566778899aabbccddeeff\",\"source\":\"agent\"}"
+    },
+    {
+      "name": "a message from Dispatch",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"publication_id\":\"00112233445566778899aabbccddeeff\",\"source\":\"dispatch\"}"
+    },
+    {
+      "name": "a sender field, which the decoder does not read",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"publication_id\":\"00112233445566778899aabbccddeeff\",\"source\":\"agent\",\"sender\":\"ses_b\"}",
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"publication_id\":\"00112233445566778899aabbccddeeff\",\"source\":\"agent\"}"
+    }
+  ],
+  "refused": [
+    {
+      "name": "not JSON",
+      "value": "{"
+    },
+    {
+      "name": "a list, not an object",
+      "value": "[]"
+    },
+    {
+      "name": "null",
+      "value": "null"
+    },
+    {
+      "name": "two JSON values",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"publication_id\":\"00112233445566778899aabbccddeeff\",\"source\":\"agent\"} {}"
+    },
+    {
+      "name": "no request id",
+      "value": "{\"publication_id\":\"00112233445566778899aabbccddeeff\",\"source\":\"agent\"}"
+    },
+    {
+      "name": "a request id of 31 characters",
+      "value": "{\"request_id\":\"123456789abcdef0123456789abcdef\",\"publication_id\":\"00112233445566778899aabbccddeeff\",\"source\":\"agent\"}"
+    },
+    {
+      "name": "a request id in upper case",
+      "value": "{\"request_id\":\"0123456789ABCDEF0123456789ABCDEF\",\"publication_id\":\"00112233445566778899aabbccddeeff\",\"source\":\"agent\"}"
+    },
+    {
+      "name": "a request id that is a number",
+      "value": "{\"request_id\":1,\"publication_id\":\"00112233445566778899aabbccddeeff\",\"source\":\"agent\"}"
+    },
+    {
+      "name": "a request id of null",
+      "value": "{\"request_id\":null,\"publication_id\":\"00112233445566778899aabbccddeeff\",\"source\":\"agent\"}"
+    },
+    {
+      "name": "a request id with an escaped lone surrogate",
+      "value": "{\"request_id\":\"\\ud800123456789abcdef0123456789abcdef\",\"publication_id\":\"00112233445566778899aabbccddeeff\",\"source\":\"agent\"}"
+    },
+    {
+      "name": "a publication id in upper case",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"publication_id\":\"00112233445566778899AABBCCDDEEFF\",\"source\":\"agent\"}"
+    },
+    {
+      "name": "no publication id",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"source\":\"agent\"}"
+    },
+    {
+      "name": "a source in upper case",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"publication_id\":\"00112233445566778899aabbccddeeff\",\"source\":\"Agent\"}"
+    },
+    {
+      "name": "a source past its bound",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"publication_id\":\"00112233445566778899aabbccddeeff\",\"source\":\"agggggggggggggggggggggggggggggggg\"}"
+    }
+  ]
+}

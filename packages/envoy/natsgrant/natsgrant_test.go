@@ -351,9 +351,9 @@ func admits(entries []string, subject string) bool {
 
 // While the measurement job's inbox moves under the reply root, its grant admits it under both:
 // the deployed job sets nats.js's inboxPrefix to _INBOX_envoy_measure, and the moved one to
-// MeasureInbox. Each row is the subscription nats.js 2.29.3 makes for its requests, the prefix, a
-// nuid and *, whose answers come on the prefix, the nuid and a token (protocol.js, the mux's
-// SubscriptionImpl; muxsubscription.js, init). The grant admits no other client's replies:
+// MeasureInbox. Each row is the subscription nats.js 3.5.0 makes for its requests, the prefix, a
+// nuid and *, whose answers come on the prefix, the nuid and a token (nats-core's protocol.js,
+// initMux; muxsubscription.js, init). The grant admits no other client's replies:
 // nats.go's _INBOX., another prefix under the root, or another token directly under it. The
 // controls are a grant of the legacy inbox alone, _INBOX_envoy_measure.>, which refuses the moved
 // inbox, and a deny entry over the moved inbox, which the helper must read as a refusal.

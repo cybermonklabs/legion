@@ -5,7 +5,7 @@
 // (`@legion/test-fixtures/row-deadline`) their waits end by.
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { settled, until } from "@legion/test-fixtures/wait";
-import { connect, Events, StringCodec } from "nats";
+import { connect } from "@nats-io/transport-node";
 import {
   type EnvoyStack,
   envoyStackEnabled,
@@ -18,8 +18,6 @@ import {
 import { startStallProxy } from "../../test/stall-proxy";
 import { RECOVERY_BOUND_MS } from "../../test/stall-scenario";
 import { natsConnectionOptions } from "../nats-connection";
-
-const codec = StringCodec();
 
 /** `ms` as the seconds this file's logs print. */
 const seconds = (ms: number): string => `${(ms / 1000).toFixed(1)} s`;
@@ -88,9 +86,10 @@ describe.skipIf(!envoyStackEnabled)("a NATS connection whose path freezes", () =
       row: "C: with natsConnectionOptions it reconnects and receives again within 60 s of the freeze when it wrote data the frozen path never acknowledged",
       slug: "c",
       stalledRedials: 0,
-      // Without patches/nats@2.29.3.patch's protocol.js hunk this row must fail: on Bun 1.4.4 a
-      // 4 MiB backlog still drains into the kernel and the stale close's flush completes, 8 MiB
-      // already hangs it, and 32 MiB leaves a margin.
+      // A stale close that flushes before it closes fails this row; nats.js's skips the flush
+      // (protocol.js `disconnect` marks the transport stale, which node_transport.js `_closed`
+      // reads). On Bun 1.4.4 a 4 MiB backlog still drains into the kernel and such a flush
+      // completes, 8 MiB already hangs it, and 32 MiB leaves a margin.
       unackedBytes: 32 * 1024 * 1024,
     },
   ]) {
@@ -118,20 +117,20 @@ describe.skipIf(!envoyStackEnabled)("a NATS connection whose path freezes", () =
       client.subscribe(subject, {
         callback: (error, message) => {
           if (error !== null) return;
-          const body = codec.decode(message.data);
+          const body = message.string();
           if (body === "before") before.resolve();
           else arrivedAt ??= Date.now();
         },
       });
       await client.flush();
-      publisher.publish(subject, codec.encode("before"));
+      publisher.publish(subject, "before");
       await publisher.flush();
       await settled("the message published before the freeze", before.promise);
 
       let reconnectedAt: number | undefined;
       void (async () => {
         for await (const status of client.status()) {
-          if (status.type === Events.Reconnect) reconnectedAt ??= Date.now();
+          if (status.type === "reconnect") reconnectedAt ??= Date.now();
         }
       })();
       proxy.stallNext(stalledRedials);
@@ -159,7 +158,7 @@ describe.skipIf(!envoyStackEnabled)("a NATS connection whose path freezes", () =
         // A row that ended publishes nothing more: the `afterEach` closes the publisher after it
         // has aborted the row's signal.
         if (ended.aborted) return;
-        publisher.publish(subject, codec.encode(`after-${attempt}`));
+        publisher.publish(subject, `after-${attempt}`);
         attempt += 1;
       };
       publish();

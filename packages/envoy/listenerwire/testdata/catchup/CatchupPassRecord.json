@@ -1,0 +1,56 @@
+{
+  "description": "An authority pass record: each project of the pass once, in order, with how its read ended and, for a failed read, the newest pass record in which it succeeded.",
+  "type": "CatchupPassRecord",
+  "valid": [
+    {
+      "name": "three projects",
+      "value": "{\"protocol\":1,\"projects\":[{\"project\":\"INFRA\",\"outcome\":\"succeeded\"},{\"project\":\"LEGION\",\"outcome\":\"failed\",\"last_succeeded_seq\":812},{\"project\":\"WEB\",\"outcome\":\"failed\"}]}"
+    },
+    {
+      "name": "a pass of no project",
+      "value": "{\"protocol\":1,\"projects\":[]}"
+    }
+  ],
+  "refused": [
+    {
+      "name": "not JSON",
+      "value": "{"
+    },
+    {
+      "name": "no protocol",
+      "value": "{\"projects\":[{\"project\":\"INFRA\",\"outcome\":\"succeeded\"},{\"project\":\"LEGION\",\"outcome\":\"failed\",\"last_succeeded_seq\":812},{\"project\":\"WEB\",\"outcome\":\"failed\"}]}"
+    },
+    {
+      "name": "protocol 2",
+      "value": "{\"protocol\":2,\"projects\":[{\"project\":\"INFRA\",\"outcome\":\"succeeded\"},{\"project\":\"LEGION\",\"outcome\":\"failed\",\"last_succeeded_seq\":812},{\"project\":\"WEB\",\"outcome\":\"failed\"}]}"
+    },
+    {
+      "name": "protocol \"1\"",
+      "value": "{\"protocol\":\"1\",\"projects\":[{\"project\":\"INFRA\",\"outcome\":\"succeeded\"},{\"project\":\"LEGION\",\"outcome\":\"failed\",\"last_succeeded_seq\":812},{\"project\":\"WEB\",\"outcome\":\"failed\"}]}"
+    },
+    {
+      "name": "a field the decoder does not know",
+      "value": "{\"protocol\":1,\"projects\":[{\"project\":\"INFRA\",\"outcome\":\"succeeded\"},{\"project\":\"LEGION\",\"outcome\":\"failed\",\"last_succeeded_seq\":812},{\"project\":\"WEB\",\"outcome\":\"failed\"}],\"later\":1}"
+    },
+    {
+      "name": "a succeeded read naming an earlier pass",
+      "value": "{\"protocol\":1,\"projects\":[{\"project\":\"INFRA\",\"outcome\":\"succeeded\",\"last_succeeded_seq\":3}]}"
+    },
+    {
+      "name": "projects out of order",
+      "value": "{\"protocol\":1,\"projects\":[{\"project\":\"LEGION\",\"outcome\":\"failed\"},{\"project\":\"INFRA\",\"outcome\":\"failed\"}]}"
+    },
+    {
+      "name": "a project twice",
+      "value": "{\"protocol\":1,\"projects\":[{\"project\":\"INFRA\",\"outcome\":\"failed\"},{\"project\":\"INFRA\",\"outcome\":\"failed\"}]}"
+    },
+    {
+      "name": "an unknown outcome",
+      "value": "{\"protocol\":1,\"projects\":[{\"project\":\"INFRA\",\"outcome\":\"late\"}]}"
+    },
+    {
+      "name": "a project line with a field it does not know",
+      "value": "{\"protocol\":1,\"projects\":[{\"project\":\"INFRA\",\"outcome\":\"failed\",\"later\":1}]}"
+    }
+  ]
+}

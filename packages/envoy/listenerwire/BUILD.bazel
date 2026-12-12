@@ -4,6 +4,8 @@ load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 go_library(
     name = "listenerwire",
     srcs = [
+        "catchup.go",
+        "catchup_generated.go",
         "envelope_generated.go",
         "expects_reply.go",
         "legion_project_token_generated.go",
@@ -11,12 +13,16 @@ go_library(
     ],
     importpath = "github.com/sjawhar/envoy/listenerwire",
     visibility = ["//visibility:public"],
-    deps = ["//packages/envoy/httpoutage"],
+    deps = [
+        "//packages/envoy/httpoutage",
+        "//packages/envoy/listenerwire/native",
+    ],
 )
 
 go_test(
     name = "listenerwire_test",
     srcs = [
+        "catchup_live_test.go",
         "clients_test.go",
         "deps_test.go",
         "expects_reply_test.go",
@@ -25,7 +31,7 @@ go_test(
         "legion_handoff_test.go",
         "outage_test.go",
     ],
-    data = [
+    data = glob(["testdata/**"]) + [
         ":commands_go_srcs",  # keep
         "//packages/envoy/internal/dispatch/envoy:reads_listenerwire",  # keep
         "//packages/envoy/loadtest:files_any_go_but_all_any_test_go",  # keep
@@ -38,19 +44,21 @@ go_test(
     ],  # keep
     deps = [
         "//packages/envoy/internal/wirecheck",
+        "//packages/envoy/listenerwire/native",
         "//packages/envoy/testcheckout",
     ],
 )
 
-# The file gen-go.ts --check compares with its render and the Bun tests of //packages/contracts
-# read, named in their data.
+# The files gen-go.ts --check compares with its renders and the Bun tests of //packages/contracts
+# read, named in their data: src/envoy-catchup.test.ts runs the catch-up vectors.
 # keep
 filegroup(
     name = "reads_contracts",
     srcs = [
+        "catchup_generated.go",
         "envelope_generated.go",
         "legion_project_token_generated.go",
-    ],
+    ] + glob(["testdata/catchup/*.json"]),
     visibility = ["//packages/contracts:__pkg__"],
 )
 

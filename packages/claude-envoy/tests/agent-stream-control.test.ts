@@ -10,6 +10,7 @@ import {
   parseAgentStreamInterruptAnswer,
 } from "@legion/contracts"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import { errors } from "@nats-io/nats-core"
 import { sessionAdmission } from "../src/channel-connection"
 import type { ClaudeStop, ClaudeStopOutcome } from "../src/claude-stop"
 import type { BridgeTurn } from "../src/legion-inbox"
@@ -860,10 +861,11 @@ test("a control subscription that ends on a live connection is taken again a sec
   const cleared = agentStreamControlSubject(CLEARED)
   const takes = (taken: string): number =>
     live.nats.calls.filter((call) => call === `nats.subscribe ${taken}`).length
-  const refusal = Object.assign(new Error("Permissions Violation for Subscription"), {
-    name: "NatsError",
-    code: "PERMISSIONS_VIOLATION",
-  })
+  const refusal = new errors.PermissionViolationError(
+    "Permissions Violation for Subscription",
+    "subscription",
+    subject,
+  )
   await settle()
   expect(takes(subject)).toBe(1)
 

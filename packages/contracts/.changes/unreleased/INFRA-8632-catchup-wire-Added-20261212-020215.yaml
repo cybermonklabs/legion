@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  The catch-up service's wire, declared once: `src/envoy-catchup.ts` holds its verbs, refusal
+  codes, context record kinds, stored-read caller kinds, settle and pass outcomes, bounds, encoded
+  maxima, replay subject, dead-letter notice dedupe key and the one session export with its
+  response threshold setting `ENVOY_CATCHUP_RESPONSE_THRESHOLD`; `src/envoy-catchup-shapes.ts`
+  declares every request, answer and record as a field table; and `src/envoy-catchup-codec.ts`
+  decodes and encodes each of them (`decodeCatchup`, `encodeCatchup`). `scripts/gen-go.ts` writes
+  them into `packages/envoy/listenerwire/catchup_generated.go`, and
+  `packages/envoy/listenerwire/testdata/catchup/` holds the vectors both languages run.
+time: 2026-12-12T02:02:15Z
+custom:
+    Issue: INFRA-8632

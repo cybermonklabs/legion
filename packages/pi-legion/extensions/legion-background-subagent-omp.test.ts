@@ -36,6 +36,7 @@ import {
 } from "@legion/test-fixtures/timer-record";
 import { completeLines } from "@legion/test-fixtures/transcript-lines";
 import { timeLeft, until } from "@legion/test-fixtures/wait";
+import { errors } from "@nats-io/nats-core";
 
 // On the real Oh My Pi: a Legion role pane dispatches `deep-worker`, gets its
 // `task` call back while the subagent is still running, reads a message that arrives in the
@@ -52,9 +53,7 @@ import { timeLeft, until } from "@legion/test-fixtures/wait";
 // LEGION_TEST_OMP names the binary and LEGION_TEST_NATS_URL the NATS server, as in
 // controller-start-omp.test.ts. A run without both skips, except on GitHub Actions, where the
 // pi-legion job supplies both (`ompNatsGuard`). The message is published over the core NATS
-// client protocol on a socket rather than through the `nats` package: extensions/legion.test.ts
-// and extensions/legion-role-claim.test.ts replace `nats` for their whole process, and a socket
-// keeps this case green in a run that loads them.
+// client protocol on a socket of the file's own (`natsRelay`).
 const { skip, setup } = ompNatsGuard();
 
 /** The pane's role, tree and issue; the stand-in daemon answers that this claim owes nothing. */
@@ -186,9 +185,8 @@ function forwardedRoleEnvelope(summary: string, label: string): string {
 
 /**
  * A core NATS client on a socket, which relays one frame of the session's consumer as the
- * listener does. The `nats` package is deliberately not imported (see the file header), so the
- * socket is written here; what a relay frame is, and what counts as the session taking one, is
- * not written here at all. This implements the one call `sendRelayFrame` needs of a connection
+ * listener does. What a relay frame is, and what counts as the session taking one, is not written
+ * here at all. This implements the one call `sendRelayFrame` needs of a connection
  * (`RelayConnection`, packages/pi-shared/test/omp-harness.ts) - one request on a reply inbox of
  * its own, answered with the session's own word - and that shared helper does the rest: the
  * header block, the resend while the pane has not subscribed its deliver subject yet, the
@@ -307,9 +305,14 @@ async function natsRelay(
       waiting.set(reply, ({ word, noResponders }) => {
         clearTimeout(timer);
         if (noResponders) {
-          // The code nats.js gives the same answer, which `deleteRelayCapturingStreams` reads as a
-          // server with no JetStream.
-          answered.reject(Object.assign(new Error(`no responder on ${subject}`), { code: "503" }));
+          // The error nats.js gives the same answer, a `RequestError` holding its
+          // `NoRespondersError`, which `deleteRelayCapturingStreams` reads as a server with no
+          // JetStream.
+          answered.reject(
+            new errors.RequestError(`no responders: '${subject}'`, {
+              cause: new errors.NoRespondersError(subject),
+            })
+          );
           return;
         }
         answered.resolve({ data: new TextEncoder().encode(word) });

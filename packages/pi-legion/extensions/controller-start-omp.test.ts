@@ -54,13 +54,9 @@ import {
   writtenLines,
 } from "@legion/test-fixtures/transcript-lines";
 import { settled, span, until } from "@legion/test-fixtures/wait";
-import {
-  connect,
-  type JetStreamManager,
-  type Msg,
-  headers as natsHeaders,
-  StringCodec,
-} from "nats";
+import { type JetStreamManager, jetstreamManager } from "@nats-io/jetstream";
+import { type Msg, headers as natsHeaders } from "@nats-io/nats-core";
+import { connect } from "@nats-io/transport-node";
 import { z } from "zod";
 import pkg from "../package.json";
 import { REQUEST_LABEL, REREAD_MARKER } from "../src/controller-open-records";
@@ -1030,7 +1026,7 @@ async function controllerInbound(nats: string): Promise<ControllerInbound> {
   // No stream another suite left on this server may answer the frames
   // (`deleteRelayCapturingStreams`).
   await deleteRelayCapturingStreams(connection);
-  const codec = StringCodec();
+  const encoder = new TextEncoder();
   const noticeSubject = legionControllerNoticeSubject(PROJECT);
   // The stream's sequence: one stream for the whole case, so every frame of it is ordered by the
   // sequence it was stored at, and a frame the session has written already is recognised by it.
@@ -1069,7 +1065,7 @@ async function controllerInbound(nats: string): Promise<ControllerInbound> {
     envelope: Record<string, unknown>
   ): StoredMessage => {
     const stored = { seq: nextSequence(), storedAt: new Date().toISOString() };
-    const frame = codec.encode(
+    const frame = encoder.encode(
       JSON.stringify({ ...envelope, topic: subject, payload_summary: summary })
     );
     return {
@@ -1107,7 +1103,7 @@ async function controllerInbound(nats: string): Promise<ControllerInbound> {
       const summary = `CARD-${label}-${randomUUID().slice(0, 8)}`;
       const key = `${label}-${randomUUID()}`;
       const minted = createHash("sha256").update(key).digest("hex").slice(0, 32);
-      const frame = codec.encode(
+      const frame = encoder.encode(
         JSON.stringify({
           event_id: `evt-${key}`,
           source: "envoy",
@@ -1179,12 +1175,12 @@ async function controllerInbound(nats: string): Promise<ControllerInbound> {
 // seconds off rather than at this row's guard. That process sends the frame twice: once on the
 // row's deadline, the path every send of this file takes, and once on a bound of its own
 // (`withinMs`, `sendRelayFrameWithin`), the path the Envoy card rows and the background subagent
-// row send on, which names the cause the last of its one-second requests met: the server's 503
-// for the id nobody holds, nats.js's TIMEOUT for the session that never answers. The case needs
-// the NATS server and not the binary, so it runs wherever one is configured. Its guard holds
-// those two processes, each a Bun start and a connect before its two sends of a few seconds, so
-// it takes one of its own, past Bun's 5000 ms default: `useRowGuard` for the shared wait's
-// deadline and the same value as `test`'s third argument.
+// row send on, which names the cause the last of its one-second requests met: nats.js's
+// no-responders error, of the server's 503, for the id nobody holds, and its own timeout for the
+// session that never answers. The case needs the NATS server and not the binary, so it runs
+// wherever one is configured. Its guard holds those two processes, each a Bun start and a connect
+// before its two sends of a few seconds, so it takes one of its own, past Bun's 5000 ms default:
+// `useRowGuard` for the shared wait's deadline and the same value as `test`'s third argument.
 /** How far off the deadline of each send of the process `sentAlone` sends from lies. */
 const ALONE_SEND_MS = 3_000;
 const RELAY_ROW_GUARD_MS = ALONE_SEND_MS * 4 + 60_000;
@@ -1197,7 +1193,7 @@ test.skipIf(natsUrl === undefined && !onActions)(
     // Every half below turns on who answers a relay subject, so none may be a stream that
     // another suite left on this server (`deleteRelayCapturingStreams`).
     await deleteRelayCapturingStreams(connection);
-    const codec = StringCodec();
+    const encoder = new TextEncoder();
     const subject = `${ROLE_TOPIC_PREFIX}${controllerToken(PROJECT)}`;
     const send = (sid: string) =>
       sendRelayFrame({
@@ -1205,7 +1201,7 @@ test.skipIf(natsUrl === undefined && !onActions)(
         newHeaders: natsHeaders,
         sessionID: sid,
         subject,
-        payload: codec.encode(JSON.stringify({ event_id: `evt-${randomUUID()}` })),
+        payload: encoder.encode(JSON.stringify({ event_id: `evt-${randomUUID()}` })),
         seq: 1,
         storedAt: new Date().toISOString(),
         delivered: 1,
@@ -1226,7 +1222,8 @@ test.skipIf(natsUrl === undefined && !onActions)(
           "-e",
           `import { sendRelayFrame } from "@legion/pi-shared/test/omp-harness";
 import { timeLeft } from "@legion/test-fixtures/wait";
-import { connect, headers, StringCodec } from "nats";
+import { headers } from "@nats-io/nats-core";
+import { connect } from "@nats-io/transport-node";
 const connection = await connect({ servers: ${JSON.stringify(natsUrl)} });
 const send = (bound) =>
   sendRelayFrame({
@@ -1234,7 +1231,7 @@ const send = (bound) =>
     newHeaders: headers,
     sessionID: ${JSON.stringify(sid)},
     subject: ${JSON.stringify(subject)},
-    payload: StringCodec().encode(JSON.stringify({ event_id: "evt-alone" })),
+    payload: new TextEncoder().encode(JSON.stringify({ event_id: "evt-alone" })),
     seq: 1,
     storedAt: new Date().toISOString(),
     delivered: 1,
@@ -1271,7 +1268,7 @@ await connection.close();`,
       void (async () => {
         for await (const message of frames) {
           if (message.headers?.get(RelayHeader.probe) === "1") {
-            if (message.reply) message.respond(codec.encode("done"));
+            if (message.reply) message.respond("done");
             continue;
           }
           answer(message);
@@ -1280,7 +1277,7 @@ await connection.close();`,
       await session.flush();
     };
     const answers = (sid: string, word: string): Promise<void> =>
-      listens(sid, (frame) => frame.respond(codec.encode(word)));
+      listens(sid, (frame) => frame.respond(word));
 
     // A session takes the frame on its own deliver subject and answers it as a session does, so
     // this half is what `await taken` means everywhere else in this file, and the word itself is
@@ -1311,29 +1308,29 @@ await connection.close();`,
     // deadline writes; the send on a bound of its own names that bound (`within <n> ms`).
     const unheard = `nobody-${randomUUID()}`;
     const [unheardOutcome, unheardBounded] = await sentAlone(unheard);
-    expect(unheardOutcome).toMatch(new RegExp(`${unheard} took no relay frame on \\S+: .*503`));
+    expect(unheardOutcome).toMatch(
+      new RegExp(`${unheard} took no relay frame on \\S+: .*no responders`)
+    );
     expect(unheardBounded).toMatch(
-      new RegExp(`${unheard} took no relay frame .* within \\d+ ms: .*503`)
+      new RegExp(`${unheard} took no relay frame .* within \\d+ ms: .*no responders`)
     );
 
-    // Include 503 in the ID to check that only the error cause is matched.
-    const sid = `silent-503-${randomUUID()}`;
+    const sid = `silent-${randomUUID()}`;
     // Taken and never answered: the send's one request is still out when its deadline comes.
     await listens(sid, () => undefined);
     const [silentOutcome, silentBounded] = await sentAlone(sid);
     expect(silentOutcome).toMatch(
       new RegExp(`${sid} took no relay frame on \\S+: .*still unanswered`)
     );
-    // A session that never subscribed is the unheard half above, whose send meets a 503: the
-    // cause text names that error beside "still unanswered" when an earlier request met it, so
-    // the silent half refuses it, and holds that the one request out was taken.
-    const noRespondersCause =
-      /took no relay frame on \S+(?: within \d+ ms)?: .*(?:\b503\b|no responders)/i;
+    // A session that never subscribed is the unheard half above, whose send meets nats.js's no
+    // responders: the cause text names that error beside "still unanswered" when an earlier
+    // request met it, so the silent half refuses it, and holds that the one request out was taken.
+    const noRespondersCause = /took no relay frame on \S+(?: within \d+ ms)?: .*no responders/i;
     expect(silentOutcome).not.toMatch(noRespondersCause);
     // On a bound of its own each request waits a second, so the cause the last one met is
-    // nats.js's own timeout, and never a 503.
+    // nats.js's own timeout, and never no responders.
     expect(silentBounded).toMatch(
-      new RegExp(`${sid} took no relay frame .* within \\d+ ms: .*TIMEOUT`)
+      new RegExp(`${sid} took no relay frame .* within \\d+ ms: .*TimeoutError: timeout`)
     );
     expect(silentBounded).not.toMatch(noRespondersCause);
   },
@@ -1352,11 +1349,12 @@ const natsJetStream =
     : await (async (): Promise<boolean> => {
         const probe = await connect({ servers: natsUrl });
         try {
-          await probe.jetstreamManager();
+          await jetstreamManager(probe);
           return true;
         } catch (error) {
-          // nats.js answers a server with no JetStream with the code "503".
-          if (error instanceof Error && "code" in error && error.code === "503") return false;
+          // nats.js answers a server with no JetStream with its `JetStreamNotEnabled` error, read
+          // by name since the package exports the class only from its internal module.
+          if (error instanceof Error && error.name === "JetStreamNotEnabled") return false;
           throw error;
         } finally {
           await probe.close();
@@ -1404,7 +1402,7 @@ test.skipIf(!natsJetStream)(
   async () => {
     const connection = await connect({ servers: natsUrl ?? "" });
     cleanup.push(() => connection.close());
-    const manager = await connection.jetstreamManager();
+    const manager = await jetstreamManager(connection);
     const stream = ownRelayStream(manager, "TWO_CALLS");
     for (let attempt = 1; ; attempt += 1) {
       // A stream another suite left on all of `notifications.>` would refuse this one as an
@@ -1473,7 +1471,7 @@ test.skipIf(!natsJetStream)(
   async () => {
     const connection = await connect({ servers: natsUrl ?? "" });
     cleanup.push(() => connection.close());
-    const manager = await connection.jetstreamManager();
+    const manager = await jetstreamManager(connection);
     const stream = ownRelayStream(manager, "REMADE");
     for (let attempt = 1; ; attempt += 1) {
       // A stream another suite left on all of `notifications.>` would refuse this one as an
@@ -2249,7 +2247,7 @@ async function dispatchListener(nats: string): Promise<DispatchListener> {
   const connection = await connect({ servers: nats });
   cleanup.push(() => connection.close());
   await deleteRelayCapturingStreams(connection);
-  const codec = StringCodec();
+  const encoder = new TextEncoder();
   const registrations = new Map<string, Record<string, unknown>>();
   const sends: { readonly target: string; readonly envelope: Record<string, unknown> }[] = [];
   const holding = new Set<string>();
@@ -2274,7 +2272,7 @@ async function dispatchListener(nats: string): Promise<DispatchListener> {
           newHeaders: natsHeaders,
           sessionID: sid,
           subject: `notifications.agent.${sid}`,
-          payload: codec.encode(JSON.stringify(envelope)),
+          payload: encoder.encode(JSON.stringify(envelope)),
           seq,
           storedAt,
           delivered: 1,
@@ -2319,7 +2317,7 @@ async function dispatchListener(nats: string): Promise<DispatchListener> {
             last.reject(error);
             return;
           }
-          const word = codec.decode(message.data);
+          const word = message.string();
           if (word === "done" || word === "nak") last.resolve(word);
         },
       });
@@ -2330,7 +2328,7 @@ async function dispatchListener(nats: string): Promise<DispatchListener> {
         headers.set(RelayHeader.streamID, STANDIN_STREAM_ID);
         headers.set(RelayHeader.delivered, String(delivered));
         headers.set(RelayHeader.storedAt, frame.storedAt);
-        connection.publish(deliverSubject(sid), codec.encode(JSON.stringify(frame.envelope)), {
+        connection.publish(deliverSubject(sid), JSON.stringify(frame.envelope), {
           reply: inbox,
           headers,
         });

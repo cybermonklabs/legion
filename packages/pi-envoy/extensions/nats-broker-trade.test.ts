@@ -13,7 +13,7 @@ import { NATS_DIAL_TOKEN_DROPPED } from "@legion/envoy-client/nats-connection";
 import { TRADE_DEADLINE_MS } from "@legion/envoy-client/nats-credential";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { until } from "@legion/test-fixtures/wait";
-import { ErrorCode, NatsError } from "nats";
+import { errors } from "@nats-io/nats-core";
 import { z } from "zod";
 import { replayAnswer } from "../test/agent-stream-harness";
 import type { EnvoyModule } from "../test/envoy-module";
@@ -412,8 +412,7 @@ describe("envoy OMP extension", () => {
       // an open connection. The waits between the dials are recorded, not slept.
       const { minted } = brokerPod(() => "grant");
       natsState.failConnects = 2;
-      natsState.failError = () =>
-        new NatsError("'Authorization Violation'", ErrorCode.AuthorizationViolation);
+      natsState.failError = () => new errors.AuthorizationError("Authorization Violation");
       setNatsConnectForTests(
         natsStandIn,
         { firstDelayMs: 5, maxDelayMs: 5, budgetMs: 30_000 },
@@ -577,12 +576,12 @@ describe("envoy OMP extension", () => {
           "ses_keeper_notice",
         ]);
         for (const read of natsState.statusReaders) {
-          read({ type: "error", data: "AUTHORIZATION_VIOLATION" });
+          read({ type: "error", error: new errors.AuthorizationError("Authorization Violation") });
         }
         await clock.hold("the notice of the refused token", () => refused().length > 0);
       });
       expect(refused()).toEqual([
-        "envoy: the NATS server refused the connection's live broker token (AUTHORIZATION_VIOLATION): the auth service is away, or the token was revoked; the connection keeps redialling, and at the second refusal the token is dropped and another traded",
+        "envoy: the NATS server refused the connection's live broker token (Authorization Violation): the auth service is away, or the token was revoked; the connection keeps redialling, and at the second refusal the token is dropped and another traded",
       ]);
       await stop();
       // What can hang is the wait for the start (`clock.waitOn`), which has no bound of turns,

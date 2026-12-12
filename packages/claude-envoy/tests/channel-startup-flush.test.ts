@@ -1,8 +1,10 @@
-// The startup flush outlasts a redial: nats.js rejects every pending flush with DISCONNECT each
-// time the connection redials, and a channel server whose hub was restarting as it started must
-// come up once the connection is back, not end the Claude Code session's channel for good.
+// The startup flush outlasts a redial: nats.js rejects every pending flush with "connection
+// disconnected" each time the connection redials, and a channel server whose hub was restarting
+// as it started must come up once the connection is back, not end the Claude Code session's
+// channel for good.
 import { expect, test } from "bun:test"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
+import { errors } from "@nats-io/nats-core"
 import { startChannelSession } from "../src/envoy-channel-server"
 import { SessionIdentity } from "../src/session-identity"
 import {
@@ -143,12 +145,7 @@ test("with a way to replace it, a connection closed for good while the startup f
   const reopened = Promise.withResolvers<void>()
   const identity = new SessionIdentity("ses_start_replaced", "/tmp")
   setTimeout(() => {
-    void nats.closeForGood(
-      Object.assign(new Error("'Authorization Violation'"), {
-        name: "NatsError",
-        code: "AUTHORIZATION_VIOLATION",
-      }),
-    )
+    void nats.closeForGood(new errors.AuthorizationError("Authorization Violation"))
   }, 100)
   const session = await startChannelSession(
     sessionOptions(identity, scratchState(), {

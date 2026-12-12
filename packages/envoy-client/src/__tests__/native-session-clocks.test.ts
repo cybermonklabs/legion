@@ -1,0 +1,487 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import {
+  decodeEnvoyPresence,
+  ENVOY_MAILBOXES_STREAM,
+  ENVOY_PRESENCE_BUCKET,
+  encodeCatchup,
+  envoyPresenceKey,
+  formatNatsTimeStamp,
+  sessionMailboxSubject,
+  sessionReplyPrefix,
+  sessionServiceSubject,
+} from "@legion/contracts";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { settled, until } from "@legion/test-fixtures/wait";
+import { jetstreamManager } from "@nats-io/jetstream";
+import { Kvm } from "@nats-io/kv";
+import type { ConnectionOptions, NatsConnection } from "@nats-io/nats-core";
+import { connect } from "@nats-io/transport-node";
+import { type CatchupStandIn, catchupStandIn } from "../../test/native/catchup-stand-in";
+import {
+  mailboxesState,
+  type NativeSessionUser,
+  nativeCluster,
+  nativeClusterEnabled,
+  useNativeClusterDirectory,
+} from "../../test/native/cluster";
+import { drivenClock } from "../../test/native/driven-clock";
+import { hostStandIn, shown } from "../../test/native/host-stand-in";
+import {
+  CATCHUP_START_MS,
+  clusterHooks,
+  fence,
+  PRESENCE,
+  positionWhen,
+  readPosition,
+  requestsAnswered,
+  SOURCE_STREAM,
+  START_MS,
+  type StoredCopy,
+  sessionUser,
+  startSession,
+  storeCopy,
+  watchPosition,
+} from "../../test/native/session-harness";
+import { startStallProxy } from "../../test/stall-proxy";
+import { type NativePeriods, nativePeriods } from "../native/clock";
+import type { NativePresenceMetadata } from "../native/presence";
+import type { AgentStreamControl, NativeSession } from "../native/session";
+
+// The native session's periods on a clock the test drives, so no row waits on a real period: the
+// heartbeat's tail check and the presence put each at its own period, a catch-up answer counted
+// lost only once R has passed, the recovery on a reconnect, and the watermark a fully accounted
+// read writes at most once an hour, at the time the catch-up service returned. The catch-up
+// attempt cases: each attempt takes one result, the first answer of the expected type that names
+// its request id; an answer withheld counts as lost only after R; after `unavailable`, a lost
+// answer and a broken chain the next attempt goes from the durable cursor under a new request id;
+// and an answer naming an ended attempt's id, arriving after a new attempt, changes nothing. Run
+// it alone:
+// `LEGION_NATS_SERVER_BIN=/usr/local/bin/nats-server bun test --timeout 45000 --preload @legion/test-fixtures/row-deadline src/__tests__/native-session-clocks.test.ts`.
+
+const clusterDirectory = useNativeClusterDirectory();
+const hostDirectory = temporaryDirectories("native-session-host");
+
+const BEAT = sessionUser("sess-clocks-beat");
+const MISSING = sessionUser("sess-clocks-missing");
+const ANSWER = sessionUser("sess-clocks-answer");
+const RECONNECT = sessionUser("sess-clocks-reconnect");
+const WATERMARK = sessionUser("sess-clocks-watermark");
+const GAP = sessionUser("sess-clocks-gap");
+const LATE = sessionUser("sess-clocks-late");
+const BROKEN = sessionUser("sess-clocks-broken");
+/** A mailbox no session reads, whose copies only move the stream's tail. */
+const FILLER = sessionUser("sess-clocks-filler");
+
+const HOUR_MS = 60 * 60 * 1000;
+
+describe.skipIf(!nativeClusterEnabled)("the native session on the injected clock", () => {
+  const cluster = nativeCluster(clusterDirectory, {
+    sessions: [BEAT, MISSING, ANSWER, RECONNECT, WATERMARK, GAP, LATE, BROKEN],
+  });
+  const sessions: NativeSession[] = [];
+  let harness: NatsConnection;
+  let catchup: CatchupStandIn;
+  /** The catch-up stand-in's own clock, which neither a session nor a host reads. */
+  let catchupNow = CATCHUP_START_MS;
+
+  clusterHooks(cluster, {
+    async ready(store) {
+      harness = await store("harness");
+      catchup = await catchupStandIn({ connection: await store("catchup"), now: () => catchupNow });
+    },
+    async close() {
+      await Promise.all(sessions.splice(0).map((session) => session.close()));
+      await catchup?.close().catch(() => {});
+    },
+  });
+
+  afterEach(async () => {
+    await Promise.all(sessions.splice(0).map((session) => session.close()));
+  });
+
+  async function begin(
+    user: NativeSessionUser,
+    options: {
+      readonly periods: NativePeriods;
+      readonly presence?: NativePresenceMetadata;
+      readonly servers?: readonly string[];
+      readonly connect?: (options: ConnectionOptions) => Promise<NatsConnection>;
+    }
+  ) {
+    const clock = drivenClock(START_MS);
+    const host = hostStandIn({ directory: hostDirectory(), now: () => clock.now() });
+    const controls: AgentStreamControl[] = [];
+    const session = await startSession({ cluster, user, clock, host, controls, ...options });
+    sessions.push(session);
+    return { clock, host, session, controls };
+  }
+
+  /** The presence entry of `user` under `instance`, its revision and value. */
+  async function presence(user: NativeSessionUser, instance: string) {
+    const kv = await new Kvm(harness).open(ENVOY_PRESENCE_BUCKET);
+    const entry = await kv.get(envoyPresenceKey(user.sid, instance));
+    return entry === null
+      ? undefined
+      : { revision: entry.revision, value: decodeEnvoyPresence(entry.string()) };
+  }
+
+  test("the heartbeat's tail check and the presence put come at their own periods of the injected clock and at no other time", async () => {
+    const periods = nativePeriods({ heartbeatMs: 60_000, presenceMs: 45_000 });
+    const { clock, controls } = await begin(BEAT, { periods });
+    const first = await until("the presence put at the start", () => presence(BEAT, "instance-1"));
+    expect(first.value).toMatchObject({
+      session_id: BEAT.sid,
+      instance_missing: false,
+      client_instance_id: "instance-1",
+    });
+    await until("the start's tail check", () => catchup.requestsOf("tail", BEAT).length === 1);
+    clock.advance(periods.presenceMs - 1);
+    await fence(harness, BEAT.sid, controls);
+    expect(catchup.requestsOf("tail", BEAT)).toHaveLength(1);
+    expect((await presence(BEAT, "instance-1"))?.revision).toBe(first.revision);
+    clock.advance(1);
+    await until(
+      "the second presence put",
+      async () => ((await presence(BEAT, "instance-1"))?.revision ?? 0) > first.revision
+    );
+    expect(catchup.requestsOf("tail", BEAT)).toHaveLength(1);
+    clock.advance(periods.heartbeatMs - periods.presenceMs);
+    await until("the heartbeat's tail check", () => catchup.requestsOf("tail", BEAT).length === 2);
+    expect(clock.now()).toBe(START_MS + periods.heartbeatMs);
+  });
+
+  test("a client with no instance id puts its presence under the missing key, and no id is made up for it", async () => {
+    const periods = nativePeriods();
+    const { clientInstanceId: _dropped, ...noInstance } = PRESENCE;
+    await begin(MISSING, { periods, presence: noInstance });
+    const entry = await until("the presence put", () => presence(MISSING, ""));
+    expect(entry.value).toMatchObject({ instance_missing: true, client_instance_id: "" });
+    expect(envoyPresenceKey(MISSING.sid, "")).toBe(`${MISSING.sid}._`);
+  });
+
+  test("a catch-up answer counts as lost only once R has passed, and the next attempt goes from the durable cursor under a new id; an unavailable read is sent again after its interval, from the durable cursor under a new id", async () => {
+    const answerWaitMs = nativePeriods().catchupAnswerWaitMs;
+    const periods = nativePeriods({ heartbeatMs: 2 * answerWaitMs, presenceMs: 2 * answerWaitMs });
+    const copy = await storeCopy(cluster, harness, ANSWER, { label: "read" });
+    catchup.dropAnswer("catchup");
+    const { clock, host, controls } = await begin(ANSWER, { periods });
+    await until("the copy handled", () => shown(host, ANSWER.sid).length === 1);
+    await until(
+      "the copy's position",
+      async () => (await readPosition(harness, ANSWER))?.position.mailbox_seq === copy.seq
+    );
+    expect(catchup.requestsOf("catchup", ANSWER)).toHaveLength(1);
+    clock.advance(answerWaitMs - 1);
+    await fence(harness, ANSWER.sid, controls);
+    expect(catchup.requestsOf("catchup", ANSWER)).toHaveLength(1);
+    catchup.refuse("catchup", { code: "unavailable", retry_after_ms: 1_000 });
+    clock.advance(1);
+    await until("the next attempt", () => catchup.requestsOf("catchup", ANSWER).length === 2);
+    const [lost, next] = catchup.requestsOf("catchup", ANSWER).map((record) => record.request);
+    expect(next?.request_id).not.toBe(lost?.request_id);
+    expect(next).toMatchObject({ mailbox_seq: copy.seq });
+    clock.advance(999);
+    await fence(harness, ANSWER.sid, controls);
+    expect(catchup.requestsOf("catchup", ANSWER)).toHaveLength(2);
+    clock.advance(1);
+    await until(
+      "the attempt after the interval",
+      () => catchup.requestsOf("catchup", ANSWER).length === 3
+    );
+    const third = catchup.requestsOf("catchup", ANSWER)[2]?.request;
+    expect(third).toMatchObject({ mailbox_seq: copy.seq });
+    expect([lost?.request_id, next?.request_id]).not.toContain(third?.request_id);
+    expect(shown(host, ANSWER.sid)).toEqual([copy.digest]);
+  });
+
+  test("an answer naming an ended attempt's request id changes nothing, on that attempt's own reply or on the pending attempt's, and the first answer of the expected type naming the pending attempt's id ends it", async () => {
+    const answerWaitMs = nativePeriods().catchupAnswerWaitMs;
+    // No heartbeat or presence put falls due while the row moves the clock by R three times.
+    const periods = nativePeriods({
+      heartbeatMs: 10 * answerWaitMs,
+      presenceMs: 10 * answerWaitMs,
+    });
+    const copy = await storeCopy(cluster, harness, LATE, { label: "late" });
+    // The first attempt's answer is held on its way, and the stand-in serves a later read meanwhile.
+    catchup.delay("catchup");
+    const { clock, host, session, controls } = await begin(LATE, { periods });
+    await until("the copy handled", () => shown(host, LATE.sid).length === 1);
+    // The first read's frames brought the copy and the registration's marker after it.
+    await positionWhen(harness, LATE, "the marker passed", (p) => p.read_seq > copy.seq);
+    const [first] = catchup.requestsOf("catchup", LATE).map((record) => record.request);
+    // A responder ahead of the stand-in answers the next attempt with an answer of the expected
+    // type that names the first attempt's id. The export takes one answer for each request, so
+    // the next attempt gets that answer alone, and the stand-in's own, held, never reaches it.
+    const identity = await cluster.mailboxStreamId();
+    let forged = false;
+    const responder = harness.subscribe(sessionServiceSubject("catchup", LATE.sid, LATE.ctx), {
+      callback: (error, message) => {
+        if (error !== null || forged || first === undefined) return;
+        const answer = encodeCatchup("CatchupCatchupAnswer", {
+          request_id: first.request_id,
+          result: {
+            mailbox_stream_id: identity,
+            tail_seq: copy.seq,
+            tail_at: formatNatsTimeStamp(BigInt(catchupNow) * 1_000_000n),
+            last_frame_seq: copy.seq,
+            gap: null,
+            bound_ended: false,
+          },
+        });
+        message.respond(answer);
+        forged = true;
+      },
+    });
+    await settled("the responder's subscription", harness.flush());
+    catchup.hold("catchup");
+    clock.advance(answerWaitMs);
+    await until("the next attempt", () => catchup.requestsOf("catchup", LATE).length === 2);
+    await until(
+      "the answer naming the first attempt dropped",
+      () => session.counters().inbox.wrong_request_id === 1
+    );
+    responder.unsubscribe();
+    // The next attempt read the registration's marker again, a repeat behind the position.
+    await positionWhen(harness, LATE, "the marker's repeat", (p) => p.repeats === 1);
+    const position = await readPosition(harness, LATE);
+    const unpending = session.counters().inbox.no_pending_request;
+    // The first attempt's own answer reaches its reply, on which no request waits any more.
+    catchup.release("catchup");
+    await until(
+      "the first attempt's late answer dropped",
+      () => session.counters().inbox.no_pending_request === unpending + 1
+    );
+    await fence(harness, LATE.sid, controls);
+    expect(catchup.requestsOf("catchup", LATE)).toHaveLength(2);
+    expect(shown(host, LATE.sid)).toEqual([copy.digest]);
+    expect(await readPosition(harness, LATE)).toEqual(position);
+    // Neither answer ended the pending attempt: it counts as lost only once R has passed.
+    clock.advance(answerWaitMs - 1);
+    await fence(harness, LATE.sid, controls);
+    expect(catchup.requestsOf("catchup", LATE)).toHaveLength(2);
+    clock.advance(1);
+    await until("the third attempt", () => catchup.requestsOf("catchup", LATE).length === 3);
+    const [, second, third] = catchup.requestsOf("catchup", LATE).map((record) => record.request);
+    expect(new Set([first, second, third].map((request) => request?.request_id)).size).toBe(3);
+    expect(second).toMatchObject({ mailbox_seq: position?.position.mailbox_seq });
+    expect(third).toMatchObject({ mailbox_seq: position?.position.mailbox_seq });
+    // The third attempt is answered once: that answer ends it, and R on no attempt follows.
+    await requestsAnswered(clock, periods);
+    clock.advance(answerWaitMs);
+    await fence(harness, LATE.sid, controls);
+    expect(catchup.requestsOf("catchup", LATE)).toHaveLength(3);
+    expect(shown(host, LATE.sid)).toEqual([copy.digest]);
+  });
+
+  test("an attempt whose frame chain breaks ends there: the next goes from the durable cursor under a new id, and the broken attempt's answer, arriving after it, changes nothing", async () => {
+    const periods = nativePeriods();
+    const { clock, host, session, controls } = await begin(BROKEN, { periods });
+    await until("the first read", () => catchup.requestsOf("catchup", BROKEN).length === 1);
+    await requestsAnswered(clock, periods);
+    const before = await positionWhen(harness, BROKEN, "the activation", (p) => p.read_seq > 0);
+    // Two copies whose republish is lost, so that only a read brings them.
+    const jsm = await jetstreamManager(harness, { checkAPI: false });
+    const { republish } = (await jsm.streams.info(ENVOY_MAILBOXES_STREAM)).config;
+    await jsm.streams.update(ENVOY_MAILBOXES_STREAM, { republish: undefined });
+    const stored: StoredCopy[] = [];
+    try {
+      stored.push(await storeCopy(cluster, harness, BROKEN, { label: "first" }));
+      stored.push(await storeCopy(cluster, harness, BROKEN, { label: "second" }));
+    } finally {
+      await jsm.streams.update(ENVOY_MAILBOXES_STREAM, { republish });
+    }
+    // The heartbeat's read leaves out its first frame, so its next frame breaks the chain; its
+    // answer is held on its way while the stand-in serves the next read.
+    catchup.dropFrame(0);
+    catchup.delay("catchup");
+    clock.advance(periods.heartbeatMs);
+    await until("both copies handled", () => shown(host, BROKEN.sid).length === 2);
+    expect(shown(host, BROKEN.sid)).toEqual(stored.map((copy) => copy.digest));
+    const reads = catchup.requestsOf("catchup", BROKEN).map((record) => record.request);
+    expect(reads).toHaveLength(3);
+    const [, broken, next] = reads;
+    expect(session.counters().frames.broken_chain).toBe(1);
+    expect(next?.request_id).not.toBe(broken?.request_id);
+    expect(broken).toMatchObject({ mailbox_seq: before.mailbox_seq });
+    expect(next).toMatchObject({ mailbox_seq: before.mailbox_seq });
+    // The next attempt is answered and every write is made: only the broken attempt's wait is on
+    // the clock.
+    await until(
+      "the next attempt answered",
+      () =>
+        clock.pending().filter((timer) => timer.ms === periods.catchupAnswerWaitMs).length === 1 &&
+        !clock.pending().some((timer) => timer.ms === periods.requestTimeoutMs)
+    );
+    const last = stored[1]?.seq;
+    await positionWhen(
+      harness,
+      BROKEN,
+      "the second copy's position",
+      (p) => p.mailbox_seq === last
+    );
+    const counters = session.counters();
+    const position = await readPosition(harness, BROKEN);
+    // The broken attempt's answer reaches its reply, which waits until R: once it is taken, no
+    // request waits on the clock.
+    catchup.release("catchup");
+    await requestsAnswered(clock, periods);
+    await fence(harness, BROKEN.sid, controls);
+    expect(session.counters()).toEqual(counters);
+    expect(await readPosition(harness, BROKEN)).toEqual(position);
+    expect(catchup.requestsOf("catchup", BROKEN)).toHaveLength(3);
+    expect(shown(host, BROKEN.sid)).toEqual(stored.map((copy) => copy.digest));
+  });
+
+  test("on a reconnect the session confirms its subscriptions and asks a new tail answer at once, with no move of its clock, and dials with the periods' redial wait and the context inbox", async () => {
+    const periods = nativePeriods({ reconnectMs: 250 });
+    const urls = cluster.urls;
+    // A cut connection, through a proxy to server 0, from which nats.js redials server 1.
+    const proxy = await startStallProxy((urls[0] as string).replace(/^nats:\/\//, ""));
+    const dialed: ConnectionOptions[] = [];
+    const { clock, host } = await begin(RECONNECT, {
+      periods,
+      servers: [proxy.url, urls[1] as string],
+      connect: (options) => {
+        dialed.push(options);
+        return connect(options);
+      },
+    });
+    expect(dialed[0]).toMatchObject({
+      reconnectTimeWait: periods.reconnectMs,
+      inboxPrefix: sessionReplyPrefix(RECONNECT.sid, RECONNECT.ctx),
+    });
+    const before = await storeCopy(cluster, harness, RECONNECT, { label: "before" });
+    await until("the first copy handled", () => shown(host, RECONNECT.sid).length === 1);
+    // The cut comes once no request is out: an answer the cut loses (the first copy's position
+    // write, say) is waited for on the injected clock, which this row never moves, and the host
+    // gets its next copy only after that write.
+    await requestsAnswered(clock, periods);
+    const tails = catchup.requestsOf("tail", RECONNECT).length;
+    await proxy.close();
+    await until(
+      "the tail check after the reconnect",
+      () => catchup.requestsOf("tail", RECONNECT).length === tails + 1
+    );
+    const after = await storeCopy(cluster, harness, RECONNECT, { label: "after" });
+    await until(
+      "the copy after the reconnect handled",
+      () => shown(host, RECONNECT.sid).length === 2
+    );
+    expect(shown(host, RECONNECT.sid)).toEqual([before.digest, after.digest]);
+    expect(clock.now()).toBe(START_MS);
+    // The recovery ran on the connection's own events, the injected clock never moved, and no
+    // module of the library arms a timer of its own (native-clock.test.ts reads their sources).
+  });
+
+  // The watermark on the injected clock: a fully accounted read sets accounted_seq to its tail and
+  // accounted_at to the time the catch-up service returned, in a write of its own whose outcome is
+  // accounted, and two fully accounted reads within an hour write it once. accounted_at is the
+  // catch-up service's clock, never the host's.
+  test("a fully accounted read writes its tail and the time the catch-up service returned as the watermark, outcome accounted, keeping the position and the source; a second within an hour of the injected clock writes none, and one an hour on writes it again", async () => {
+    const periods = nativePeriods();
+    const at = (ms: number) => formatNatsTimeStamp(BigInt(ms) * 1_000_000n);
+    const copy = await storeCopy(cluster, harness, WATERMARK, { label: "first" });
+    const watch = await watchPosition(harness, WATERMARK);
+    try {
+      const { clock } = await begin(WATERMARK, { periods });
+      // The read that activates the context accounts through its registration marker, which the
+      // stand-in stored after the copy.
+      const jsm = await jetstreamManager(harness, { checkAPI: false });
+      const marker = await until("the registration marker", async () => {
+        const last = await jsm.streams
+          .getMessage(ENVOY_MAILBOXES_STREAM, {
+            last_by_subj: sessionMailboxSubject(WATERMARK.sid, WATERMARK.ctx),
+          })
+          .catch(() => null);
+        return last !== null && last.seq > copy.seq ? last.seq : undefined;
+      });
+      const handled = await until("the copy's write", () =>
+        watch.writes.find((write) => write.mailbox_seq === copy.seq)
+      );
+      // The copy's write holds the registration answer's watermark, below the marker; the read's
+      // own watermark comes in a write of its own after it.
+      expect(handled.outcome).toBe("handled");
+      expect(handled.accounted_seq).toBeLessThan(marker);
+      const first = await until("the read's watermark", () =>
+        watch.writes.find((write) => write.accounted_seq >= marker)
+      );
+      expect(first).toMatchObject({
+        outcome: "accounted",
+        mailbox_seq: copy.seq,
+        source_stream_id: SOURCE_STREAM,
+        source_seq: 1,
+      });
+      // The catch-up service's own clock, not the injected one the session and its host read.
+      expect(first.accounted_at).toBe(at(catchupNow));
+      // The stream's tail moves; the heartbeat's read accounts for it within the hour and writes
+      // no watermark, so the next copy's write still holds the first read's.
+      await requestsAnswered(clock, periods);
+      const filler = await storeCopy(cluster, harness, FILLER, { label: "tail" });
+      const reads = catchup.requestsOf("catchup", WATERMARK).length;
+      clock.advance(periods.heartbeatMs);
+      await until(
+        "the heartbeat's read",
+        () => catchup.requestsOf("catchup", WATERMARK).length === reads + 1
+      );
+      await requestsAnswered(clock, periods);
+      const second = await storeCopy(cluster, harness, WATERMARK, { label: "second" });
+      const within = await until("the second copy's write", () =>
+        watch.writes.find((write) => write.mailbox_seq === second.seq)
+      );
+      expect(within).toMatchObject({
+        outcome: "handled",
+        accounted_seq: first.accounted_seq,
+        accounted_at: first.accounted_at,
+      });
+      expect(within.accounted_seq).toBeLessThan(filler.seq);
+      // An hour on, a fully accounted read writes the watermark again, by itself, at the catch-up
+      // service's time then.
+      await requestsAnswered(clock, periods);
+      catchupNow += HOUR_MS;
+      const before = catchup.requestsOf("catchup", WATERMARK).length;
+      clock.advance(periods.watermarkMinIntervalMs);
+      await until(
+        "the read an hour on",
+        () => catchup.requestsOf("catchup", WATERMARK).length > before
+      );
+      const moved = await until("the watermark an hour on", () =>
+        watch.writes.find((write) => write.accounted_seq >= second.seq)
+      );
+      expect(moved).toEqual({
+        ...watch.writes[watch.writes.indexOf(moved) - 1],
+        accounted_seq: moved.accounted_seq,
+        accounted_at: moved.accounted_at,
+        outcome: "accounted",
+      });
+      expect(moved).toMatchObject({ mailbox_seq: second.seq, source_seq: 1 });
+      expect(moved.accounted_at).toBe(at(catchupNow));
+    } finally {
+      watch.stop();
+    }
+  });
+
+  test("a read that returns no copy above the watermark reports the gap its answer carries, first_seq L + 1, and moves no mailbox_seq", async () => {
+    const periods = nativePeriods();
+    const copy = await storeCopy(cluster, harness, GAP, { label: "first" });
+    const { clock, host } = await begin(GAP, { periods });
+    await until(
+      "the copy's position",
+      async () => (await readPosition(harness, GAP))?.position.mailbox_seq === copy.seq
+    );
+    await storeCopy(cluster, harness, FILLER, { label: "tail" });
+    const { tail } = await mailboxesState(await jetstreamManager(harness, { checkAPI: false }));
+    catchup.answerGap({ kind: "retention", first_seq: BigInt(tail + 1) });
+    clock.advance(periods.heartbeatMs);
+    const gap = await until("the answer's gap shown", () =>
+      host.events().find((event) => event.item === "gap" && event.step === "effect")
+    );
+    expect(gap.key).toBe(
+      `session ${sessionMailboxSubject(GAP.sid, GAP.ctx)} ${await cluster.mailboxStreamId()} retention ${tail + 1}`
+    );
+    const position = await until("the gap's position", async () => {
+      const read = await readPosition(harness, GAP);
+      return read?.position.outcome === "gap" ? read.position : undefined;
+    });
+    expect(position.mailbox_seq).toBe(copy.seq);
+  });
+});

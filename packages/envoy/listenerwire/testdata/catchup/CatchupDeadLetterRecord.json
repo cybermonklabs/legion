@@ -1,0 +1,64 @@
+{
+  "description": "A dead letter: the refused copy's identity, its recipient, why, and the notice's subject and nonce, with no copy of its payload.",
+  "type": "CatchupDeadLetterRecord",
+  "valid": [
+    {
+      "name": "a refusal told to its sender",
+      "value": "{\"protocol\":1,\"recipient_session_id\":\"ses_a\",\"recipient_context_id\":\"1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"mailbox_subject\":\"notifications.envoy.mailbox.session.ses_a.1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"mailbox_seq\":1187,\"publication_digest\":\"c50ef1026b79ad5ef6dfcca9ded953db10ce21f123057873f89fe587d47b414f\",\"origin_subject\":\"notifications.agent.INFRA.ses_a\",\"origin_project\":\"INFRA\",\"reason\":\"agent_input_refused\",\"detail\":\"project_mismatch\",\"notice_subject\":\"notifications.agent.INFRA.ses_b\",\"notice_nonce\":\"a1b2c3d4e5f60718293a4b5c6d7e8f90\"}"
+    },
+    {
+      "name": "a copy of another context of the session, of no project and no sender",
+      "value": "{\"protocol\":1,\"recipient_session_id\":\"ses_a\",\"recipient_context_id\":\"1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"mailbox_subject\":\"notifications.envoy.mailbox.session.ses_a.8aaa01a313970e40a779c7a870c1e2902703e31601ec705f748aec73211a63dd\",\"mailbox_seq\":1187,\"publication_digest\":\"c50ef1026b79ad5ef6dfcca9ded953db10ce21f123057873f89fe587d47b414f\",\"origin_subject\":\"notifications.agent.INFRA.ses_a\",\"reason\":\"host_refused\"}"
+    }
+  ],
+  "refused": [
+    {
+      "name": "not JSON",
+      "value": "{"
+    },
+    {
+      "name": "no protocol",
+      "value": "{\"recipient_session_id\":\"ses_a\",\"recipient_context_id\":\"1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"mailbox_subject\":\"notifications.envoy.mailbox.session.ses_a.1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"mailbox_seq\":1187,\"publication_digest\":\"c50ef1026b79ad5ef6dfcca9ded953db10ce21f123057873f89fe587d47b414f\",\"origin_subject\":\"notifications.agent.INFRA.ses_a\",\"origin_project\":\"INFRA\",\"reason\":\"agent_input_refused\",\"detail\":\"project_mismatch\",\"notice_subject\":\"notifications.agent.INFRA.ses_b\",\"notice_nonce\":\"a1b2c3d4e5f60718293a4b5c6d7e8f90\"}"
+    },
+    {
+      "name": "protocol 2",
+      "value": "{\"protocol\":2,\"recipient_session_id\":\"ses_a\",\"recipient_context_id\":\"1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"mailbox_subject\":\"notifications.envoy.mailbox.session.ses_a.1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"mailbox_seq\":1187,\"publication_digest\":\"c50ef1026b79ad5ef6dfcca9ded953db10ce21f123057873f89fe587d47b414f\",\"origin_subject\":\"notifications.agent.INFRA.ses_a\",\"origin_project\":\"INFRA\",\"reason\":\"agent_input_refused\",\"detail\":\"project_mismatch\",\"notice_subject\":\"notifications.agent.INFRA.ses_b\",\"notice_nonce\":\"a1b2c3d4e5f60718293a4b5c6d7e8f90\"}"
+    },
+    {
+      "name": "protocol \"1\"",
+      "value": "{\"protocol\":\"1\",\"recipient_session_id\":\"ses_a\",\"recipient_context_id\":\"1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"mailbox_subject\":\"notifications.envoy.mailbox.session.ses_a.1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"mailbox_seq\":1187,\"publication_digest\":\"c50ef1026b79ad5ef6dfcca9ded953db10ce21f123057873f89fe587d47b414f\",\"origin_subject\":\"notifications.agent.INFRA.ses_a\",\"origin_project\":\"INFRA\",\"reason\":\"agent_input_refused\",\"detail\":\"project_mismatch\",\"notice_subject\":\"notifications.agent.INFRA.ses_b\",\"notice_nonce\":\"a1b2c3d4e5f60718293a4b5c6d7e8f90\"}"
+    },
+    {
+      "name": "a field the decoder does not know",
+      "value": "{\"protocol\":1,\"recipient_session_id\":\"ses_a\",\"recipient_context_id\":\"1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"mailbox_subject\":\"notifications.envoy.mailbox.session.ses_a.1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"mailbox_seq\":1187,\"publication_digest\":\"c50ef1026b79ad5ef6dfcca9ded953db10ce21f123057873f89fe587d47b414f\",\"origin_subject\":\"notifications.agent.INFRA.ses_a\",\"origin_project\":\"INFRA\",\"reason\":\"agent_input_refused\",\"detail\":\"project_mismatch\",\"notice_subject\":\"notifications.agent.INFRA.ses_b\",\"notice_nonce\":\"a1b2c3d4e5f60718293a4b5c6d7e8f90\",\"later\":1}"
+    },
+    {
+      "name": "a notice subject with no nonce",
+      "value": "{\"protocol\":1,\"recipient_session_id\":\"ses_a\",\"recipient_context_id\":\"1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"mailbox_subject\":\"notifications.envoy.mailbox.session.ses_a.1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"mailbox_seq\":1187,\"publication_digest\":\"c50ef1026b79ad5ef6dfcca9ded953db10ce21f123057873f89fe587d47b414f\",\"origin_subject\":\"notifications.agent.INFRA.ses_a\",\"origin_project\":\"INFRA\",\"reason\":\"agent_input_refused\",\"detail\":\"project_mismatch\",\"notice_subject\":\"notifications.agent.INFRA.ses_b\"}"
+    },
+    {
+      "name": "a nonce with no notice subject",
+      "value": "{\"protocol\":1,\"recipient_session_id\":\"ses_a\",\"recipient_context_id\":\"1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"mailbox_subject\":\"notifications.envoy.mailbox.session.ses_a.1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"mailbox_seq\":1187,\"publication_digest\":\"c50ef1026b79ad5ef6dfcca9ded953db10ce21f123057873f89fe587d47b414f\",\"origin_subject\":\"notifications.agent.INFRA.ses_a\",\"origin_project\":\"INFRA\",\"reason\":\"agent_input_refused\",\"detail\":\"project_mismatch\",\"notice_nonce\":\"a1b2c3d4e5f60718293a4b5c6d7e8f90\"}"
+    },
+    {
+      "name": "a mailbox of another session",
+      "value": "{\"protocol\":1,\"recipient_session_id\":\"ses_a\",\"recipient_context_id\":\"1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"mailbox_subject\":\"notifications.envoy.mailbox.session.ses_b.1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"mailbox_seq\":1187,\"publication_digest\":\"c50ef1026b79ad5ef6dfcca9ded953db10ce21f123057873f89fe587d47b414f\",\"origin_subject\":\"notifications.agent.INFRA.ses_a\",\"origin_project\":\"INFRA\",\"reason\":\"agent_input_refused\",\"detail\":\"project_mismatch\",\"notice_subject\":\"notifications.agent.INFRA.ses_b\",\"notice_nonce\":\"a1b2c3d4e5f60718293a4b5c6d7e8f90\"}"
+    },
+    {
+      "name": "a role mailbox",
+      "value": "{\"protocol\":1,\"recipient_session_id\":\"ses_a\",\"recipient_context_id\":\"1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"mailbox_subject\":\"notifications.envoy.mailbox.role.INFRA.controller\",\"mailbox_seq\":1187,\"publication_digest\":\"c50ef1026b79ad5ef6dfcca9ded953db10ce21f123057873f89fe587d47b414f\",\"origin_subject\":\"notifications.agent.INFRA.ses_a\",\"origin_project\":\"INFRA\",\"reason\":\"agent_input_refused\",\"detail\":\"project_mismatch\",\"notice_subject\":\"notifications.agent.INFRA.ses_b\",\"notice_nonce\":\"a1b2c3d4e5f60718293a4b5c6d7e8f90\"}"
+    },
+    {
+      "name": "a digest in upper case",
+      "value": "{\"protocol\":1,\"recipient_session_id\":\"ses_a\",\"recipient_context_id\":\"1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"mailbox_subject\":\"notifications.envoy.mailbox.session.ses_a.1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"mailbox_seq\":1187,\"publication_digest\":\"C50EF1026B79AD5EF6DFCCA9DED953DB10CE21F123057873F89FE587D47B414F\",\"origin_subject\":\"notifications.agent.INFRA.ses_a\",\"origin_project\":\"INFRA\",\"reason\":\"agent_input_refused\",\"detail\":\"project_mismatch\",\"notice_subject\":\"notifications.agent.INFRA.ses_b\",\"notice_nonce\":\"a1b2c3d4e5f60718293a4b5c6d7e8f90\"}"
+    },
+    {
+      "name": "the project-less token as a project",
+      "value": "{\"protocol\":1,\"recipient_session_id\":\"ses_a\",\"recipient_context_id\":\"1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"mailbox_subject\":\"notifications.envoy.mailbox.session.ses_a.1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"mailbox_seq\":1187,\"publication_digest\":\"c50ef1026b79ad5ef6dfcca9ded953db10ce21f123057873f89fe587d47b414f\",\"origin_subject\":\"notifications.agent.INFRA.ses_a\",\"origin_project\":\"_\",\"reason\":\"agent_input_refused\",\"detail\":\"project_mismatch\",\"notice_subject\":\"notifications.agent.INFRA.ses_b\",\"notice_nonce\":\"a1b2c3d4e5f60718293a4b5c6d7e8f90\"}"
+    },
+    {
+      "name": "a nonce of 31 characters",
+      "value": "{\"protocol\":1,\"recipient_session_id\":\"ses_a\",\"recipient_context_id\":\"1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"mailbox_subject\":\"notifications.envoy.mailbox.session.ses_a.1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"mailbox_seq\":1187,\"publication_digest\":\"c50ef1026b79ad5ef6dfcca9ded953db10ce21f123057873f89fe587d47b414f\",\"origin_subject\":\"notifications.agent.INFRA.ses_a\",\"origin_project\":\"INFRA\",\"reason\":\"agent_input_refused\",\"detail\":\"project_mismatch\",\"notice_subject\":\"notifications.agent.INFRA.ses_b\",\"notice_nonce\":\"1b2c3d4e5f60718293a4b5c6d7e8f90\"}"
+    }
+  ]
+}

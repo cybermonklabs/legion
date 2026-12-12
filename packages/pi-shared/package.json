@@ -184,6 +184,7 @@
     "@legion/contracts": "workspace:*",
     "@legion/envoy-client": "workspace:*",
     "@legion/test-fixtures": "workspace:*",
+    "@nats-io/nats-core": "3.5.0",
     "@oh-my-pi/pi-tui": "^18.1.15",
     "@oh-my-pi/pi-utils": "^18.1.15",
     "@types/bun": "latest",

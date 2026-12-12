@@ -802,8 +802,9 @@ bundles,
 `dist/envoy-channel.js`, `dist/session-hook.js`, `dist/session-title-hook.js` and
 `dist/dispatch.js` (the `dispatch` command, built from `@legion/envoy-client`'s
 `bin/dispatch.ts`), with every dependency inlined (`@legion/contracts`,
-`@legion/envoy-client`, `@modelcontextprotocol/sdk`, `nats`, `zod` and theirs; the package version
-is inlined from `package.json`, so the MCP server reports `package.json`'s version, which
+`@legion/envoy-client`, `@modelcontextprotocol/sdk`, `@nats-io/nats-core`,
+`@nats-io/transport-node`, `zod` and theirs; the package version is inlined from `package.json`,
+so the MCP server reports `package.json`'s version, which
 `.omp-plugin/plugin.json` repeats). `dist/THIRD_PARTY_NOTICES` beside them carries the license of
 every third-party package they inline, written from Bun's metafile by
 `scripts/third-party-notices.ts` at the repository root.
