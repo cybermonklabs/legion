@@ -7,6 +7,7 @@ import { askProject } from "../features/inbox/list-row";
 import { routeItem } from "../features/refs/block-reference";
 import { buildDispatchReference, parseNodeReference } from "../features/refs/routes";
 import { issueProject } from "../lib/issue-key";
+import { issueDetailKeys } from "./issue-cache";
 import {
   agentMessagesQuery,
   architectureSourcesQuery,
@@ -207,12 +208,25 @@ function contentTargets(
   ];
 }
 
+/** The shared live-count detail target and both issue pages' detail entries for `key`. Sub-reads
+ *  such as `["issue", key, "references"]` and `["issue", key, "coverage"]` stay untouched. */
+function issueDetailTargets(key: string): RefreshTarget[] {
+  return [{ exact: true, queryKey: ["issue", key] }, { queryKey: ["issue", key, "page"] }];
+}
+
 /** The ids of `issue`'s documents the cache holds, from each read that lists them: its summary,
- *  its details and its documents list. A document none of these lists is not known here. */
+ *  its details (shared and page entries) and its documents list. A document none of these lists
+ *  is not known here. */
 function cachedIssueDocumentIds(issue: string, client: QueryClient | undefined): string[] {
+  const detailArtifacts =
+    client === undefined
+      ? []
+      : issueDetailKeys(issue).flatMap(
+          (queryKey) => client.getQueryData<IssueDetails>(queryKey)?.artifacts ?? []
+        );
   return [
     ...(client?.getQueryData<IssueReferenceSummary>(["issue-summary", issue])?.documents ?? []),
-    ...(client?.getQueryData<IssueDetails>(["issue", issue])?.artifacts ?? []),
+    ...detailArtifacts,
     ...(client?.getQueryData<Artifact[]>(["artifacts", issue]) ?? []),
   ].map((document) => document.id);
 }
@@ -993,7 +1007,7 @@ function issueWriteTargets(
     targets.push(...(moved("parent") ? [EVERY_ISSUE_MAP] : issueMapTargets(ancestors, key)));
   } else {
     for (const ancestor of ancestors) {
-      targets.push({ exact: true, queryKey: ["issue", ancestor] });
+      targets.push(...issueDetailTargets(ancestor));
     }
     targets.push(...issueMapTargets(ancestors, key));
   }
@@ -1625,8 +1639,9 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   const project = event.project;
   const issueReference = buildDispatchReference({ key, kind: "issue" });
   const targets: RefreshTarget[] = [
-    // The issue's own detail; a read under it (`["issue", key, "references"]`) has its own rule.
-    { exact: true, queryKey: ["issue", key] },
+    // The issue's own detail (shared and page entries); reads under it such as `references` have
+    // their own rules.
+    ...issueDetailTargets(key),
     { queryKey: ["events", key] },
     // Every event an issue owns moves its `last_seq`, which a project list's unread dot reads.
     { queryKey: project === undefined ? ["issues", "project"] : ["issues", "project", project] },
@@ -1997,7 +2012,7 @@ function changedReferenceTargets(event: DispatchEvent): RefreshTarget[] {
   for (const target of changedReferences(event)) {
     if (target.kind === "issue") {
       targets.push(
-        { exact: true, queryKey: ["issue", target.id] },
+        ...issueDetailTargets(target.id),
         { exact: true, queryKey: ["issue", target.id, "references"] },
         referencePanel(buildDispatchReference({ key: target.id, kind: "issue" }))
       );

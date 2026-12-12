@@ -398,17 +398,19 @@ func buildShotCorpus(t *testing.T, handler http.Handler) shotCorpus {
 // shotLiveViews is the view this test subscribes for each live view kind the list names, over
 // its pipeline fixture, in the shape the shot pages send it: the Delivery page's timeline and
 // measures over the custom window its URL names and no facet, the Pipeline page pinned to an at,
-// the event feed every page of the shell subscribes, from its start, and the Legion state of
-// issue, which an issue's Dashboard tab subscribes (packages/dispatch/web/src/api/legion-issue.ts).
+// the event feed every page of the shell subscribes, from its start, the Legion state of issue,
+// which an issue's Dashboard tab subscribes (packages/dispatch/web/src/api/legion-issue.ts), and
+// issue's backlink count, which both issue pages subscribe (packages/dispatch/web/src/api/live-socket.ts).
 func shotLiveViews(issue string) map[string]LiveView {
 	from, to := pipelineFixtureTime(26, 0, 0), pipelineFixtureTime(33, 0, 0)
 	at := pipelineFixtureTime(32, 12, 0)
 	return map[string]LiveView{
-		deliveryLiveTimeline: {DeliveryLiveView: timelineRange(from, to, "")},
-		deliveryLiveMeasures: {DeliveryLiveView: measuresRange(from, to, "")},
-		deliveryLivePipeline: {DeliveryLiveView: livePipelineView(&at)},
-		legionIssueView:      {DeliveryLiveView: DeliveryLiveView{Kind: legionIssueView, Issue: issueMember(issue)}},
-		liveEventsView:       eventsView(),
+		deliveryLiveTimeline:  {DeliveryLiveView: timelineRange(from, to, "")},
+		deliveryLiveMeasures:  {DeliveryLiveView: measuresRange(from, to, "")},
+		deliveryLivePipeline:  {DeliveryLiveView: livePipelineView(&at)},
+		legionIssueView:       {DeliveryLiveView: DeliveryLiveView{Kind: legionIssueView, Issue: issueMember(issue)}},
+		liveBacklinkCountView: {DeliveryLiveView: DeliveryLiveView{Kind: liveBacklinkCountView, Issue: issueMember(issue)}},
+		liveEventsView:        eventsView(),
 	}
 }
 
@@ -432,9 +434,10 @@ func shotAuthReads(served *server, cookies identity.CookieIdentity, cookie *http
 }
 
 // liveAnswer reads client's frames until sub's first answer - a delivery view's snapshot, the event
-// feed's start - and fails on a refusal of sub. Each frame is waited for until the test binary's
-// deadline less testwait's margin (socketClient.next), so an answer a loaded machine sends late is
-// still read, and one that never comes fails the test by name.
+// feed's start, a backlink_count view's first frame - and fails on a refusal of sub. Each frame is
+// waited for until the test binary's deadline less testwait's margin (socketClient.next), so an
+// answer a loaded machine sends late is still read, and one that never comes fails the test by
+// name.
 func liveAnswer(t *testing.T, client *socketClient, sub string) {
 	t.Helper()
 	for {
@@ -444,6 +447,10 @@ func liveAnswer(t *testing.T, client *socketClient, sub string) {
 				return
 			}
 		case LiveEventsStart:
+			if frame.Sub == sub {
+				return
+			}
+		case LiveBacklinkCount:
 			if frame.Sub == sub {
 				return
 			}

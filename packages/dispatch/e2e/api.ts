@@ -424,6 +424,16 @@ export function getIssue(key: string, options: ApiOptions = {}) {
   return get("/api/v1/issues/{key}", { params: { key } }, options);
 }
 
+/** `GET /api/v1/issues/{key}?referenced_by_count=stored`: the issue read in the new page's form,
+ *  whose `referenced_by_count` is the count the worker stored, or null before its first count. */
+export function getIssueStoredCount(key: string, options: ApiOptions = {}) {
+  return get(
+    "/api/v1/issues/{key}",
+    { params: { key }, query: { referenced_by_count: "stored" } },
+    options
+  );
+}
+
 /** `GET /api/v1/issues/{key}/decisions`: the issue's Decisions read, whose `entries` are its
  *  decision nodes - each `decision` block, and each ask of the issue with its answer state - as
  *  the Decisions tab reads them. */
@@ -763,10 +773,25 @@ async function postFile<P extends PathsOf<"post">>(
   return (await response.json()) as Result<P, "post">;
 }
 
+/** The answer of an upload to an issue, `POST /api/v1/issues/{key}/artifacts`: the artifact it
+ *  stored and the version it wrote, whether `uploadIssueFile` or the page sent it. */
+export type IssueUpload = Result<"/api/v1/issues/{key}/artifacts", "post">;
+
 /** Uploads bytes as an issue artifact through the multipart form the file picker posts. The JSON
  *  body `createIssueArtifact` sends carries text only, so an image can only be seeded this way. */
 export function uploadIssueFile(issue: string, input: FileUpload, login = "alice") {
   return postFile("/api/v1/issues/{key}/artifacts", { key: issue }, input, login);
+}
+
+/**
+ * Removes the artifact `id` of an issue, one the test itself made - a document it wrote in, or a
+ * file or picture it uploaded - through the removal `DELETE /api/v1/artifacts/{id}` runs, without
+ * its untouched checks: the artifact goes whole, its graph node is stated gone, and the issue
+ * appends `artifact.removed`. Test-only endpoint (mounted when DISPATCH_TEST_HOOKS=1, see
+ * run-server.sh), called as a person: the removal needs the person scope.
+ */
+export function removeTestArtifact(id: string, options: ApiOptions = {}) {
+  return post("/api/v1/artifacts/{id}/_test/remove", { params: { id } }, options);
 }
 
 /** Uploads bytes to an agent session's conversation through the multipart form a paste on the
@@ -1489,6 +1514,27 @@ export function slowWrites(
   options: ApiOptions = {}
 ) {
   return post("/api/v1/writes/_test/slow", { body: { delay_ms: delayMs, method, path } }, options);
+}
+
+/**
+ * Marks the one match of `quote` in document `artifactID` as an insert suggestion `markId` of the
+ * caller's, as a browser's editor in suggestion mode marks the words it typed; a comment then
+ * anchors on it with `anchor: { artifact, mark_id }`. Dispatch's web turns no suggestion mode on,
+ * and only an insert's reject takes its words out of the document. Test-only endpoint (mounted
+ * when DISPATCH_TEST_HOOKS=1, see run-server.sh), called as a person: the mark's `by` is the
+ * signed-in login.
+ */
+export function markInsertSuggestion(
+  artifactID: string,
+  markId: string,
+  quote: string,
+  options: ApiOptions = {}
+) {
+  return post(
+    "/api/v1/artifacts/{id}/_test/suggestion-mark",
+    { body: { mark_id: markId, quote }, params: { id: artifactID } },
+    options
+  );
 }
 
 /**

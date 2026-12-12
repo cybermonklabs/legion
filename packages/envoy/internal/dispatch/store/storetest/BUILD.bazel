@@ -16,6 +16,7 @@ go_library(
         "machine_login_revocations.go",
         "migration_deadline.go",
         "plans.go",
+        "postgres_command.go",
         "question_map_revisions.go",
         "rollback.go",
         "second.go",
@@ -77,6 +78,7 @@ go_test(
         "jit_test.go",
         "past_end_test.go",
         "pool_hold_test.go",
+        "postgres_command_test.go",
         "sent_test.go",
         "server_template_children_test.go",
         "server_template_rows_test.go",
@@ -97,7 +99,11 @@ go_test(
         "xidwindow_tracepages_linux_test.go",
     ],
     # server_template_test.go digests every file under ../migrations, the store's.
-    data = ["//packages/envoy/internal/dispatch/store:files_migrations_any"],  # keep
+    # postgres_command_test.go reads the shared Postgres URL corpus.
+    data = [
+        "//packages/envoy/internal/dispatch/store:files_migrations_any",
+        "//packages/envoy/scripts:fixtures/pg-url.json",
+    ],  # keep
     embed = [":storetest"],
     # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
     # input of the test's action holds that server's state, so no pass of it is reused.

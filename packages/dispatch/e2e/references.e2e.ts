@@ -16,6 +16,7 @@ import {
 import { documentEditor } from "./editor";
 import { askCard, inboxList } from "./inbox-pane";
 import { openIssueDetails } from "./issue-details";
+import { untilCountSettled } from "./live-socket-watch";
 import { sql } from "./psql";
 import { expectIssueReference } from "./reference-surfaces";
 import { expect, test } from "./test";
@@ -370,9 +371,13 @@ test("an issue header's count follows an ask whose question cites it @phone", as
   await createProject({ key: "OPS", name: "Operations" });
   const target = await createIssue({ project: "CORE", title: "Cited by a question" });
   const source = await createIssue({ project: "OPS", title: "Asking issue" });
+  // Today's header draws the issue's stored count, or the live one before the worker has stored
+  // any: the row reads its numbers from a count already stored, so none lands during the load.
+  await untilCountSettled(target.key);
 
-  // Both counts arrive over the event feed, whose refetch is held to one per second
-  // (`MIN_REFETCH_INTERVAL_MS`): a page timer the page's own clock fires.
+  // A `backlink_count` frame tells the page of each new count once the worker has stored it, and
+  // the page reads the issue again on that frame. The event feed reads the issue again too, held
+  // to one refetch per second (`MIN_REFETCH_INTERVAL_MS`): a page timer the page's own clock fires.
   await page.clock.install();
   await page.goto(`/issues/${target.key}`);
   const header = page.getByTestId("issue-header");
@@ -409,6 +414,10 @@ test("an issue's backlinks skip an edge of a node kind this build does not know"
   await sql(
     `insert into refs (from_kind, from_id, to_kind, to_id) values ('future', 'x#y', 'issue', '${target.key}')`
   );
+  // Today's header draws the issue's stored count, or the live one before the worker has stored
+  // any: the row reads its number from a count stored after the unknown edge, so none lands
+  // during the load.
+  await untilCountSettled(target.key);
 
   await page.goto(`/issues/${target.key}`);
   // What references the issue is a row of the header's Details (dispatch://INFRA-5200).

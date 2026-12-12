@@ -207,7 +207,8 @@ func (startup *startupState) configureRuntime() {
 	// The registry /metrics serves (dispatchHandler), built whether or not NATS is configured:
 	// the probe answers from the moment the server does, and a process with no bus simply leaves
 	// the outbox's counter at zero. The API adds the gauges of the mention sends it holds behind
-	// an earlier event to it (api.Deps.Metrics), and the outbox those of its fallback copies.
+	// an earlier event to it (api.Deps.Metrics), the outbox those of its fallback copies, and the
+	// backlink count's report the age of its oldest mark (refs.NewBacklinkReporter).
 	met := metrics.New()
 	met.NewGaugeFunc("envoy_dispatch_question_blocks_cache_entries", "Number of cached (document, version) entries in the question-blocks cache", func() int64 {
 		entries, _ := refs.DefaultQuestionBlocksCache().Stats()

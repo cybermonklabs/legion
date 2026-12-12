@@ -208,6 +208,49 @@ func testHookCount(env settingValues, name string, testHooksEnabled bool, target
 	return nil
 }
 
+// backlinkWorkerOff reads DISPATCH_TEST_BACKLINK_WORKER: `0` runs no mark loop, no fill and no
+// sweep of the issue's backlink count in this process, `1` or unset runs them, as a deployment
+// does. The setting is refused without DISPATCH_TEST_HOOKS=1, and so is any other value, since a
+// value meant as an off in another spelling would leave the loops running under a test that reads
+// a process without them.
+func backlinkWorkerOff(env settingValues, testHooksEnabled bool) (bool, error) {
+	const name = "DISPATCH_TEST_BACKLINK_WORKER"
+	switch raw := strings.TrimSpace(env.get(name)); {
+	case raw == "":
+		return false, nil
+	case !testHooksEnabled:
+		return false, fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with %s", name)
+	case raw == "0":
+		return true, nil
+	case raw == "1":
+		return false, nil
+	default:
+		return false, fmt.Errorf("%s=%q (expected 0 or 1)", name, raw)
+	}
+}
+
+// backlinkHoldIssues reads DISPATCH_TEST_BACKLINK_HOLD_ISSUES: the issue keys, separated by
+// commas, that this process's backlink count leaves uncounted from its start until DELETE
+// /api/v1/_test/backlink-hold; unset holds none, as a deployment does. The setting is refused
+// without DISPATCH_TEST_HOOKS=1, and so is a list with an empty entry, which names no issue.
+func backlinkHoldIssues(env settingValues, testHooksEnabled bool) ([]string, error) {
+	const name = "DISPATCH_TEST_BACKLINK_HOLD_ISSUES"
+	raw := strings.TrimSpace(env.get(name))
+	switch {
+	case raw == "":
+		return nil, nil
+	case !testHooksEnabled:
+		return nil, fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with %s", name)
+	}
+	keys := strings.Split(raw, ",")
+	for i, key := range keys {
+		if keys[i] = strings.TrimSpace(key); keys[i] == "" {
+			return nil, fmt.Errorf("%s=%q (expected issue keys separated by commas)", name, raw)
+		}
+	}
+	return keys, nil
+}
+
 // testHookPoolBudget reads DISPATCH_TEST_POOL_BUDGET, how many connections a test process may open
 // to Postgres in all, which its pools scale to (store.WithPoolBudget); zero when it is unset,
 // which keeps production's sizes. Like every test-only setting it is refused without

@@ -89,11 +89,14 @@ function headerStatus(page: Page): Locator {
  *  and lets every other request through; then picks `backlog` and adds `label` behind it, which
  *  waits its turn on the issue's line, never sent. */
 async function queueBehindAHeldStatus(page: Page, issue: string, label: string): Promise<void> {
-  await page.route(`**/api/v1/issues/${issue}`, (route) => {
-    const request = route.request();
-    if (request.method() === "PATCH" && request.postData()?.includes('"status"')) return;
-    return route.fallback();
-  });
+  await page.route(
+    (url: URL) => url.pathname === `/api/v1/issues/${issue}`,
+    (route) => {
+      const request = route.request();
+      if (request.method() === "PATCH" && request.postData()?.includes('"status"')) return;
+      return route.fallback();
+    }
+  );
   await page.bringToFront();
   await pickFromList(headerStatus(page), "Backlog");
   await expect(pendingWrites(page).getByRole("status")).toHaveText("Saving 1 change…");

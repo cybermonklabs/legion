@@ -110,10 +110,12 @@ export type StaleExemption = {
  * the suite no longer holds, or one naming a row that now drives a browser — so this list cannot
  * quietly grow stale.
  *
- * It holds two entries: `artifact-dry-run.e2e.ts`'s table, whose claim needs the real command as
- * its own process and a real Dispatch together; and `reset.e2e.ts`'s row, whose claim is the reset
- * every row starts from, ending the reset an earlier row gave up on (the comment above
- * `resetDatabaseOnce`, e2e/seed.ts, tells of it).
+ * It holds four entries: `artifact-dry-run.e2e.ts`'s table, whose claim needs the real command as
+ * its own process and a real Dispatch together; and `reset.e2e.ts`'s three rows, whose claims are
+ * the reset every row starts from - ending the reset an earlier row gave up on (the comment above
+ * `resetDatabaseOnce`, e2e/seed.ts, tells of it) - and the wait for a stored backlink count that
+ * rows take after it: `untilCountSettled`, which the reset leaves to cover the server's
+ * registration of its count definition, and the count work's read under it.
  */
 export const exemptions: readonly Exemption[] = [
   {
@@ -127,6 +129,19 @@ export const exemptions: readonly Exemption[] = [
     title: '"a reset ends the backend of a reset its row gave up on, then empties the database"',
     reason:
       "the claim is `resetDatabase()` itself, the reset every row of this suite starts from: it asks the harness's real Dispatch to close its documents and empties a database that server migrated, under the harness psql session a worker holds; a bun test has no real Dispatch, no migrated database and no worker session, and a Go test has neither the harness nor its psql",
+  },
+  {
+    file: "reset.e2e.ts",
+    title:
+      '"untilCountSettled called at once after a reset returns only once the issue has a stored count"',
+    reason:
+      "the claim is the harness's wait for an issue's stored backlink count (`untilCountSettled`, e2e/live-socket-watch.ts), called at once after `resetDatabase()`, which does not wait for the real Dispatch to register its count definition again: the wait returns only once the issue's count is stored, which the server can do only under a definition it has registered; no page shows a definition, the row reads backlink_count_definitions and issue_backlink_counts, which the reset deletes and the server's identity timer and count worker write; a bun test has no real Dispatch and no migrated database, and a Go test has neither the harness nor its reset",
+  },
+  {
+    file: "reset.e2e.ts",
+    title: '"the count work reads a fill of the newest definition that has not started as work"',
+    reason:
+      "the claim is the harness's read of the backlink count work (`COUNT_WORK_SQL`, e2e/corpus-test.ts), which rows wait on before a page loads: it reads the definitions, marks and fills that the reset and the real Dispatch's count worker write, which no page shows; a bun test has no migrated database and no worker to let the work go quiet, and a Go test does not hold the harness's read",
   },
 ];
 

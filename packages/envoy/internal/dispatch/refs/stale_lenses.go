@@ -13,8 +13,10 @@ import (
 
 // staleLensesOn reads the row of each stale lens that is not gone (StaleSQL) whose current part_of
 // stands on the document node at the address $1 (StaleLensesOnSQL), in id order, as
-// graphstore.ScanNode reads a node row. A document any release removes holds one empty version,
-// whose index holds no block, so no lens stands on a block of it. The statement is built on its
+// graphstore.ScanNode reads a node row. A document the DELETE route removes holds one empty
+// version, whose index holds no block, so no lens stands on a block of it; a written document the
+// test hook removes may hold one, which this read leaves out and the block-index tick's sweep
+// states gone (graphcensus's StateStaleLensesGone). The statement is built on its
 // first read, since StaleSQL reads standingKinds, which this package's init fills and no
 // initializer of the package may read.
 var staleLensesOn = sync.OnceValue(func() string {

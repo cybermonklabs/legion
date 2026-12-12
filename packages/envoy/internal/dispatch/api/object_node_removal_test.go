@@ -131,24 +131,33 @@ func TestARemovalOfADocumentWithNoNodeDatesTheNodeAtItsCreation(t *testing.T) {
 }
 
 // requireDocumentNode fails unless the document node at refKey is in state, caused by event, and
-// states that state as its newest state tuple under the same event.
+// states that state as its newest state tuple under the same event (requireNode).
 func requireDocumentNode(t *testing.T, database *store.Store, refKey, state string, event int64) {
 	t.Helper()
+	requireNode(t, database, graphstore.KindArtifact, refKey, state, event)
+}
+
+// requireNode fails unless the node of kind at id is in state, caused by event, and states that
+// state as its newest state tuple under the same event, and answers that tuple.
+func requireNode(t *testing.T, database *store.Store, kind, id, state string, event int64) graphstore.Tuple {
+	t.Helper()
 	ctx := context.Background()
-	node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindArtifact, refKey)
+	node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, kind, id)
 	if err != nil || !held {
-		t.Fatalf("the store holds no node of %s (held %t, %v)", refKey, held, err)
+		t.Fatalf("the store holds no %s node of %s (held %t, %v)", kind, id, held, err)
 	}
 	if node.State != state || node.SourceEvent != event {
-		t.Errorf("the node of %s is %s and caused by event %d, want %s and event %d", refKey, node.State, node.SourceEvent, state, event)
+		t.Errorf("the %s node of %s is %s and caused by event %d, want %s and event %d", kind, id, node.State, node.SourceEvent, state, event)
 	}
-	history, err := graphstore.History(ctx, database.Pool, graphstore.KindArtifact, refKey, graphstore.AttributeState)
+	history, err := graphstore.History(ctx, database.Pool, kind, id, graphstore.AttributeState)
 	if err != nil || len(history) == 0 {
-		t.Fatalf("read the state history of %s: %d tuple(s), %v", refKey, len(history), err)
+		t.Fatalf("read the state history of the %s node of %s: %d tuple(s), %v", kind, id, len(history), err)
 	}
-	if newest := history[len(history)-1]; newest.ToID != state || newest.SourceEvent != event {
-		t.Errorf("the newest state tuple of %s states %s under event %d, want %s under event %d", refKey, newest.ToID, newest.SourceEvent, state, event)
+	newest := history[len(history)-1]
+	if newest.ToID != state || newest.SourceEvent != event {
+		t.Errorf("the newest state tuple of the %s node of %s states %s under event %d, want %s under event %d", kind, id, newest.ToID, newest.SourceEvent, state, event)
 	}
+	return newest
 }
 
 // artifactEvent is the id of the newest event of eventType whose payload carries the artifact id.

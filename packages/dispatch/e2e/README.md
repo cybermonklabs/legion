@@ -12,7 +12,8 @@ the fakes, then `e2e/run-server.sh`, then the
 plain-HTTP proxy) unless `PLAYWRIGHT_BASE_URL` selects a deployed server, and
 `e2e/global-teardown.ts` stops them. It keeps the stacks' logs unless the run
 showed that it passed. A run of one stack writes none, since that stack's
-servers write to the run's own stderr.
+servers write to the run's own stderr, unless `DISPATCH_E2E_LOG_DIR` names a
+directory for their log files (below).
 
 Playwright runs under Node, which reads `@legion/contracts` from that package's
 built `dist/`, and a fresh checkout has no `dist/`: `bun install` makes none.
@@ -52,6 +53,14 @@ requests at a broker the caller runs, as the secrets broker's docs rig
 publisher on for a driver that proves what a delivery writes. It is the rig's
 own variable because a shell's `NATS_URLS` is the Envoy listener's, and a server
 that took it would publish test notifications where real sessions receive them.
+
+A one-stack run writes its servers' output to its own stderr. With
+`DISPATCH_E2E_LOG_DIR` set, it writes each process's output under that
+directory as `<id>.log` instead (`dispatch.log`, or `dispatch-a.log` and
+`dispatch-b.log` in two-process mode), which the `@corpus` cases read their
+servers' lines from (`e2e/backlink-count-pages.e2e.ts`,
+`e2e/backlink-count.multiprocess.e2e.ts`). A run of more stacks keeps each
+stack's logs under the run's own directory.
 
 `DATABASE_URL` is a one-stack run's input unless it names a Postgres of its own
 (stacks, below), and must name an isolated

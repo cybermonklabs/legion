@@ -695,13 +695,21 @@ var indexPasses = map[string]string{
 	// blocks of and the person the write was made for, under the version's event: planned into the
 	// version's index pass (removalsOf), and queued on their own for a version no pass plans.
 	"docs/removed_by.go#queueRemovals": "the answered asks a person's own write took the blocks of out and the person it was made for",
-	// The removal of an untouched document states its node gone before its row goes, caused by
-	// the artifact.removed event it appends, with each changed_by_run the node states now
-	// retracted - the store's own relations, retracted because the document they name has gone. The
-	// lenses on the document that the delete leaves stale go gone with all beneath them, read as the
-	// stale lenses on its node (refs.StaleLensesOn) and what stands beneath each
-	// (graphstore.WriteState), where it read one standing there.
-	"api/artifact_removal.go#removeArtifact": "the document the request removes, the changed_by_run its node states, the lenses that stand on its node, and the event it appended",
+	// The removal of a document (runArtifactRemoval, which DELETE and the test hook's removal both
+	// run) states its node gone before its row goes, caused by the artifact.removed event it
+	// appends, with each changed_by_run the node states now retracted - the store's own relations,
+	// retracted because the document they name has gone. The lenses on the document that the delete
+	// leaves stale go gone with all beneath them, read as the stale lenses on its node
+	// (refs.StaleLensesOn) and what stands beneath each (graphstore.WriteState), where it read one
+	// standing there. On the test hook's path it also states gone each block node the store holds
+	// in the document, keeping the supertag it holds, and retracts each link and each copied_from
+	// out of one, read from the store's own statement of the document (refs.RemovedDocumentBlocks),
+	// which is the side it writes, so it mends no projection.
+	"api/artifact_removal.go#runArtifactRemoval": "the document the request removes, the changed_by_run its node states, the lenses that stand on its node, the event it appended, and on the test hook's path the store's statement of the document's blocks, which it states gone",
+	// The test hook that restates one node's visibility (POST /api/v1/_test/node-visibility): it
+	// reads that node's own row in the store and writes the node again through graphstore.Write
+	// with only its visibility moved, so it reads the side it writes and mends no projection.
+	"api/route_api_v1_~test_node-visibility+post.go#setNodeVisibility": "the node's own row in the store, which it writes again with only its visibility moved",
 	// The block index's cause: what a version's index pass stated, appended under the event
 	// that recorded the version once it is appended (graphstore.QueueCaused), which reads no
 	// projection and mends nothing.

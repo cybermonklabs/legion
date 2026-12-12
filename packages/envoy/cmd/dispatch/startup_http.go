@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock"
@@ -30,12 +32,15 @@ func (state *startupState) prepareServer() {
 	leases := state.leases
 	textVersionsLeases := leases.textVersions
 	textVersionsEventsWake, textVersionsReleasedWake := state.wakes.textVersionsEvents, state.wakes.textVersionsReleased
-	// LEGION-781, INFRA-555: the announcer publishes server.started once each time every live
-	// server process comes to serve one build (startup.Announcer), and /healthz reports the latest
-	// announcement's commit as fleet_commit. It runs once serve registers this process
-	// (joinRegistry, registry.go). A process without NATS announces into the database and leaves
-	// the publish to a process whose bus answers. It announces only the commit it registers under,
-	// with the relation kinds this build writes as tuples, the list graph_edges' tuple arm renders.
+	documentService, met, backlinks := state.documentService, state.met, state.backlinks
+	backlinkSweepLeases := leases.backlinkSweep
+	backlinkMarksWake := state.wakes.backlinkMarks
+	// The announcer publishes server.started once each time every live server process comes to
+	// serve one build (startup.Announcer), and /healthz reports the latest announcement's commit
+	// as fleet_commit. It runs once serve registers this process (joinRegistry, registry.go). A
+	// process without NATS announces into the database and leaves the publish to a process whose
+	// bus answers. It announces only the commit it registers under, with the relation kinds this
+	// build writes as tuples, the list graph_edges' tuple arm renders.
 	var announcements startup.Publisher
 	if natsClient != nil {
 		announcements = natsClient
@@ -131,16 +136,56 @@ func (state *startupState) prepareServer() {
 		embedqueue.RunCounts(ctx, embedqueue.CountsDeps{Store: database, Serving: serving})
 	}()
 	waitCounts := func() { <-countsStopped }
-	// exitAfterIntakes ends a process that started its intakes, its keyword fill, its counts loop
-	// and its merge-group cancel worker and will not serve: it cancels ctx, waits for all four to
-	// stop, which releases the intakes' holds and the events the cancel worker left waiting, and
-	// exits 1. The deferred stop (stopIntakesOnExit) does not run on an os.Exit, so every exit here
-	// goes through this.
+	// The issue's backlink count kept in the background (refs, backlink_worker.go). The test hold
+	// (DISPATCH_TEST_BACKLINK_HOLD_ISSUES) applies before any loop starts. The process registers
+	// its count definition before it serves, so its reads answer stored counts from its first
+	// request; a registration that fails is logged, and the identity timer registers it at its
+	// next tick. The daily sweep's lease connection is reserved whether or not
+	// DISPATCH_TEST_BACKLINK_WORKER=0 runs the sweep (startup_leases.go). Every way out from here
+	// waits for the loops (waitBacklinks) before the pool closes.
+	if len(boot.BacklinkHoldIssues) > 0 {
+		refs.HoldBacklinkIssues(boot.BacklinkHoldIssues)
+		slog.Info("dispatch: the backlink count holds issues from being counted in this process",
+			"setting", "DISPATCH_TEST_BACKLINK_HOLD_ISSUES", "issues", strings.Join(boot.BacklinkHoldIssues, ","))
+	}
+	if err := backlinks.Refresh(ctx); err != nil {
+		slog.Error("dispatch: register the backlink count definition", "process", documentService.ProcessID(), "error", err)
+	}
+	var backlinkLoops sync.WaitGroup
+	backlinkLoops.Go(func() {
+		ticker := time.NewTicker(refs.BacklinkIdentityTick)
+		defer ticker.Stop()
+		refs.RunBacklinkIdentity(ctx, backlinks, ticker.C)
+	})
+	// The report runs whether or not the worker does, since a definition whose process is alive
+	// must not be retired. The queue-age alert reads its line through a log-based metric, word for
+	// word, so its logger is the server's text handler on stderr, whatever the default logger is;
+	// its gauge is on /metrics (met).
+	backlinkReporter := refs.NewBacklinkReporter(backlinks, met, slog.New(slog.NewTextHandler(os.Stderr, nil)))
+	backlinkLoops.Go(func() {
+		ticker := time.NewTicker(refs.BacklinkReportTick)
+		defer ticker.Stop()
+		refs.RunBacklinkReport(ctx, backlinkReporter, ticker.C)
+	})
+	if boot.BacklinkWorkerOff {
+		slog.Info("dispatch: the backlink count's mark loop, fill and sweep are off in this process", "setting", "DISPATCH_TEST_BACKLINK_WORKER", "value", "0")
+	} else {
+		backlinkLoops.Go(func() { refs.RunBacklinkMarks(ctx, backlinks, backlinkMarksWake) })
+		backlinkLoops.Go(func() { refs.RunBacklinkFill(ctx, backlinks) })
+		backlinkLoops.Go(func() { refs.RunBacklinkSweep(ctx, backlinks, backlinkSweepLeases) })
+	}
+	waitBacklinks := backlinkLoops.Wait
+	// exitAfterIntakes ends a process that started its intakes, its keyword fill, its counts loop,
+	// its backlink count's loops and its merge-group cancel worker and will not serve: it cancels
+	// ctx, waits for all five to stop, which releases the intakes' holds and the events the cancel
+	// worker left waiting, and exits 1. The deferred stop (stopIntakesOnExit) does not run on an
+	// os.Exit, so every exit here goes through this.
 	exitAfterIntakes := func() {
 		cancel()
 		waitIntakes()
 		waitFill()
 		waitCounts()
+		waitBacklinks()
 		waitCancel()
 		os.Exit(1)
 	}
@@ -149,6 +194,7 @@ func (state *startupState) prepareServer() {
 	state.routesHandler = routesHandler
 	state.waitFill = waitFill
 	state.waitCounts = waitCounts
+	state.waitBacklinks = waitBacklinks
 	state.exitAfterIntakes = exitAfterIntakes
 	state.serving = serving
 }
@@ -165,6 +211,7 @@ func (state *startupState) serve() {
 	registered, ciInstance := &state.registered, state.ciInstance
 	serving, background := state.serving, state.background
 	waitIntakes, waitFill, waitCounts, waitCancel := state.waitIntakes, state.waitFill, state.waitCounts, state.waitCancel
+	waitBacklinks := state.waitBacklinks
 	outboxStopped := state.outboxStopped
 	appCfg, sweeper, reconciler := state.appCfg, state.sweeper, state.reconciler
 	gitHubReadCopy, reconcile := state.gitHubReadCopy, state.reconcile
@@ -227,6 +274,7 @@ func (state *startupState) serve() {
 			waitIntakes()
 			waitFill()
 			waitCounts()
+			waitBacklinks()
 			waitCancel()
 			slog.Info("dispatch: stopped while waiting for admission to the registry of live server processes")
 			return
@@ -261,14 +309,15 @@ func (state *startupState) serve() {
 	// The importer's flights outlive the ticker's context, so they are closed inside the
 	// background wait: shutdown runs it before waitUntilIdle and pool.Close, and a sync still
 	// fetching then would write into a closing pool. The keyword fill is waited for here too, so
-	// its hold is released before the pool closes, and so is the coverage counts loop, whose
-	// statement in flight rolls back through the pool, and the merge-group cancel's worker, which
-	// releases through the pool the events it left waiting.
+	// its hold is released before the pool closes, and so are the coverage counts loop and the
+	// backlink count's loops, whose statements in flight roll back through the pool, and the
+	// merge-group cancel's worker, which releases through the pool the events it left waiting.
 	waitBackground := func() {
 		background.Wait()
 		appCtx.Architecture().Close()
 		waitFill()
 		waitCounts()
+		waitBacklinks()
 		waitCancel()
 	}
 	httpDrain := cmp.Or(boot.HTTPDrain, httpDrainBeforeDocuments)

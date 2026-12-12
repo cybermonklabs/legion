@@ -3,9 +3,11 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "model",
     srcs = [
+        "canonical_login.go",
         "model.go",
         "write_recipients.go",
     ],
+    embedsrcs = ["canonical_login.go"],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/model",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [

@@ -20,8 +20,8 @@
 #
 # The URL is split as libpq splits it (fe-connect.c, conninfo_uri_parse_options), so the password
 # taken out is the one psql would have read. The same rules are the Python
-# scripts/search-measure/pg.py and the TypeScript packages/dispatch/e2e/pg-url.ts, which change
-# with this one:
+# scripts/search-measure/pg.py, TypeScript packages/dispatch/e2e/pg-url.ts and Go
+# packages/envoy/internal/dispatch/store/storetest/postgres_command.go, which change with this one:
 #   - the credentials run from after postgres:// or postgresql:// to the first @ before the first
 #     /, and the password is what follows their first :; libpq reads an empty one as none, so a
 #     URL whose user has no password, or that names no user, holds none in its credentials;

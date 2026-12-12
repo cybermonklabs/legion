@@ -226,6 +226,8 @@ var testHookNames = []string{
 	"POST /api/v1/artifacts/_test/quiesce",
 	"POST /api/v1/artifacts/{id}/_test/outside-schema",
 	"POST /api/v1/artifacts/{id}/_test/newer-content",
+	"POST /api/v1/artifacts/{id}/_test/suggestion-mark",
+	"POST /api/v1/artifacts/{id}/_test/remove",
 	"POST /api/v1/artifacts/{id}/_test/emptied-task",
 	"POST /api/v1/agents/{session_id}/stream/_test/publish",
 	"GET /api/v1/artifacts/_test/rooms",
@@ -238,6 +240,15 @@ var testHookNames = []string{
 	"POST /api/v1/writes/_test/slow",
 	"POST /api/v1/settings/new-issue/_test",
 	"GET /api/v1/messages/_test/queued",
+	"POST /api/v1/_test/backlink-claim-hold",
+	"DELETE /api/v1/_test/backlink-claim-hold",
+	"POST /api/v1/_test/node-visibility",
+	"POST /api/v1/_test/reindex-owed",
+	"DELETE /api/v1/_test/backlink-hold",
+	"PUT /api/v1/_test/backlink-relay-pause",
+	"POST /api/v1/_test/backlink-subscribe-hold",
+	"GET /api/v1/_test/backlink-subscribe-hold",
+	"DELETE /api/v1/_test/backlink-subscribe-hold",
 }
 
 // testHookNamesAt is each hook of testHookNames by its name where version mounts it: at its
@@ -953,6 +964,10 @@ func TestEveryRouteThatWasABrowsersAloneNamesThePersonScope(t *testing.T) {
 		// The removal is this change's own row: a document made by mistake is removed by the
 		// person whose credential it is, as that person's title correction is.
 		"DELETE /api/v1/artifacts/{id}",
+		// The test hook's removal is this change's own row, and the person's as the removal above
+		// it is: it runs that removal, which records the person whose credential it is as the one
+		// who removed the artifact.
+		"POST /api/v1/artifacts/{id}/_test/remove",
 		"GET /api/v1/me/state",
 		"PUT /api/v1/me/issues/{key}/state",
 		"GET /api/v1/me/agents/state",

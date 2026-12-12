@@ -3,39 +3,47 @@
 // (`meta.live`, `api/queries.ts`'s three delivery reads) subscribe to their views (LEGION-690):
 // Dispatch answers each with a snapshot, the matching GET route's body, and from then on sends only
 // what changed, and this client writes both into the query cache with `setQueryData`, so the page
-// renders them as any read. The event feed (`subscribeEvents`) and each agent live view
-// (`subscribeAgent`) ride the same socket with handlers of their own. Nothing here reads on a
-// timer: a lost socket reconnects and resumes every subscription, a delivery view from the last
-// change it applied with the revisions it holds and the event feed from the last event it applied,
-// and Dispatch answers what changed since. Dispatch rotates every socket once it reaches its age,
-// or, behind Identity-Aware Proxy, once the assertion its upgrade carried expires (close 4001); the
-// page reopens at once, with a fresh assertion, and shows nothing of it. The socket's address names
-// the page's build, since a browser sets no header on a websocket, and Dispatch closes the socket of
-// a retired build with 4002: the page stops reconnecting and asks the shell for a reload.
+// renders them as any read. The event feed (`subscribeEvents`), each agent live view
+// (`subscribeAgent`) and each issue's backlink count notice (`subscribeBacklinkCount`) ride the
+// same socket with handlers of their own. Nothing here reads on a timer: a lost socket reconnects
+// and resumes every subscription, a delivery view from the last change it applied with the
+// revisions it holds and the event feed from the last event it applied, and Dispatch answers what
+// changed since; a backlink count notice is sent again, and Dispatch answers it with a frame at
+// once. Dispatch rotates every socket once it reaches its age, or, behind Identity-Aware Proxy,
+// once the assertion its upgrade carried expires (close 4001); the page reopens at once, with a
+// fresh assertion, and shows nothing of it. The socket's address names the page's build, since a
+// browser sets no header on a websocket, and Dispatch closes the socket of a retired build with
+// 4002: the page stops reconnecting and asks the shell for a reload.
 
-import type { AgentStreamResponder } from "@legion/contracts";
 import { LIVE_SOCKET_MAX_AGE_CLOSE } from "@legion/contracts/dispatch-api-constants";
 import {
   LIVE_SOCKET_BUILD_RETIRED_CLOSE,
   LIVE_SOCKET_WEB_BUILD_PARAM,
 } from "@legion/contracts/dispatch-api-limits";
-import { hashKey, type QueryClient, type QueryKey, useQueryClient } from "@tanstack/react-query";
+import { hashKey, type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useSyncExternalStore } from "react";
 
 import { applyDelta, applyRevs } from "../features/delivery/lib/applyDelta";
-import type { DeliveryFreshness } from "../features/delivery/lib/freshness";
 import type { SocketRoundTrip } from "../lib/timing-contract";
 import { runningBuild } from "./build";
 import { ApiError } from "./client";
 import { requireBuildReload } from "./event-compatibility";
+import type {
+  AgentSubscription,
+  BacklinkCountSubscription,
+  DeliverySubscription,
+  EventsSubscription,
+  LiveSocket,
+  LiveSocketPill,
+  LiveSocketState,
+  Subscription,
+} from "./live-socket-types";
 import { askSignInAgain } from "./query-client";
 import { reachable, unreachable } from "./reachability";
 import type {
   DeliveryLiveBody,
   DeliveryLiveDelta,
-  DeliveryLiveRevs,
   DeliveryLiveSnapshot,
-  DeliveryLiveView,
   LiveAgentFrame,
   LiveClientFrame,
   LiveEnded,
@@ -43,6 +51,17 @@ import type {
   LiveServerFrame,
   LiveSubscribe,
 } from "./types";
+
+export type {
+  AgentHandlers,
+  BacklinkCountHandlers,
+  DeliveryLiveVerdict,
+  EventsHandlers,
+  LiveSocket,
+  LiveSocketConnection,
+  LiveSocketPill,
+  LiveSocketState,
+} from "./live-socket-types";
 
 /** A socket that has carried no frame for this long, three of the server's 15 s heartbeats
  *  (`StreamHeartbeat`), is replaced. Any frame counts, `heartbeat` included: a browser never shows
@@ -106,49 +125,6 @@ const BUILD_RETIRED: LiveError = {
   message: "This page runs a version of Dispatch that is retired: reload it to receive updates",
 };
 
-export type LiveSocketConnection = "connecting" | "open" | "reconnecting" | "closed";
-
-/** The freshness row's verdict as Dispatch last sent it in a `freshness` frame, which it sends to
- *  every subscriber when the verdict changes and to a subscription right after its first answer:
- *  the freshness object and the sources past their threshold. */
-export interface DeliveryLiveVerdict {
-  readonly freshness: DeliveryFreshness;
-  readonly stale: readonly string[];
-}
-
-export interface LiveSocketState {
-  /** `connecting` while the first socket since nothing was subscribed opens, `open` while a socket
-   *  is connected and while it is replaced after Dispatch rotated it (4001), `reconnecting` from
-   *  any other loss, a failed first handshake included, until the next open, `closed` while
-   *  nothing is subscribed. */
-  readonly state: LiveSocketConnection;
-  /** While reconnecting, when the socket was lost (epoch milliseconds); otherwise null. */
-  readonly since: number | null;
-  /** True once the state has been `reconnecting` for `LIVE_SOCKET_STUCK_MS`; false again at the
-   *  next open. */
-  readonly stuck: boolean;
-  /** When the newest change the page applied was recorded (a snapshot's or delta's `changed_at`);
-   *  null before any, or while Dispatch's change log is empty. */
-  readonly changedAt: string | null;
-  readonly verdict: DeliveryLiveVerdict | null;
-}
-
-/** The event feed's side of its subscription. */
-export interface EventsHandlers {
-  /** The decimal id of the last event the page applied, or null: the subscription resumes after
-   *  it. Read each time the subscription is sent. */
-  since(): string | null;
-  /** The subscription's `events_start`: the id it starts after, which the feed adopts as its
-   *  cursor when it holds none. `afterGap` is false on its first start and after a 4001; true when
-   *  events may have been missed since it last started - its socket was lost, a failed attempt
-   *  before the first open included, or Dispatch ended or refused it - however many sends it took
-   *  to start again, so a gap is reported once. `replayComplete` is the start's `replay_complete`:
-   *  Dispatch replays every event after the resume it was sent, so the gap, if any, lost nothing
-   *  that the replay does not carry. */
-  onStart(since: string, afterGap: boolean, replayComplete: boolean): void;
-  onEvent(id: string, event: unknown): void;
-}
-
 interface MeasuredSocketRoundTrip extends SocketRoundTrip {
   record(roundTripMs: number | undefined): void;
   end(): void;
@@ -187,95 +163,6 @@ function createSocketRoundTrip(): MeasuredSocketRoundTrip {
     },
   };
 }
-
-/** An agent live view's side of its subscription. */
-export interface AgentHandlers {
-  onResponder(data: AgentStreamResponder): void;
-  /** The session's replay, as the session published it: Dispatch relays it unread
-   *  (`LiveAgentFrame`), so the handler checks it before it renders it. */
-  onReplay(data: unknown): void;
-  /** One frame the session published, unread by Dispatch as a replay is. */
-  onFrame(data: unknown, receivedAt: number, roundTrip: SocketRoundTrip): void;
-  /** Dispatch ended this subscription (`LiveEnded`): the relay fell behind or dropped the view.
-   *  Told before the page sends the subscription again, which it does at once; the view's
-   *  connection to the session has ended, and it rebuilds from the new subscription's replay. */
-  onEnded(reason: LiveEnded["reason"]): void;
-  /** An error frame for this subscription. Terminal: the page drops the subscription and never
-   *  sends it again. */
-  onUnavailable(code: string, message: string): void;
-}
-
-export interface LiveSocket {
-  /** Subscribes `queryKey`'s query to the delivery `view`, replacing any subscription it held.
-   *  Resolves with the snapshot's body, which is also written to the cache; every later change is
-   *  written there. */
-  subscribe(queryKey: QueryKey, view: DeliveryLiveView): Promise<DeliveryLiveBody>;
-  /** Subscribes the event feed; returns the unsubscribe. */
-  subscribeEvents(handlers: EventsHandlers): () => void;
-  /** Subscribes session `sessionId`'s agent stream; returns the unsubscribe. */
-  subscribeAgent(sessionId: string, handlers: AgentHandlers): () => void;
-  state(): LiveSocketState;
-  /** Whether the event feed is up: the socket open, and an events subscription on it started by
-   *  Dispatch (`events_start`) since the page last sent it, with no send of it waiting. Dispatch
-   *  that refuses a feed it started holds no subscription, and the page sends the feed again only
-   *  after a backoff: the feed is down from the refusal until Dispatch starts that send. Dispatch
-   *  that cannot start the feed - its database not answering - ends each send a second later with
-   *  the socket still open: the feed is down from each send until its start, and while the page
-   *  waits out its backoff. */
-  eventsUp(): boolean;
-  /** Calls `listener` with `state()` whenever it changes; returns the unsubscribe. */
-  onState(listener: (state: LiveSocketState) => void): () => void;
-  /** Ends every subscription and the socket. */
-  close(): void;
-}
-
-/** A first load's promise and the two functions that settle it. */
-interface PendingLoad {
-  readonly promise: Promise<DeliveryLiveBody>;
-  readonly resolve: (body: DeliveryLiveBody) => void;
-  readonly reject: (reason: unknown) => void;
-}
-
-interface DeliverySubscription {
-  readonly kind: "delivery";
-  readonly id: string;
-  readonly hash: string;
-  readonly queryKey: QueryKey;
-  readonly view: DeliveryLiveView;
-  /** The last change applied, and what the page holds, once a snapshot arrived. */
-  seq: string | null;
-  revs: DeliveryLiveRevs | null;
-  /** The first load's promise, until the snapshot or an error frame settles it. */
-  pending: PendingLoad | null;
-}
-
-interface EventsSubscription {
-  readonly kind: "events";
-  readonly id: string;
-  readonly handlers: EventsHandlers;
-  /** Set when events may have been missed since the subscription last started: its socket was
-   *  lost, or Dispatch ended or refused it. Cleared by the next `events_start`, which reports it
-   *  (`onStart`). */
-  gap: boolean;
-  /** Whether Dispatch started it (`events_start`) since it was last sent. An `ended` that follows
-   *  a start is sent again at once; one with no start since the send waits out the backoff a
-   *  refusal does. */
-  started: boolean;
-  /** Dispatch's refusals of it, and its ends with no start between them, in a row since it last
-   *  started: the backoff of its next send. */
-  refusals: number;
-  /** Cancels the send a refusal or an end scheduled, while one waits. */
-  cancelRetry: (() => void) | undefined;
-}
-
-interface AgentSubscription {
-  readonly kind: "agent";
-  readonly id: string;
-  readonly sessionId: string;
-  readonly handlers: AgentHandlers;
-}
-
-type Subscription = DeliverySubscription | EventsSubscription | AgentSubscription;
 
 /** The live route on this page's own origin, as the document socket builds its own, naming the
  *  page's build where it has one. */
@@ -362,6 +249,12 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
           sub: sub.id,
           view: { kind: "agent", session_id: sub.sessionId },
         };
+      case "backlink_count":
+        return {
+          type: "subscribe",
+          sub: sub.id,
+          view: { kind: "backlink_count", issue: sub.issue },
+        };
     }
   };
 
@@ -369,6 +262,7 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
   const sendSubscribe = (sub: Subscription) => {
     if (socket === null || !isOpen) return;
     socket.send(JSON.stringify(subscribeFrame(sub)));
+    if (sub.kind === "backlink_count") sub.heldBySocket = true;
     if (sub.kind !== "events") return;
     sub.cancelRetry?.();
     sub.cancelRetry = undefined;
@@ -518,6 +412,24 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
         remove(sub, false);
         sub.handlers.onUnavailable(frame.code, frame.message);
         break;
+      case "backlink_count":
+        if (frame.code === "INVALID_FRAME") {
+          // A process of an older build, reached during a roll, serves no such view and holds
+          // nothing of it. The page keeps the view for its next socket, which sends it again with
+          // every other subscription, and keeps this socket as it is: a reconnect now would only
+          // reach another process of the roll. The view is marked not held here, so nothing more
+          // of it goes out on this socket.
+          sub.heldBySocket = false;
+          return;
+        }
+        // Dispatch starts the view before it checks the caller's right to the issue, so this
+        // refusal follows a running subscription that holds a slot of the socket's cap until the
+        // page unsubscribes it. The page drops the view and stays on the event feed, which
+        // refreshes the issue, so the socket stays too: a reconnect would not send the dropped
+        // view again.
+        remove(sub, true);
+        sub.handlers.onRefused(frame.code, frame.message);
+        return;
       case "events":
         // Dispatch holds no subscription it refused either, but the page never gives the feed up:
         // it is sent again after a backoff of its own, and its next start reports the gap.
@@ -585,6 +497,8 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
         return held(frame.sub, "events")?.handlers.onEvent(frame.id, frame.event);
       case "agent":
         return onAgent(frame, receivedAt, roundTrip);
+      case "backlink_count":
+        return held(frame.sub, "backlink_count")?.handlers.onFrame(frame.count);
       case "ended":
         return onEnded(frame);
       case "error":
@@ -623,10 +537,13 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
     isOpen = false;
     roundTrip?.end();
     roundTrip = undefined;
-    // A lost socket holds no started feed: the next socket's open handler tells its listeners and
-    // `reachable` before it sends the feed again, and `eventsUp` reads the feed down until Dispatch
-    // starts it there.
-    for (const sub of subs.values()) if (sub.kind === "events") sub.started = false;
+    // A lost socket holds no started feed and no count view: the next socket's open handler tells
+    // its listeners and `reachable` before it sends them again, and `eventsUp` reads the feed down
+    // until Dispatch starts it there.
+    for (const sub of subs.values()) {
+      if (sub.kind === "events") sub.started = false;
+      if (sub.kind === "backlink_count") sub.heldBySocket = false;
+    }
     stopSilenceCheck?.();
     stopSilenceCheck = undefined;
     return detached;
@@ -805,8 +722,11 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
     // Told even for a feed waiting out a backoff: Dispatch holds a subscription whose events
     // ended against the socket's cap of them until it is unsubscribed, and a page that never
     // said so would spend a slot of every such feed for the socket's life. An unsubscribe for a
-    // sub Dispatch does not hold - one it refused - is no error there.
-    if (unsubscribe) send({ type: "unsubscribe", sub: sub.id });
+    // sub Dispatch does not hold - one it refused - is no error there, but a count view the
+    // socket's process refused as unknown is left unsaid: it holds nothing of it.
+    if (unsubscribe && (sub.kind !== "backlink_count" || sub.heldBySocket)) {
+      send({ type: "unsubscribe", sub: sub.id });
+    }
     if (subs.size > 0 || idleClose) return;
     // A query switching keys drops its old subscription just before it adds its new one, so the
     // socket closes only if nothing subscribes again within this task.
@@ -880,6 +800,17 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
     },
     subscribeAgent(sessionId, handlers) {
       const sub: AgentSubscription = { kind: "agent", id: newId(), sessionId, handlers };
+      add(sub);
+      return () => remove(sub, true);
+    },
+    subscribeBacklinkCount(issue, handlers) {
+      const sub: BacklinkCountSubscription = {
+        kind: "backlink_count",
+        id: newId(),
+        issue,
+        handlers,
+        heldBySocket: false,
+      };
       add(sub);
       return () => remove(sub, true);
     },
@@ -958,9 +889,6 @@ export function useLiveSocketState(): LiveSocketState {
   const live = liveSocketFor(useQueryClient());
   return useSyncExternalStore(live.onState, live.state);
 }
-
-/** What the shell's connection pill shows. */
-export type LiveSocketPill = "none" | "reconnecting" | "stuck";
 
 /** The connection pill's one value of the socket's state. The shell reads it rather than the
  *  whole state, so a change time that moves with every delivery delta re-renders nothing there. */

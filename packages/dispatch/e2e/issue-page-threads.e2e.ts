@@ -130,6 +130,7 @@ import {
   threadsView,
   waitingPages,
 } from "./issue-page-threads";
+import { untilCountSettled } from "./live-socket-watch";
 import { refPicker } from "./ref-picker";
 import { expect, test } from "./test";
 import { type ApiRequest, expectLoadSettled, watchApiRequests } from "./traffic";
@@ -2143,6 +2144,10 @@ test("opening Threads sends six reads and none for each row", async ({ browser }
   test.setTimeout(240_000);
   await phase(browser, seedThreads, async (page, seed) => {
     const key = seed.key;
+    // The cold load counts every request it sends, and each row's window holds the reads it
+    // sends to the read mark's alone: a count of the issue stored during either would add the
+    // reads its notice sends.
+    await untilCountSettled(key);
 
     // The same issue's Plan view, cold, in a tab of its own: what the page sends beside Threads.
     const plan = await page.context().newPage();
@@ -2342,6 +2347,9 @@ test("a cold load of /threads/<id> stays within 40 requests, for a record past A
   test.setTimeout(180_000);
   await phase(browser, seedThreads, async (page, seed) => {
     const key = seed.key;
+    // Each cold load counts every request it sends: a count of the issue stored during it would
+    // add the reads its notice sends.
+    await untilCountSettled(key);
     const held = await allFirstPages(key);
     expect(
       held.has(seed.comments.oldestFiller) || held.has(seed.comments.post),

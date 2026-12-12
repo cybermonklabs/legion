@@ -1973,6 +1973,77 @@ func TestTheAnswerersSearchNamesNoSearchOnItsRequestLine(t *testing.T) {
 	}
 }
 
+// issueReadLine sends GET target as alice through handler and answers the response and the one
+// access-log line it wrote to logged, failing t for any other number of lines.
+func issueReadLine(t *testing.T, handler http.Handler, logged *logBuffer, target string) (*httptest.ResponseRecorder, string) {
+	t.Helper()
+	before := len(accessLines(t, logged))
+	response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+	lines := accessLines(t, logged)[before:]
+	if len(lines) != 1 {
+		t.Fatalf("GET %s wrote %d request lines, want one:\n%s", target, len(lines), strings.Join(lines, "\n"))
+	}
+	return response, lines[0]
+}
+
+// requireCountSource holds an issue read's access-log line to name source as its count_source,
+// once, after the run of timings, which stays whole (accesslogtest.Timings). A read served at a
+// cut also names its cut after the count source, so the line does not end in it.
+func requireCountSource(t *testing.T, what, line, source string) {
+	t.Helper()
+	accesslogtest.Timings(t, line)
+	got, found := horizontest.Field(line, "count_source")
+	if !found || got != source || strings.Count(line, "count_source=") != 1 {
+		t.Errorf("%s wrote the line %s, want count_source=%s once", what, line, source)
+		return
+	}
+	if strings.Contains(line[strings.Index(line, "count_source="):], "elapsed_ms=") {
+		t.Errorf("%s wrote the line %s, want count_source after the run of timings", what, line)
+	}
+}
+
+func TestIssueAccessLogNamesItsCountSource(t *testing.T) {
+	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
+	rig := newBacklinkFormRig(t, true)
+	rig.settle(t)
+	late := rig.issue(t, map[string]any{"title": "Made after the worker settled"})
+	var now time.Time
+	if err := rig.raw.Pool.QueryRow(context.Background(), `select now()`).Scan(&now); err != nil {
+		t.Fatalf("read the database's time: %v", err)
+	}
+	cut := asof.CutAt(now)
+	logged := captureLog(t)
+	issue := "/api/v1/issues/" + rig.cited
+	for _, row := range []struct {
+		name    string
+		targets []string
+		source  string
+	}{
+		{"v1-live", []string{issue}, accesslog.CountSourceLive},
+		{"v1-stored", []string{withCountForm(issue, "stored"), withCountForm(issue, "stored_or_live")}, accesslog.CountSourceStored},
+		{"v1-miss-live", []string{withCountForm("/api/v1/issues/"+late, "stored_or_live")}, accesslog.CountSourceLive},
+		{"v1-miss-none", []string{withCountForm("/api/v1/issues/"+late, "stored")}, accesslog.CountSourceNone},
+		{"cut-none", []string{
+			withAsOf(t, issue, cut), withCountForm(withAsOf(t, issue, cut), "stored"), withCountForm(withAsOf(t, issue, cut), "stored_or_live"),
+		}, accesslog.CountSourceNone},
+		{"v2-live", []string{"/api/v2/issues/" + rig.cited + "?include=referenced_by_count"}, accesslog.CountSourceLive},
+		{"v2-none", []string{"/api/v2/issues/" + rig.cited + "?include=blocks,open_asks"}, accesslog.CountSourceNone},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			for _, target := range row.targets {
+				response, line := issueReadLine(t, rig.handler, logged, target)
+				if response.Code != http.StatusOK {
+					t.Fatalf("GET %s: status=%d body=%s", target, response.Code, cutBody(response.Body.String()))
+				}
+				requireCountSource(t, "GET "+target, line, row.source)
+			}
+		})
+	}
+	if _, line := issueReadLine(t, rig.handler, logged, "/api/v1/issues?project=ACME"); strings.Contains(line, "count_source") {
+		t.Errorf("the issue list's line names a count source: %s", line)
+	}
+}
+
 // A read served at the token's cut logs cut=token. A read served at the query's as_of logs
 // cut=as_of. The token's cut wins over as_of.
 // A read served without a cut, including either identity read, logs no cut. The 403 from

@@ -40,6 +40,14 @@ targets that cannot run sandboxed carry `tags = ["no-sandbox"]` (and `requires-n
 For a Bun or shell test that invokes the host Go tool, use `go_srcs` (`bazel/go/srcs.bzl`) for its repository sources.
 Include its overlay sources and `//:go_work` in the test's `data` too.
 A test that invokes the host `go` and inherits CI's `GOCACHE` needs `no-sandbox` when that cache is outside the sandbox's writable directories.
+
+Shared fixtures stay in their original package and reach each reader through a narrow `filegroup` or `exports_files` label in `data`.
+This declaration also makes fixture changes reach checkout-based targets through Bazel's dependency graph.
+
+In `packages/envoy`, tests that run a nested Go command use `testcheckout` to select the checkout's sources instead of runfiles symlinks.
+`testcheckout.In(t, dir)` resolves a path relative to the test package in that checkout, where `go:embed` reads regular files.
+Such targets keep their `no-sandbox` tags and declare the command's inputs in `data`.
+
 The worker image carries Bazel:
 `bazel` and `bazelisk` on its `PATH` are the bazelisk of the `bazelisk` row of `.github/ci-tools.yaml`, and its `~/.bazeliskrc` points bazelisk at `/opt/bazelisk`, which holds the Bazel `.bazelversion` pins, so bazelisk runs that version with no download.
 A Bazel at another version is not there and cannot be downloaded there:

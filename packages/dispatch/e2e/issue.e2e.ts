@@ -1503,14 +1503,16 @@ test("at 360 px the Repository line puts the server's refusal under the list's t
     ).toBe(true);
 
     const refusal = "repo must be owner/name, said the server";
-    await page.route(`**/api/v1/issues/${issue.key}`, (route) =>
-      route.request().method() === "PATCH"
-        ? route.fulfill({
-            body: JSON.stringify({ code: "INVALID_ISSUE", error: refusal }),
-            contentType: "application/json",
-            status: 400,
-          })
-        : route.fallback()
+    await page.route(
+      (url: URL) => url.pathname === `/api/v1/issues/${issue.key}`,
+      (route) =>
+        route.request().method() === "PATCH"
+          ? route.fulfill({
+              body: JSON.stringify({ code: "INVALID_ISSUE", error: refusal }),
+              contentType: "application/json",
+              status: 400,
+            })
+          : route.fallback()
     );
     await search.fill("acme/gadgets");
     await search.press("Enter");

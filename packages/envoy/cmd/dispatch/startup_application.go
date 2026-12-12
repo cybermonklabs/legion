@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -49,6 +50,11 @@ func (startup *startupState) buildAppContext() bool {
 	// The app context is built only now, so the rule the fix answered reaches the server
 	// (api.DepsInput through appContextOptions). Nothing above reads it.
 	built.ParentStatusRule = parentStatusRule
+	// The issue's backlink count kept in the background: the process's count definition, built
+	// here so the API's issue read answers the stored counts of it (api.Deps.BacklinkCounts), and
+	// registered in prepareServer, before the process serves.
+	backlinks := refs.NewBacklinkIdentity(database.Pool, documentService.ProcessID(), nil)
+	built.BacklinkCounts = backlinks
 	recipientDeps := startup.roleHolderDeps(database)
 	built.ResolveWriteDestinations = func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
 		return outbox.SelectWriteDestinations(ctx, recipientDeps, ids)
@@ -66,5 +72,6 @@ func (startup *startupState) buildAppContext() bool {
 	// (see above), and after the parent status fix, before which nothing writes.
 	repairIssueAsks(ctx, appCtx.APIDeps(), issueAskRepairBootTimeout)
 	startup.appCtx = appCtx
+	startup.backlinks = backlinks
 	return true
 }

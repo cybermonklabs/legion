@@ -1092,11 +1092,14 @@ test("with the bar, the banner and Pending changes shown, the table's last row s
   try {
     const page = await context.newPage();
     await page.setViewportSize({ width: 1600, height: 1000 });
-    await page.route(`**/api/v1/issues/${refused.key}`, async (route) => {
-      if (route.request().method() === "PATCH")
-        await route.fulfill({ status: 403, json: { error: "Move refused" } });
-      else await route.continue();
-    });
+    await page.route(
+      (url: URL) => url.pathname === `/api/v1/issues/${refused.key}`,
+      async (route) => {
+        if (route.request().method() === "PATCH")
+          await route.fulfill({ status: 403, json: { error: "Move refused" } });
+        else await route.continue();
+      }
+    );
     // Every live process now serves one build the page does not run (`deploymentChanged`).
     await page.route("**/api/v1/dashboard/builds", (route) =>
       route.fulfill({
@@ -1157,11 +1160,14 @@ test("with a refused change pending, an issue page scrolled to its end keeps the
   try {
     const page = await context.newPage();
     await page.setViewportSize({ width: 1600, height: 1000 });
-    await page.route(`**/api/v1/issues/${refused.key}`, async (route) => {
-      if (route.request().method() === "PATCH")
-        await route.fulfill({ status: 403, json: { error: "Move refused" } });
-      else await route.continue();
-    });
+    await page.route(
+      (url: URL) => url.pathname === `/api/v1/issues/${refused.key}`,
+      async (route) => {
+        if (route.request().method() === "PATCH")
+          await route.fulfill({ status: 403, json: { error: "Move refused" } });
+        else await route.continue();
+      }
+    );
     await page.goto("/projects/CORE/issues");
     await page.getByRole("checkbox", { name: `Select ${refused.key}`, exact: true }).check();
     await page.getByRole("toolbar").getByRole("button", { name: "Take out of epic" }).click();
@@ -1230,11 +1236,14 @@ test("a live insertion above a vertically and horizontally scrolled reader keeps
     const original = await scroller.elementHandle();
     const ancestorRequested = Promise.withResolvers<void>();
     const ancestorReady = Promise.withResolvers<void>();
-    await page.route(`**/api/v1/issues/${parent.key}`, async (route) => {
-      ancestorRequested.resolve();
-      await ancestorReady.promise;
-      await route.continue();
-    });
+    await page.route(
+      (url: URL) => url.pathname === `/api/v1/issues/${parent.key}`,
+      async (route) => {
+        ancestorRequested.resolve();
+        await ancestorReady.promise;
+        await route.continue();
+      }
+    );
     await scroller.evaluate((element) => {
       element.scrollTop = 1600;
       element.scrollLeft = 600;
@@ -1287,7 +1296,8 @@ test("a refused bulk write retries after reload while the other operations have 
     const second = rows[1];
     const third = rows[2];
     if (!second || !third) throw new Error("Missing bulk fixtures");
-    await page.route(`**/api/v1/issues/${second.key}`, async (route) => {
+    const refused = (url: URL) => url.pathname === `/api/v1/issues/${second.key}`;
+    await page.route(refused, async (route) => {
       if (route.request().method() === "PATCH")
         await route.fulfill({
           status: 403,
@@ -1328,7 +1338,7 @@ test("a refused bulk write retries after reload while the other operations have 
       `Update ${second.key}`
     );
     expect((await getIssue(third.key)).parent).toBeNull();
-    await page.unroute(`**/api/v1/issues/${second.key}`);
+    await page.unroute(refused);
     await page
       .getByRole("region", { name: "Pending changes" })
       .getByRole("button", { name: "Retry", exact: true })
@@ -1883,10 +1893,13 @@ test("an unavailable ancestor uses one retry policy per attempt @phone", async (
     const page = await context.newPage();
     await page.setViewportSize({ width: 390, height: 844 });
     let attempts = 0;
-    await page.route(`**/api/v1/issues/${parent.key}`, async (route) => {
-      attempts++;
-      await route.fulfill({ status: 503, json: { error: "Ancestor unavailable" } });
-    });
+    await page.route(
+      (url: URL) => url.pathname === `/api/v1/issues/${parent.key}`,
+      async (route) => {
+        attempts++;
+        await route.fulfill({ status: 503, json: { error: "Ancestor unavailable" } });
+      }
+    );
     await page.goto("/projects/CORE/issues");
     await expect(page.getByRole("alert")).toContainText("Could not load 1 ancestor");
     expect(attempts).toBe(3);
@@ -2023,14 +2036,17 @@ test("reload mid Start next finishes the recorded order without repeating its co
     const completed = watchWrites(page, "PATCH", `/api/v1/issues/${last.key}`);
     let mode: "hold" | "refuse" | "through" = "hold";
     let held = false;
-    await page.route(`**/api/v1/issues/${middle.key}`, async (route) => {
-      if (route.request().method() !== "PATCH" || mode === "through") return route.fallback();
-      if (mode === "hold") {
-        held = true;
-        return;
+    await page.route(
+      (url: URL) => url.pathname === `/api/v1/issues/${middle.key}`,
+      async (route) => {
+        if (route.request().method() !== "PATCH" || mode === "through") return route.fallback();
+        if (mode === "hold") {
+          held = true;
+          return;
+        }
+        await route.fulfill({ status: 403, json: { error: "Rank refused during reload" } });
       }
-      await route.fulfill({ status: 403, json: { error: "Rank refused during reload" } });
-    });
+    );
     await page.goto("/projects/CORE/issues");
     for (const issue of [first, middle, last])
       await page.getByRole("checkbox", { name: `Select ${issue.key}`, exact: true }).check();
@@ -2092,11 +2108,14 @@ test("reload mid merge moves current open descendants then records one reason an
     const page = await context.newPage();
     const completed = watchWrites(page, "PATCH", `/api/v1/issues/${completedChild.key}`);
     let mode: "hold" | "refuse" | "through" = "hold";
-    await page.route(`**/api/v1/issues/${pendingChild.key}`, async (route) => {
-      if (route.request().method() !== "PATCH" || mode === "through") return route.fallback();
-      if (mode === "hold") return;
-      await route.fulfill({ status: 403, json: { error: "Move refused during reload" } });
-    });
+    await page.route(
+      (url: URL) => url.pathname === `/api/v1/issues/${pendingChild.key}`,
+      async (route) => {
+        if (route.request().method() !== "PATCH" || mode === "through") return route.fallback();
+        if (mode === "hold") return;
+        await route.fulfill({ status: 403, json: { error: "Move refused during reload" } });
+      }
+    );
     await page.goto("/projects/CORE/issues?group=epic");
     // The childless destination epic keeps a heading of its own, so this names the source's.
     const heading = page.locator("tr", {

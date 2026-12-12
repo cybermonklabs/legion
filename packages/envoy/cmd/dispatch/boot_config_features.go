@@ -71,6 +71,12 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 			return bootConfig{}, err
 		}
 	}
+	if boot.BacklinkWorkerOff, err = backlinkWorkerOff(env, boot.TestHooksEnabled); err != nil {
+		return bootConfig{}, err
+	}
+	if boot.BacklinkHoldIssues, err = backlinkHoldIssues(env, boot.TestHooksEnabled); err != nil {
+		return bootConfig{}, err
+	}
 	if boot.ParentStatusRule, err = strictOnOffSetting(env, "DISPATCH_PARENT_STATUS_RULE"); err != nil {
 		return bootConfig{}, err
 	}

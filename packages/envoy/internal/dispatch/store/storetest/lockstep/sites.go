@@ -170,19 +170,25 @@ var storeWriteCallSites = map[string]string{
 	"api/messages.go#createStoredMessage":        "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
 	"api/reviews.go#openApprovalAsk":             "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
 	"docs/ask_blocks.go#createAskBlock":          "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
-	// The removal of an untouched document, under the issue's owner lock it holds from the start:
-	// Write of the node the document's create would have written, for a document an earlier build
-	// made with none, then the document's node stated gone in a node write it holds for its cause
-	// (PlanUncaused, QueueNodes), before its row goes, with each changed_by_run of the node
-	// retracted; then the row's delete; then, where a lens stands on the node, the read of the stale
-	// lenses on it (refs.StaleLensesOn) and of what stands beneath each (graphstore.WriteState),
-	// under the owner lock it holds and taking none of its own, and one Write of those nodes in
-	// ascending (kind, id) with their state tuples at the sentinel; then, after the room's
-	// announcement, the artifact.removed event and the gone statement it causes, in one batch
-	// (appendCausingEvent). Its driver removes a document no lens stands on, and a document a lens
-	// with a finding stands on too, holding each step that run takes in turn, the lens's and the
-	// finding's node rows and their state tuples among them.
-	"api/artifact_removal.go#removeArtifact": "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
+	// The removal of a document (runArtifactRemoval, which DELETE and the test hook's removal both
+	// run), under the issue's owner lock it holds from the start: Write of the node the document's
+	// create would have written, for a document an earlier build made with none, then the
+	// document's node stated gone in a node write it holds for its cause (PlanUncaused,
+	// QueueNodes), before its row goes, with each changed_by_run of the node retracted and the test
+	// hook's block nodes in it; then the row's delete; then, where a lens stands on the node, the
+	// read of the stale lenses on it (refs.StaleLensesOn) and of what stands beneath each
+	// (graphstore.WriteState), under the owner lock it holds and taking none of its own, and one
+	// Write of those nodes in ascending (kind, id) with their state tuples at the sentinel; then,
+	// after the room's announcement, the artifact.removed event and the gone statements it causes,
+	// in one batch (appendCausingEvent). Its driver runs it through DELETE's route: it removes a
+	// document no lens stands on, and a document a lens with a finding stands on too, holding each
+	// step that run takes in turn, the lens's and the finding's node rows and their state tuples
+	// among them.
+	"api/artifact_removal.go#runArtifactRemoval": "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
+	// The test hook that restates one node's visibility (POST /api/v1/_test/node-visibility): a
+	// write of one node already stored, with no event, then the visibility attribute it states,
+	// in one batch (graphstore.Write), and no other row.
+	"api/route_api_v1_~test_node-visibility+post.go#setNodeVisibility": "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	// A document's retirement, in the same order under the document's
 	// owner row: its artifact node stated gone, then the artifact_retirements row that retires it, then
 	// document.retired and the node's facts under it.

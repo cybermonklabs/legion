@@ -198,6 +198,7 @@ go_test(
         "awareness_relay_schedule_test.go",
         "awareness_relay_test.go",
         "backfill_order_test.go",
+        "backlink_document_version_test.go",
         "block_anchor_test.go",
         "block_attribute_forms_test.go",
         "block_id_bound_test.go",

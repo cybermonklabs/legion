@@ -21,6 +21,7 @@ import {
   askThreadQuery,
   inboxQuery,
   inboxThreadsQuery,
+  issuePageQuery,
   issueQuery,
   issueStepsQuery,
   listingFirstPageQuery,
@@ -112,6 +113,8 @@ const READS = {
   // through `issueDecisionsQuery`.
   decisions: { key: ["decisions", "CORE-1"] },
   detail: { key: issueQuery("CORE-1").queryKey },
+  detailPageStored: { key: issuePageQuery("CORE-1", "stored").queryKey },
+  detailPageStoredOrLive: { key: issuePageQuery("CORE-1", "stored_or_live").queryKey },
   docAskPanel: {
     data: { edges: [], node: { id: "ask-7", kind: "ask" } },
     key: ["references", "to", "dispatch://CORE/artifact/plan-md/ask/ask-7"],
@@ -184,6 +187,8 @@ const READS = {
   // Another issue's step records, which the Steps tab of CORE-9 reads.
   otherSteps: { key: issueStepsQuery("CORE-9").queryKey },
   parent: { key: issueQuery("CORE-0").queryKey },
+  parentPageStored: { key: issuePageQuery("CORE-0", "stored").queryKey },
+  parentPageStoredOrLive: { key: issuePageQuery("CORE-0", "stored_or_live").queryKey },
   parentMap: { key: issueMapQuery("CORE-0").queryKey },
   // CORE-1 is CORE-0's child: CORE-0's panel lists the `child_of` edge from it.
   parentPanel: {
@@ -305,6 +310,8 @@ const READS = {
     key: askThreadQuery("ask-6").queryKey,
   },
   unrelatedDetail: { key: issueQuery("CORE-9").queryKey },
+  unrelatedDetailPageStored: { key: issuePageQuery("CORE-9", "stored").queryKey },
+  unrelatedDetailPageStoredOrLive: { key: issuePageQuery("CORE-9", "stored_or_live").queryKey },
   unrelatedMap: { key: issueMapQuery("CORE-9").queryKey },
   unrelatedPanel: {
     data: { edges: [], node: { id: "CORE-9", kind: "issue" } },
@@ -335,7 +342,18 @@ interface PageOptions {
 }
 
 /** The reads that answer one issue rather than a list of them. */
-const ISSUE_READS: readonly ReadName[] = ["detail", "parent", "grandparent", "unrelatedDetail"];
+const ISSUE_READS: readonly ReadName[] = [
+  "detail",
+  "detailPageStored",
+  "detailPageStoredOrLive",
+  "parent",
+  "parentPageStored",
+  "parentPageStoredOrLive",
+  "grandparent",
+  "unrelatedDetail",
+  "unrelatedDetailPageStored",
+  "unrelatedDetailPageStoredOrLive",
+];
 
 function dataFor(name: ReadName, page: PageOptions): unknown {
   const advanced = page.advances?.[name];
@@ -1740,6 +1758,64 @@ const rules: Record<string, Rule> = {
     refreshes: ["comment", "comments"],
     spares: ["answers", "asks", "inbox", "projectInbox"],
   },
+  // Issue-page cache entries (`["issue", key, "page", form]`) refresh alongside `["issue", key]`
+  // on the issue's own events, on ancestor updates, and on reference targets naming the issue,
+  // while sparing sub-reads such as `referencesTab` and unrelated issues' page entries.
+  "an issue event refreshes the issue's shared detail and both issue-page entries, sparing unrelated page entries":
+    {
+      event: event("issue.updated", issue({ ancestors: ["CORE-0"], changed: ["title"] })),
+      refreshes: [
+        "detail",
+        "detailPageStored",
+        "detailPageStoredOrLive",
+        "parent",
+        "parentPageStored",
+        "parentPageStoredOrLive",
+      ],
+      spares: [
+        "unrelatedDetail",
+        "unrelatedDetailPageStored",
+        "unrelatedDetailPageStoredOrLive",
+        "collaborators",
+      ],
+    },
+  "a references_changed entry naming another issue refreshes that issue's shared detail and both issue-page entries":
+    {
+      event: event("comment.created", {
+        anchor: null,
+        ask_id: null,
+        id: "comment-9",
+        references_changed: [{ id: "CORE-9", kind: "issue" }],
+      }),
+      refreshes: [
+        "detail",
+        "detailPageStored",
+        "detailPageStoredOrLive",
+        "unrelatedDetail",
+        "unrelatedDetailPageStored",
+        "unrelatedDetailPageStoredOrLive",
+      ],
+      spares: ["parent", "parentPageStored", "parentPageStoredOrLive"],
+    },
+  // A project update can change the project's approval gate, which the Inbox's rows of CORE
+  // show, so the Inbox reads again too, as in the project-update case above.
+  "a project update refreshes both issue-page entries alongside the shared detail": {
+    event: event(
+      "project.updated",
+      { changes: { name: { from: "Core", to: "Core 2" } } },
+      { issue_key: null }
+    ),
+    refreshes: [
+      "detail",
+      "detailPageStored",
+      "detailPageStoredOrLive",
+      "unrelatedDetail",
+      "unrelatedDetailPageStored",
+      "unrelatedDetailPageStoredOrLive",
+      "inbox",
+    ],
+    spares: ["projectDefaultAssignees"],
+  },
 };
 
 test.each(Object.entries(rules))("%s", (_name, rule) => {
@@ -1966,6 +2042,7 @@ test("a recorded result refreshes the results of the check's issue and of the re
   });
   expect(eventRefreshTargets(own, "alice").map((target) => target.queryKey)).toEqual([
     ["issue", "CORE-1"],
+    ["issue", "CORE-1", "page"],
     ["events", "CORE-1"],
     ["issues", "project", "CORE"],
     ["issue", "CORE-1", "results"],
@@ -1980,6 +2057,7 @@ test("a recorded result refreshes the results of the check's issue and of the re
   });
   expect(eventRefreshTargets(child, "alice").map((target) => target.queryKey)).toEqual([
     ["issue", "CORE-1"],
+    ["issue", "CORE-1", "page"],
     ["events", "CORE-1"],
     ["issues", "project", "CORE"],
     ["issue", "CORE-1", "results"],
@@ -1997,6 +2075,7 @@ test("a recorded deploy refreshes the receiving issue's verification results", (
   });
   expect(eventRefreshTargets(incoming, "alice").map((target) => target.queryKey)).toEqual([
     ["issue", "CORE-1"],
+    ["issue", "CORE-1", "page"],
     ["events", "CORE-1"],
     ["issues", "project", "CORE"],
     ["issue", "CORE-1", "results"],
@@ -2007,6 +2086,7 @@ test("closing a pull request does not refresh verification results", () => {
   const targets = eventRefreshTargets(eventsByType["issue.pull_request_closed"], "alice");
   expect(targets).toEqual([
     { exact: true, queryKey: ["issue", "CORE-1"] },
+    { queryKey: ["issue", "CORE-1", "page"] },
     { queryKey: ["events", "CORE-1"] },
     { queryKey: ["issues", "project", "CORE"] },
   ]);
@@ -2025,6 +2105,7 @@ test("a retracted result refreshes the results of the check's issue and of the r
   });
   expect(eventRefreshTargets(retracted, "alice").map((target) => target.queryKey)).toEqual([
     ["issue", "CORE-1"],
+    ["issue", "CORE-1", "page"],
     ["events", "CORE-1"],
     ["issues", "project", "CORE"],
     ["issue", "CORE-1", "results"],

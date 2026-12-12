@@ -10,6 +10,9 @@ import (
 func init() {
 	copyRead := func(v2, v1, target string) {
 		drive := readRowDrives["GET /api/v1"+v1]
+		// v1's extra targets name v1's own path and query forms (such as referenced_by_count on
+		// GET /api/v1/issues/{key}), which v2 does not carry.
+		drive.alsoTargets = nil
 		if target == "" {
 			drive.target = strings.Replace(drive.target, "/api/v1", "/api/v2", 1)
 		} else {
@@ -82,6 +85,7 @@ func init() {
 	copyRead("/_test/artifacts/{id}/room-counters", "/artifacts/{id}/_test/room-counters", "/_test/artifacts/$spec/room-counters")
 	copyRead("/_test/artifacts/{id}/live-write-pauses/{point}", "/artifacts/{id}/_test/live-write-pauses/{point}", "/_test/artifacts/$spec/live-write-pauses/after-commit?wait=100ms")
 	copyRead("/_test/messages/queued", "/messages/_test/queued", "/_test/messages/queued")
+	copyRead("/_test/backlink-subscribe-hold", "/_test/backlink-subscribe-hold", "/_test/backlink-subscribe-hold?issue=$issue")
 
 	read := func(pattern, target, sql string) {
 		readRowDrives["GET /api/v2"+pattern] = rowDrive{target: "/api/v2" + target, statement: statementOf(sql)}

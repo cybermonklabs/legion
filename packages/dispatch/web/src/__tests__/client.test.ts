@@ -1350,6 +1350,111 @@ test("API client exposes response status and server error code on failure", asyn
     status: 409,
   });
 });
+
+/** What a Dispatch of the build before the stored counts answers an issue read in a stored form. */
+function storedFormRefused(): Response {
+  return Response.json(
+    { code: "INVALID_QUERY", error: "referenced_by_count must be given once, as none" },
+    { status: 400 }
+  );
+}
+
+// While a release rolls out, a page of this build can reach a Dispatch of the build before it,
+// which refuses a stored form of the count (`400 INVALID_QUERY`): the issue is read once more,
+// under the caller's own signal, in a form that build takes, and that read is the answer.
+test("a stored_or_live issue read refused INVALID_QUERY is read again with the form left out", async () => {
+  const stub = stubFetch(({ path }) =>
+    path.includes("referenced_by_count=")
+      ? storedFormRefused()
+      : Response.json({ key: "CORE-1", referenced_by_count: 4 })
+  );
+  const api = createApiClient(stub.fetch);
+  const caller = new AbortController();
+
+  const issue = await api.getIssue("CORE-1", {
+    referencedByCount: "stored_or_live",
+    signal: caller.signal,
+  });
+
+  expect(issue).toEqual({ key: "CORE-1", referenced_by_count: 4 } as never);
+  expect(stub.requests.map(({ path }) => path)).toEqual([
+    "/api/v1/issues/CORE-1?referenced_by_count=stored_or_live",
+    "/api/v1/issues/CORE-1",
+  ]);
+  // Each request goes under a signal of the client's own, which the caller's aborts with its
+  // reason.
+  const reason = new Error("the reader left");
+  caller.abort(reason);
+  expect(stub.requests[1]?.init?.signal?.reason).toBe(reason);
+});
+
+test("a stored issue read refused INVALID_QUERY is read again as none", async () => {
+  const stub = stubFetch(({ path }) =>
+    path.endsWith("?referenced_by_count=none")
+      ? Response.json({ key: "CORE-1", referenced_by_count: null })
+      : storedFormRefused()
+  );
+  const api = createApiClient(stub.fetch);
+  const caller = new AbortController();
+
+  const issue = await api.getIssue("CORE-1", {
+    referencedByCount: "stored",
+    signal: caller.signal,
+  });
+
+  expect(issue).toEqual({ key: "CORE-1", referenced_by_count: null } as never);
+  expect(stub.requests.map(({ path }) => path)).toEqual([
+    "/api/v1/issues/CORE-1?referenced_by_count=stored",
+    "/api/v1/issues/CORE-1?referenced_by_count=none",
+  ]);
+  const reason = new Error("the reader left");
+  caller.abort(reason);
+  expect(stub.requests[1]?.init?.signal?.reason).toBe(reason);
+});
+
+test("an issue read in a stored form that Dispatch takes is one request", async () => {
+  const stub = stubFetch(({ path }) =>
+    Response.json({ key: "CORE-1", referenced_by_count: path.endsWith("=stored") ? 7 : 9 })
+  );
+  const api = createApiClient(stub.fetch);
+
+  expect(await api.getIssue("CORE-1", { referencedByCount: "stored" })).toEqual({
+    key: "CORE-1",
+    referenced_by_count: 7,
+  } as never);
+  expect(await api.getIssue("CORE-1", { referencedByCount: "stored_or_live" })).toEqual({
+    key: "CORE-1",
+    referenced_by_count: 9,
+  } as never);
+  expect(stub.requests.map(({ path }) => path)).toEqual([
+    "/api/v1/issues/CORE-1?referenced_by_count=stored",
+    "/api/v1/issues/CORE-1?referenced_by_count=stored_or_live",
+  ]);
+});
+
+// Only that one refusal is the older build's: any other, a 400 of another code or a 500, is the
+// read's answer, and nothing is asked again.
+test("an issue read in a stored form rejects with any other refusal after one request", async () => {
+  const refusals = [
+    [400, "INVALID_AS_OF"],
+    [500, "INTERNAL"],
+  ] as const;
+  for (const form of ["stored", "stored_or_live"] as const) {
+    for (const [status, code] of refusals) {
+      const stub = stubFetch(() => Response.json({ code, error: "Refused" }, { status }));
+      const api = createApiClient(stub.fetch);
+
+      await expect(api.getIssue("CORE-1", { referencedByCount: form })).rejects.toMatchObject({
+        code,
+        status,
+      });
+      expect(stub.requests.map(({ path }) => path)).toEqual([
+        `/api/v1/issues/CORE-1?referenced_by_count=${form}`,
+      ]);
+    }
+  }
+});
+
 test("isUnauthorized distinguishes a 401 from a transient 5xx failure", async () => {
   const unauthorized = createApiClient(stubFetch(() => new Response(null, { status: 401 })).fetch);
   const serverError = createApiClient(stubFetch(() => new Response(null, { status: 503 })).fetch);

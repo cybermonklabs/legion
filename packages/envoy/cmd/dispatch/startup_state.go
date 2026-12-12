@@ -88,6 +88,7 @@ type startupState struct {
 	leaseCallers *store.LeaseCallers
 	leases       startupLeases
 	appCtx       *routes.AppContext
+	backlinks    *refs.BacklinkIdentity
 
 	outboxPublisher   *outbox.Outbox
 	outboxStopped     chan struct{}
@@ -104,9 +105,10 @@ type startupState struct {
 	reconciler       *cireconcile.Reconciler
 	reconcile        *delivery.Reconcile
 
-	waitIntakes func()
-	waitFill    func()
-	waitCounts  func()
+	waitIntakes   func()
+	waitFill      func()
+	waitCounts    func()
+	waitBacklinks func()
 	// waitCancel waits for the merge-group cancel's worker to stop (startGitHubLoops); only a
 	// cancelled ctx stops it.
 	waitCancel       func()
@@ -140,6 +142,7 @@ type startupLeases struct {
 	embeddingProjectKeyFill duty.Leases
 	searchItemsFill         duty.Leases
 	textTreeFill            duty.Leases
+	backlinkSweep           duty.Leases
 	parentStatusFix         duty.Leases
 	legionFacts             duty.Leases
 	intake                  delivery.IntakeLeases
@@ -158,4 +161,5 @@ type startupWakes struct {
 	mergeGroupCancel                                  <-chan struct{}
 	deployFanOut                                      <-chan struct{}
 	textVersionsEvents, textVersionsReleased          <-chan struct{}
+	backlinkMarks                                     <-chan struct{}
 }

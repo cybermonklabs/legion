@@ -33,8 +33,9 @@ import { RepoControl, type RepoControlFailure } from "../issue/RepoControl";
 import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
 import { AgentName } from "../refs/AgentName";
 import { buildIssuePath } from "../refs/page-routes";
-import { listedEdges, ReferencedBy } from "../refs/ReferencedBy";
-import { EVENT_FRESH, referencesQuery, standsFailed } from "../refs/reference-target";
+import { ReferencedBy } from "../refs/ReferencedBy";
+import { ReferencedByCountControl } from "../refs/ReferencedByCountControl";
+import { EVENT_FRESH, standsFailed } from "../refs/reference-target";
 import { buildDispatchReference } from "../refs/routes";
 import { focusOnDocument } from "../shell/roving";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
@@ -68,7 +69,7 @@ import {
   useListPages,
 } from "./details-leaves";
 import { DetailsFocusedNode, DetailsHistory, DetailsPeople } from "./details-more";
-import { blockedByControlName, referencedByControlName } from "./details-names";
+import { blockedByControlName } from "./details-names";
 import { detailsEditor, detailsOpener } from "./details-rows";
 import { IssueAddMenu } from "./IssueAddMenu";
 import { IssueClaimControl } from "./IssueClaimControl";
@@ -368,12 +369,6 @@ export function IssueMarginPanel({
   const waiting = (blocking.data?.edges ?? []).flatMap((edge) =>
     edge.kind !== "blocked_by" || edge.node.issue_key === undefined ? [] : [edge.node.issue_key]
   );
-  // The list Referenced by opens, as the cache holds it: this never reads it itself, so the
-  // control has a number only once the list has been read, and then it is the rows the list
-  // shows, since the issue's count also holds its own asks, comments and messages, which the list
-  // leaves out (`listedEdges`).
-  const referencesRead = useQuery({ ...referencesQuery(issueReference), enabled: false });
-  const referencesListed = listedEdges(referencesRead.data?.edges, issueReference, true)?.length;
   const waitingRead = referenceTargetsQuery(
     waiting.map((key) => buildDispatchReference({ key, kind: "issue" }))
   );
@@ -489,10 +484,11 @@ export function IssueMarginPanel({
   // goes with it once the read the press sent answers. Where the reader's press of Retry took it
   // away, the focus it held goes on to the list's first link; where the list draws none, with
   // nothing to list, to Referenced by's own control, which opens and closes the list; and where
-  // that is not drawn - at a count of 0, while a list opened before stays open - to References'
-  // heading, the button that opens and closes the section. Each passes over a control that takes
-  // no press (`usableControl`). A line that goes with no press of its Retry - the list read again
-  // on an event, or after a press whose read failed - leaves the focus on the page's body.
+  // that takes no press - disabled at a count of 0, while a list opened before stays open - to
+  // References' heading, the button that opens and closes the section. Each passes over a
+  // control that takes no press (`usableControl`). A line that goes with no press of its Retry -
+  // the list read again on an event, or after a press whose read failed - leaves the focus on the
+  // page's body.
   const referencesValue = useRef<HTMLDivElement>(null);
   const referencesControl = useRef<HTMLButtonElement>(null);
   const referencesHeading = useRef<HTMLButtonElement>(null);
@@ -922,29 +918,19 @@ export function IssueMarginPanel({
           </div>
         </Row>
         <Row valueRef={referencesValue} wide>
-          {/* Details' own control of the list, with the name, the role and the states of the
-              application's `ReferencedByToggle`, in the page's ink rather than its link blue. A
-              count of zero is a fact and not a control, as there: opening it would only say
-              that nothing references the issue. Otherwise it reads the rows the list shows once
-              the list has been read. */}
-          {issue.referenced_by_count === 0 ? (
-            <span
-              className={`inline-flex min-h-11 items-center text-sm md:min-h-0 ${pageQuietText}`}
-            >
-              {referencedByControlName(0)}
-            </span>
-          ) : (
-            <button
-              aria-controls={referencesPanelId}
-              aria-expanded={referencesOpen}
-              className={`inline-flex min-h-11 items-center text-left text-sm font-medium md:min-h-0 ${ROW_LINK} ${pageInkText}`}
-              onClick={() => setReferencesOpen((open) => !open)}
-              ref={referencesControl}
-              type="button"
-            >
-              {referencedByControlName(referencesListed)}
-            </button>
-          )}
+          {/* Details' own control of the list: draws the issue's `referenced_by_count` at the
+              first drawing without reading the list, keeping its box across null, 0 and positive
+              counts. The open list below draws its own number of listed rows apart. */}
+          <ReferencedByCountControl
+            buttonRef={referencesControl}
+            controls={referencesPanelId}
+            count={issue.referenced_by_count}
+            expanded={referencesOpen}
+            label={PROPERTY_LABELS.referenced_by}
+            onToggle={() => setReferencesOpen((open) => !open)}
+            rowLink={ROW_LINK}
+            variant="margin"
+          />
           {/* The list reads what references the issue, and reads it again on each event about
               those references, so it is drawn only while the reader can see it: open, in an open
               References of an open Details. Its rows are drawn 20 at a time, as one list

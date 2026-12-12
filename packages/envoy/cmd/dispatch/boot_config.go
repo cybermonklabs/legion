@@ -266,6 +266,16 @@ type bootConfig struct {
 	// only after its jittered first tick; only DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START=1, under
 	// the test hooks, sets it.
 	ArchitectureImportAtStart bool
+	// BacklinkWorkerOff runs no mark loop, no fill and no sweep of the issue's backlink count in
+	// this process: it takes no mark and stores no count, and its reads answer what other processes
+	// stored. Only DISPATCH_TEST_BACKLINK_WORKER=0, under the test hooks, sets it
+	// (backlinkWorkerOff).
+	BacklinkWorkerOff bool
+	// BacklinkHoldIssues is the issue keys this process's backlink count leaves uncounted, by its
+	// fill, its mark loop and its sweep alike, from its start until DELETE
+	// /api/v1/_test/backlink-hold (a browser case of a page whose issue the fill has not reached).
+	// Only DISPATCH_TEST_BACKLINK_HOLD_ISSUES, under the test hooks, sets it (backlinkHoldIssues).
+	BacklinkHoldIssues []string
 	// OIDCIssuer and OIDCAudience configure verification of projected
 	// service-account tokens. Both set or neither; empty means no verifier.
 	OIDCIssuer   string

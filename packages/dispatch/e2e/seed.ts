@@ -123,6 +123,21 @@ const tables = [
   "search_text_versions",
   "search_text_versions_spec",
   "search_text_versions_fill",
+  // The backlink count kept in the background (the `backlink_counts` migration): its
+  // definitions, the raw marks the triggers of every relation the count reads leave, each
+  // definition's queue of the raw marks it has not taken, its issue marks, the claims, the stored
+  // counts and the reports. No foreign key reaches them from the tables above, so the closure
+  // below does not find them: a mark a row left would have the next row's worker count again an
+  // issue whose key the next row's issue takes, and a stored count would answer that issue's
+  // count. The deletes below leave marks of their own, which the reset deletes last
+  // (backlinkMarks).
+  "backlink_mark_queue",
+  "backlink_issue_marks",
+  "backlink_count_claims",
+  "issue_backlink_counts",
+  "backlink_count_reports",
+  "backlink_count_definitions",
+  "backlink_marks",
   "user_sessions",
   // The stored projections, queues and memos of the rows above, keyed by an issue key, a
   // priority id, a document's or a text's uuid, a session id, a person or a pull request the fake
@@ -221,6 +236,12 @@ const tables = [
   "event_horizon",
   "graph_backfill_horizon",
 ];
+
+// The table of raw marks, which the store's deletes below write as they empty the store: each
+// statement that deletes from graph_tuples or graph_nodes leaves a mark there through its trigger
+// (the `backlink_counts` migration), after the closure's deletes emptied it, so the reset deletes
+// it once more after them.
+const backlinkMarks = "backlink_marks";
 
 // Rewrite's and Define's tables (migrations 20261119050001, 20261119050003 and
 // 20261119050006). No foreign key ties writing_check_events or word_questions
@@ -751,13 +772,15 @@ async function resetDatabaseOnce(): Promise<void> {
         END LOOP;
         RAISE LOG 'reset: lock % ms, % tries', ${elapsedMs}, tries;
         phase_start := clock_timestamp();
-        -- Unlike TRUNCATE, a DELETE fires the row triggers, and some write another table: the
-        -- delivery tables log their own deletions into delivery_changes, a delete of a text's
-        -- references or blocks owes refs_forms_owed its source, and a delete of an issue, a
-        -- text or a document queues search_items_queue and search_term_queue. So a pass that
-        -- emptied a table whose deletion fires one (pg_trigger's tgtype bit 8) probes again.
-        -- refs_forms_owed is such a table too (refs_forms_owed_decisions_relay, migration
-        -- 20261126040100, refs_forms_owed_store_relay, migration 20261206140100, and
+        -- Unlike TRUNCATE, a DELETE fires the delete triggers, row and statement alike, and some
+        -- write another table: the delivery tables log their own deletions into delivery_changes,
+        -- a delete of a text's references or blocks owes refs_forms_owed its source, a delete of
+        -- an issue, a text or a document queues search_items_queue and search_term_queue, and
+        -- each relation the backlink count reads marks its deletions into backlink_marks, through
+        -- a statement trigger (the backlink_counts migration). So a pass that emptied a table
+        -- whose deletion fires one (pg_trigger's tgtype bit 8, which a statement trigger sets
+        -- too) probes again. refs_forms_owed is such a table too (refs_forms_owed_decisions_relay,
+        -- migration 20261126040100, refs_forms_owed_store_relay, migration 20261206140100, and
         -- refs_forms_owed_result_relay, migration 20261211023100): each relay writes its queue
         -- only for a source that still exists, so once the sources are gone a later pass empties
         -- what it wrote.
@@ -819,6 +842,12 @@ ${storeDeletes
       `        DELETE FROM ${entry.rows};\n        RAISE LOG 'reset: ${entry.table} % ms', ${elapsedMs};\n        phase_start := clock_timestamp();`
   )
   .join("\n")}
+        -- The marks the store's deletes left (backlinkMarks): this block holds every table it
+        -- empties, so nothing else writes one meanwhile.
+        DELETE FROM ${backlinkMarks};
+        emptied := emptied || ${sqlLiteral(backlinkMarks)}::regclass;
+        RAISE LOG 'reset: ${backlinkMarks} % ms', ${elapsedMs};
+        phase_start := clock_timestamp();
 ${rewrites
   .map(
     (entry) =>
@@ -875,6 +904,9 @@ ${rewrites
  * settlements in flight, so the documents the previous scenario had open finish writing before
  * the delete rather than failing against the emptied tables after it. The delete cannot
  * deadlock with whatever else still reaches the database (the comment above resetDatabaseOnce).
+ * It does not wait for the server to register its backlink count definition again, which the
+ * delete empties: a row that needs an issue's stored count waits for it itself
+ * (`untilCountSettled`, e2e/live-socket-watch.ts), and that wait covers the registration.
  * It also clears the fake Envoy, whose
  * process-local subscriptions outlive an emptied database and otherwise match recycled issue keys,
  * the fake broker, whose seeded credential requests would otherwise reach every later row's

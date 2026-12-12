@@ -392,6 +392,12 @@ type testServerOptions struct {
 	// list asks the listener and stores no copy, as the browser suite's server runs
 	// (DISPATCH_TEST_ROSTER_UNCACHED=1, e2e/run-server.sh). False is the deployment's stored copy.
 	listenerRosterUncached bool
+	// backlinkCounts is Deps.BacklinkCounts: the process's definition of the issue's backlink count
+	// kept in the background, whose stored counts an issue read that asks for them answers. The
+	// test builds and registers it over the server's database (refs.NewBacklinkIdentity) and
+	// passes the worker itself, as no test server runs its loops. Nil is a process that holds no
+	// definition, which every other test server is.
+	backlinkCounts *refs.BacklinkIdentity
 	// questionMapETagKeys overrides the derived AES-256 keys for question-map ETags. Nil uses
 	// testSigningKey.Derive(QuestionMapETagKeyInfo).
 	questionMapETagKeys [][]byte
@@ -653,6 +659,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		SearchHedgeAfter:       options.searchHedgeAfter,
 		ParentStatusRule:       ParentStatusRule{on: options.parentStatusRule},
 		ListenerRosterUncached: options.listenerRosterUncached,
+		BacklinkCounts:         options.backlinkCounts,
 		MergeWindowQueueCaps:   options.mergeWindowQueueCaps,
 		Clock:                  options.clock,
 	})

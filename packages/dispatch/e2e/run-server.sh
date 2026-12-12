@@ -370,6 +370,17 @@ if [ -n "${DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL:-}" ]; then
   delivery_reconcile_env=(DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL="$DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL")
 fi
 
+# The issues the server's backlink count leaves uncounted from its start, read before the sweep
+# below and passed under the same DISPATCH_TEST_HOOKS=1, as DISPATCH_TEST_MARK_WAIT is. Unset holds
+# none, as a deployment does, so nothing changes for a caller that does not ask. A caller that
+# names issue keys, separated by commas (a run that opens the page of an issue the fill has not
+# reached), gets them neither filled nor counted by the mark loop until it calls
+# DELETE /api/v1/_test/backlink-hold.
+backlink_hold_env=()
+if [ -n "${DISPATCH_TEST_BACKLINK_HOLD_ISSUES:-}" ]; then
+  backlink_hold_env=(DISPATCH_TEST_BACKLINK_HOLD_ISSUES="$DISPATCH_TEST_BACKLINK_HOLD_ISSUES")
+fi
+
 # Whether the server keeps a parent's status in line with its children's
 # (DISPATCH_PARENT_STATUS_RULE), read before the sweep below. Unset is the server's own off, which
 # every e2e run keeps, since none sets it. A caller that sets it
@@ -464,13 +475,41 @@ else
   nats_env=(DISPATCH_NATS_DISABLED=1)
 fi
 
+# Per-process DISPATCH_TEST_* settings handed to Dispatch B alone by e2e/harness-listeners.ts from
+# DISPATCH_E2E_B_ENV, read before the sweep below and passed after the sweep under
+# DISPATCH_TEST_HOOKS=1 only. Any setting outside DISPATCH_TEST_* (or DISPATCH_TEST_HOOKS itself)
+# is refused.
+server_test_env=()
+if [ -n "${DISPATCH_E2E_SERVER_TEST_ENV:-}" ]; then
+  while IFS= read -r entry; do
+    [ -z "$entry" ] && continue
+    case "$entry" in
+      DISPATCH_TEST_HOOKS=*)
+        echo "run-server.sh: DISPATCH_E2E_SERVER_TEST_ENV may not override DISPATCH_TEST_HOOKS: $entry" >&2
+        exit 1
+        ;;
+      DISPATCH_TEST_*=*)
+        entry_name="${entry%%=*}"
+        if ! [[ "$entry_name" =~ ^DISPATCH_TEST_[A-Z0-9_]+$ ]]; then
+          echo "run-server.sh: invalid DISPATCH_TEST_* name in DISPATCH_E2E_SERVER_TEST_ENV: $entry" >&2
+          exit 1
+        fi
+        server_test_env+=("$entry")
+        ;;
+      *)
+        echo "run-server.sh: DISPATCH_E2E_SERVER_TEST_ENV accepts only DISPATCH_TEST_* settings, got: $entry" >&2
+        exit 1
+        ;;
+    esac
+  done <<< "$DISPATCH_E2E_SERVER_TEST_ENV"
+fi
+
 mapfile -t inherited < <(compgen -e)
 for name in "${inherited[@]}"; do
   case "$name" in
     DISPATCH_* | ENVOY_* | NATS_*) unset "$name" ;;
   esac
 done
-
 # Architecture-source access checks run against the fake GitHub listener with
 # throwaway App credentials: a fresh RSA key per run (nothing secret to
 # commit) beside a fake client id. Identity is the production cookie: the server
@@ -533,6 +572,7 @@ exec "${listen[@]}" env \
   "${nats_env[@]}" \
   "${port_env[@]}" \
   "${delivery_reconcile_env[@]}" \
+  "${backlink_hold_env[@]}" \
   "${parent_status_rule_env[@]}" \
   "${served_origins_env[@]}" \
   DISPATCH_SPEC_ROOTS="$spec_roots" \
@@ -544,6 +584,7 @@ exec "${listen[@]}" env \
   DISPATCH_TEST_ROSTER_UNCACHED=1 \
   DISPATCH_TEST_SETTLE_DELAY="$settle_delay" \
   DISPATCH_TEST_UNRECORDED_MARK_TTL="$unrecorded_mark_ttl" \
+  "${server_test_env[@]}" \
   DISPATCH_WEB_DIST="$web_dist" \
   ENVOY_URL="http://127.0.0.1:$fake_envoy_port" \
   ENVOY_ACCOUNT_TOKEN_FILE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/fake-listener-account-token" \

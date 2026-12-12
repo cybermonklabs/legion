@@ -269,6 +269,20 @@ const SCOPED_BODY = [
   },
   {
     match: routes([
+      ["POST", "/api/v1/_test/node-visibility"],
+      ["POST", "/api/v2/_test/node-visibility"],
+    ]),
+    fields: exclusions(["visibility", "test-only control input"]),
+  },
+  {
+    match: routes([
+      ["POST", "/api/v1/artifacts/{id}/_test/suggestion-mark"],
+      ["POST", "/api/v2/_test/artifacts/{id}/suggestion-mark"],
+    ]),
+    fields: exclusions(["mark_id", "test-only control input"]),
+  },
+  {
+    match: routes([
       ["POST", "/api/v1/definitions"],
       ["POST", "/api/v2/definitions"],
     ]),
@@ -307,6 +321,13 @@ const SCOPED_QUERY = [
       ["as", "test-only stream selector"],
       ["before", "test-only history cursor the hook answers"]
     ),
+  },
+  {
+    match: routes([
+      ["DELETE", "/api/v1/_test/backlink-subscribe-hold"],
+      ["DELETE", "/api/v2/_test/backlink-subscribe-hold"],
+    ]),
+    fields: exclusions(["issue", "test-only control input"]),
   },
 ];
 export const UPLOAD_METADATA_FIELDS = ["name", "summary"] as const;

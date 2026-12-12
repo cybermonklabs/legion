@@ -1,9 +1,13 @@
 /** @stack real
- *  The row stays on the real stack for the reason its exemption in e2e/no-browser-rows.ts gives:
- *  its claim is `resetDatabase()` itself, on the harness's real Dispatch, the database that
- *  server migrated and the psql session a worker holds. */
+ *  The rows stay on the real stack for the reasons their exemptions in e2e/no-browser-rows.ts
+ *  give: each one's claim is `resetDatabase()` itself, or the wait for a stored backlink count
+ *  that rows take after it (`untilCountSettled`) and the count work's read under that wait, on the
+ *  harness's real Dispatch, the database that server migrated and the psql session a worker
+ *  holds. */
 import { once } from "node:events";
 
+import { COUNT_WORK_SQL, readStoredCounts } from "./corpus-test";
+import { untilCountSettled } from "./live-socket-watch";
 import { harnessApplicationName, spawnPsql, sql } from "./psql";
 import { dateIssueBack, resetDatabase, sqlLiteral, tablesTheResetMisses } from "./seed";
 import { expect, test } from "./test";
@@ -190,5 +194,86 @@ test("a reset ends the backend of a reset its row gave up on, then empties the d
       holder.stdin.end();
       await closed;
     }
+  }
+});
+
+const countedIssue = "RCNT-1";
+
+/** The statements that write an issue nothing references, and then empty the backlink count's
+ *  tables again, in the reset's own order (`tables`, e2e/seed.ts), the raw mark of the insert last:
+ *  the server may have registered its definition again while the reset was still settling its
+ *  other parts, and these deletes take that back. */
+const countedIssueStatements = [
+  "insert into projects (key, name, default_assignee) values ('RCNT', 'The counted issue', 'alice')",
+  `insert into issues (key, project_key, number, title, status, priority, created_by, rank)
+    values ('${countedIssue}', 'RCNT', 1, 'The count a reset leaves to the worker', 'todo', 1,
+            '{"kind":"system","id":"e2e-seed"}', 'U')`,
+  "delete from backlink_mark_queue",
+  "delete from backlink_issue_marks",
+  "delete from backlink_count_claims",
+  "delete from issue_backlink_counts",
+  "delete from backlink_count_reports",
+  "delete from backlink_count_definitions",
+  "delete from backlink_marks",
+];
+
+// The reset does not wait for the server to register its backlink count definition again
+// (`resetDatabase`, e2e/seed.ts): its delete empties backlink_count_definitions, and the server
+// registers its definition again at its identity timer's next read of the catalog, up to a second
+// later. A row that needs an issue's stored count waits for it with `untilCountSettled`
+// (e2e/live-socket-watch.ts), and a count is stored only under a registered definition, so that
+// wait has to cover the registration. This row calls it at once after a reset, on an issue it
+// writes with the backlink count's tables emptied again in the same call: the reset settles its
+// other parts after its delete, and in one of three runs of Job infra-6776-resetctl-96xvf the
+// server had registered its definition again before the helper's first poll. Until the server
+// registers, the count work reads 0 (`COUNT_WORK_SQL`: no mark, no issue mark and no definition to
+// fill), so only the helper's `stored` check holds it. The row reads the stored count and the
+// definitions at once after the helper returns. A helper that returned before the registration
+// finds no count stored and no definition, and fails at both. The variant the row catches, its
+// negative control, is `untilCountSettled` with its `stored` check taken out, polling
+// `COUNT_WORK_SQL` alone until it reads 0: that helper returns at its first poll, before the
+// registration, unless the identity timer's tick falls in the few milliseconds between these
+// deletes and that poll.
+test("untilCountSettled called at once after a reset returns only once the issue has a stored count", async () => {
+  await resetDatabase();
+  await sql(...countedIssueStatements);
+  await untilCountSettled(countedIssue);
+  const stored = (await readStoredCounts([countedIssue]))[countedIssue];
+  const definitions = await sql("SELECT count(*) FROM backlink_count_definitions");
+  expect(
+    stored,
+    "untilCountSettled returned with no count of the issue stored: nothing references it, so its count is 0"
+  ).toEqual({ count: 0, stored: true });
+  expect(
+    definitions,
+    "untilCountSettled returned before the server had registered its backlink count definition again"
+  ).not.toBe("0");
+});
+
+// The count work's read (`COUNT_WORK_SQL`, e2e/corpus-test.ts) counts the newest definition's
+// fill as work until it ends, whether it has started or not: the server records a fill's start
+// only once its fill loop takes the definition up, and a row that waited for the work to be quiet
+// in between would go on before the fill had stored a count. Once the work after the reset is
+// quiet, the row registers a definition after the server's, whose fill has not started; no server
+// holds it, so nothing starts that fill while the row reads, and the row deletes it at its end.
+test("the count work reads a fill of the newest definition that has not started as work", async () => {
+  await resetDatabase();
+  await expect
+    .poll(() => sql(COUNT_WORK_SQL), {
+      message: "the backlink count work after the reset was quiet",
+    })
+    .toBe("0");
+  const unfilled = sqlLiteral("e2e-reset-unfilled-definition");
+  try {
+    await sql(
+      `insert into backlink_count_definitions (id, build_hash, catalog_fingerprint, catalog_rows, inputs, registered_at, seen_at)
+        values (${unfilled}, 'e2e', 'e2e', 'e2e', '{}', clock_timestamp(), clock_timestamp())`
+    );
+    expect(
+      await sql(COUNT_WORK_SQL),
+      "the newest definition's fill, not started, is the one piece of count work left"
+    ).toBe("1");
+  } finally {
+    await sql(`delete from backlink_count_definitions where id = ${unfilled}`);
   }
 });
