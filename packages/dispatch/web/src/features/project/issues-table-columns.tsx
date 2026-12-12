@@ -1,9 +1,10 @@
 import "@legion/design/components/table-meta";
+import { Checkbox, Tooltip } from "@legion/design";
 import { AttentionBadge } from "@legion/design/components/Badge";
 import { StatusPill } from "@legion/design/components/Pill";
 import { TruncatedText } from "@legion/design/components/TruncatedText";
 import type { LayoutColumns } from "@legion/design/components/table-layout";
-import { checkboxAccent, textMutedOnCanvas } from "@legion/design/theme/classes";
+import { textMutedOnCanvas } from "@legion/design/theme/classes";
 import {
   linkHoverText,
   linkText,
@@ -63,9 +64,9 @@ export const AllInContext = createContext(true);
 function QueuePlace({ place }: { readonly place: number | undefined }): ReactNode {
   const allIn = useContext(AllInContext);
   return !allIn || place === undefined ? null : (
-    <span className="font-semibold tabular-nums" title="Legion starts issues in this order">
-      #{place}
-    </span>
+    <Tooltip content="Legion starts issues in this order">
+      <span className="font-semibold tabular-nums">#{place}</span>
+    </Tooltip>
   );
 }
 const inPicks: FilterFn<Item> = (row, id, value: string[]) =>
@@ -86,24 +87,22 @@ const renderings = (
 ): Record<ColumnId, Partial<ColumnDef<Item>>> => ({
   select: {
     header: ({ table }) => (
-      <input
+      <Checkbox
         aria-label="Select every row on this page"
         checked={table.getIsAllPageRowsSelected()}
-        className={checkboxAccent}
-        onChange={table.getToggleAllPageRowsSelectedHandler()}
-        type="checkbox"
+        label={<span className="sr-only">Select every row on this page</span>}
+        onCheckedChange={(checked) => table.toggleAllPageRowsSelected(checked)}
       />
     ),
     cell: ({ row }) => (
-      <input
+      <Checkbox
         aria-label={`Select ${row.original.issue.key}`}
         checked={row.getIsSelected()}
-        className={checkboxAccent}
-        onChange={(event) => {
-          if (event.target.checked) onMark(row.id);
-          row.toggleSelected(event.target.checked);
+        label={<span className="sr-only">{`Select ${row.original.issue.key}`}</span>}
+        onCheckedChange={(checked) => {
+          if (checked) onMark(row.id);
+          row.toggleSelected(checked);
         }}
-        type="checkbox"
       />
     ),
     enableHiding: false,
@@ -176,12 +175,13 @@ const renderings = (
           to={buildIssuePath({ key: row.original.issue.key, kind: "issue" })}
           {...referenceTriggerProps({ key: row.original.issue.key, kind: "issue" })}
         >
-          <span
-            className={`${wrapTitles ? "line-clamp-8" : "line-clamp-2"} min-w-0 flex-1 break-words ${textPrimaryOnCanvas}`}
-            title={wrapTitles ? row.original.issue.title : undefined}
-          >
-            {row.original.issue.title}
-          </span>
+          <Tooltip content={wrapTitles ? row.original.issue.title : undefined}>
+            <span
+              className={`${wrapTitles ? "line-clamp-8" : "line-clamp-2"} min-w-0 flex-1 break-words ${textPrimaryOnCanvas}`}
+            >
+              {row.original.issue.title}
+            </span>
+          </Tooltip>
         </Link>
         <span className="flex flex-wrap items-center gap-1">
           {row.original.issue.open_asks > 0 ? (
@@ -191,7 +191,7 @@ const renderings = (
           <UnreachableRouteMarker issue={row.original.issue} />
           {row.original.issue.parent ? (
             <Link
-              className={`text-xs ${linkText} ${linkHoverText}`}
+              className={`type-meta ${linkText} ${linkHoverText}`}
               to={buildIssuePath({ key: row.original.issue.parent, kind: "issue" })}
               {...referenceTriggerProps({ key: row.original.issue.parent, kind: "issue" })}
             >
@@ -288,7 +288,7 @@ const renderings = (
       // same row of `IssuesTable.test.tsx` reads.
       const at = createdAt(row.original.issue);
       return at === undefined ? null : (
-        <Timestamp at={at} className={`whitespace-nowrap text-xs ${textMutedOnCanvas}`} />
+        <Timestamp at={at} className={`whitespace-nowrap type-meta ${textMutedOnCanvas}`} />
       );
     },
   },
@@ -300,7 +300,7 @@ const renderings = (
     cell: ({ getValue }) => (
       <Timestamp
         at={getValue<string>()}
-        className={`whitespace-nowrap text-xs ${textMutedOnCanvas}`}
+        className={`whitespace-nowrap type-meta ${textMutedOnCanvas}`}
       />
     ),
   },
@@ -395,7 +395,7 @@ const LISTING_COLUMNS: readonly {
         const { moved_at: at, moved_by: by } = row.original.issue;
         return at === undefined ? null : (
           <span className="flex flex-wrap items-center gap-1">
-            <Timestamp at={at} className={`whitespace-nowrap text-xs ${textMutedOnCanvas}`} />
+            <Timestamp at={at} className={`whitespace-nowrap type-meta ${textMutedOnCanvas}`} />
             {by === undefined ? null : <AgentName actor={by} />}
           </span>
         );

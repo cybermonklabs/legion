@@ -314,14 +314,17 @@ describe("sheet type and geometry", () => {
         TEXT_STYLES[name].lineHeight,
         [...TEXT_STYLES[name].weights],
       ]).toEqual([fontSize, lineHeight, [...weights]]);
+      expect(cssValue(`--${name}-size`)).toBe(`${fontSize}px`);
+      expect(cssValue(`--${name}-line-height`)).toBe(`${lineHeight}px`);
+      expect(cssValue(`--${name}-weight`)).toBe(String(weights[0]));
       const utilities = blocks.filter(({ prelude }) => prelude.trim() === `@utility ${name}`);
       expect(utilities).toHaveLength(1);
       expect(
         ruleDeclarations(utilities[0]?.body ?? "").map(({ property, value }) => [property, value])
       ).toEqual([
-        ["font-size", `${fontSize}px`],
-        ["line-height", `${lineHeight}px`],
-        ["font-weight", String(weights[0])],
+        ["font-size", `var(--${name}-size)`],
+        ["line-height", `var(--${name}-line-height)`],
+        ["font-weight", `var(--${name}-weight)`],
       ]);
     }
   );

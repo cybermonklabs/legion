@@ -335,8 +335,11 @@ async function openSubscribedAgents(count: number) {
 
 async function expectCreator(label: string): Promise<HTMLElement> {
   const details = await openIssueDetails(userEvent.setup());
-  // `AgentName` draws the name; the span around it carries the whole label as its `title`.
-  const creator = await within(details).findByTitle(label);
+  // The outer tooltip trigger retains the complete creator label from AgentName.
+  const creator = within(details).getByTestId("issue-details-opened-by").querySelector<HTMLElement>("[data-base-ui-tooltip-trigger]");
+  if (creator === null) throw new Error("The creator's tooltip trigger is missing.");
+  await userEvent.setup().hover(creator);
+  await screen.findByRole("tooltip", { name: label });
   expect(creator.textContent).toBe(label);
   expect(within(details).getByTestId("issue-details-opened-by").textContent).toBe(
     `Opened by${label}`
@@ -807,7 +810,8 @@ test("IssuePage's header marks an unresponsive route holder apart from an unheld
     const marker = within(row).getByTestId("issue-route-unresponsive");
     expect(marker).toHaveTextContent("role:sre:");
     expect(marker).toHaveTextContent("Unresponsive, still reached");
-    expect(marker.getAttribute("title")).toContain("waits until it answers");
+    await userEvent.setup().hover(marker);
+    expect((await screen.findByRole("tooltip")).textContent).toContain("waits until it answers");
     expect(within(row).queryByTestId("issue-route-unreachable")).not.toBeInTheDocument();
     expect(within(row).queryByTestId("issue-route-unknown")).not.toBeInTheDocument();
     expect(within(row).queryByTestId("issue-route-refilling")).not.toBeInTheDocument();
@@ -871,7 +875,10 @@ test("IssuePage shows subscribed agents with their title and their running state
     expect(within(subscribed).getAllByRole("listitem")).toHaveLength(2);
     const planner = within(subscribed).getByRole("link", { name: "Planner (live)" });
     expect(planner).toHaveAttribute("href", "/agents/0123456789abcdef/live");
-    expect(planner.closest("[title]")?.getAttribute("title")).toBe("0123456789abcdef");
+    const plannerTrigger = planner.closest("[data-base-ui-tooltip-trigger]");
+    if (plannerTrigger === null) throw new Error("The subscriber's tooltip trigger is missing.");
+    await userEvent.setup().hover(plannerTrigger);
+    expect((await screen.findByRole("tooltip")).textContent).toBe("0123456789abcdef");
     expect(within(subscribed).getByRole("link", { name: "Historical (offline)" })).toBeDefined();
     const states = () =>
       [...subscribed.querySelectorAll("[data-agent-name]")].map((agent) => [
@@ -926,7 +933,10 @@ test("IssuePage shortens a subscriber id when its title is blank", async () => {
   try {
     const subscribed = await openSubscribedAgents(1);
     const label = within(subscribed).getByText("session:01234567…");
-    expect(label.closest("[title]")?.getAttribute("title")).toBe("0123456789abcdef");
+    const labelTrigger = label.closest("[data-base-ui-tooltip-trigger]");
+    if (labelTrigger === null) throw new Error("The subscriber's tooltip trigger is missing.");
+    await userEvent.setup().hover(labelTrigger);
+    expect((await screen.findByRole("tooltip")).textContent).toBe("0123456789abcdef");
   } finally {
     view.unmount();
     restore();
@@ -1552,7 +1562,8 @@ test("IssuePage keeps a pull request's title and state when only its check-runs 
     expect(within(link).getByText("Keep the title when checks vanish")).toBeDefined();
     expect(within(link).getByText("open")).toBeDefined();
     expect(within(link).getByText("checks: unavailable")).toBeDefined();
-    expect(link).toHaveAttribute("title", "owner/repository#7: Keep the title when checks vanish");
+    await userEvent.setup().hover(link);
+    expect((await screen.findByRole("tooltip")).textContent).toBe("owner/repository#7: Keep the title when checks vanish");
   } finally {
     view.unmount();
     githubRest.mockRestore();

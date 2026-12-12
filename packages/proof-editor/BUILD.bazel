@@ -18,6 +18,7 @@ bun_test(
         "//packages/contracts:fixtures/minutes-attribute-values.json",
         "//packages/contracts:srcs",
         "//packages/dispatch:web/src/features/refs/__fixtures__/display-trees.json",
+        "//packages/design:srcs",
         "//packages/test-fixtures:srcs",
         # The Go side's tables its tests hold the editor to, read by relative path.
         "//packages/envoy/going:reads_proof_editor",
@@ -34,6 +35,7 @@ bun_script_test(
         "//packages/contracts:api_documents",
         "//packages/contracts:fixtures/minutes-attribute-values.json",
         "//packages/contracts:srcs",
+        "//packages/design:srcs",
         "//packages/test-fixtures:srcs",
     ],
 )
@@ -50,9 +52,9 @@ bun_script_test(
 
 # The sources a package that imports @legion/proof-editor reads: the modules its exports map
 # names (src/), tests/pending-fixture.ts, whose helpers the `./testing` entry (src/testing.ts)
-# re-exports, the manifest, its tsconfig.json, and @legion/contracts, which they import. The
-# upstream modules the tarball beside the manifest installs are the install's
-# (//:bun_install_inputs holds the tarball).
+# re-exports, the manifest, its tsconfig.json, and the @legion/contracts and @legion/design
+# sources they import. The upstream modules the tarball beside the manifest installs are
+# the install's (//:bun_install_inputs holds the tarball).
 filegroup(
     name = "srcs",
     srcs = glob(
@@ -63,6 +65,7 @@ filegroup(
         "tests/pending-fixture.ts",
         "tsconfig.json",
         "//packages/contracts:srcs",
+        "//packages/design:srcs",
     ],
     visibility = ["//visibility:public"],
 )

@@ -40,7 +40,7 @@ export function UnclaimedUnchecked({
   if (reason === undefined) return null;
   return (
     <p
-      className={`text-sm ${textSecondaryOnCanvas}`}
+      className={`type-body ${textSecondaryOnCanvas}`}
       data-testid="unclaimed-unchecked"
       role="status"
     >

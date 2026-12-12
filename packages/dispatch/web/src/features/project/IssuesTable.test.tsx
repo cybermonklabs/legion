@@ -282,6 +282,7 @@ function listBar(): HTMLElement {
 }
 
 test("rows keep parent links, unread marks, asks, progress and route reach, with priority editable", async () => {
+  const user = userEvent.setup();
   table([
     issue("CORE-1", {
       parent: "CORE-9",
@@ -301,7 +302,11 @@ test("rows keep parent links, unread marks, asks, progress and route reach, with
   expect(within(row).getByTestId("issue-route-unreachable").textContent).toContain(
     "Nobody holds it right now"
   );
-  expect(within(row).getByTitle("Unread")).toBeDefined();
+  const dot = row.querySelector<HTMLElement>("[data-unread-dot]");
+  expect(dot).not.toBeNull();
+  await user.hover(dot as HTMLElement);
+  expect(await within(document.body).findByRole("tooltip")).toHaveTextContent("Unread");
+  await user.unhover(dot as HTMLElement);
   expect(within(row).getByRole("button", { name: pickNamed("Priority of CORE-1") })).toBeDefined();
 });
 
@@ -659,9 +664,7 @@ test("a partially refused batch keeps selection and identifies the writes alread
   await user.click(screen.getByRole("checkbox", { name: "Select CORE-2" }));
   await user.click(screen.getByRole("button", { name: "Take out of epic" }));
   expect((await screen.findByRole("alert")).textContent).toContain("1 of 2 changes saved.");
-  expect(screen.getByRole<HTMLInputElement>("checkbox", { name: "Select CORE-1" }).checked).toBe(
-    true
-  );
+  expect(screen.getByRole("checkbox", { name: "Select CORE-1" })).toBeChecked();
   expect(screen.getByRole("row", { name: "CORE-1 Work CORE-1" }).getAttribute("data-moved")).toBe(
     "true"
   );
@@ -1201,18 +1204,14 @@ test("x selects the focused issue and the bar is told, in the order the table li
   await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
   await user.keyboard("j");
   await user.keyboard("x");
-  expect(screen.getByRole<HTMLInputElement>("checkbox", { name: "Select CORE-1" }).checked).toBe(
-    true
-  );
+  expect(screen.getByRole("checkbox", { name: "Select CORE-1" })).toBeChecked();
   expect(readSelectedIssues()).toEqual(["CORE-1"]);
   await user.keyboard("j");
   await user.keyboard("x");
   expect(readSelectedIssues()).toEqual(["CORE-1", "CORE-2"]);
   // The same key on the same row takes the selection back off, as the row's own checkbox does.
   await user.keyboard("x");
-  expect(screen.getByRole<HTMLInputElement>("checkbox", { name: "Select CORE-2" }).checked).toBe(
-    false
-  );
+  expect(screen.getByRole("checkbox", { name: "Select CORE-2" })).not.toBeChecked();
   expect(readSelectedIssues()).toEqual(["CORE-1"]);
 });
 
@@ -1227,8 +1226,8 @@ test("an issue the table stops listing drops out of the selection and out of wha
   expect(screen.queryByRole("checkbox", { name: "Select CORE-2" })).toBeNull();
   // Listed again, the row comes back unselected rather than carrying a hidden mark.
   await user.clear(screen.getByRole("searchbox", { name: "Search issues" }));
-  const second = await screen.findByRole<HTMLInputElement>("checkbox", { name: "Select CORE-2" });
-  expect(second.checked).toBe(false);
+  const second = await screen.findByRole("checkbox", { name: "Select CORE-2" });
+  expect(second).not.toBeChecked();
   expect(readSelectedIssues()).toEqual(["CORE-1"]);
 });
 
@@ -1762,7 +1761,7 @@ test("Take out of epic lands its focus wholly in the box the List draws once the
     const row = this.closest("[data-issue-row]");
     if (row !== null && box.contains(row)) {
       const top = 40 + drawnRows().indexOf(row) * rowPx() - box.scrollTop;
-      if (this instanceof HTMLInputElement) return new DOMRect(12, top + 50, 14, 20);
+      if (this.matches('[role="checkbox"]')) return new DOMRect(12, top + 50, 14, 20);
       return new DOMRect(0, top, 1000, rowPx());
     }
     return real.call(this);
@@ -1808,7 +1807,8 @@ test("Take out of epic lands its focus wholly in the box the List draws once the
     expect(document.activeElement?.closest("[data-issue-row]") ?? null).not.toBeNull()
   );
   const focused = document.activeElement;
-  if (!(focused instanceof HTMLInputElement)) throw new Error(`The focus is on ${focusedName()}`);
+  if (!(focused instanceof HTMLElement && focused.matches('[role="checkbox"]')))
+    throw new Error(`The focus is on ${focusedName()}`);
   // The box the page lays out once the action has settled, as its own resize read finds it.
   act(() => window.dispatchEvent(new Event("resize")));
   expect(box.getBoundingClientRect().height).toBe(432);
@@ -1852,14 +1852,9 @@ test("from sm up the List keeps room at its end for its selection bar's whole he
   });
   restores.push(() => rect.mockRestore());
   table([issue("CORE-1"), issue("CORE-2")]);
-  const section = await screen.findByRole("region", { name: "Project issues" });
-  // The section's bottom padding is Tailwind's rule, from `sm` up only, of the larger of 6rem and
-  // the property the bar's foot inset writes, and it has no other: below `sm` it keeps no room.
-  // happy-dom's computed `padding-bottom` reads empty with that rule in the document, so the room
-  // is read as a browser computes the rule from `sm` up: the larger of 96 px and the property.
-  expect([...section.classList].filter((name) => name.includes("pb-"))).toEqual([
-    `sm:pb-[max(6rem,var(${SELECTION_BAR_TOP_PROPERTY},0px))]`,
-  ]);
+  await screen.findByRole("region", { name: "Project issues" });
+  // happy-dom lays out no padding. The browser's reservation and clearance are read in the
+  // roomy-window row; here the bar's observed band still grows and returns to the floor.
   const room = () => {
     const bar = Number.parseFloat(
       document.documentElement.style.getPropertyValue(SELECTION_BAR_TOP_PROPERTY)
@@ -2298,21 +2293,35 @@ test("Start next over three queued issues from the bar, its steps answered one a
 /** What `pressMadeIn` answered of `bar` once the page had answered the next `type` event on
  *  `target`, else undefined: whether the press the reader made then (`armHandOff`) holds the bar.
  *  A listener on the document hears a click or a submit after React has run the page's own
- *  handlers for it, and one on the window hears a key after the page's keymap has
- *  (`KeymapProvider`), which closes a dialog on Escape. A form's submit comes after the click on
- *  its submit button, so a submit is read there. */
+ *  handlers for it, and reads it then. A form's submit comes after the click on its submit
+ *  button, so a submit is read there. A key is heard on the window in its capture phase, where it
+ *  arrives before any handler of the page, and is read in the one microtask queued as it arrives:
+ *  read there at once, it would come before the document's handlers and React's, which arm or end
+ *  a press. The user-event driver dispatches the key synchronously, so that microtask runs once
+ *  every handler of the page has run for the key, and before its `keyup`. That is this driver's
+ *  order, not a browser's, and it waits for nothing those handlers began. */
 function pressAtBarOn(
   type: "click" | "keydown" | "submit",
   target: Element,
   bar: Element
 ): { readonly read: boolean | undefined } {
   const heard: { read: boolean | undefined } = { read: undefined };
+  if (type === "keydown") {
+    const received = (event: Event) => {
+      if (event.target !== target) return;
+      queueMicrotask(() => {
+        heard.read = pressMadeIn(bar);
+      });
+    };
+    window.addEventListener(type, received, true);
+    restores.push(() => window.removeEventListener(type, received, true));
+    return heard;
+  }
   const listen = (event: Event) => {
     if (event.target === target) heard.read = pressMadeIn(bar);
   };
-  const on: EventTarget = type === "keydown" ? window : document;
-  on.addEventListener(type, listen);
-  restores.push(() => on.removeEventListener(type, listen));
+  document.addEventListener(type, listen);
+  restores.push(() => document.removeEventListener(type, listen));
   return heard;
 }
 
@@ -2344,9 +2353,11 @@ async function askedToMoveIntoWork(user: UserEvent) {
   await user.click(screen.getByRole("checkbox", { name: `Select ${marked}` }));
   await user.click(screen.getByRole("checkbox", { name: `Select ${last}` }));
   await pick(user, "Move to epic", "Platform");
+  // The bar, taken before its Move opens the question: a modal dialog takes the page under it out
+  // of the accessibility tree while it stands.
+  const bar = screen.getByRole("toolbar", { name: "Selected issues" });
   await user.click(screen.getByRole("button", { name: "Move" }));
   const asked = await screen.findByRole("dialog", { name: "Move CORE-99 into work too?" });
-  const bar = screen.getByRole("toolbar", { name: "Selected issues" });
   return { asked, bar, issues, last, listing, marked, next, sent };
 }
 
@@ -2484,9 +2495,13 @@ test("New epic from these, its question confirmed after the name dialog, hands t
   const user = userEvent.setup();
   answerEpicWrites([epicIssue("CORE-10", "Platform", "triage")]);
   table([issue("CORE-1", { status: "in_progress" }), issue("CORE-2")], "", { inMain: true });
-  await newEpicOf(user, "CORE-1", "Platform");
-  const asked = await screen.findByRole("dialog", { name: "Move “Platform” into work too?" });
+  // `newEpicOf`'s steps, with the bar taken before its New epic from these opens the name
+  // dialog: a modal dialog takes the page under it out of the accessibility tree while it stands.
+  await user.click(await screen.findByRole("checkbox", { name: "Select CORE-1" }));
   const bar = screen.getByRole("toolbar", { name: "Selected issues" });
+  await user.click(screen.getByRole("button", { name: "New epic from these" }));
+  await nameTheEpic(user, "Platform");
+  const asked = await screen.findByRole("dialog", { name: "Move “Platform” into work too?" });
   const confirm = within(asked).getByRole("button", { name: "Move into work too" });
   const heard = pressAtBarOn("click", confirm, bar);
   await user.click(confirm);
@@ -2647,6 +2662,7 @@ const LEGEND_LAYOUT = {
 // its tooltip, and the names in a legend under the bar, in the bar's order, each beside a swatch
 // of its status's colour.
 test("a status bar narrower than its names draws the counts alone and the names in a legend", async () => {
+  const user = userEvent.setup();
   sizeStatusBar(200, 300);
   table(TWO_STATUSES, "", undefined, { layout: LEGEND_LAYOUT });
   const bar = await screen.findByRole("group", { name: "Issues by status" });
@@ -2654,12 +2670,21 @@ test("a status bar narrower than its names draws the counts alone and the names 
     expect(
       within(bar)
         .getAllByRole("button")
-        .map((segment) => [segment.textContent, segment.getAttribute("aria-label"), segment.title])
-    ).toEqual([
-      ["1", "Todo 1", "Todo: 1"],
-      ["1", "In progress 1", "In progress: 1"],
-    ])
+        .map((segment) => segment.textContent)
+    ).toEqual(["1", "1"])
   );
+  const segments: (string | null)[][] = [];
+  for (const segment of within(bar).getAllByRole("button")) {
+    await user.hover(segment);
+    const tooltip = await within(document.body).findByRole("tooltip");
+    segments.push([segment.textContent, segment.getAttribute("aria-label"), tooltip.textContent]);
+    await user.unhover(segment);
+    await waitFor(() => expect(within(document.body).queryByRole("tooltip")).toBeNull());
+  }
+  expect(segments).toEqual([
+    ["1", "Todo 1", "Todo: 1"],
+    ["1", "In progress 1", "In progress: 1"],
+  ]);
   const legend = bar.nextElementSibling;
   expect(legend?.tagName).toBe("UL");
   expect([...(legend?.children ?? [])].map((item) => item.textContent)).toEqual([
@@ -3360,6 +3385,20 @@ function stubScrollBoxWidth(width: number, edge = 2): void {
   }
 }
 
+/** A header cell's words, as each reader of the List's header writes them: its text without its
+ *  sort mark and without the name of each control it holds - its Filter, and the label of the
+ *  Select column's checkbox, which names that control and is no caption of the column - else
+ *  `-`. */
+function columnWords(cell: Element): string {
+  const words = cell.cloneNode(true) as Element;
+  for (const box of words.querySelectorAll('[role="checkbox"]')) {
+    for (const id of (box.getAttribute("aria-labelledby") ?? "").split(/\s+/)) {
+      if (id !== "") words.querySelector(`#${CSS.escape(id)}`)?.remove();
+    }
+  }
+  return (words.textContent ?? "").replace(/[▲▼]|Filter$/g, "") || "-";
+}
+
 /** Each header cell of the List, left to right, as `<its column's words> <width> <the offset a
  *  pinned cell is held at, or ->`, drawn with the scroll box `width` pixels wide. */
 async function headerLayout(width: number): Promise<string[]> {
@@ -3368,11 +3407,7 @@ async function headerLayout(width: number): Promise<string[]> {
   await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
   const head = screen.getByRole("table", { name: "Project issues table" }).querySelector("thead");
   return [...(head?.querySelectorAll("th") ?? [])].map((cell) =>
-    [
-      (cell.textContent ?? "").replace(/[▲▼]|Filter$/g, "") || "-",
-      cell.style.width,
-      cell.style.left || "-",
-    ].join(" ")
+    [columnWords(cell), cell.style.width, cell.style.left || "-"].join(" ")
   );
 }
 
@@ -4439,9 +4474,7 @@ test("after a partly refused Take out of epic, Clear selection lands on the issu
   expect(screen.getByRole("checkbox", { name: "Select CORE-3" }).closest("tr")?.dataset.moved).toBe(
     "true"
   );
-  expect(screen.getByRole<HTMLInputElement>("checkbox", { name: "Select CORE-2" }).checked).toBe(
-    true
-  );
+  expect(screen.getByRole("checkbox", { name: "Select CORE-2" })).toBeChecked();
 
   await user.click(clear());
   // The landing waits for the foot's own pass alone (`@legion/design/hooks/useFootInset`), not for a name.
@@ -6791,14 +6824,17 @@ test.each([
     const rows = merge.rows();
     answerOnRows(rows);
     table(rows, "?group=epic", { inMain: true });
-    await mergeInto(user, merge.source, "Target");
-    const source = screen
-      .getByRole("link", { name: new RegExp(`^${merge.source} · `) })
-      .closest("tr");
+    // The source's heading line, its Epic actions and every heading line's toggle, taken before
+    // Merge… opens the question: a modal dialog takes the page under it out of the accessibility
+    // tree while it stands.
+    const source = (
+      await screen.findByRole("link", { name: new RegExp(`^${merge.source} · `) })
+    ).closest("tr");
     if (!source) throw new Error("The source epic has no heading row");
     const trigger = within(source).getByRole("button", { name: "Epic actions ▾" });
-    // Where the source's group is drawn: the last heading line is its, or the target's.
     const toggles = screen.getAllByRole("button", { name: /^(Collapse|Expand) / });
+    await mergeInto(user, merge.source, "Target");
+    // Where the source's group is drawn: the last heading line is its, or the target's.
     expect(toggles.at(-1)?.closest("tr") === source).toBe(merge.drawnLast);
     // Each element the focus lands on from the confirm on.
     const landed: EventTarget[] = [];
@@ -6866,12 +6902,15 @@ async function mergeDrawnBeforeClose(
     return savedIssue(key);
   });
   const { client } = table(rows, "?group=epic", { inMain: true });
-  await mergeInto(user, sourceKey, "Target");
   const lineOf = (key: string) =>
     screen.getByRole("link", { name: new RegExp(`^${key} · `) }).closest("tr");
+  // The source's heading line and its Epic actions, taken before Merge… opens the question: a
+  // modal dialog takes the page under it out of the accessibility tree while it stands.
+  await screen.findByRole("link", { name: new RegExp(`^${sourceKey} · `) });
   const source = lineOf(sourceKey);
   if (!source) throw new Error("The source epic has no heading row");
   const trigger = within(source).getByRole("button", { name: "Epic actions ▾" });
+  await mergeInto(user, sourceKey, "Target");
   const landed: Element[] = [];
   const note = ({ target }: FocusEvent) => {
     if (target instanceof Element) landed.push(target);
@@ -7281,10 +7320,6 @@ const REGISTRY_OPENS = [
   "Created",
 ];
 
-/** Whether the Columns control, once open, ticks the column it names `name`. */
-const ticked = (name: string) =>
-  (screen.getByRole("checkbox", { name }) as HTMLInputElement).checked;
-
 // A fault list of the priorities page opens with only the columns it is given (the
 // backlog-or-icebox list's set here: the issue, its project, its status, who holds it, how long it
 // has stood, and the move), so it fits a desktop window. Every other column is one tick away under
@@ -7311,17 +7346,10 @@ test("a table given the columns it opens with shows those alone, with the row's 
   expect(within(row).getByRole("checkbox", { name: "Select CORE-1" })).toBeDefined();
   await user.click(screen.getByRole("button", { name: "Columns" }));
   const opened = ["Key", "Title", "Status", "Claimed by", "Updated", "Project", "Moved there"];
-  for (const name of opened)
-    expect({ name, ticked: ticked(name) }).toEqual({
-      name,
-      ticked: true,
-    });
+  for (const name of opened) expect(screen.getByRole("checkbox", { name })).toBeChecked();
   const others = REGISTRY_OPENS.filter((name) => !opened.includes(name));
   for (const name of [...others, "Advances"])
-    expect({ name, ticked: ticked(name) }).toEqual({
-      name,
-      ticked: false,
-    });
+    expect(screen.getByRole("checkbox", { name })).not.toBeChecked();
   expect(screen.queryByRole("checkbox", { name: "Reason" })).toBeNull();
   // Ticked, a column the layout opened hidden is drawn.
   await user.click(screen.getByRole("checkbox", { name: "Advances" }));
@@ -7341,12 +7369,8 @@ test("a project's table, given no layout, opens with every registry column but U
   const row = await within(list).findByRole("row", { name: "CORE-1 Work CORE-1" });
   expect(within(row).getByRole("checkbox", { name: "Select CORE-1" })).toBeDefined();
   await user.click(screen.getByRole("button", { name: "Columns" }));
-  for (const name of REGISTRY_OPENS)
-    expect({ name, ticked: ticked(name) }).toEqual({
-      name,
-      ticked: true,
-    });
-  expect(ticked("Updated")).toBe(false);
+  for (const name of REGISTRY_OPENS) expect(screen.getByRole("checkbox", { name })).toBeChecked();
+  expect(screen.getByRole("checkbox", { name: "Updated" })).not.toBeChecked();
 });
 
 test("the widths a layout names reach the layout it builds, over the registry's and the listing columns'", () => {
@@ -7436,10 +7460,7 @@ async function narrowHeaders(width: number): Promise<{ cells: string[]; stacked:
   const cells = [...(head?.querySelectorAll("th") ?? [])];
   const title = cells.find((cell) => cell.textContent?.startsWith("Title"));
   return {
-    cells: cells.map(
-      (cell) =>
-        `${(cell.textContent ?? "").replace(/[▲▼]|Filter$/g, "") || "-"} ${cell.style.width}`
-    ),
+    cells: cells.map((cell) => `${columnWords(cell)} ${cell.style.width}`),
     stacked: title?.firstElementChild?.classList.contains("flex-col") ?? true,
   };
 }
@@ -7527,13 +7548,7 @@ test("a layout that leaves out the row's actions draws no cell for them and give
   const list = await screen.findByRole("table", { name: "Priority issues table" });
   const second = await within(list).findByRole("row", { name: "CORE-2 Work CORE-2" });
   const headers = [...list.querySelectorAll("thead th")];
-  expect(headers.map((cell) => cell.textContent?.replace(/[▲▼]|Filter$/g, "") || "-")).toEqual([
-    "-",
-    "Key",
-    "Title",
-    "Project",
-    "Status",
-  ]);
+  expect(headers.map(columnWords)).toEqual(["-", "Key", "Title", "Project", "Status"]);
   expect(second.querySelectorAll("td").length).toBe(headers.length);
   expect(within(list).queryByRole("button", { name: "Start next" })).toBeNull();
   expect(within(list).getByRole("columnheader", { name: /^Title/ }).style.width).toBe("242px");
@@ -7849,6 +7864,7 @@ describe("selection bar line pointer focus and List keymap", () => {
 });
 
 test("Queue places stay hidden while the whole read is held and then show the complete queue order", async () => {
+  const user = userEvent.setup();
   const advances = [{ id: "ship-it", inherited: false }];
   const rows = Array.from({ length: 200 }, (_, index) =>
     issue(`CORE-${index + 1}`, {
@@ -7876,13 +7892,14 @@ test("Queue places stay hidden while the whole read is held and then show the co
       return row;
     });
     const number = Number(drawn.dataset.issueRow?.slice("CORE-".length));
-    expect(screen.queryAllByTitle("Legion starts issues in this order")).toHaveLength(0);
+    expect(within(drawn).queryByText(/^#\d+$/)).toBeNull();
     await act(async () => release.resolve());
-    await waitFor(() =>
-      expect(within(drawn).getByTitle("Legion starts issues in this order")).toHaveTextContent(
-        `#${number + 1}`
-      )
+    const place = await within(drawn).findByText(`#${number + 1}`);
+    await user.hover(place);
+    expect(await within(document.body).findByRole("tooltip")).toHaveTextContent(
+      "Legion starts issues in this order"
     );
+    await user.unhover(place);
   } finally {
     await act(async () => release.resolve());
   }

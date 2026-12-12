@@ -1,9 +1,10 @@
 import { expect, test } from "bun:test";
 import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 
 import { ProgressChips } from "./ProgressChips";
 
-test("the header's bar fills to done of total and names each count", () => {
+test("the header's bar fills to done of total and names each count", async () => {
   const view = render(
     <ProgressChips
       bar
@@ -13,7 +14,8 @@ test("the header's bar fills to done of total and names each count", () => {
   try {
     const tasks = screen.getByTestId("issue-progress-tasks");
     expect(tasks.textContent).toBe("3/4 tasks");
-    expect(tasks.getAttribute("title")).toContain("3 of 4 task-list items");
+    await userEvent.setup().hover(tasks);
+    expect((await screen.findByRole("tooltip")).textContent).toContain("3 of 4 task-list items");
     const fills = [tasks, screen.getByTestId("issue-progress-children")].map(
       (chip) => (chip.querySelector("[aria-hidden] > span") as HTMLElement).style.width
     );
@@ -42,19 +44,23 @@ test("a count the server did not make renders nothing, and neither renders no ch
   }
 });
 
-test("a count of one is written in the singular, label and title alike", () => {
+test("a count of one is written in the singular, label and title alike", async () => {
   const view = render(
     <ProgressChips progress={{ tasks: { done: 1, total: 1 }, children: { done: 0, total: 1 } }} />
   );
   try {
     const tasks = screen.getByTestId("issue-progress-tasks");
     expect(tasks.textContent).toBe("1/1 task");
-    expect(tasks.getAttribute("title")).toBe(
+    const user = userEvent.setup();
+    await user.hover(tasks);
+    expect((await screen.findByRole("tooltip")).textContent).toBe(
       "1 of 1 task-list item in the spec (- [ ] and - [x], nested lists included) is checked."
     );
     const children = screen.getByTestId("issue-progress-children");
     expect(children.textContent).toBe("0/1 child");
-    expect(children.getAttribute("title")).toBe("0 of 1 child issue is done.");
+    await user.unhover(tasks);
+    await user.hover(children);
+    expect((await screen.findByRole("tooltip")).textContent).toBe("0 of 1 child issue is done.");
   } finally {
     view.unmount();
   }

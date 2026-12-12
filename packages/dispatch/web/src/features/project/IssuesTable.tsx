@@ -1,3 +1,4 @@
+import { Button } from "@legion/design";
 import { useOpenedGroups } from "@legion/design/components/CappedGroup";
 import { ConfirmDialog } from "@legion/design/components/ConfirmDialog";
 import {
@@ -99,7 +100,7 @@ const fuzzy: FilterFn<Item> = (row, _id, query: string) => matchesSearch(row.ori
 
 /** The checkbox a row draws for its selection (`issues-table-columns.tsx`'s select column), the
  *  one checkbox every row has. */
-const ROW_CHECKBOX = 'input[type="checkbox"]';
+const ROW_CHECKBOX = '[role="checkbox"]';
 
 /** The List's own words, which the table core reads and never invents: the attributes its rows
  *  and groups carry, the link opening a row follows, and the keys that walk it, under the ids
@@ -648,7 +649,7 @@ export function IssuesTable({
   return (
     <section
       aria-label={name}
-      className="space-y-3 sm:pb-[max(6rem,var(--selection-bar-top,0px))]"
+      className="space-y-3 sm:pb-[max(calc(var(--space-8)*3),var(--selection-bar-top,var(--space-8)))]"
       {...TABLE_FRAME_MARK}
       {...ARM_ON_PRESS}
       onFocus={noteFocus}
@@ -660,15 +661,15 @@ export function IssuesTable({
             {listingError ? (
               <p className={dangerText} role="alert">
                 Could not load {closedMissing ? "closed " : ""}issues.{" "}
-                <button
-                  type="button"
+                <Button
                   aria-label={
                     closedMissing ? "Retry loading closed issues" : "Retry loading issues"
                   }
                   onClick={() => void listingError.refetch()}
+                  variant="ghost"
                 >
                   Retry
-                </button>
+                </Button>
               </p>
             ) : null}
             {unreadableAncestors > 0 ? (
@@ -676,9 +677,9 @@ export function IssuesTable({
                 Could not load {unreadableAncestors}{" "}
                 {unreadableAncestors === 1 ? "ancestor" : "ancestors"}; affected rows show Unknown
                 epic.{" "}
-                <button type="button" onClick={() => void ancestry.refetch()}>
+                <Button onClick={() => void ancestry.refetch()} variant="ghost">
                   Retry loading ancestors
-                </button>
+                </Button>
               </p>
             ) : null}
             {wantsDone && everyIssue.isPending ? (
@@ -724,7 +725,7 @@ export function IssuesTable({
             <p
               aria-live="polite"
               role={notice ? (notice.kind === "error" ? "alert" : "status") : undefined}
-              className={`min-h-5 text-sm ${notice?.kind === "error" ? dangerText : textSecondaryOnCanvas}`}
+              className={`min-h-5 type-body ${notice?.kind === "error" ? dangerText : textSecondaryOnCanvas}`}
             >
               {/* The table's own notice of what a table action did. */}
               {notice?.text}
@@ -736,20 +737,20 @@ export function IssuesTable({
                 {...HAND_OFF_CONTAINER}
               >
                 <p>{interruptedDescription}</p>
-                <button
-                  type="button"
+                <Button
+                  className={`min-h-11 rounded-control border px-3 type-body ${borderDefault} ${focusVisibleRing}`}
                   onClick={finish}
-                  className={`min-h-11 rounded-lg border px-3 text-sm ${borderDefault} ${focusVisibleRing}`}
+                  variant="secondary"
                 >
                   Finish
-                </button>{" "}
-                <button
-                  type="button"
+                </Button>{" "}
+                <Button
+                  className={`min-h-11 rounded-control border px-3 type-body ${borderDefault} ${focusVisibleRing}`}
                   onClick={dismiss}
-                  className={`min-h-11 rounded-lg border px-3 text-sm ${borderDefault} ${focusVisibleRing}`}
+                  variant="secondary"
                 >
                   Dismiss
-                </button>
+                </Button>
               </section>
             ) : null}
             {unansweredEpic ? (
@@ -757,17 +758,16 @@ export function IssuesTable({
                 <LandedWithoutAnswer what={`The epic “${unansweredEpic}”`}>
                   The selected issues have not been moved. Find the epic in the project before
                   moving them.{" "}
-                  <button type="button" onClick={dismissUnansweredEpic}>
+                  <Button onClick={dismissUnansweredEpic} variant="ghost">
                     Dismiss
-                  </button>
+                  </Button>
                 </LandedWithoutAnswer>
               </div>
             ) : null}
             {duplicateEpic && newEpic ? (
               <div role="alert" className={textSecondaryOnCanvas} {...HAND_OFF_CONTAINER}>
                 <p>{duplicateEpic.message}</p>
-                <button
-                  type="button"
+                <Button
                   disabled={busy}
                   onClick={() =>
                     void newEpic(duplicateEpic.keys, {
@@ -776,12 +776,13 @@ export function IssuesTable({
                       title: duplicateEpic.title,
                     })
                   }
+                  variant="secondary"
                 >
                   Create anyway
-                </button>
-                <button type="button" onClick={() => setDuplicateEpic(undefined)}>
+                </Button>
+                <Button onClick={() => setDuplicateEpic(undefined)} variant="ghost">
                   Cancel new epic
-                </button>
+                </Button>
               </div>
             ) : null}
           </div>
@@ -792,16 +793,16 @@ export function IssuesTable({
       {failed ? (
         <p className={dangerText} role="alert">
           {ISSUES_NOT_LOADED}{" "}
-          <button
-            type="button"
+          <Button
             onClick={() => {
               void issues.refetch();
               void userState.refetch();
               if (missingParents.length) void ancestry.refetch();
             }}
+            variant="ghost"
           >
             Retry loading issues
-          </button>
+          </Button>
         </p>
       ) : null}
       {loaded ? (

@@ -1,8 +1,11 @@
 import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
+import { Button } from "@legion/design/components/Button";
 import { CappedGroup } from "@legion/design/components/CappedGroup";
+import { FieldControl } from "@legion/design/components/Field";
 import { ARM_ON_PRESS, focusOnMount, useFocusPlace } from "@legion/design/components/focus-place";
 import { heldPress } from "@legion/design/components/held-press";
 import { type ListMarks, MultiSelect } from "@legion/design/components/MultiSelect";
+import { Tooltip } from "@legion/design/components/Tooltip";
 import { inputMethodKey } from "@legion/design/hooks/inputMethodKey";
 import { useKeymap } from "@legion/design/shell/keymap";
 import {
@@ -13,9 +16,7 @@ import {
   hasFocusVisibleRing,
   statusPill,
   statusPillDot,
-  surfaceMutedStrongBg,
   textPrimaryOnSurface,
-  textSecondaryHoverToPrimary,
 } from "@legion/design/theme/classes";
 import {
   borderDefault,
@@ -26,10 +27,6 @@ import {
   card,
   dangerText,
   focusVisibleRing,
-  secondaryButtonBorder,
-  secondaryButtonDisabledText,
-  secondaryButtonHoverBorder,
-  secondaryButtonText,
   textMutedOnSurface,
 } from "@legion/design/theme/shell-classes";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -72,7 +69,12 @@ import { ClaimChip } from "./ClaimChip";
 import { DueDateControl } from "./DueDateControl";
 import { GitHubLink, isPullRequestLink } from "./GitHubLink";
 import { gatedStepEntries } from "./gated-steps";
-import { HeaderDetails, type HeaderDetailsRow } from "./HeaderDetails";
+import {
+  HeaderDetails,
+  HeaderDetailsPanel,
+  HeaderDetailsRow,
+  HeaderDetailsToggle,
+} from "./HeaderDetails";
 import { IssueComponentsLine } from "./IssueComponentsLine";
 import { IssueParentDetails, IssueRouteDetails } from "./IssueHeaderForms";
 import { IssueLabels } from "./IssueLabels";
@@ -120,6 +122,7 @@ function issueUpdateLabel(key: string, input: IssueUpdateInput): string {
 }
 
 const headerGroup = "flex min-w-0 max-w-full flex-wrap items-center gap-2";
+const headerAction = "min-h-11 shrink-0 py-2 sm:px-3 md:min-h-8 md:py-1 xl:px-2";
 
 /**
  * Today's issue header. It draws its elements in these groups, in this order, each element in one
@@ -434,33 +437,21 @@ export function IssueHeader({
     if (routeEditing) cancelRouteEdit();
     if (parentEditing) cancelParentEdit();
   };
-  const detailsRows: HeaderDetailsRow[] = [
-    {
-      // The priorities the issue advances, each the chip of its place in the order, and the
-      // picker's "+". Advances is one of the properties Details holds; the State group holds the
-      // issue's own status and priority, not the priorities it advances (dispatch://INFRA-5200,
-      // which moves them from the state row and the old details row #4316 placed them in).
-      id: "advances",
-      label: "Advances",
-      value: <IssuePriorityLine disabled={isClosed} issue={issue} />,
-    },
-    ...(issue.created_by == null
-      ? []
-      : [
-          {
-            id: "opened-by",
-            label: "Opened by",
-            value: (
-              <span title={agentText.label(issue.created_by)}>
-                <AgentName actor={issue.created_by} inline />
-              </span>
-            ),
-          },
-        ]),
-    {
-      id: "route",
-      label: "Message route",
-      value: (
+  const detailsRows = (
+    <>
+      <HeaderDetailsRow id="advances" label="Advances">
+        <IssuePriorityLine disabled={isClosed} issue={issue} />
+      </HeaderDetailsRow>
+      {issue.created_by == null ? null : (
+        <HeaderDetailsRow id="opened-by" label="Opened by">
+          <Tooltip content={agentText.label(issue.created_by)}>
+            <span>
+              <AgentName actor={issue.created_by} inline />
+            </span>
+          </Tooltip>
+        </HeaderDetailsRow>
+      )}
+      <HeaderDetailsRow id="route" label="Message route">
         <IssueRouteDetails
           drafts={drafts}
           editing={routeEditing}
@@ -469,46 +460,35 @@ export function IssueHeader({
           onEditingChange={setRouteEditing}
           saving={updateIssue.isPending}
         />
-      ),
-    },
-    {
-      id: "subscribers",
-      label: "Subscribers",
-      value: (
-        <button
+      </HeaderDetailsRow>
+      <HeaderDetailsRow id="subscribers" label="Subscribers">
+        <Button
+          variant="ghost"
           aria-expanded={subscribersOpen}
           aria-label={subscribersCounted ? `Subscribers: ${subscriberList.length}` : "Subscribers"}
-          className={`inline-flex min-h-11 items-center rounded-full px-3 py-2 text-sm font-medium outline-none focus-visible:ring-2 md:min-h-8 md:py-1 xl:px-2 ${surfaceMutedStrongBg} ${textSecondaryHoverToPrimary} ${focusVisibleRing}`}
+          className={headerAction}
           onClick={() => setSubscribersOpen((open) => !open)}
-          type="button"
         >
           {subscribersCounted ? subscriberList.length : "Subscribers"}
-        </button>
-      ),
-    },
-    {
-      id: "referenced-by",
-      label: "Referenced by",
-      value:
-        issue.referenced_by_count === 0 ? (
+        </Button>
+      </HeaderDetailsRow>
+      <HeaderDetailsRow id="referenced-by" label="Referenced by">
+        {issue.referenced_by_count === 0 ? (
           <span className={textMutedOnSurface}>0</span>
         ) : (
-          <button
+          <Button
+            variant="ghost"
             aria-controls={referencesPanelId}
             aria-expanded={referencesOpen}
             aria-label={`Referenced by (${issue.referenced_by_count})`}
-            className={`inline-flex min-h-11 items-center rounded-full px-3 py-2 text-sm font-medium outline-none focus-visible:ring-2 md:min-h-8 md:py-1 xl:px-2 ${surfaceMutedStrongBg} ${textSecondaryHoverToPrimary} ${focusVisibleRing}`}
+            className={headerAction}
             onClick={() => setReferencesOpen((open) => !open)}
-            type="button"
           >
             {issue.referenced_by_count}
-          </button>
-        ),
-    },
-    {
-      id: "parent",
-      label: "Parent",
-      value: (
+          </Button>
+        )}
+      </HeaderDetailsRow>
+      <HeaderDetailsRow id="parent" label="Parent">
         <IssueParentDetails
           drafts={drafts}
           editing={parentEditing}
@@ -519,12 +499,8 @@ export function IssueHeader({
           project={issue.project}
           saving={updateIssue.isPending}
         />
-      ),
-    },
-    {
-      id: "repository",
-      label: "Repository",
-      value: (
+      </HeaderDetailsRow>
+      <HeaderDetailsRow id="repository" label="Repository">
         <RepoControl
           disabled={isClosed || updateIssue.isPending}
           issueKey={issue.key}
@@ -532,43 +508,35 @@ export function IssueHeader({
           repo={issue.repo}
           resolvedRepo={issue.resolved_repo}
         />
-      ),
-    },
-    {
-      // The day the issue is due, beside the repository. Dispatch refuses it on a closed issue
-      // (`ISSUE_CLOSED`), as it refuses the repository there.
-      id: "due-date",
-      label: "Due date",
-      value: <DueDateControl disabled={isClosed} dueDate={issue.due_date} issueKey={issue.key} />,
-    },
-    {
-      id: "components",
-      label: "Components",
-      value: <IssueComponentsLine issue={issue} />,
-    },
-    ...[
-      { id: "pull-requests", label: "Pull requests", links: pullRequests },
-      { id: "links", label: "Links", links: otherLinks },
-    ]
-      .filter((row) => row.links.length > 0)
-      .map((row) => ({
-        id: row.id,
-        label: row.label,
-        value: (
-          <CappedGroup
-            className="flex min-w-0 flex-col items-start gap-1"
-            label={row.label.toLowerCase()}
-            name={row.id}
-          >
-            {row.links.map((link) => (
-              <span className="flex min-w-0 max-w-full items-center" key={link.url}>
-                <GitHubLink link={link} />
-              </span>
-            ))}
-          </CappedGroup>
-        ),
-      })),
-  ];
+      </HeaderDetailsRow>
+      <HeaderDetailsRow id="due-date" label="Due date">
+        <DueDateControl disabled={isClosed} dueDate={issue.due_date} issueKey={issue.key} />
+      </HeaderDetailsRow>
+      <HeaderDetailsRow id="components" label="Components">
+        <IssueComponentsLine issue={issue} />
+      </HeaderDetailsRow>
+      {[
+        { id: "pull-requests", label: "Pull requests", links: pullRequests },
+        { id: "links", label: "Links", links: otherLinks },
+      ]
+        .filter((row) => row.links.length > 0)
+        .map((row) => (
+          <HeaderDetailsRow id={row.id} key={row.id} label={row.label}>
+            <CappedGroup
+              className="flex min-w-0 flex-col items-start gap-1"
+              label={row.label.toLowerCase()}
+              name={row.id}
+            >
+              {row.links.map((link) => (
+                <span className="flex min-w-0 max-w-full items-center" key={link.url}>
+                  <GitHubLink link={link} />
+                </span>
+              ))}
+            </CappedGroup>
+          </HeaderDetailsRow>
+        ))}
+    </>
+  );
   // The title slot has one flex-basis whether it shows the heading or the editor: below 2xl the
   // title always takes its own row (basis-full) and the State and Attention groups share the row
   // beneath it; from 2xl the slot is content-sized (basis-auto) so they join the title's row when
@@ -582,27 +550,28 @@ export function IssueHeader({
     // what keeps a child issue's row in the Children tab, which carries the same accessible
     // names, out of their reach.
     <header
-      className={`mb-3 min-w-0 rounded-xl border p-3 ${card}`}
+      className={`mb-3 min-w-0 rounded-card border p-3 ${card}`}
       data-issue-header=""
       data-testid="issue-header"
     >
       {isClosed ? (
         <div
-          className={`mb-2 flex flex-wrap items-center justify-between gap-2 rounded-lg p-3 text-sm ${calloutWarningBorder} ${calloutWarningBg} ${calloutWarningText}`}
+          className={`mb-2 flex flex-wrap items-center justify-between gap-2 rounded-card p-3 type-body ${calloutWarningBorder} ${calloutWarningBg} ${calloutWarningText}`}
         >
           <span>This issue is closed.</span>
-          <button
-            aria-label="Reopen issue"
-            className={`min-h-11 rounded-lg px-3 py-2 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`}
-            // Held, not disabled, while a write of the header's fields or the rule's question is
-            // out (`statusBusy`): the pressed Reopen keeps the keyboard focus, and a second press
-            // sends nothing.
-            {...heldPress(statusBusy, () => requestStatus("backlog"))}
-            title="Reopen into Backlog"
-            type="button"
-          >
-            {pendingStatus === "backlog" ? "Reopening…" : "Reopen"}
-          </button>
+          <Tooltip content="Reopen into Backlog">
+            <Button
+              aria-label="Reopen issue"
+              className="min-h-11 px-3 py-2"
+              // Held, not disabled, while a write of the header's fields or the rule's question is
+              // out (`statusBusy`): the pressed Reopen keeps the keyboard focus, and a second press
+              // sends nothing.
+              {...heldPress(statusBusy, () => requestStatus("backlog"))}
+              type="button"
+            >
+              {pendingStatus === "backlog" ? "Reopening…" : "Reopen"}
+            </Button>
+          </Tooltip>
         </div>
       ) : null}
       <div className="flex flex-wrap items-center gap-2">
@@ -612,7 +581,7 @@ export function IssueHeader({
         >
           <div className="flex shrink-0 items-center gap-1 self-start">
             <p
-              className={`rounded-md px-2.5 py-1.5 font-mono text-sm font-semibold ${badgePrimary.bg} ${badgePrimary.text}`}
+              className={`rounded-control px-3 py-2 font-mono type-body font-semibold ${badgePrimary.bg} ${badgePrimary.text}`}
             >
               {issue.key}
             </p>
@@ -623,10 +592,10 @@ export function IssueHeader({
           </div>
           <div className="flex min-w-0 flex-1 items-start gap-2">
             {editingTitle ? (
-              <input
+              <FieldControl
                 aria-describedby={drafts.titleError === null ? undefined : "issue-title-help"}
                 aria-label="Issue title"
-                className={`min-w-0 flex-1 rounded-lg border px-2 py-1 text-[22px] leading-7 font-semibold tracking-tight outline-none md:py-0 ${borderTransparent} ${bgTransparent} ${textPrimaryOnSurface} ${borderStrongHover} ${focusBorder}`}
+                className={`min-w-0 flex-1 type-title font-semibold tracking-tight outline-none md:py-0 ${borderTransparent} ${bgTransparent} ${textPrimaryOnSurface} ${borderStrongHover} ${focusBorder}`}
                 disabled={isClosed}
                 maxLength={ISSUE_TITLE_MAX}
                 onBlur={() => {
@@ -664,17 +633,18 @@ export function IssueHeader({
               // issue's title edits nothing, so it is the heading alone.
               <div className="relative min-w-0 flex-1">
                 <h1
-                  className={`break-words rounded-lg border px-2 py-1 text-[22px] leading-7 font-semibold tracking-tight md:py-0 ${borderTransparent} ${textPrimaryOnSurface}`}
+                  className={`break-words rounded-control border px-2 py-1 type-title font-semibold tracking-tight md:py-0 ${borderTransparent} ${textPrimaryOnSurface}`}
                   id={titleId}
                   {...{ elementtiming: "issue-page-content" }}
                 >
                   {drafts.title}
                 </h1>
                 {isClosed ? null : (
-                  <button
+                  <Button
+                    variant="ghost"
                     aria-describedby={titleId}
                     aria-label="Edit title"
-                    className={`absolute inset-0 cursor-text rounded-lg border outline-none focus-visible:ring-2 ${borderTransparent} ${borderStrongHover} ${focusVisibleRing}`}
+                    className={`absolute inset-0 cursor-text outline-none focus-visible:ring-2 ${borderStrongHover} ${focusVisibleRing}`}
                     onClick={() => setEditingTitle(true)}
                     type="button"
                   />
@@ -702,7 +672,7 @@ export function IssueHeader({
                 select set to the value it holds fires nothing. A list that stood open as the hold
                 began picks nothing. */}
             <span
-              className={`flex min-h-11 shrink-0 items-center rounded-full border text-sm font-semibold uppercase tracking-wide md:min-h-8 has-focus-visible:ring-2 ${hasFocusVisibleRing} ${borderDefault} ${statusPill.bg} ${statusPill.text}`}
+              className={`flex min-h-11 shrink-0 items-center rounded-full border type-body font-semibold uppercase tracking-wide md:min-h-8 has-focus-visible:ring-2 ${hasFocusVisibleRing} ${borderDefault} ${statusPill.bg} ${statusPill.text}`}
             >
               <MultiSelect
                 ariaDisabled={statusHeld}
@@ -769,7 +739,7 @@ export function IssueHeader({
           >
             {whoseTurn === null ? null : (
               <span
-                className={`inline-flex shrink-0 items-center rounded-full border px-3 py-1 text-xs font-semibold ${calloutWarningBorder} ${calloutWarningBg} ${calloutWarningText}`}
+                className={`inline-flex shrink-0 items-center rounded-full border px-3 py-1 type-meta font-semibold ${calloutWarningBorder} ${calloutWarningBg} ${calloutWarningText}`}
                 data-testid="issue-whose-turn"
               >
                 {whoseTurn}
@@ -781,13 +751,14 @@ export function IssueHeader({
                 <UnresponsiveRouteMarker issue={issue} showRoute />
                 {issue.route !== null && issue.route_status === "unknown" ? (
                   issue.route_status_reason === "refilling" ? (
-                    <span
-                      className={`shrink-0 text-xs ${textMutedOnSurface}`}
-                      data-testid="issue-route-refilling"
-                      title="The Envoy listener is refilling its agent list, so Dispatch cannot tell yet whether anyone receives this route."
-                    >
-                      Route reach unknown: {AGENT_LIST_REFILLING}
-                    </span>
+                    <Tooltip content="The Envoy listener is refilling its agent list, so Dispatch cannot tell yet whether anyone receives this route.">
+                      <span
+                        className={`shrink-0 type-meta ${textMutedOnSurface}`}
+                        data-testid="issue-route-refilling"
+                      >
+                        Route reach unknown: {AGENT_LIST_REFILLING}
+                      </span>
+                    </Tooltip>
                   ) : (
                     <RouteReachUnknownMarker className="shrink-0" testId="issue-route-unknown" />
                   )
@@ -797,44 +768,27 @@ export function IssueHeader({
             {issue.claim === null ? null : (
               <span className="flex min-w-0 max-w-full grow basis-64 items-center gap-2">
                 <ClaimChip claim={issue.claim} liveness={issue} />
-                <button
-                  aria-label={`Release the claim on ${issue.key}`}
-                  className={`min-h-11 shrink-0 rounded-lg px-2 py-2 text-sm font-medium sm:px-3 md:min-h-8 md:py-1 xl:px-2 ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`}
-                  // Held, not disabled, while its release is out: the pressed Release keeps the
-                  // keyboard focus, and a second press sends nothing. Once the release lands, the
-                  // claim goes and Release with it, and the header draws no Claim control in their
-                  // place, so the group's hand-off (`noteAttentionFocus`) sends the focus on.
-                  {...heldPress(releaseClaim.isPending, () => releaseClaim.mutate())}
-                  title="Release this claim so another agent can take the issue"
-                  type="button"
-                >
-                  {releaseClaim.isPending ? "Releasing…" : "Release"}
-                </button>
+                <Tooltip content="Release this claim so another agent can take the issue">
+                  <Button
+                    aria-label={`Release the claim on ${issue.key}`}
+                    className={headerAction}
+                    // Held, not disabled, while its release is out: the pressed Release keeps the
+                    // keyboard focus, and a second press sends nothing. Once the release lands, the
+                    // claim goes and Release with it, and the header draws no Claim control in their
+                    // place, so the group's hand-off (`noteAttentionFocus`) sends the focus on.
+                    {...heldPress(releaseClaim.isPending, () => releaseClaim.mutate())}
+                    type="button"
+                  >
+                    {releaseClaim.isPending ? "Releasing…" : "Release"}
+                  </Button>
+                </Tooltip>
               </span>
             )}
           </div>
         </div>
       </div>
-      <HeaderDetails
-        after={
-          <>
-            {subscribersOpen ? (
-              <SubscribedAgents
-                onUnsubscribe={(sessionId) => unsubscribe.mutate(sessionId)}
-                ownerLabel={issue.key}
-                subscribers={subscriberList}
-              />
-            ) : null}
-            {referencesOpen ? (
-              <ReferencedBy
-                className="mt-3"
-                reference={issueReference}
-                toggle={{ id: referencesPanelId }}
-              />
-            ) : null}
-          </>
-        }
-        leading={
+      <HeaderDetails onClose={discardUnsavedDetailsEdits}>
+        <div className="flex min-w-0 flex-wrap items-end justify-between gap-x-4 gap-y-2">
           <div className="min-w-0 max-w-full" data-testid="issue-labels-group">
             <IssueLabels
               disabled={isClosed}
@@ -845,41 +799,55 @@ export function IssueHeader({
               saving={labelsMutation.isPending}
             />
           </div>
-        }
-        onClose={discardUnsavedDetailsEdits}
-        trailing={
-          isClosed ? null : (
-            <div className={headerGroup} data-testid="issue-actions">
-              <button
-                aria-label="Close issue"
-                className={`min-h-11 shrink-0 rounded-lg px-2 py-2 text-sm font-medium sm:px-3 md:min-h-8 md:py-1 xl:px-2 ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`}
-                // Held, not disabled, while a write of the header's fields or the rule's question
-                // is out (`statusBusy`): the pressed Close keeps the keyboard focus, and a second
-                // press sends nothing.
-                {...heldPress(statusBusy, () => requestStatus("done"))}
-                type="button"
-              >
-                {pendingStatus === "done" ? (
-                  "Closing…"
-                ) : (
-                  <>
-                    <span className="sm:hidden">Close</span>
-                    <span className="hidden sm:inline">Close issue</span>
-                  </>
-                )}
-              </button>
-            </div>
-          )
-        }
-        rows={detailsRows}
-      />
+          <div className="ml-auto flex shrink-0 items-center gap-2">
+            {isClosed ? null : (
+              <div className={headerGroup} data-testid="issue-actions">
+                <Button
+                  aria-label="Close issue"
+                  className={headerAction}
+                  {...heldPress(statusBusy, () => requestStatus("done"))}
+                >
+                  {pendingStatus === "done" ? (
+                    "Closing…"
+                  ) : (
+                    <>
+                      <span className="sm:hidden">Close</span>
+                      <span className="hidden sm:inline">Close issue</span>
+                    </>
+                  )}
+                </Button>
+              </div>
+            )}
+            <HeaderDetailsToggle />
+          </div>
+        </div>
+        <HeaderDetailsPanel>
+          <dl className="grid min-w-0 grid-cols-1 gap-x-6 gap-y-2 @min-[56rem]:grid-cols-2">
+            {detailsRows}
+          </dl>
+          {subscribersOpen ? (
+            <SubscribedAgents
+              onUnsubscribe={(sessionId) => unsubscribe.mutate(sessionId)}
+              ownerLabel={issue.key}
+              subscribers={subscriberList}
+            />
+          ) : null}
+          {referencesOpen ? (
+            <ReferencedBy
+              className="mt-3"
+              reference={issueReference}
+              toggle={{ id: referencesPanelId }}
+            />
+          ) : null}
+        </HeaderDetailsPanel>
+      </HeaderDetails>
       {drafts.titleError === null ? null : (
-        <p className={`mt-1 text-sm ${dangerText}`} id="issue-title-help">
+        <p className={`mt-1 type-body ${dangerText}`} id="issue-title-help">
           {drafts.titleError}
         </p>
       )}
       {statusSaving ? (
-        <span className={`mt-1 block text-xs ${textMutedOnSurface}`} role="status">
+        <span className={`mt-1 block type-meta ${textMutedOnSurface}`} role="status">
           {pendingStatus === "done"
             ? "Closing…"
             : pendingStatus === "backlog" && isClosed
@@ -926,11 +894,11 @@ export function IssueHeader({
       ) : null}
       {updateIssue.isError && !statusPickOnly(updateIssue.variables) ? (
         parentSaveFailed ? (
-          <p className={`mt-1 text-sm ${dangerText}`} id="issue-parent-error">
+          <p className={`mt-1 type-body ${dangerText}`} id="issue-parent-error">
             {parentError}
           </p>
         ) : titleRefusal !== null ? (
-          <p className={`mt-1 text-sm ${dangerText}`} id="issue-title-error" role="alert">
+          <p className={`mt-1 type-body ${dangerText}`} id="issue-title-error" role="alert">
             {titleRefusal}
           </p>
         ) : (
@@ -954,7 +922,7 @@ export function IssueHeader({
           answer it gives is written from here (`parent-status/IssueStatusNotes`). */}
       <IssueStatusNotes
         issueKey={issue.key}
-        noteClassName={`mt-1 text-sm ${dangerText}`}
+        noteClassName={`mt-1 type-body ${dangerText}`}
         statusMove={statusMove}
       />
     </header>

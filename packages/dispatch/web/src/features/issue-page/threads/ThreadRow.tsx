@@ -1,3 +1,4 @@
+import { Row } from "@legion/design";
 import { focusVisibleRing } from "@legion/design/theme/shell-classes";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
@@ -38,7 +39,7 @@ function FirstLine({
   );
   return (
     <span
-      className={`text-sm ${pageInkText} [overflow-wrap:anywhere]`}
+      className={`type-body ${pageInkText} [overflow-wrap:anywhere]`}
       data-thread-first-line=""
       {...authorText}
     >
@@ -85,11 +86,11 @@ export function ThreadRow({
       {/* The link holds one flex item, so its lines stack whether the link is a block or, below
           1280 px, the flex box the floor makes every link (`styles.css`). */}
       <Link
-        className={`flex w-full min-w-0 rounded-md px-2 py-2 ${pageRowHoverBg} ${focusVisibleRing}`}
+        className={`flex w-full min-w-0 rounded-control px-2 py-2 ${pageRowHoverBg} ${focusVisibleRing}`}
         to={href}
       >
-        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-xs">
+        <Row className="flex min-w-0 flex-1 flex-col gap-1">
+          <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 type-meta">
             <span className={`font-medium ${pageMutedText}`} data-thread-kind="" {...pageChrome}>
               <KindWords text={text} />
             </span>
@@ -101,7 +102,7 @@ export function ThreadRow({
             </span>
             {mark === undefined ? null : (
               <span
-                className={`rounded-full border px-1.5 font-semibold tabular-nums ${pageWaitingChip}`}
+                className={`rounded-full border px-2 font-semibold tabular-nums ${pageWaitingChip}`}
                 data-thread-mark=""
                 {...authorText}
               >
@@ -110,7 +111,7 @@ export function ThreadRow({
             )}
           </span>
           <FirstLine issueKey={issueKey} record={record} />
-          <span className="flex min-w-0 flex-wrap gap-x-2 text-xs">
+          <span className="flex min-w-0 flex-wrap gap-x-2 type-meta">
             {text.people.map((name) => (
               <span
                 className={`${pageMutedText} [overflow-wrap:anywhere]`}
@@ -122,7 +123,7 @@ export function ThreadRow({
               </span>
             ))}
           </span>
-        </span>
+        </Row>
       </Link>
     </li>
   );

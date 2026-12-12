@@ -4,6 +4,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 import { createIssue, createProject, getIssue, listIssues, patchIssue, putIssueState } from "./api";
 import { mouseDrag, viewAtRest } from "./board-drag";
+import { LARGE_FONT, setDefaultFont } from "./default-font";
 import { controlRow, listOf, listTrigger, pickFilterOption, pickFromList } from "./filters";
 import { nextFrames } from "./frames";
 import { isLiveSocketUrl } from "./live-socket-watch";
@@ -27,7 +28,7 @@ import {
   walkTabStops,
 } from "./scroll-box-stops";
 import { navigateInApp } from "./sends";
-import { expandedState } from "./settled";
+import { expandedState, settledValue } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";
 import { centerOf, pressFinger, touchDrag, touchHold } from "./touch";
 import { asUser } from "./users";
@@ -553,6 +554,7 @@ test("project list rows and board cards set an issue's priority in place", async
   }
 });
 
+// SLOW(>=2s): reads all seven headers and the board's own scroll at both reader defaults.
 test("board scrolls horizontally inside its own container at 1100px", async ({ browser }) => {
   await createProject({ key: "CORE", name: "Core" });
   await createIssue({ project: "CORE", title: "Board scrolls without widening the page" });
@@ -573,6 +575,98 @@ test("board scrolls horizontally inside its own container at 1100px", async ({ b
     }));
     expect(dimensions.scrollWidth).toBeGreaterThan(dimensions.clientWidth);
     expect(dimensions.pageWidth).toBeLessThanOrEqual(dimensions.viewportWidth);
+    const board = page.getByRole("region", { exact: true, name: "Project board" });
+    const headers = board.getByTestId("board-column-header");
+    await expect(board).toHaveCount(1);
+    await expect(headers).toHaveCount(7);
+    await expect(board.getByTestId("board-column-rail")).toHaveCount(2);
+    for (const font of [16, LARGE_FONT]) {
+      await setDefaultFont(page, font);
+      const reading = await settledValue(`the board headers at a ${font}px default`, () =>
+        headers.evaluateAll(async (headers) => {
+          await document.fonts.ready;
+          return headers.map((header) => {
+            const bounds = header.getBoundingClientRect();
+            const outside = (rect: DOMRect) =>
+              rect.left < bounds.left - 1 ||
+              rect.right > bounds.right + 1 ||
+              rect.top < bounds.top - 1 ||
+              rect.bottom > bounds.bottom + 1;
+            const content = [...header.querySelectorAll("*")].filter((element) => {
+              const style = getComputedStyle(element);
+              return style.display !== "none" && style.visibility === "visible";
+            });
+            const clipped = [header, ...content].flatMap((element) =>
+              (element.clientWidth > 0 && element.scrollWidth > element.clientWidth + 1) ||
+              (element.clientHeight > 0 && element.scrollHeight > element.clientHeight + 1)
+                ? [element.tagName]
+                : []
+            );
+            const walker = document.createTreeWalker(header, NodeFilter.SHOW_TEXT);
+            let textFragments = 0;
+            let textOutside = 0;
+            for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+              if (!node.textContent?.trim()) continue;
+              const range = document.createRange();
+              range.selectNodeContents(node);
+              for (const rect of range.getClientRects()) {
+                if (rect.width <= 0 || rect.height <= 0) continue;
+                textFragments++;
+                if (outside(rect)) textOutside++;
+              }
+            }
+            return {
+              clipped,
+              contentOutside: content.filter((element) => outside(element.getBoundingClientRect()))
+                .length,
+              height: bounds.height,
+              minimum: Number.parseFloat(getComputedStyle(header).minHeight),
+              status: header.parentElement?.getAttribute("data-board-column"),
+              tag: header.tagName,
+              textFragments,
+              textOutside,
+            };
+          });
+        })
+      );
+      expect(
+        reading.map((header) => header.status),
+        "every actual expanded lifecycle column"
+      ).toEqual([
+        "triage",
+        "backlog",
+        "todo",
+        "in_progress",
+        "testing",
+        "needs_review",
+        "retro",
+      ]);
+      for (const header of reading) {
+        const at = `${header.status} at a ${font}px default`;
+        expect(header.tag, `${at}: the column's actual header`).toBe("HEADER");
+        expect(header.height, `${at}: the header keeps its 52px minimum`).toBeGreaterThanOrEqual(52);
+        expect(header.minimum, `${at}: content cannot hide a missing minimum`).toBeGreaterThanOrEqual(
+          52
+        );
+        expect(
+          header.textFragments,
+          `${at}: the header has drawn words and a count`
+        ).toBeGreaterThan(1);
+        expect(header.contentOutside, `${at}: every content box fits in the header`).toBe(0);
+        expect(header.textOutside, `${at}: every text fragment fits in the header`).toBe(0);
+        expect(header.clipped, `${at}: no header content is clipped or truncated`).toEqual([]);
+      }
+      const scroll = await settledValue(`the board scroll at a ${font}px default`, () =>
+        boardScroller.evaluate((element) => ({
+          clientWidth: element.clientWidth,
+          pageWidth: document.documentElement.scrollWidth,
+          scrollWidth: element.scrollWidth,
+          viewportWidth: window.innerWidth,
+        }))
+      );
+      expect(scroll.scrollWidth).toBeGreaterThan(scroll.clientWidth);
+      expect(scroll.pageWidth).toBeLessThanOrEqual(scroll.viewportWidth);
+    }
   } finally {
     await context.close();
   }

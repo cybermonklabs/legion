@@ -490,10 +490,13 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
           source = into;
           return true;
         }
-        const sheet = into.closest<HTMLElement>('[data-margin-sheet][role="dialog"]');
+        const panel = into.closest<HTMLElement>('[role="dialog"][aria-label="Review panel"]');
+        const sheet = panel?.querySelector<HTMLElement>("[data-margin-sheet]") ?? null;
         const openingStop =
           into.matches('[data-testid="details-close"]') ||
-          (sheet !== null && (into === sheet || into === firstFocusableIn(sheet, () => true)));
+          (panel !== null &&
+            (into === panel ||
+              (sheet !== null && into === firstFocusableIn(sheet, () => true))));
         if (openingStop) source = into;
         return openingStop;
       });

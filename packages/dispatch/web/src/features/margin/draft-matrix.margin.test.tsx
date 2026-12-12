@@ -157,7 +157,10 @@ import { buildIssuePath } from "../refs/page-routes";
 import { marginComposeSendKey, marginReplySendKey, useMargin } from "./margin-context";
 import {
   DESKTOP_WIDTH,
+  DocumentActionBar,
   issue,
+  type MarginNavigationDriver,
+  navigateMargin,
   PHONE_WIDTH,
   resizableViewport,
   specArtifact,
@@ -241,7 +244,7 @@ function ComposeOnMark(): ReactNode {
     void composeForMark({ anchor, kind }).catch(() => {});
   };
   return (
-    <>
+    <DocumentActionBar>
       <button onClick={() => composeOn(MARK_ANCHOR)} type="button">
         Compose on the selection
       </button>
@@ -263,13 +266,14 @@ function ComposeOnMark(): ReactNode {
       <button onClick={() => composeOn(ANOTHER_ANCHOR, "suggestion")} type="button">
         Suggest on another selection
       </button>
-    </>
+    </DocumentActionBar>
   );
 }
 
 /** The reader's way off CORE-1's spec and back, as a link to another issue takes them. */
-function Travel(): ReactNode {
+function Travel({ driver }: { driver: MarginNavigationDriver }): ReactNode {
   const navigate = useNavigate();
+  driver.navigate = navigate;
   return (
     <>
       <button
@@ -324,6 +328,8 @@ function detailsPage(queryClient: QueryClient, children: ReactNode): ReactNode {
 interface Page {
   readonly createComment: Mock<typeof api.createComment>;
   readonly queryClient: QueryClient;
+  /** An external route change while the modal keeps outside reader controls inaccessible. */
+  readonly navigate: (key: string) => void;
   /** Takes the page away and draws it again over the same query client and stores, as a sign-in
    *  after a lapse draws the shell (`AuthGate`), and with it the margin's provider. */
   readonly redraw: () => void;
@@ -388,6 +394,7 @@ async function openMargin(
   createComment.mockRejectedValue(REFUSAL);
   const viewport = resizableViewport(phone ? PHONE_WIDTH : DESKTOP_WIDTH);
   const drawPage = host === "details" ? detailsPage : marginPage;
+  const navigation: MarginNavigationDriver = {};
   const tree = (client: QueryClient) =>
     drawPage(
       client,
@@ -398,12 +405,13 @@ async function openMargin(
           <RegisterRouteDocument {...ROUTE_DOCUMENTS} />
         )}
         <ComposeOnMark />
-        <Travel />
+        <Travel driver={navigation} />
       </>
     );
   let view = render(tree(queryClient));
   await marginDrawn();
   return {
+    navigate: (key) => navigateMargin(navigation, key),
     createComment,
     get queryClient() {
       return queryClient;
@@ -998,11 +1006,11 @@ for (const held of HELD) {
     const page = await openMargin(true, stoppedCompose(held), "route");
     try {
       await holdInCompose(page, held);
-      await page.user.click(screen.getByRole("button", { name: "Open second issue" }));
+      act(() => page.navigate(secondIssue.key));
       await waitFor(() => expect(screen.queryByTestId(`margin-comment-${threadA.id}`)).toBe(null));
       await page.user.click(screen.getByRole("button", { name: "Compose on the second document" }));
       await screen.findByText(SECOND_DOCUMENT_ANCHOR.quote);
-      await page.user.click(screen.getByRole("button", { name: "Back to the first issue" }));
+      act(() => page.navigate(issue.key));
       await screen.findByTestId(`margin-comment-${threadA.id}`);
       expect(await composeOnPhone()).toEqual(backOnPhone(held));
     } finally {
