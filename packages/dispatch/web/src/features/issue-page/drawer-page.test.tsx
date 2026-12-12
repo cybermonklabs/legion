@@ -153,7 +153,7 @@ test("an open or a close of Details draws neither the shell's frame, nor the pag
   }
 });
 
-test("a press commits one Details stage per task after its acknowledgment frame", async () => {
+test("a press commits one Details stage per painted frame and the task after it", async () => {
   await onFakeClock(async () => {
     const hold = new DetailsHold();
     const frames = framesByHand();
@@ -163,22 +163,26 @@ test("a press commits one Details stage per task after its acknowledgment frame"
     try {
       hold.setOpen(issue.key, true, "reader", true);
       expect(drawn).toEqual([0]);
-      await frames.run();
-      expect(drawn, "a stage ran in the acknowledgment frame").toEqual([0]);
-      const beforeHistory = setTimer.mock.calls.length;
-      act(() => jest.advanceTimersByTime(0));
-      expect(drawn, "the rows committed in the history's task").toEqual([0, 1]);
-      expect(
-        setTimer.mock.calls.length - beforeHistory,
-        "the next stage did not queue one timer task of its own"
-      ).toBe(1);
-      const beforeRows = setTimer.mock.calls.length;
-      act(() => jest.advanceTimersByTime(0));
-      expect(drawn).toEqual([0, 1, DETAILS_STAGES.length]);
-      expect(
-        setTimer.mock.calls.length - beforeRows,
-        "the completed opening queued another stage timer"
-      ).toBe(0);
+      for (let stage = 1; stage <= DETAILS_STAGES.length; stage += 1) {
+        const before = [...drawn];
+        expect(frames.asked(), `stage ${stage} asked for no frame of its own`).toHaveLength(1);
+        act(() => jest.advanceTimersByTime(0));
+        expect(drawn, `stage ${stage} committed before its frame`).toEqual(before);
+        await frames.run();
+        expect(drawn, `stage ${stage} committed inside its frame`).toEqual(before);
+        const beforeTask = setTimer.mock.calls.length;
+        act(() => jest.advanceTimersByTime(0));
+        expect(drawn, `stage ${stage} did not commit in the task after its frame`).toEqual([
+          ...before,
+          stage,
+        ]);
+        // A stage left to draw waits for its own frame, with one timer in case no frame comes.
+        expect(
+          setTimer.mock.calls.length - beforeTask,
+          `stage ${stage} queued other than its next stage's one wait`
+        ).toBe(stage < DETAILS_STAGES.length ? 1 : 0);
+      }
+      expect(frames.asked(), "the completed opening asked for another frame").toEqual([]);
     } finally {
       hold.setOpen(issue.key, false);
       stop();

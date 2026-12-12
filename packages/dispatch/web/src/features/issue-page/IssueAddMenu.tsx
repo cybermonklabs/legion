@@ -9,6 +9,7 @@ import {
 } from "react";
 
 import type { IssueDetails } from "../../api/types";
+import { afterComponents } from "../../components/after-components";
 import { CONTROL_NAME_ATTRIBUTE } from "../../components/MultiSelect";
 import { pageHeaderControl, pageMenu, pageMenuItem } from "../../theme/classes";
 import { placeInView } from "../doc/readers-place";
@@ -21,7 +22,7 @@ import { addPriorityControlName } from "../priorities/IssuePriorityLine";
 import { roveFocus } from "../shell/roving";
 import { blockedByControlName } from "./details-names";
 import type { IssueField } from "./IssueFieldForms";
-import { useDetailsDrawn, useMarginDrawer } from "./margin-slot";
+import { DETAILS_STAGES, useDetailsReadEffect, useMarginDrawerControls } from "./margin-slot";
 import { PROPERTY_LABELS, pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
 import { USABLE_CONTROL_ATTRIBUTES, usableControl } from "./usable-control";
@@ -86,7 +87,7 @@ export function IssueAddMenu({
   // menu no further time, and the observer below, which also sees the menu's own drawing, cannot
   // loop.
   const [reachable, setReachable] = useState<readonly string[]>([]);
-  const drawer = useMarginDrawer();
+  const drawer = useMarginDrawerControls();
   const wrapper = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
@@ -131,7 +132,18 @@ export function IssueAddMenu({
   // set up again on each render, so `read` takes them from here rather than from the render it
   // was made in.
   const committed = useRef(fields);
-  const read = useCallback(() => {
+  const scan = useRef({
+    dirty: false,
+    open: drawer?.isOpen() === true,
+    paused: false,
+    stop: undefined as (() => void) | undefined,
+  });
+  const read = useCallback((openingMenu = false) => {
+    if (!openingMenu && menu.current === null && scan.current.paused) {
+      scan.current.dirty = true;
+      return;
+    }
+    scan.current.dirty = false;
     const found = committed.current
       .filter((field) => field.reachable())
       .map((field) => field.label);
@@ -141,54 +153,49 @@ export function IssueAddMenu({
         : found
     );
   }, []);
-  // A render reads the previous commit, so the page is read once a commit is on it: after every
-  // commit of the menu, since the issue's value and a control's name can change in the same one,
-  // and on each change the observer reports, since a control drawn, renamed, removed, disabled or
-  // hidden by another component's own commit draws the menu no further time: a refused save of
-  // the priorities gives their control back in a commit of `IssuePriorityLine` alone. Every
-  // control an entry reaches is under the panel or the header (the assignee's), so those two are
-  // watched, for each attribute `usableControl` reads. `usableControl` reads `hidden` and `inert`
-  // on every element around a control (`canHoldFocus`), and `aria-hidden` from a control of
-  // Details up to Details' own `aside`, and the `aside` itself, which is hidden while Details is
-  // closed; an element between them can be hidden too, as the phone's sheet hides the box that
-  // holds the panel while a margin thread is open (`features/margin/MarginSheet.tsx`). So where an
-  // `aside` holds the panel (`drawerBox`), the whole `aside` is watched in the panel's place. An
-  // element above the watched box is not watched: a hide or an inert set there is read at Add's
-  // next commit. Nothing above Details' `aside` sets either today: in the shell (`app.tsx`,
-  // `features/shell`) and the margin (`features/margin`), `hidden` is set on that `aside`, on
-  // elements inside it and on the margin's column, which is drawn only where Details is not, and
-  // `inert` on nothing.
-  //
-  // The commit that opens Details, and the one that draws the rows a press's opening draws a
-  // stage after it (`margin-slot.tsx`'s `DETAILS_STAGES`), are read neither here nor by the watch
-  // below, which is emptied of that commit's changes. Neither changes anything a read reads: a
-  // control of a closed Details takes a press as one of an open Details does (`usableControl`),
-  // the rows that stage draws - Development's links, what waits on the issue, the titles of what
-  // it waits on, Referenced by's list - hold no control an entry reaches, and the issue is the one
-  // the last commit read. A read then would ask a control of the drawer whether it is drawn
-  // (`checkVisibility()`), which lays the drawer out inside the press, before the frame that shows
-  // it, or inside the task that draws that stage. A commit that opens Details with another issue
-  // is read, and so is every later one.
-  const drawerOpen = drawer?.open === true;
-  const rowsDrawn = useDetailsDrawn("rows");
-  const committedOpen = useRef(drawerOpen);
-  const committedRows = useRef(rowsDrawn);
-  const committedIssue = useRef(issue);
+  // Keep the last list through the staged opening: answer commits can otherwise force layout
+  // before the rows or history paint. Reads still run while Details is shut. Opening Add reads
+  // immediately, using usableControl's layout-free staging rule, so its entries are current.
   const watcher = useRef<MutationObserver | null>(null);
+  const committedIssue = useRef(issue);
   useLayoutEffect(() => {
-    const drawing =
-      committedIssue.current === issue &&
-      ((drawerOpen && !committedOpen.current) || (rowsDrawn && !committedRows.current));
-    committedOpen.current = drawerOpen;
-    committedRows.current = rowsDrawn;
+    if (committedIssue.current !== issue) scan.current.dirty = true;
     committedIssue.current = issue;
     committed.current = fields;
-    if (drawing) {
-      watcher.current?.takeRecords();
+    if (scan.current.paused && menu.current === null) {
+      if ((watcher.current?.takeRecords().length ?? 0) > 0) scan.current.dirty = true;
       return;
     }
     read();
   });
+  useDetailsReadEffect((current, drawn) => {
+    const held = scan.current;
+    const nowOpen = current?.open === true;
+    const staging = drawn >= 0 && drawn < DETAILS_STAGES.length;
+    if (staging || (nowOpen && !held.open)) {
+      held.stop?.();
+      held.stop = undefined;
+      held.paused = true;
+      if ((watcher.current?.takeRecords().length ?? 0) > 0) held.dirty = true;
+    }
+    held.open = nowOpen;
+    if (staging || !held.paused) return;
+    if (!nowOpen) {
+      held.stop?.();
+      held.stop = undefined;
+      held.paused = false;
+      read();
+      return;
+    }
+    if (held.stop !== undefined) return;
+    held.stop = afterComponents(() => {
+      held.stop = undefined;
+      held.paused = false;
+      watcher.current?.takeRecords();
+      if (held.dirty) read();
+    });
+  });
+  useEffect(() => () => scan.current.stop?.(), []);
   useEffect(() => {
     // Details' history and the Legion block above it hold no control an entry reaches: both are
     // drawn after every row of Details (`IssueMarginPanel`, `DetailsHistory`), and a long history
@@ -202,6 +209,11 @@ export function IssueAddMenu({
     const watching = new MutationObserver((records) => {
       const under = [...((drawerBox ?? panel.current)?.querySelectorAll(UNDER_THE_ROWS) ?? [])];
       if (records.length > 0 && records.every((record) => changesUnderTheRows(record, under))) {
+        return;
+      }
+      if (scan.current.paused && menu.current === null) {
+        scan.current.dirty = true;
+        watching.takeRecords();
         return;
       }
       read();
@@ -264,7 +276,10 @@ export function IssueAddMenu({
         aria-haspopup="menu"
         aria-label={CONTROL_LABELS.add}
         className={pageHeaderControl}
-        onClick={() => setOpen((shown) => !shown)}
+        onClick={() => {
+          if (!open) read(true);
+          setOpen((shown) => !shown);
+        }}
         ref={trigger}
         type="button"
         {...pageChrome}
@@ -309,6 +324,14 @@ export function IssueAddMenu({
     </div>
   );
 
+  /** A field's autofocus measures real rows, not the opening's intrinsic placeholders. */
+  function openField(field: IssueField): void {
+    if (drawer?.isOpen() === true && panel.current?.hasAttribute("data-details-staging")) {
+      drawer.setOpen(true, "reader");
+    }
+    onOpenField(field);
+  }
+
   /** Every property of `issue` with no value, each with the control that sets it. */
   function emptyFields(details: IssueDetails): readonly AddableField[] {
     // The name of a control the panel draws is that control's own, built by the function it
@@ -344,9 +367,13 @@ export function IssueAddMenu({
           };
           const inHeader = control?.closest(ISSUE_HEADER) != null;
           const shut = control?.closest("[hidden]") != null;
+          const staged = control?.closest("[data-details-staging]") != null;
           // The reader's own press opens or closes Details here, so an opening of the page's own
           // after it reverses no close of theirs (`useMarginDrawerState`).
-          if (drawer !== undefined && (inHeader ? drawer.open : shut && !drawer.open)) {
+          if (
+            drawer !== undefined &&
+            (inHeader ? drawer.isOpen() : staged || (shut && !drawer.isOpen()))
+          ) {
             drawer.setOpen(!inHeader, "reader");
             requestAnimationFrame(() => requestAnimationFrame(reach));
             return;
@@ -360,7 +387,7 @@ export function IssueAddMenu({
     if (details.parent === null) {
       fields.push({
         label: PROPERTY_LABELS.parent,
-        open: () => onOpenField("parent"),
+        open: () => openField("parent"),
         reachable: () => true,
       });
     }
@@ -389,7 +416,7 @@ export function IssueAddMenu({
     if (details.route === null || details.route === "") {
       fields.push({
         label: PROPERTY_LABELS.route,
-        open: () => onOpenField("route"),
+        open: () => openField("route"),
         reachable: () => true,
       });
     }

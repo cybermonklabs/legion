@@ -1,11 +1,13 @@
 import {
   createContext,
   type ReactNode,
+  type RefObject,
   useCallback,
   useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
 } from "react";
@@ -40,6 +42,11 @@ const MarginFillRegistry = createContext<(fill: MarginFill | undefined) => void>
  *  rail or is the phone sheet, so a page that draws a panel draws it itself rather than
  *  handing it to a margin that is not there. */
 const MarginDrawsSlotContext = createContext(false);
+
+/** The drawer's known scrollport, shared across the panel's portal without reading layout. */
+export const DetailsScrollBoxContext = createContext<RefObject<HTMLElement | null> | undefined>(
+  undefined
+);
 
 /** An explicit reader command, or a change observed from an owner or an address. */
 export type MarginDrawerCause = "reader" | "automatic";
@@ -124,17 +131,18 @@ export interface MarginDrawerPage {
  * (`MarginDrawer.pressed`). The press draws the drawer, the Details control and the history's
  * busy place. Its synchronous opening notification starts every read
  * (`IssueHistory`, `PanelOpeningReads`) in the press's own task, through each read's own key and
- * options. The history's read observers stay active while its entries wait. The first stage
- * runs after the acknowledgment frame (`afterComponents`); each later stage commits in a
- * separate timer task, letting the browser paint or handle input between stages. Pending
+ * options. The history's read observers stay active while its entries wait. Every stage
+ * runs after a painted frame (`afterComponents`), so the acknowledgment, rows, history and
+ * remaining parts each have a chance to paint before the next stage starts. Pending
  * history reads hold no rows back. Other openings draw every stage at once, including an
  * address or key that takes over a press's unfinished opening.
  *
- * - `history`: mounts the entries over the history's existing read observers.
- * - `rows`: draws Development and References' deferred rows and mounts the Legion block.
+ * - `rows`: reveals Development and Pinned and mounts the deferred row readers.
  *   The rows' HTTP reads are already answered or in flight.
+ * - `history`: mounts the entries over the history's existing read observers.
+ * - `parts`: reveals the remaining parts and mounts the Legion block.
  */
-export const DETAILS_STAGES = ["history", "rows"] as const;
+export const DETAILS_STAGES = ["rows", "history", "parts"] as const;
 
 /** One of `DETAILS_STAGES`. */
 export type DetailsStage = (typeof DETAILS_STAGES)[number];
@@ -252,16 +260,15 @@ export class DetailsHold {
     if (opening !== undefined && opening.issue !== issue) this.setOpen(opening.issue, false);
   }
 
-  /** Commits one stage, then yields to a timer task for the next. A close, navigation or
-   *  non-press takeover cancels that timer; the identity check also rejects a stale callback. */
+  /** Commits one stage, then waits for its painted frame before the next. A close, navigation or
+   *  non-press takeover cancels that wait; the identity check also rejects a stale callback. */
   #drawStages(from: DetailsOpening): void {
     if (this.#held.opening !== from) return;
     this.#stopStage = undefined;
     const opening: DetailsOpening = { ...from, drawn: from.drawn + 1 };
     flushSync(() => this.#set({ ...this.#held, opening }));
     if (this.#held.opening !== opening || opening.drawn >= DETAILS_STAGES.length) return;
-    const timer = window.setTimeout(() => this.#drawStages(opening), 0);
-    this.#stopStage = () => window.clearTimeout(timer);
+    this.#stopStage = afterComponents(() => this.#drawStages(opening));
   }
 
   #set(held: DetailsHeld): void {
@@ -387,6 +394,7 @@ export function MarginSlotProvider({
   held?: HeldDetails;
 }): ReactNode {
   const [fill, setFill] = useState<MarginFill | undefined>(undefined);
+  const scrollBox = useRef<HTMLElement | null>(null);
   // A fill is a function, and React reads a function handed to a setter as an updater, so a
   // registration always wraps it in one.
   const register = useCallback((next: MarginFill | undefined) => setFill(() => next), []);
@@ -411,7 +419,9 @@ export function MarginSlotProvider({
       <DrawerSourceContext.Provider value={source}>
         <MarginDrawerControlsContext.Provider value={source?.controls}>
           <MarginDrawsSlotContext.Provider value={drawsSlot}>
-            <MarginFillContext.Provider value={fill}>{children}</MarginFillContext.Provider>
+            <DetailsScrollBoxContext.Provider value={scrollBox}>
+              <MarginFillContext.Provider value={fill}>{children}</MarginFillContext.Provider>
+            </DetailsScrollBoxContext.Provider>
           </MarginDrawsSlotContext.Provider>
         </MarginDrawerControlsContext.Provider>
       </DrawerSourceContext.Provider>
@@ -434,6 +444,20 @@ export function useMarginDrawer(): MarginDrawer | undefined {
  *  is a column. */
 export function useMarginDrawerControls(): MarginDrawerControls | undefined {
   return useContext(MarginDrawerControlsContext);
+}
+
+/** Whether Details is open, without subscribing to its page or opening-stage changes. */
+export function useMarginDrawerOpen(enabled = true): boolean | undefined {
+  const source = useContext(DrawerSourceContext);
+  return useSyncExternalStore(enabled ? (source?.subscribe ?? noChanges) : noChanges, () =>
+    enabled ? source?.controls.isOpen() : undefined
+  );
+}
+
+/** The page's drawer metadata, without subscribing to opens, closes or opening stages. */
+export function useMarginDrawerPage(): MarginDrawerPage | undefined {
+  const source = useContext(DrawerSourceContext);
+  return useSyncExternalStore(source?.subscribe ?? noChanges, () => source?.controls.page);
 }
 
 /**

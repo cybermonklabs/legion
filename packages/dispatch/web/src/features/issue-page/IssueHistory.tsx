@@ -3,6 +3,7 @@ import {
   memo,
   type ReactNode,
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -24,6 +25,8 @@ import { writePin } from "../issue/pin-write";
 import { eventItemId, isPinnedEvent } from "../issue/pins";
 import { HISTORY_ENTRY_ATTRIBUTE } from "../margin/details-focus-keeper";
 import { EVENT_FRESH, standsFailed } from "../refs/reference-target";
+import { SharedSessionNames } from "../refs/SessionName";
+import { TimestampClock } from "../refs/Timestamp";
 import { focusIsLoose, focusOnDocument } from "../shell/roving";
 import { overlaps, ViewportAnchor } from "../shell/ViewportAnchor";
 import { issueAsks } from "./agents-only";
@@ -52,6 +55,7 @@ import { useHistoryPaint } from "./history-paint";
 import { comparePlaces, type HistoryPlace } from "./history-place";
 import type { HistoryReadOwner } from "./history-reads";
 import { HistoryTasks } from "./history-tasks";
+import { DetailsScrollBoxContext } from "./margin-slot";
 import { useOutlineWriter } from "./outline-writer";
 import { authorText, pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
@@ -534,19 +538,24 @@ function HistoryEntries({
   // A section mounted in a detached portal stage waits until its list is placed in the drawer.
   // Null is a resolved box too: it means the document scrolls this mounted history.
   const anchorRoot = useRef<HTMLElement | null>(null);
+  const drawerScrollBox = useContext(DetailsScrollBoxContext);
   const historyBox = useRef<HTMLElement | null>(null);
   const scroller = useRef<HTMLElement | null>(null);
   const scrollerFor = useRef<HTMLElement | null>(null);
-  const historyContainer = useCallback((element: HTMLElement | null) => {
-    historyBox.current = element;
-    if (element === null) {
-      scroller.current = null;
-      scrollerFor.current = null;
-    } else if (element.isConnected && scrollerFor.current !== element) {
-      scroller.current = scrollingAncestor(element);
-      scrollerFor.current = element;
-    }
-  }, []);
+  const historyContainer = useCallback(
+    (element: HTMLElement | null) => {
+      historyBox.current = element;
+      if (element === null) {
+        scroller.current = null;
+        scrollerFor.current = null;
+      } else if (element.isConnected && scrollerFor.current !== element) {
+        const known = drawerScrollBox?.current;
+        scroller.current = known?.contains(element) ? known : scrollingAncestor(element);
+        scrollerFor.current = element;
+      }
+    },
+    [drawerScrollBox]
+  );
   useLayoutEffect(() => {
     if (listDrawn) historyContainer(anchorRoot.current?.closest("section") ?? null);
   }, [historyContainer, listDrawn]);
@@ -844,36 +853,42 @@ function HistoryEntries({
           rootRef={anchorRoot}
           scroller={scroller}
         >
-          <ol
-            aria-label={CONTROL_LABELS.history_list}
-            className="flex min-w-0 flex-col gap-1"
-            {...authorText}
-          >
-            {paint.days.map((day) => (
-              <li className="flex min-w-0 flex-col" data-history-day={day.date} key={day.date}>
-                <p className={DAY_LINE}>{day.label}</p>
-                <ol className="flex min-w-0 flex-col">
-                  {day.entries.map((entry) => {
-                    const drawnId = drawnIds.get(entry.id) ?? entry.id;
-                    return (
-                      <Entry
-                        addressed={addressedHandoff === undefined ? undefined : addressedHere?.id}
-                        bodies={bodies.value}
-                        drawnId={drawnId}
-                        fold={fold}
-                        entry={entry}
-                        issueKey={issueKey}
-                        item={item?.id}
-                        key={drawnId}
-                        onPin={togglePin}
-                        pinned={pinned}
-                      />
-                    );
-                  })}
-                </ol>
-              </li>
-            ))}
-          </ol>
+          <SharedSessionNames>
+            <TimestampClock>
+              <ol
+                aria-label={CONTROL_LABELS.history_list}
+                className="flex min-w-0 flex-col gap-1"
+                {...authorText}
+              >
+                {paint.days.map((day) => (
+                  <li className="flex min-w-0 flex-col" data-history-day={day.date} key={day.date}>
+                    <p className={DAY_LINE}>{day.label}</p>
+                    <ol className="flex min-w-0 flex-col">
+                      {day.entries.map((entry) => {
+                        const drawnId = drawnIds.get(entry.id) ?? entry.id;
+                        return (
+                          <Entry
+                            addressed={
+                              addressedHandoff === undefined ? undefined : addressedHere?.id
+                            }
+                            bodies={bodies.value}
+                            drawnId={drawnId}
+                            fold={fold}
+                            entry={entry}
+                            issueKey={issueKey}
+                            item={item?.id}
+                            key={drawnId}
+                            onPin={togglePin}
+                            pinned={pinned}
+                          />
+                        );
+                      })}
+                    </ol>
+                  </li>
+                ))}
+              </ol>
+            </TimestampClock>
+          </SharedSessionNames>
         </ViewportAnchor>
       ) : null}
       {nextPageFailed && paint.done ? failed : null}

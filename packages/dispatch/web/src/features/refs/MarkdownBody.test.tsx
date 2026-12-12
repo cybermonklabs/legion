@@ -39,6 +39,26 @@ function withQueries(children: ReactNode): ReactNode {
   return <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>;
 }
 
+test("a body with no reference candidates paints formatting without reference query observers", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <QueryClientProvider client={client}>
+      <MarkdownBody markdown="The **complete** history, with `literal` words." />
+    </QueryClientProvider>
+  );
+  try {
+    await waitFor(() =>
+      expect(view.container.querySelector("strong")?.textContent).toBe("complete")
+    );
+    expect(view.container.querySelector("code")?.textContent).toBe("literal");
+    expect(view.container.textContent).toBe("The complete history, with literal words.");
+    expect(client.getQueryCache().getAll()).toEqual([]);
+  } finally {
+    view.unmount();
+    client.clear();
+  }
+});
+
 /** An image document of CORE-1 whose latest version is 2, as the issue summary lists it. */
 const picture: IssueReferenceSummaryDocument = {
   id: "artifact-shot",

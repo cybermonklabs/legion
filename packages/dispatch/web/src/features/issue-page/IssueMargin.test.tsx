@@ -1029,10 +1029,15 @@ function ShellDetails({ children }: { children: ReactNode }): ReactNode {
 }
 
 /** Records each committed opening stage after the panel and history have sent their reads. */
-function OpeningStage({ record }: { record: (history: boolean, rows: boolean) => void }): null {
+function OpeningStage({
+  record,
+}: {
+  record: (history: boolean, rows: boolean, parts: boolean) => void;
+}): null {
   const history = useDetailsDrawn("history");
   const rows = useDetailsDrawn("rows");
-  useEffect(() => record(history, rows), [history, record, rows]);
+  const parts = useDetailsDrawn("parts");
+  useEffect(() => record(history, rows, parts), [history, parts, record, rows]);
   return null;
 }
 
@@ -1040,7 +1045,7 @@ function OpeningStage({ record }: { record: (history: boolean, rows: boolean) =>
  *  (`ShellDetails`), beside the Details control of the header's first row (`IssueIdentityRow`),
  *  whose press opens Details as the reader's own. */
 function renderBesideControl(
-  record: (history: boolean, rows: boolean) => void,
+  record: (history: boolean, rows: boolean, parts: boolean) => void,
   {
     beside,
     container,
@@ -1075,10 +1080,9 @@ function renderBesideControl(
   );
 }
 
-// The press commits Details open with a busy history. The first task after that frame mounts the
-// history before Development's link rows, with every opening read already sent once. The rows
-// share those requests and commit in the next task, leaving a chance to paint or handle input.
-test("a press starts each opening read with a busy history, then mounts history and rows in separate tasks", async () => {
+// Every read starts in the press with a busy history. Each subsequent painted frame reveals
+// rows, then history, then the remaining parts, without mounting a second owner for any read.
+test("a press starts each opening read with a busy history, then mounts rows before history in separate painted tasks", async () => {
   const { getIssue, restore } = stubIssueApi();
   getIssue.mockResolvedValue({
     ...issue,
@@ -1132,21 +1136,28 @@ test("a press starts each opening read with a busy history, then mounts history 
   };
   const stages: {
     busy: string | null;
+    history: boolean;
     links: number;
+    parts: boolean;
     reads: typeof once;
     rows: boolean;
-    staging: boolean;
+    staging: string | null;
   }[] = [];
   let firstDeferredTask: typeof stages | undefined;
-  const view = renderBesideControl((history, rows) => {
-    if (!history) return;
+  const view = renderBesideControl((history, rows, parts) => {
+    if (!rows) return;
     stages.push({
       busy: screen.getByTestId("issue-history").getAttribute("aria-busy"),
+      history,
       links: pullRequests().length,
+      parts,
       reads: sent(from),
       rows,
       staging:
-        screen.getByTestId("issue-history").closest(`[${DETAILS_STAGING_ATTRIBUTE}]`) !== null,
+        screen
+          .getByTestId("issue-history")
+          .closest(`[${DETAILS_STAGING_ATTRIBUTE}]`)
+          ?.getAttribute(DETAILS_STAGING_ATTRIBUTE) ?? null,
     });
     if (stages.length === 1) {
       queueMicrotask(() => {
@@ -1186,6 +1197,11 @@ test("a press starts each opening read with a busy history, then mounts history 
     expect(development?.closest(`[${DETAILS_PART_ATTRIBUTE}]`)).toBeNull();
     expect(development?.closest(`[${DETAILS_STAGING_ATTRIBUTE}]`)).not.toBeNull();
     expect(
+      development
+        ?.closest(`[${DETAILS_STAGING_ATTRIBUTE}]`)
+        ?.getAttribute(DETAILS_STAGING_ATTRIBUTE)
+    ).toBe("");
+    expect(
       screen.getByTestId("issue-history").closest(`[${DETAILS_PART_ATTRIBUTE}]`),
       "staging hides the history's acknowledgment placeholder"
     ).toBeNull();
@@ -1194,21 +1210,30 @@ test("a press starts each opening read with a busy history, then mounts history 
     await waitFor(() => expect(stages.length).toBeGreaterThan(0));
     expect(
       stages[0],
-      "the first task did not mount the history over each opening read sent once, before the rows stage"
-    ).toEqual({ busy: null, links: 0, reads: once, rows: false, staging: true });
+      "the first task did not mount the rows over each opening read sent once, before the history stage"
+    ).toEqual({
+      busy: "true",
+      history: false,
+      links: 1,
+      parts: false,
+      reads: once,
+      rows: true,
+      staging: "rows",
+    });
     await waitFor(() =>
       expect(
-        firstDeferredTask?.map(({ rows }) => rows),
-        "the rows committed in the history's task without yielding"
+        firstDeferredTask?.map(({ history }) => history),
+        "the history committed in the rows' task without yielding"
       ).toEqual([false])
     );
     await waitFor(() =>
       expect(
-        stages.map(({ rows, staging }) => ({ rows, staging })),
-        "the rows did not complete the opening in a separate task"
+        stages.map(({ history, parts, rows, staging }) => ({ history, parts, rows, staging })),
+        "the opening did not draw rows, history and remaining parts in separate tasks"
       ).toEqual([
-        { rows: false, staging: true },
-        { rows: true, staging: false },
+        { history: false, parts: false, rows: true, staging: "rows" },
+        { history: true, parts: false, rows: true, staging: "rows" },
+        { history: true, parts: true, rows: true, staging: null },
       ])
     );
 

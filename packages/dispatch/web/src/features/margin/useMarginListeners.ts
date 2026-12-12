@@ -1,6 +1,7 @@
 import { type RefObject, useEffect, useMemo, useRef } from "react";
 
 import type { Artifact } from "../../api/types";
+import { useMarginDrawerOpen } from "../issue-page/margin-slot";
 import { COMPACT_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import type { MarginComposer } from "./CommentsTab";
 import { scrollMarginTo, useCardHold } from "./useCardHold";
@@ -30,7 +31,14 @@ interface UseMarginListenersOptions {
   visibleArtifact: Artifact | undefined;
 }
 
-export function useMarginListeners({
+/** Only this placement leaf follows Details' open state, not the margin's query/model tree. */
+export function MarginListeners(options: UseMarginListenersOptions): null {
+  const open = useMarginDrawerOpen();
+  useMarginListeners({ ...options, sheetExpanded: open ?? options.sheetExpanded });
+  return null;
+}
+
+function useMarginListeners({
   composer,
   focus,
   margin,

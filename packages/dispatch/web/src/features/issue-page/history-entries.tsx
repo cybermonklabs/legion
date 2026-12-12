@@ -29,7 +29,7 @@ import { buildIssuePath } from "../refs/page-routes";
 import { buildReferencePath, documentRoute } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
-import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
+import { PHONE_VIEWPORT_QUERY } from "../shell/useDialog";
 import { Identifier, Time } from "../steps/StepsTab";
 import type { ShownState, StepRow } from "../steps/steps-model";
 import { type HandoffFold, HistoryHandoff, NoValue } from "./HistoryHandoff";
@@ -620,7 +620,6 @@ function Turn({
 }): ReactNode {
   const writer = useOutlineWriter();
   const drawer = useMarginDrawerControls();
-  const phone = useMediaQuery(PHONE_VIEWPORT_QUERY);
   const threads = useThreadsOpen();
   return (
     <article
@@ -667,7 +666,7 @@ function Turn({
             onClick={() => {
               // On a phone Details covers the outline whose foot the line is at, so it closes
               // for the reader to write there.
-              if (phone) drawer?.setOpen(false, "reader");
+              if (window.matchMedia(PHONE_VIEWPORT_QUERY).matches) drawer?.setOpen(false, "reader");
               writer.replyTo({
                 author: turn.author,
                 id: turn.id,

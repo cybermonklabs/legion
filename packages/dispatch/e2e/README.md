@@ -707,7 +707,7 @@ Every Details target opts into first-insertion provenance: a native entry must i
 Prepress or reinserted elements, descendant tokens, late selector matches, missing native identity or birth facts, and missing native entries earn no content credit.
 Mutation records establish first insertion only; neither those timestamps nor animation frames stand in for native paint.
 Other acts retain their existing ELEMENT, FRAME and held-content rules.
-The press keeps the acknowledgment frame busy, then commits the history and deferred rows in order in one frame-and-task continuation.
+The press keeps the acknowledgment frame busy, then draws the rows, history and remaining parts in that order, waiting for a painted frame between stages.
 JSON requests read the original response stream directly and restart the idle timer as each chunk arrives.
 The GitHub unavailable target requires the real `503 GITHUB_TOKEN_UNAVAILABLE` response; an upstream `500` is not that state.
 A predeclared handoff-body rule binds each fixed field target to its actual ordered request batch by ID; an unrequested batch is reported as not triggered, not as an exercised paint pass.

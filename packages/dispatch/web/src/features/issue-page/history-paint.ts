@@ -3,11 +3,9 @@ import { flushSync } from "react-dom";
 
 import type { HistoryDay, HistoryEntry } from "./history-model";
 
-/** How many entries the first slice of a draw across tasks draws (`useHistoryPaint`), in the task
- *  that draws the list: more than a phone's screen of Details, so a history of that length is
- *  drawn in that one commit, with no timer round trip behind Details' other tasks for its last
- *  entries; a longer first page still draws the rest across tasks. */
-export const FIRST_SLICE = 16;
+/** Entries in the first two slices of a staged opening. Six keeps a short history split without
+ *  changing its order or Show more; later slices adapt to the measured cost per entry. */
+export const FIRST_SLICE = 6;
 
 /** How long each later slice of a draw across tasks works for (`useHistoryPaint`): it draws as
  *  many entries as fit in this long at the pace of the slice before it, at least one. The bound is
@@ -77,7 +75,8 @@ export function useHistoryPaint(
       const started = performance.now();
       flushSync(() => setPainted((held) => (held === undefined ? held : held + adding)));
       const each = (performance.now() - started) / adding;
-      step.current = each > 0 ? Math.max(1, Math.floor(SLICE_MS / each)) : adding * 2;
+      step.current =
+        each > 0 ? Math.max(1, Math.min(FIRST_SLICE, Math.floor(SLICE_MS / each))) : FIRST_SLICE;
     }, 0);
     return () => {
       cancelled = true;

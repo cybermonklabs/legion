@@ -1,7 +1,9 @@
 import {
+  type ComponentProps,
   type FocusEvent,
   type ReactNode,
   type Ref,
+  type RefObject,
   useCallback,
   useContext,
   useEffect,
@@ -47,6 +49,7 @@ import {
   useDetailsDrawn,
   useDetailsReadEffect,
   useMarginDrawer,
+  useMarginDrawerControls,
 } from "./margin-slot";
 import { useOutlineReads } from "./outline-reads";
 import { authorText, PROPERTY_LABELS, pageChrome } from "./page-structure";
@@ -325,12 +328,12 @@ export function DetailsFocusedNode({ issue, state }: DetailsMoreProps): ReactNod
  * it and Details shut holds none.
  *
  * A press opens Details with the history's busy place (`IssueHistory`'s `waiting`) and sends the
- * history's reads in the press's task. The first deferred task mounts the entries over those
- * same read observers, so even a read that failed before that mount is not sent again. The
- * history draws its first entries across tasks (`IssueHistory`'s `sliced`). Development,
- * References and the Legion block mount in a separate task after the history
- * (`DETAILS_STAGES`' `rows`), independently of pending history reads. An address that takes over a
- * staged press completes every stage before its history landing is allowed to settle.
+ * history's reads in the press's task. Development's rows mount after the acknowledgment paints,
+ * then the history mounts over those same read observers after the rows paint, so even a read
+ * that failed before that mount is not sent again. The history draws its first entries across
+ * tasks (`IssueHistory`'s `sliced`). The remaining parts and Legion block draw after the
+ * history's first frame. An address that takes over a staged press completes every stage
+ * before its history landing is allowed to settle.
  */
 export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
   const location = useLocation();
@@ -364,10 +367,10 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
   const opensHistory = route?.kind === "activity" || inHistory !== undefined || item !== undefined;
   const opensCollaborators = route?.kind === "collaborators";
   const opensPanel = opensCollaborators || opensHistory;
-  const drawer = useMarginDrawer();
+  const drawer = useMarginDrawerControls();
   const openDetails = drawer?.setOpen;
   const openDetailsAt = useOpenDetailsAt();
-  const holdLandedPlace = useLandedPlaceHold(drawer?.open);
+  const holdLandedPlace = useLandedPlaceHold(drawer !== undefined);
   const addressActs = useFollowingReaderActs();
   const watchAddress = useDelayedFocus();
   const watchChord = useDelayedFocus();
@@ -404,13 +407,16 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
       if (command.address === `${pathname}${search}${hash}`) return;
     }
     if (!opensPanel || openDetails === undefined) return;
+    // Whether this request opens Details is read once, before it opens: the watch accepts the
+    // drawer's opening stop only for the opening it asked for.
+    const opening = drawer?.isOpen() === false;
     const landing = watchAddress(
       (into) =>
         isPageMainFocus(into) ||
         detailsDestination(
           into,
           opensCollaborators ? `${COLLABORATORS_ROW} button` : HISTORY_IN_DETAILS,
-          drawer?.open === false
+          opening
         ),
       addressActs.current?.signal
     );
@@ -453,17 +459,6 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
     search,
     watchAddress,
   ]);
-  const historyDrawn = useDetailsDrawn("history");
-  const rowsDrawn = useDetailsDrawn("rows");
-  // An address can arrive before its opening effect promotes an in-progress press. Keep its
-  // landing requests out of the entries until that promotion has removed the panel's intrinsic
-  // placeholders in the mutation commit; no landing may settle against the staging geometry.
-  const landingReady = drawer?.pressed !== true || rowsDrawn;
-  const drawsHistory = historyDrawn || opensHistory;
-  // Details is open: where it is a column of the page rather than a drawer, wherever it is drawn.
-  const open = drawer === undefined || drawer.open;
-  const waiting = drawer?.open === true && !drawsHistory;
-  const legionOpen = open && (rowsDrawn || opensHistory);
   // The reader's read mark for this visit, where the history draws the line that says what is
   // new: where it stood when the history first drew for this issue, or its busy place did, and
   // lower once it has been moved back elsewhere, never higher. It is held here and not in the
@@ -472,15 +467,19 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
   const lastReadSeq = stateForIssue(state, issue.key).last_read_seq;
   const visitMark = useRef<{ readonly issue: string; readonly seq: number } | undefined>(undefined);
   const held = visitMark.current?.issue === issue.key ? visitMark.current : undefined;
-  if (
-    state !== undefined &&
-    (held === undefined ? drawsHistory || waiting : lastReadSeq < held.seq)
-  ) {
+  if (state !== undefined && (held === undefined ? opensHistory : lastReadSeq < held.seq)) {
     visitMark.current = { issue: issue.key, seq: lastReadSeq };
   }
   const mark = visitMark.current?.issue === issue.key ? visitMark.current.seq : lastReadSeq;
   const reads = useHistoryReads(issue, mark);
   useDetailsReadEffect((current) => {
+    if (
+      state !== undefined &&
+      (current?.open === true || opensHistory) &&
+      visitMark.current?.issue !== issue.key
+    ) {
+      visitMark.current = { issue: issue.key, seq: lastReadSeq };
+    }
     reads.setActive(current?.open === true || opensHistory, current === undefined || current.open);
   });
   // The handoffs the reader folded on this issue's page, held beside the visit's read mark for
@@ -496,9 +495,8 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
       keys: "t v",
       label: CONTROL_LABELS.open_history,
       run: () => {
-        const landing = watchChord((into) =>
-          detailsDestination(into, HISTORY_IN_DETAILS, drawer?.open === false)
-        );
+        const opening = drawer?.isOpen() === false;
+        const landing = watchChord((into) => detailsDestination(into, HISTORY_IN_DETAILS, opening));
         const address = buildIssuePath({ key: issue.key, kind: "activity" });
         commandedAddress.current = { source: location, address: navigator.createHref(address) };
         navigate(address);
@@ -532,19 +530,65 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
           search={search}
         />
       ) : null}
+      <DrawnHistory
+        activityFollowing={route?.kind === "activity" ? following : undefined}
+        addressed={inHistory}
+        fold={fold}
+        issue={issue}
+        item={item}
+        lastReadSeq={lastReadSeq}
+        opensHistory={opensHistory}
+        reads={reads}
+        state={state}
+        visitMark={visitMark}
+      />
+    </>
+  );
+}
+
+/** Opening and paint subscriptions stay below routing, key bindings and the prepared reads. */
+function DrawnHistory({
+  activityFollowing,
+  addressed,
+  issue,
+  item,
+  lastReadSeq,
+  opensHistory,
+  visitMark,
+  ...props
+}: Omit<
+  ComponentProps<typeof IssueHistory>,
+  "activityFollowing" | "open" | "sliced" | "visitMark" | "waiting"
+> & {
+  activityFollowing: string | undefined;
+  lastReadSeq: number;
+  opensHistory: boolean;
+  visitMark: RefObject<{ readonly issue: string; readonly seq: number } | undefined>;
+}): ReactNode {
+  const drawer = useMarginDrawer();
+  const historyDrawn = useDetailsDrawn("history");
+  // Where the margin is a column there is no staged opening, and the Legion block keeps its
+  // drawer-only rule. A landing waits until intrinsic placeholders are gone from the commit.
+  const partsDrawn = useDetailsDrawn("parts");
+  const landingReady = drawer?.pressed !== true || partsDrawn;
+  const drawsHistory = historyDrawn || opensHistory;
+  const open = drawer === undefined || drawer.open;
+  const waiting = drawer?.open === true && !drawsHistory;
+  const legionOpen = open && (partsDrawn || opensHistory);
+  const mark = visitMark.current?.issue === issue.key ? visitMark.current.seq : lastReadSeq;
+  return (
+    <>
       {legionOpen ? <LegionBlock issueKey={issue.key} /> : null}
       {legionOpen ? <LegionRunsFollower issueKey={issue.key} /> : null}
       {drawsHistory || waiting ? (
         <IssueHistory
-          activityFollowing={landingReady && route?.kind === "activity" ? following : undefined}
-          addressed={landingReady ? inHistory : undefined}
-          fold={fold}
+          {...props}
+          activityFollowing={landingReady ? activityFollowing : undefined}
+          addressed={landingReady ? addressed : undefined}
           issue={issue}
           item={landingReady ? item : undefined}
           open={open}
-          reads={reads}
           sliced={drawer?.pressed === true}
-          state={state}
           visitMark={mark}
           waiting={waiting}
         />
@@ -656,13 +700,12 @@ function detailsDestination(into: Node, target: string, opening: boolean): boole
  * open, undefined where the page draws no Details drawer - every page but the new issue page -
  * where nothing is held.
  */
-function useLandedPlaceHold(open: boolean | undefined): (target: string, frames: number) => void {
+function useLandedPlaceHold(drawn: boolean): (target: string, frames: number) => void {
   const release = useRef<(() => void) | undefined>(undefined);
-  useEffect(() => {
-    if (open === false) release.current?.();
-  }, [open]);
+  useDetailsReadEffect((drawer) => {
+    if (drawer?.open === false) release.current?.();
+  });
   useEffect(() => () => release.current?.(), []);
-  const drawn = open !== undefined;
   return useCallback(
     (target: string, frames: number) => {
       release.current?.();

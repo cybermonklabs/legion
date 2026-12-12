@@ -1,6 +1,6 @@
 import { useLocation } from "react-router-dom";
 
-import { type MarginDrawer, useMarginDrawer } from "../issue-page/margin-slot";
+import { type MarginDrawerControls, useMarginDrawerControls } from "../issue-page/margin-slot";
 import { routeHasMargin } from "../refs/page-routes";
 import { COMPACT_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { DEFAULT_MARGIN_WIDTH } from "./margin-width";
@@ -15,7 +15,7 @@ export interface MarginLayout {
   columnShown: boolean;
   /** The new issue page's Details drawer, where the shell draws that page's frame; undefined on
    *  every other page, where the margin is the column it has always been. */
-  drawer: MarginDrawer | undefined;
+  drawer: MarginDrawerControls | undefined;
   hasMargin: boolean;
   isCompactViewport: boolean;
   /** Whether the margin is collapsed to its rail. Collapsed, it stays mounted under the rail,
@@ -43,7 +43,7 @@ export function useMarginLayout({
 }): MarginLayout {
   const isCompactViewport = useMediaQuery(COMPACT_VIEWPORT_QUERY);
   const { pathname, search } = useLocation();
-  const drawer = useMarginDrawer();
+  const drawer = useMarginDrawerControls();
   const hasMargin = routeHasMargin(pathname, search);
   const desktopMargin = drawer === undefined && !isCompactViewport && hasMargin;
   return {

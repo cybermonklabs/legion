@@ -84,7 +84,7 @@ import { HISTORY_EXCLUDED_TYPES } from "./history-model";
 import { FIRST_SLICE } from "./history-paint";
 import { FOOT_BOX_ATTRIBUTE, FOOT_BOX_TEST_ID } from "./identity-block";
 import { presetPath } from "./issue-address";
-import { type MarginDrawer, useMarginDrawer } from "./margin-slot";
+import { DetailsScrollBoxContext, type MarginDrawer, useMarginDrawer } from "./margin-slot";
 import { type OutlineWriter, OutlineWriterProvider, useOutlineWriter } from "./outline-writer";
 import { AUTHOR_TEXT_ATTRIBUTE, PAGE_CHROME_ATTRIBUTE } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
@@ -434,6 +434,56 @@ test.each(["connected", "detached"] as const)(
     }
   }
 );
+
+test("a drawer history uses its supplied scroll box and draws twelve entries in two six-entry slices", async () => {
+  const log = Promise.withResolvers<DispatchEvent[]>();
+  const { restore: restoreReads } = stubHistoryReads(() => log.promise);
+  const box = document.body.appendChild(document.createElement("div"));
+  box.style.overflowY = "auto";
+  const ancestor = spyOn(scrollBox, "scrollingAncestor");
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const counts: number[] = [];
+  const changes = new MutationObserver(() => {
+    const count = drawnEntries().length;
+    if (count > 0) counts.push(count);
+  });
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <DetailsScrollBoxContext.Provider value={{ current: box }}>
+          <SlicedHistory
+            activityFollowing={undefined}
+            issue={{ artifacts: [], key: KEY, last_seq: 12 } as unknown as IssueDetails}
+            item={undefined}
+            state={undefined}
+            visitMark={12}
+          />
+        </DetailsScrollBoxContext.Provider>
+      </QueryClientProvider>
+    </MemoryRouter>,
+    { container: box }
+  );
+  changes.observe(box, { childList: true, subtree: true });
+  try {
+    await act(async () => log.resolve(Array.from({ length: 12 }, (_, index) => claim(12 - index))));
+    await waitFor(() => expect(drawnEntries()).toHaveLength(12));
+    expect([...new Set(counts)]).toEqual([6, 12]);
+    expect(drawnEntries().map((entry) => entry.getAttribute("data-event-seq"))).toEqual(
+      Array.from({ length: 12 }, (_, index) => String(12 - index))
+    );
+    expect(ancestor).not.toHaveBeenCalled();
+    expect(box.querySelector("[data-history-left]")).toBeNull();
+  } finally {
+    changes.disconnect();
+    view.unmount();
+    client.clear();
+    ancestor.mockRestore();
+    box.remove();
+    restoreReads();
+  }
+});
 
 // After a press's opening the history draws its first page across tasks, from its top
 // (`history-paint.ts`), and lands as it does drawn whole: the heading `/activity` names lands

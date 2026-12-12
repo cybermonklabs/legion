@@ -38,13 +38,42 @@ export const READING_PANE_QUERY = "(min-width: 80rem)";
 const scrollLock = {
   depth: 0,
   saved: { overflow: "", paddingRight: "" },
+  scrollbarWidth: 0,
+  watchers: 0,
+  observer: undefined as ResizeObserver | undefined,
+  /** Read while dialogs are shut, before opening can dirty their layout. A lock's own removal
+   *  of the scrollbar must not replace the width saved for that lock. */
+  measure(): void {
+    if (scrollLock.depth === 0) {
+      scrollLock.scrollbarWidth = window.innerWidth - document.documentElement.clientWidth;
+    }
+  },
+  watch(): () => void {
+    if (this.watchers === 0) {
+      this.measure();
+      window.addEventListener("resize", this.measure);
+      if (typeof ResizeObserver !== "undefined") {
+        this.observer = new ResizeObserver(this.measure);
+        this.observer.observe(document.documentElement);
+      }
+    }
+    this.watchers += 1;
+    return () => {
+      this.watchers -= 1;
+      if (this.watchers === 0) {
+        window.removeEventListener("resize", this.measure);
+        this.observer?.disconnect();
+        this.observer = undefined;
+      }
+    };
+  },
   acquire(): void {
     if (this.depth === 0) {
       this.saved = {
         overflow: document.body.style.overflow,
         paddingRight: document.body.style.paddingRight,
       };
-      const scrollbarWidth = window.innerWidth - document.documentElement.clientWidth;
+      const scrollbarWidth = this.scrollbarWidth;
       document.body.style.overflow = "hidden";
       if (scrollbarWidth > 0) {
         document.body.style.paddingRight = `${scrollbarWidth}px`;
@@ -375,6 +404,7 @@ export function useDialog<T extends HTMLElement>({
   // this ref because the dialog may have no element (no entry in `focusRecords`), and because the
   // passive cleanup runs after the layout cleanup has deleted the entry.
   const focusRecord = useRef<FocusRecord | null>(null);
+  useEffect(() => scrollLock.watch(), []);
 
   // The focus moves to the dialog itself at once, in the commit that opens it, so a key typed
   // before its field takes the focus reaches nothing behind it: a Space on the control that

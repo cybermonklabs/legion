@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useState } from "react";
+import { createContext, type ReactNode, useContext, useEffect, useState } from "react";
 
 import { usePageWords, useTooltips } from "../../components/tooltips";
 import { relativeTimeLabel } from "./relative-time";
@@ -63,6 +63,15 @@ export function useRelativeTimeTick(enabled = true): void {
   }, [enabled]);
 }
 
+const TimestampClockContext = createContext<number | undefined>(undefined);
+
+/** A history list follows one clock tick instead of subscribing once per timestamp. */
+export function TimestampClock({ children }: { children: ReactNode }): ReactNode {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => subscribe(() => setNow(Date.now())), []);
+  return <TimestampClockContext.Provider value={now}>{children}</TimestampClockContext.Provider>;
+}
+
 /** The instant as words, its date and its time in the reader's locale, for a surface with no
  *  tooltip to carry it (the new issue page). */
 export function exactTimeLabel(at: Date): string {
@@ -105,7 +114,22 @@ export interface TimestampProps {
  * the host handing it keeps current - with the absolute value available on hover (`title`) and to
  * assistive tech (`datetime`). Inside `NoTooltips` (`components/tooltips.tsx`, the new issue page)
  * it carries no `title`, and with `exact` it says the instant in words instead. */
-export function Timestamp({
+export function Timestamp(props: TimestampProps): ReactNode {
+  const clock = useContext(TimestampClockContext);
+  const now = props.now ?? clock;
+  return now === undefined ? (
+    <TickingTimestamp {...props} />
+  ) : (
+    <DrawnTimestamp {...props} now={now} />
+  );
+}
+
+function TickingTimestamp(props: TimestampProps): ReactNode {
+  useRelativeTimeTick();
+  return <DrawnTimestamp {...props} now={Date.now()} />;
+}
+
+function DrawnTimestamp({
   at,
   className,
   exact = false,
@@ -114,7 +138,6 @@ export function Timestamp({
 }: TimestampProps): ReactNode {
   const tooltips = useTooltips();
   const page = usePageWords();
-  useRelativeTimeTick(now === undefined);
   // Inside `NoTooltips` an instant is a value the page draws whole, so it keeps `max-w-full` and
   // breaks anywhere, as every value there does; outside it keeps the host's class alone.
   const shownClassName =

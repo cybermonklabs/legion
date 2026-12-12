@@ -96,7 +96,7 @@ import {
   useMarginDrawer,
 } from "./margin-slot";
 import { NoTooltips } from "./NoTooltips";
-import { framesByHand, type HeldFrames } from "./outline-fixtures";
+import { framesByHand, type HeldFrames, waitInAct } from "./outline-fixtures";
 import { type OutlineWriter, OutlineWriterProvider, useOutlineWriter } from "./outline-writer";
 import { PROPERTY_LABELS } from "./page-structure";
 import {
@@ -4613,9 +4613,9 @@ function HistoryBesideControl({ hold }: { hold: ControlHold }): ReactNode {
   );
 }
 
-// The press paints Details open with a busy history. A frame and a task later the history mounts,
-// and its log is read once. An address still draws the history at once.
-test("a press draws the history's busy place, a frame and a task later the history mounts with its log read once; an address draws the history at once", async () => {
+// The press starts the log read and paints a busy history. The first painted task is for rows;
+// only the task after their frame mounts the history. An address still draws it at once.
+test("a press starts the history read immediately and mounts entries only after the rows' painted task; an address draws the history at once", async () => {
   const getIssueEvents = spyOn(api, "getIssueEvents").mockResolvedValue([claim(1)]);
   const hold: ControlHold = {};
   const history = () => screen.getByTestId("issue-history");
@@ -4626,6 +4626,7 @@ test("a press draws the history's busy place, a frame and a task later the histo
       </QueryClientProvider>
     </MemoryRouter>
   );
+  const frames = framesByHand();
   try {
     const control = screen.getByTestId("issue-details-control");
     expect(screen.queryByTestId("issue-history"), "Details shut draws a history").toBeNull();
@@ -4636,17 +4637,23 @@ test("a press draws the history's busy place, a frame and a task later the histo
       "true"
     );
     expect(history().textContent).toContain(ANSWER_LINES.loading_history);
-    await act(async () => {
-      await nextFrame();
-      expect(
-        history().getAttribute("aria-busy"),
-        "the history mounted before the task after the frame that shows Details open"
-      ).toBe("true");
-      await frameAndTasks();
-    });
+    expect(getIssueEvents, "the log read waited past the press").toHaveBeenCalledTimes(1);
+    await frames.run();
+    expect(history().getAttribute("aria-busy"), "the history mounted inside the frame").toBe(
+      "true"
+    );
+    await waitInAct(0);
+    expect(history().getAttribute("aria-busy"), "the history mounted in the rows' task").toBe(
+      "true"
+    );
+    await frames.run();
+    expect(history().getAttribute("aria-busy"), "the history mounted before the rows painted").toBe(
+      "true"
+    );
+    await waitInAct(0);
     expect(
       history().getAttribute("aria-busy"),
-      "a frame and a task after the press, Details draws the busy place and not the history"
+      "the task after the rows painted still draws the busy place and not the history"
     ).toBeNull();
     await waitFor(() => expect(history().querySelector("[data-event-seq]")).not.toBeNull());
     expect(getIssueEvents, "the first task did not read the log once").toHaveBeenCalledTimes(1);
@@ -4662,6 +4669,7 @@ test("a press draws the history's busy place, a frame and a task later the histo
     await waitFor(() => expect(history().querySelector("[data-event-seq]")).not.toBeNull());
   } finally {
     view.unmount();
+    frames.restore();
     getIssueEvents.mockRestore();
   }
 });

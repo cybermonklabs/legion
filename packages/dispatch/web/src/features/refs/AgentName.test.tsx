@@ -18,6 +18,7 @@ import {
   agentRegistryPollMs,
   useAgentRegistry,
 } from "./agent-registry";
+import { SharedSessionNames } from "./SessionName";
 
 /** One live session, as `GET /api/v1/agents` lists it. */
 function listed(sessionId: string, title: string, lastSeen = Date.now() - 3 * 60_000): Agent {
@@ -58,6 +59,62 @@ function agentNode(container: HTMLElement, sessionId: string): HTMLElement {
 }
 
 const LISTED_ID = "abcdef1234567890";
+
+test("a history's session names share one registry reader and follow its title and state updates", async () => {
+  const agents = spyOn(api, "listAgents").mockResolvedValue([listed(LISTED_ID, "Planner")]);
+  const { client, view } = renderWith(
+    <SharedSessionNames>
+      {["first", "second", "third"].map((key) => (
+        <AgentName actor={{ id: LISTED_ID, kind: "session" }} key={key} />
+      ))}
+    </SharedSessionNames>
+  );
+  try {
+    await waitFor(() => expect(screen.getAllByRole("link", { name: "Planner" })).toHaveLength(3));
+    // The list's own cached reading and the one reader that asks, however many names are drawn.
+    expect(
+      client
+        .getQueryCache()
+        .find({ queryKey: ["agents"] })
+        ?.getObserversCount()
+    ).toBe(2);
+    const first = screen.getAllByRole("link", { name: "Planner" })[0];
+    act(() => {
+      client.setQueryData(["agents"], [{ ...listed(LISTED_ID, "Builder"), state: "unresponsive" }]);
+    });
+    await waitFor(() => expect(screen.getAllByRole("link", { name: "Builder" })).toHaveLength(3));
+    expect(screen.getAllByRole("link", { name: "Builder" })[0]).toBe(first);
+    expect(agentNode(view.container, LISTED_ID).getAttribute("data-agent-state")).toBe(
+      "unresponsive"
+    );
+    expect(agents).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+    client.clear();
+    agents.mockRestore();
+  }
+});
+
+test("a history list that draws no session name sends no read of the registry", async () => {
+  const agents = spyOn(api, "listAgents").mockResolvedValue([listed(LISTED_ID, "Planner")]);
+  const { client, view } = renderWith(
+    <SharedSessionNames>
+      <AgentName actor={{ id: "alice", kind: "user" }} />
+    </SharedSessionNames>
+  );
+  try {
+    expect(screen.getByText("alice")).toBeDefined();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(agents).not.toHaveBeenCalled();
+    expect(client.isFetching()).toBe(0);
+  } finally {
+    view.unmount();
+    client.clear();
+    agents.mockRestore();
+  }
+});
 
 test("a session is named by its live title, else its stored title, else its short id", async () => {
   const agents = spyOn(api, "listAgents").mockResolvedValue([listed(LISTED_ID, "Planner")]);

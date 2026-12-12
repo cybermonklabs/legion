@@ -309,9 +309,9 @@ function AdoptedRead<TQueryFnData, TError, TData, TQueryKey extends QueryKey>({
 
 /**
  * The panel's existing box, marked while Details is shut or a press's opening still has a stage
- * to draw. The browser skips its marked parts' contents even in the viewport (`styles.css`),
- * leaving Development visible. The mark goes in the mutation commit that draws Details whole,
- * before any layout effect measures a part. This stage subscription leaves the children unchanged.
+ * to draw. The browser skips Development's rows until the rows stage, then keeps only the other
+ * marked parts hidden (`styles.css`). The mark goes in the mutation commit that draws Details
+ * whole, before layout effects measure a part. The children keep their identities.
  */
 function PanelStaging({
   children,
@@ -321,11 +321,12 @@ function PanelStaging({
   panel: RefObject<HTMLDivElement | null>;
 }): ReactNode {
   const staging = !useDetailsWhole();
+  const rows = useDetailsDrawn("rows");
   return (
     <div
       className="flex min-w-0 flex-col gap-3"
       ref={panel}
-      {...{ [DETAILS_STAGING_ATTRIBUTE]: staging ? "" : undefined }}
+      {...{ [DETAILS_STAGING_ATTRIBUTE]: staging ? (rows ? "rows" : "") : undefined }}
     >
       {children}
     </div>

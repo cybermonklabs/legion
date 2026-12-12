@@ -15,7 +15,7 @@ import {
   railHoverBg,
   railText,
 } from "../../theme/shell-classes";
-import { DETAILS_ATTRIBUTE, type MarginDrawer } from "../issue-page/margin-slot";
+import { DETAILS_ATTRIBUTE, useMarginDrawer } from "../issue-page/margin-slot";
 import { NO_HOVER_PREVIEW_ATTRIBUTE } from "../refs/ref-preview-card";
 import { DIALOG_SCOPE, useKeymap } from "../shell/keymap";
 import { dialogOpen, PHONE_VIEWPORT_QUERY, useDialog, useMediaQuery } from "../shell/useDialog";
@@ -81,7 +81,7 @@ export function Margin({
     if (shownCompose === handledCompose.current) return;
     handledCompose.current = shownCompose;
     if (shownCompose !== undefined && railShown) onCollapsedChange?.(false);
-    if (shownCompose !== undefined && drawer !== undefined && !drawer.open)
+    if (shownCompose !== undefined && drawer !== undefined && !drawer.isOpen())
       drawer.setOpen(true, shownCompose.source === "reader" ? "reader" : "automatic");
   }, [drawer, onCollapsedChange, railShown, shownCompose]);
   // In the drawer, a card the reader picks - a mark they pressed in a document, a link that names
@@ -108,18 +108,16 @@ export function Margin({
       addressActs.current?.signal.aborted !== true;
     handledCard.current = pickedCard;
     handledLanding.current = landedCard;
-    if ((picked || landed) && drawer !== undefined && !drawer.open)
+    if ((picked || landed) && drawer !== undefined && !drawer.isOpen())
       drawer.setOpen(true, picked ? "reader" : "automatic");
   }, [addressActs, drawer, landedCard, pickedCard, routeMarked]);
 
   if (drawer !== undefined) {
     return (
-      <DetailsDrawer
-        drawer={drawer}
-        model={model}
-        onWidthChange={setClampedMarginWidth}
-        width={preferredWidth}
-      />
+      <>
+        <DetailsDrawer model={model} onWidthChange={setClampedMarginWidth} width={preferredWidth} />
+        {model.listeners}
+      </>
     );
   }
 
@@ -130,7 +128,7 @@ export function Margin({
   // `routeHasMargin` is the one answer the shell reserves its gutter from too. A send the margin
   // had out when the reader left is the held-send store's, which keeps it for their return.
   if (!isCompactViewport && !hasMargin) {
-    return null;
+    return model.listeners;
   }
 
   const maxWidth = maxMarginWidth();
@@ -240,6 +238,7 @@ export function Margin({
           model={model}
         />
       </div>
+      {model.listeners}
     </>
   );
 }
@@ -264,16 +263,16 @@ export const KEEPS_DETAILS_ATTRIBUTE = "data-keeps-details";
  * head it draws only what the page put in the margin's slot (`MarginSheet`'s `drawer`).
  */
 function DetailsDrawer({
-  drawer,
   model,
   onWidthChange,
   width,
 }: {
-  drawer: MarginDrawer;
   model: MarginSheetModel;
   onWidthChange: (width: number) => void;
   width: number;
 }): ReactNode {
+  const drawer = useMarginDrawer();
+  if (drawer === undefined) throw new Error("DetailsDrawer requires a drawer.");
   const isPhoneViewport = useMediaQuery(PHONE_VIEWPORT_QUERY);
   const closeButton = useRef<HTMLButtonElement>(null);
   const box = useRef<HTMLElement | null>(null);

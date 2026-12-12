@@ -1,8 +1,9 @@
 import { expect, spyOn, test } from "bun:test";
 import { render } from "@testing-library/react";
 
+import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import { relativeTimeLabel } from "./relative-time";
-import { Timestamp } from "./Timestamp";
+import { Timestamp, TimestampClock } from "./Timestamp";
 
 test("Timestamp renders the current relative label for a frozen clock", () => {
   const now = Date.parse("2026-09-10T12:00:00.000Z");
@@ -19,6 +20,33 @@ test("Timestamp renders the current relative label for a frozen clock", () => {
     view.unmount();
     nowSpy.mockRestore();
   }
+});
+
+test("a history clock updates all timestamps while an explicit clock stays fixed", async () => {
+  await onFakeClock(async () => {
+    const now = Date.now();
+    const at = new Date(now - 65_000).toISOString();
+    const view = render(
+      <TimestampClock>
+        <Timestamp at={at} />
+        <Timestamp at={at} />
+        <Timestamp at={at} now={now} />
+      </TimestampClock>
+    );
+    try {
+      const times = [...view.container.querySelectorAll("time")];
+      const before = relativeTimeLabel(new Date(at), now);
+      if (before === undefined) throw new Error("expected initial relative time label");
+      expect(times.map((time) => time.textContent)).toEqual([before, before, before]);
+      await tick(30_000);
+      const after = relativeTimeLabel(new Date(at), Date.now());
+      if (after === undefined) throw new Error("expected updated relative time label");
+      expect(times.map((time) => time.textContent)).toEqual([after, after, before]);
+      expect([...view.container.querySelectorAll("time")]).toEqual(times);
+    } finally {
+      view.unmount();
+    }
+  });
 });
 
 test("Timestamp reflects a future time as 'in N minutes'", () => {
