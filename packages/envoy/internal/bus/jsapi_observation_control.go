@@ -131,7 +131,10 @@ func observeAPIOperationControl(bank *JetStreamAPIBank, key operationKey) {
 // call and waits for, which observeCallAside hands the operation over to (aside). An answer is kept
 // under its operation's goroutine (answered) and taken by that goroutine's next outcome. An answer
 // a call counts once its operation's outcome is counted, a call the operation stopped waiting for,
-// is no answer of an operation and is kept nowhere.
+// is no answer of an operation and is kept nowhere. An outcome such a call counts (a call can count
+// its own, as KeptRoleForLaneSubjectsBy's does) links no answer and takes none: the answer kept
+// under the operation's goroutine by then can be that of the goroutine's next operation, which
+// that operation's outcome takes.
 var apiEpochs struct {
 	order sync.RWMutex
 	mu    sync.Mutex
@@ -251,18 +254,22 @@ func apiAnswered(bank *JetStreamAPIBank) {
 
 // apiSettled returns the epoch of the outcome the calling goroutine has just counted, and that of
 // its operation's latest answer since its last outcome, nil for none, which it forgets. An outcome
-// counted on the operation's own goroutine ends the calls it still runs aside.
+// counted on the operation's own goroutine ends the calls it still runs aside. An outcome counted
+// on a goroutine whose hand-over has ended returns nil and forgets nothing: an answer then kept
+// under the operation's goroutine belongs to that goroutine's next operation, whose outcome
+// takes it.
 func apiSettled(bank *JetStreamAPIBank) (uint64, *uint64) {
 	op := goroutineID()
 	apiEpochs.mu.Lock()
 	state := bankEpochs(bank)
 	epoch := state.epoch
 	handOver := apiEpochs.aside[op]
+	ended := false
 	if handOver != nil {
-		op = handOver.op
+		op, ended = handOver.op, handOver.ended
 	}
 	var answered *uint64
-	if at, ok := state.answered[op]; ok {
+	if at, ok := state.answered[op]; ok && !ended {
 		answered = &at
 		delete(state.answered, op)
 	}
