@@ -6,6 +6,7 @@ import (
 	"maps"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -270,8 +271,10 @@ func walkRankColumns(t *testing.T, db *store.Store) {
 		update issues set parent_key = 'REV-3' where key = 'REV-1';
 		insert into issue_links (issue_key, kind, target_key) values ('REV-5', 'blocked_by', 'REV-2')`)
 	ctx := t.Context()
+	// Each table's row the walk changes, and the revision key that row's change must advance.
 	where := map[string]string{"issues": "key = 'REV-1'", "projects": "key = 'REV'", "project_rank_orders": "project_key = 'REV'"}
-	type change struct{ set, where string }
+	owner := map[string]string{"issues": "issue REV-1", "projects": "project REV", "project_rank_orders": "project REV"}
+	type change struct{ set, where, owner string }
 	// A change the load must see, or one its constraints accept: a value the fixture reads, and
 	// columns its constraints tie together changed together.
 	claim := change{set: `claimed_by = '{"kind":"user","id":"bob"}', claimed_at = now()`}
@@ -279,7 +282,7 @@ func walkRankColumns(t *testing.T, db *store.Store) {
 	changes := map[string]change{
 		"issues.parent_key": {set: "parent_key = 'REV-4'"}, "issues.priority": {set: "priority = 0"}, "issues.rank": {set: "rank = 'a0'"},
 		// A candidate's own status orders nothing; a lender's does: a finished dependent lends no priority.
-		"issues.status": {set: "status = 'done'", where: "key = 'REV-5'"},
+		"issues.status": {set: "status = 'done'", where: "key = 'REV-5'", owner: "issue REV-5"},
 		"issues.number": {set: "number = 1000"}, "issues.created_by": {set: `created_by = '{"kind":"user","id":"bob"}'`},
 		"issues.search":     {set: "search = to_tsvector('simple', 'walk')"},
 		"issues.claimed_by": claim, "issues.claimed_at": claim,
@@ -299,7 +302,7 @@ func walkRankColumns(t *testing.T, db *store.Store) {
 		t.Helper()
 		return readRankInputs(t, tx, "REV", []string{"REV-1", "REV-2", "REV-4"})
 	}
-	advanced := revisionAdvanced
+	only := func(key string) []string { return []string{key} }
 	moved := map[string]bool{}
 	for _, column := range rankTableColumns(t, db) {
 		name := column.table + "." + column.name
@@ -317,7 +320,7 @@ func walkRankColumns(t *testing.T, db *store.Store) {
 			continue
 		}
 		if chosen.where == "" {
-			chosen.where = where[column.table]
+			chosen.where, chosen.owner = where[column.table], owner[column.table]
 		}
 		func() {
 			tx, err := db.Pool.Begin(ctx)
@@ -333,14 +336,15 @@ func walkRankColumns(t *testing.T, db *store.Store) {
 			after, afterRevisions := read(tx)
 			if reflect.DeepEqual(before, after) {
 				// A change that moves no input must not make a current decision stale.
-				if advanced(beforeRevisions, afterRevisions) {
-					t.Errorf("a change of %s moved none of the load's inputs and advanced a revision", name)
+				if advanced := advancedKeys(beforeRevisions, afterRevisions); len(advanced) != 0 {
+					t.Errorf("a change of %s moved none of the load's inputs and advanced the revisions of %v", name, advanced)
 				}
 				return
 			}
 			moved[name] = true
-			if !advanced(beforeRevisions, afterRevisions) {
-				t.Errorf("a change of %s moved the load's inputs and advanced no revision", name)
+			if advanced := advancedKeys(beforeRevisions, afterRevisions); !slices.Equal(advanced, only(chosen.owner)) {
+				t.Errorf("a change of %s moved the load's inputs and advanced the revisions of %v; want the revision of %s alone",
+					name, advanced, chosen.owner)
 			}
 		}()
 	}
@@ -363,15 +367,18 @@ func walkRankColumns(t *testing.T, db *store.Store) {
 				t.Fatalf("add %s: %v", name, err)
 			}
 			added, addedRevisions := read(tx)
-			if reflect.DeepEqual(before, added) || !advanced(beforeRevisions, addedRevisions) {
-				t.Errorf("adding %s: inputs moved %t, a revision advanced %t; want both", name, !reflect.DeepEqual(before, added), advanced(beforeRevisions, addedRevisions))
+			dependent := "issue " + link.dependent
+			if advanced := advancedKeys(beforeRevisions, addedRevisions); reflect.DeepEqual(before, added) || !slices.Equal(advanced, only(dependent)) {
+				t.Errorf("adding %s: inputs moved %t, the revisions of %v advanced; want both, the revision of the dependent %s alone",
+					name, !reflect.DeepEqual(before, added), advanced, dependent)
 			}
 			if _, err := tx.Exec(ctx, `delete from issue_links where issue_key = $1 and kind = 'blocked_by' and target_key = $2`, link.dependent, link.blocker); err != nil {
 				t.Fatalf("remove %s: %v", name, err)
 			}
 			removed, removedRevisions := read(tx)
-			if reflect.DeepEqual(added, removed) || !advanced(addedRevisions, removedRevisions) {
-				t.Errorf("removing %s: inputs moved %t, a revision advanced %t; want both", name, !reflect.DeepEqual(added, removed), advanced(addedRevisions, removedRevisions))
+			if advanced := advancedKeys(addedRevisions, removedRevisions); reflect.DeepEqual(added, removed) || !slices.Equal(advanced, only(dependent)) {
+				t.Errorf("removing %s: inputs moved %t, the revisions of %v advanced; want both, the revision of the dependent %s alone",
+					name, !reflect.DeepEqual(added, removed), advanced, dependent)
 			}
 		}()
 	}
@@ -407,14 +414,18 @@ func readRankInputs(t *testing.T, tx pgx.Tx, project string, starting []string) 
 	return loaded, revisions
 }
 
-// revisionAdvanced is whether a revision of after is greater than its revision in before.
-func revisionAdvanced(before, after map[string]int64) bool {
+// advancedKeys is every key, "issue <key>" or "project <key>", whose revision is greater in after
+// than in before, sorted: a change must advance the revision of the issue or project it changed
+// (of its dependent for a link change) and of no other, and a change that moves no input none.
+func advancedKeys(before, after map[string]int64) []string {
+	var advanced []string
 	for key, revision := range after {
 		if revision > before[key] {
-			return true
+			advanced = append(advanced, key)
 		}
 	}
-	return false
+	slices.Sort(advanced)
+	return advanced
 }
 
 type rankTableColumn struct {

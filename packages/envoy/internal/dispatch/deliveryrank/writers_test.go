@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -93,8 +94,8 @@ func TestEveryRankInputAdvancesItsRevision(t *testing.T) {
 			if !reflect.DeepEqual(before, after) {
 				t.Errorf("the %s write through Dispatch's writer moved the load's inputs", write.name)
 			}
-			if deliveryrank.RevisionAdvanced(beforeRevisions, afterRevisions) {
-				t.Errorf("unrelated write assertion: the %s write through Dispatch's writer advanced a revision: %v became %v", write.name, beforeRevisions, afterRevisions)
+			if advanced := deliveryrank.AdvancedKeys(beforeRevisions, afterRevisions); len(advanced) != 0 {
+				t.Errorf("unrelated write assertion: the %s write through Dispatch's writer advanced the revisions of %v", write.name, advanced)
 			}
 		}
 		// Each write took: a test whose writes were refused or lost would pass the loop above.
@@ -114,9 +115,9 @@ func TestEveryRankInputAdvancesItsRevision(t *testing.T) {
 			t.Fatalf("priority: %d %s", response.Code, response.Body.String())
 		}
 		after, afterRevisions := read()
-		if reflect.DeepEqual(before, after) || !deliveryrank.RevisionAdvanced(beforeRevisions, afterRevisions) {
-			t.Fatalf("a priority write through Dispatch's writer: inputs moved %t, a revision advanced %t; want both",
-				!reflect.DeepEqual(before, after), deliveryrank.RevisionAdvanced(beforeRevisions, afterRevisions))
+		if advanced := deliveryrank.AdvancedKeys(beforeRevisions, afterRevisions); reflect.DeepEqual(before, after) || !slices.Equal(advanced, []string{"issue " + key}) {
+			t.Fatalf("a priority write through Dispatch's writer: inputs moved %t, the revisions of %v advanced; want both, the revision of %s alone",
+				!reflect.DeepEqual(before, after), advanced, key)
 		}
 	})
 }
