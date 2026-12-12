@@ -144,7 +144,8 @@ The current daemon then boots on the old database and performs its own migration
 Both old holders and the released waiter receive permits and actual next planner tasks; the waiter returns above the ceiling when its real prerequisite finishes.
 The test executes that documented rollback, the commented way back of each migration the release lacks, `20261208082032_run_permit.up.sql`'s among them.
 It compares every table and column the old schema could read before and after the rollback, including identities, payloads, retries and leases.
-Of `schema_version` it compares the versions the release applied: those are the rows the old release wrote, and each way back deletes its own migration's version row, as a real rollback does.
+Of `schema_version` it compares the versions the release applied: those are the rows the old release wrote.
+A migration's whole way back deletes its own version row, as a real rollback does, while `20261208082032_run_permit`'s per-project way back keeps its row for the other projects.
 A failure names each table whose rows the rollback changed.
 Then the actual old executable boots and reads the preserved issues and holders.
 The new project's real idle tick, release outbox, workspace check and runtime release boundary run before a real claim-resume request and a daemon restart; its permission and counted row survive them.
