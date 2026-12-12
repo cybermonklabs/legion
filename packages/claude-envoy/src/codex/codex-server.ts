@@ -317,6 +317,7 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
   "edit-message": SESSION_COMMAND,
   finding: SESSION_COMMAND,
   follow: SESSION_COMMAND,
+  followers: SESSION_COMMAND,
   "handoff-read": SESSION_COMMAND,
   "handoff-write": SESSION_COMMAND,
   inbox: SESSION_COMMAND,
@@ -333,6 +334,7 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
     signIn:
       "replaces the machine's shared device sign-in at the secrets broker for every session on this host",
   },
+  "merge-bot-shadow": SESSION_COMMAND,
   message: SESSION_COMMAND,
   "open-asks": SESSION_COMMAND,
   "plan-approve": SESSION_COMMAND,

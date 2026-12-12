@@ -40,9 +40,7 @@ func TestDispatchShutdownEndsByTheExitDeadlineWhileALeasedPassWaitsOnTheStalledP
 	_, url := testnats.Start(t)
 	makeCIStateBucket(t, url)
 	hold := testnats.StartHandshakeHold(t, url)
-	start := connectDispatchStream(t, []string{hold.URL()}, nil)
-	start.awaitReconciled(t)
-	publisher := start.client
+	publisher := connectDispatchPublisher(t, url, hold.URL())
 	leaseCallers, err := database.Pool.Leases()
 	if err != nil {
 		t.Fatalf("open the lease pool: %v", err)
