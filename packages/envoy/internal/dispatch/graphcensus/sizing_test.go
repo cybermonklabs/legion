@@ -939,7 +939,7 @@ func writeTheStore(t *testing.T, database *store.Store) (map[writtenKind]int64, 
 	t.Helper()
 	ctx := context.Background()
 	drives := slices.Concat(seededDrives(database), graphstoreDrives(t), runAndCatalogueDrives(t), askBackfillDrives(t),
-		seedRunDrives(t))
+		seedRunDrives(t), []StoreDrive{turnBackfillDrive(t)})
 	if ImportedDrives == nil {
 		t.Errorf("no drive of the sites whose packages import graphcensus is registered: ImportedDrives, which this package's external test sets, is nil")
 	} else {

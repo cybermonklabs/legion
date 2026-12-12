@@ -15,5 +15,6 @@ var tool_dispatch_open_asks = dispatchToolEntry{
 			{Name: "as_of", Kind: ToolFieldString, Description: "A past time in RFC 3339, such as 2026-11-10T12:00:00Z. The command reads Dispatch as it stood at that time. It lists the asks that were open at that time, and counts each age from that time. The first line, \"Left out at <time>:\", names each part that the command did not read and each field that Dispatch cannot give at that time. A token that carries a cut reads at its cut, and its cut replaces this time."},
 		},
 		Example: json.RawMessage("{}"),
+		Label:   ToolLabel{Kind: "read", Verb: "list", Present: "Listing the open asks in {project|your work}", Past: "Listed the open asks in {project|your work}", Count: "ask"},
 	},
 }

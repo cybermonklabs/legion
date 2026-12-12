@@ -18,6 +18,8 @@ var tool_dispatch_deploy = dispatchToolEntry{
 			{Name: "url", Kind: ToolFieldString, Description: "The deployment's URL, if it has one."},
 			{Name: "json", Kind: ToolFieldBoolean, Description: "Print the complete wire answer as JSON."},
 		},
-		Example: json.RawMessage("{\"repo\":\"acme/widgets\",\"program\":\"worker\",\"commit\":\"1111111111111111111111111111111111111111\"}"),
+		Example:    json.RawMessage("{\"repo\":\"acme/widgets\",\"program\":\"worker\",\"commit\":\"1111111111111111111111111111111111111111\"}"),
+		Validation: "Name repo, program and commit.",
+		Label:      ToolLabel{Kind: "write", Verb: "record", Present: "Recording the deploy of {program} in {repo}", Past: "Recorded the deploy of {program} in {repo}"},
 	},
 }

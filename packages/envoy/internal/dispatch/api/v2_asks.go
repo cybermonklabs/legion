@@ -636,7 +636,7 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 		s.writeAuthenticationError(w, r, err)
 		return
 	}
-	who := actor.Recorded()
+	who := actor
 	query := v2Query[askListV2Query](r)
 	include, ok := s.askIncludeOf(w, r, query.Include)
 	if !ok {

@@ -16,6 +16,8 @@ var tool_dispatch_answer = dispatchToolEntry{
 			{Name: "text", Kind: ToolFieldString, Description: "The answer's own words, beside the options or in their place. They go to the agent that asked.", Max: new(float64(32000))},
 			{Name: "edited_at", Kind: ToolFieldString, Required: true, Description: "The wording of the ask you read: the time its Edited: line in dispatch read prints, or the literal null for an ask never edited. Dispatch refuses the answer for any other wording.", Min: new(float64(1))},
 		},
-		Example: json.RawMessage("{\"ask\":\"01234567-0000-4000-8000-000000000001\",\"options\":[\"Ship\"],\"edited_at\":\"null\"}"),
+		Example:    json.RawMessage("{\"ask\":\"01234567-0000-4000-8000-000000000001\",\"options\":[\"Ship\"],\"edited_at\":\"null\"}"),
+		Validation: "An answer gives at least one option or a text: options, the labels of the options it chooses, or text, its own words.",
+		Label:      ToolLabel{Kind: "write", Verb: "answer", Present: "Answering the ask {ask}", Past: "Answered the ask {ask}"},
 	},
 }

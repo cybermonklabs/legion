@@ -75,9 +75,11 @@ const searchTotalCap = contracts.SearchTotalCap
 // (words, searchEngine.ranked), the conditions an item must meet (must, searchEngine.conditions),
 // q's three filters and the date window's end (status, author, since, until; until is 0 where the
 // statement names no end), the acting credential (seen), and its viewer. A statement of the
-// present also binds the read's answer after them (top): four arrays in the read's order.
+// present also binds the read's answer after them (top): four arrays in the read's order. A
+// command-bar run's covered statement binds its author's scope (scope; 0 where the statement
+// reads none, goingCoveredBM25Params).
 type searchBM25Params struct {
-	words, must, status, author, since, until, seen, viewer, top int
+	words, must, status, author, since, until, seen, viewer, top, scope int
 }
 
 // searchBM25ParamsFor is the numbering of a statement whose opener binds its own four from base
@@ -108,7 +110,7 @@ func searchBM25ReadParams(window searchWindow) searchBM25Params {
 func searchBM25Filters(projects searchProjectScope, kinds searchKinds, p searchBM25Params) string {
 	written := `case when s.kind = 'issue' then (select i.updated_at from issues i where i.key = s.id) else s.written_at end`
 	filter := `
-     and ` + searchBM25OwnerFilter(projects, searchParam(p.viewer)) + searchBM25KindFilter(kinds) + `
+     and ` + searchBM25OwnerFilter(projects, searchParam(p.viewer), p.scope) + searchBM25KindFilter(kinds) + `
      and ($` + strconv.Itoa(p.status) + ` = '' or exists (select from issues i where i.key = s.issue_key and i.status = $` + strconv.Itoa(p.status) + `))
      and ($` + strconv.Itoa(p.author) + ` = '' or s.author->>'id' = $` + strconv.Itoa(p.author) + `)
      and ($` + strconv.Itoa(p.since) + `::timestamptz is null or ` + written + ` >= $` + strconv.Itoa(p.since) + `)`
@@ -124,13 +126,21 @@ func searchBM25Filters(projects searchProjectScope, kinds searchKinds, p searchB
 // searchBM25OwnerFilter tests the live item and its owner, including the session of a
 // projectless ask or comment. Missing and deleted items cannot consume a rank or count.
 // Each correlated probe ends in OFFSET 0 to hold it to the item-key lookup instead
-// of letting the planner turn it into a whole-table hashed scan.
-func searchBM25OwnerFilter(projects searchProjectScope, viewer string) string {
+// of letting the planner turn it into a whole-table hashed scan. A nonzero scope is the
+// parameter a covered statement binds its author's scope at, and keeps only the items of a
+// project that scope covers (access.ScopeCoversSQL), which a projectless ask or comment is not.
+func searchBM25OwnerFilter(projects searchProjectScope, viewer string, scope int) string {
+	covers := func(expr string) string {
+		if scope == 0 {
+			return ""
+		}
+		return " and " + searchPlanNeutral(access.ScopeCoversSQL(expr, searchParam(scope)))
+	}
 	project := func(expr string) string {
-		return projects.of(expr) + " and " + searchPlanNeutral(access.ProjectClause(expr, viewer))
+		return projects.of(expr) + " and " + searchPlanNeutral(access.ProjectClause(expr, viewer)) + covers(expr)
 	}
 	owned := func(expr, session string) string {
-		return projects.of(expr) + " and " + searchPlanNeutral(access.OwnedRowClause(expr, session, viewer))
+		return projects.of(expr) + " and " + searchPlanNeutral(access.OwnedRowClause(expr, session, viewer)) + covers(expr)
 	}
 	return `(case s.kind
 	  when 'issue' then exists (select from issues i where i.key = s.id and ` + project("i.project_key") + ` offset 0)
@@ -280,7 +290,21 @@ func searchBM25NameQuery(p searchBM25Params) string { return "$" + strconv.Itoa(
 // simple protocol (searchBM25ReadArguments): bound as a parameter, the same read took 515 ms on
 // each run. The scan of searchBM25Index is a subquery in its FROM too.
 func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds searchKinds) string {
+	return searchBM25ReadSQLWith(projects, kinds, searchBM25ReadParams(window))
+}
+
+// searchBM25CoveredReadSQL is the bm25 read of a command-bar run's covered statement
+// (goingCoveredKeywordSearch, goingCoveredMeaningSearch): searchBM25ReadSQL with its author's scope
+// bound after the viewer, the last of the read's arguments (searchBM25ReadArguments), so a match
+// of a project the scope does not cover takes no place in either list.
+func searchBM25CoveredReadSQL(projects searchProjectScope, window searchWindow, kinds searchKinds) string {
 	p := searchBM25ReadParams(window)
+	p.scope = p.viewer + 1
+	return searchBM25ReadSQLWith(projects, kinds, p)
+}
+
+// searchBM25ReadSQLWith is searchBM25ReadSQL over the numbering p.
+func searchBM25ReadSQLWith(projects searchProjectScope, kinds searchKinds, p searchBM25Params) string {
 	filters := searchBM25Filters(projects, kinds, p)
 	anyWord := `numnode(plainto_tsquery('english', $1)) > 0 and s.search @@ ` + searchBM25AnyWord("$1")
 	nameQuery := searchBM25NameQuery(p)
@@ -828,15 +852,20 @@ func searchBM25AnyWord(text string) string {
 // searchBM25Read is the bm25 read's answer: each candidate's list, kind, id and written time, in the
 // read's order (searchBM25ReadSQL), which a statement of the present binds as four arrays, and the
 // query's reading (readSearchEngine), whose ranked words and conditions the statement binds too.
+// scope is the author's scope of a command-bar run's covered search, which read it through the
+// covered read (searchBM25CoveredReadSQL) and whose statement binds it last; empty for every other
+// search.
 type searchBM25Read struct {
 	lists, kinds, ids []string
 	written           []time.Time
 	engine            searchEngine
+	scope             string
 }
 
 // searchBM25ReadArguments is the bm25 read's arguments, in searchBM25ReadParams' order, with the
 // ranked words and the conditions of engine, then the ranked words as a name writes them
-// (store.SearchNameWords), and finally the viewer. One normalisation of a name and of the
+// (store.SearchNameWords), then the viewer, and last, for a search with goingScope, that scope
+// (searchBM25CoveredReadSQL). One normalisation of a name and of the
 // query, in Go, makes `SRCH-1042`, `node.js` and a word apart from the next at an em space read alike
 // on both sides. They go over pgx's simple protocol, which writes each into the read's text as a
 // quoted literal, so the query pg_textsearch ranks by is a constant there (searchBM25ReadSQL says
@@ -853,7 +882,11 @@ func searchBM25ReadArguments(parameters searchParameters, engine searchEngine) [
 	if encoded, ok := credential.([]byte); ok {
 		credential = string(encoded)
 	}
-	return append(arguments, credential, store.SearchNameWords(engine.ranked), string(access.VisibilityArgument(parameters.viewer)))
+	arguments = append(arguments, credential, store.SearchNameWords(engine.ranked), string(access.VisibilityArgument(parameters.viewer)))
+	if parameters.goingScope != "" {
+		arguments = append(arguments, parameters.goingScope)
+	}
+	return arguments
 }
 
 // readBM25 runs the bm25 read for parameters in tx, the transaction its statement then runs in, so
@@ -871,6 +904,10 @@ func readBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, bound
 	statements := parameters.kinds.statements()
 	statement := statements.bm25Read
 	switch several, until := parameters.projectScope() == searchSeveralProjects, parameters.until != nil; {
+	case parameters.goingScope != "":
+		// A covered search names one project or none and no end to the window
+		// (runKeywordSearch), and reads the read its covered statement takes.
+		statement = goingCoveredBM25Read
 	case several && until:
 		statement = statements.bm25ReadSeveralUntil
 	case several:
@@ -899,6 +936,7 @@ func readBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, bound
 	if _, err := tx.Exec(ctx, searchBM25ReadPlanReset+"; "+store.StatementTimeoutSetting(bound-time.Since(started))); err != nil {
 		return searchBM25Read{}, err
 	}
+	read.scope = parameters.goingScope
 	return read, nil
 }
 
@@ -957,14 +995,20 @@ var searchBM25ReadPlanSettings, searchBM25ReadPlanReset = func() (string, string
 
 // searchBM25StatementArguments is a statement of the present's whole argument list: its own
 // arguments, then the ranked words and the conditions the capped count reads (the read's
-// searchEngine), then the bm25 read's answer as four arrays (searchBM25ParamsFor). A read that
-// found nothing binds four empty arrays.
+// searchEngine), then the bm25 read's answer as four arrays (searchBM25ParamsFor), and last, for a
+// covered statement, the author's scope its read took (searchBM25Read.scope,
+// goingCoveredKeywordScopeParam and goingCoveredMeaningScopeParam). A read that found nothing binds
+// four empty arrays.
 func searchBM25StatementArguments(arguments []any, read searchBM25Read) []any {
 	lists, kinds, ids, written := read.lists, read.kinds, read.ids, read.written
 	if lists == nil {
 		lists, kinds, ids, written = []string{}, []string{}, []string{}, []time.Time{}
 	}
-	return append(arguments, read.engine.ranked, read.engine.conditions, lists, kinds, ids, written)
+	arguments = append(arguments, read.engine.ranked, read.engine.conditions, lists, kinds, ids, written)
+	if read.scope != "" {
+		arguments = append(arguments, read.scope)
+	}
+	return arguments
 }
 
 // searchItemsNotFilledRefusal is the refusal of a search of the present asked while the fill of

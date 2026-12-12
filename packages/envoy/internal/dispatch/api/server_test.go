@@ -16,17 +16,21 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+	"weak"
 
 	gws "github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/persistence"
+	"go.uber.org/goleak"
 
+	brokerstoretest "github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -47,6 +51,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -80,17 +85,32 @@ const apiTestParallelism = 8
 // the Dispatch harness's Main, which waits for their databases to drop and drops the templates the
 // binary made for itself (Open's, the server's, stays on the server). The contract rows' broker
 // databases are each a test's own (brokerstoretest.URL), dropped in that test's cleanup, so no
-// broker harness wraps the run. Once the tests end it removes the counted test binary that the
-// walks of the list of terms share (removeCountedWalkBuild).
+// broker harness wraps the run; once the tests end it closes the admin pool the broker harness
+// made those databases through (brokerstoretest.CloseAdminPool), whose health check goroutine
+// would otherwise outlive the run. It then removes the counted test binary that the walks of the
+// list of terms share (removeCountedWalkBuild). Then it fails the run where a goroutine a test
+// started outlives it (goleak): the agent's loop, which the background-run checks of this package
+// run in the test process, among them. It leaves out bus's watch of a NATS connection's life
+// (connLife.watch), which reads whether its connection closed only at each tick of lifeCheckEvery,
+// 10 s, so it outlives a connection a test closed in the run's last seconds and then ends. A
+// connection a test never closes still keeps nats.go's own goroutines, which the check reads.
 func TestMain(m *testing.M) {
 	PanicOnMisnamedAbsentForTest()
 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
-	code := storetest.Main(m)
-	removeCountedWalkBuild()
-	os.Exit(code)
+	goleak.VerifyTestMain(testRun(func() int {
+		code := storetest.Main(m)
+		brokerstoretest.CloseAdminPool()
+		removeCountedWalkBuild()
+		return code
+	}), goleak.IgnoreTopFunction("github.com/sjawhar/envoy/internal/bus.(*connLife).watch"))
 }
+
+// testRun is a run of the package's tests as goleak.VerifyTestMain makes one.
+type testRun func() int
+
+func (run testRun) Run() int { return run() }
 
 // sharedAgentTokens is a DISPATCH_AGENT_TOKEN setting parsed as the server parses it at boot.
 func sharedAgentTokens(t testing.TB, setting string) *auth.SharedAgentTokens {
@@ -244,6 +264,14 @@ type testServerOptions struct {
 	// routes' own) is the deployment with no model configured, where a run is recorded and its
 	// stream carries the no-model-configured error.
 	answerer Answerer
+	// answerModel is the model the answerer was configured with, as the capability route names
+	// it; decider is the decision model, nil (every test but the capability's own) for none.
+	answerModel      string
+	agentUnavailable string
+	decider          *Decider
+	// goingRunWindow is the window of a short answer (Deps.GoingRunWindow); zero keeps
+	// contracts.GoingRunWindow, and a test of a run that reaches its window sets a short one.
+	goingRunWindow time.Duration
 	// files is the uploaded-file store; nil keeps every upload's bytes in Postgres, as a
 	// deployment with no bucket does.
 	files files.Store
@@ -639,6 +667,10 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		AgentPublisher:         agentPublisher,
 		Embedder:               options.embedder,
 		Answerer:               options.answerer,
+		AnswerModel:            options.answerModel,
+		AgentUnavailable:       options.agentUnavailable,
+		Decider:                options.decider,
+		GoingRunWindow:         options.goingRunWindow,
 		Files:                  options.files,
 		DashboardEntry:         options.dashboardEntry,
 		RewriteDefine:          options.rewriteDefine,
@@ -655,6 +687,9 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		ListenerRosterUncached: options.listenerRosterUncached,
 		MergeWindowQueueCaps:   options.mergeWindowQueueCaps,
 		Clock:                  options.clock,
+		// The command bar's plan reads each row by the outbox's own delivery rule, as every
+		// process that serves Dispatch does (routes.BuildAppContext).
+		WouldDeliver: outbox.WouldDeliver,
 	})
 	if err != nil {
 		t.Fatalf("new API dependencies: %v", err)
@@ -695,6 +730,28 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	// so a test that did not wait for them would close its database under a worker still writing.
 	atEnd(func() { waitBackgroundOf(t, served) })
 	return mux, database, deps, served
+}
+
+// TestATestServerIsFreedAtItsTestsEnd: newRegisteredTestServer's cleanups let go of the server and
+// its document service once they have run, so a test server is freed at its test's end while the
+// test's *testing.T lives on, as a parallel test's does until the package's last test ends. The
+// subtest's T is held here as the run holds it. testcleanup's own test holds the control: a
+// cleanup registered with t.Cleanup keeps what it captured while testing keeps the test.
+func TestATestServerIsFreedAtItsTestsEnd(t *testing.T) {
+	t.Parallel()
+	var kept *testing.T
+	var served weak.Pointer[server]
+	t.Run("the helper's cleanups", func(t *testing.T) {
+		kept = t
+		_, _, _, made := newRegisteredTestServer(t, testServerOptions{})
+		served = weak.Make(made)
+	})
+	runtime.GC()
+	runtime.GC()
+	if served.Value() != nil {
+		t.Error("the server is still live once its test ended, want it freed")
+	}
+	runtime.KeepAlive(kept)
 }
 
 // waitBackgroundOf waits out served's background work at a test's end. A handler may be held on a

@@ -86,15 +86,6 @@ jobs:
         run: go vet -tags e2e ./...
         working-directory: packages/daemon
 
-      # The x86_64 leg alone; the test binaries are compiled, never run. The race build's one
-      # host-go reader is daemon-go's forced-order targets: the host `go test -tags odatrace -race
-      # ./internal/testnats/` that forced-order.sh runs takes from it the race standard library,
-      # the packages it shares with these five and their vet facts, and compiles the rest
-      # (nats-server, from a hooked copy in a directory of its own, and what imports it) itself. A
-      # fill of only what that `go test` shares leaves no vet facts (the reader then vetted 258
-      # packages, 9.1 s of CPU, in the pod), and the download it saves is not measured, so the
-      # fill stays the five packages' race build. The race units themselves are Bazel runs
-      # (--config=race), whose objects Bazel's caches hold.
       - name: Build what daemon-go builds of the daemon module
         if: runner.arch == 'X64'
         run: |
@@ -467,17 +458,6 @@ jobs:
       - name: Mark the restored build cache's entries unused until the builds use them
         run: .github/scripts/go-cache-working-set.sh begin "$RUNNER_TEMP/go-envoy-race-working-set"
 
-      # The race lane's packages, each test binary built and started as go test starts it, running
-      # no test. The lane's tests are Bazel runs (--config=race), whose objects Bazel's caches
-      # hold, so the host go of the lane reads two parts of this build:
-      # the sizing program's objects below, in every leg, and, in the forced-order unit alone, the
-      # race standard library, the packages it shares and their vet facts, for the `go test -tags
-      # odatrace -race` that forced-order.sh runs on hooktest, internal/bus, consumernames,
-      # cmd/listener, internal/dispatch/legion and internal/topology against a hooked copy of
-      # nats-server in a directory of its own (nats-server, and what imports it, compile there). A trial fill for
-      # hooktest and cmd/listener alone left no vet facts (the reader ran 916 vet actions, 896 on
-      # packages the trial compiled, 39.1 s of command CPU, in the pod), and the download it saves
-      # is not measured, so the fill stays the lane's race build.
       - name: Build what the envoy race lane builds
         run: ../../.github/scripts/go-envoy-race-fill-build.sh
         working-directory: packages/envoy
@@ -887,7 +867,7 @@ jobs:
         run: .github/scripts/cache-superseded.sh hash go-envoy-infra
 
   # The earlier Dispatch builds dispatch-two-builds restores, filled in main's scope.
-  # why: .github/ci-notes/ci-caches.md#the-two-dispatch-builds
+  # why: .github/ci-notes/ci-caches.md#the-earlier-dispatch-builds
   dispatch-builds:
     # Main alone: a dispatched run on another branch would save the builds in that branch's scope,
     # which only that branch's runs read. No bazel dispatch: it fills the Bazel caches alone.
@@ -895,12 +875,13 @@ jobs:
     runs-on: ubuntu-24.04
     # One build of a release on a miss: 107 s at the median, 118 s at the 90th percentile, in
     # dispatch-two-builds (2026-11-22), and 84 s for the base release (job 149133679547 of run
-    # 48539021097). Three misses at most per run: about 320 s by those times, which no run measured.
+    # 48539021097). Four misses at most per run, which no run measured.
     timeout-minutes: 30
     outputs:
       # The key of each build's entry, which dispatch-builds-superseded keeps.
       previous: ${{ steps.dispatch-previous.outputs.cache-primary-key }}
       first-rollout: ${{ steps.dispatch-first-rollout.outputs.cache-primary-key }}
+      going-release: ${{ steps.dispatch-going-release.outputs.cache-primary-key }}
       base: ${{ steps.dispatch-base.outputs.cache-primary-key }}
     steps:
       # The whole history and the tags: build-dispatch-build.sh resolves the release from them.
@@ -975,6 +956,33 @@ jobs:
             ${{ runner.temp }}/dispatch-first-rollout
           key: ${{ steps.dispatch-first-rollout.outputs.cache-primary-key }}
 
+      # The going-runs build's pin, read and filled as the first-rollout build's is.
+      - name: Read the going-runs build's commit from dispatch-two-builds' pin
+        id: going-release
+        run: .github/scripts/dispatch-build-pin.sh GOING_RELEASE_COMMIT commit >> "$GITHUB_OUTPUT"
+
+      - id: dispatch-going-release
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/dispatch-going-release
+          key: dispatch-going-release-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/scripts/build-dispatch-build.sh') }}-${{ steps.going-release.outputs.commit }}
+          lookup-only: true
+
+      - name: Build the going-runs build
+        if: steps.dispatch-going-release.outputs.cache-hit != 'true'
+        env:
+          GOING_RELEASE_COMMIT: ${{ steps.going-release.outputs.commit }}
+          DISPATCH_GOING_RELEASE_BUILD: ${{ runner.temp }}/dispatch-going-release
+        run: packages/envoy/scripts/build-dispatch-build.sh --commit "$GOING_RELEASE_COMMIT" --out "$DISPATCH_GOING_RELEASE_BUILD"
+
+      - if: steps.dispatch-going-release.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/dispatch-going-release
+          key: ${{ steps.dispatch-going-release.outputs.cache-primary-key }}
+
       - name: Read the base release's commit from dispatch-two-builds' pin
         run: .github/scripts/dispatch-build-pin.sh BASE_COMMIT >> "$GITHUB_ENV"
 
@@ -1005,7 +1013,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        build: [previous, first-rollout, base]
+        build: [previous, first-rollout, going-release, base]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
     env:

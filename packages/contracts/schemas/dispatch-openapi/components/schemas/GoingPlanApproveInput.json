@@ -1,0 +1,26 @@
+{
+  "properties": {
+    "plan": {
+      "type": "integer"
+    },
+    "rows": {
+      "items": {
+        "$ref": "#/components/schemas/GoingPlanTick"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "version": {
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "plan"
+  ],
+  "type": "object"
+}

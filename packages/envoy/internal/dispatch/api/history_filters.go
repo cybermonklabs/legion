@@ -10,7 +10,8 @@ import (
 )
 
 // myHistoryQuery is the v1 answer and direct-review query. It is separate from
-// myAnswersQuery: the person's nodes read still takes only a page.
+// myAnswersQuery: the person's nodes read and the command bar's waiting plans still take only a
+// page.
 type myHistoryQuery struct {
 	// Limit is the page size, 1 to 200, default 50.
 	Limit int `query:"limit"`

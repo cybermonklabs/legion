@@ -24,7 +24,7 @@ import {
   ReadCut,
 } from "../dispatch-commands/as-of";
 import { documentListLines } from "../dispatch-commands/document-targets";
-import { type DispatchToolName, dispatchCommands } from "../dispatch-commands/table";
+import { type DispatchToolName, dispatchCommandOf } from "../dispatch-commands/table";
 import {
   ASK_OPENED,
   callsAtCutProblems,
@@ -633,7 +633,7 @@ function notJson(text: string): string | undefined {
 describe("a read that prints JSON at a cut", () => {
   // A read command given `json` through a merge fails here until a form of it runs below.
   test("each read command that takes json has a form here", () => {
-    const reads: string[] = JSON_TOOLS.filter((tool) => dispatchCommands[tool].reads);
+    const reads: string[] = JSON_TOOLS.filter((tool) => dispatchCommandOf(tool)?.reads === true);
     expect(reads.sort()).toEqual(Object.keys(JSON_READ_FORMS).sort());
   });
 

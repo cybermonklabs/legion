@@ -4,6 +4,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -21,20 +22,21 @@ var (
 )
 
 // A fragment cut out of a Markdown body: one the server cut before anybody read it, which today
-// is a search hit's ts_headline snippet (the 24 words around the match), widened back to the
+// is a search hit's ts_headline snippet (the 24 tokens around the match), widened back to the
 // source's own constructs (SearchSnippet). A cut can still land inside a mark, and the half it
 // leaves renders as its characters. The balancer below drops the delimiters that CommonMark would
 // have paired had the cut not happened, save where a removal would take a byte of a tag that is no
 // cut link's destination or join two runs of backticks (balanceCutMarkdown), and nothing else: a
 // run the parser would read as literal text anyway (`Use ** for bold`, `2 * 3`, `snake_case`) is
 // the author's and stays, and nothing inside a code span or a tag (cutSpans) is ever a delimiter
-// or a link's syntax. A search snippet has three fallbacks (SearchSnippet): where the balanced cut
-// marks fewer matches than the cut, it is the cut as it stands; where it would draw code at a place
-// its source draws none, or its tree would mark fewer of the headline's matches than the whole
-// hit's, it is the run of the source's top-level blocks that holds the cut, and the whole source
-// where that run would too; and a headline found nowhere in its source is read alone, as it stands
-// where its balanced text marks fewer matches, draws code where it draws none or its tree marks
-// fewer matches.
+// or a link's syntax. A search snippet is balanced only where it is cut, as the search statement
+// measured its cut and SearchSnippet widened it, and has three fallbacks (SearchSnippet): where
+// the balanced cut marks fewer matches than the cut, it is the cut as it stands; where it would
+// draw code at a place its source draws none, or its tree would mark fewer of the headline's
+// matches than the whole hit's, it is the run of the source's top-level blocks that holds the cut,
+// and the whole source where that run would too; and a headline found nowhere in its source is
+// read alone, as it stands where its balanced text marks fewer matches, draws code where it draws
+// none or its tree marks fewer matches.
 //
 // This began as the port of the browser's own balancer, which the palette ran on a snippet
 // before the server read one. That reading is gone from the browser with the rest of its
@@ -42,10 +44,10 @@ var (
 // and the shapes it must hold are the ones fragment_test.go pins. The browser's markdownHead
 // was never ported, since nothing on the server cuts a body's head.
 
-// SearchSnippetWords is how many words ts_headline's window holds (headlineOptions in
-// internal/dispatch/api/search.go: MaxWords=24). A source of no more words than that is one the
-// window held whole, so its snippet is the whole source; and a headline SearchSnippet cannot find
-// in its source is read as a cut only when it is that wide.
+// SearchSnippetWords is the width of ts_headline's window (headlineOptions in
+// internal/dispatch/api/search.go: MaxWords=24), which it counts in the text-search parser's
+// tokens. A source of no more whitespace-separated words than that is short enough to show
+// whole, so its snippet is the whole source, whatever the window left out of it.
 const SearchSnippetWords = 24
 
 // searchSnippetLink is an inline link `[text](dest)` written on one line, its text holding no
@@ -53,17 +55,30 @@ const SearchSnippetWords = 24
 // snippet widened past every such link leaves the balancer no link of that shape to mend.
 var searchSnippetLink = regexp.MustCompile(`\[[^\[\]\n]*\]\(` + notSpaceOrParen + `*\)`)
 
-// SearchSnippet is the Markdown to read for a search hit: headline, the text ts_headline answered
-// with the start and stop sentinels around what the query matched, set back into source, the
-// text ts_headline read, and widened to the constructs of source it cut into. start and stop are
-// each one character of the private-use area U+E000 to U+F8FF, and source holds neither: the
-// search passes the row's pair where it is free (searchSentinelLateralSQL in
+// SearchSnippet is the Markdown to read for a search hit, and where it is cut: headline, the text
+// ts_headline answered with the start and stop sentinels around what the query matched, set back
+// into source, the text ts_headline read, and widened to the constructs of source it cut into.
+// start and stop are each one character of the private-use area U+E000 to U+F8FF, and source
+// holds neither: the search passes the row's pair where it is free (searchSentinelLateralSQL in
 // internal/dispatch/api/search.go), and no source where it is not (scanSearchRows there), so no
 // character of source is read as a match. The sentinels stay in the answer for the display read
 // and the HTML snippet to mark. mode is the mode the hit's snippet is read for display in
 // (DisplaySnippetJSON), the mode of the text it was cut from (texttrees.ModeOfKind), and so the
 // mode SearchSnippet reads where an answer and its source draw code in: the check reads the tree
 // the reader is shown.
+//
+// measured is what the search statement measured of the cut, which the source cannot show
+// (searchPageAndTailSQL in internal/dispatch/api/search.go): for a headline source holds as it
+// is, whether source itself, 4,000 characters of the text, was cut out of a longer text at each
+// end; for one it does not, or that the search reads alone because no sentinel pair was free,
+// where the headline's window cut that text. The answer's cut is measured, and for a headline set
+// back into source also each end past which a word of source stands outside the answer
+// (holdsWord), the run of blocks or the whole source it falls back to among them; a fence line
+// put in front of a code block's lines is no word left out. Only the statement can say where a
+// headline not in its source was cut: ts_headline's window is 24 of the text-search parser's
+// tokens, and a URL or a directive's attributes are many of them, so a window cut at both ends
+// can hold ten runs between whitespace and no count of the headline's own words tells it from a
+// whole text.
 //
 // The source is read because the headline alone does not say what its words are. ts_headline
 // chooses a window of words and drops the punctuation it does not count as words, so the cut
@@ -83,15 +98,16 @@ var searchSnippetLink = regexp.MustCompile(`\[[^\[\]\n]*\]\(` + notSpaceOrParen 
 // `<a href="https://x.example/a">zqai</a>` with short words before it, searched for zqai, comes
 // back from zqai on, and the token zqai stands in starts inside the tag: the cut takes the tag
 // whole and shows it as written, never from its `href=` on. A source of no more than
-// SearchSnippetWords words is the whole source, since ts_headline's window held it all and what
-// it left out is the edge words it trims. A headline that starts inside what text.CodeRanges reads
-// as a fenced or indented code block is answered as the whole lines it stands on
-// (snippetLineStart, snippetLineEnd). Where they start below the block's first line and the
-// source's display read opens a fenced block on that line (displayPlaces.opensFenceOn), the line
-// is put in front of them, so they read as that block's code where they need none of the
-// containers the cut leaves out; an indented block's first line is code of its own, whatever it
-// holds, and is never put in front. The balancer never runs there, since it would take characters
-// out of code. Any other cut is balanced (balanceCutMarkdown).
+// SearchSnippetWords words is the whole source, short enough to show whole whatever the window
+// left out of it, and balanced only where the statement measured it cut out of a longer text. A
+// headline that starts inside what text.CodeRanges reads as a fenced or indented code block is
+// answered as the whole lines it stands on (snippetLineStart, snippetLineEnd). Where they start
+// below the block's first line and the source's display read opens a fenced block on that line
+// (displayPlaces.opensFenceOn), the line is put in front of them, so they read as that block's
+// code where they need none of the containers the cut leaves out; an indented block's first line
+// is code of its own, whatever it holds, and is never put in front. The balancer never runs there,
+// since it would take characters out of code. Any other answer is balanced (balanceCutMarkdown)
+// where it is cut at either end, and answered as it is where it is the whole text.
 //
 // The cut widened as above never starts or ends inside a tag. The whole lines of a code block are
 // not widened, and neither is the run of top-level blocks an answer falls back to (below), so
@@ -172,12 +188,14 @@ var searchSnippetLink = regexp.MustCompile(`\[[^\[\]\n]*\]\(` + notSpaceOrParen 
 // block starts below the block's first line, and else where the answer draws some code or its tree
 // marks fewer matches than the headline holds start sentinels; the answer; and the run, where the
 // answer draws code where the source draws none or marks fewer matches than the source. A source
-// of no more than SearchSnippetWords words, a cut widened to the whole source and the whole source
-// answered for a run that fails are read for nothing. A headline found nowhere in its source is
-// read alone, whole when it is shorter than the window, and balanced when it is the window wide,
-// with the same rule and the headline as its own source: where the balanced headline marks fewer
-// matches, or draws code where the headline draws none, or its tree marks fewer matches than the
-// headline's, the answer is the headline as it stands, so it is read twice at most.
+// of no more than SearchSnippetWords words or a cut widened to the whole source, either one cut at
+// neither end or one its balancing takes nothing out of, and the whole source answered for a run
+// that fails are read for nothing. A headline found nowhere in its source is read alone, whole
+// where the statement measured its window cut the text at neither end, and balanced where it
+// measured a cut, with the same rule and the headline as its own source: where the balanced
+// headline marks fewer matches, or draws code where the headline draws none, or its tree marks
+// fewer matches than the headline's, the answer is the headline as it stands, so it is read twice
+// at most.
 //
 // The headline is found by the text ts_headline writes for the source: the source's own, but for
 // each tag its parser reads, which it writes as one space (placeTaggedHeadline), so
@@ -185,14 +203,14 @@ var searchSnippetLink = regexp.MustCompile(`\[[^\[\]\n]*\]\(` + notSpaceOrParen 
 // No headline holds a byte of a tag, so where the first place the source holds the headline's text
 // takes a byte of one, as it does where a comment holds a copy of the words after it, that is no
 // place ts_headline read it at, and the headline is found in the text ts_headline writes then too.
-func SearchSnippet(headline, source, start, stop string, mode DisplayMode) string {
-	return searchSnippet(headline, source, start, stop, func(markdown string) displayPlaces {
+func SearchSnippet(headline, source, start, stop string, mode DisplayMode, measured SnippetCut) (string, SnippetCut) {
+	return searchSnippet(headline, source, start, stop, measured, func(markdown string) displayPlaces {
 		return readDisplayPlaces(markdown, mode, start, stop)
 	})
 }
 
 // searchSnippet is SearchSnippet with read for its display reads, which a test counts.
-func searchSnippet(headline, source, start, stop string, read func(markdown string) displayPlaces) string {
+func searchSnippet(headline, source, start, stop string, measured SnippetCut, read func(markdown string) displayPlaces) (string, SnippetCut) {
 	plain := strings.NewReplacer(start, "", stop, "").Replace(headline)
 	// tags is every tag the text-search parser reads in source, read once and only where the source
 	// holds a `<`, which opens every tag: for the place of the headline and the widening of its cut.
@@ -221,29 +239,35 @@ func searchSnippet(headline, source, start, stop string, read func(markdown stri
 	}
 	if at < 0 {
 		// A fallback for a source ts_headline did not read verbatim: with nothing to set the
-		// headline back into, it is read alone, whole when it is shorter than the window and
-		// balanced as a cut when it is the window wide, but where the balanced headline marks
-		// fewer matches, or draws code where the headline, its own source here, draws none, or its
-		// tree marks fewer matches than the headline's.
-		if countWords(headline) < SearchSnippetWords {
-			return headline
+		// headline back into, it is read alone, cut where the statement measured its window cut
+		// the text: as it stands where it measured no cut, and else balanced as a cut, but where
+		// the balanced headline marks fewer matches, or draws code where the headline, its own
+		// source here, draws none, or its tree marks fewer matches than the headline's.
+		if measured == (SnippetCut{}) {
+			return headline, measured
 		}
 		balanced, kept := balanceCutMarkdown(headline)
 		if balanced == headline || marksFewer(balanced, headline, start, stop) {
-			return headline
+			return headline, measured
 		}
 		if drawn := read(balanced); drawn.drawsCode() || drawn.marks < marks {
 			if held := read(headline); drawn.marks < held.marks || held.drawsOutside(drawn, kept, takenFrom(kept, len(headline))) {
-				return headline
+				return headline, measured
 			}
 		}
-		return balanced
+		return balanced, measured
 	}
-	if countWords(source) <= SearchSnippetWords {
-		return source[:at] + headline + source[end:]
+	// A short source is answered whole: as it stands where the statement measured it whole, and
+	// else as any cut is, with no code block narrowing it to its lines.
+	shortSource := countWords(source) <= SearchSnippetWords
+	if shortSource && measured == (SnippetCut{}) {
+		return source[:at] + headline + source[end:], measured
 	}
 	setBack := headlineSetBack{headline: headline, start: start, stop: stop, at: at, end: end}
-	code := text.CodeRanges(source)
+	var code []text.CodeRange
+	if !shortSource {
+		code = text.CodeRanges(source)
+	}
 	// whole is the whole hit, the headline set back in source, and held where its display read
 	// draws code, as places of source, and how many matches its tree marks. readWhole reads them
 	// once: in the code-block branch where the cut starts below its block's first line, and else
@@ -258,14 +282,17 @@ func searchSnippet(headline, source, start, stop string, read func(markdown stri
 		}
 	}
 	// answer is the snippet the hit answers, unless it draws code where source draws none or its
-	// tree marks fewer matches than the whole hit's; pieces maps it into source; taken is what the
-	// balancer took out of source; and [from, to) is the range of source it is cut from.
+	// tree marks fewer matches than the whole hit's; cut is where it is cut; pieces maps it into
+	// source; taken is what the balancer took out of source; and [from, to) is the range of source
+	// it is cut from.
 	var answer string
+	var cut SnippetCut
 	var pieces []sourcePiece
 	var taken []textRange
 	var from, to int
 	if block, ok := codeBlockHolding(code, at); ok {
 		from, to = snippetLineStart(source, at), snippetLineEnd(source, end)
+		cut = snippetCut(measured, source, from, to)
 		fence := ""
 		if from > block.Start {
 			// The block's first line is put in front where the source's display read opens a
@@ -280,19 +307,37 @@ func searchSnippet(headline, source, start, stop string, read func(markdown stri
 				}
 				fence = source[block.Start : openerEnd+1]
 				pieces = appendPiece(pieces, 0, len(fence), block.Start)
+				// The fence's line is shown, so the words left out before the snippet are the
+				// ones before that line and the ones between it and the snippet's first line.
+				cut.Start = measured.Start || holdsWord(source[:block.Start]) || holdsWord(source[block.Start+len(fence):from])
 			}
 		}
 		answer, pieces = fence+source[from:at]+headline+source[end:to], setBack.pieces(pieces, len(fence), from, to)
 	} else {
-		from, to = widenSnippet(source, at, end, code, tags)
+		from, to = 0, len(source)
+		if !shortSource {
+			from, to = widenSnippet(source, at, end, code, tags)
+		}
 		snippet := source[from:at] + headline + source[end:to]
-		if from == 0 && to == len(source) {
-			return snippet
+		cut = snippetCut(measured, source, from, to)
+		// The whole source as it stands is the whole hit, which draws what the hit draws, so it is
+		// answered with no read: where it is cut at neither end, and where balancing it as a cut
+		// takes nothing out.
+		wholeSource := from == 0 && to == len(source)
+		if wholeSource && cut == (SnippetCut{}) {
+			return snippet, cut
 		}
 		answer, pieces = snippet, setBack.pieces(nil, 0, from, to)
-		if balanced, kept := balanceCutMarkdown(snippet); balanced != snippet && !marksFewer(balanced, snippet, start, stop) {
-			answer, taken = balanced, sourceRanges(takenFrom(kept, len(snippet)), pieces)
-			pieces = composedPieces(kept, pieces)
+		// An answer that leaves out no word of the text, only what ts_headline dropped around its
+		// words, is the whole text and stands as it is.
+		if cut != (SnippetCut{}) {
+			if balanced, kept := balanceCutMarkdown(snippet); balanced != snippet && !marksFewer(balanced, snippet, start, stop) {
+				answer, taken = balanced, sourceRanges(takenFrom(kept, len(snippet)), pieces)
+				pieces = composedPieces(kept, pieces)
+			}
+		}
+		if wholeSource && answer == snippet {
+			return snippet, cut
 		}
 	}
 	// The three reads: the source, before the answer where the code-block branch reads it and
@@ -301,19 +346,33 @@ func searchSnippet(headline, source, start, stop string, read func(markdown stri
 	// than the source.
 	drawn := read(answer)
 	if !drawn.drawsCode() && drawn.marks >= marks {
-		return answer
+		return answer, cut
 	}
 	readWhole()
 	if drawn.marks >= held.marks && !held.drawsOutside(drawn, pieces, taken) {
-		return answer
+		return answer, cut
 	}
 	if from, to = held.run(source, from, to); from > 0 || to < len(source) {
 		run := source[from:at] + headline + source[end:to]
 		if ran := read(run); ran.marks >= held.marks && !held.drawsOutside(ran, setBack.pieces(nil, 0, from, to), nil) {
-			return run
+			return run, snippetCut(measured, source, from, to)
 		}
 	}
-	return whole
+	return whole, measured
+}
+
+// snippetCut is measured, where the search statement measured a hit's cut, with each end past
+// which source, the text ts_headline read, holds a word outside source[from:to] (holdsWord).
+func snippetCut(measured SnippetCut, source string, from, to int) SnippetCut {
+	return SnippetCut{Start: measured.Start || holdsWord(source[:from]), End: measured.End || holdsWord(source[to:])}
+}
+
+// holdsWord reports whether text, a part of a search hit's source the snippet leaves out, holds a
+// word: a letter or a digit, as the search statement's `[[:alnum:]]` reads one. A word, and not
+// any character, because ts_headline drops more than whitespace at the edges of its window - the
+// punctuation and the markup - so a snippet that leaves out only those is cut at neither end.
+func holdsWord(text string) bool {
+	return strings.IndexFunc(text, func(char rune) bool { return unicode.IsLetter(char) || unicode.IsDigit(char) }) >= 0
 }
 
 // headlineSetBack is a headline set back into its source in place of source[at:end]: the headline

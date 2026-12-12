@@ -99,7 +99,7 @@ func (s *server) getReferences(w http.ResponseWriter, r *http.Request) {
 		s.writeAuthenticationError(w, r, err)
 		return
 	}
-	who := actor.Recorded()
+	who := actor
 	query, ref, unknownKinds, err := parseReferencesQuery(r, s.deps.Origins)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -575,7 +575,7 @@ func (s *server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
 		s.writeAuthenticationError(w, r, err)
 		return
 	}
-	who := actor.Recorded()
+	who := actor
 	kind := strings.TrimSpace(r.URL.Query().Get("kind"))
 	if !slices.Contains(questionSourceKinds, kind) {
 		s.writeHandlerError(w, r, errorf(apicode.InvalidKind,

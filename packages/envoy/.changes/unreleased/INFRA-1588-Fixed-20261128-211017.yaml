@@ -10,11 +10,16 @@ body: |-
   `person`) is refused 403 `STEP_WRITER` whatever session it names, and so is a broker token that
   proves the daemon's session and holds no `legion-status`. On the role holders, with
   `DISPATCH_LEGION_STATUS_SCOPE` off, the same credentials are refused 403 `ROLE_HOLDER_FORBIDDEN`;
-  with it on, only the daemon's own broker token publishes, as before. The daemon's outbox ends a
-  refused step write for good, so a deployment whose `dispatch_token_file` holds a personal token
-  must give the daemon the shared agent token, or turn on `dispatch_token_broker`, before it
-  deploys this release. The shared agent token still names the daemon's session from any pane that
-  holds it, as before.
+  with it on, only the daemon's own broker token publishes, as before. On a key no issue has, each
+  of them is answered 404 `ISSUE_NOT_FOUND` instead, where `/api/v1` answered a writer that was not
+  the daemon 403 `STEP_WRITER` or 403 `ROLE_HOLDER_FORBIDDEN`, since each handler checked the
+  writer before it read the issue. On `/api/v2`, a write to such a key whose actor does not
+  resolve, such as 403 `ACTOR_SESSION_MISMATCH`, is answered that refusal where it was answered 404
+  `ISSUE_NOT_FOUND`, since the gate resolves the writer before it reads the issue. The daemon's
+  outbox ends a refused step write for good, so a deployment whose `dispatch_token_file` holds a
+  personal token must give the daemon the shared agent token, or turn on `dispatch_token_broker`,
+  before it deploys this release. The shared agent token still names the daemon's session from any
+  pane that holds it, as before.
 time: 2026-11-28T21:10:17Z
 custom:
     Issue: INFRA-1588

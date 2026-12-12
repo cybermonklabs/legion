@@ -50,6 +50,12 @@ type startupState struct {
 
 	ctx    context.Context
 	cancel context.CancelFunc
+	// started is when this server process started, as its boot read the clock, which /metrics
+	// reports (processFigures.started).
+	started time.Time
+	// limits is the memory of the command bar's agent process and of the server beside it, from
+	// the container's memory limit and the test hooks (agentLimits), which the agent starts with.
+	limits agentMemory
 
 	natsClient     *bus.Client
 	agentStream    agentstream.Source
@@ -82,6 +88,8 @@ type startupState struct {
 	embedder        embed.Embedder
 	gitHubCalls     *githubrate.Counter
 	answersLatency  *sessionanswers.Latency
+	goingRuns       *api.GoingRunSignal
+	goingRunEvents  *api.GoingRunEventSignal
 	built           routes.AppContextOptions
 	met             *metrics.Registry
 

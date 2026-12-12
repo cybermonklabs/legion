@@ -655,7 +655,7 @@ func TestDispatchsURLRefusalsPrintNoCredential(t *testing.T) {
 		"ENVOY_URL":                        "dispatch:" + secret + at + "envoy.invalid:9020",
 	}))
 	_, embedErr := resolveAzureEmbedder(envGetter(map[string]string{"DISPATCH_AZURE_EMBED_ENDPOINT": "embed:" + secret + at + "resource.openai.azure.com/models"}))
-	_, chatErr := chatEndpoint(envGetter(map[string]string{"DISPATCH_CHAT_ENDPOINT": "chat:" + secret + at + "chat.example/v1"}), "DISPATCH_CHAT_ENDPOINT", "endpoint")
+	_, chatErr := chatEndpoint(envGetter(map[string]string{"DISPATCH_CHAT_ENDPOINT": "chat:" + secret + at + "chat.example/v1"}), "DISPATCH_CHAT_ENDPOINT", "endpoint", clusterHTTPBaseURL)
 	for setting, err := range map[string]error{"ENVOY_URL=": envoyErr, "DISPATCH_AZURE_EMBED_ENDPOINT=": embedErr, "DISPATCH_CHAT_ENDPOINT=": chatErr} {
 		if err == nil || !strings.Contains(err.Error(), setting) {
 			t.Errorf("the refusal = %v, want one naming %s", err, setting)
@@ -667,7 +667,7 @@ func TestDispatchsURLRefusalsPrintNoCredential(t *testing.T) {
 	}
 }
 
-// ENVOY_URL, the three model endpoints and DISPATCH_GITHUB_API_BASE refuse a user name, a
+// ENVOY_URL, the four model endpoints and DISPATCH_GITHUB_API_BASE refuse a user name, a
 // password, an "@" past the host, a query and a fragment, each by the setting alone, as
 // DISPATCH_AGENT_SECRETS_URL does (credentialURLRefusal): each URL booted with any of them, and
 // Dispatch's clients printed it in their errors, which reach the API's answers (the listener
@@ -696,6 +696,9 @@ func TestDispatchsURLSettingsRefuseACredentialByTheSettingAlone(t *testing.T) {
 		},
 		"DISPATCH_CHAT_ENDPOINT": func(value string) map[string]string {
 			return endpointChatEnvironment(map[string]string{"DISPATCH_CHAT_ENDPOINT": value})
+		},
+		"DISPATCH_DECISION_MODEL_ENDPOINT": func(value string) map[string]string {
+			return signInEnvironment(decisionEnvironment(map[string]string{"DISPATCH_DECISION_MODEL_ENDPOINT": value}))
 		},
 		"DISPATCH_GITHUB_API_BASE": func(value string) map[string]string {
 			return signInEnvironment(map[string]string{"DISPATCH_GITHUB_API_BASE": value})
@@ -1859,10 +1862,11 @@ const memoryTestServeEnv = "DISPATCH_MEMORY_TEST_SERVE"
 var dispatchTestParallelism = 8
 
 // TestMain runs the package's tests, or, run by a memory test with memoryTestServeEnv set, is that
-// test's Dispatch server. It sets the package's default -parallel (dispatchTestParallelism) before
-// parsing the command line, so an explicit -parallel still wins. It starts selected builds, and,
-// before running the tests, makes Open's template and the package's two filled templates, the boot
-// test's (issueSessionsBootTemplate) and restoreTemplate
+// test's Dispatch server, and, run with the agent subcommand, is the agent that server starts from
+// the same test binary. It sets the package's default -parallel (dispatchTestParallelism) before
+// parsing the command line, so an explicit -parallel still wins. It starts selected builds
+// (startDispatchEarlyBuilds), and, before running the tests, makes Open's template and the
+// package's two filled templates, the boot test's (issueSessionsBootTemplate) and restoreTemplate
 // (TestKeywordVersionsRestoreWritesEachWholeVectorBack), under storetest.MainEager, so no test pays
 // for them: made by that test's OpenFilled, restoreTemplate's write and fill of the short specs
 // would be in the test's own time. So making it here moves them out of that test, and saves no
@@ -1870,14 +1874,14 @@ var dispatchTestParallelism = 8
 // the write and the fill took about 0.35 s in the test's first leaf: the rest is the template's
 // copy of Open's and storetest's checks of it. That is paid by a run of other tests by name too,
 // such as the run of the rows whose bound is on time alone in CI's step "Test the rows whose bound
-// is on time, alone" (.github/workflows/ci-job-envoy-go.yaml). A copy run as the server makes
-// neither template: it runs main and exits before MainEager. Only TestMain makes a server of a copy
-// a test starts: without it, such a copy runs the tests, each of which starts copies that run them
-// again. dispatchCopy refuses to start a copy in such a process (dispatchCopyRefusal), and
-// TestACopyStartedAsTheServerRunsMain fails in such a build by name.
+// is on time, alone" (.github/workflows/ci-job-envoy-go.yaml). A copy run as the server or as its
+// agent makes neither template: it runs main and exits before MainEager. Only TestMain makes a
+// server of a copy a test starts: without it, such a copy runs the tests, each of which starts
+// copies that run them again. dispatchCopy refuses to start a copy in such a process
+// (dispatchCopyRefusal), and TestACopyStartedAsTheServerRunsMain fails in such a build by name.
 func TestMain(m *testing.M) {
 	api.PanicOnMisnamedAbsentForTest()
-	if os.Getenv(memoryTestServeEnv) == "1" {
+	if os.Getenv(memoryTestServeEnv) == "1" || (len(os.Args) == 2 && os.Args[1] == "agent") {
 		main()
 		os.Exit(0)
 	}

@@ -18,4 +18,7 @@ type serverRouteState struct {
 	// own version of the table this server mounts (going_catalogue.go).
 	going   GoingCatalogue
 	goingV2 GoingCatalogue
+	// goingReads is the route rows each read tool of a going run reads through, held to the
+	// table this server mounts (going_reads.go).
+	goingReads map[string][]GoingRoute
 }

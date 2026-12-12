@@ -729,7 +729,7 @@ func ConvertPremortem(ctx context.Context, tx pgx.Tx, proving, recorded model.Ac
 		return PremortemReport{}, nil, &PremortemDocumentError{Problem: fmt.Sprintf(
 			"%s (version %d) is no pre-mortem this conversion reads: %v", source.address, source.version, err)}
 	}
-	reader := proving.Recorded()
+	reader := proving
 	preventions, err := checkPremortemMap(ctx, tx, reader, document, entries)
 	if err != nil {
 		return PremortemReport{}, nil, err

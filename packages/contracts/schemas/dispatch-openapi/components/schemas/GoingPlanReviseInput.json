@@ -1,0 +1,15 @@
+{
+  "properties": {
+    "plan": {
+      "type": "integer"
+    },
+    "words": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "plan",
+    "words"
+  ],
+  "type": "object"
+}

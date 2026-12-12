@@ -22,7 +22,7 @@ Change the source and regenerate; never edit these by hand.
 
 - `scripts/gen-go.ts` writes, in `packages/envoy`, `listenerwire/envelope_generated.go` (the
   envelope), `internal/contracts/generated.go` (its aliases and every shared constant),
-  `internal/contracts/dispatch_tool_*_generated.go` (one per `src/dispatch-tools.ts` tool)
+  `internal/contracts/dispatch_tool_*_generated.go` (one per CLI or person-only tool spec)
   and `dispatch_tools_head_generated.go` (the first tool; each entry links to its successor),
   `internal/dispatch/pmdoc/schema_generated.go` (from `schemas/block-schema.schema.json`),
   `internal/dispatch/text/dashboard-pages.json` (a copy of `src/dashboard-pages.json`, which the
@@ -30,6 +30,10 @@ Change the source and regenerate; never edit these by hand.
   inventory of the issue tree's members at a stored version, from
   `src/dispatch-api-history-absent.ts`, which only the api package's tests compile), and here
   `src/block-schema.generated.ts`.
+  Optional command-bar attribution (`act.agent` and `act.run`) stays optional in historical answers.
+  The catalogue keeps CLI spec order, followed by `personToolSpecs`.
+  Handwritten `internal/contracts/dispatch_tools.go` declares the shared types and collects the entries.
+  Each entry retains its argument bounds, narrowing marks, route bindings, validation words and label.
 - `src/dashboard-pages.json`, the dashboard's pages file, is written from the dashboard's route
   table by `bun web/src/features/refs/dashboard-pages-file.ts --write` in `packages/dispatch`.
 - `schemas/dispatch-openapi/` (`/api/v1`) and `schemas/dispatch-openapi-v2/` (`/api/v2`)
@@ -57,6 +61,25 @@ Change the source and regenerate; never edit these by hand.
   check in a tree where no producer has rendered them fails naming one.
 - `scripts/adopt-api-layout.sh` removes the generated aggregates and TypeScript modules
   from a merge of main into an older branch, with git or jj.
+
+## Rewrite and Define tools
+
+`src/dispatch-route-tools.ts` binds `dispatch_rewrite_ask` and `dispatch_define_words` in
+`personToolSpecs`, for the command bar alone.
+Both are writes that require the person's explicit approval in Ask and Auto-review.
+They are discoverable through `find_tools`, but are not decision-model proposals or direct `call_tool` reads.
+Their person calls send no session actor in the body.
+
+Rewrite's HTTP 202 means the request was accepted, not that the wording changed.
+The ask's read keeps the `rewriting`, `rewritten` or `failed` state and failure reason.
+Define keeps a caller-private record, including source inputs, model failure and the side question's state.
+It appends no issue or document event.
+Neither operation has a generic undo.
+
+The route-bound reads `dispatch_read_definition`, `dispatch_list_my_definitions` and
+`dispatch_list_reader_words` are also command-line specs.
+A definition read needs its full UUID, and the definition routes return only the caller's own records.
+The words read retains the route's reader restriction.
 
 ## GitHub Topic Hierarchy
 

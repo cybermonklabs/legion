@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
@@ -29,8 +30,9 @@ const (
 )
 
 // answererConfig is where Dispatch's server generates text, as resolveAnswerer checked it. Place
-// is "" (no model configured), placeAnswererAzure or placeAnswererEndpoint; the rest belongs to
-// one place and is empty under the other.
+// is "" (no model configured), placeAnswererAzure or placeAnswererEndpoint; Endpoint, Model and
+// TokensPerMinute belong to both places, and the rest belongs to one place and is empty under the
+// other.
 type answererConfig struct {
 	Place           string
 	Endpoint        string
@@ -90,28 +92,79 @@ func resolveAnswerer(env settingValues, embedderPlace string) (answererConfig, e
 }
 
 // chatEndpoint is the base URL /chat/completions is appended to, as the row name names it: it is
-// required, and an absolute https URL with a host and no query or fragment, since the client
-// builds the route and the query itself.
-func chatEndpoint(env settingValues, name, place string) (string, error) {
+// required, and refuse is the shape its caller takes: httpsBaseURL, an absolute https URL with a
+// host and no query or fragment, since the client builds the route and the query itself, for the
+// Azure form; clusterHTTPBaseURL, which also takes an http URL on a cluster-local host, as a model
+// gateway that answers plain HTTP inside the cluster alone needs, for the endpoint form's
+// DISPATCH_CHAT_ENDPOINT.
+func chatEndpoint(env settingValues, name, place string, refuse func(name, endpoint, route string) error) (string, error) {
 	endpoint := strings.TrimSpace(env.get(name))
 	if endpoint == "" {
 		return "", fmt.Errorf("%s is required when DISPATCH_ANSWERER is %s", name, place)
 	}
-	if err := credentialURLRefusal(name, "an endpoint's URL", endpoint); err != nil {
+	if err := refuse(name, endpoint, "chat completions route"); err != nil {
 		return "", err
 	}
-	parsed, err := url.Parse(endpoint)
-	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || strings.ContainsAny(endpoint, "?#") {
-		return "", fmt.Errorf("%s=%q (expected an absolute https URL with a host and no query or fragment, the base URL the chat completions route is appended to)", name, redact.URL(endpoint))
-	}
 	return endpoint, nil
+}
+
+// httpsBaseURL refuses an endpoint setting that can carry a credential (a user name, a password,
+// an "@" past the host, a query or a fragment), named by the setting alone (credentialURLRefusal),
+// and then one that is not an absolute https URL with a host, naming the setting and the route its
+// client appends to it. That refusal quotes the endpoint through redact.URL, so it prints no
+// credential the URL holds. The Azure chat endpoint, the decision model's endpoint and the Azure
+// embedder's endpoint each refuse through it, and the endpoint form's chat endpoint through
+// clusterHTTPBaseURL, so the four refuse a credential alike.
+func httpsBaseURL(name, endpoint, route string) error {
+	if err := credentialURLRefusal(name, "an endpoint's URL", endpoint); err != nil {
+		return err
+	}
+	parsed, err := url.Parse(endpoint)
+	if err != nil || parsed.Scheme != "https" || parsed.Host == "" {
+		return fmt.Errorf("%s=%q (expected an absolute https URL with a host and no query or fragment, the base URL the %s is appended to)", name, redact.URL(endpoint), route)
+	}
+	return nil
+}
+
+// clusterHTTPBaseURL is httpsBaseURL that also takes an http URL whose host is cluster-local
+// (embed.ClusterLocalHost: localhost, a loopback address, or a name ending .svc or
+// .cluster.local), where a bearer sent over plain http stays inside the machine or the cluster.
+// It refuses a credential in the URL first, as httpsBaseURL does, and then an http URL on any
+// other host, naming the setting and quoting the endpoint through redact.URL. Every other shape
+// is httpsBaseURL's to refuse.
+func clusterHTTPBaseURL(name, endpoint, route string) error {
+	parsed, err := url.Parse(endpoint)
+	if err != nil || parsed.Scheme != "http" || parsed.Host == "" {
+		return httpsBaseURL(name, endpoint, route)
+	}
+	if err := credentialURLRefusal(name, "an endpoint's URL", endpoint); err != nil {
+		return err
+	}
+	if !embed.ClusterLocalHost(parsed.Hostname()) {
+		return fmt.Errorf("%s=%q (an http URL is taken only on a cluster-local host: localhost, a loopback address, or a name ending .svc or .cluster.local)", name, redact.URL(endpoint))
+	}
+	return nil
+}
+
+// chatQuota is the Azure chat deployment's required positive quota.
+// what is the quota as the refusals name it.
+func chatQuota(env settingValues, name, place, what string) (int, error) {
+	quota := strings.TrimSpace(env.get(name))
+	if quota == "" {
+		return 0, fmt.Errorf("%s is required when DISPATCH_ANSWERER is %s: %s", name, place, what)
+	}
+	tokens, err := strconv.Atoi(quota)
+	if err != nil || tokens <= 0 {
+		return 0, fmt.Errorf("%s=%q (expected a positive integer, %s)", name, quota, what)
+	}
+	return tokens, nil
 }
 
 // resolveAzureAnswerer is resolveAnswerer for DISPATCH_ANSWERER=azure. The Azure chat form takes
 // one credential, the federated sign-in: there is no chat API key.
 func resolveAzureAnswerer(env settingValues) (answererConfig, error) {
 	cfg := answererConfig{Place: placeAnswererAzure}
-	endpoint, err := chatEndpoint(env, "DISPATCH_AZURE_CHAT_ENDPOINT", placeAnswererAzure)
+	endpoint, err := chatEndpoint(env, "DISPATCH_AZURE_CHAT_ENDPOINT", placeAnswererAzure, httpsBaseURL)
 	if err != nil {
 		return answererConfig{}, err
 	}
@@ -122,13 +175,9 @@ func resolveAzureAnswerer(env settingValues) (answererConfig, error) {
 	}
 	cfg.APIVersion = strings.TrimSpace(env.get("DISPATCH_AZURE_CHAT_API_VERSION"))
 	cfg.Scope = cmp.Or(strings.TrimSpace(env.get("DISPATCH_AZURE_CHAT_SCOPE")), embed.DefaultEntraScope)
-	quota := strings.TrimSpace(env.get("DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE"))
-	if quota == "" {
-		return answererConfig{}, errors.New("DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE is required when DISPATCH_ANSWERER is azure: the deployment's tokens-per-minute quota")
-	}
-	cfg.TokensPerMinute, err = strconv.Atoi(quota)
-	if err != nil || cfg.TokensPerMinute <= 0 {
-		return answererConfig{}, fmt.Errorf("DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE=%q (expected a positive integer, the deployment's tokens-per-minute quota)", quota)
+	cfg.TokensPerMinute, err = chatQuota(env, "DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE", placeAnswererAzure, "the deployment's tokens-per-minute quota")
+	if err != nil {
+		return answererConfig{}, err
 	}
 	signIn := readAzureSignIn(env)
 	cfg.TenantID, cfg.ClientID, cfg.FederatedToken = signIn.TenantID, signIn.ClientID, signIn.TokenFile
@@ -141,11 +190,12 @@ func resolveAzureAnswerer(env settingValues) (answererConfig, error) {
 	return cfg, nil
 }
 
-// resolveEndpointAnswerer is resolveAnswerer for DISPATCH_ANSWERER=endpoint. The token file's
-// path is handed on unread, because the endpoint's bearer is read on every call.
+// resolveEndpointAnswerer reads the endpoint answerer's settings without reading its token file.
+// A missing or invalid quota leaves the short answer unpaced by this setting. The boot decides
+// whether the agent can start after it also knows the writing callers.
 func resolveEndpointAnswerer(env settingValues) (answererConfig, error) {
 	cfg := answererConfig{Place: placeAnswererEndpoint}
-	endpoint, err := chatEndpoint(env, "DISPATCH_CHAT_ENDPOINT", placeAnswererEndpoint)
+	endpoint, err := chatEndpoint(env, "DISPATCH_CHAT_ENDPOINT", placeAnswererEndpoint, clusterHTTPBaseURL)
 	if err != nil {
 		return answererConfig{}, err
 	}
@@ -158,6 +208,10 @@ func resolveEndpointAnswerer(env settingValues) (answererConfig, error) {
 	if cfg.Model == "" {
 		return answererConfig{}, errors.New("DISPATCH_CHAT_MODEL is required when DISPATCH_ANSWERER is endpoint: the model each request names")
 	}
+	tokens, err := strconv.Atoi(strings.TrimSpace(env.get("DISPATCH_CHAT_TOKENS_PER_MINUTE")))
+	if err == nil && tokens > 0 {
+		cfg.TokensPerMinute = tokens
+	}
 	return cfg, nil
 }
 
@@ -167,21 +221,55 @@ func resolveEndpointAnswerer(env settingValues) (answererConfig, error) {
 // question asked of it is recorded and its stream carries that. It is built from settings
 // resolveAnswerer has already checked, so an error here is a shape that check missed; it calls
 // nothing and reads no token file, so a model service or a sign-in being down fails an answer
-// later, never the boot. The answerer's calls are charged to its share of its deployment on
-// pacer, the process's one pacer (modelpace), with DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE its
-// ceiling and the deployment's quota where DISPATCH_MODEL_DEPLOYMENT_QUOTAS names none. The one
-// line it logs names the place and the model that answers, never a credential, as the embedder's
-// does.
+// later, never the boot. The answerer's calls join the process's one pacer (modelpace).
+// A positive chat quota takes precedence on its exact key, and the boot's availability decision
+// determines whether the limiter reserves the agent's share (modelPacingConfig).
+// The line it logs names the place and the model that answers, never a credential.
 func newAnswerer(cfg answererConfig, pacer *modelpace.Pacer) (*going.Answerer, error) {
 	if cfg.Place == "" {
 		slog.Warn("dispatch: no text model configured, so this server cannot answer questions", "setting", "DISPATCH_ANSWERER")
 		return nil, nil
 	}
-	chat := going.HTTPConfig{
-		Place:      cfg.Place,
-		Endpoint:   cfg.Endpoint,
-		APIVersion: cfg.APIVersion,
-		Model:      cfg.Model,
+	parsed, err := url.Parse(cfg.Endpoint)
+	if err != nil {
+		return nil, fmt.Errorf("the chat endpoint: %w", err)
+	}
+	model, err := chatModel(cfg)
+	if err != nil {
+		return nil, err
+	}
+	share, err := cfg.share()
+	if err != nil {
+		return nil, err
+	}
+	answerer, err := going.NewAnswerer(going.AnswererConfig{Model: model, Pace: pacer.Join(share)})
+	if err != nil {
+		return nil, err
+	}
+	// The identity is "<place>:<endpoint host>/<model>", as embed.AzureClient's is: the place
+	// belongs in it, so the line says which service of which resource answers questions here.
+	// It carries no credential.
+	identity := cfg.Place + ":" + strings.ToLower(parsed.Host) + "/" + cfg.Model
+	slog.Info("dispatch: answers questions with a configured text model", "place", cfg.Place, "identity", identity)
+	return answerer, nil
+}
+
+// chatModel is the chat model cfg names, as the server's answerer and its agent process each call
+// it: the zero model where the deployment configured none. It reads no token file and calls
+// nothing; its endpoint's Token does, at each call.
+func chatModel(cfg answererConfig) (agentloop.Model, error) {
+	if cfg.Place == "" {
+		return agentloop.Model{}, nil
+	}
+	// Both places speak the Chat Completions shape: agentloop's openai-chat provider appends
+	// /chat/completions to the endpoint, and its transport adds the endpoint's query to every
+	// call and puts the token on every attempt.
+	model := agentloop.Model{
+		Endpoint: agentloop.Endpoint{Kind: agentloop.OpenAIChat, BaseURL: cfg.Endpoint},
+		ID:       cfg.Model,
+	}
+	if cfg.APIVersion != "" {
+		model.Endpoint.Query = url.Values{"api-version": {cfg.APIVersion}}
 	}
 	switch cfg.Place {
 	case placeAnswererAzure:
@@ -195,39 +283,21 @@ func newAnswerer(cfg answererConfig, pacer *modelpace.Pacer) (*going.Answerer, e
 			Scope:     cfg.Scope,
 		})
 		if err != nil {
-			return nil, err
+			return agentloop.Model{}, err
 		}
-		chat.Tokens = tokens
+		model.Endpoint.Token = tokens.Token
 	case placeAnswererEndpoint:
 		// The endpoint form's bearer is whatever DISPATCH_CHAT_TOKEN_FILE holds at the moment
 		// of the call: the source reads it then, so a token rewritten under this process is
 		// the one the next call presents.
-		chat.Tokens = going.FileTokenSource{Path: cfg.TokenFile}
+		model.Endpoint.Token = going.FileTokenSource{Path: cfg.TokenFile}.Token
 	}
-	client, err := going.NewHTTPClient(chat)
-	if err != nil {
-		return nil, err
-	}
-	share, err := cfg.share()
-	if err != nil {
-		return nil, err
-	}
-	answerer, err := going.NewAnswerer(going.AnswererConfig{Model: client, Pace: pacer.Join(share)})
-	if err != nil {
-		return nil, err
-	}
-	// The identity is read from the client just built, which is the thing that knows it: the
-	// pacing an answerer wraps a client in says nothing about which model answers.
-	slog.Info("dispatch: answers questions with a configured text model", "place", cfg.Place, "identity", client.Identity())
-	return answerer, nil
+	return model, nil
 }
 
-// share is what the answerer asks of its deployment on the pacer, which newAnswerer joins the
-// pacer with: the deployment as the pacer keys it (pacedDeployment), and
-// DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE as the ceiling on its share and as the quota it states
-// for that deployment. The endpoint form names no quota, so its share states none. The boot
-// weighs this same share against the least the answerer's own calls are charged, and against the
-// least a call of a model group on the answerer's deployment is charged (refuseQuotaNoCallFits).
+// share is the answerer's full deployment key and chat quota, zero where the endpoint form
+// states none. The pacer's external reservation, not this ceiling, leaves an available agent
+// its share. Boot checks the whole quota against each caller's least charge.
 func (cfg answererConfig) share() (modelpace.Share, error) {
 	deployment, err := pacedDeployment(cfg.Place, cfg.Endpoint, cfg.Model)
 	if err != nil {
@@ -256,4 +326,71 @@ func pacedDeployment(kind, endpoint, name string) (modelpace.Deployment, error) 
 		return modelpace.Deployment{}, err
 	}
 	return modelpace.Deployment{Kind: kind, Host: parsed.Host, Name: name}, nil
+}
+
+// quotaSetting is the single setting that states this chat deployment's quota.
+func (cfg answererConfig) quotaSetting() string {
+	if cfg.Place == placeAnswererEndpoint {
+		return chatSettingPrefix + "TOKENS_PER_MINUTE"
+	}
+	return azureChatSettingPrefix + "TOKENS_PER_MINUTE"
+}
+
+// agentConfigured reports whether the boot can give the agent its share of the chat model.
+// AgentUnavailable is resolved once both the answerer and the writing callers are known.
+func (boot bootConfig) agentConfigured() bool {
+	return boot.Answerer.Place != "" && boot.AgentUnavailable == ""
+}
+
+// serverTokensPerMinute is the server's quarter-share when the agent is available, and the
+// whole chat quota otherwise. Zero leaves the endpoint answerer without its own quota.
+func (boot bootConfig) serverTokensPerMinute() int {
+	if !boot.agentConfigured() {
+		return boot.Answerer.TokensPerMinute
+	}
+	return going.ServerTokensPerMinute(boot.Answerer.TokensPerMinute)
+}
+
+// modelPacingConfig is the server's one shared limiter configuration, also used by the pacing
+// behavioral tests. A reservation belongs to the exact key, never just the deployment's name.
+// It excludes Q minus the server allowance, including the unused indivisible remainder.
+func (boot bootConfig) modelPacingConfig() (modelpace.Config, error) {
+	cfg := modelpace.Config{Quotas: boot.Writing.DeploymentQuotas}
+	if boot.agentConfigured() {
+		share, err := boot.Answerer.share()
+		if err != nil {
+			return modelpace.Config{}, err
+		}
+		cfg.ExternalReservations = map[modelpace.Deployment]int{
+			share.Deployment: share.TokensPerMinute - boot.serverTokensPerMinute(),
+		}
+	}
+	return cfg, nil
+}
+
+// quotaMismatchWarning names a conflicting by-name quota without changing the exact chat key's
+// stated quota. Another deployment key with that name still uses the by-name quota.
+func (cfg answererConfig) quotaMismatchWarning(quotas map[string]int) string {
+	if cfg.Place == "" || cfg.TokensPerMinute <= 0 {
+		return ""
+	}
+	if quota, named := quotas[cfg.Model]; named && quota != cfg.TokensPerMinute {
+		return fmt.Sprintf("dispatch: %s names %s=%d, but %s=%d. %s governs the chat deployment. Remove its entry from %s or set it to %d",
+			deploymentQuotasSetting, cfg.Model, quota, cfg.quotaSetting(), cfg.TokensPerMinute,
+			cfg.quotaSetting(), deploymentQuotasSetting, cfg.TokensPerMinute)
+	}
+	return ""
+}
+
+// chatQuotaWarnings are the warnings the server writes once at startup. The availability
+// reason also goes to the capability route, so both explain the same decision.
+func (boot bootConfig) chatQuotaWarnings() []string {
+	var warnings []string
+	if warning := boot.Answerer.quotaMismatchWarning(boot.Writing.DeploymentQuotas); warning != "" {
+		warnings = append(warnings, warning)
+	}
+	if boot.AgentUnavailable != "" {
+		warnings = append(warnings, boot.AgentUnavailable)
+	}
+	return warnings
 }

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { presetPath } from "../web/src/features/issue-page/issue-address";
-import { PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";
+import { PROPERTY_LABELS } from "../web/src/features/issue-page/property-labels";
 import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 import { KEPT_SEND_RESUME_MS } from "../web/src/features/writes/write-storage";
 import {

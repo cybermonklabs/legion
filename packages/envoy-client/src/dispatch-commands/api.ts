@@ -25,11 +25,14 @@
 // environment alone (`unhostedDispatch`, host-session.ts). In a session whose AskGate reviews
 // Dispatch writes, it sends only GET and Dispatch's markdown round trip (`ROUND_TRIP`), which
 // write nothing. It refuses every other request and names the command that makes the write,
-// which the gate reviews (`gatedWrite`, src/askgate-marker.ts). The gate sits in the shared entry
-// point (`sendApiCall`), under a host and with none.
+// which the gate reviews (`gatedWrite`, src/askgate-marker.ts), or says that no command the
+// session may run makes it. The gate sits in the command itself (`sendApiCall`), under a host and
+// with none. A command whose spec binds its routes is refused a write there as this command is
+// (`gatedWriteRefusal`, route-tools.ts), so the refusal names none.
 
 import type { DispatchApiMethod } from "@legion/contracts";
 import { type AskgateState, askgateState } from "../askgate-marker";
+import { commandName } from "../dispatch-command";
 import type { DispatchClient } from "../dispatch-http";
 import { SESSION_VARIABLES, sessionDirectory } from "../dispatch-session-directory";
 import { ToolInputError } from "../tool-input-errors";
@@ -55,12 +58,21 @@ const ROUND_TRIP = "/api/v1/markdown/round-trip";
 /** The requests `dispatch api` may send while AskGate reviews Dispatch writes. */
 const ALLOWED_REQUESTS = `dispatch api sends only GET and POST ${ROUND_TRIP} with no query here`;
 
-/** Why the gate refuses a write here, as the refusal and its ledger line's AskGate mark say it:
- *  AskGate reviews the `dispatch` commands, and no `dispatch api` call. */
-const GATED_WHY = `this session's AskGate reviews Dispatch writes, so ${ALLOWED_REQUESTS}`;
+function allowedRequests(call: string): string {
+  return call === "dispatch api" ? ALLOWED_REQUESTS : `${call} sends only GET here`;
+}
 
-/** Where a route no command writes leaves the command its refusal names. */
-const NO_ROW = "the dispatch command that makes it (dispatch --help lists them)";
+/** Why the gate refuses a write of `call` here, as the refusal and its ledger line's AskGate mark
+ *  say it: AskGate reviews the hand-written `dispatch` commands, and no write that `dispatch api`
+ *  or a command whose spec binds its routes sends. */
+function gatedWhy(call: string): string {
+  return `this session's AskGate reviews Dispatch writes, so ${allowedRequests(call)}`;
+}
+
+/** What the refusal says of a route no row holds: no `dispatch` command a gated session may run
+ *  makes that write, since a command whose spec binds the route is refused it there too
+ *  (`gatedWriteRefusal`). */
+const NO_ROW = "no dispatch command this session may run makes this write";
 
 /** A write route a `dispatch` command sends: its method, its path with each `{name}` standing for
  *  one segment, and the commands that send it. */
@@ -71,14 +83,18 @@ export interface WriteRoute {
 }
 
 /**
- * Each write route a `dispatch` command sends, with the commands that send it, which the refusal
- * of a gated session names, and the first of which `dispatch proxy`'s 405 for that write names
- * (dispatch-proxy.ts, `methodRefusal`). A route that writes nothing has a row too, naming the
- * command that sends it: the gate refuses `markdown/file-round-trip`, `related`, `delivery-rank`
- * and `results/dry-run` all the same, and lets only `markdown/round-trip` through
- * ({@link ROUND_TRIP}). A write method of `DispatchClient` that no command calls has no row, and
- * neither has `sendRoute`, which sends the route its caller names: `dispatch-api-routes.test.ts`
- * names each in its `NO_COMMAND`, and holds the table to every write `DispatchClient` sends.
+ * Each write route a hand-written `dispatch` command sends, with the commands that send it, which
+ * the refusal of a gated session names, and the first of which `dispatch proxy`'s 405 for that
+ * write names (dispatch-proxy.ts, `methodRefusal`): commands that session may run. A route that
+ * writes nothing has a row too, naming the command that sends it: the gate refuses
+ * `markdown/file-round-trip`, `related`, `delivery-rank` and `results/dry-run` all the same, and
+ * lets only `markdown/round-trip`, with no query, through `dispatch api` ({@link ROUND_TRIP}). No
+ * command whose spec binds its routes is named: the gate refuses each of its writes as it refuses
+ * this command's (`routeCommand`), so a route only such a command sends has no row, and the refusal
+ * says that no command the session may run makes it (`NO_ROW`). A write method of `DispatchClient`
+ * that no hand-written command calls has no row either, `callRoute` among them, and neither has
+ * `sendRoute`, which sends the route its caller names: `dispatch-api-routes.test.ts` names each
+ * in its `NO_COMMAND`, and holds the table to every other write `DispatchClient` sends.
  */
 export const WRITE_ROUTES: readonly WriteRoute[] = [
   { method: "POST", pattern: "/api/v1/issues", commands: ["issue"] },
@@ -227,9 +243,10 @@ export function writeRoute(method: string, path: string): WriteRoute | undefined
 }
 
 /**
- * A write `dispatch api` refused before anything was sent, in a session whose AskGate record is
- * live or cannot be read: it exits 1, and its ledger line carries AskGate's mark (`askgate`), as
- * the CLI's own refusal of a gated write carries it, so pi-envoy counts it.
+ * A write refused before anything was sent, in a session whose AskGate record is live or cannot be
+ * read: one `dispatch api` or a command whose spec binds its routes would send
+ * (`gatedWriteRefusal`). It exits 1, and its ledger line carries AskGate's mark (`askgate`), as the
+ * CLI's own refusal of a gated write carries it, so pi-envoy counts it.
  */
 export class ApiGateRefusal extends Error {
   override readonly name = "ApiGateRefusal";
@@ -243,22 +260,24 @@ export class ApiGateRefusal extends Error {
 }
 
 /**
- * The refusal of `method` on `path` in `env`. An exact POST of {@link ROUND_TRIP} with no query
- * returns undefined before reading any session variable or record. Otherwise, it returns
- * undefined where AskGate reviews no Dispatch write of any session `env` names.
- * For other requests, every session id of `SESSION_VARIABLES` that is set is read, host or
- * none: an Oh My Pi session's shell with DISPATCH_HOST emptied still names its session, and every
- * session the refusal ledger can be written for is one whose gate is read. A record that cannot be
- * read counts as live. An id that names no directory refuses the write too, as a usage error that
- * names the variable to unset rather than the value it holds. It returns rather than throws, so
- * the throw stays at the call.
+ * The refusal of a write that `tool` would send in `env`, which AskGate does not review: a write of
+ * `dispatch api` (`sendApiCall`), but for {@link ROUND_TRIP}, which `sendApiCall` sends before it
+ * reads any session variable or record, or a write of a command whose spec binds its routes
+ * (`routeCommand`). Undefined where AskGate reviews no Dispatch write of any session `env` names.
+ * Every session id of `SESSION_VARIABLES` that is set is read, host or none: an Oh My Pi session's
+ * shell with DISPATCH_HOST emptied still names its session, and every session the refusal ledger
+ * can be written for is one whose gate is read. A record that cannot be read counts as live. An id
+ * that names no directory refuses the write too, as a usage error that names the variable to unset
+ * rather than the value it holds. `instead` ends the refusal with what makes the write in the
+ * command's place: `dispatch api` names the command that makes it, or says that none the session
+ * may run does, and a command whose spec binds its routes, which is that command, names none. It
+ * returns rather than throws, so the throw stays at the call.
  */
-function gatedWriteRefusal(
-  method: DispatchApiMethod,
-  path: string,
-  env: Readonly<Record<string, string | undefined>>
+export function gatedWriteRefusal(
+  tool: string,
+  env: Readonly<Record<string, string | undefined>>,
+  instead?: () => string
 ): Error | undefined {
-  if (method === "POST" && path === ROUND_TRIP) return undefined;
   const gates: AskgateState[] = [];
   for (const variable of SESSION_VARIABLES) {
     const id = env[variable];
@@ -268,7 +287,7 @@ function gatedWriteRefusal(
       dir = sessionDirectory(env, id);
     } catch {
       return new ToolInputError(
-        "dispatch_api",
+        tool,
         [
           `${variable} holds no session id whose AskGate record can be read: an id is 1-128 letters, digits, ".", "_" or "-". Unset ${variable}, or set it to the id of your own session.`,
         ],
@@ -282,18 +301,16 @@ function gatedWriteRefusal(
   );
   const gated = gates.some((gate) => gate.kind === "on");
   if (!gated && broken === undefined) return undefined;
-  const row = writeRoute(method, path.split("?", 1)[0] ?? "");
-  const command =
-    row === undefined ? NO_ROW : row.commands.map((name) => `dispatch ${name}`).join(" or ");
-  return gated || broken === undefined
-    ? new ApiGateRefusal(
-        `dispatch api was not called: ${GATED_WHY}; make this write with ${command}`,
-        { mode: "block", why: GATED_WHY }
-      )
-    : new ApiGateRefusal(
-        `dispatch api was not called: AskGate's record for this session, ${broken.problem}, so whether AskGate reviews this session's Dispatch writes cannot be told, and ${ALLOWED_REQUESTS}; make this write with ${command}`,
-        { mode: "block", why: broken.problem }
-      );
+  const call = `dispatch ${commandName(tool)}`;
+  const then = instead === undefined ? "" : `; ${instead()}`;
+  if (gated || broken === undefined) {
+    const why = gatedWhy(call);
+    return new ApiGateRefusal(`${call} was not called: ${why}${then}`, { mode: "block", why });
+  }
+  return new ApiGateRefusal(
+    `${call} was not called: AskGate's record for this session, ${broken.problem}, so whether AskGate reviews this session's Dispatch writes cannot be told, and ${allowedRequests(call)}${then}`,
+    { mode: "block", why: broken.problem }
+  );
 }
 
 /**
@@ -316,8 +333,14 @@ export async function sendApiCall(
 ): Promise<DispatchToolResult> {
   const path = stringArg(args, "path");
   const method = optionalString(args, "method") as DispatchApiMethod | undefined;
-  if (method !== undefined) {
-    const refusal = gatedWriteRefusal(method, path, env);
+  // The exact round trip, with no query, writes nothing, so it is sent before any session
+  // variable or AskGate record is read (`ROUND_TRIP`).
+  if (method !== undefined && !(method === "POST" && path === ROUND_TRIP)) {
+    const refusal = gatedWriteRefusal("dispatch_api", env, () => {
+      const row = writeRoute(method, path.split("?", 1)[0] ?? "");
+      if (row === undefined) return NO_ROW;
+      return `make this write with ${row.commands.map((name) => `dispatch ${name}`).join(" or ")}`;
+    });
     if (refusal !== undefined) throw refusal;
   }
   const cuts: ReadCut[] = [];

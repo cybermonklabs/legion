@@ -114,7 +114,12 @@ func (startup *startupState) configureRuntime() {
 
 	// pacer is the process's one pacer of model deployments (modelpace): every part of the server
 	// that calls a model joins it, so the callers of one deployment share its quota.
-	pacer := modelpace.New(modelpace.Config{Quotas: boot.Writing.DeploymentQuotas})
+	paceConfig, err := boot.modelPacingConfig()
+	if err != nil {
+		slog.Error("dispatch: build the model pacer", "error", err)
+		os.Exit(1)
+	}
+	pacer := modelpace.New(paceConfig)
 	// answerer is nil where the deployment configured no model, which newAnswerer logs: the
 	// server boots and says it cannot answer. A shape it could not build from is a refusal to
 	// boot, as the embedder's is, since the deployment asked for a model and got none.
@@ -148,6 +153,15 @@ func (startup *startupState) configureRuntime() {
 		slog.New(slog.NewJSONHandler(os.Stderr, nil)), time.Now)
 	gitHubCalls.SetReceiptStream(receipts)
 	go receipts.Run(ctx)
+	// decider is nil where the deployment configured no decision model or named one the
+	// measurement does not hold, which newDecider logs: the server boots and decides nothing.
+	decider := newDecider(boot.Decision)
+	// The command bar's agent waits for a ready run, and for its person's Stop, on the NOTIFYs of
+	// api.GoingRunsChannel, which the listener hub (configureWakes) delivers to this signal.
+	goingRuns := api.NewGoingRunSignal()
+	// A stream of a run's events waits for the run's next frames on the NOTIFYs of
+	// api.GoingRunEventsChannel, which the listener hub (configureWakes) delivers to this signal.
+	goingRunEvents := api.NewGoingRunEventSignal()
 
 	// The answers reads this process serves, each timed from the moment it enters the route's
 	// handler chain, as its access-log line times it: the API records them, and the keyword fill
@@ -176,6 +190,8 @@ func (startup *startupState) configureRuntime() {
 		AgentPublisher: agentPublisher,
 		Files:          fileStore,
 		Lifetime:       ctx,
+		GoingRuns:      goingRuns,
+		GoingRunEvents: goingRunEvents,
 		RewriteDefine:  rewriteDefine,
 		TestModels:     testModels,
 		AnswersLatency: answersLatency,
@@ -197,7 +213,10 @@ func (startup *startupState) configureRuntime() {
 	// field would read as a model configured, and the capability route would say so.
 	if answerer != nil {
 		built.Answerer = answerer
+		built.AnswerModel = boot.Answerer.Model
 	}
+	built.AgentUnavailable = boot.AgentUnavailable
+	built.Decider = decider
 	brokerTokens, err := brokerTokenVerifier(boot, database, serverURL)
 	if err != nil {
 		slog.Error("dispatch: build the broker access-token verifier", "error", err)
@@ -224,6 +243,8 @@ func (startup *startupState) configureRuntime() {
 	startup.embedder = embedder
 	startup.gitHubCalls = gitHubCalls
 	startup.answersLatency = answersLatency
+	startup.goingRuns = goingRuns
+	startup.goingRunEvents = goingRunEvents
 	startup.built = built
 	startup.met = met
 }
@@ -400,9 +421,11 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.HorizonStallAfter = boot.HorizonStallAfter
 	built.HorizonWarnEvery = boot.HorizonWarnEvery
 	built.ListenerRosterUncached = boot.ListenerRosterUncached
+	built.AgentCallHook = boot.AgentCallHook
 	built.OutboxPublishes = !boot.NATSDisabled
 	built.DevSignIn = boot.DevSignIn
 	built.APIV1End = boot.APIV1End
+	built.GoingRunWindow = boot.GoingRunWindow
 	built.RUM = boot.RUM
 	return built
 }

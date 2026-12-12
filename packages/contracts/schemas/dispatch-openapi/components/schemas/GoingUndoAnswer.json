@@ -1,0 +1,20 @@
+{
+  "properties": {
+    "lines": {
+      "items": {
+        "$ref": "#/components/schemas/GoingUndoLine"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "required": [
+    "lines"
+  ],
+  "type": "object"
+}

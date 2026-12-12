@@ -28,6 +28,8 @@ var tool_dispatch_result = dispatchToolEntry{
 			{Name: "retract", Kind: ToolFieldString, Description: "The id of a result recorded before. It records that the result is wrong, and it takes reason alone beside it."},
 			{Name: "reason", Kind: ToolFieldString, Description: "Why the retracted result is wrong. It goes with retract and with nothing else."},
 		},
-		Example: json.RawMessage("{\"issue\":\"DSP-1\",\"check\":\"k1\",\"verdict\":\"pass\",\"commit\":\"1111111111111111111111111111111111111111\",\"negative_control\":\"Removed the guard and the test failed.\"}"),
+		Example:    json.RawMessage("{\"issue\":\"DSP-1\",\"check\":\"k1\",\"verdict\":\"pass\",\"commit\":\"1111111111111111111111111111111111111111\",\"negative_control\":\"Removed the guard and the test failed.\"}"),
+		Validation: "Pass retract with the id of a result recorded before, and reason with why that result is wrong, to retract it. A call with retract takes reason and no other argument. A call without retract records a result, and it takes issue, check, verdict and commit. With project, the call records a CI job's result of a check of the spec files. It takes project, check, verdict, commit and observed, and no other argument.",
+		Label:      ToolLabel{Kind: "write", Verb: "record", Present: "Recording a result of {check|a check} on {issue|{project|the page's issue}}", Past: "Recorded a result of {check|a check} on {issue|{project|the page's issue}}"},
 	},
 }

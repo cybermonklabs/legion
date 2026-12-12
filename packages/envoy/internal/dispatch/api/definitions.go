@@ -52,12 +52,6 @@ import (
 // whose events any signed-in caller reads. Each Define use is that person's question about those
 // words (store.RecordDefineUse), which the reader's words read (reader_words.go).
 
-// The bounds of a Define request: how many selections it names, and how long each may be.
-const (
-	defineSelectionsMax = 20
-	defineSelectionMax  = 500
-)
-
 // defineBound limits the request context used for Define's reads, model call, transaction,
 // listener send and answer read. A stalled transaction must not keep a Define and its key for
 // the keyed layer's ten-minute bound (contracts.IdempotencyRunLimit). Post-commit side-question
@@ -294,12 +288,14 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if _, err := tx.Exec(ctx, `
+	created, err := scanDefinition(tx.QueryRow(ctx, `
 		insert into definitions (id, person, ask_id, artifact_id, version, project, words, inputs, definitions,
 			failure, calls, writer, agent_question, question_owed)
-		values ($1, $2, $3, $4, $5, nullif($6, ''), $7, $8, $9, nullif($10, ''), $11, nullif($12, ''), nullif($13, ''), $14)`,
-		id, person.ID, where.askID, where.artifactID, where.version, where.project, words, inputs, encodedDefinitions,
-		failure, encodedCalls, writer, question, writer != ""); err != nil {
+		values ($1, $3, $4, $5, $6, nullif($7, ''), $8, $9, $10, nullif($11, ''), $12, nullif($13, ''), nullif($14, ''), $15)
+		returning `+definitionColumns,
+		id, intervalOf(sideQuestionWait), person.ID, where.askID, where.artifactID, where.version, where.project,
+		words, inputs, encodedDefinitions, failure, encodedCalls, writer, question, writer != ""))
+	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -307,6 +303,11 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	// The landing keeps the definition as the insert committed it, including its id and the
+	// side question's initial state. The network response still loads it after the send below,
+	// so it includes any post-send state change; replay does not invent that later state.
+	answer := func() any { return created }
+	goingRecordAnswer(ctx, http.StatusCreated, answer)
 	if err := bindRequestKeyRecovery(ctx, tx, definitionRecovery{DefinitionID: id}); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -574,16 +575,16 @@ func defineWords(selected []string) ([]string, error) {
 		if word == "" {
 			continue
 		}
-		if utf8.RuneCountInString(word) > defineSelectionMax {
-			return nil, errorf(apicode.DefinitionInput, "each selection is at most %d characters", defineSelectionMax)
+		if utf8.RuneCountInString(word) > contracts.DefineSelectionMax {
+			return nil, errorf(apicode.DefinitionInput, "each selection is at most %d characters", contracts.DefineSelectionMax)
 		}
 		words = append(words, word)
 	}
 	switch {
 	case len(words) == 0:
 		return nil, errorf(apicode.DefinitionInput, "words names no words to define")
-	case len(words) > defineSelectionsMax:
-		return nil, errorf(apicode.DefinitionInput, "words names at most %d selections", defineSelectionsMax)
+	case len(words) > contracts.DefineSelectionsMax:
+		return nil, errorf(apicode.DefinitionInput, "words names at most %d selections", contracts.DefineSelectionsMax)
 	}
 	return words, nil
 }

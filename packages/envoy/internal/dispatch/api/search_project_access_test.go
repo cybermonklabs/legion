@@ -353,6 +353,9 @@ type accessTransitionAnswerer struct {
 	resume        chan struct{}
 }
 
+// Blocks says the answerer's blocks are not yet known, as an answerer that never asked for one does.
+func (a *accessTransitionAnswerer) Blocks() (blocks, known bool) { return false, false }
+
 func (a *accessTransitionAnswerer) Run(ctx context.Context, request going.Request, emit func(going.Event) error) error {
 	hits, err := request.Search(ctx, projectAccessWord)
 	a.first <- accessTransitionResult{hits: hits, err: err}

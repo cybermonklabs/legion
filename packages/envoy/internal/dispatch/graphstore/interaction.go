@@ -33,11 +33,24 @@ const (
 	AttributeSource = "source"
 )
 
-// SourceGoingRequests is the source every interaction node this build writes holds: a run of the
-// command bar, which going_requests projects. The sweep states such a node gone once its run is
-// more than an hour old (api's sweepGoingRequests), and reads the value to leave alone an
-// interaction node of any other source, which a later release writes.
+// SourceGoingRequests is the source of the interaction node of a short answer of the command bar,
+// which going_requests projects. The sweep states such a node gone once its run is more than an
+// hour old (api's sweepGoingRequests), and reads the value to leave alone an interaction node of
+// any other source: a turn of a History conversation (InteractionSourceAgentRun) among them.
 const SourceGoingRequests = "going_requests"
+
+// InteractionSourceAgentRun is the source of the interaction node of one turn of a History
+// conversation: a run of the command bar's agent, which going_runs projects, one node per
+// going_runs row (AgentInteractionFacts). Neither the hour's sweep nor the backfill's passes over
+// short answers read such a node; the seven-day sweep of a conversation states each of its turns'
+// nodes gone in the transaction that deletes its rows (api's sweepGoingConversation).
+const InteractionSourceAgentRun = "going_runs"
+
+// AttributeConversation is the attribute of a turn's interaction node (InteractionSourceAgentRun)
+// that names the conversation the turn belongs to: the id of the conversation's first run,
+// coalesce(going_runs.conversation_id, going_runs.id), which is the turn's own id for a first turn.
+// A conversation is no node of its own; each of its turns is one.
+const AttributeConversation = "conversation"
 
 // RowlessRunSQL is true of the graph_nodes row n that is an interaction node of the source
 // going_requests (SourceGoingRequests), not gone, whose run's going_requests row is no longer
@@ -93,24 +106,72 @@ type Interaction struct {
 // Every fact is made by the author, at the moment the run was asked, and caused by no event: a
 // run appends none.
 func InteractionFacts(run Interaction) ([]Node, []Tuple) {
-	authors, authored, _ := AuthorFacts(KindInteraction, run.ID, run.Author, run.At, NoEvent)
-	attributes := InteractionAttributes{
+	return interactionFacts(run.ID, run.Author, run.Project, run.At, InteractionAttributes{
 		Words: run.Words, EndsAt: run.EndsAt.UTC().Format(time.RFC3339Nano), Source: SourceGoingRequests,
-	}
+	}, AttributeWords, AttributeEndsAt, AttributeSource)
+}
+
+// AgentInteraction is one turn of a History conversation as the store holds it, from its
+// going_runs row: ID, the row's own uuid in the lowercase form Postgres writes it; Author, the
+// person the row's author_login names (AgentRunAuthor), which is the node's made_by; the project
+// of the page the turn was started on (context->>'project'), the empty string for none, which
+// states no project; Conversation, coalesce(conversation_id, id); and At, the row's created_at.
+// It holds none of the person's words and none of the turn's frames: those stay in going_runs and
+// the tables under it, which the seven-day sweep deletes whole.
+type AgentInteraction struct {
+	ID           string
+	Author       model.Actor
+	Project      string
+	Conversation string
+	At           time.Time
+}
+
+// AgentInteractionFacts is what the store holds of one turn, in InteractionFacts' shape and by its
+// rules: the interaction node, live and reserved for its author, then the author's own nodes, and
+// its tuples, with the authored_by and the aliases AuthorFacts states of the author. The node
+// carries its source, InteractionSourceAgentRun, and its conversation (AttributeConversation),
+// each also stated as a value tuple, and the turn's project where it names one. It carries no
+// words, no ends_at and no frame, as an attribute or as a tuple: a turn waiting on its person's
+// approval has no deadline, and its words and frames are its row's alone. Every fact is made by
+// the author, at the moment the turn was started, and caused by no event.
+func AgentInteractionFacts(run AgentInteraction) ([]Node, []Tuple) {
+	return interactionFacts(run.ID, run.Author, run.Project, run.At, InteractionAttributes{
+		Source: InteractionSourceAgentRun, Conversation: run.Conversation,
+	}, AttributeSource, AttributeConversation)
+}
+
+// AgentRunAuthor is the author of a turn's interaction node: the person whose login is login, a
+// going_runs row's author_login, canonical (model.CanonicalLogin). The row is the authority for
+// who owns the turn, whatever credential started it and whether any grant of it still stands, so
+// a finished turn's node is written from the row alone, by the start path, the claim, the sweep
+// and the backfill alike, and the census holds each turn's made_by to it (graphcensus'
+// turnAuthorSQL). It grants nothing: only that person's credentials holding the person scope
+// read the turn (refs' credentialAuthoredKind). It runs nothing on their behalf.
+func AgentRunAuthor(login string) model.Actor {
+	return model.Actor{Kind: "user", ID: model.CanonicalLogin(login), Proven: true}
+}
+
+// interactionFacts is the one statement of an interaction node and its tuples, a short answer's
+// (InteractionFacts) and a turn's (AgentInteractionFacts) alike: the node of id, live, reserved for
+// author and made by it at at under no event, in project where it names one, carrying attributes;
+// the author's own nodes after it; and a value tuple of each attribute of stated, in that order,
+// then the authored_by and the aliases AuthorFacts states.
+func interactionFacts(id string, author model.Actor, project string, at time.Time, attributes InteractionAttributes, stated ...string) ([]Node, []Tuple) {
+	authors, authored, _ := AuthorFacts(KindInteraction, id, author, at, NoEvent)
 	node := Node{
-		Kind: KindInteraction, ID: run.ID, Supertag: KindInteraction,
-		Visibility: VisibilityAuthor, State: StateLive, Project: run.Project,
-		Attributes: attributes,
-		MadeAt:     run.At, MadeBy: run.Author, SourceEvent: NoEvent,
+		Kind: KindInteraction, ID: id, Supertag: KindInteraction,
+		Visibility: VisibilityAuthor, State: StateLive, Project: project,
+		Attributes: attributes, MadeAt: at, MadeBy: author, SourceEvent: NoEvent,
 	}
-	// Each value its row carries, as a tuple of the node (AttributeTuples), in the order the
-	// interaction type declares them.
-	stated := []Tuple{
-		valueTupleOf(node, AttributeWords, attributes.Words),
-		valueTupleOf(node, AttributeEndsAt, attributes.EndsAt),
-		valueTupleOf(node, AttributeSource, attributes.Source),
+	values := map[string]string{
+		AttributeWords: attributes.Words, AttributeEndsAt: attributes.EndsAt,
+		AttributeSource: attributes.Source, AttributeConversation: attributes.Conversation,
 	}
-	return append([]Node{node}, authors...), append(stated, authored...)
+	tuples := make([]Tuple, 0, len(stated)+len(authored))
+	for _, name := range stated {
+		tuples = append(tuples, valueTupleOf(node, name, values[name]))
+	}
+	return append([]Node{node}, authors...), append(tuples, authored...)
 }
 
 // FrameWriter is who every frame value tuple is stated by: the server answering the run - the

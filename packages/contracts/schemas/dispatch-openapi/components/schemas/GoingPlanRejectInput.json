@@ -1,0 +1,11 @@
+{
+  "properties": {
+    "plan": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "plan"
+  ],
+  "type": "object"
+}

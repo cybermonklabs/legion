@@ -3,39 +3,63 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "going",
     srcs = [
+        "answer_steps.go",
+        "answer_words.go",
         "answerer.go",
-        "chat.go",
+        "blocks.go",
+        "decide.go",
         "events.go",
         "filter.go",
-        "loop.go",
+        "fit.go",
+        "pacer.go",
+        "reads.go",
+        "record.go",
+        "repeats.go",
+        "token.go",
+        "transform.go",
+        "unoffered.go",
     ],
+    embedsrcs = ["decision_models.json"],
     importpath = "github.com/sjawhar/envoy/going",
     visibility = ["//visibility:public"],
     deps = [
+        "//packages/envoy/agentloop",
+        "//packages/envoy/going/chips",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/modelpace",
-        "//packages/envoy/internal/redact",
-        "//packages/envoy/internal/redirects",
+        "@org_golang_x_time//rate",
     ],
 )
 
 go_test(
     name = "going_test",
     srcs = [
+        "answer_steps_test.go",
         "answerer_test.go",
-        "chat_test.go",
+        "blocks_test.go",
+        "decide_test.go",
         "events_test.go",
+        "export_test.go",
         "filter_golden_test.go",
         "filter_test.go",
+        "fit_test.go",
+        "pacer_test.go",
+        "reads_test.go",
+        "record_test.go",
+        "repeats_test.go",
+        "schema_test.go",
+        "token_test.go",
+        "transform_test.go",
     ],
     data = glob(["testdata/**"]),
     embed = [":going"],
     deps = [
+        "//packages/envoy/agentloop",
         "//packages/envoy/going/goingtest",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/modelpace",
         "//packages/envoy/internal/logtest",
-        "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
     ],
 )
@@ -46,4 +70,19 @@ filegroup(
     name = "reads_proof_editor",
     srcs = glob(["testdata/**"]),
     visibility = ["//packages/proof-editor:__pkg__"],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    ["decision_models.json"],
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+)
+
+# Files the tests of other packages read, each named in the data of that test: going-bakeoff's
+# TestSavedAnswersScoreAgainstTheCasesGiven scores saved answers against the committed case set.
+# keep
+exports_files(
+    ["bakeoff/cases.json"],
+    visibility = ["//packages/envoy/cmd/going-bakeoff:__pkg__"],
 )

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -109,6 +110,9 @@ func resolveBootCore(env settingValues) (bootConfig, error) {
 		return bootConfig{}, err
 	}
 	if boot.SearchFillOff, err = searchFillOff(env); err != nil {
+		return bootConfig{}, err
+	}
+	if boot.GoingRunWindow, err = goingRunWindow(env); err != nil {
 		return bootConfig{}, err
 	}
 	if boot.SearchHedgeAfter, err = searchHedgeAfter(env); err != nil {
@@ -217,6 +221,24 @@ func apiV1End(env settingValues) (time.Time, error) {
 		return time.Time{}, fmt.Errorf("DISPATCH_API_V1_END=%q is not an RFC 3339 time, such as 2027-01-01T00:00:00Z; leave it unset for no end of /api/v1", raw)
 	}
 	return end, nil
+}
+
+// goingRunWindow reads DISPATCH_GOING_RUN_WINDOW, how long one short answer may take, as a Go
+// duration once whitespace at either end is trimmed; unset or empty, it is
+// contracts.GoingRunWindow. A value that is no duration, one at or below zero, or one above
+// contracts.GoingRunWindow refuses startup, naming the variable: no run could be answered in a
+// window at or below zero, and the answerer stops its model calls at contracts.GoingRunWindow
+// whatever the record's window says.
+func goingRunWindow(env settingValues) (time.Duration, error) {
+	raw := strings.TrimSpace(env.get("DISPATCH_GOING_RUN_WINDOW"))
+	if raw == "" {
+		return contracts.GoingRunWindow, nil
+	}
+	window, err := time.ParseDuration(raw)
+	if err != nil || window <= 0 || window > contracts.GoingRunWindow {
+		return 0, fmt.Errorf("DISPATCH_GOING_RUN_WINDOW=%q (expected a positive Go duration of at most %s, such as 3s; leave it unset for the %s window)", raw, contracts.GoingRunWindow, contracts.GoingRunWindow)
+	}
+	return window, nil
 }
 
 // searchFillOff reads DISPATCH_SEARCH_FILL: on, or unset, starts the keyword fill, and off defers

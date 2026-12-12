@@ -388,6 +388,11 @@ describe("the dispatch command surface", () => {
       .map((spec) => spec.name)
       .filter((tool) => commandFlags(tool).includes("--issue"))
       .map(commandName);
+    // A spec that binds its routes takes a bare key as every command with --issue does.
+    const bound = dispatchToolSpecs
+      .filter((spec) => "routes" in spec && commandFlags(spec.name).includes("--issue"))
+      .map((spec) => commandName(spec.name));
+    expect(bound.length).toBeGreaterThan(0);
     expect(commands.sort()).toEqual(
       [
         "artifact",
@@ -419,6 +424,7 @@ describe("the dispatch command surface", () => {
         "state",
         "steps",
         "suggest",
+        ...bound,
       ].sort()
     );
     for (const command of commands) {

@@ -67,14 +67,15 @@ type BackfillReport struct {
 // then mends what a process of the release before writes of a run of the command bar during a
 // roll or after a rollback (backfillRuns, backfillRunFrames, backfillGoneRuns): a run it recorded
 // with no interaction node, a frame it appended with no frame value, and a run whose row it
-// deleted an hour old, whose node it states gone; and the prevented_by it leaves asserted at a
-// check it drops or at a check of a document it retires, which it retracts
-// (backfillEndedPreventions). It then gives every role the store census holds to a node and that
-// has none its node and its page (backfillRoles), since the publisher writes those only for the
-// events it publishes from then on, and every session the census holds to a node and that has none
-// its node (backfillSessions): a session that only asked, followed or was reached before the store
-// existed was recorded by no write of the store, and the followed_by edge to it would otherwise
-// answer no node.
+// deleted an hour old, whose node it states gone; it gives every turn of a History conversation
+// that going_runs holds with no interaction node its node, from its row (backfillTurns); and the
+// prevented_by it leaves asserted at a check it drops or at a check of a document it retires,
+// which it retracts (backfillEndedPreventions). It then gives every role the store census holds
+// to a node and that has none its node and its page (backfillRoles), since the publisher writes
+// those only for the events it publishes from then on, and every session the census holds to a
+// node and that has none its node (backfillSessions): a session that only asked, followed or was
+// reached before the store existed was recorded by no write of the store, and the followed_by
+// edge to it would otherwise answer no node.
 //
 // It walks each kind in batches, writing a batch's nodes, its tuples and the projection
 // columns that name them in one transaction, so a row and its node commit together or not at
@@ -202,7 +203,7 @@ func backfillBeforeAskNodesAt(ctx context.Context, database *store.Store, out io
 		return backfillBlocks(ctx, database, rule)
 	}
 	for _, write := range []func(context.Context, *store.Store) (KindBackfill, error){
-		blocks, backfillBlockRefs, backfillComments, backfillRuns, backfillRunFrames, backfillGoneRuns,
+		blocks, backfillBlockRefs, backfillComments, backfillRuns, backfillRunFrames, backfillGoneRuns, backfillTurns,
 		backfillEndedPreventions, backfillRoles, backfillSessions,
 	} {
 		done, err := write(ctx, database)

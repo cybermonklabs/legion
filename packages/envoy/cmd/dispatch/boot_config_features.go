@@ -65,6 +65,9 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 		// kept for one release: decisions-step
 		{"DISPATCH_TEST_HOLD_DECISIONS_STEP", &boot.HoldDecisionsStep},
 		{"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START", &boot.ArchitectureImportAtStart},
+		{"DISPATCH_TEST_AGENT_HOOKS", &boot.AgentHooks},
+		{"DISPATCH_TEST_KEEP_CLOSED_ROOMS", &boot.KeepClosedRooms},
+		{"DISPATCH_TEST_KEEP_REQUEST_MEGABYTES", &boot.KeepRequestMegabytes},
 		{"DISPATCH_TEST_CI_RECONCILE_AT_START", &boot.CIReconcileAtStart},
 	} {
 		if err := testHookBool(env, setting.name, boot.TestHooksEnabled, setting.target); err != nil {
@@ -185,7 +188,17 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 	if err != nil {
 		return bootConfig{}, err
 	}
+	boot.Decision, err = resolveDecisionModel(env)
+	if err != nil {
+		return bootConfig{}, err
+	}
+	boot.TrustFile = strings.TrimSpace(env.get("SSL_CERT_FILE"))
+	boot.RuntimeDir = strings.TrimSpace(env.get("XDG_RUNTIME_DIR"))
 	boot.Writing, err = resolveWritingSettings(env, boot.TestHooksEnabled, boot.Answerer)
+	if err != nil {
+		return bootConfig{}, err
+	}
+	boot.AgentUnavailable, err = resolveAgentAvailability(boot.Answerer, boot.Writing)
 	if err != nil {
 		return bootConfig{}, err
 	}

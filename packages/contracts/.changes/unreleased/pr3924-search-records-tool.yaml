@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  The `dispatch_list_search_records` spec lists the records of the searches Dispatch answered in a
+  window of at most 24 hours, through `GET /api/v1/search-records`, with each of its filters and
+  its page. It binds its route, so the `dispatch` command serves it as
+  `dispatch list-search-records`, and the command bar offers it.

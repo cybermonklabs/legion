@@ -143,7 +143,7 @@ func (s *server) resolveIDPrefixes(route apiRoute, handler http.HandlerFunc) htt
 		// the message routes already read. A route the decoder reads names the session it
 		// decoded (requestSession, R4); every other route reads it off the raw query, as it
 		// always did.
-		who := actor.Recorded()
+		who := actor
 		viewer := refs.Viewer{Human: human, Session: requestSession(r), Origins: s.deps.Origins}
 		if id != "" {
 			scope := refs.Scope{}

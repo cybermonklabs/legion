@@ -19,6 +19,14 @@ import (
 
 var deployProgram = regexp.MustCompile(`^[a-z0-9-]{1,64}$`)
 
+// deployAhead is how far past now a deploy's deployed_at may be, and deployAheadRefusal the words
+// a later one is refused in: by the route (createDeploy) and by the bar's rule for its call
+// (goingDeployProblem), which refuses one as the route does.
+const (
+	deployAhead        = 5 * time.Minute
+	deployAheadRefusal = "deployed_at must not be more than five minutes in the future"
+)
+
 // deployImageDigest is the shape of a deploy's image_digest: an OCI sha256 digest.
 var deployImageDigest = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 
@@ -168,8 +176,8 @@ func (s *server) recordDeploy(r *http.Request, actor model.Actor, input deployIn
 	if input.DeployedAt != nil {
 		deployedAt = input.DeployedAt.UTC()
 	}
-	if deployedAt.After(now.Add(5 * time.Minute)) {
-		return displaymodel.Deploy{}, false, errorf(apicode.DeployInput, "deployed_at must not be more than five minutes in the future")
+	if deployedAt.After(now.Add(deployAhead)) {
+		return displaymodel.Deploy{}, false, errorf(apicode.DeployInput, deployAheadRefusal)
 	}
 	held, readErr := delivery.RepositoryHoldsCommit(ctx, s.deps.GitHub, repo, input.Commit)
 	if readErr == nil && !held {

@@ -208,19 +208,29 @@ func hostOf(t *testing.T, raw string) string {
 	return parsed.Host
 }
 
-// A deployment's rate is its quota from DISPATCH_MODEL_DEPLOYMENT_QUOTAS, else the quota a
-// caller's setting states for it (the answerer's), else the largest ceiling any caller sets; a
-// deployment nothing sets a rate for is not paced.
-func TestADeploymentsRateIsItsQuotaElseTheStatedElseTheLargestCeiling(t *testing.T) {
+// A positive stated quota governs its exact key, ahead of a by-name quota and the largest
+// caller ceiling. Without any of those, the deployment is not paced.
+func TestADeploymentsRateIsItsStatedQuotaElseTheNamedElseTheLargestCeiling(t *testing.T) {
+	t.Parallel()
 	deployment := Deployment{Kind: "azure", Host: "models.example", Name: "chat"}
 	for name, row := range map[string]struct {
 		quotas map[string]int
 		shares []Share
 		want   rate.Limit
 	}{
-		"the quota": {
+		"the stated quota overrides the named quota": {
+			quotas: map[string]int{"chat": 3000},
+			shares: []Share{{TokensPerMinute: 6000, StatesQuota: true}, {TokensPerMinute: 12000}},
+			want:   100,
+		},
+		"the named quota without a stated quota": {
 			quotas: map[string]int{"chat": 6000},
-			shares: []Share{{TokensPerMinute: 9000, StatesQuota: true}, {TokensPerMinute: 12000}},
+			shares: []Share{{TokensPerMinute: 9000}, {TokensPerMinute: 12000}},
+			want:   100,
+		},
+		"a zero stated quota leaves the named quota": {
+			quotas: map[string]int{"chat": 6000},
+			shares: []Share{{StatesQuota: true}, {TokensPerMinute: 12000}},
 			want:   100,
 		},
 		"the stated quota, the answerer's": {
@@ -293,5 +303,94 @@ func TestWaitRefusesACallPastItsDeadlineAndGivesItsTokensBack(t *testing.T) {
 	}
 	if err := caller.Wait(t.Context(), 601); !errors.Is(err, ErrPastDeadline) {
 		t.Errorf("a call past a minute's quota: %v, want ErrPastDeadline", err)
+	}
+}
+
+func TestExternalReservationAppliesOnlyToTheExactDeployment(t *testing.T) {
+	t.Parallel()
+	c := newClock()
+	chat := Deployment{Kind: "azure", Host: "models.example", Name: "chat"}
+	cfg := c.config(map[string]int{"chat": 12_000})
+	cfg.ExternalReservations = map[Deployment]int{chat: 4500}
+	pacer := New(cfg)
+	answerer := pacer.Join(Share{Deployment: chat, TokensPerMinute: 6000, StatesQuota: true})
+	group := pacer.Join(Share{Deployment: chat, TokensPerMinute: 60_000})
+	if err := answerer.Wait(t.Context(), 1000); err != nil {
+		t.Fatal(err)
+	}
+	if err := group.Wait(t.Context(), 500); err != nil || c.slept != 0 {
+		t.Fatalf("the group's remainder: %v, held %s", err, c.slept)
+	}
+	if err := group.Wait(t.Context(), 25); err != nil || c.slept != time.Second {
+		t.Fatalf("the next 25 tokens: %v, held %s, want 1 s at the shared 1500/minute", err, c.slept)
+	}
+	if answerer.PerMinute() != 1500 || group.PerMinute() != 1500 {
+		t.Fatalf("caller ceilings widened the server reservation: %d and %d", answerer.PerMinute(), group.PerMinute())
+	}
+	for name, key := range map[string]Deployment{
+		"host": {Kind: chat.Kind, Host: "other.example", Name: chat.Name},
+		"kind": {Kind: "anthropic", Host: chat.Host, Name: chat.Name},
+		"name": {Kind: chat.Kind, Host: chat.Host, Name: "other"},
+	} {
+		c.slept = 0
+		want := 12_000
+		if name == "name" {
+			want = 24_000
+		}
+		caller := pacer.Join(Share{Deployment: key, TokensPerMinute: 24_000})
+		if err := caller.Wait(t.Context(), want); err != nil || c.slept != 0 || caller.PerMinute() != want {
+			t.Errorf("another %s lost its own quota: %v, held %s, rate %d, want %d", name, err, c.slept, caller.PerMinute(), want)
+		}
+	}
+}
+
+func TestExternalReservationKeepsNoQuotaUnlimitedAndSmallQuotasLimited(t *testing.T) {
+	for _, quota := range []int{0, 1, 2, 3} {
+		t.Run(fmt.Sprint(quota), func(t *testing.T) {
+			c := newClock()
+			key := Deployment{Name: "chat"}
+			cfg := c.config(nil)
+			cfg.ExternalReservations = map[Deployment]int{key: 3}
+			caller := New(cfg).Join(Share{Deployment: key, TokensPerMinute: quota, StatesQuota: true})
+			if quota == 0 {
+				if err := caller.Wait(t.Context(), 1_000_000); err != nil || c.slept != 0 || caller.PerMinute() != 0 {
+					t.Fatalf("no quota became limited: %v, held %s, rate %d", err, c.slept, caller.PerMinute())
+				}
+				return
+			}
+			if err := caller.Wait(t.Context(), 1); err != nil || c.slept != 0 {
+				t.Fatalf("first token: %v, held %s", err, c.slept)
+			}
+			if err := caller.Wait(t.Context(), 1); err != nil || c.slept != time.Minute || caller.PerMinute() != 1 {
+				t.Fatalf("positive share became unlimited: %v, held %s, rate %d", err, c.slept, caller.PerMinute())
+			}
+		})
+	}
+}
+
+func TestActualUsageDebtHoldsOtherCallersOfTheDeployment(t *testing.T) {
+	c := newClock()
+	cfg := c.config(map[string]int{"chat": 6000})
+	cfg.Sleep = func(_ context.Context, d time.Duration) error {
+		c.now = c.now.Add(d)
+		return nil
+	}
+	pacer := New(cfg)
+	key := Deployment{Name: "chat"}
+	one := pacer.Join(Share{Deployment: key, TokensPerMinute: 12_000})
+	other := pacer.Join(Share{Deployment: key, TokensPerMinute: 12_000})
+	if err := one.Wait(t.Context(), 1000); err != nil {
+		t.Fatal(err)
+	}
+	// This call spent 12,000 after drawing 1,000: all 11,000 debt, more than a minute's
+	// shared rate, must hold another caller too.
+	one.Owe(11_000)
+	if held, err := other.WaitHeld(t.Context(), 100); err != nil || held != 61*time.Second {
+		t.Fatalf("another caller after usage debt: %v, held %s, want 61 s", err, held)
+	}
+	var none *Caller
+	none.Owe(100_000)
+	if held, err := none.WaitHeld(t.Context(), 100_000); err != nil || held != 0 || none.PerMinute() != 0 {
+		t.Fatalf("nil Caller: %v, held %s, rate %d", err, held, none.PerMinute())
 	}
 }

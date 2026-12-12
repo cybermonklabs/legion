@@ -21,6 +21,8 @@ var tool_dispatch_read = dispatchToolEntry{
 			{Name: "history", Kind: ToolFieldBoolean, Description: "With ref naming one comment or issue message, list that post's history in place of the post itself, newest first: each body an edit or the delete replaced, with the actor that replaced it and the time. A post nobody edited or deleted lists nothing; a deleted post is marked deleted, and each of its entries gives its actor and time and no body. Name it with ref alone."},
 			{Name: "as_of", Kind: ToolFieldString, Description: "A past time in RFC 3339, such as 2026-11-10T12:00:00Z. The command reads Dispatch as it stood at that time. It leaves out the parts that keep no history: the reference graph (the node line, Referenced by and Links), an issue's References and Coverage, and whether a session runs. It reads a block from its document, ask, comment or message at that time. The first line, \"Left out at <time>:\", names each part that the command did not read and each field that Dispatch cannot give at that time. A token that carries a cut reads at its cut, and its cut replaces this time."},
 		},
-		Example: json.RawMessage("{\"issue\":\"DSP-1\"}"),
+		Example:    json.RawMessage("{\"issue\":\"DSP-1\"}"),
+		Validation: "Exactly one of issue and project is required; project alone lists its documents, and with artifact names one. message stands alone: it names the conversation, so name no issue, project, artifact, or ref with it. history reads each body an edit or the delete of one post replaced, so it needs a ref naming one comment or one issue message: message stands alone and names a whole conversation, which keeps no history of its own.",
+		Label:      ToolLabel{Kind: "read", Verb: "read", Present: "Reading {ref|an item}", Past: "Read {ref|an item}"},
 	},
 }

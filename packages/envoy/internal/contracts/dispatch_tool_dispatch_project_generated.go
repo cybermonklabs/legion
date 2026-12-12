@@ -16,5 +16,6 @@ var tool_dispatch_project = dispatchToolEntry{
 			{Name: "default_assignee", Kind: ToolFieldString, Description: "Email of the project's default assignee. An issue created with no assignee named can fall back to them; so does a question without an explicit recipient on an unassigned issue. They must have signed in to Dispatch. Left out, this falls to the person creating the project, else the person your credential acts for; a credential that acts for nobody must name it."},
 		},
 		Example: json.RawMessage("{\"key\":\"CORE\",\"name\":\"Core\"}"),
+		Label:   ToolLabel{Kind: "write", Verb: "save", Present: "Saving the project {key}", Past: "Saved the project {key}"},
 	},
 }

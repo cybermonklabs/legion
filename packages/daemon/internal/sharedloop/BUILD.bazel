@@ -1,0 +1,7 @@
+load("//bazel/go:defs.bzl", "go_test")
+
+go_test(
+    name = "sharedloop_test",
+    srcs = ["sharedloop_test.go"],
+    deps = ["//packages/envoy/agentloop"],
+)

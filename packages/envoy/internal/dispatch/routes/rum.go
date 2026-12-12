@@ -11,11 +11,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 const (
-	rumForwardPath = "/api/v2/rum/forward"
+	rumForwardPath = api.RUMForwardPath
 	rumIntakePath  = "/api/v2/rum"
 
 	// The uncompressed SDK batch (browser-core/src/transport/{batch,flushController}.ts)

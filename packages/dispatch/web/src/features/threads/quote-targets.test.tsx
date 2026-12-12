@@ -264,6 +264,7 @@ function LiveViews(): ReactNode {
       onCollapsedChange={() => {}}
       onSheetClose={() => {}}
       onWidthChange={() => {}}
+      railCovered={false}
       sheetOpen={false}
       width={240}
       workspace={workspace}

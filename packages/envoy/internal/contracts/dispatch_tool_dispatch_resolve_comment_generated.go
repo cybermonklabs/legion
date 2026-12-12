@@ -14,5 +14,6 @@ var tool_dispatch_resolve_comment = dispatchToolEntry{
 			{Name: "comment", Kind: ToolFieldString, Required: true, Description: "Comment id (uuid), or a dispatch://KEY/comment/<id> or dispatch://PROJECT/artifact/<slug>/comment/<id> reference; a reference accepts an 8+ character id prefix that is unique on its owner."},
 		},
 		Example: json.RawMessage("{\"comment\":\"01234567-0000-4000-8000-000000000001\"}"),
+		Label:   ToolLabel{Kind: "write", Verb: "resolve", Present: "Resolving the comment {comment}", Past: "Resolved the comment {comment}"},
 	},
 }

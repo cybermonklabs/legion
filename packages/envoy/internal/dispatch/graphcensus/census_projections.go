@@ -10,15 +10,16 @@ import (
 )
 
 // The kinds the census holds the store to. The first three are the kinds a table projects, each
-// with that table; the two after them are the runs of the command bar and their frames, which
-// going_requests and going_events project; the four after those are the people and the agents,
+// with that table; the three after them are the short answers of the command bar and their
+// frames, which going_requests and going_events project, and the turns of History conversations,
+// which going_runs projects; the four after those are the people and the agents,
 // which no table projects; the eight after those are the ties of decisions, readings and asks
 // that block_refs, document_blocks, asks and ask_followers project; the six after those are the
 // same ties as graph_edges answers them (edgeProjection), each one that view answers; and the last
 // six are the visibility and the state of each run, lens, finding, risk, constraint and lens kind,
 // held to the store's own record of them (baseAttributeCensus).
 //
-// Each of the first five holds a row to the tuples that answer it as well as to its node row.
+// Each of the first six holds a row to the tuples that answer it as well as to its node row.
 // A row that names its node is answered from the tuples by graph_edges, refs.Edges and
 // refs.BacklinkCounts (migration 20261109215947), so a link whose tuple is missing or retracted
 // is gone from every read while the node row still stands, and a census of the node rows alone
@@ -52,6 +53,17 @@ import (
 // project, which presentNodes reads past, so it is no difference either way. The node's source is
 // the table that projects it, going_requests, which no column of the row holds: the row side
 // states it as that constant, beside the columns the node's other attributes are held to.
+//
+// A turn of a History conversation is an interaction node too, of the source going_runs
+// (graphstore.AgentInteractionFacts), one per going_runs row, and the turn kind
+// (turnKind) holds each such row to its node: its author, the person the row's author_login names
+// (graphstore.AgentRunAuthor), its project, its created_at, its source and its conversation, and
+// its authored_by; and holds the node to holding none of the turn's words, no ends_at and no frame,
+// on its row or in any tuple of it, which stay in going_runs and the tables under it. The two kinds
+// part the interaction nodes by their source column: the interaction kind reads every one whose
+// source is not going_runs, and the turn kind every one whose source is, so a node whose source is
+// wrong is a difference of both. A turn whose rows the seven-day sweep deleted is a node it stated
+// gone in the same transaction (api's sweepGoingConversation), which presentNodes reads past.
 var projections = []projection{{
 	name:     graphstore.KindComment,
 	nodeKind: graphstore.KindComment,
@@ -159,8 +171,8 @@ var projections = []projection{{
 	table:    "going_requests",
 	note: "one node per row; the digest is the row's author, project, words, created_at and ends_at, the source" +
 		" going_requests and the author graphstore.AuthorOf reads off it, against the node's made_by, project, words," +
-		" made_at, ends_at and source and the authored_by tuple it states now; a run whose row is gone is a gone node," +
-		" no difference",
+		" made_at, ends_at and source and the authored_by tuple it states now, of every interaction node whose source" +
+		" is not going_runs, a turn's (interaction_turn); a run whose row is gone is a gone node, no difference",
 	rows: `
 		select 'interaction ' || r.id::text, '` + graphstore.KindInteraction + `', r.id::text,
 		       md5(r.author::text || '|' || r.project || '|' || r.words || '|' || r.created_at::text
@@ -174,7 +186,8 @@ var projections = []projection{{
 		                 || '|' || coalesce((n.attributes->>'` + graphstore.AttributeEndsAt + `')::timestamptz::text, '')
 		                 || '|' || coalesce(n.attributes->>'` + graphstore.AttributeSource + `', '')
 		                 || '|' || ` + currentLinks(graphstore.KindInteraction, kindIn("t.kind", runLinkKinds)) + `)
-		from graph_nodes n where n.kind = '` + graphstore.KindInteraction + `'`,
+		from graph_nodes n where n.kind = '` + graphstore.KindInteraction + `'
+		  and n.attributes->>'` + graphstore.AttributeSource + `' is distinct from '` + graphstore.InteractionSourceAgentRun + `'`,
 	mayBeEmpty: true,
 }, {
 	name:     graphstore.AttributeFrame,
@@ -210,19 +223,51 @@ var projections = []projection{{
 				) framed
 			) as frames
 			from graph_nodes n where n.kind = '` + graphstore.KindInteraction + `'
+			  and n.attributes->>'` + graphstore.AttributeSource + `' is distinct from '` + graphstore.InteractionSourceAgentRun + `'
 		) held
 		where held.frames is not null`,
 	mayBeEmpty: true,
 }, {
+	name:     turnKind,
+	nodeKind: graphstore.KindInteraction,
+	table:    "going_runs",
+	note: "one node per going_runs row, a turn of a History conversation; the digest is the person" +
+		" the row's author_login names (graphstore.AgentRunAuthor), the project of its page, its created_at, the source" +
+		" going_runs, its conversation coalesce(conversation_id, id) and its authored_by to that person, against the" +
+		" node's made_by, project and made_at, its source and its conversation each as its column and its newest value" +
+		" tuple hold it, the authored_by it states now, and every words, ends_at or frame its column or any tuple of it" +
+		" holds, which a turn holds none of, of every interaction node whose source is going_runs; a turn whose rows the" +
+		" sweep deleted is a gone node, no difference",
+	rows: `
+		select '` + turnKind + ` ' || r.id::text, '` + graphstore.KindInteraction + `', r.id::text,
+		       md5(` + turnAuthorSQL("r.author_login") + `::text || '|' || coalesce(r.context->>'project', '')
+		           || '|' || r.created_at::text
+		           || '|' || '` + graphstore.InteractionSourceAgentRun + `' || '|' || '` + graphstore.InteractionSourceAgentRun + `'
+		           || '|' || coalesce(r.conversation_id, r.id)::text || '|' || coalesce(r.conversation_id, r.id)::text
+		           || '|' || '' || '|' || ` + statedLinks(authoredLink(turnAuthorSQL("r.author_login"))) + `)
+		from going_runs r`,
+	nodes: `
+		select n.id, md5(n.made_by::text || '|' || coalesce(n.project_key, '')
+		                 || '|' || n.made_at::text
+		                 || '|' || coalesce(n.attributes->>'` + graphstore.AttributeSource + `', '')
+		                 || '|' || coalesce(` + newestInteractionValue(graphstore.AttributeSource) + `, '')
+		                 || '|' || coalesce(n.attributes->>'` + graphstore.AttributeConversation + `', '')
+		                 || '|' || coalesce(` + newestInteractionValue(graphstore.AttributeConversation) + `, '')
+		                 || '|' || ` + turnLeaks + `
+		                 || '|' || ` + currentLinks(graphstore.KindInteraction, kindIn("t.kind", runLinkKinds)) + `)
+		from graph_nodes n where n.kind = '` + graphstore.KindInteraction + `'
+		  and n.attributes->>'` + graphstore.AttributeSource + `' = '` + graphstore.InteractionSourceAgentRun + `'`,
+	mayBeEmpty: true,
+}, {
 	name:     graphstore.KindPerson,
 	nodeKind: graphstore.KindPerson,
-	table: "comments.author, going_requests.author, asks.author, asks.answer, block_refs.decided_by," +
+	table: "comments.author, going_requests.author, going_runs.author_login, asks.author, asks.answer, block_refs.decided_by," +
 		" graph_tuples.kept_by, events.payload, graph_nodes.made_by",
 	note: "no table projects a person, so the row side is the people the projected tables name as authors," +
 		" the owner of each session the server proved that wrote one, the person each ask's answer names and each" +
 		" answer the store took ever named, who wrote each decision and reading and their proved owners, each" +
-		" person a decision's Keep ever named, the author of each run, and the author of each lens, finding, risk" +
-		" and constraint, and of each run whose row is gone, that states its authored_by",
+		" person a decision's Keep ever named, the author of each run and of each turn, and the author of each lens," +
+		" finding, risk and constraint, and of each run or turn whose row is gone, that states its authored_by",
 	names:    `select p.login from (` + commentPeople(censusAuthors) + `) p`,
 	authored: true,
 	rows: `
@@ -566,4 +611,32 @@ func currentLinks(fromKind, kinds string) string {
 		`t.from_kind = '`+fromKind+`' and t.from_id = n.id
 		  and t.to_kind <> '`+graphstore.KindValue+`' and `+kinds) + `
 	 ) held where held.asserted)`
+}
+
+// turnHoldsNone are the attributes of an interaction a turn holds none of: the person's words,
+// the moment a short answer ends and each frame of a stream (graphstore.AgentInteractionFacts).
+var turnHoldsNone = []string{graphstore.AttributeWords, graphstore.AttributeEndsAt, graphstore.AttributeFrame}
+
+// turnLeaks is, of the interaction node n, every attribute of turnHoldsNone that its row's
+// attributes carry or that any tuple out of it ever stated, asserted or retracted since, each once,
+// in order and joined by commas, and the empty string for a node that holds none of them: what a
+// turn's node holds of its words, its deadline or its frames, which the turn kind's row side states
+// as nothing. A tuple is history, so a value stated once and retracted since is still held.
+var turnLeaks = `(select coalesce(string_agg(leaked.name, ',' order by leaked.name), '')
+	 from (
+		select carried.name from jsonb_object_keys(n.attributes) carried (name)
+		where ` + kindIn("carried.name", turnHoldsNone) + `
+		union
+		select t.kind from graph_tuples t
+		where t.from_kind = '` + graphstore.KindInteraction + `' and t.from_id = n.id and ` + kindIn("t.kind", turnHoldsNone) + `
+	 ) leaked (name))`
+
+// newestInteractionValue is the value the newest tuple of attribute out of the interaction node n
+// states, as graphstore.CurrentValue reads one: null where that tuple retracts it, and where no
+// tuple of it was stated.
+func newestInteractionValue(attribute string) string {
+	return `(select case when v.asserted then v.to_id end from graph_tuples v
+		where v.from_kind = '` + graphstore.KindInteraction + `' and v.from_id = n.id and v.kind = '` + attribute + `'
+		  and v.to_kind = '` + graphstore.KindValue + `'
+		order by v.seq desc limit 1)`
 }

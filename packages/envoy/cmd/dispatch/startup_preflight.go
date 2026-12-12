@@ -4,10 +4,13 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"math"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"syscall"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
@@ -21,10 +24,14 @@ func prepareStartup() (prepared *startupState) {
 	if len(os.Args) > 1 {
 		os.Exit(runSubcommand(context.Background(), os.Args[1:], env, os.Stdout, os.Stderr))
 	}
+	started := time.Now()
 	boot, err := resolveBootConfig(env)
 	if err != nil {
 		slog.Error("dispatch: resolve boot config", "error", err)
 		os.Exit(1)
+	}
+	for _, warning := range boot.chatQuotaWarnings() {
+		slog.Warn(warning)
 	}
 	// Dispatch's Google Cloud identity at the listener needs a metadata server, decided once here:
 	// a machine with none refuses to start, naming the setting, and a metadata server that does
@@ -42,6 +49,35 @@ func prepareStartup() (prepared *startupState) {
 	if boot.ProcessHeartbeat > 0 {
 		processes.HeartbeatInterval = boot.ProcessHeartbeat
 		processes.LiveWindow = 3 * boot.ProcessHeartbeat
+	}
+	// The memory of the command bar's agent process and the server's own beside it, from the
+	// container's memory limit (agentLimits), before anything sizes itself by the server's limit:
+	// the document read cache takes a sixteenth of it. A GOMEMLIMIT the environment set is the
+	// server's limit as it stands.
+	containerLimit, err := containerMemoryLimit()
+	if err != nil {
+		slog.Warn("dispatch: read the container's memory limit; the agent's limits are those of no limit", "error", err)
+	}
+	limits := agentLimits(containerLimit)
+	if boot.AgentCeiling > 0 {
+		limits.Ceiling = boot.AgentCeiling
+	}
+	if boot.AgentSlots > 0 {
+		limits.Slots = boot.AgentSlots
+	}
+	if boot.AgentLimit > 0 {
+		limits.AgentLimit = boot.AgentLimit
+	}
+	if limits.ServerLimit > 0 && debug.SetMemoryLimit(-1) == math.MaxInt64 {
+		debug.SetMemoryLimit(limits.ServerLimit)
+	}
+	slog.Info("dispatch: memory limits", "container", containerLimit, "server", debug.SetMemoryLimit(-1),
+		"agent_ceiling", limits.Ceiling, "agent_gomemlimit", limits.AgentLimit, "agent_slots", limits.Slots)
+
+	// A test's server holds its heap near its peak before its agent starts beside it
+	// (DISPATCH_TEST_SERVER_HEAP).
+	if boot.ServerHeap > 0 {
+		holdServerHeap(boot.ServerHeap)
 	}
 
 	envoyConfig, err := loadEnvoyConfig(env, config.LoadOptions{})
@@ -112,6 +148,8 @@ func prepareStartup() (prepared *startupState) {
 		appCfg:      appCfg,
 		ctx:         ctx,
 		cancel:      cancel,
+		started:     started,
+		limits:      limits,
 	}
 }
 

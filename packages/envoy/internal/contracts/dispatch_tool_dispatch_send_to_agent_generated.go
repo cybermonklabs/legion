@@ -17,5 +17,6 @@ var tool_dispatch_send_to_agent = dispatchToolEntry{
 			{Name: "in_reply_to", Kind: ToolFieldString, Description: "Optional id of a message in this same session-to-session conversation, threading this message under it; without it the message starts a conversation of its own."},
 		},
 		Example: json.RawMessage("{\"session\":\"01234567-0000-4000-8000-000000000001\",\"body\":\"DSP-1: the rota is nowhere written down. Please write it up.\",\"delivery\":\"aside\"}"),
+		Label:   ToolLabel{Kind: "write", Verb: "send", Present: "Sending a message to the agent session {session}", Past: "Sent a message to the agent session {session}"},
 	},
 }

@@ -111,6 +111,12 @@
         }
       ]
     },
+    "route": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "spec": {
       "type": [
         "null",

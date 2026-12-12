@@ -100,9 +100,9 @@ type reasoningCaller struct {
 	proving, recorded model.Actor
 }
 
-// reader is the actor the caller reads the store as, which every read of an end a write names
-// binds the visibility predicate for, as GET /api/v1/references reads as the caller.
-func (c reasoningCaller) reader() model.Actor { return c.proving.Recorded() }
+// reader retains the caller's request credential and viewer for the visibility predicate of
+// every end the write names. The separately recorded actor is used only for stored facts.
+func (c reasoningCaller) reader() model.Actor { return c.proving }
 
 // reasoningCallerOf resolves the caller of a reasoning write, answering the refusal itself and
 // false where it does not resolve: a caller with no credential is 401, and a bearer that names

@@ -1,0 +1,27 @@
+{
+  "properties": {
+    "kind": {
+      "enum": [
+        "reverse",
+        "write_back",
+        "close_created",
+        "not_undone"
+      ],
+      "type": "string"
+    },
+    "routes": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "kind",
+    "routes"
+  ],
+  "type": "object"
+}

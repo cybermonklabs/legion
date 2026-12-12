@@ -169,6 +169,7 @@ func (state *startupState) serve() {
 	appCfg, sweeper, reconciler := state.appCfg, state.sweeper, state.reconciler
 	gitHubReadCopy, reconcile := state.gitHubReadCopy, state.reconcile
 	decisionStep := state.decisionStep
+	started, limits := state.started, state.limits
 	// /healthz names each GitHub read this process runs, from the copy of the record
 	// startGitHubLoops keeps. A loop this process did not start, for want of NATS or of the App's
 	// private key, is a read it does not run.
@@ -185,6 +186,8 @@ func (state *startupState) serve() {
 		// kept for one release: decisions-step
 		decisionStep,
 		issuers{signIn: signIn, serviceTokens: serviceTokens}, reads)
+	// A test's server leaks on purpose where its boot asks it to (plantLeaks).
+	handler = plantLeaks(handler, boot, database)
 	server := newHTTPServer(handler, time.Now)
 	// The server serves on the socket it inherited (DISPATCH_LISTEN_FD) or binds its address, and
 	// does either before serving, so a socket it cannot serve on or an address it cannot take ends
@@ -218,6 +221,7 @@ func (state *startupState) serve() {
 		SchemaCreatable:  pmdoc.SchemaCreatable(),
 		EmbedderIdentity: embedderIdentity,
 		FileStore:        fileStore != nil,
+		GoingRunShape:    background.GoingRunShape,
 	}, registryPruneLeases, announcer)
 	if err != nil {
 		// A deploy that stops this process while the registration waits for a refusing peer's
@@ -258,6 +262,29 @@ func (state *startupState) serve() {
 	// The registry admitted this process, so it serves: the keyword fill and the coverage counts
 	// loop, whose goroutines prepareServer started, begin.
 	close(serving)
+	// The command bar's agent process makes every read and write of its runs as a call to this
+	// server over a Unix socket only this process's user can open (api.AgentListener). A socket
+	// this process cannot make leaves the runs waiting for one that can, and Dispatch serves on.
+	// The agent is this binary's own `agent` subcommand, which agentSupervisor starts from the file
+	// this process runs (agentExecutable), with an environment of the chat model's settings alone,
+	// and starts again after each exit.
+	var agent agentShutdown
+	var supervisor *agentSupervisor
+	if boot.AgentUnavailable == "" {
+		if listening, err := background.ListenAgent(boot.RuntimeDir); err != nil {
+			slog.Warn("dispatch: listen for the command bar's agent; its runs wait for a server process that does", "error", err)
+		} else if executable, err := agentExecutable(); err != nil {
+			slog.Error("dispatch: find this binary to start the agent process from; its runs wait for a server process that does", "error", err)
+			agent = listening
+		} else {
+			env := agentEnvironment(boot.Answerer, listening.Path(), limits, boot.TrustFile,
+				agentTestHooks{Loop: boot.AgentHooks, GrowAfter: boot.AgentGrowAfter, Procs: boot.AgentProcs, Now: boot.AgentNow})
+			supervisor = startAgentSupervisor(listening, []string{executable, "agent"}, env, limits)
+			agent = supervisor
+		}
+	}
+	registerProcessMetrics(met, processFigures{started: started, readCacheBytes: documentService.ReadCacheBytes,
+		listAnswerBytes: background.ListAnswerBytes, runs: background.GoingRunCounts, agent: supervisor})
 	// The importer's flights outlive the ticker's context, so they are closed inside the
 	// background wait: shutdown runs it before waitUntilIdle and pool.Close, and a sync still
 	// fetching then would write into a closing pool. The keyword fill is waited for here too, so
@@ -273,7 +300,7 @@ func (state *startupState) serve() {
 	}
 	httpDrain := cmp.Or(boot.HTTPDrain, httpDrainBeforeDocuments)
 	exitDeadline, err := serveUntilStopped(ctx, cancel, server, listener, documentService, database.Pool, background.ArmExit, waitBackground, waitIntakes,
-		deregisterAfterDrain(registration), registration.Lost(), outboxStopped, httpDrain, shutdownProbes(boot.ShutdownProbe))
+		deregisterAfterDrain(registration), registration.Lost(), outboxStopped, httpDrain, agent, shutdownProbes(boot.ShutdownProbe))
 	state.exitDeadline = exitDeadline
 	if err != nil {
 		slog.Error("dispatch: serve", "error", err)

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"net/url"
 	"strconv"
@@ -34,6 +35,7 @@ func resolveBootTestSettings(env settingValues, boot bootConfig) (bootConfig, er
 		{"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL", &boot.DeliveryReconcileInterval},
 		{"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL", &boot.MaintenanceSweepInterval},
 		{"DISPATCH_TEST_PROCESS_HEARTBEAT", &boot.ProcessHeartbeat},
+		{"DISPATCH_TEST_AGENT_GROW_AFTER", &boot.AgentGrowAfter},
 		{"DISPATCH_TEST_COVERAGE_FILL_TIMEOUT", &boot.CoverageFillTimeout},
 		{"DISPATCH_TEST_COVERAGE_FILL_BACKOFF", &boot.CoverageFillBackoff},
 		{"DISPATCH_TEST_COVERAGE_STATEMENT_TIMEOUT", &boot.CoverageStatementTimeout},
@@ -93,6 +95,38 @@ func resolveBootTestSettings(env settingValues, boot bootConfig) (bootConfig, er
 		return bootConfig{}, fmt.Errorf("DISPATCH_TEST_SEARCH_FILL_RELEASE_TIMEOUT=%q (expected at most %s, a deployment's release: the keyword fill's hold renewal interval, which bounds every release whatever the setting)",
 			strings.TrimSpace(env.get("DISPATCH_TEST_SEARCH_FILL_RELEASE_TIMEOUT")), textversions.MaxReleaseTimeout)
 	}
+	if err := testHookBytes(env, "DISPATCH_TEST_AGENT_CEILING", boot.TestHooksEnabled, &boot.AgentCeiling); err != nil {
+		return bootConfig{}, err
+	}
+	if err := testHookBytes(env, "DISPATCH_TEST_AGENT_GOMEMLIMIT", boot.TestHooksEnabled, &boot.AgentLimit); err != nil {
+		return bootConfig{}, err
+	}
+	if err := testHookBytes(env, "DISPATCH_TEST_SERVER_HEAP", boot.TestHooksEnabled, &boot.ServerHeap); err != nil {
+		return bootConfig{}, err
+	}
+	if err := testHookTime(env, "DISPATCH_TEST_AGENT_NOW", boot.TestHooksEnabled, &boot.AgentNow); err != nil {
+		return bootConfig{}, err
+	}
+	var err error
+	if boot.AgentCallHook, err = agentCallHook(env, boot.TestHooksEnabled); err != nil {
+		return bootConfig{}, err
+	}
+	if raw := strings.TrimSpace(env.get("DISPATCH_TEST_AGENT_SLOTS")); raw != "" {
+		if !boot.TestHooksEnabled {
+			return bootConfig{}, errors.New("DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_AGENT_SLOTS")
+		}
+		if boot.AgentSlots, err = strconv.Atoi(raw); err != nil || boot.AgentSlots <= 0 || boot.AgentSlots > 64 {
+			return bootConfig{}, fmt.Errorf("DISPATCH_TEST_AGENT_SLOTS=%q (expected a whole number of runs from 1 to 64)", raw)
+		}
+	}
+	if raw := strings.TrimSpace(env.get("DISPATCH_TEST_AGENT_PROCS")); raw != "" {
+		if !boot.TestHooksEnabled {
+			return bootConfig{}, errors.New("DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_AGENT_PROCS")
+		}
+		if boot.AgentProcs, err = strconv.Atoi(raw); err != nil || boot.AgentProcs <= 0 || boot.AgentProcs > agentMaxProcs {
+			return bootConfig{}, fmt.Errorf("DISPATCH_TEST_AGENT_PROCS=%q (expected a whole number of CPUs from 1 to %d)", raw, agentMaxProcs)
+		}
+	}
 	if boot.RateReadingBeforeReset > githubrate.LastMinute {
 		return bootConfig{}, fmt.Errorf("DISPATCH_TEST_RATE_READING_BEFORE_RESET=%q (expected at most %s, the last-minute reading window)",
 			strings.TrimSpace(env.get("DISPATCH_TEST_RATE_READING_BEFORE_RESET")), githubrate.LastMinute)
@@ -128,6 +162,44 @@ func testHookDuration(env settingValues, name string, testHooksEnabled bool, tar
 	value, err := time.ParseDuration(raw)
 	if err != nil || value <= 0 {
 		return fmt.Errorf("%s=%q (expected a positive Go duration)", name, raw)
+	}
+	*target = value
+	return nil
+}
+
+// testHookBytes reads the test-only count of bytes setting name into target, leaving target as it
+// is when the setting is unset. Such a setting is refused without DISPATCH_TEST_HOOKS=1, and so is
+// any value that is not a positive whole number.
+func testHookBytes(env settingValues, name string, testHooksEnabled bool, target *int64) error {
+	raw := strings.TrimSpace(env.get(name))
+	if raw == "" {
+		return nil
+	}
+	if !testHooksEnabled {
+		return fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with %s", name)
+	}
+	value, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || value <= 0 {
+		return fmt.Errorf("%s=%q (expected a positive whole number of bytes)", name, raw)
+	}
+	*target = value
+	return nil
+}
+
+// testHookTime reads the test-only time setting name, an RFC 3339 time, into target, leaving
+// target as it is when the setting is unset. Such a setting is refused without
+// DISPATCH_TEST_HOOKS=1, and so is any value that is not an RFC 3339 time.
+func testHookTime(env settingValues, name string, testHooksEnabled bool, target *time.Time) error {
+	raw := strings.TrimSpace(env.get(name))
+	if raw == "" {
+		return nil
+	}
+	if !testHooksEnabled {
+		return fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with %s", name)
+	}
+	value, err := time.Parse(time.RFC3339, raw)
+	if err != nil {
+		return fmt.Errorf("%s=%q (expected an RFC 3339 time, such as 2026-11-18T12:00:00Z)", name, raw)
 	}
 	*target = value
 	return nil
@@ -188,6 +260,26 @@ func testHookBool(env settingValues, name string, testHooksEnabled bool, target 
 	}
 	*target = raw == "1"
 	return nil
+}
+
+// agentCallHook reads DISPATCH_TEST_AGENT_CALL_HOOK, a route every call of which the server runs
+// for its agent panics in ("panic METHOD /path") or is held in ("hold DURATION METHOD /path"):
+// the zero hook where unset. It is refused without DISPATCH_TEST_HOOKS=1, and so is a value of
+// neither form.
+func agentCallHook(env settingValues, testHooksEnabled bool) (api.AgentCallHook, error) {
+	const name = "DISPATCH_TEST_AGENT_CALL_HOOK"
+	raw := strings.TrimSpace(env.get(name))
+	if raw == "" {
+		return api.AgentCallHook{}, nil
+	}
+	if !testHooksEnabled {
+		return api.AgentCallHook{}, fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with %s", name)
+	}
+	hook, err := api.ParseAgentCallHook(raw)
+	if err != nil {
+		return api.AgentCallHook{}, fmt.Errorf("%s=%q (%v)", name, raw, err)
+	}
+	return hook, nil
 }
 
 // testHookCount reads the test-only count setting name into target, leaving target as it is when

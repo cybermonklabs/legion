@@ -1603,7 +1603,7 @@ func TestACopyBetweenTwoProjectDocumentsMovesItsTag(t *testing.T) {
 	if len(bobMapBefore.Questions) != 1 || bobMapBefore.Questions[0].Ask != askA {
 		t.Fatalf("bob before reservation should see copy of askA, got %+v", bobMapBefore)
 	}
-	bobAAD := srv.served.questionMapAAD(false, "artifact", docB.ID, model.Actor{Kind: "user", ID: "bob"})
+	bobAAD := srv.served.questionMapAAD(false, "artifact", docB.ID, model.Actor{Kind: "user", ID: "bob", Credential: personCredential})
 	opened, err := srv.seal.open(bobAAD, bobTagB)
 	if err != nil {
 		t.Fatalf("open B's tag: %v", err)
@@ -1751,7 +1751,7 @@ func TestAMapOfManyCopiesTakesATag(t *testing.T) {
 	if len(body.Questions) != numCopies {
 		t.Fatalf("17 copies map returned %d questions, want %d", len(body.Questions), numCopies)
 	}
-	aad := srv.served.questionMapAAD(false, "artifact", copyDoc, model.Actor{Kind: "user", ID: "alice"})
+	aad := srv.served.questionMapAAD(false, "artifact", copyDoc, model.Actor{Kind: "user", ID: "alice", Credential: personCredential})
 	opened, err := srv.seal.open(aad, tag)
 	if err != nil {
 		t.Fatalf("open 17-copy tag: %v", err)

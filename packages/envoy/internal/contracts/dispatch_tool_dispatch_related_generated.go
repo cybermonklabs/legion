@@ -17,6 +17,8 @@ var tool_dispatch_related = dispatchToolEntry{
 			{Name: "exclude_issues", Kind: ToolFieldArray, Description: "Optional issue keys in the project whose own items are left out of the results; at most 50.", Item: &ToolField{Kind: ToolFieldString, Required: true}},
 			{Name: "keywords_only", Kind: ToolFieldBoolean, Description: "Search by keywords only, skipping meaning search."},
 		},
-		Example: json.RawMessage("{\"project\":\"CORE\",\"title\":\"Retry failed webhook deliveries\"}"),
+		Example:    json.RawMessage("{\"project\":\"CORE\",\"title\":\"Retry failed webhook deliveries\"}"),
+		Validation: "project is not a project key: an uppercase letter, then 1 to 9 uppercase letters or digits, such as CORE",
+		Label:      ToolLabel{Kind: "search", Verb: "search", Present: "Searching {project} for related work", Past: "Searched {project} for related work", Count: "related item"},
 	},
 }

@@ -476,6 +476,31 @@ func windowItemUUIDOf(alias string) string {
 // store keys it by: `<ref_key>#<block>` for a document's block, `<kind>/<uuid>#<block>` for an
 // item's (refs.ParseItemBlockNode). None of those is a finding of a lens, or any other standing
 // kind, so the predicate binds no staleness test (refs.NodeKinds).
+//
+// The page selects each headline and the 4,000-character excerpt it was read from. When the
+// excerpt contains the headline, cut_start and cut_end say whether the excerpt itself was cut
+// out of a longer text. SearchSnippet widens the headline back to its source constructs and
+// checks for words before and after the widened range. Its tree alone carries the two flags;
+// the dashboard uses them to draw ellipses.
+//
+// A headline need not be verbatim: ts_headline writes a space for an HTML tag (for example the
+// `<string>` of `Array<string>`). Where the headline cannot be found in the excerpt, or no
+// sentinel pair is free for it, so that scanSearchRows reads the headline alone, we instead find
+// it in the excerpt as ts_headline prints all of it. A query that matches no word makes
+// ts_headline print the first MinWords words, here every token. The second pass costs as much
+// as the first, so the planner gates it on located.at = 0 or a pair that is not free. An end is
+// cut if the excerpt was itself cut there or a letter or digit stands past the located window;
+// punctuation alone does not count. If neither search locates the headline, both ends are
+// treated as cut. Counting whitespace-delimited runs in the headline cannot tell us where it is
+// cut: ts_headline counts parser tokens, and a URL or directive can consume many tokens without a
+// space.
+//
+// Every lateral from the text's on ends in `offset 0`, or in the sentinel pair's `limit 1`, which
+// keeps the planner from pulling it up into the select. A pulled-up subquery's column is its
+// expression written out again wherever the column is read, so the text's subselect, the excerpt
+// and the headline would each run once per reference rather than once per row: measured, the
+// headline's lateral pulled up ran ts_headline three times a row, and the text's ran a document's
+// subselect at each of its references.
 func searchPageAndTailSQL(legsSource string, seen int) string {
 	return searchPageAndTailReading(legsSource, searchPresentTexts, "", seen)
 }
@@ -498,30 +523,35 @@ var searchPresentTexts = `  -- Mirrors the kind arms in kinds above (issue/docum
       when 'ask' then (select ` + askSearchTextOf("k") + ` from asks k where k.id = r.id::uuid)
       when 'message' then (select m.body from messages m where m.id = r.id::uuid)
     end as text
+    offset 0
   ) txt on true
 `
 
 // searchHeadlineSelectSQL and searchSentinelLateralSQL give each hit of the page the pair of
 // private-use characters its headline is cut and read with, selected beside the headline and
-// src.text for scanSearchRows: the first of eight pairs, U+E000 and U+E001 to U+E00E and U+E00F,
-// of which src.text, the text ts_headline reads, holds neither character (is_free), so no
-// character of that text is read as a match. Where src.text holds a character of every pair, or
-// is null, the pair is the first and is_free is false, and scanSearchRows reads the headline
-// alone.
+// excerpt.text for scanSearchRows: the first of eight pairs, U+E000 and U+E001 to U+E00E and
+// U+E00F, of which excerpt.text, the text ts_headline reads, holds neither character (is_free), so
+// no character of that text is read as a match. Where excerpt.text holds a character of every
+// pair, or is null, the pair is the first and is_free is false, and scanSearchRows reads the
+// headline alone. searchSentinelLateralSQL cuts the headline (hl) with the pair it chose.
 const (
-	searchHeadlineSelectSQL = `ts_headline('english', src.text, q.tsq,
-         'StartSel=' || sel.start_sel || ', StopSel=' || sel.stop_sel || ', ' || $5) as headline,
-       src.text, sel.start_sel, sel.stop_sel, sel.is_free`
-	searchSentinelLateralSQL = `  -- The pair of private-use characters the headline is cut and read with (searchHeadlineSelectSQL).
+	searchHeadlineSelectSQL  = `hl.headline, excerpt.text, sel.start_sel, sel.stop_sel, sel.is_free`
+	searchSentinelLateralSQL = `  -- The pair of private-use characters the headline is cut and read with (searchHeadlineSelectSQL),
+  -- and the headline cut with it.
   left join lateral (
     select p.start_sel, p.stop_sel,
-           coalesce(strpos(src.text, p.start_sel) = 0 and strpos(src.text, p.stop_sel) = 0, false) as is_free
+           coalesce(strpos(excerpt.text, p.start_sel) = 0 and strpos(excerpt.text, p.stop_sel) = 0, false) as is_free
       from (values (1, U&'\E000', U&'\E001'), (2, U&'\E002', U&'\E003'), (3, U&'\E004', U&'\E005'),
                    (4, U&'\E006', U&'\E007'), (5, U&'\E008', U&'\E009'), (6, U&'\E00A', U&'\E00B'),
                    (7, U&'\E00C', U&'\E00D'), (8, U&'\E00E', U&'\E00F')) as p(ord, start_sel, stop_sel)
      order by is_free desc, p.ord
      limit 1
   ) sel on true
+  left join lateral (
+    select ts_headline('english', excerpt.text, q.tsq,
+             'StartSel=' || sel.start_sel || ', StopSel=' || sel.stop_sel || ', ' || $5) as headline
+    offset 0
+  ) hl on true
 `
 )
 
@@ -551,19 +581,42 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
        r.issue_key, r.issue_title, r.issue_status,
        r.owner_project, r.owner_slug, r.owner_artifact_id::text, r.owner_name,
        ar.slug, ar.name, coalesce(ar.is_primary, false), r.id, r.block_id, hit.block_id, r.score::float8,
-       %[6]s, t.capped
+       %[6]s,
+       case when sel.is_free and length(located.words) > 0 and located.at > 0 then excerpt.start > 1
+            else (excerpt.start = 1 and edge.before !~ '[[:alnum:]]') is not true end as cut_start,
+       case when sel.is_free and length(located.words) > 0 and located.at > 0 then excerpt.start + 4000 <= length(txt.text)
+            else (excerpt.start + 4000 > length(txt.text) and edge.after !~ '[[:alnum:]]') is not true end as cut_end,
+       t.capped
   from totals t cross join q
   left join (page r left join artifacts ar on ar.id = r.artifact_id) on true
-%[2]s  -- The window of the text the headline is cut from: the 4000 characters from 1500 before the
-  -- query's first term, or the text's head. It is selected beside the headline as well, so the
-  -- scan has the very text ts_headline read and can set the headline back into it
-  -- (pmdoc.SearchSnippet).
+%[2]s  -- The excerpt ts_headline reads: 4,000 characters of the text from 1,500 before the query's
+  -- first term, or from the text's start where the term is not in it, under search_text. It is
+  -- selected beside the headline as well, so the scan has the very text ts_headline read and can
+  -- set the headline back into it (pmdoc.SearchSnippet).
   left join lateral (
-    select search_text(case when q.term <> '' and strpos(lower(txt.text), lower(q.term)) > 0
-             then substr(txt.text, greatest(1, strpos(lower(txt.text), lower(q.term)) - 1500), 4000)
-             else left(txt.text, 4000) end) as text
-  ) src on true
-%[7]s  -- The block of r.covers that matched, if the row carries a window. Each covered block's own
+    select cut.start, search_text(substr(txt.text, cut.start, 4000)) as text
+      from (select greatest(1, coalesce(nullif(case when q.term <> '' then strpos(lower(txt.text), lower(q.term)) end, 0), 1) - 1500) as start
+            offset 0) cut
+    offset 0
+  ) excerpt on true
+%[7]s  -- Whether the headline, its two sentinels taken out, stands in the excerpt as it is, and where
+  -- it does not (a tag ts_headline wrote a space into), or where no pair is free and the scan reads
+  -- the headline alone, the text before and after it in the excerpt as ts_headline prints all of
+  -- it. Where the scan sets a headline the excerpt holds as it is back into the excerpt,
+  -- SearchSnippet widens it in Go and measures the excerpt's own edges beside excerpt.start above.
+  left join lateral (
+    select shown.words, strpos(excerpt.text, shown.words) as at
+      from (select replace(replace(hl.headline, sel.start_sel, ''), sel.stop_sel, '') as words) shown
+    offset 0
+  ) located on true
+  left join lateral (
+    select left(printed.text, printed.at - 1) as before, substr(printed.text, printed.at + length(located.words)) as after
+      from (select whole.text, strpos(whole.text, located.words) as at
+              from (select ts_headline('english', excerpt.text, $$' '$$::tsquery, 'MaxWords=1000000, MinWords=999999, MaxFragments=1') as text
+                    offset 0) whole) printed
+     where length(located.words) > 0 and (located.at = 0 or not sel.is_free) and printed.at > 0
+  ) edge on true
+  -- The block of r.covers that matched, if the row carries a window. Each covered block's own
   -- text comes from the table its indexer writes it to: a document's, a comment's and an ask's
   -- block texts are kept per version or revision, the latest being the current text. A message
   -- records no revisions, so it keeps no text table (refs/item_blocks.go's table map) and its
@@ -623,6 +676,48 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
 // (refs.VisibilityArg), and $14 the caller's viewer. Over several projects $2 is their list
 // (searchProjectScope); the Until forms bind updated_to at $13, the credential at $14,
 // and the viewer at $15.
+
+// The short answer has no project filter when the question names none. Filter the owners by
+// the credential's project scope before ranking or paging: the covered bm25 read
+// (goingCoveredBM25Read) takes its candidates from the covered projects alone, the covered
+// statement's own filters (goingCoveredBM25Params) count only their matches, and the meaning
+// statement also filters within each candidate limit, so a hidden match cannot take a visible
+// match's place in either list or move the count.
+// An issue-owned row's project is read from its key, as scanSearchRows reads an issue owner's:
+// an issue's key is its project's key, a hyphen and its number (createIssue), a project's key
+// holds no hyphen (contracts.ProjectKeyPattern), every issue_key an arm carries references an
+// issue, and no issue moves between projects (project_scope.go), so no row reads issues again.
+const goingSearchOwnerProject = `case when arms.issue_key is not null then
+	split_part(arms.issue_key, '-', 1) else arms.owner_project end`
+
+// goingCoveredKeywordScopeParam and goingCoveredMeaningScopeParam are where the covered
+// statements bind their author's scope: after the bm25 read's four arrays, the last parameter a
+// statement of the present binds, which searchBM25StatementArguments appends from the read
+// (searchBM25Read.scope).
+const (
+	goingCoveredKeywordScopeParam = searchSeenParam + 8
+	goingCoveredMeaningScopeParam = searchMeaningSeenParam + 8
+)
+
+// goingCoveredBM25Params is searchBM25ParamsFor for a covered statement, whose bm25 filters
+// also keep only the rows of a project its author's scope covers (searchBM25Params.scope).
+func goingCoveredBM25Params(base, seen, scope int) searchBM25Params {
+	p := searchBM25ParamsFor(base, seen, searchSince)
+	p.scope = scope
+	return p
+}
+
+var (
+	goingCoveredKeywordSearch = searchQOpener(9, false) + searchBM25QueryBody(searchOneProject, searchSince, 0,
+		"not "+access.ScopeCoversSQL(goingSearchOwnerProject, searchParam(goingCoveredKeywordScopeParam)),
+		goingCoveredBM25Params(9, searchSeenParam, goingCoveredKeywordScopeParam))
+	goingCoveredMeaningSearch = searchQOpener(12, true) +
+		searchMeaningArms(searchMeaningSeenParam, meaningCoveredProjects, searchSince, searchMeaningUnindexedKinds) +
+		searchBM25MeaningPage(searchOneProject, searchSince, 0, searchMeaningUnindexedKinds,
+			"not "+access.ScopeCoversSQL(goingSearchOwnerProject, searchParam(goingCoveredMeaningScopeParam)),
+			goingCoveredBM25Params(12, searchMeaningSeenParam, goingCoveredMeaningScopeParam))
+	goingCoveredBM25Read = searchBM25CoveredReadSQL(searchOneProject, searchSince, 0)
+)
 
 // searchSeenParam and searchMeaningSeenParam are where each of search's own two queries binds
 // the acting credential: after every parameter the query already had, the opener's own four
@@ -1448,6 +1543,8 @@ func (s *server) beginSearchScan(ctx context.Context, scan []string, bound time.
 // other arm carries them in every shape, and above it in the arm the other two scopes take,
 // which is why a request narrowing by one of them runs the joined statement whatever project it
 // names (meaningStatementFor).
+// meaningCoveredProjects uses the joined form, and adds the short answer author's scope
+// before each meaning arm's limit.
 //
 // meaningSeveralProjects and meaningSeveralProjectsJoined are meaningOneProject and
 // meaningOneProjectJoined over the list of projects a search of GET /api/v2/search-results names
@@ -1459,6 +1556,7 @@ const (
 	meaningEveryProject meaningProjectScope = iota
 	meaningOneProject
 	meaningOneProjectJoined
+	meaningCoveredProjects
 	meaningSeveralProjects
 	meaningSeveralProjectsJoined
 )
@@ -1469,6 +1567,9 @@ func (scope meaningProjectScope) candidateProject(column string) string {
 		return " and e.project_key = $2"
 	case meaningOneProjectJoined:
 		return " and " + searchOneProject.of(column)
+	case meaningCoveredProjects:
+		return meaningOneProjectJoined.candidateProject(column) + " and " +
+			access.ScopeCoversSQL(column, searchParam(goingCoveredMeaningScopeParam))
 	case meaningSeveralProjects:
 		return " and " + searchSeveralProjects.of("e.project_key")
 	case meaningSeveralProjectsJoined:
@@ -1481,7 +1582,7 @@ func (scope meaningProjectScope) candidateProject(column string) string {
 // joined reports whether the scope reads the project off the owner each arm joins, which puts
 // the comment arm's joins inside its candidate limit (searchMeaningCommentArmJoined).
 func (scope meaningProjectScope) joined() bool {
-	return scope == meaningOneProjectJoined || scope == meaningSeveralProjectsJoined
+	return scope == meaningOneProjectJoined || scope == meaningCoveredProjects || scope == meaningSeveralProjectsJoined
 }
 
 // searchQueryMeaningBody is the weighted meaning statement after its q, over keywordLegs
@@ -2630,7 +2731,7 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 		}
 	}
 	step := trace.start(searchStepKeys)
-	keys, err := s.searchOwnIssueKeys(ctx, parameters.text, parameters.numberScope())
+	keys, err := s.searchOwnIssueKeys(ctx, parameters)
 	step.endWith(ctx, err)
 	if err != nil {
 		return displaymodel.SearchResponse{}, err
@@ -3030,8 +3131,11 @@ func (s *server) runKeywordsOnly(ctx context.Context, parameters searchParameter
 }
 
 // runKeywordSearch runs the keyword statement for the requested kinds (searchKinds.statements).
-// At a cut it uses searchAsOfQuery. The caller has already checked the query text or resolved
-// its issue key. The text is trimmed and nonempty.
+// At a cut it uses searchAsOfQuery. For a search with goingScope it uses the covered statement
+// (goingCoveredKeywordSearch), which takes its candidates from the covered bm25 read
+// (goingCoveredBM25Read) and binds the scope after the read's answer; such a search names one
+// project or none and no end to the window. The caller has already checked the query text or
+// resolved its issue key. The text is trimmed and nonempty.
 //
 // The read transaction enforces bound and checks that its client is still connected.
 // The caller receives the PostgreSQL error, with bound on it where Postgres ended the statement
@@ -3050,9 +3154,12 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 	statements := parameters.kinds.statements()
 	several, until := parameters.projectScope() == searchSeveralProjects, parameters.until != nil
 	statement := statements.keyword
+	arguments := searchQueryArguments(parameters)
 	switch {
 	case parameters.versions != nil:
 		statement = searchAsOfQuery(*parameters.versions, parameters.ranksFirstAtACut(), parameters.kinds)
+	case parameters.goingScope != "":
+		statement = goingCoveredKeywordSearch
 	case several && until:
 		statement = statements.keywordSeveralUntil
 	case several:
@@ -3060,7 +3167,6 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 	case until:
 		statement = statements.keywordUntil
 	}
-	arguments := searchQueryArguments(parameters)
 	if parameters.versions == nil {
 		read, err := readBM25(ctx, tx, parameters, bound)
 		if err != nil {
@@ -3092,7 +3198,9 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 // predicate the planner would have to serve all three ways.
 // Each of them is held to the kinds this search ranks, so the choice of scope and the kind
 // parameter compose. A search at a cut runs meaningStatementAtACut's statement, of one shape for
-// each answer of searchParameters.ranksFirstAtACut and held to those same kinds.
+// each answer of searchParameters.ranksFirstAtACut and held to those same kinds. A search with
+// goingScope runs none of these: it runs the covered statement (goingCoveredMeaningSearch), with
+// the scope bound after the bm25 read's answer (goingCoveredMeaningScopeParam), and reads no fill.
 //
 // The meaning statement runs with searchMeaningScan's settings (beginMeaningScan), under the
 // bound searchBounds gives it, which it carries where Postgres ended it (searchEndedAt). It
@@ -3109,13 +3217,17 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	arguments := searchMeaningQueryArguments(parameters, vector, s.deps.Embedder.Identity())
 	var statement, shape string
-	if parameters.versions != nil {
+	switch {
+	case parameters.versions != nil:
 		// The flag is read only where it can change the statement, a search naming one project,
 		// filtered or not (meaningStatementAtACut says why a filter changes nothing at a cut).
 		filled := parameters.project != "" && embeddingProjectKeysFilled(ctx, tx)
 		statement, shape = meaningStatementAtACut(parameters, filled)
-	} else {
+	case parameters.goingScope != "":
+		statement = goingCoveredMeaningSearch
+	default:
 		// Each flag is read only where it can change the statement: a filtered search runs the
 		// joined one whatever the fill has reached, and a search naming no project runs the
 		// unscoped one, so neither pays for the progress row's savepoint. The choice is made over
@@ -3139,7 +3251,6 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 		}
 	}
 	parameters.noteShape(ctx, shape)
-	arguments := searchMeaningQueryArguments(parameters, vector, s.deps.Embedder.Identity())
 	if parameters.versions == nil {
 		read, err := readBM25(ctx, tx, parameters, bound)
 		if err != nil {
@@ -3353,10 +3464,10 @@ const embeddingProjectKeysFilledQuery = `select done from embeddings_project_key
 const searchLabelFillDone = `(select done from embeddings_project_key_backfill)`
 
 // scanSearchRows reads the shared column shape of every search statement's page
-// (searchPageAndTailReading) - every column
-// through the headline, the text it was cut from and the row's sentinel pair - into a
-// SearchResponse. q is the original query text, for each result's href (searchHref's own
-// query-string echo).
+// (searchPageAndTailReading) - every column through the headline, the text it was cut from, the
+// row's sentinel pair, where its window cut its text and whether the total stopped at
+// searchTotalCap - into a SearchResponse. q is the original query text, for each result's href
+// (searchHref's own query-string echo).
 func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (displaymodel.SearchResponse, error) {
 	response := displaymodel.SearchResponse{Results: []displaymodel.SearchResult{}, Limit: limit, Offset: offset}
 	for rows.Next() {
@@ -3369,6 +3480,7 @@ func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (dis
 		var blockID *string
 		var matchBlockID *string
 		var rank *float64
+		var cut pmdoc.SnippetCut
 		if err := rows.Scan(
 			&response.Total,
 			&response.Reachable,
@@ -3393,6 +3505,8 @@ func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (dis
 			&start,
 			&stop,
 			&pairFree,
+			&cut.Start,
+			&cut.End,
 			&response.TotalCapped,
 		); err != nil {
 			return displaymodel.SearchResponse{}, err
@@ -3403,11 +3517,16 @@ func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (dis
 		}
 		result.Kind, result.ID, result.Rank, result.BlockID = *kind, *id, *rank, matchBlockID
 		if *ownerKind == "issue" {
+			// owner_project is a document's project, and the issue and message arms select none,
+			// so an issue owner's project is read from its key: an issue's key is its project's
+			// key, a hyphen and its number (createIssue), and no issue moves between projects
+			// (project_scope.go).
+			project, _, _ := strings.Cut(*ownerKey, "-")
 			// A hit at a cut can name an issue that the issues shadow does not hold then: a row
 			// with no whole-issue event whose updated_at is after the cut (asof.IssueUnchangedAfter),
 			// as cmd/dispatch-seed writes. The ask, comment and document arms keep such a hit with
 			// a null title and status, and the hit answers them empty.
-			result.Owner = model.SearchOwner{Kind: *ownerKind, Key: *ownerKey, Title: deref(ownerTitle), Status: deref(ownerStatus)}
+			result.Owner = model.SearchOwner{Kind: *ownerKind, Key: *ownerKey, Project: project, Title: deref(ownerTitle), Status: deref(ownerStatus)}
 			result.Issue = &model.SearchIssue{Key: *ownerKey, Title: deref(ownerTitle), Status: deref(ownerStatus)}
 		} else {
 			result.Owner = model.SearchOwner{
@@ -3440,20 +3559,23 @@ func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (dis
 		// pair, or there is no text, so the headline is read alone, with no text to set it back
 		// into. The hit is read in the mode of the text it was cut from (texttrees.ModeOfKind), by
 		// the snippet's check of where it draws code as by its tree, so the check reads the tree
-		// the reader is shown.
+		// the reader is shown. cut starts with what the SQL statement measured and comes back with
+		// each end past which a word of source stands outside the widened snippet.
 		mode := texttrees.ModeOfKind(result.Kind)
 		setBackInto := deref(source)
 		if !pairFree {
 			setBackInto = ""
 		}
-		snippet := pmdoc.SearchSnippet(headlineText, setBackInto, start, stop, mode)
+		snippet, cut := pmdoc.SearchSnippet(headlineText, setBackInto, start, stop, mode, cut)
 		result.Snippet = markSnippet(snippet, start, stop)
 		// A snippet's tree is no stored tree and is never primed from the table or stored in it:
 		// it is one query's own headline, cut and marked for this search alone
 		// (pmdoc.DisplaySnippetJSON), so there is nothing two readers would share. A null
-		// headline is the empty snippet here too, for the reason above: the tree of no text.
+		// headline is the empty snippet here too, for the reason above: the tree of no text. The
+		// tree alone says where the snippet was cut out of its text (searchPageAndTailSQL and
+		// pmdoc.SearchSnippet).
 		if trees {
-			result.SnippetTree = displaymodel.DisplayTree(pmdoc.DisplaySnippetJSON(snippet, start, stop, mode))
+			result.SnippetTree = displaymodel.DisplayTree(pmdoc.DisplaySnippetJSON(snippet, start, stop, mode, cut))
 		}
 		result.Href = searchHref(result.Kind, result.Owner, result.Artifact, primary, result.ID, blockID, matchBlockID, q)
 		response.Results = append(response.Results, result)

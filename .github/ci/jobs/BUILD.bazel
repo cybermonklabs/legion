@@ -607,6 +607,8 @@ job_steps_test(
         # The dashboard and merge jobs' steps "Run bun install --frozen-lockfile".
         "//.github/scripts:install-frozen-bun.sh",
         "//packages/contracts:api_documents",
+        # The embedder job's steps for the command bar run bunx playwright with this configuration.
+        "//packages/dispatch:e2e/playwright.config.ts",
         # The multiprocess job's step "Find the retention pair the roll rows need".
         "//packages/dispatch:e2e/tools/retention-pair.ts",
         "//packages/envoy:go.mod",
@@ -641,6 +643,8 @@ job_steps_test(
         # The dashboard and merge jobs' steps "Run bun install --frozen-lockfile".
         "//.github/scripts:install-frozen-bun.sh",
         "//packages/contracts:api_documents",
+        # The embedder job's steps for the command bar run bunx playwright with this configuration.
+        "//packages/dispatch:e2e/playwright.config.ts",
         "//packages/envoy:go.mod",
     ],
 )
@@ -658,6 +662,27 @@ job_steps_test(
         "//:.github/workflows/ci-job-dispatch-memory.yaml",
         "//.github/scripts:postgres-service-address.sh",
         "//packages/envoy:go.mod",
+    ],
+)
+
+# The amd64 Docker proof runs its anchored Go test natively after Bazel selects this unit.
+# Its source inputs include the full test package and the server cmdtest builds.
+go_srcs(
+    name = "dispatch_memory_group_go_srcs",
+    deps = ["//packages/envoy/cmd/dispatch"],
+)
+
+job_steps_test(
+    name = "dispatch-memory-group_steps",
+    data = [
+        ":action_ci_ok_report",
+        ":action_go_test_events_upload",
+        ":action_install_gotestsum",
+        ":action_pull_test_images",
+        ":dispatch_memory_group_go_srcs",
+        ":postgres_service_settings",
+        "//:go_work",
+        "//packages/envoy/cmd/dispatch:all_files",
     ],
 )
 

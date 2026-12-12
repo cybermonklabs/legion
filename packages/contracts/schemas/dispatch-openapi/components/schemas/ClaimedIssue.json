@@ -38,6 +38,9 @@
         }
       ]
     },
+    "claim_changed": {
+      "type": "boolean"
+    },
     "closed_at": {
       "format": "date-time",
       "type": [
@@ -109,6 +112,16 @@
     },
     "plan_artifact_id": {
       "type": "string"
+    },
+    "previous_claim": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/IssueClaim"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "primary_artifact_id": {
       "type": "string"
@@ -203,7 +216,9 @@
     "verification_artifact_id",
     "plan_artifact_id",
     "decisions_artifact_id",
-    "last_seq"
+    "last_seq",
+    "claim_changed",
+    "previous_claim"
   ],
   "type": "object"
 }

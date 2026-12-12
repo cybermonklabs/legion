@@ -46,6 +46,7 @@ import { KeymapProvider } from "../features/shell/KeymapProvider";
 import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
 import { PendingWritesIndicator } from "../features/writes/PendingWritesIndicator";
 import { plainWrite, writesOf } from "../features/writes/write-store";
+import { issueProject } from "../lib/issue-key";
 import { ControlRow } from "./ControlRow";
 import { DataTable, DataTableCells, useDataTable } from "./DataTable";
 import { DisplayMenu } from "./DisplayMenu";
@@ -799,6 +800,7 @@ function issue(key: string, overrides: Partial<IssueSummary> = {}): IssueSummary
     key,
     advances: [],
     advances_revision: 0,
+    project: issueProject(key),
     title: `Work ${key}`,
     status: "todo",
     priority: null,

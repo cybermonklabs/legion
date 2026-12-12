@@ -14,5 +14,6 @@ var tool_dispatch_steps = dispatchToolEntry{
 			{Name: "issue", Kind: ToolFieldString, Required: true, Description: "An issue is a native KEY or external owner/repo#n reference. An external reference addresses an existing Dispatch issue, including one linked to that GitHub pull request; only dispatch issue with --external creates a native issue."},
 		},
 		Example: json.RawMessage("{\"issue\":\"DSP-1\"}"),
+		Label:   ToolLabel{Kind: "read", Verb: "read", Present: "Reading the steps Legion ran on {issue}", Past: "Read the steps Legion ran on {issue}", Count: "step"},
 	},
 }

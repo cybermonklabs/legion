@@ -141,7 +141,9 @@ var commentWriterPeople = `
 //
 // The authors of the runs going_requests holds are read off each row's author by the same two
 // rules as a comment's (actorPeople), since the run's writer (graphstore.InteractionFacts) states
-// its author through graphstore.AuthorFacts as the comment path does.
+// its author through graphstore.AuthorFacts as the comment path does. The author of each turn
+// going_runs holds is the person its author_login names (graphstore.AgentRunAuthor), whose node
+// the turn's writer states beside its authored_by (graphstore.AgentInteractionFacts).
 func commentPeople(authors string) string {
 	return `
 	select distinct user_threads_login(author.login) as login
@@ -161,6 +163,8 @@ func commentPeople(authors string) string {
 		from going_requests r
 		cross join lateral (` + actorPeople("r.author") + `
 		) runner (login)
+		union all
+		select r.author_login from going_runs r
 		union all
 		select stored.id from ` + authors + ` where stored.kind = '` + graphstore.KindPerson + `'
 		union all
@@ -184,11 +188,18 @@ var reasoningAuthored = currentAuthors(`(` + kindIn("held.kind", []string{graphs
 // goneRunsAuthored is the author every run whose row is gone states now - one the sweep stated gone
 // and removed the rows of an hour after it was asked (api's sweepGoingRequests), or one a process
 // of the release before deleted an hour old during a roll, whose interaction the sweep or the
-// backfill stated gone (backfillGoneRuns) - in the shape of reasoningAuthored. The row that named
-// the author went with the run, so the store's own record of the writer stands on the row side, as
-// it does for a reasoning node: an author's node is history and stays, and without this a person
-// whose one write was such a run would read as a node no row projects.
+// backfill stated gone (backfillGoneRuns), and every turn the seven-day sweep stated gone and
+// removed the rows of (api's sweepGoingConversation) - in the shape of reasoningAuthored. The row
+// that named the author went with the run, so the store's own record of the writer stands on the
+// row side, as it does for a reasoning node: an author's node is history and stays, and without
+// this a person whose one write was such a run would read as a node no row projects.
 var goneRunsAuthored = currentAuthors(`held.kind = '` + graphstore.KindInteraction + `' and held.state = '` + graphstore.StateGone + `'`)
+
+// turnAuthorSQL is graphstore.AgentRunAuthor in SQL over a going_runs row's author_login.
+// canonicalLoginSQL preserves model.CanonicalLogin's whitespace and ASCII-only case folding.
+func turnAuthorSQL(login string) string {
+	return `jsonb_build_object('kind', 'user', 'id', ` + canonicalLoginSQL(login) + `, 'proven', true)`
+}
 
 // storedAuthors are who wrote the decisions and the readings of every document, and every ask the
 // store names an author of, as (kind, id, at): each a person or a session, whose node the writer

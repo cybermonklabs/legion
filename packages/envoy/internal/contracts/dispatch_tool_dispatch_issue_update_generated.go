@@ -39,6 +39,8 @@ var tool_dispatch_issue_update = dispatchToolEntry{
 			{Name: "before", Kind: ToolFieldString, Description: "Move the issue above this issue on its project's board: an issue key in the same project. With after, the issue lands between the two. The server refuses a key that does not exist, one in another project, this issue itself, an empty value, and a pair the board does not hold in that order."},
 			{Name: "after", Kind: ToolFieldString, Description: "Move the issue below this issue on its project's board: an issue key in the same project. With before, the issue lands between the two. The server refuses a key that does not exist, one in another project, this issue itself, an empty value, and a pair the board does not hold in that order."},
 		},
-		Example: json.RawMessage("{\"issue\":\"DSP-1\",\"priority\":1,\"before\":\"DSP-2\"}"),
+		Example:    json.RawMessage("{\"issue\":\"DSP-1\",\"priority\":1,\"before\":\"DSP-2\"}"),
+		Validation: "Issue update requires at least one field besides issue: status, title, labels, labels_add, priority, assignee, external_links, route, parent, blocked_by, advances, components, repo, due_date, before, or after. status done requires reason, a non-empty note saying why the issue is closing, posted on the issue before it closes so the close carries its note; reason goes only with status done; expected_sequence goes without reason and without status done; labels_add goes without labels. include_children, unlink_children and include_parent go with status, with reason when the status is done, with expected_sequence when it is not, and with no other field. include_children does not go with unlink_children, or with status done.",
+		Label:      ToolLabel{Kind: "write", Verb: "update", Present: "Updating {issue}", Past: "Updated {issue}"},
 	},
 }

@@ -1,0 +1,64 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "going-eval_lib",
+    srcs = [
+        "calibrate.go",
+        "chat.go",
+        "envoy.go",
+        "main.go",
+        "person.go",
+        "replay.go",
+        "run.go",
+        "spend.go",
+        "stack.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/cmd/going-eval",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//packages/envoy/agentloop",
+        "//packages/envoy/going/agent",
+        "//packages/envoy/going/agentwire",
+        "//packages/envoy/going/chips",
+        "//packages/envoy/going/eval",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/embed",
+        "//packages/envoy/internal/dispatch/envoy",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/redact",
+        "//packages/envoy/internal/testpg/testdb",
+        "//packages/envoy/listenerwire",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_binary(
+    name = "going-eval",
+    embed = [":going-eval_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "going-eval_test",
+    srcs = [
+        "chat_test.go",
+        "endpoint_test.go",
+        "envoy_test.go",
+        "limiter_test.go",
+        "main_test.go",
+        "replay_test.go",
+        "run_test.go",
+        "spend_test.go",
+    ],
+    embed = [":going-eval_lib"],
+    deps = [
+        "//packages/envoy/going/agent",
+        "//packages/envoy/going/agentwire",
+        "//packages/envoy/going/eval",
+        "//packages/envoy/internal/dispatch/envoy",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/testpg/testdb",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)

@@ -126,11 +126,10 @@ func authoredKind(load nodeLoader) nodeKind {
 	return nodeKind{load: load, visibility: nodeVisibility{compares: comparesAuthor}, authorOnly: true, stated: true}
 }
 
-// credentialAuthoredKind registers a node kind that may hold a node reserved for its author and
-// whose predicate compares the whole acting credential (comparesCredential): the loader that
-// reads its nodes, every one of which binds that predicate. An interaction is registered by it,
-// since a run is read by the credential that made it, as the going stream reads its run
-// (model.Actor.SameCredential), and a run whose author is nobody by nobody.
+// credentialAuthoredKind registers an interaction loader with the source-aware credential rule
+// (comparesCredential). A short answer is read by the credential that asked it, as its stream
+// requires (model.Actor.SameCredential). A conversation turn is read by its person with the
+// person scope. Every loader binds that rule through authorIs.
 func credentialAuthoredKind(load nodeLoader) nodeKind {
 	return nodeKind{load: load, visibility: nodeVisibility{compares: comparesCredential}, authorOnly: true, stated: true}
 }
@@ -295,11 +294,17 @@ const (
 	comparesCredential
 )
 
-// authorIs is the comparison c states of the author a node's `made_by` column records and the
-// acting credential bound at param.
-func (c comparison) authorIs(column, param string) string {
+// authorIs compares a graph_nodes row's author with the acting credential bound at param.
+// A background turn is owned by its person, with the person scope. Short answers retain
+// their whole-credential identity, including records written before source was stored.
+func (c comparison) authorIs(alias, param string) string {
+	column := alias + `.made_by`
 	if c == comparesCredential {
-		return graphstore.AuthorCredentialIsSQL(column, param)
+		return `(case when ` + alias + `.kind = '` + graphstore.KindInteraction + `' and ` +
+			alias + `.attributes->>'source' = '` + graphstore.InteractionSourceAgentRun + `' then ` +
+			`coalesce((` + param + `::jsonb->>'person_scope')::boolean, false) and ` +
+			graphstore.AuthorIsSQL(column, param) + ` else ` +
+			graphstore.AuthorCredentialIsSQL(column, param) + ` end)`
 	}
 	return graphstore.AuthorIsSQL(column, param)
 }
@@ -415,7 +420,7 @@ func VisibleKind(kind, address, param string) string {
 		return "false"
 	}
 	return VisibilityMarker + kind + ` */(` +
-		visibleWhere(`'`+StoredKindOf(kind)+`'`, address, entry.visibility.compares.authorIs(`visible_node.made_by`, param)) +
+		visibleWhere(`'`+StoredKindOf(kind)+`'`, address, entry.visibility.compares.authorIs(`visible_node`, param)) +
 		` and ` + notStaleOfLiteralKind(kind, address) + `)`
 }
 
@@ -670,7 +675,7 @@ func VisibleKindRow(kind, alias, param string) string {
 	if !held {
 		return "false"
 	}
-	return VisibilityMarker + kind + ` */(` + visibleHeldRow(alias, entry.visibility.compares.authorIs(alias+`.made_by`, param)) +
+	return VisibilityMarker + kind + ` */(` + visibleHeldRow(alias, entry.visibility.compares.authorIs(alias, param)) +
 		` and ` + notStaleOfLiteralKind(kind, alias+`.id`) + `)`
 }
 
@@ -749,7 +754,7 @@ func authorIsOfRow(alias, param string) string {
 		return proved
 	}
 	return `(case when ` + graphstore.AddressKindSQL(alias+`.kind`, alias+`.id`) + ` in (` + registrySQL.credentialCompared + `) then ` +
-		graphstore.AuthorCredentialIsSQL(alias+`.made_by`, param) + ` else ` + proved + ` end)`
+		comparesCredential.authorIs(alias, param) + ` else ` + proved + ` end)`
 }
 
 // storeAdmitsAuthor is the kinds the store takes a node reserved for its author of

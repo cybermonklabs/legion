@@ -38,6 +38,8 @@ var tool_dispatch_doc_edit = dispatchToolEntry{
 			}},
 			{Name: "summary", Kind: ToolFieldString, Description: "Optional named-version summary."},
 		},
-		Example: json.RawMessage("{\"issue\":\"DSP-1\",\"artifact\":\"spec\",\"ops\":[{\"op\":\"delete_column\",\"block\":\"table-123\",\"index\":1}],\"precondition\":{\"blocks\":[{\"id\":\"table-123\",\"token\":\"sha256:current-table-token\"}]}}"),
+		Example:    json.RawMessage("{\"issue\":\"DSP-1\",\"artifact\":\"spec\",\"ops\":[{\"op\":\"delete_column\",\"block\":\"table-123\",\"index\":1}],\"precondition\":{\"blocks\":[{\"id\":\"table-123\",\"token\":\"sha256:current-table-token\"}]}}"),
+		Validation: "Exactly one of issue and project is required; with project, artifact names the document. A precondition selects exactly one of document or blocks. A replace names with and takes find, with and occurrence alone: with \"\" deletes the match on purpose, and a replace without with, or with its new text under another key such as markdown, would delete the match too.",
+		Label:      ToolLabel{Kind: "write", Verb: "edit", Present: "Editing the text of {ref|a document}", Past: "Edited the text of {ref|a document}"},
 	},
 }

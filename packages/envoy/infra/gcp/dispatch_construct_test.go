@@ -532,8 +532,8 @@ func TestConstructRefusesASeedInAnAzureInput(t *testing.T) {
 	}
 }
 
-// answererConstructForms are the answerer's two forms as Construct inputs: the Inputs each sets,
-// its endpoint among them, with the plain inputs that endpoint needs beside them.
+// answererConstructForms are the answerer's Construct inputs, including an endpoint without a quota.
+// Each form lists its resource inputs and the plain inputs supplied beside them.
 var answererConstructForms = []struct {
 	name   string
 	inputs map[string]string
@@ -546,6 +546,11 @@ var answererConstructForms = []struct {
 	},
 	{
 		"chat endpoint",
+		map[string]string{"chatEndpoint": chatEndpointURL, "chatTokenSecret": chatTokenSecret},
+		map[string]property.Value{"chatModel": property.New("example-chat-model"), "chatTokensPerMinute": property.New(120000.0)},
+	},
+	{
+		"chat endpoint without quota",
 		map[string]string{"chatEndpoint": chatEndpointURL, "chatTokenSecret": chatTokenSecret},
 		map[string]property.Value{"chatModel": property.New("example-chat-model")},
 	},
@@ -582,6 +587,11 @@ func TestConstructTakesAnswererInputsFromAnotherResource(t *testing.T) {
 			require.Equal(t, "endpoint", env["DISPATCH_ANSWERER"])
 			require.Equal(t, chatEndpointURL, env["DISPATCH_CHAT_ENDPOINT"])
 			require.Equal(t, "example-chat-model", env["DISPATCH_CHAT_MODEL"])
+			if _, supplied := form.plain["chatTokensPerMinute"]; supplied {
+				require.Equal(t, "120000", env["DISPATCH_CHAT_TOKENS_PER_MINUTE"])
+			} else {
+				require.NotContains(t, env, "DISPATCH_CHAT_TOKENS_PER_MINUTE")
+			}
 			require.Equal(t, "/var/run/secrets/chat-token/token", env["DISPATCH_CHAT_TOKEN_FILE"])
 			require.Equal(t, chatTokenSecret, m.Named(t, "gcp:secretmanager/secretIamMember:SecretIamMember", "example-dispatch-chat-token-accessor").Inputs.Mappable()["secretId"])
 		})
@@ -613,6 +623,11 @@ func TestConstructAcceptsUnknownAnswererInputsUnderPreview(t *testing.T) {
 			}
 			require.Equal(t, "endpoint", env["DISPATCH_ANSWERER"])
 			require.Equal(t, "<unknown>", env["DISPATCH_CHAT_ENDPOINT"])
+			require.Equal(t, "example-chat-model", env["DISPATCH_CHAT_MODEL"])
+			require.Equal(t, "/var/run/secrets/chat-token/token", env["DISPATCH_CHAT_TOKEN_FILE"])
+			if _, supplied := form.plain["chatTokensPerMinute"]; !supplied {
+				require.NotContains(t, env, "DISPATCH_CHAT_TOKENS_PER_MINUTE")
+			}
 			m.Named(t, "gcp:secretmanager/secretIamMember:SecretIamMember", "example-dispatch-chat-token-accessor")
 		})
 	}
@@ -753,7 +768,7 @@ func TestConstructOutputsTheServiceAccountUid(t *testing.T) {
 // (provider's TestConstructRefusesAFractionInEveryIntegerInput covers every component's).
 func TestConstructRefusesAFractionalDispatchInteger(t *testing.T) {
 	t.Parallel()
-	for _, input := range []string{"replicas", "pprofPort", "azureEmbedTokensPerMinute", "azureChatTokensPerMinute", "preStopSeconds", "terminationGracePeriodSeconds"} {
+	for _, input := range []string{"replicas", "pprofPort", "azureEmbedTokensPerMinute", "azureChatTokensPerMinute", "chatTokensPerMinute", "preStopSeconds", "terminationGracePeriodSeconds"} {
 		for _, row := range []struct {
 			value property.Value
 			want  string

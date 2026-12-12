@@ -669,7 +669,11 @@ type approvalRequestInput struct {
 // shape (approvalRequestV2), all but the ask, which that route answers as an /api/v2 ask read on
 // the write's transaction (writtenAskV2).
 type approvalRequestResponse struct {
-	Ask        *shapedAsk           `json:"ask"`
+	Ask *shapedAsk `json:"ask"`
+	// Opened is whether this request opened the ask it answers: false where it renewed an ask
+	// already open over one of its documents, and where the documents stood approved and no ask
+	// was needed. A caller undoing the request retracts only an ask it opened.
+	Opened     bool                 `json:"opened"`
 	ArtifactID string               `json:"artifact_id"`
 	Version    int                  `json:"version"`
 	Approval   artifactApprovalRead `json:"approval"`
@@ -888,15 +892,27 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 	ask := open
 	var appended []*model.Event
 	var opened *model.Event
+	// 201 says this request opened the request, reworded it or handed it to the human; 200 says the
+	// open request already stood as asked, whether or not it made its requester a follower
+	// (ask.follower_added, renewApprovalAsk). A rewording is never this route's only write: the
+	// hand-back that follows it appends an event of its own, which is published below, while the
+	// rewording's goes to the ledger and is published by Commit. The status is read off what the
+	// request decided to write, never off the events it appended: the write phase Commit runs
+	// fills those in, and the landing is handed the status before that commit (goingRecordAnswer).
+	status = http.StatusCreated
 	// The question map document of the request's events: an approval request is on no block and
 	// has no anchor (openApprovalAsk), so it is the project document that owns it, else its issue's
 	// spec, read above; the open request this one renews is of the same owner, the one its
 	// documents are found under.
 	approvalScope := refs.AskScopeOf(model.Ask{IssueKey: owner.IssueKey, ArtifactID: owner.ArtifactID}, deref(issueSpec))
 	if open != nil {
-		if appended, err = s.renewApprovalAsk(documentCtx, tx, ledger, open, actor, documents, summary, now, approvalScope); err != nil {
+		var handedBack bool
+		if appended, handedBack, err = s.renewApprovalAsk(documentCtx, tx, ledger, open, actor, documents, summary, now, approvalScope); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
+		}
+		if !handedBack {
+			status = http.StatusOK
 		}
 	} else {
 		if ask, opened, err = s.openApprovalAsk(documentCtx, tx, ledger, owner, artifact, actor, documents, question, now, approvalScope); err != nil {
@@ -909,15 +925,34 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 	ask.WaitingOnPerson = waitingOnPerson
 	// The approval as this request leaves it: awaiting, waiting on whom the request now waits on.
 	approval := approvalAfterRequest(*artifact.Approval, *ask)
+	// What this request answers it did - the ask, with the id of the event that opened the request,
+	// which the write phase fills in, whether it opened it, the approval it leaves, and what
+	// Dispatch read of the form of The Spec in the documents it hands the person: the record the
+	// command bar's landing of this request makes in this transaction (goingRecordAnswer) and the
+	// answer below are this one value, under the one status above, built by this one function,
+	// the answer's display trees aside. The reason, like the question, is read where it stands:
+	// the write beside it stored its tree. The approval is the one this request's queued writes
+	// leave (approvalAfterRequest), which no read of this transaction could answer from the rows.
+	answerOf := func(trees bool) approvalRequestResponse {
+		var answered *shapedAsk
+		if ask != nil {
+			read := *ask
+			if opened != nil {
+				read.OpenedEventID = &opened.ID
+			}
+			shaped := newShapedAsk(read, trees)
+			answered = &shaped
+		}
+		return approvalRequestResponse{Ask: answered, Opened: open == nil, ArtifactID: artifact.ID, Version: version,
+			Approval: newArtifactApprovalRead(approval, trees), Coverage: coverage, CoverageUnread: coverageUnread,
+			SpecForm: form.summary(artifact.ID)}
+	}
+	goingRecordAnswer(r.Context(), status, func() any { return answerOf(false) })
 	// A /api/v2 route reads its answer between the write phase, which writes the request it
 	// reads, and the commit (askReadBack).
 	if err := readBack.commit(r.Context(), ledger, ask.ID); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
-	}
-	if opened != nil {
-		// The id of the event that opened the request is known once the write phase has run.
-		ask.OpenedEventID = &opened.ID
 	}
 	s.publish(r.Context(), appendedEvents(appended...)...)
 	// The question this request wrote: the one it opened the approval ask with, or the rewording
@@ -925,31 +960,7 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 	if ask != nil {
 		s.storeDisplayTrees(r.Context(), ask.ID, ask.Question)
 	}
-	// 201 says this request opened the request, reworded it or handed it to the human; 200 says the
-	// open request already stood as asked, whether or not it made its requester a follower
-	// (ask.follower_added, renewApprovalAsk). A rewording is never this route's only write: the
-	// hand-back that follows it appends an event of its own, which is published here, while the
-	// rewording's goes to the ledger and is published by Commit.
-	status = http.StatusOK
-	for _, event := range appended {
-		if event.Type != "ask.follower_added" {
-			status = http.StatusCreated
-			break
-		}
-	}
-	var askAnswer *shapedAsk
-	if ask != nil {
-		read := newShapedAsk(*ask, trees)
-		askAnswer = &read
-	}
-	// The reason, like the question above, is read where it stands: the write beside it stored
-	// its tree. The approval is the one this request's queued writes leave
-	// (approvalAfterRequest), which no read of this transaction could answer from the rows.
-	return status, approvalRequestResponse{Ask: askAnswer, ArtifactID: artifact.ID, Version: version,
-		Approval:       newArtifactApprovalRead(approval, trees),
-		Coverage:       coverage,
-		CoverageUnread: coverageUnread,
-		SpecForm:       form.summary(artifact.ID)}, true
+	return status, answerOf(trees), true
 }
 
 // approvalAfterRequest is the document's approval as this request's writes leave it: the approval
@@ -1104,11 +1115,12 @@ func (s *server) openApprovalAsk(
 }
 
 // renewApprovalAsk answers a request on a document whose approval request is already open, and
-// returns the events it queued for this route to publish after Commit. summary is the request's,
-// "" when it named none, which keeps the open request's own; documents are the documents this
-// request names, which are added to the open request's, each at its current version. A request
-// that names fewer documents than the open one takes nothing away: the open request's documents
-// stand until it is answered. now is the transaction's now(), which the route read beside the
+// returns the events it queued for this route to publish after Commit and whether it handed the
+// request back to the human, which the route's status says. summary is the request's, "" when it
+// named none, which keeps the open request's own; documents are the documents this request
+// names, which are added to the open request's, each at its current version. A request that
+// names fewer documents than the open one takes nothing away: the open request's documents stand
+// until it is answered. now is the transaction's now(), which the route read beside the
 // approval, and scope the request's question map document, which its hand-back and follow events
 // name (approvalScope).
 //
@@ -1131,10 +1143,10 @@ func (s *server) renewApprovalAsk(
 	summary string,
 	now time.Time,
 	scope string,
-) ([]*model.Event, error) {
+) ([]*model.Event, bool, error) {
 	openSummary, err := docs.ApprovalAskSummary(*open)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	// Read with line feeds alone, as requestApproval reads the request's summary: a question
 	// written before the route read summaries that way may hold a CR LF or a lone carriage return,
@@ -1149,25 +1161,26 @@ func (s *server) renewApprovalAsk(
 	// owner lock this request holds, so the turn read here is the one every read reports.
 	waitingOn, err := askWaitingOn(ctx, tx, open.ID)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	var appended []*model.Event
+	handedBack := false
 	switch {
 	case waitingOn == "human" && changed:
-		return nil, errorf(apicode.ApprovalWaitsOnHuman,
+		return nil, false, errorf(apicode.ApprovalWaitsOnHuman,
 			"the approval request already waits on the human, asking %q, and a different summary or another document would rewrite the card they are reading, so nothing was changed; raise what changed with the human first, in the request's thread or as an ask block in the document, and once they have agreed to every point in it and a reply or a new version leaves the request waiting on you, hand it back with the new summary",
 			open.Question)
 	case waitingOn == "agent":
 		if changed {
 			if err := docs.RewriteApprovalAsk(ctx, tx, s.deps.Events, open, actor, renewed, summary, s.deps.Origins); err != nil {
-				return nil, err
+				return nil, false, err
 			}
 		}
-		handedBack, err := s.handBackApprovalAsk(ledger, open, actor, scope)
+		event, err := s.handBackApprovalAsk(ledger, open, actor, scope)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		appended = append(appended, handedBack)
+		appended, handedBack = append(appended, event), true
 	}
 	// The requester follows the request again. The follow is planned here, in the read phase,
 	// under the owner lock this request holds (asks.PlanFollowAuthor), whose read of the
@@ -1192,7 +1205,7 @@ func (s *server) renewApprovalAsk(
 	// (asks.Followed).
 	follow, err := asks.PlanFollowAuthor(ctx, tx, open.ID, actor, now)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	followCause := graphstore.NoEvent
 	if len(appended) > 0 {
@@ -1204,7 +1217,7 @@ func (s *server) renewApprovalAsk(
 		held, err = follow.Queue(b, followCause)
 		return err
 	}); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	heldCause := followCause
 	if len(appended) == 0 && follow.Added {
@@ -1212,7 +1225,7 @@ func (s *server) renewApprovalAsk(
 			"ask.follower_added", actor, model.AskFollowerEventPayload{AskID: open.ID, SessionID: actor.ID, By: actor, ScopeArtifactID: scope},
 		))
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		appended = append(appended, followed)
 		heldCause = graphstore.LatestEvent
@@ -1221,12 +1234,12 @@ func (s *server) renewApprovalAsk(
 		graphstore.QueueCaused(b, held, heldCause)
 		return nil
 	}); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if err := s.attachOpenedEventIDs(ctx, tx, []*model.Ask{open}); err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return appended, nil
+	return appended, handedBack, nil
 }
 
 // renewedApprovalDocuments is the open request's documents, each keeping the requested_version

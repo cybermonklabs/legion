@@ -312,6 +312,28 @@ describe("Codex dispatch tool subcommand classification", () => {
       "send-to-agent": ["--session", "--session-file"],
       // A project's proven-sessions setting, which Dispatch authorizes for the calling session.
       "project-update": ["--proven-sessions", "--proven-sessions-file"],
+      // Each names the session a route reads or acts on, in its path or its body, never the
+      // caller: the call still acts as the calling thread, and Dispatch decides whether that
+      // session may read or change the other one's records.
+      broadcast: ["--session-id", "--clear-session-ids"],
+      "list-agent-documents": ["--session", "--session-file"],
+      "list-agent-messages": ["--session", "--session-file"],
+      "read-agent-document": ["--session", "--session-file"],
+      "read-agent-history": ["--session", "--session-file"],
+      "set-agent-state": ["--session", "--session-file"],
+      "stop-agent-turn": ["--session", "--session-file"],
+      "unsubscribe-document": ["--session", "--session-file"],
+      "unsubscribe-issue": ["--session", "--session-file"],
+      // Names the session a direct conversation is read as (?session=): Dispatch reads it for a
+      // session in that conversation and answers 403 THREAD_FORBIDDEN for any other
+      // (readableThreadAs), and the call still acts as the calling thread.
+      "read-message-blocks": ["--session", "--session-file"],
+      // Settings that list sessions or GitHub logins as their value, which Dispatch authorizes for
+      // the calling session: a Delivery session group, the project's controller (only the
+      // project's Legion daemon publishes a non-null one) and the authors the measures count.
+      "create-session-group": ["--session", "--clear-sessions"],
+      "set-project-controller": ["--session", "--session-file", "--clear-session"],
+      "set-delivery-settings": ["--population-author", "--clear-population-authors"],
     }
     for (const [name, entry] of Object.entries(DISPATCH_TOOL_COMMANDS)) {
       if (!dispatchCommandAllowed(entry)) continue
@@ -654,6 +676,12 @@ describe("Codex MCP server dispatch tool end-to-end", () => {
               id: "agent-msg-1",
             },
             writeInit,
+          )
+        }
+        if (request.method === "POST" && /^\/api\/v1\/agents\/[^/]+\/interrupts$/.test(pathname)) {
+          return Response.json(
+            { outcome: "stopped", turn_id: "t1", withdrawn: [] },
+            key === null ? { status: 200 } : { headers: { "Idempotency-Key": key }, status: 200 },
           )
         }
         return Response.json(
@@ -1062,6 +1090,18 @@ CODEX_THREAD_ID=${OTHER_THREAD} ${JSON.stringify(process.execPath)} ${JSON.strin
     expect(sentToOther.isError).toBe(false)
     expect(sentToOther.text).toContain("[exit 0]")
 
+    // A route-bound command's `--session` names the session its route acts on, in the route's
+    // path; callBoundRoute writes the calling thread as the body's actor.
+    const stoppedOther = await dispatchAnswer(server?.client, [
+      "stop-agent-turn",
+      "--session",
+      OTHER_THREAD,
+      "--turn-id",
+      "t1",
+    ])
+    expect(stoppedOther.isError).toBe(false)
+    expect(stoppedOther.text).toContain("[exit 0]")
+
     expect([...new Set(brokerTrades.map((trade) => trade.session))]).toEqual([CALLING_THREAD])
     expect([...new Set(dispatchRequests.map((req) => req.sessionFromToken))]).toEqual([
       CALLING_THREAD,
@@ -1070,6 +1110,13 @@ CODEX_THREAD_ID=${OTHER_THREAD} ${JSON.stringify(process.execPath)} ${JSON.strin
       (req) => req.method === "POST" && req.path === "/api/v1/issues/DSP-1/messages",
     )
     expect(msgPost?.body).toMatchObject({ actor: { id: CALLING_THREAD, kind: "session" } })
+    const interrupt = dispatchRequests.find(
+      (req) => req.method === "POST" && req.path === `/api/v1/agents/${OTHER_THREAD}/interrupts`,
+    )
+    expect(interrupt?.body).toMatchObject({
+      actor: { id: CALLING_THREAD, kind: "session" },
+      turn_id: "t1",
+    })
   })
 })
 

@@ -36,7 +36,6 @@ import {
   pagePointRing,
 } from "../../theme/classes";
 import { pageMutedText } from "../../theme/shell-classes";
-import type { UploadResult } from "../artifacts/ArtifactUpload";
 import { composerNameOf } from "../conversation/composer-names";
 import { heldSends } from "../conversation/held-sends";
 import { unsentDraftsOf } from "../conversation/unsent-drafts";
@@ -101,6 +100,9 @@ import {
   UNASKED_SOURCES,
 } from "./page-words";
 import { offPageColours } from "./shared-controls-fixture";
+
+/** What the upload write answers with, which the cases below hold back or refuse. */
+type StoredUpload = Awaited<ReturnType<typeof api.uploadArtifact>>;
 
 /**
  * The new issue page's one box to write in, drawn as
@@ -2348,7 +2350,7 @@ test("the box draws an upload's lines and a late send's in the page's colours", 
   stub(
     spyOn(api, "uploadArtifact")
       .mockImplementationOnce(() => {
-        const { promise, reject } = Promise.withResolvers<UploadResult>();
+        const { promise, reject } = Promise.withResolvers<StoredUpload>();
         refuseUpload = reject;
         return promise;
       })
@@ -3334,7 +3336,7 @@ test("every string the box draws, in each of its states, is a word or sentence o
   const uploadArtifact = stub(
     spyOn(api, "uploadArtifact")
       .mockImplementationOnce(() => {
-        const { promise, reject } = Promise.withResolvers<UploadResult>();
+        const { promise, reject } = Promise.withResolvers<StoredUpload>();
         refuseUpload = reject;
         return promise;
       })

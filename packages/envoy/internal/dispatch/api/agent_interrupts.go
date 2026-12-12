@@ -131,6 +131,7 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 	defer func() {
 		logCtx := detachedFrom(ctx)
 		s.detached.Go(func() {
+			defer recoverDetachedPanic()
 			s.logAgentStop(logCtx, "dispatch: agent stop", actor, sessionID, input.TurnID, outcome, cause, elapsed, counts, recordError)
 		})
 	}()
@@ -200,6 +201,7 @@ func (s *server) waitForAgentStop(ctx context.Context, actor model.Actor, sessio
 	// still waiting. Otherwise the coordinator owns any withdrawal write.
 	answers := make(chan result)
 	s.detached.Go(func() {
+		defer recoverDetachedPanic()
 		defer cancelReply()
 		var answer result
 		select {

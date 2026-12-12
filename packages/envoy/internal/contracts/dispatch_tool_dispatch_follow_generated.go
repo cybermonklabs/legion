@@ -14,6 +14,8 @@ var tool_dispatch_follow = dispatchToolEntry{
 			{Name: "ask", Kind: ToolFieldString, Description: "Ask id (uuid); an 8+ hex prefix unique among this session's own open asks works too."},
 			{Name: "comment", Kind: ToolFieldString, Description: "Any comment of the thread, its first or a reply. Comment id (uuid), or a dispatch://KEY/comment/<id> or dispatch://PROJECT/artifact/<slug>/comment/<id> reference; a reference accepts an 8+ character id prefix that is unique on its owner. A bare 8+ hex prefix of its id works too, and the result names the comment's full id."},
 		},
-		Example: json.RawMessage("{\"ask\":\"01234567-0000-4000-8000-000000000001\"}"),
+		Example:    json.RawMessage("{\"ask\":\"01234567-0000-4000-8000-000000000001\"}"),
+		Validation: "Name exactly one of ask and comment: ask for an ask, comment for a comment thread.",
+		Label:      ToolLabel{Kind: "write", Verb: "follow", Present: "Following {ask|{comment|an ask or a comment thread}}", Past: "Followed {ask|{comment|an ask or a comment thread}}"},
 	},
 }

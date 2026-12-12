@@ -32,6 +32,7 @@ import type {
   Priority,
   PriorityRow,
 } from "../../api/types";
+import { issueProject } from "../../lib/issue-key";
 import type { CreateEditor, EditorHandle } from "../doc/editor";
 import { DocumentRuntime } from "../doc/runtime";
 import { issuePageOf } from "../project/issue-page-fixture";
@@ -78,6 +79,7 @@ function priority(id: string, overrides: Partial<PriorityRow> = {}): PriorityRow
 function issue(key: string, advances: string[] = []): IssueSummary {
   return {
     key,
+    project: issueProject(key),
     advances: advances.map((id) => ({ id, inherited: false })),
     advances_revision: 0,
     title: `Work ${key}`,

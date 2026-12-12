@@ -1,0 +1,36 @@
+{
+  "properties": {
+    "calls": {
+      "type": "integer"
+    },
+    "model_ms": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "pace_ms": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "queued_ms": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "tokens": {
+      "type": "integer"
+    },
+    "tool_ms": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "working_ms": {
+      "format": "int64",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "calls",
+    "working_ms",
+    "tokens"
+  ],
+  "type": "object"
+}

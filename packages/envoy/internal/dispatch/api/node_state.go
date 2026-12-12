@@ -328,7 +328,7 @@ func (s *server) writeNodeStateAs(w http.ResponseWriter, r *http.Request, suppli
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	reader := proving.Recorded()
+	reader := proving
 	found, end, err := findWrittenNode(ctx, tx, reader, key, id)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

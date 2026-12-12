@@ -55,6 +55,9 @@ var _ = declareRow(func(s *server) routeRow {
 		Body:  requestBody{Kind: bodyJSON, Type: issueRoleHolderSetInput{}},
 		Shape: routeShape{Status: http.StatusOK, Response: issueRoleHolderSet{}},
 		Scope: scopeProject, ProjectOf: projectPathIssue,
+		// Only a Legion daemon publishes the role holders, 403 ROLE_HOLDER_FORBIDDEN for every other
+		// caller, as at PUT /api/v1/issues/{key}/role-holders: the handler leaves that check to this gate.
+		DaemonWrites: &daemonWrite{Check: daemonRoleHolderPublisher},
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, issueMissingRefusal,
 			{Condition: apicode.RoleHolderNotTheDaemon, Code: apicode.RoleHolderForbidden},

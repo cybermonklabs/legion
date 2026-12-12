@@ -1147,16 +1147,19 @@ func (s *server) uploadArtifactV2(w http.ResponseWriter, r *http.Request, target
 }
 
 func (s *server) answerUploadV2(r *http.Request) uploadAnswer {
-	return func(ctx context.Context, tx queryer, stored model.Artifact, version model.Version) (any, error) {
+	return func(ctx context.Context, tx queryer, stored model.Artifact, version model.Version, previousVersion *int) (any, error) {
 		artifact, err := s.loadArtifact(ctx, tx, stored.ID)
 		if err != nil {
 			return nil, err
 		}
-		return s.uploadBodyV2(ctx, r, artifact, version)
+		return s.uploadBodyV2(ctx, r, artifact, version, previousVersion)
 	}
 }
 
-func (s *server) uploadBodyV2(ctx context.Context, r *http.Request, artifact model.Artifact, version model.Version) (any, error) {
+// uploadBodyV2 is the /api/v2 upload's body for artifact and version, as answerUploadV2 builds it
+// and as a keyed upload's replay builds it again (replayUpload). It names no previous version:
+// that is /api/v1's answer alone (artifactUploadResponse.PreviousVersion).
+func (s *server) uploadBodyV2(ctx context.Context, r *http.Request, artifact model.Artifact, version model.Version, _ *int) (any, error) {
 	rows, err := s.artifactRowsV2(ctx, r, []model.Artifact{artifact}, artifactV2Include{})
 	if err != nil {
 		return nil, err

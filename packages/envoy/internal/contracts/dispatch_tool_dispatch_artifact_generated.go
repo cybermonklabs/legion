@@ -22,6 +22,8 @@ var tool_dispatch_artifact = dispatchToolEntry{
 			}},
 			{Name: "summary", Kind: ToolFieldString, Description: "Optional version summary."},
 		},
-		Example: json.RawMessage("{\"issue\":\"DSP-1\",\"name\":\"design.md\",\"content\":\"# Design\\n\"}"),
+		Example:    json.RawMessage("{\"issue\":\"DSP-1\",\"name\":\"design.md\",\"content\":\"# Design\\n\"}"),
+		Validation: "Give at most one of path and content. A call with neither makes an empty document under the name, which a person or an agent writes in afterwards with dispatch doc-edit. Exactly one of issue and project is required; with project, artifact names the document. content is stored as a Markdown document, which rewrites other text (a JSONL file's lines come back joined into one paragraph), so a document's name has the extension .md or .markdown or none, under content and under neither flag alike; upload any other file (.jsonl, .tsv, .json, .txt) with path (--path <file>), which stores the file as its bytes, unchanged, under a name whose extension is not .md or .markdown, whatever the path, and under a name with no extension when the path, as the command resolves it, does not end in .md or .markdown (a name whose extension is .md or .markdown makes the upload Markdown whatever its path; a name's trailing extensions of the digits 0 to 9 alone do not count, so rows.jsonl.1 reads as .jsonl and Plan v1.2 as no extension).",
+		Label:      ToolLabel{Kind: "write", Verb: "upload", Present: "Uploading {name} to {issue|{project|the page's issue}}", Past: "Uploaded {name} to {issue|{project|the page's issue}}"},
 	},
 }

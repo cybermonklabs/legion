@@ -11,8 +11,8 @@ import type { Agent, IssueCollaboratorAgent, IssueCollaborators } from "../../ap
 import { collaboratorSections } from "../issue/CollaboratorsTab";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { IssueCollaboratorList } from "./IssueCollaboratorList";
-import { PROPERTY_LABELS } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, EMPTY_STATE_LINES, STATE_LINES } from "./page-words";
+import { PROPERTY_LABELS } from "./property-labels";
 import { failRefreshOverHeld } from "./refresh-over-held-fixture";
 import { SHOW_MORE, showMoreName } from "./show-more-fixture";
 

@@ -1,0 +1,103 @@
+{
+  "properties": {
+    "arguments": {},
+    "changed": {
+      "type": "boolean"
+    },
+    "claim": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/GoingHolder"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "class": {
+      "type": "string"
+    },
+    "deleted": {
+      "type": "boolean"
+    },
+    "fields": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "issue": {
+      "type": "string"
+    },
+    "item": {
+      "type": "string"
+    },
+    "needs": {
+      "items": {
+        "type": "integer"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "now": {},
+    "result": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/GoingRowResult"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "row": {
+      "type": "integer"
+    },
+    "state": {
+      "enum": [
+        "waiting",
+        "approved",
+        "unticked",
+        "running",
+        "done",
+        "failed",
+        "skipped"
+      ],
+      "type": "string"
+    },
+    "tool": {
+      "type": "string"
+    },
+    "waits": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "row",
+    "tool",
+    "class",
+    "arguments",
+    "needs",
+    "state",
+    "item",
+    "issue",
+    "fields",
+    "now",
+    "claim",
+    "waits",
+    "changed",
+    "result"
+  ],
+  "type": "object"
+}

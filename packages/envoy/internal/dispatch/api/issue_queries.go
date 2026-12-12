@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -169,6 +170,12 @@ func (s *server) listingSource(ctx context.Context, namesAdvances bool) issueLis
 	}
 	return listingResolved
 }
+
+// goingCoveredIssuePageQuery is the paged walking listing with the child issues filtered by the
+// run author's scope ($20, after the page's limit and offset) before paging: the scope's term is
+// one more filter of `matched`.
+var goingCoveredIssuePageQuery = issueListingQuery(issueListFilters+" and "+access.ScopeCoversSQL("i.project_key", "$20"),
+	issuePriorityFilterTerms, issueListFiltersParameters, false, true, true, listingWalk)
 
 // issueSummaryQuery writes one listing statement. `matched` applies every filter to `issues i`
 // and to the terms the `advances` and `priority` filters compute once per request
@@ -946,7 +953,7 @@ func issueSummaryColumns(advances string, values listingValues) string {
 // issueSummaryColumnsWithMoved is issueSummaryColumns with moved in place of issueMovedColumns,
 // so statements that never read backlog moves can select null constants without a lateral join.
 func issueSummaryColumnsWithMoved(advances, moved string, values listingValues) string {
-	return `i.key, i.title, i.status, i.priority, i.rank, i.labels, i.parent_key,
+	return `i.key, i.project_key, i.title, i.status, i.priority, i.rank, i.labels, i.parent_key,
 	       coalesce(blockers.keys, '{}'),
 	       ` + advances + `,
 	       ` + moved + `,
@@ -1481,7 +1488,7 @@ func (s *server) readIssueListing(
 	total := 0
 	var err error
 	if inSQL {
-		issues, total, err = s.scanIssuePage(r.Context(), listQuery, arguments)
+		issues, total, err = scanIssuePage(r.Context(), s.deps.Store.Pool, listQuery, arguments)
 	} else {
 		issues, err = s.scanIssueSummaries(r.Context(), listQuery, arguments)
 	}
@@ -1773,6 +1780,16 @@ func appendActorJSON(out []byte, actor *model.Actor) []byte {
 			out = append(out, `"scopes":`...)
 			out = appendJSONStringSlice(out, a.Scopes)
 		}
+		if a.Agent != "" {
+			comma()
+			out = append(out, `"agent":`...)
+			out = appendJSONString(out, a.Agent)
+		}
+		if a.Run != "" {
+			comma()
+			out = append(out, `"run":`...)
+			out = appendJSONString(out, a.Run)
+		}
 		out = append(out, '}')
 	}
 	if actor.Proven {
@@ -1795,6 +1812,8 @@ func appendProgressCountJSON(out []byte, p *model.ProgressCount) []byte {
 func writeIssueSummaryJSON(w *entryJSON, issue *model.IssueSummary) {
 	w.out = append(w.out, `{"key":`...)
 	w.out = appendJSONString(w.out, issue.Key)
+	w.out = append(w.out, `,"project":`...)
+	w.out = appendJSONString(w.out, issue.Project)
 	w.out = append(w.out, `,"title":`...)
 	w.out = appendJSONString(w.out, issue.Title)
 	w.out = append(w.out, `,"status":`...)
@@ -1916,7 +1935,7 @@ type issueSummaryRow struct {
 // targets are the row's scan targets, after leading, which a paged read fills with the columns
 // it carries ahead of the issue's own.
 func (r *issueSummaryRow) targets(leading ...any) []any {
-	targets := append(leading, &r.issue.Key, &r.issue.Title, &r.issue.Status, &r.issue.Priority, &r.issue.Rank, &r.issue.Labels, &r.issue.Parent, &r.issue.BlockedBy)
+	targets := append(leading, &r.issue.Key, &r.issue.Project, &r.issue.Title, &r.issue.Status, &r.issue.Priority, &r.issue.Rank, &r.issue.Labels, &r.issue.Parent, &r.issue.BlockedBy)
 	targets = append(targets, r.advances.targets()...)
 	targets = append(targets, &r.issue.MovedAt, &r.movedBy, &r.issue.ResolvedPriority, &r.issue.PriorityFrom)
 	targets = append(targets, &r.issue.Assignee, &r.issue.Route, &r.issue.UpdatedAt, &r.issue.LastSeq, &r.createdBy, &r.issue.CreatedAt, &r.issue.PrimaryArtifactID)
@@ -1980,13 +1999,13 @@ func (s *server) scanIssueSummaries(ctx context.Context, listQuery string, argum
 	return issues, rows.Err()
 }
 
-// scanIssuePage runs a paged list query and returns the page's rows and the count of every issue
-// the filters match, which the same statement made of the same snapshot. The row the statement
-// answers for an empty page carries that count alone: it is dropped before it is resolved, so a
-// parent chain of an issue off the page refuses nothing. No row at all is an empty filtered set,
-// whose count is 0.
-func (s *server) scanIssuePage(ctx context.Context, listQuery string, arguments []any) ([]model.IssueSummary, int, error) {
-	rows, err := s.deps.Store.Pool.Query(ctx, listQuery, arguments...)
+// scanIssuePage runs a paged list query through q and returns the page's rows and the count of
+// every issue the filters match, which the same statement made of the same snapshot. The row the
+// statement answers for an empty page carries that count alone: it is dropped before it is
+// resolved, so a parent chain of an issue off the page refuses nothing. No row at all is an empty
+// filtered set, whose count is 0.
+func scanIssuePage(ctx context.Context, q queryer, listQuery string, arguments []any) ([]model.IssueSummary, int, error) {
+	rows, err := q.Query(ctx, listQuery, arguments...)
 	if err != nil {
 		return nil, 0, err
 	}

@@ -197,7 +197,7 @@ func (input *acceptDeliveryInput) logTiming() (time.Time, float64) {
 // naming another session can spend that session's one acceptance of a fresh attempt: the real
 // session is then refused and shows a card, and nothing is injected.
 func (s *server) acceptDelivery(w http.ResponseWriter, r *http.Request) {
-	if strings.TrimSpace(r.Header.Get("Authorization")) == "" {
+	if !presentsBearer(r) {
 		writeError(w, r, apicode.AcceptForbidden, "accept requires an agent bearer token")
 		return
 	}
@@ -1196,7 +1196,7 @@ func (s *server) planMessageReply(
 }
 
 func (s *server) replyMessage(w http.ResponseWriter, r *http.Request) {
-	if strings.TrimSpace(r.Header.Get("Authorization")) == "" {
+	if !presentsBearer(r) {
 		writeError(w, r, apicode.ReplyForbidden, "reply requires an agent bearer token")
 		return
 	}

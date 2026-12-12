@@ -409,7 +409,7 @@ func refuseRepoPastTheCap(t *testing.T, handler http.Handler, trace *speedTrace,
 	}
 	mainErr := func() error {
 		main := mainListing(t, listings[0])
-		_, err := mergeBase.scanIssueSummaries(ctx, main.sql, main.arguments)
+		_, err := mergeBase.scanIssueSummaries(ctx, withProjectColumn(t, main.sql), main.arguments)
 		return err
 	}()
 	for _, run := range []struct {
@@ -656,7 +656,7 @@ func compareWithMergeBase(t *testing.T, handler http.Handler, trace *speedTrace,
 		t.Fatalf("read the page of %s: %v", target, err)
 	}
 	main, priorityPage := mainListing(t, listing), isPriorityListingText(listing.sql)
-	want := listStatementAnswer(t, mergeBase, main.sql, main.arguments, page, priorityPage)
+	want := listStatementAnswer(t, mergeBase, withProjectColumn(t, main.sql), main.arguments, page, priorityPage)
 	served := answerOf(t, response.Body.Bytes(), page != nil)
 	holdToAnswer(t, target, "the server's answer", "the merge base's", served, want)
 	holdToAnswer(t, target, "the answer of its text under the generic plan", "the merge base's",
@@ -682,7 +682,7 @@ func listStatementAnswer(t *testing.T, s *server, statement string, arguments []
 	case isPriorityListingText(statement):
 		issues, total, more, err = s.scanPriorityPage(context.Background(), statement, arguments, page)
 	case page != nil:
-		issues, total, err = s.scanIssuePage(context.Background(), statement, arguments)
+		issues, total, err = scanIssuePage(context.Background(), s.deps.Store.Pool, statement, arguments)
 		more = page.offset+len(issues) < total
 	default:
 		issues, err = s.scanIssueSummaries(context.Background(), statement, arguments)

@@ -28,6 +28,9 @@
     "coverage_unread": {
       "type": "boolean"
     },
+    "opened": {
+      "type": "boolean"
+    },
     "spec_form": {
       "$ref": "#/components/schemas/SpecFormSummary"
     },
@@ -40,6 +43,7 @@
   },
   "required": [
     "ask",
+    "opened",
     "artifact_id",
     "version",
     "approval",

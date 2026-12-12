@@ -3,5 +3,5 @@
 
 package contracts
 
-// DispatchTools is every dispatch tool, in the order dispatch-tools.ts states them.
+// DispatchTools is every dispatch tool in spec order, then the person-only tools.
 var DispatchTools = collectDispatchTools(&tool_dispatch_issue)

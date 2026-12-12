@@ -417,7 +417,10 @@ func TestASearchAtACutKeepsMainsWindowsAndAnswers(t *testing.T) {
 				edited = cutReadsEditedComment(t, database, handler, served, embedder, project)
 				cut = cutReadsCutNow(t, database)
 			}
-			alice := model.Actor{Kind: "user", ID: "alice"}
+			// The reader each routed page binds is the one alice's request proved: her sign-in holds
+			// the person scope, which the bound credential states (graphstore.ActingCredential), since
+			// a turn's interaction node is read under it.
+			alice := model.Actor{Kind: "user", ID: "alice", Credential: &model.Credential{Scopes: []string{model.ScopePerson}}}
 			// What alice may read, as the route resolves it for her browser (actingViewer): the
 			// routed pages bind it, so the statements they are held to bind it too.
 			aliceSees, err := access.Resolve(t.Context(), database.Pool, model.BrowserActor("alice"))
@@ -1094,7 +1097,8 @@ func cutRoutedPages(t *testing.T, database *store.Store, served *server, stateme
 		}
 		cutRoutedStatement(t, routed, live, offset, label+" "+page.stage)
 		answered := decodeBody[displaymodel.SearchResponse](t, capture.last)
-		cutHitsVisible(t, database, answered.Results, routed.Args[len(routed.Args)-1], label+" "+page.stage)
+		// The acting credential, which the caller's viewer follows (searchMeaningQueryArguments).
+		cutHitsVisible(t, database, answered.Results, routed.Args[len(routed.Args)-2], label+" "+page.stage)
 		page.head = cutReadResponse(t, database, routed, offset)
 		page.main = cutReadResponse(t, database, explaintest.Statement{SQL: main.SQL, Args: routed.Args}, offset)
 		page.absent = capture.last.Header().Get(contracts.DispatchAsOfAbsentHeader)

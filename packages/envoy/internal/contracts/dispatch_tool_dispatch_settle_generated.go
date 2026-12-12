@@ -15,5 +15,6 @@ var tool_dispatch_settle = dispatchToolEntry{
 			{Name: "node", Kind: ToolFieldString, Required: true, Description: "The proposed node to settle: the dispatch:// address of a node of the issue you may see: the issue itself (dispatch://KEY-1), a document (dispatch://KEY-1/spec) or one of its blocks (dispatch://KEY-1/spec#b-<id>), an ask, a comment or a message or one of their blocks, or a lens (dispatch://lens/<uuid>), a finding (dispatch://lens/<uuid>#b-<id>), a risk (dispatch://risk/<uuid>) or a constraint (dispatch://constraint/<uuid>) of the issue; any other node is 404 NOT_FOUND, but a block of a visible document of the issue whose block index is owed is 409 BLOCK_INDEX_OWED.", Min: new(float64(1))},
 		},
 		Example: json.RawMessage("{\"issue\":\"DSP-1\",\"node\":\"dispatch://DSP-1/spec#b-r-cache\"}"),
+		Label:   ToolLabel{Kind: "write", Verb: "settle", Present: "Settling the proposal {node}", Past: "Settled the proposal {node}"},
 	},
 }

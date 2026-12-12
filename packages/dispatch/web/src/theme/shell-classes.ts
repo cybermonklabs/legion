@@ -114,6 +114,22 @@ export const secondaryButtonCompact = `${secondaryButtonCompactShape} ${secondar
 /** `secondaryButtonCompact` with `dangerText` in place of `secondaryButtonText`, for a compact
  *  destructive action (e.g. removing a row) without composing two `text-` utilities. */
 export const secondaryButtonCompactDanger = `${secondaryButtonCompactShape} ${secondaryButtonBorder} ${dangerText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`;
+/** The secondary button that stands beside a `primaryButton` as its pair - Discard beside
+ *  Approve, Continue in Deep beside Continue - at the same height: its 1 px border and 7 px of
+ *  padding make the primary's 8 px, so the two read as one row of choices. */
+export const secondaryButtonPaired = `shrink-0 rounded-lg border px-3 py-[7px] text-sm font-medium whitespace-nowrap ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`;
+/** A secondary button held down while what it opens shows: History while History shows
+ *  (`aria-pressed`), Filters while the filters show (`aria-expanded`). The border takes the
+ *  focus accent and the fill `selectedCardBg`'s shades, so its `secondaryButtonText` words are
+ *  "secondary text on callout-info", whose shades the fill shares; no new check is needed. */
+export const pressedButtonAccent = "aria-pressed:border-focus aria-pressed:bg-callout-info";
+export const expandedButtonAccent = "aria-expanded:border-focus aria-expanded:bg-callout-info";
+/** The ring of a radio the page draws rather than the browser (the browser's own ring all but
+ *  vanished on the dark card), filled in the focus accent once chosen. The ring is `TEXT_MUTED`'s
+ *  shades, which "muted text on surface" already holds at 4.5:1 on a card, above the 3:1 a
+ *  control's boundary needs (WCAG 1.4.11); the chosen fill is `FOCUS_ACCENT`, which "focus ring
+ *  on surface" holds at 3:1. */
+export const radioRing = "border-ink-muted checked:border-focus";
 
 /** The full-size secondary button: the outline twin of `primaryButton`, which a dialog's Cancel
  *  and a header's second action wear, with the same padding and text size as the filled button
@@ -163,5 +179,7 @@ export const borderTransparent = "border-transparent";
  * pulsing background instead of the real (not-yet-loaded) text. Same reasoning as
  * `borderTransparent`. */
 export const textTransparent = "text-transparent";
+/** A spinner's ring: a text-coloured circle with a clear top, which its caller sizes and spins. */
+export const spinnerRing = "rounded-full border-2 border-current border-t-transparent";
 export const card = "border-line bg-surface";
 export const canvasText = "bg-canvas text-ink-primary";

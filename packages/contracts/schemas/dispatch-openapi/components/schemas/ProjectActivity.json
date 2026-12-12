@@ -1,0 +1,21 @@
+{
+  "properties": {
+    "project": {
+      "type": "string"
+    },
+    "weeks": {
+      "items": {
+        "$ref": "#/components/schemas/ProjectActivityWeek"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "project",
+    "weeks"
+  ],
+  "type": "object"
+}

@@ -19,6 +19,8 @@ var tool_dispatch_spec_form = dispatchToolEntry{
 			{Name: "ref", Kind: ToolFieldString, Description: "Optional dispatch:// document reference."},
 			{Name: "terms", Kind: ToolFieldBoolean, Description: "List the terms of the document's root, each with its definition and the document that defines it, in place of the findings."},
 		},
-		Example: json.RawMessage("{\"issue\":\"DSP-1\"}"),
+		Example:    json.RawMessage("{\"issue\":\"DSP-1\"}"),
+		Validation: "Exactly one of issue and project is required; with project, artifact names the document. A version number belongs to one document, and an issue has several: with version, name the document with artifact (--artifact). root walks every issue under that root: name no issue, project, artifact, version, ref or terms with it.",
+		Label:      ToolLabel{Kind: "read", Verb: "read", Present: "Reading the form of The Spec in {ref|a document}", Past: "Read the form of The Spec in {ref|a document}"},
 	},
 }

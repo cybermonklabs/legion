@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/going/eval"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -36,9 +37,13 @@ import (
 
 // This file is the package's external test: its drives reach the API and the document service,
 // which no test of the package's own imports, through the routes and the calls cmd/dispatch
-// serves them by. It hands its drives to TestTheSizingCountsEveryTupleTheWritersAppend as the
-// test binary starts.
-func init() { graphcensus.ImportedDrives = importedDrives }
+// serves them by, and the eval's seed, which writes a seeded Dispatch through both. It hands its
+// drives to TestTheSizingCountsEveryTupleTheWritersAppend as the test binary starts.
+func init() {
+	graphcensus.ImportedDrives = func(t *testing.T) []graphcensus.StoreDrive {
+		return append(importedDrives(t), evalSeedDrives(t)...)
+	}
+}
 
 // writersServerURL is the public origin the writers' server serves under.
 const writersServerURL = "https://dispatch.sizing.invalid"
@@ -241,6 +246,16 @@ func (r *writersRig) askRun(t *testing.T, words string) string {
 	return run
 }
 
+// startTurn starts a turn of the command bar's agent as alice under the project SIZE, through
+// POST /api/v1/going/runs, and answers its id. With no answering model, the turn is already failed.
+func (r *writersRig) startTurn(t *testing.T, words string) string {
+	t.Helper()
+	return decoded[struct {
+		ID string `json:"id"`
+	}](t, r.request(t, http.MethodPost, "/api/v1/going/runs",
+		map[string]any{"words": words, "mode": "ask", "context": map[string]any{"project": "SIZE"}}, "alice", http.StatusCreated)).ID
+}
+
 // uploadBase is the token an upload replacing the document artifact names, the one it carries
 // now, which Dispatch checks under the write's own lock (a replacement that names none is taken
 // unchecked and counted: api/unguarded_replacements.go).
@@ -290,7 +305,7 @@ func (r *writersRig) sweepUntil(t *testing.T, what, query string, args ...any) {
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		api.RunMaintenanceSweep(sweeping, r.database.Pool, 50*time.Millisecond, leases, nil)
+		api.RunMaintenanceSweep(sweeping, r.database.Pool, 50*time.Millisecond, leases, nil, nil)
 	}()
 	defer func() {
 		stop()
@@ -331,11 +346,12 @@ func (r *writersRig) settledAttempts(t *testing.T, of, id, state string) {
 //
 // The drives of a run's writes and of the reasoning kinds run right after the tick's, in this
 // order: a run of the command bar alice asks, a run an older pod recorded that a pass of the
-// maintenance sweep ends, a run an hour old the maintenance sweep states gone, the issue's title,
-// the question of an ask alice opens and a comment of alice's each written for a run she asked,
-// a message of alice's edited, a comment of hers deleted and a message of hers deleted, each for
-// a run she asked, a lens with a finding, a finding, a risk and a constraint, a pointer appended
-// and one retargeted, and the lens's state.
+// maintenance sweep ends, a run an hour old the maintenance sweep states gone, a turn of the
+// command bar's agent alice starts, a conversation eight days old that a pass of the maintenance
+// sweep removes, the issue's title, the question of an ask alice opens and a comment of alice's
+// each written for a run she asked, a message of alice's edited, a comment of hers deleted and a
+// message of hers deleted, each for a run she asked, a lens with a finding, a finding, a risk
+// and a constraint, a pointer appended and one retargeted, and the lens's state.
 func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 	t.Helper()
 	r := newWritersRig(t)
@@ -344,11 +360,11 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		return append([]string{name, "graphstore/people.go#QueueAuthored"}, sites...)
 	}
 	// What the drives of a run's writes and of the reasoning kinds leave for the drives after them:
-	// the run the sweep states gone, the run a write is made for, the ask and the comment the run
-	// rewords, the message the run edits, the comment and the message it deletes, the trade-off
-	// lens on the spec, the pre-mortem a risk stands under, the issue whose spec holds a
-	// requirement, and the constraint under that issue.
-	var swept, run, reworded, edited, correctedMessage, deletedComment, deletedMessage, lens, premortem, requiring, constraint string
+	// the run the sweep states gone, the turn whose conversation the sweep removes, the run a write
+	// is made for, the ask and the comment the run rewords, the message the run edits, the comment
+	// and the message it deletes, the trade-off lens on the spec, the pre-mortem a risk stands
+	// under, the issue whose spec holds a requirement, and the constraint under that issue.
+	var swept, expired, run, reworded, edited, correctedMessage, deletedComment, deletedMessage, lens, premortem, requiring, constraint string
 	nodeRoute := func(issue, address, route string) string {
 		return "/api/v1/issues/" + issue + "/nodes/" + url.PathEscape(address) + "/" + route
 	}
@@ -719,6 +735,36 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		},
 		Counts: map[graphcensus.StoredKind][]string{{graphstore.KindInteraction, graphstore.AttributeState}: {graphstore.KindInteraction}},
 	}, {
+		// A turn of the command bar's agent alice starts under the issue's project: the start
+		// writes the turn's interaction node, with its conversation and no words or frame, in the
+		// transaction that inserts its going_runs row (writeGoingRunInteraction). alice's person
+		// node stands already, so the write states none of it.
+		Name: "api/going_run_interaction.go#writeGoingRunInteraction, a turn alice starts", Database: r.database,
+		Sites:  []string{"api/going_run_interaction.go#writeGoingRunInteraction", "graphstore/write.go#Write"},
+		Drive:  func(t *testing.T) { r.startTurn(t, "Which writers write a turn?") },
+		Counts: turnNodeCounted,
+	}, {
+		// A turn alice started, its conversation dated eight days back: a pass of the maintenance
+		// sweep states the turn's interaction node gone and removes its going_runs row in one
+		// transaction (sweepGoingConversation), which appends the node's state tuple alone.
+		Name: "api/going_run_interaction.go#sweepGoingConversation, a conversation eight days old", Database: r.database,
+		Sites: []string{"api/going_run_interaction.go#sweepGoingConversation", "graphstore/write.go#WriteState"},
+		Ready: func(t *testing.T) {
+			expired = r.startTurn(t, "Which turn goes after seven days?")
+			if _, err := r.database.Pool.Exec(ctx, `
+				update going_runs set created_at = now() - interval '8 days' where id = $1::uuid
+			`, expired); err != nil {
+				t.Fatalf("date turn %s eight days back: %v", expired, err)
+			}
+		},
+		Drive: func(t *testing.T) {
+			r.sweepUntil(t, "the maintenance sweep stating turn "+expired+" gone and removing its row", `
+				select exists (select 1 from graph_nodes where kind = $1 and id = $2 and state = $3)
+				   and not exists (select 1 from going_runs where id = $2::uuid)
+			`, graphstore.KindInteraction, expired, graphstore.StateGone)
+		},
+		Counts: map[graphcensus.StoredKind][]string{{graphstore.KindInteraction, graphstore.AttributeState}: {graphstore.KindInteraction}},
+	}, {
 		// An issue's title written for a run alice asked: the issue's node named changed by it.
 		Name: "api/issue_patch.go#patchIssue, made for a run", Database: r.database,
 		Sites: []string{"api/issue_patch.go#writeIssue"},
@@ -904,15 +950,70 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 	}}, askDrives(t, r)...)
 }
 
+// evalSeedDrives are the drives of the eval's seed (going/eval's WriteSeed), which writes a
+// seeded Dispatch in one transaction: its documents' versions, each indexed as it is written
+// (writeDocumentVersion), and its comments, each with its node and its author's (writeComment).
+// WriteSeed seeds an empty database alone, so each drive runs it over an empty database of its
+// own, and what the one transaction appended is that drive's: a seed of one issue whose spec
+// holds text and no comment, and a seed of one issue whose spec is empty, whose version states
+// no block, and one comment of its person on it.
+func evalSeedDrives(t *testing.T) []graphcensus.StoreDrive {
+	t.Helper()
+	at := time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC)
+	seed := func(spec string, comments ...eval.Comment) *eval.Seed {
+		return &eval.Seed{
+			Now:      at,
+			People:   []eval.Person{{Login: "alice", Name: "Alice"}},
+			Projects: []eval.Project{{Key: "EVAL", Name: "The eval's seed"}},
+			Issues:   []eval.Issue{{Key: "EVAL-1", Title: "What the eval's seed writes", Status: "todo", CreatedAt: at, Spec: spec}},
+			Comments: comments,
+		}
+	}
+	write := func(database *store.Store, seed *eval.Seed) func(*testing.T) {
+		return func(t *testing.T) {
+			t.Helper()
+			if wrote, err := eval.WriteSeed(context.Background(), database, seed); err != nil || !wrote {
+				t.Fatalf("write the eval's seed (wrote %v): %v", wrote, err)
+			}
+		}
+	}
+	documents, comments := storetest.Open(t), storetest.Open(t)
+	return []graphcensus.StoreDrive{{
+		Name: "going/eval/write.go#writeDocumentVersion", Database: documents,
+		Sites: []string{"going/eval/write.go#writeDocumentVersion", "refs/blocks.go#Queue", "graphstore/write.go#Caused"},
+		Drive: write(documents, seed("# Spec\n\nWhat the eval's seed writes.\n")),
+		// The spec's one version, indexed as its first: the blocks it states afresh.
+		Counts: newBlockCounted,
+	}, {
+		Name: "going/eval/write.go#writeComment", Database: comments,
+		Sites: []string{"going/eval/write.go#writeComment", "graphstore/write.go#Write"},
+		Drive: write(comments, seed("", eval.Comment{
+			ID: "sizing", Owner: "EVAL-1", Author: "alice", Body: "A remark on the issue.", CreatedAt: at,
+		})),
+		// The comment, as the comment path states one, in its issue's project, and its author's
+		// node, which the seed's first comment of that author makes.
+		Counts: map[graphcensus.StoredKind][]string{
+			{graphstore.KindComment, graphstore.AttributeVisibility}: {"comment"},
+			{graphstore.KindComment, graphstore.AttributeState}:      {"comment"},
+			{graphstore.KindComment, graphstore.AttributeProject}:    {"comment"},
+			{graphstore.KindComment, graphstore.TupleAuthoredBy}:     {graphstore.TupleAuthoredBy},
+			{graphstore.KindPerson, graphstore.AttributeVisibility}:  {graphstore.KindPerson},
+			{graphstore.KindPerson, graphstore.AttributeState}:       {graphstore.KindPerson},
+		},
+	}}
+}
+
 // The terms that count what several drives here append: a block a version states afresh, with its
 // two base attributes, its in_document and its part_of, which the term block counts; a session's
 // node with its two base attributes, made by the first write that records the session, which the
 // term session counts; a run's interaction node, with its base attributes, its words, ends_at and
 // source values and its authored_by, which the term interaction counts, and the one frame value of
-// the run's terminal frame, which the term frame counts; a lens of alice's with its verdict and a
-// finding under it, which the terms lens and lens_finding count; who asked an ask, which the term
-// ask_opened counts beside the ask's other facts its create states; and a session's follow of an
-// ask, which the term ask_follower counts.
+// the run's terminal frame, which the term frame counts; a turn's interaction node, with its base
+// attributes, its source and conversation values and its authored_by, and none of its words, its
+// window or its frames, which the term interaction counts; a lens of alice's with its verdict and
+// a finding under it, which the terms lens and lens_finding count; who asked an ask, which the
+// term ask_opened counts beside the ask's other facts its create states; and a session's follow
+// of an ask, which the term ask_follower counts.
 var (
 	newBlockCounted = map[graphcensus.StoredKind][]string{
 		{refs.BlockNodeKind, graphstore.AttributeVisibility}: {"block"},
@@ -934,6 +1035,14 @@ var (
 		{graphstore.KindInteraction, graphstore.AttributeSource}:     {graphstore.KindInteraction},
 		{graphstore.KindInteraction, graphstore.TupleAuthoredBy}:     {graphstore.KindInteraction},
 		{graphstore.KindInteraction, graphstore.AttributeFrame}:      {graphstore.AttributeFrame},
+	}
+	turnNodeCounted = map[graphcensus.StoredKind][]string{
+		{graphstore.KindInteraction, graphstore.AttributeVisibility}:   {graphstore.KindInteraction},
+		{graphstore.KindInteraction, graphstore.AttributeState}:        {graphstore.KindInteraction},
+		{graphstore.KindInteraction, graphstore.AttributeProject}:      {graphstore.KindInteraction},
+		{graphstore.KindInteraction, graphstore.AttributeSource}:       {graphstore.KindInteraction},
+		{graphstore.KindInteraction, graphstore.AttributeConversation}: {graphstore.KindInteraction},
+		{graphstore.KindInteraction, graphstore.TupleAuthoredBy}:       {graphstore.KindInteraction},
 	}
 	lensCounted = map[graphcensus.StoredKind][]string{
 		{graphstore.KindLens, graphstore.AttributeVisibility}: {graphstore.KindLens},

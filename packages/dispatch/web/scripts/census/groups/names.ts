@@ -13,7 +13,9 @@
  *  - tracked files that name the package's old name, other than `packages/envoy/docker/Dockerfile`,
  *    which is printed on a line of its own and counted nowhere;
  *  - `package.json` files under `packages/dispatch` other than the package's own,
- *    `e2e/package.json` and `web/src/fonts/inter/package.json`.
+ *    `e2e/package.json`, `web/src/fonts/inter/package.json` (the vendored Inter font's) and
+ *    `web/src/features/going/step-section/package.json` (the code ported from
+ *    slopus/happy-desktop, which `scripts/third-party-notices.ts` reads to list it).
  *
  *  Imports are read from TypeScript's syntax tree (`parsedImports`) in each tracked `.ts`, `.tsx`,
  *  `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, `.cjs` and `.mdx` file that one of the first three counts
@@ -45,6 +47,7 @@ const allowedManifests = [
   "packages/dispatch/package.json",
   "packages/dispatch/e2e/package.json",
   "packages/dispatch/web/src/fonts/inter/package.json",
+  "packages/dispatch/web/src/features/going/step-section/package.json",
 ];
 
 /** The name parts that make a file of `web/src` a test file. */
@@ -57,7 +60,7 @@ const kinds = {
   brokerImports: "relative imports into packages/cipher-client/src from packages/dispatch/e2e",
   oldName: "tracked files that name the old package name",
   manifests:
-    "package.json files under packages/dispatch other than the package's own, e2e/package.json and web/src/fonts/inter/package.json",
+    "package.json files under packages/dispatch other than the package's own, e2e/package.json, web/src/fonts/inter/package.json and web/src/features/going/step-section/package.json",
 } as const;
 
 /** Whether `path`, repository-relative, is `directory` or under it. */
@@ -206,7 +209,7 @@ const names: CensusGroup = {
       manifests++;
       hits.push({
         path,
-        detail: "a package.json under packages/dispatch beyond the three it holds",
+        detail: "a package.json under packages/dispatch beyond the four it holds",
       });
     }
 

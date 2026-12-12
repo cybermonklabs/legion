@@ -33,7 +33,9 @@ export const lazyPieces = {
     "holding a fenced block of a known language starts (features/refs/code-highlighting.ts)",
   dashboard:
     "today's Dashboard tab, visible inside #issue-dashboard-panel (features/issue/IssuePage.tsx)",
-  echarts: "the delivery timeline's chart, echarts (features/delivery/Timeline.tsx)",
+  echarts:
+    "the delivery timeline's chart, ECharts through features/delivery/echarts-parts.ts " +
+    "(features/delivery/Timeline.tsx)",
   editor:
     "the document editor, @legion/proof-editor and its stylesheet (features/doc/editor.ts), " +
     "and the document's transport, @legion/proof-editor/transport: yjs, @hocuspocus/provider " +

@@ -1,4 +1,10 @@
-import { createContext, type ReactNode, useContext, useLayoutEffect } from "react";
+import {
+  createContext,
+  type ReactNode,
+  type RefCallback,
+  useContext,
+  useLayoutEffect,
+} from "react";
 
 /**
  * The shell's navigation, for a page that draws the control opening it: on the issue page below
@@ -14,6 +20,9 @@ export interface ShellNavigation {
    *  with Menu, until the Inbox has drawn its bar, so a load, a failed read or a fallback in the
    *  page's place still leaves the navigation one tap away. */
   readonly hold: () => () => void;
+  /** The row or bar that holds the page's navigation control, whose bottom edge the shell
+   *  measures for the widened side panel (`useShellBarBottom`). */
+  readonly topBarRef?: RefCallback<HTMLElement>;
 }
 
 export const ShellNavigationContext = createContext<ShellNavigation | undefined>(undefined);

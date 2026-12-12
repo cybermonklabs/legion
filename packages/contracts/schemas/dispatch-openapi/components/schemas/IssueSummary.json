@@ -117,6 +117,9 @@
     "progress": {
       "$ref": "#/components/schemas/IssueProgress"
     },
+    "project": {
+      "type": "string"
+    },
     "rank": {
       "type": "string"
     },
@@ -175,6 +178,7 @@
   },
   "required": [
     "key",
+    "project",
     "title",
     "status",
     "priority",

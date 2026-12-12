@@ -1,0 +1,50 @@
+{
+  "get": {
+    "description": "The caller's own command-bar run: {id, conversation, continues, words, context, level, mode, line (ask, do or file: the line on top the run was started from; null for a run not started from the line), state (queued, working, waiting, done, stopped or failed), stop_reason, issues, used {calls, working_ms, tokens, model_ms?, pace_ms?, tool_ms?, queued_ms? (the milliseconds its model calls took, of those the milliseconds the agent's pacer held them before they were sent, the milliseconds its tool calls took and those it waited in the queue before its first claim, each left out while 0)}, created_at, finished_at, undoable (true while a call of the run landed a change Undo would still try to take back, decided from the call's record as the undo decides it: its undo has not landed, its tool's undo is not not_undone, the request of it that landed last is its own, not a close's reason sent before it, and its record says what it found and left and that it changed something - not a claim its route answered claim_changed false, a create answered 200 for an issue Dispatch already held, or a call whose record cannot be read; false for a run that changed nothing), undone_at (when the run's Undo landed, its newest undo landing; null for a run never undone), undoable_count (how many of the run's calls Undo can still take back now: those undoable is true for, a call whose undo's request failed among them), undone_count (how many an Undo took back: the calls whose undo landed a change), standing_count (how many Undo tried and could not take back, so their change stands: a call whose undo its record refuses with nothing sent - GOING_UNDO_AFTER_UNREAD, GOING_UNDO_BEFORE_UNREAD, GOING_UNDO_UNKNOWN, GOING_UNDO_UNSERVED, GOING_UNDO_NOT_CALLERS_CLAIM, or a record it cannot use - and one whose undo kept what another writer changed since the run, GOING_UNDO_CHANGED)}. A call Undo takes back nothing of by design - sent, not undone, as a message, a broadcast, a review and every write Dispatch does not undo, and a delete of a comment or an issue message, deleted, not undone - is in none of the three counts, and so is a call that changed nothing and one whose undo's request changed nothing. A withdrawn run - one given the words of a comment or an issue message that is deleted since, by an answer of one of its calls or by the notes of an earlier run of its conversation its claim handed it - reads state stopped with a stop_reason that starts ANSWER_WITHDRAWN, whatever it stored, with its words and its Undo as they stand; one that has not ended is stopped so first, and stores nothing more. A run each of whose posts that no longer stands was deleted by a delete call of its own that landed (dispatch_delete_comment, dispatch_delete_message) is withdrawn by its own deletes alone, and its stop_reason starts ANSWER_WITHDRAWN_BY_RUN instead. A run of anyone else's, one the record does not hold, one whose conversation History no longer lists and an id that is no uuid are one answer, 404 GOING_RUN_NOT_FOUND. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED. As a GET that writes, it refuses every read-only token with 403 READ_ONLY_TOKEN, a token that carries a cut too.",
+    "operationId": "getApiV1GoingRunsById",
+    "parameters": [
+      {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "200": {
+        "description": "OK",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/GoingRun"
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "any",
+    "x-oauth-scopes": [
+      "person"
+    ]
+  }
+}

@@ -14,5 +14,6 @@ var tool_dispatch_lenses = dispatchToolEntry{
 			{Name: "on", Kind: ToolFieldString, Required: true, Description: "The dispatch:// address of the node whose lenses to read, such as dispatch://KEY-1/spec or dispatch://lens/<uuid>.", Min: new(float64(1))},
 		},
 		Example: json.RawMessage("{\"on\":\"dispatch://DSP-1/spec\"}"),
+		Label:   ToolLabel{Kind: "read", Verb: "read", Present: "Reading the lenses on {on}", Past: "Read the lenses on {on}", Count: "lens"},
 	},
 }

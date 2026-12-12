@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/going/agent"
+	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -224,7 +226,18 @@ var checkKinds = map[string]checkClass{
 	"events.events_one_owner":                                                         rowInvariant,
 	"github_read_attempts.github_read_attempts_cause_when_failed":                     rowInvariant,
 	"going_events.going_events_sequence_check":                                        numericInvariant,
+	"going_landings.going_landings_phase_check":                                       onlySQL("the landing writer records do or undo from the call it lands; no Go set governs the stored phase"),
+	"going_plan_rows.going_plan_rows_state_check":                                     onlySQL("the plan's writers store each row's state as it is shown, answered, run or skipped, some as SQL literals and the answer's from Go constants it passes in (goingRowAnswer.store, $4); no exported Go set lists the states"),
+	"going_plans.going_plans_state_check":                                             onlySQL("the plan's writers set its state literal in SQL as it is shown, answered or run; no Go set governs the stored state"),
 	"going_request_posts.going_request_posts_one_post":                                rowInvariant,
+	"going_run_events.going_run_events_sequence_check":                                numericInvariant,
+	"going_run_grants.going_run_grants_kind_check":                                    words("api.GoingGrantKinds", goWords(&api.GoingGrantKinds), false),
+	"going_run_posts.going_run_posts_one_post":                                        rowInvariant,
+	"going_runs.going_runs_kind_check":                                                words("agentwire.RunKinds", goWords(&agentwire.RunKinds), true),
+	"going_runs.going_runs_level_check":                                               words("agent.Levels", func() []string { return slices.Collect(maps.Keys(agent.Levels)) }, true),
+	"going_runs.going_runs_line_check":                                                words("agentwire.Lines", goWords(&agentwire.Lines), true),
+	"going_runs.going_runs_mode_check":                                                words("api.GoingModes", goWords(&api.GoingModes), true),
+	"going_runs.going_runs_state_check":                                               onlySQL("the run's writers store each state, some as SQL literals and the end's from Go constants it passes in (AgentListener.end, $3); no exported Go set lists the states"),
 	"handoffs.handoffs_version_check":                                                 numericInvariant,
 	"issue_components.issue_components_check":                                         rowInvariant,
 	"issue_components.issue_components_mode_check":                                    onlySQL("the component write paths use SQL mode literals rather than a Go enum"),
@@ -327,6 +340,7 @@ var checkKinds = map[string]checkClass{
 	"spec_check_run_reads.spec_check_run_reads_results_check":                         numericInvariant,
 	"spec_check_run_reads.spec_check_run_reads_run_id_check":                          numericInvariant,
 	"suggestion_outcome_cursor.suggestion_outcome_cursor_singleton_check":             singleton,
+	"user_going_settings.user_going_settings_mode_check":                              words("api.GoingModes", goWords(&api.GoingModes), false),
 	"user_threads.user_threads_kind_check":                                            onlySQL("user_threads_record and the triggers that call it choose the stored kind"),
 	"word_questions.word_questions_event":                                             rowInvariant,
 	"word_questions.word_questions_verdict":                                           rowInvariant,

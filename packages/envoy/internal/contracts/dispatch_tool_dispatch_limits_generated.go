@@ -12,5 +12,6 @@ var tool_dispatch_limits = dispatchToolEntry{
 		Description: "The bounds this Dispatch server holds a write to, read from the server itself: how long one block of a body may be and how many blocks a body may hold, how many options an ask may have and how long an ask's question and options are together, how long a body an event carries whole may be, and how many bytes a request, a document and a handoff body may hold. Dispatch refuses a text over a bound and names the block or the field it passed; no tool and no command cuts or refuses your text before the server reads it, so these numbers are what decides whether a write is taken.",
 		Arguments:   []ToolField{},
 		Example:     json.RawMessage("{}"),
+		Label:       ToolLabel{Kind: "read", Verb: "read", Present: "Reading the limits of Dispatch", Past: "Read the limits of Dispatch"},
 	},
 }

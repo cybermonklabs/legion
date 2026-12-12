@@ -16,6 +16,9 @@ ALONE = [
 go_library(
     name = "dispatch_lib",
     srcs = [
+        "agent_sched_linux.go",
+        "agent_sched_other.go",
+        "agent_supervisor.go",
         "answerer.go",
         "boot_config.go",
         "boot_config_core.go",
@@ -25,6 +28,7 @@ go_library(
         "census.go",
         "cireconcile.go",
         "conn_age.go",
+        "decision.go",
         "delivery_audit.go",
         "doc.go",
         "embedder.go",
@@ -32,10 +36,13 @@ go_library(
         "frame_origins.go",
         "lens_kind_add.go",
         "main.go",
+        "memlimits.go",
+        "memory_hooks.go",
         "merge_window_tail.go",
         "mounted_paths.go",
         "pprof.go",
         "premortem_convert.go",
+        "process_metrics.go",
         "project_owner.go",
         "ratereading.go",
         "redeliver.go",
@@ -87,15 +94,19 @@ go_library(
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/agentloop",
+        "//packages/envoy/agentloop/protocols",
         "//packages/envoy/fileerr",
         "//packages/envoy/githubrate",
         "//packages/envoy/going",
+        "//packages/envoy/going/agent",
+        "//packages/envoy/going/agentwire",
         "//packages/envoy/internal/buildversion",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/netaddr",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/agentstream",
         "//packages/envoy/internal/dispatch/api",
@@ -163,8 +174,12 @@ go_library(
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
+        "@com_github_kimmachinegun_automemlimit//memlimit",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_pmezard_go_difflib//difflib",
+        "@com_github_reearth_ygo//crdt",
+        "@com_github_reearth_ygo//persistence",
+        "@org_golang_x_sys//unix",
     ],
 )
 
@@ -179,6 +194,14 @@ go_test(
     timeout = "eternal",  # keep
     srcs = [
         "acknowledged_edits_multiprocess_test.go",
+        "agent_cpu_pool_test.go",
+        "agent_environment_test.go",
+        "agent_harness_test.go",
+        "agent_load_test.go",
+        "agent_loop_test.go",
+        "agent_memory_group_test.go",
+        "agent_soak_test.go",
+        "agent_supervisor_test.go",
         "answerer_azure_test.go",
         "answerer_test.go",
         "attribute_removal_test.go",
@@ -200,6 +223,7 @@ go_test(
         "coverage_fill_scale_test.go",
         "decided_wording_test.go",
         "decision_census_test.go",
+        "decision_test.go",
         "decisions_step_command_test.go",
         "decisions_step_test.go",
         "defect_causes_test.go",
@@ -235,6 +259,7 @@ go_test(
         "memory_at_once_test.go",
         "memory_guard_test.go",
         "memory_harness_test.go",
+        "memory_leaks_test.go",
         "memory_live_heap_test.go",
         "memory_profile_test.go",
         "memory_shapes_test.go",
@@ -245,6 +270,8 @@ go_test(
         "merge_group_cancel_settings_test.go",
         "merge_group_cancel_test.go",
         "merge_window_tail_test.go",
+        "model_pacing_boot_test.go",
+        "model_pacing_test.go",
         "mounted_paths_test.go",
         "multiprocess_test.go",
         "named_builds_test.go",
@@ -330,6 +357,7 @@ go_test(
         "twobuild_documents_test.go",
         "twobuild_excerpts_test.go",
         "twobuild_forward_repair_test.go",
+        "twobuild_going_runs_test.go",
         "twobuild_harness_test.go",
         "twobuild_issue_resolved_test.go",
         "twobuild_messages_test.go",
@@ -367,6 +395,7 @@ go_test(
         "//packages/envoy-client:bin/dispatch.ts",  # keep
         "//packages/envoy-client:tree",  # keep
         "//packages/envoy/githubrate:all_files",  # keep
+        "//packages/envoy/going:decision_models.json",  # keep
         "//packages/envoy/infra/gcp:dispatch.go",  # keep
         "//packages/envoy/infra/gcp:testdata/dispatch-pod.golden",  # keep
         # document_gone_test.go's apiFunctions parses every non-test Go file of
@@ -391,8 +420,12 @@ go_test(
         "requires-network",
     ],  # keep
     deps = [
+        "//packages/envoy/agentloop",
         "//packages/envoy/githubrate",
         "//packages/envoy/going",
+        "//packages/envoy/going/agent",
+        "//packages/envoy/going/agent/agenttest",
+        "//packages/envoy/going/agentwire",
         "//packages/envoy/going/goingtest",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
@@ -494,16 +527,19 @@ go_test(
         "//packages/envoy/testexec",
         "//packages/envoy/testparallel",
         "//packages/envoy/testpool",
+        "@com_github_google_pprof//profile",
         "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgproto3",
         "@com_github_jackc_pgx_v5//pgxpool",
+        "@com_github_kimmachinegun_automemlimit//memlimit",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_reearth_ygo//crdt",
         "@com_github_reearth_ygo//encoding",
         "@com_github_reearth_ygo//sync",
+        "@org_golang_x_sys//unix",
     ],
 )
 

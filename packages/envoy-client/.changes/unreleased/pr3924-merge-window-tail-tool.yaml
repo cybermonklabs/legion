@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  `dispatch read-merge-window-tail --owner <owner> --repo <name>` reads the merge window's
+  tail-removal plan at the repository's queue cap without changing the queue.
+time: 2026-12-06T14:39:12Z
+custom:
+    Issue: pr3924

@@ -14,6 +14,8 @@ var tool_dispatch_project_update = dispatchToolEntry{
 			{Name: "project", Kind: ToolFieldString, Required: true, Description: "Project key whose setting to change, such as CORE."},
 			{Name: "proven_sessions", Kind: ToolFieldEnum, Required: true, Description: "on turns the setting on; off turns it off and needs the person scope.", Values: []string{"on", "off"}},
 		},
-		Example: json.RawMessage("{\"project\":\"CORE\",\"proven_sessions\":\"on\"}"),
+		Example:    json.RawMessage("{\"project\":\"CORE\",\"proven_sessions\":\"on\"}"),
+		Validation: "project is not a project key: an uppercase letter, then 1 to 9 uppercase letters or digits, such as CORE",
+		Label:      ToolLabel{Kind: "write", Verb: "set", Present: "Setting the proven-sessions check of {project}", Past: "Set the proven-sessions check of {project}"},
 	},
 }

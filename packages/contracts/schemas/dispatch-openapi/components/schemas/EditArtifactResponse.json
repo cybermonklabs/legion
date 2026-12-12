@@ -15,6 +15,9 @@
         "null"
       ]
     },
+    "previous_token": {
+      "type": "string"
+    },
     "token": {
       "type": "string"
     },
@@ -54,6 +57,7 @@
     "applied",
     "changed",
     "lost_ops",
+    "previous_token",
     "token",
     "unchanged_ops",
     "version",

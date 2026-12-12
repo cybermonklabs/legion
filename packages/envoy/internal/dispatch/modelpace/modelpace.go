@@ -5,14 +5,14 @@
 // that limiter: a caller whose ceiling is under the deployment's rate leaves the rest of the rate
 // to the others, and a caller whose ceiling is the rate can take all of it.
 //
-// A deployment's rate is, in order: its quota from DISPATCH_MODEL_DEPLOYMENT_QUOTAS (Config.Quotas),
-// else the quota a caller's own setting states for it (Share.StatesQuota, the answerer's
-// DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE), else the largest ceiling any caller sets for it. So
-// where no quota is set, the caller with the largest ceiling can hold back every other caller of
-// its deployment; a quota above each caller's ceiling leaves each of them a part. Each limiter, the
-// deployment's and each caller's, holds a minute's tokens as its burst, as
-// embed.RateLimitedEmbedder's quota does, and is charged with a call's estimated tokens before
-// the call is made (Charge).
+// A deployment's rate is, in order: the quota a caller's own setting states for its exact key
+// (Share.StatesQuota, the answerer's chat tokens-per-minute setting), else its quota from
+// DISPATCH_MODEL_DEPLOYMENT_QUOTAS (Config.Quotas), else the largest ceiling any caller sets.
+// So where no quota is set, the caller with the largest ceiling can hold back every other caller
+// of its deployment. A quota above each caller's ceiling leaves each of them a part. An external
+// reservation is then subtracted only from its full deployment key. Each limiter holds a
+// minute's effective tokens as its burst. Calls reserve estimates before they are made (Charge);
+// callers that settle actual usage charge any excess as debt (Caller.Owe).
 package modelpace
 
 import (
@@ -39,7 +39,7 @@ const CharsPerToken = 4
 // Charge is what a call is charged before it is made: its prompt's estimated tokens, promptRunes
 // characters at CharsPerToken, and replyBound, the most tokens its reply may hold, whole, since
 // the reply's length is not known before it comes. Every caller charges its calls so (WaitFor),
-// the answerer (package going) with a reply bound of 0, since its request names none, and the
+// the answerer (package going) reserving its prompt alone and settling actual usage later, and the
 // boot (cmd/dispatch) refuses with it a quota that no call of a model group, or of the answerer,
 // could fit.
 func Charge(promptRunes, replyBound int) int {
@@ -60,6 +60,10 @@ type Config struct {
 	// Quotas is each deployment's tokens-per-minute quota, by the deployment's name
 	// (DISPATCH_MODEL_DEPLOYMENT_QUOTAS).
 	Quotas map[string]int
+	// ExternalReservations leaves these tokens a minute to another process, keyed by the full
+	// deployment, after choosing its quota. A positive quota always leaves at least one token
+	// for this process; a deployment with no quota remains unlimited.
+	ExternalReservations map[Deployment]int
 	// Now replaces time.Now.
 	Now func() time.Time
 	// Sleep waits d, or until ctx is done, which it answers with ctx's error; nil uses the
@@ -70,9 +74,10 @@ type Config struct {
 // Pacer holds the process's limiter of each deployment its callers joined. Build one at boot
 // and hand it to every caller of a model, so callers of one deployment share its limiter.
 type Pacer struct {
-	quotas map[string]int
-	now    func() time.Time
-	sleep  func(context.Context, time.Duration) error
+	quotas               map[string]int
+	now                  func() time.Time
+	externalReservations map[Deployment]int
+	sleep                func(context.Context, time.Duration) error
 
 	mu          sync.Mutex
 	deployments map[Deployment]*deployment
@@ -87,16 +92,25 @@ type deployment struct {
 	stated int
 	// ceiling is the largest ceiling any caller of it sets.
 	ceiling int
+	// reserved is the tokens a minute excluded from this exact key by Config.ExternalReservations.
+	reserved int
 }
 
 // tokensPerMinute is the deployment's rate, 0 where nothing sets one.
 func (d *deployment) tokensPerMinute() int {
-	return cmp.Or(d.quota, d.stated, d.ceiling)
+	tokens := cmp.Or(d.stated, d.quota, d.ceiling)
+	if tokens <= 0 {
+		return 0
+	}
+	return max(tokens-d.reserved, 1)
 }
 
 // New builds a Pacer that holds no deployment yet.
 func New(cfg Config) *Pacer {
-	p := &Pacer{quotas: cfg.Quotas, now: cfg.Now, sleep: cfg.Sleep, deployments: map[Deployment]*deployment{}}
+	p := &Pacer{
+		quotas: cfg.Quotas, externalReservations: cfg.ExternalReservations,
+		now: cfg.Now, sleep: cfg.Sleep, deployments: map[Deployment]*deployment{},
+	}
 	if p.now == nil {
 		p.now = time.Now
 	}
@@ -113,9 +127,8 @@ type Share struct {
 	// limiter; zero or less sets no ceiling of its own, and the deployment's limiter alone paces
 	// it.
 	TokensPerMinute int
-	// StatesQuota says TokensPerMinute is the deployment's quota too, as the answerer's
-	// DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE is: the deployment's rate where Config.Quotas names
-	// none for it.
+	// StatesQuota says a positive TokensPerMinute states the quota for this exact deployment
+	// key, ahead of Config.Quotas' by-name value and before its external reservation.
 	StatesQuota bool
 }
 
@@ -136,7 +149,7 @@ func (p *Pacer) Join(share Share) *Caller {
 	defer p.mu.Unlock()
 	d := p.deployments[share.Deployment]
 	if d == nil {
-		d = &deployment{quota: p.quotas[share.Deployment.Name]}
+		d = &deployment{quota: p.quotas[share.Deployment.Name], reserved: max(p.externalReservations[share.Deployment], 0)}
 		p.deployments[share.Deployment] = d
 	}
 	before := d.tokensPerMinute()
@@ -165,38 +178,85 @@ func (p *Pacer) Join(share Share) *Caller {
 // waiting would spend the caller's whole window to make no call; a ctx that ends during the wait
 // ends it with ctx's error. A refused or abandoned call gives its tokens back.
 func (c *Caller) Wait(ctx context.Context, tokens int) error {
+	_, err := c.WaitHeld(ctx, tokens)
+	return err
+}
+
+// WaitHeld is Wait and the time it held the call, using the pacer's clock. A nil Caller holds
+// nothing, as a caller configured without pacing does.
+func (c *Caller) WaitHeld(ctx context.Context, tokens int) (time.Duration, error) {
+	if c == nil {
+		return 0, nil
+	}
 	now := c.pacer.now()
-	reservations := []*rate.Reservation{c.deployment.ReserveN(now, tokens)}
+	reservations := [2]*rate.Reservation{c.deployment.ReserveN(now, tokens)}
+	n := 1
 	if c.ceiling != nil {
-		reservations = append(reservations, c.ceiling.ReserveN(now, tokens))
+		reservations[n] = c.ceiling.ReserveN(now, tokens)
+		n++
 	}
 	giveBack := func() {
 		at := c.pacer.now()
-		for _, reservation := range reservations {
+		for _, reservation := range reservations[:n] {
 			reservation.CancelAt(at)
 		}
 	}
 	var delay time.Duration
-	for _, reservation := range reservations {
+	for _, reservation := range reservations[:n] {
 		if !reservation.OK() {
-			// The call costs more than a minute's whole quota, so no wait would ever serve it.
 			giveBack()
-			return ErrPastDeadline
+			return 0, ErrPastDeadline
 		}
 		delay = max(delay, reservation.DelayFrom(now))
 	}
 	if delay <= 0 {
-		return nil
+		return 0, nil
 	}
 	if deadline, ok := ctx.Deadline(); ok && now.Add(delay).After(deadline) {
 		giveBack()
-		return ErrPastDeadline
+		return 0, ErrPastDeadline
 	}
 	if err := c.pacer.sleep(ctx, delay); err != nil {
 		giveBack()
-		return err
+		return c.pacer.now().Sub(now), err
 	}
-	return nil
+	return c.pacer.now().Sub(now), nil
+}
+
+// Owe charges actual usage past a call's reservations to both the shared deployment and this
+// caller's ceiling. The next calls wait out that debt. Nonpositive debt and a nil Caller do
+// nothing; usage below an estimate does not refund it.
+func (c *Caller) Owe(tokens int) {
+	if c == nil || tokens <= 0 {
+		return
+	}
+	now := c.pacer.now()
+	owe := func(limiter *rate.Limiter) {
+		if limiter == nil || limiter.Limit() == rate.Inf {
+			return
+		}
+		for left, burst := tokens, limiter.Burst(); left > 0; left -= burst {
+			limiter.ReserveN(now, min(left, burst))
+		}
+	}
+	owe(c.deployment)
+	owe(c.ceiling)
+}
+
+// PerMinute is this caller's effective tokens a minute, the smaller of its deployment's rate
+// and its own ceiling; zero means unlimited, including a nil Caller.
+func (c *Caller) PerMinute() int {
+	if c == nil {
+		return 0
+	}
+	tokens := 0
+	if c.deployment.Limit() != rate.Inf {
+		tokens = c.deployment.Burst()
+	}
+	if c.ceiling != nil && (tokens == 0 || c.ceiling.Burst() < tokens) {
+		tokens = c.ceiling.Burst()
+	}
+	return tokens
 }
 
 // WaitFor is Wait charged with Charge(promptRunes, replyBound): a call of promptRunes characters

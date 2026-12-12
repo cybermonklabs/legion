@@ -1,19 +1,23 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
@@ -467,6 +471,219 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				fmt.Sprintf("DISPATCH_TEST_PROCESS_HEARTBEAT=%q (expected a positive Go duration)", invalid))
 		}
 		refusedWith(t, map[string]string{"DISPATCH_TEST_PROCESS_HEARTBEAT": "500ms"}, "DISPATCH_TEST_HOOKS=1 required")
+	},
+	"DISPATCH_TEST_AGENT_CEILING": func(t *testing.T) {
+		if boot := resolveWith(t, map[string]string{}); boot.AgentCeiling != 0 {
+			t.Errorf("unset: AgentCeiling = %d, want 0 (the ceiling the container gives)", boot.AgentCeiling)
+		}
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_AGENT_CEILING": " 1048576 "}); boot.AgentCeiling != 1<<20 {
+			t.Errorf("DISPATCH_TEST_AGENT_CEILING=1048576: AgentCeiling = %d", boot.AgentCeiling)
+		}
+		for _, invalid := range []string{"1MiB", "-1", "0"} {
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_AGENT_CEILING": invalid},
+				fmt.Sprintf("DISPATCH_TEST_AGENT_CEILING=%q (expected a positive whole number of bytes)", invalid))
+		}
+		refusedWith(t, map[string]string{"DISPATCH_TEST_AGENT_CEILING": "1"}, "DISPATCH_TEST_HOOKS=1 required")
+	},
+	"DISPATCH_TEST_AGENT_GOMEMLIMIT": func(t *testing.T) {
+		if boot := resolveWith(t, map[string]string{}); boot.AgentLimit != 0 {
+			t.Errorf("unset: AgentLimit = %d, want 0 (the GOMEMLIMIT the ceiling gives)", boot.AgentLimit)
+		}
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_AGENT_GOMEMLIMIT": " 2097152 "}); boot.AgentLimit != 2<<20 {
+			t.Errorf("DISPATCH_TEST_AGENT_GOMEMLIMIT=2097152: AgentLimit = %d", boot.AgentLimit)
+		}
+		refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_AGENT_GOMEMLIMIT": "0"},
+			`DISPATCH_TEST_AGENT_GOMEMLIMIT="0" (expected a positive whole number of bytes)`)
+		refusedWith(t, map[string]string{"DISPATCH_TEST_AGENT_GOMEMLIMIT": "1"}, "DISPATCH_TEST_HOOKS=1 required")
+	},
+	"DISPATCH_TEST_AGENT_HOOKS": func(t *testing.T) {
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_AGENT_HOOKS": "1"}); !boot.AgentHooks {
+			t.Error("DISPATCH_TEST_AGENT_HOOKS=1: the agent's hooks are off")
+		}
+		if env := agentEnvironment(answererConfig{}, "agent.sock", agentLimits(0), "", agentTestHooks{Loop: true}); !slices.Contains(env, "DISPATCH_TEST_AGENT_HOOKS=1") {
+			t.Errorf("the agent's environment with its hooks on is %v, want DISPATCH_TEST_AGENT_HOOKS=1", env)
+		}
+		refusedWith(t, map[string]string{"DISPATCH_TEST_AGENT_HOOKS": "1"}, "DISPATCH_TEST_HOOKS=1 required")
+	},
+	"DISPATCH_TEST_AGENT_CALL_HOOK": func(t *testing.T) {
+		for raw, want := range map[string][]api.AgentCallRule{
+			" panic GET /api/v1/search ":   {{Route: "GET /api/v1/search", Panic: true}},
+			"hold 20s POST /api/v1/issues": {{Route: "POST /api/v1/issues", Hold: 20 * time.Second}},
+			"hold 20s PATCH /api/v1/issues/A-3; after 1m PATCH /api/v1/issues/A-5": {
+				{Route: "PATCH /api/v1/issues/A-3", Hold: 20 * time.Second},
+				{Route: "PATCH /api/v1/issues/A-5", Hold: time.Minute, After: true},
+			},
+		} {
+			if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_AGENT_CALL_HOOK": raw}); !slices.Equal(boot.AgentCallHook.Rules, want) {
+				t.Errorf("DISPATCH_TEST_AGENT_CALL_HOOK=%q: AgentCallHook = %+v, want %+v", raw, boot.AgentCallHook.Rules, want)
+			}
+		}
+		for _, invalid := range []string{"panic /api/v1/search", "hold soon GET /api/v1/search", "hold 1s get /api/v1/search", "sleep GET /x",
+			"hold 1s GET /x;", "after GET /x"} {
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_AGENT_CALL_HOOK": invalid},
+				fmt.Sprintf("DISPATCH_TEST_AGENT_CALL_HOOK=%q", invalid))
+		}
+		refusedWith(t, map[string]string{"DISPATCH_TEST_AGENT_CALL_HOOK": "panic GET /x"}, "DISPATCH_TEST_HOOKS=1 required")
+	},
+	"DISPATCH_TEST_AGENT_SLOTS": func(t *testing.T) {
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_AGENT_SLOTS": " 17 "}); boot.AgentSlots != 17 {
+			t.Errorf("DISPATCH_TEST_AGENT_SLOTS=17: AgentSlots = %d", boot.AgentSlots)
+		}
+		for _, invalid := range []string{"0", "65", "many"} {
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_AGENT_SLOTS": invalid},
+				fmt.Sprintf("DISPATCH_TEST_AGENT_SLOTS=%q (expected a whole number of runs from 1 to 64)", invalid))
+		}
+		refusedWith(t, map[string]string{"DISPATCH_TEST_AGENT_SLOTS": "2"}, "DISPATCH_TEST_HOOKS=1 required")
+	},
+	"DISPATCH_TEST_AGENT_PROCS": func(t *testing.T) {
+		// The server reads the agent's CPUs under its test hooks and starts the agent with them
+		// as its GOMAXPROCS; unset, the agent gets as many as the server schedules on, 4 at most.
+		if boot := resolveWith(t, map[string]string{}); boot.AgentProcs != 0 {
+			t.Errorf("unset: AgentProcs = %d, want 0 (the CPUs the server gives its agent)", boot.AgentProcs)
+		}
+		boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_AGENT_PROCS": " 1 "})
+		if boot.AgentProcs != 1 {
+			t.Errorf("DISPATCH_TEST_AGENT_PROCS=1: AgentProcs = %d", boot.AgentProcs)
+		}
+		if env := agentEnvironment(answererConfig{}, "agent.sock", agentLimits(0), "", agentTestHooks{Procs: boot.AgentProcs}); !slices.Contains(env, "GOMAXPROCS=1") {
+			t.Errorf("the agent's environment with DISPATCH_TEST_AGENT_PROCS=1 is %v, want GOMAXPROCS=1", env)
+		}
+		unset := agentEnvironment(answererConfig{}, "agent.sock", agentLimits(0), "", agentTestHooks{})
+		if at := slices.IndexFunc(unset, func(entry string) bool { return strings.HasPrefix(entry, "GOMAXPROCS=") }); at < 0 {
+			t.Errorf("unset: the agent's environment is %v, want a GOMAXPROCS", unset)
+		} else if procs, err := strconv.Atoi(strings.TrimPrefix(unset[at], "GOMAXPROCS=")); err != nil || procs < 1 || procs > agentMaxProcs {
+			t.Errorf("unset: the agent's environment holds %s, want 1 to %d", unset[at], agentMaxProcs)
+		}
+		for _, invalid := range []string{"0", "5", "a quarter"} {
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_AGENT_PROCS": invalid},
+				fmt.Sprintf("DISPATCH_TEST_AGENT_PROCS=%q (expected a whole number of CPUs from 1 to %d)", invalid, agentMaxProcs))
+		}
+		refusedWith(t, map[string]string{"DISPATCH_TEST_AGENT_PROCS": "1"}, "DISPATCH_TEST_HOOKS=1 required")
+	},
+	"DISPATCH_TEST_AGENT_GROW_AFTER": func(t *testing.T) {
+		// The server hands the wait on to its agent, and the agent refuses a value that is no
+		// positive Go duration before it calls anything.
+		if boot := resolveWith(t, map[string]string{}); boot.AgentGrowAfter != 0 {
+			t.Errorf("unset: AgentGrowAfter = %v, want 0 (the agent allocates for its runs alone)", boot.AgentGrowAfter)
+		}
+		boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_AGENT_GROW_AFTER": " 5s "})
+		if boot.AgentGrowAfter != 5*time.Second {
+			t.Errorf("DISPATCH_TEST_AGENT_GROW_AFTER=5s: AgentGrowAfter = %v", boot.AgentGrowAfter)
+		}
+		if env := agentEnvironment(answererConfig{}, "agent.sock", agentLimits(0), "", agentTestHooks{GrowAfter: boot.AgentGrowAfter}); !slices.Contains(env, "DISPATCH_TEST_AGENT_GROW_AFTER=5s") {
+			t.Errorf("the agent's environment is %v, want DISPATCH_TEST_AGENT_GROW_AFTER=5s", env)
+		}
+		if env := agentEnvironment(answererConfig{}, "agent.sock", agentLimits(0), "", agentTestHooks{}); slices.ContainsFunc(env, func(entry string) bool { return strings.HasPrefix(entry, "DISPATCH_TEST_AGENT_GROW_AFTER=") }) {
+			t.Errorf("unset: the agent's environment is %v, want no DISPATCH_TEST_AGENT_GROW_AFTER", env)
+		}
+		for _, invalid := range []string{"soon", "-1s", "0s"} {
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_AGENT_GROW_AFTER": invalid},
+				fmt.Sprintf("DISPATCH_TEST_AGENT_GROW_AFTER=%q (expected a positive Go duration)", invalid))
+			var stderr bytes.Buffer
+			values := envGetter(map[string]string{"DISPATCH_AGENT_SOCKET": "agent.sock", "DISPATCH_TEST_AGENT_GROW_AFTER": invalid})
+			if code := runAgent(context.Background(), values, bytes.NewReader(make([]byte, agentwire.SecretSize)), &stderr); code != 1 ||
+				!strings.Contains(stderr.String(), fmt.Sprintf("DISPATCH_TEST_AGENT_GROW_AFTER=%q", invalid)) {
+				t.Errorf("the agent with DISPATCH_TEST_AGENT_GROW_AFTER=%s: exit %d, stderr %q; want 1, naming it", invalid, code, stderr.String())
+			}
+		}
+		refusedWith(t, map[string]string{"DISPATCH_TEST_AGENT_GROW_AFTER": "5s"}, "DISPATCH_TEST_HOOKS=1 required")
+	},
+	"DISPATCH_TEST_AGENT_NOW": func(t *testing.T) {
+		// The server hands the time on to its agent, whose runs tell their model it as the time
+		// now (going/agent's tests hold that), and the agent refuses a value that is no RFC 3339
+		// time before it calls anything. Without the test hooks the server refuses to start.
+		if boot := resolveWith(t, map[string]string{}); !boot.AgentNow.IsZero() {
+			t.Errorf("unset: AgentNow = %v, want zero (the agent's runs read the clock)", boot.AgentNow)
+		}
+		boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_AGENT_NOW": " 2026-11-18T12:00:00Z "})
+		if want := time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC); !boot.AgentNow.Equal(want) {
+			t.Errorf("DISPATCH_TEST_AGENT_NOW=2026-11-18T12:00:00Z: AgentNow = %v, want %v", boot.AgentNow, want)
+		}
+		if env := agentEnvironment(answererConfig{}, "agent.sock", agentLimits(0), "", agentTestHooks{Now: boot.AgentNow}); !slices.Contains(env, "DISPATCH_TEST_AGENT_NOW=2026-11-18T12:00:00Z") {
+			t.Errorf("the agent's environment is %v, want DISPATCH_TEST_AGENT_NOW=2026-11-18T12:00:00Z", env)
+		}
+		if env := agentEnvironment(answererConfig{}, "agent.sock", agentLimits(0), "", agentTestHooks{}); slices.ContainsFunc(env, func(entry string) bool { return strings.HasPrefix(entry, "DISPATCH_TEST_AGENT_NOW=") }) {
+			t.Errorf("unset: the agent's environment is %v, want no DISPATCH_TEST_AGENT_NOW", env)
+		}
+		for _, invalid := range []string{"2026-11-18", "noon", "2026-11-18 12:00:00Z", "2026-11-18T12:00:00"} {
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_AGENT_NOW": invalid},
+				fmt.Sprintf("DISPATCH_TEST_AGENT_NOW=%q (expected an RFC 3339 time", invalid))
+			var stderr bytes.Buffer
+			values := envGetter(map[string]string{"DISPATCH_AGENT_SOCKET": "agent.sock", "DISPATCH_TEST_AGENT_NOW": invalid})
+			if code := runAgent(context.Background(), values, bytes.NewReader(make([]byte, agentwire.SecretSize)), &stderr); code != 1 ||
+				!strings.Contains(stderr.String(), fmt.Sprintf("DISPATCH_TEST_AGENT_NOW=%q", invalid)) {
+				t.Errorf("the agent with DISPATCH_TEST_AGENT_NOW=%s: exit %d, stderr %q; want 1, naming it", invalid, code, stderr.String())
+			}
+		}
+		refusedWith(t, map[string]string{"DISPATCH_TEST_AGENT_NOW": "2026-11-18T12:00:00Z"}, "DISPATCH_TEST_HOOKS=1 required")
+	},
+	"DISPATCH_TEST_SERVER_HEAP": func(t *testing.T) {
+		if boot := resolveWith(t, map[string]string{}); boot.ServerHeap != 0 {
+			t.Errorf("unset: ServerHeap = %d, want 0 (the server holds no heap for a test)", boot.ServerHeap)
+		}
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_SERVER_HEAP": " 1048576 "}); boot.ServerHeap != 1<<20 {
+			t.Errorf("DISPATCH_TEST_SERVER_HEAP=1048576: ServerHeap = %d", boot.ServerHeap)
+		}
+		for _, invalid := range []string{"1MiB", "-1", "0"} {
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_SERVER_HEAP": invalid},
+				fmt.Sprintf("DISPATCH_TEST_SERVER_HEAP=%q (expected a positive whole number of bytes)", invalid))
+		}
+		refusedWith(t, map[string]string{"DISPATCH_TEST_SERVER_HEAP": "1"}, "DISPATCH_TEST_HOOKS=1 required")
+	},
+	"DISPATCH_TEST_KEEP_CLOSED_ROOMS": func(t *testing.T) {
+		// The reader is the server's handler (plantLeaks): with the hook on, a document socket
+		// that has closed leaves its room's document kept, and no other request keeps one.
+		database := storetest.Open(t)
+		kept := func() int {
+			closedRoomDocuments.Lock()
+			defer closedRoomDocuments.Unlock()
+			return len(closedRoomDocuments.documents)
+		}
+		served := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+		const socket = "/ws/doc/0199e2a0-3333-7000-8000-000000000001"
+		for _, row := range []struct {
+			value, path string
+			want        int
+		}{{"", socket, 0}, {"true", socket, 0}, {"1", "/api/v1/issues", 0}, {"1", socket, 1}} {
+			before := kept()
+			boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_KEEP_CLOSED_ROOMS": row.value})
+			if boot.KeepClosedRooms != (row.value == "1") {
+				t.Errorf("DISPATCH_TEST_KEEP_CLOSED_ROOMS=%q: KeepClosedRooms = %v, want only 1 to set it", row.value, boot.KeepClosedRooms)
+			}
+			plantLeaks(served, boot, database).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, row.path, nil))
+			if got := kept() - before; got != row.want {
+				t.Errorf("DISPATCH_TEST_KEEP_CLOSED_ROOMS=%q: GET %s kept %d documents, want %d", row.value, row.path, got, row.want)
+			}
+		}
+		refusedWith(t, map[string]string{"DISPATCH_TEST_KEEP_CLOSED_ROOMS": "1"}, "DISPATCH_TEST_HOOKS=1 required")
+	},
+	"DISPATCH_TEST_KEEP_REQUEST_MEGABYTES": func(t *testing.T) {
+		// The reader is the server's handler (plantLeaks): with the hook on, every request stores
+		// one more megabyte.
+		stored := func() int {
+			requestMegabytes.Lock()
+			defer requestMegabytes.Unlock()
+			return len(requestMegabytes.stored)
+		}
+		served := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+		for _, row := range []struct {
+			value string
+			want  int
+		}{{"", 0}, {"true", 0}, {"1", 2}} {
+			before := stored()
+			boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_KEEP_REQUEST_MEGABYTES": row.value})
+			if boot.KeepRequestMegabytes != (row.value == "1") {
+				t.Errorf("DISPATCH_TEST_KEEP_REQUEST_MEGABYTES=%q: KeepRequestMegabytes = %v, want only 1 to set it", row.value, boot.KeepRequestMegabytes)
+			}
+			handler := plantLeaks(served, boot, nil)
+			for _, path := range []string{"/healthz", "/api/v1/issues"} {
+				handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, path, nil))
+			}
+			if got := stored() - before; got != row.want {
+				t.Errorf("DISPATCH_TEST_KEEP_REQUEST_MEGABYTES=%q: two requests stored %d megabytes, want %d", row.value, got, row.want)
+			}
+		}
+		refusedWith(t, map[string]string{"DISPATCH_TEST_KEEP_REQUEST_MEGABYTES": "1"}, "DISPATCH_TEST_HOOKS=1 required")
 	},
 	"DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT": func(t *testing.T) {
 		if boot := resolveWith(t, map[string]string{}); boot.SearchFillReadTimeout != 0 {

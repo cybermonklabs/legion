@@ -108,6 +108,7 @@ go_test(
         "event_write_ids_migration_test.go",
         "export_test.go",
         "github_read_attempts_test.go",
+        "going_run_tables_migration_test.go",
         "graph_edges_restatements_test.go",
         "graph_edges_test.go",
         "graph_index_runner_test.go",
@@ -245,6 +246,8 @@ go_test(
     # store_group1_test takes these tags.
     tags = ["external"],  # keep
     deps = [
+        "//packages/envoy/going/agent",
+        "//packages/envoy/going/agentwire",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",

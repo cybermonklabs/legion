@@ -16,5 +16,6 @@ var tool_dispatch_state = dispatchToolEntry{
 			{Name: "state", Kind: ToolFieldEnum, Required: true, Description: "The node's new state: proposed, overtaken, live, or gone on a lens, a finding, a risk or a constraint alone.", Values: []string{"proposed", "overtaken", "live", "gone"}},
 		},
 		Example: json.RawMessage("{\"issue\":\"DSP-1\",\"node\":\"dispatch://DSP-1/spec#b-r-cache\",\"state\":\"proposed\"}"),
+		Label:   ToolLabel{Kind: "write", Verb: "set", Present: "Setting the state of {node} to {state}", Past: "Set the state of {node} to {state}"},
 	},
 }

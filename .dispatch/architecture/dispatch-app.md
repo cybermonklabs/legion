@@ -5,6 +5,8 @@ depends_on: [dispatch-lib, dispatch-platform, dispatch-projects, dispatch-identi
 paths:
   - packages/envoy/cmd/dispatch
   - packages/envoy/cmd/dispatch-seed
+  - packages/envoy/cmd/going-eval
+  - packages/envoy/going/eval
   - packages/envoy/internal/dispatch/app
   - packages/envoy/internal/dispatch/api/apitest
   - packages/envoy/internal/dispatch/cmd/seed-issue-shape

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -111,14 +112,14 @@ func TestAnAgentsConversationListsItsFilesNewestFirst(t *testing.T) {
 	}
 }
 
-// A conversation's list answers its newest agentArtifactsListMax files and no more: one file
+// A conversation's list answers its newest contracts.AgentArtifactsListMax files and no more: one file
 // past the cap leaves the oldest out of the answer, and the rest come newest first. The files
 // are written straight to the table one second apart, so the newest is the one written last.
 func TestAnAgentsConversationListsOnlyItsNewestFiles(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	const session = "s-many-files"
-	held := agentArtifactsListMax + 1
+	held := contracts.AgentArtifactsListMax + 1
 	if _, err := database.Pool.Exec(context.Background(), `
 		insert into artifacts (session_id, slug, name, kind, created_by, created_at)
 		select $1, 'file-' || n, 'file-' || n || '.png', 'image', '{"kind":"user","id":"alice"}',
@@ -132,8 +133,8 @@ func TestAnAgentsConversationListsOnlyItsNewestFiles(t *testing.T) {
 		t.Fatalf("list %s: status=%d body=%s", session, response.Code, response.Body.String())
 	}
 	got := decodeBody[[]model.Artifact](t, response)
-	if len(got) != agentArtifactsListMax {
-		t.Fatalf("a conversation holding %d files lists %d, want the newest %d", held, len(got), agentArtifactsListMax)
+	if len(got) != contracts.AgentArtifactsListMax {
+		t.Fatalf("a conversation holding %d files lists %d, want the newest %d", held, len(got), contracts.AgentArtifactsListMax)
 	}
 	for index, artifact := range got {
 		if want := fmt.Sprintf("file-%d", held-index); artifact.Slug != want {

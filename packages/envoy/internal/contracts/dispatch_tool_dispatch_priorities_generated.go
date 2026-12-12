@@ -14,5 +14,6 @@ var tool_dispatch_priorities = dispatchToolEntry{
 			{Name: "project", Kind: ToolFieldArray, Description: "Project keys; when supplied, the work counts and the two fault lists hold only these projects' issues. Omit it to count every project's.", Item: &ToolField{Kind: ToolFieldString, Required: true, Min: new(float64(1))}},
 		},
 		Example: json.RawMessage("{}"),
+		Label:   ToolLabel{Kind: "read", Verb: "list", Present: "Listing the priorities of {project|every project}", Past: "Listed the priorities of {project|every project}", Count: "priority"},
 	},
 }

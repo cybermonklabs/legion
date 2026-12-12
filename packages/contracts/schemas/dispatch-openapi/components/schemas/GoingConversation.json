@@ -1,0 +1,26 @@
+{
+  "properties": {
+    "id": {
+      "type": "string"
+    },
+    "newest_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "runs": {
+      "items": {
+        "$ref": "#/components/schemas/GoingRun"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "id",
+    "newest_at",
+    "runs"
+  ],
+  "type": "object"
+}

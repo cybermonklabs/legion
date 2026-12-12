@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -24,13 +25,13 @@ import (
 // own. A helper each handler called would be one call in every handler that writes, each a place
 // the header could be read twice or not at all.
 //
-// The run must be one the record holds, live - now() < ends_at, whatever frames it has stored -
-// and the caller's, by the test the stream holds its reader to (goingRunIsTheCallers: the whole
-// credential, model.Actor.SameCredential, of an author that names one,
-// graphstore.NamesCredential). A header sent twice, one that is no uuid, a run nobody recorded,
-// one past its window and one that is anybody else's are each answered what the stream answers
-// for a run nobody holds (writeGoingRequestNotFound), before the handler runs, so the write
-// stores nothing. A caller that does not resolve is answered as the stream answers it.
+// A short-answer going_requests run must still be inside its window and belong to the caller's
+// whole credential (goingRunIsTheCallers). An agent's going_runs turn instead admits only the
+// server's execution of an approved row, or its History Undo (goingWriteRun): the landing and
+// the resolved person, who must hold the person scope, must name that same turn, and its
+// author_login must be that person. Waiting for approval has no short-answer deadline.
+// A malformed header, another person's run, or an ended run outside Undo is answered what the
+// stream answers for a run nobody holds (writeGoingRequestNotFound), before the handler runs.
 // A request that names no run runs as it always did and costs nothing new: the header is read
 // from the request alone, and only a request that carries it resolves its caller here or sends a
 // query (readLiveGoingRun), so a write with no header sends no statement more than it did before,
@@ -95,21 +96,63 @@ func (s *server) withinGoingRun(handler http.HandlerFunc, keyed bool) http.Handl
 			refuse()
 			return
 		}
-		author, live, err := s.readLiveGoingRun(ctx, run)
-		if errors.Is(err, pgx.ErrNoRows) {
-			refuse()
-			return
-		}
+		admitted, err := s.goingWriteRun(ctx, run, actor)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		if !live || !goingRunIsTheCallers(author, actor) {
+		if !admitted {
 			refuse()
 			return
 		}
 		handler(w, r.WithContext(store.WithRun(ctx, run)))
 	}
+}
+
+// goingRunWrite is set only by goingInProcess for a request carrying the landing of an approved
+// row or an Undo. It is provenance, not a credential: goingWriteRun also holds the resolved
+// caller to the person scope and to the turn's author_login, and the landing step still checks
+// the lease when the write commits.
+type goingRunWrite struct {
+	run  string
+	undo bool
+}
+
+type goingRunWriteKey struct{}
+
+func (s *server) goingWriteRun(ctx context.Context, run string, actor model.Actor) (bool, error) {
+	write, internal := ctx.Value(goingRunWriteKey{}).(goingRunWrite)
+	if !internal {
+		author, live, err := s.readLiveGoingRun(ctx, run)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
+		}
+		return live && goingRunIsTheCallers(author, actor), err
+	}
+	if !goingServedInProcess(ctx) || write.run != run || actor.Act == nil ||
+		actor.Act.Agent != model.ActAgentCommandBar || actor.Act.Run != run || actor.Service != nil ||
+		!actor.Credential.Holds(model.ScopePerson) {
+		return false, nil
+	}
+	login := ""
+	if actor.Kind == "user" {
+		login = model.CanonicalLogin(actor.ID)
+	} else if actor.Owner != nil {
+		login = model.CanonicalLogin(*actor.Owner)
+	}
+	if login == "" {
+		return false, nil
+	}
+	var admitted bool
+	err := s.deps.Store.Pool.QueryRow(ctx, `
+		select exists (
+		  select 1 from going_runs r
+		  where r.id = $1::uuid and r.author_login = $2 and r.state is not null
+		    and `+goingConversationListed(4)+`
+		    and ($3::boolean or (r.state in ('working', 'waiting') and not `+goingRunWithdrawnOf("r.id")+`))
+		)
+	`, run, login, write.undo, goingRunsKept.Seconds()).Scan(&admitted)
+	return admitted, err
 }
 
 // goingRunNamed is the run named, the values of a request's contracts.GoingRunHeader, as

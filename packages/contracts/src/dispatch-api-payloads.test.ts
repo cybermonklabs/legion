@@ -1,7 +1,8 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, expectTypeOf, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
+import type * as api from "./dispatch-api";
 import {
   AskAnsweredEventPayloadSchema,
   AskEditEventPayloadSchema,
@@ -61,6 +62,7 @@ const PAYLOAD_TYPES = [
   "DeployRecordedEventPayload",
   "DispatchServerStartedPayload",
   "DocumentRetiredEventPayload",
+  "GoingPlanUpdatedEventPayload",
   "HandoffRecordedPayload",
   "IssueClaimEventPayload",
   "IssueDeployedEventPayload",
@@ -231,6 +233,31 @@ describe("every event payload is z.output of its own schema", () => {
   test(`${CONSTANT_LIST_TYPES.length} payload field types stay a closed list's alias`, () => {
     expect(constantListAliases()).toEqual(CONSTANT_LIST_TYPES);
   });
+});
+
+test("supporting contract types agree with their schema outputs", () => {
+  // The HTTP Stop no-answer cause and response.
+  expectTypeOf<api.AgentInterruptNoAnswerCause>().toEqualTypeOf<
+    z.output<typeof api.AgentInterruptNoAnswerCauseSchema>
+  >();
+  expectTypeOf<api.AgentInterruptNoAnswerResponse>().toEqualTypeOf<
+    z.output<typeof api.AgentInterruptNoAnswerResponseSchema>
+  >();
+  expectTypeOf<api.AnchorPosition>().toEqualTypeOf<z.output<typeof api.AnchorPositionSchema>>();
+  expectTypeOf<api.ArtifactReviewKind>().toEqualTypeOf<
+    z.output<typeof api.ArtifactReviewKindSchema>
+  >();
+  expectTypeOf<api.AskBlockArtifact>().toEqualTypeOf<z.output<typeof api.AskBlockArtifactSchema>>();
+  expectTypeOf<api.AskKind>().toEqualTypeOf<z.output<typeof api.AskKindSchema>>();
+  expectTypeOf<api.ChangedReference>().toEqualTypeOf<z.output<typeof api.ChangedReferenceSchema>>();
+  expectTypeOf<api.CheckWhen>().toEqualTypeOf<z.output<typeof api.CheckWhenSchema>>();
+  expectTypeOf<api.DocumentRole>().toEqualTypeOf<z.output<typeof api.DocumentRoleSchema>>();
+  expectTypeOf<api.InboundDispatchEvent>().toEqualTypeOf<
+    z.output<typeof api.DispatchEventSchema>
+  >();
+  expectTypeOf<api.IssuePriority>().toEqualTypeOf<z.output<typeof api.IssuePrioritySchema>>();
+  expectTypeOf<api.WrittenActor>().toEqualTypeOf<z.output<typeof api.ActorSchema>>();
+  expectTypeOf<api.WrittenActorAct>().toEqualTypeOf<z.output<typeof api.ActorActSchema>>();
 });
 
 /**

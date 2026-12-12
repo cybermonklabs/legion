@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  `dispatch read-delivery-rank --project <key> --returned <keys> --starting <keys>` reads a project's
+  waiting line in delivery rank without changing anything.
+time: 2026-12-06T23:29:32Z
+custom:
+    Issue: pr3924

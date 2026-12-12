@@ -16,5 +16,6 @@ var tool_dispatch_resolve_ask = dispatchToolEntry{
 			{Name: "reason", Kind: ToolFieldString, Required: true, Description: "Why the open ask no longer needs a human answer.", Min: new(float64(1))},
 		},
 		Example: json.RawMessage("{\"ask\":\"01234567-0000-4000-8000-000000000001\",\"kind\":\"retracted\",\"reason\":\"A newer question supersedes this one.\"}"),
+		Label:   ToolLabel{Kind: "write", Verb: "resolve", Present: "Resolving the ask {ask}", Past: "Resolved the ask {ask}"},
 	},
 }

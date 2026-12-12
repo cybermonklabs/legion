@@ -41,7 +41,10 @@ var _ = declareRow(func(s *server) routeRow {
 		Body:  requestBody{Kind: bodyJSON, Type: planRecordInput{}},
 		Shape: routeShape{Status: http.StatusOK, Response: model.PlanRecord{}},
 		Scope: scopeProject, ProjectOf: projectPathIssue,
-		IDs: &idRoute{Reason: "a plan id: the uuid the Legion daemon derives for the plan of one run of an issue"},
+		// Only a Legion daemon's session writes a run's plan, 403 STEP_WRITER for every other writer,
+		// as at PUT /api/v1/issues/{key}/plans/{id}.
+		DaemonWrites: &daemonWrite{Check: daemonRecordWriter, Record: "a plan"},
+		IDs:          &idRoute{Reason: "a plan id: the uuid the Legion daemon derives for the plan of one run of an issue"},
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, issueMissingRefusal, stepWriterRefusal,
 			{Condition: apicode.PlanInputInvalid, Code: apicode.PlanInput},

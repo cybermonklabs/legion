@@ -1,0 +1,47 @@
+{
+  "properties": {
+    "fields": {
+      "items": {
+        "$ref": "#/components/schemas/GoingUndoField"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "item": {
+      "type": "string"
+    },
+    "outcome": {
+      "$ref": "#/components/schemas/GoingWriteOutcome"
+    },
+    "plan": {
+      "type": "integer"
+    },
+    "row": {
+      "type": "integer"
+    },
+    "tool": {
+      "type": "string"
+    },
+    "undo": {
+      "enum": [
+        "reverse",
+        "write_back",
+        "close_created",
+        "not_undone"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "plan",
+    "row",
+    "tool",
+    "item",
+    "undo",
+    "outcome",
+    "fields"
+  ],
+  "type": "object"
+}

@@ -1,0 +1,25 @@
+{
+  "properties": {
+    "row": {
+      "type": "integer"
+    },
+    "tick": {
+      "type": [
+        "null",
+        "boolean"
+      ]
+    },
+    "values": {
+      "additionalProperties": {},
+      "type": [
+        "object",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "row",
+    "tick"
+  ],
+  "type": "object"
+}

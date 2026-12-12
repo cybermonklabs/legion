@@ -20,6 +20,8 @@ var tool_dispatch_edit_ask = dispatchToolEntry{
 			{Name: "multiple", Kind: ToolFieldBoolean, Description: "Whether multiple choices may be selected."},
 			{Name: "urgency", Kind: ToolFieldEnum, Description: "Replacement decision urgency.", Values: []string{"low", "med", "high", "blocking"}},
 		},
-		Example: json.RawMessage("{\"ask\":\"01234567-0000-4000-8000-000000000001\",\"question\":\"Release 4.2 ships Friday. Tuesday's plan change makes its migration drop the sessions.legacy_token column, and nobody has reviewed that change. Shipped unreviewed, a wrong drop signs out the 1,240 users still on legacy tokens. Held for review, 4.2 ships Monday. Ship Friday unreviewed, or hold to Monday? Recommendation: hold to Monday; no user waits on 4.2, and 1,240 forced sign-ins cost more than three days.\",\"options\":[{\"label\":\"Hold to Monday\",\"description\":\"4.2 ships three days late, with the column drop reviewed.\"},{\"label\":\"Ship Friday\",\"description\":\"On time; a wrong drop signs out 1,240 users.\"}]}"),
+		Example:    json.RawMessage("{\"ask\":\"01234567-0000-4000-8000-000000000001\",\"question\":\"Release 4.2 ships Friday. Tuesday's plan change makes its migration drop the sessions.legacy_token column, and nobody has reviewed that change. Shipped unreviewed, a wrong drop signs out the 1,240 users still on legacy tokens. Held for review, 4.2 ships Monday. Ship Friday unreviewed, or hold to Monday? Recommendation: hold to Monday; no user waits on 4.2, and 1,240 forced sign-ins cost more than three days.\",\"options\":[{\"label\":\"Hold to Monday\",\"description\":\"4.2 ships three days late, with the column drop reviewed.\"},{\"label\":\"Ship Friday\",\"description\":\"On time; a wrong drop signs out 1,240 users.\"}]}"),
+		Validation: "Ask edit requires at least one field besides ask.",
+		Label:      ToolLabel{Kind: "write", Verb: "edit", Present: "Editing the ask {ask}", Past: "Edited the ask {ask}"},
 	},
 }

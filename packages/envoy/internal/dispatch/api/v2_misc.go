@@ -84,9 +84,13 @@ type agentsV2Query struct {
 }
 
 // listAgentsV2 answers GET /api/v2/agents: one page of the list GET /api/v1/agents answers whole
-// (agentRows).
+// (agentRows), every session read, since its `limit` is the page's size and no count of the
+// newest sessions.
 func (s *server) listAgentsV2(w http.ResponseWriter, r *http.Request) {
-	rows, ok := s.agentRows(w, r)
+	if !s.requireAuthenticated(w, r) {
+		return
+	}
+	rows, ok := s.agentRows(w, r, 0)
 	if !ok {
 		return
 	}
@@ -426,11 +430,11 @@ func (s *server) listGoingActionsV2(w http.ResponseWriter, r *http.Request) {
 // createGoingRequestV2 answers POST /api/v2/going-requests: the question POST
 // /api/v1/going/requests records and answers (createGoingRequestFrom).
 func (s *server) createGoingRequestV2(w http.ResponseWriter, r *http.Request) {
-	caller, ok := s.goingAsker(w, r)
+	caller, credential, ok := s.goingAsker(w, r)
 	if !ok {
 		return
 	}
-	s.createGoingRequestFrom(w, r, caller, v2Body[createGoingRequestInput](r))
+	s.createGoingRequestFrom(w, r, caller, credential, v2Body[createGoingRequestInput](r))
 }
 
 // usersV2Query is GET /api/v2/users's query: one page.

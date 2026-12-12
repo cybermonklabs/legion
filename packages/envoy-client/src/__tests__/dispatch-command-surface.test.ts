@@ -1,9 +1,10 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
-import { dispatchToolSpecs } from "@legion/contracts";
+import { dispatchToolSpecs, IDEMPOTENCY_KEY_HEADER } from "@legion/contracts";
 import { keyedLayer } from "../../test/keyed-layer";
 import { bearerCredential } from "../bearer";
+import { boundRoute } from "../dispatch-commands/route-tools";
 import type { ExecFn } from "../dispatch-cwd";
 import { executeDispatchTool } from "../dispatch-execute";
 import { DISPATCH_WRITE_RETRY, type DispatchWriteRetry } from "../dispatch-http";
@@ -423,8 +424,26 @@ function answerFor(method: string, pathname: string, body?: unknown): Response {
     if (rest === "plans") return response(plansBody());
     if (rest === "proven-sessions") return response(projectBody(method === "PUT"));
   }
+  // A route a route-bound spec calls that no answer above reaches: the generic command prints
+  // whatever JSON its route answers, so the answer names the route it reached.
+  const bound = boundRoutes.find(
+    (candidate) => candidate.method === method && candidate.pattern.test(pathname)
+  );
+  if (bound !== undefined) return response({ route: `${bound.method} ${bound.path}` });
   throw new Error(`unexpected request: ${route}`);
 }
+
+/** The routes the route-bound specs call, each with its path pattern as an expression whose
+ *  placeholders match one segment. */
+const boundRoutes = dispatchToolSpecs.flatMap((spec) =>
+  "routes" in spec
+    ? spec.routes.map((bound) => ({
+        method: bound.method,
+        path: bound.path,
+        pattern: new RegExp(`^${bound.path.replace(/\{[^}]+\}/g, "[^/]+")}$`),
+      }))
+    : []
+);
 
 interface RecordedRequest {
   readonly method: string;
@@ -591,6 +610,29 @@ const writeVariants = [
   },
 ];
 
+/** Whether a request stores work whose answer names its recipients: every method but GET, but
+ *  the routes that store nothing. */
+function storesWorkAt(method: string, pathname: string): boolean {
+  return (
+    method !== "GET" &&
+    !pathname.includes("/markdown/") &&
+    !pathname.endsWith("/related") &&
+    !pathname.endsWith("/delivery-rank") &&
+    !pathname.endsWith("/dry-run")
+  );
+}
+
+/** The commands a spec binds to routes (`routeCommand`), each printing its route's answer as it
+ *  came, as `dispatch api` does, and the ones whose example call takes a route that stores work. */
+const routeBound = new Set<string>(
+  dispatchToolSpecs.flatMap((spec) => ("routes" in spec ? [spec.name] : []))
+);
+const routeBoundWrites = dispatchToolSpecs.flatMap((spec) => {
+  if (!("routes" in spec)) return [];
+  const route = boundRoute(spec.routes, { ...spec.example });
+  return route !== undefined && storesWorkAt(route.method, route.path) ? [spec.name] : [];
+});
+
 test("every write reports recipients", async () => {
   const recorded = new Set<string>();
   const calls = [
@@ -604,18 +646,21 @@ test("every write reports recipients", async () => {
         const method = init?.method ?? "GET";
         const pathname = new URL(String(url)).pathname;
         const answer = answerFor(method, pathname, init?.body);
-        const records =
-          method !== "GET" &&
-          !pathname.includes("/markdown/") &&
-          !pathname.endsWith("/related") &&
-          !pathname.endsWith("/delivery-rank") &&
-          !pathname.endsWith("/dry-run");
-        if (!records) return answer;
+        if (!storesWorkAt(method, pathname)) return answer;
         storesWork = true;
         recorded.add(call.tool);
         if (known === undefined) return answer;
         const recipients = { known, items: [], event_ids: [] };
-        if (answer.status === 204) return response({ value: null, write_recipients: recipients });
+        if (answer.status === 204) {
+          // Dispatch names the recipients of an answer that is no object only for a keyed request
+          // or one that prefers them, and else answers its plain 204 (write_recipients.go,
+          // writeJSON), so a write that sends neither reports none.
+          const sent = new Headers(init?.headers);
+          const named =
+            sent.has(IDEMPOTENCY_KEY_HEADER) ||
+            (sent.get("Prefer") ?? "").includes('include="dispatch-recipients"');
+          return named ? response({ value: null, write_recipients: recipients }) : answer;
+        }
         const body = await answer.json();
         return response(
           Array.isArray(body)
@@ -645,6 +690,7 @@ test("every write reports recipients", async () => {
         expect(result.details, call.tool).toHaveProperty("write_recipients.known", known);
         if (
           call.tool === "dispatch_api" ||
+          routeBound.has(call.tool) ||
           (call.tool === "dispatch_result" && "project" in call.args)
         ) {
           expect(JSON.parse(result.text), call.tool).toHaveProperty(
@@ -658,7 +704,7 @@ test("every write reports recipients", async () => {
       }
     }
   }
-  expect([...recorded].sort()).toEqual([...writeCommands].sort());
+  expect([...recorded].sort()).toEqual([...writeCommands, ...routeBoundWrites].sort());
 });
 
 async function runCommand(tool: string, call: string, args: Record<string, unknown>) {

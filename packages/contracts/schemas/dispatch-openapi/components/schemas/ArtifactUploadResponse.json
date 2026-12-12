@@ -3,6 +3,12 @@
     "artifact": {
       "$ref": "#/components/schemas/Artifact"
     },
+    "previous_version": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
     "version": {
       "$ref": "#/components/schemas/Version"
     },
@@ -12,6 +18,7 @@
   },
   "required": [
     "artifact",
+    "previous_version",
     "version"
   ],
   "type": "object"

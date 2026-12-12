@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  The command bar can read one page of an agent session's earlier conversation through
+  `GET /api/v1/agents/{session_id}/stream/history`, given a cursor the session's live view shows.
+  `dispatch_architecture_source` is left out of the bar, which calls each architecture-source
+  route through its own tool.
+time: 2026-12-07T20:09:43Z
+custom:
+    Issue: pr3924

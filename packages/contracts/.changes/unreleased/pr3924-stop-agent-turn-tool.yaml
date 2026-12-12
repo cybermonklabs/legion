@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  The `dispatch_stop_agent_turn` spec stops the running turn of an agent session (`session`, a
+  UUID) named by its turn id (`turn_id`, 1 to `AGENT_STREAM_LIMITS.turnIdChars` characters),
+  through `POST /api/v1/agents/{session_id}/interrupts`, as the live view's Stop does. It binds its
+  route, so the `dispatch` command serves it as `dispatch stop-agent-turn`, and the command bar
+  offers it as a change of its own class, `stop`, which waits for the person in Ask and which
+  Auto-review never runs. A turn id comes only from the session's live view.

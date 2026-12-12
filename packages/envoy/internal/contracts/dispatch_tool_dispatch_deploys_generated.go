@@ -14,6 +14,8 @@ var tool_dispatch_deploys = dispatchToolEntry{
 			{Name: "repo", Kind: ToolFieldString, Required: true, Description: "The deployed repository, owner/repo."},
 			{Name: "json", Kind: ToolFieldBoolean, Description: "Print the complete wire answer as JSON."},
 		},
-		Example: json.RawMessage("{\"repo\":\"acme/widgets\"}"),
+		Example:    json.RawMessage("{\"repo\":\"acme/widgets\"}"),
+		Validation: "repo must be owner/repo",
+		Label:      ToolLabel{Kind: "read", Verb: "read", Present: "Reading the deploys of {repo}", Past: "Read the deploys of {repo}", Count: "deploy"},
 	},
 }

@@ -1,0 +1,30 @@
+{
+  "properties": {
+    "events": {
+      "type": "integer"
+    },
+    "kinds": {
+      "additionalProperties": {
+        "type": "integer"
+      },
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "start": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "week": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "week",
+    "start",
+    "events",
+    "kinds"
+  ],
+  "type": "object"
+}

@@ -72,7 +72,7 @@ func TestTheDisplayCacheHoldsItsBound(t *testing.T) {
 func TestDisplaySnippetJSONMarksWhatTheQueryMatched(t *testing.T) {
 	t.Parallel()
 	const start, stop = "\uE000", "\uE001"
-	tree := DisplaySnippetJSON("Keep the "+start+"astrolabe"+stop+" here", start, stop, DisplayLatest)
+	tree := DisplaySnippetJSON("Keep the "+start+"astrolabe"+stop+" here", start, stop, DisplayLatest, SnippetCut{})
 	var root struct {
 		Content []struct {
 			Content []struct {
@@ -126,7 +126,7 @@ func TestDisplaySnippetJSONReadsAnEmptySentinelAsNone(t *testing.T) {
 		{name: "both empty", markdown: "Keep the astrolabe here"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			tree := DisplaySnippetJSON(test.markdown, test.start, test.stop, DisplayLatest)
+			tree := DisplaySnippetJSON(test.markdown, test.start, test.stop, DisplayLatest, SnippetCut{})
 			text, highlighted := readHTMLSnippet(t, tree)
 			if text != "Keep the astrolabe here" {
 				t.Errorf("the snippet %q reads %q, want its text without the sentinel: %s", test.markdown, text, tree)
@@ -140,7 +140,9 @@ func TestDisplaySnippetJSONReadsAnEmptySentinelAsNone(t *testing.T) {
 
 // A headline the window cut is balanced by SearchSnippet before DisplaySnippetJSON reads it, so
 // the palette is shown no delimiter the parser would have paired across the cut. The headline is
-// ts_headline's for this source (fragment_test.go, "a long body cut in the middle of prose").
+// ts_headline's for this source (fragment_test.go, "a long body cut in the middle of prose"), and
+// the short window is a headline not in its source cut where the search statement measured it:
+// balanced when cut and kept whole when not.
 func TestDisplaySnippetJSONReadsTheBalancedSnippet(t *testing.T) {
 	t.Parallel()
 	const start, stop = "\uE000", "\uE001"
@@ -149,12 +151,52 @@ func TestDisplaySnippetJSONReadsTheBalancedSnippet(t *testing.T) {
 		"after it for the rest of the week until friday comes around again"
 	headline := "eight nine ten eleven twelve thirteen fourteen fifteen sixteen the new " + start + "anchor" + stop +
 		" build today** and then more words after it for the rest"
-	tree := DisplaySnippetJSON(SearchSnippet(headline, source, start, stop, DisplayLatest), start, stop, DisplayLatest)
+	snippet, cut := SearchSnippet(headline, source, start, stop, DisplayLatest, SnippetCut{})
+	tree := DisplaySnippetJSON(snippet, start, stop, DisplayLatest, cut)
 	if bytes.Contains(tree, []byte("**")) {
 		t.Errorf("the cut's unmatched delimiter reached the tree: %s", tree)
 	}
-	if bytes.Contains(tree, []byte("strong")) {
-		t.Errorf("the cut's unmatched delimiter opened a mark: %s", tree)
+	window := "the " + start + "anchor" + stop + "** after the"
+	for _, measured := range []SnippetCut{{Start: true}, {End: true}, {Start: true, End: true}} {
+		balanced, gotCut := SearchSnippet(window, "", start, stop, DisplayLatest, measured)
+		tree := DisplaySnippetJSON(balanced, start, stop, DisplayLatest, gotCut)
+		if bytes.Contains(tree, []byte("**")) {
+			t.Errorf("cut %+v: the cut's unmatched delimiter reached the tree: %s", measured, tree)
+		}
+		if bytes.Contains(tree, []byte("strong")) {
+			t.Errorf("cut %+v: the cut's unmatched delimiter opened a mark: %s", measured, tree)
+		}
+	}
+	if tree := DisplaySnippetJSON(window, start, stop, DisplayLatest, SnippetCut{}); !bytes.Contains(tree, []byte(`"** after the"`)) {
+		t.Errorf("a whole headline lost the delimiter its author typed: %s", tree)
+	}
+}
+
+// A snippet tree's doc says which ends its window cut, each only where it was cut, and a whole
+// snippet's doc carries nothing: the dashboard draws "…" at the ends the doc names.
+func TestDisplaySnippetJSONWritesTheCutOnItsDoc(t *testing.T) {
+	t.Parallel()
+	const start, stop = "\uE000", "\uE001"
+	for _, cut := range []SnippetCut{{}, {Start: true}, {End: true}, {Start: true, End: true}} {
+		tree := DisplaySnippetJSON("table. "+start+"needs"+stop+" Draw each page and read", start, stop, DisplayLatest, cut)
+		var doc struct {
+			Type  string         `json:"type"`
+			Attrs map[string]any `json:"attrs"`
+		}
+		if err := json.Unmarshal(tree, &doc); err != nil {
+			t.Fatalf("decode the snippet tree %s: %v", tree, err)
+		}
+		want := map[string]any{}
+		if cut.Start {
+			want[SnippetCutStartAttr] = true
+		}
+		if cut.End {
+			want[SnippetCutEndAttr] = true
+		}
+		if doc.Type != "doc" || len(doc.Attrs) != len(want) || doc.Attrs[SnippetCutStartAttr] != want[SnippetCutStartAttr] ||
+			doc.Attrs[SnippetCutEndAttr] != want[SnippetCutEndAttr] {
+			t.Errorf("cut %+v: the tree's doc is %s %v, want doc %v: %s", cut, doc.Type, doc.Attrs, want, tree)
+		}
 	}
 }
 
@@ -233,8 +275,8 @@ func TestASnippetMarksALinksWordsAndNeverItsAddress(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			snippet := SearchSnippet(test.headline, test.source, start, stop, DisplayLatest)
-			tree := DisplaySnippetJSON(snippet, start, stop, DisplayLatest)
+			snippet, cut := SearchSnippet(test.headline, test.source, start, stop, DisplayLatest, SnippetCut{})
+			tree := DisplaySnippetJSON(snippet, start, stop, DisplayLatest, cut)
 			var text, highlighted strings.Builder
 			linked := false
 			for _, run := range snippetRuns(t, tree) {
@@ -282,7 +324,7 @@ func TestNoSentinelReachesASnippetsAttributes(t *testing.T) {
 		"A <span title=\"" + marked + "\">x</span> here",
 		"A note[^" + marked + "].\n\n[^" + marked + "]: The " + marked + " note.\n",
 	} {
-		tree := DisplaySnippetJSON(markdown, start, stop, DisplayLatest)
+		tree := DisplaySnippetJSON(markdown, start, stop, DisplayLatest, SnippetCut{})
 		if bytes.Contains(tree, []byte(start)) || bytes.Contains(tree, []byte(stop)) {
 			t.Errorf("a sentinel of %q reached the tree: %s", markdown, tree)
 		}
@@ -303,20 +345,26 @@ func TestASnippetMarksAMatchInsideHTML(t *testing.T) {
 	t.Parallel()
 	const start, stop = "\uE000", "\uE001"
 	const details = "<details>\n<summary>Notes</summary>\nThe <b>zqai</b> rig\n</details>"
+	// snippetOf is the snippet of a whole body's hit, whose excerpt the statement measured cut at
+	// neither end.
+	snippetOf := func(headline, source string) string {
+		snippet, _ := SearchSnippet(headline, source, start, stop, DisplayLatest, SnippetCut{})
+		return snippet
+	}
 	for _, test := range []struct{ name, snippet, text string }{
 		{
 			name:    "a block of HTML set back into its headline",
-			snippet: SearchSnippet("Notes \nThe  "+start+"zqai"+stop, details, start, stop, DisplayLatest),
+			snippet: snippetOf("Notes \nThe  "+start+"zqai"+stop, details),
 			text:    details,
 		},
 		{
 			name:    "a short body whose headline stands in it as it is",
-			snippet: SearchSnippet(start+"zqai"+stop, "<p>Use the zqai rig</p>", start, stop, DisplayLatest),
+			snippet: snippetOf(start+"zqai"+stop, "<p>Use the zqai rig</p>"),
 			text:    "<p>Use the zqai rig</p>",
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			tree := DisplaySnippetJSON(test.snippet, start, stop, DisplayLatest)
+			tree := DisplaySnippetJSON(test.snippet, start, stop, DisplayLatest, SnippetCut{})
 			if bytes.Contains(tree, []byte(start)) || bytes.Contains(tree, []byte(stop)) {
 				t.Errorf("a sentinel of %q reached the tree: %s", test.snippet, tree)
 			}
@@ -404,7 +452,7 @@ func TestDisplaySnippetJSONBodyModeDropsHTMLComments(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			bodyTree := DisplaySnippetJSON(tc.snippet, start, stop, DisplayBody)
+			bodyTree := DisplaySnippetJSON(tc.snippet, start, stop, DisplayBody, SnippetCut{})
 			if bytes.Contains(bodyTree, []byte(`"type":"html"`)) {
 				t.Errorf("DisplayBody snippet kept an html node: %s", bodyTree)
 			}
@@ -423,7 +471,7 @@ func TestDisplaySnippetJSONBodyModeDropsHTMLComments(t *testing.T) {
 					text.String(), highlighted.String(), tc.wantText, tc.wantHighlighted, bodyTree)
 			}
 
-			latestTree := DisplaySnippetJSON(tc.snippet, start, stop, DisplayLatest)
+			latestTree := DisplaySnippetJSON(tc.snippet, start, stop, DisplayLatest, SnippetCut{})
 			if !bytes.Contains(latestTree, []byte(`"type":"html"`)) {
 				t.Errorf("DisplayLatest snippet dropped its html node: %s", latestTree)
 			}

@@ -15,6 +15,8 @@ var tool_dispatch_handoff_read = dispatchToolEntry{
 			{Name: "phase", Kind: ToolFieldString, Required: true, Description: "The handoff's phase: a lowercase slug such as plan, implement, test or review."},
 			{Name: "version", Kind: ToolFieldNumber, Description: "The version to read, from 1; omit it to read the newest.", Min: new(float64(1))},
 		},
-		Example: json.RawMessage("{\"issue\":\"DSP-1\",\"phase\":\"implement\"}"),
+		Example:    json.RawMessage("{\"issue\":\"DSP-1\",\"phase\":\"implement\"}"),
+		Validation: "phase is not a handoff phase: a lowercase letter, then up to 31 lowercase letters, digits or hyphens, such as implement; the body is one JSON object.",
+		Label:      ToolLabel{Kind: "read", Verb: "read", Present: "Reading the {phase} handoff of {issue}", Past: "Read the {phase} handoff of {issue}"},
 	},
 }

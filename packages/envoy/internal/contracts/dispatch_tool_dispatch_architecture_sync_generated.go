@@ -14,6 +14,8 @@ var tool_dispatch_architecture_sync = dispatchToolEntry{
 			{Name: "project", Kind: ToolFieldString, Required: true, Description: "Project key whose architecture sources to sync, such as CORE."},
 			{Name: "repo", Kind: ToolFieldString, Description: "One source repository of the project to sync alone, owner/name; omit it to sync every source."},
 		},
-		Example: json.RawMessage("{\"project\":\"CORE\",\"repo\":\"acme/infra\"}"),
+		Example:    json.RawMessage("{\"project\":\"CORE\",\"repo\":\"acme/infra\"}"),
+		Validation: "repo is not a repository: give it as owner/name, such as acme/infra.",
+		Label:      ToolLabel{Kind: "write", Verb: "sync", Present: "Syncing the architecture of {project}", Past: "Synced the architecture of {project}"},
 	},
 }

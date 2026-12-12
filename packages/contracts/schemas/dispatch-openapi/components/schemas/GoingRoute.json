@@ -5,11 +5,15 @@
     },
     "pattern": {
       "type": "string"
+    },
+    "undo": {
+      "$ref": "#/components/schemas/GoingUndo"
     }
   },
   "required": [
     "method",
-    "pattern"
+    "pattern",
+    "undo"
   ],
   "type": "object"
 }

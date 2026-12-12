@@ -141,6 +141,27 @@ var storeWriteCallSites = map[string]string{
 	// tuples, with no owner row. graphcensus' TestEveryBackfillBatchTakesTheStoreLockOrder holds it
 	// to those steps.
 	"graphcensus/backfill.go#writeOwedRun": "graphcensus#TestEveryBackfillBatchTakesTheStoreLockOrder",
+	// A conversation turn is read under its going_runs row lock before its missing interaction
+	// and author facts are written. Existing interaction nodes are left alone.
+	"graphcensus/backfill_turns.go#writeOwedTurn": "graphcensus#TestEveryBackfillBatchTakesTheStoreLockOrder",
+	// A turn of the command bar's agent (api/going_run_interaction.go), which takes no owner row:
+	// one Write of the turn's interaction node and its author's person node in ascending (kind,
+	// id) and their tuples at the sentinel, appending no event, after the turn's going_runs row its
+	// caller already holds - the start's insert of the row under the person's run lock
+	// (insertGoingRun), the claim's update of it (claimGoingRun), Undo's repair's `for no key
+	// update` of it (repairGoingRunInteraction) or the conversation sweep's `for update` of it
+	// (sweepGoingConversation). Its order is the order TestEveryStoreWriteTakesOneLockOrder proves
+	// of Write, after the row its caller holds.
+	"api/going_run_interaction.go#writeGoingRunInteraction": "graphstore#TestEveryStoreWriteTakesOneLockOrder",
+	// The 7-day sweep of one conversation, in a transaction of its own: the person's run lock
+	// tried without waiting, each turn's interaction node row taken `for no key update` without
+	// waiting, every turn's going_runs row `for update skip locked`, a conversation of which any is
+	// held being left to the next pass, then one WriteState of the turns' nodes at gone, a Write
+	// after reads of what stands beneath them that take no lock, with their state tuples at the
+	// sentinel, and last the delete of the turns' rows, which deletes no node and no tuple. Its
+	// order is the order TestEveryStoreWriteTakesOneLockOrder proves of Write, after the locks it
+	// holds.
+	"api/going_run_interaction.go#sweepGoingConversation": "graphstore#TestEveryStoreWriteTakesOneLockOrder",
 	// The backfill's passes over what a process of the release before writes of a run during a
 	// roll (graphcensus' TestTheBackfillMendsWhatAnOlderPodWroteOfARun): a frame it appended with
 	// no value, stated through Write after the run's interaction node row `for no key update`, the
@@ -213,6 +234,13 @@ var storeWriteCallSites = map[string]string{
 	"cmd/dispatch-seed/write_items.go#writeComments":      "cmd/dispatch-seed#TestTheSeedsCommentWriteTakesTheStoreLockOrder",
 	"cmd/dispatch-seed/write_items.go#writeFollowerNodes": "cmd/dispatch-seed#TestTheSeedsFollowerWriteTakesTheStoreLockOrder",
 	"cmd/dispatch-seed/write_items.go#writeMessages":      "cmd/dispatch-seed#TestTheSeedsObjectNodeWritesTakeTheStoreLockOrder",
+	// The eval's seed (going/eval's WriteSeed), which writes a seeded Dispatch in one transaction
+	// as cmd/dispatch-seed's writers do: a comment's node and its author's person node in one
+	// graphstore.Write, before the comments row that names the comment's node, and a document's
+	// version, whose block index it appends under the sentinel through Caused, since the seed
+	// records no event of a version. Its test drives both in the seed writer's own code.
+	"going/eval/write.go#writeComment":         "going/eval#TestTheSeedsStoreWritesTakeTheStoreLockOrder",
+	"going/eval/write.go#writeDocumentVersion": "going/eval#TestTheSeedsStoreWritesTakeTheStoreLockOrder",
 	// The backfill command's five batches: the blocks, the block references and the comments
 	// written before the store existed, the role and page nodes of the roles the census holds to
 	// one (addressedRoles), and the session nodes of the sessions it holds to one

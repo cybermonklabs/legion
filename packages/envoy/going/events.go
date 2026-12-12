@@ -1,15 +1,20 @@
 // Package going answers a question from what Dispatch holds: it searches, shows the hits to a
 // text model, and streams the model's answer to the reader as server-sent events. It sits outside
-// internal/ so the daemon can speak the same stream, and it holds no store and no HTTP route of
-// its own: the frames of the stream, the hit they name, the chat-completions client that
-// generates the text, and the filter that clears that text before a reader sees a byte of it.
+// internal/ so the daemon can speak the same stream, and it holds no store, no HTTP route and no
+// model loop of its own: the frames of the stream, the hit they name, the answer call it makes
+// through agentloop.Run, and the filter that clears the model's text before a reader sees a byte
+// of it.
 //
 // Every name, code and bound of the stream comes from contracts, generated from
 // packages/contracts, so the server that writes a frame and the page that reads it cannot drift
 // apart; nothing here declares a second copy of one.
 package going
 
-import "github.com/sjawhar/envoy/internal/contracts"
+import (
+	"time"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+)
 
 // Event is one frame of an answer's stream. Data is one of the payload types below, and the
 // stream's writer marshals it as the frame's data.
@@ -29,7 +34,7 @@ func (e Event) Terminal() bool {
 // constructs, so nothing a renderer is given can become a link, an image, a tag or a code span,
 // by itself or by two frames meeting; and a word GFM would link on its own, which no escape
 // closes, is dropped rather than sent. The links of an answer are its ItemData frames and
-// nothing else.
+// nothing else. A replace frame voids every text frame before it (Replace).
 type TextData struct {
 	Text string `json:"text"`
 }
@@ -60,6 +65,20 @@ type ChangedData struct {
 // NoneData says the model produced no answer text at all. It carries no field, and is a type of
 // its own so a none frame is written the same way as every other.
 type NoneData struct{}
+
+// ReplaceData says the answer the frames before it carried is void: the server's check refused
+// it, or a model call of the run began its answer again after words an earlier, finished model
+// call wrote (answerRun.beginAgain), which can happen more than once in a run. It carries no field,
+// and is a type of its own so a replace frame is written the same way as every other.
+type ReplaceData struct{}
+
+// WaitData says the answer waits for the model service: the model service answered the run's
+// model call with a 429, which the run waits out before it makes the call again. Until is the
+// moment that wait ends, in RFC 3339 and UTC, while the run waits, and is left out once the wait
+// ended. The agent's runs write it as the data of their wait frame too (going/agent).
+type WaitData struct {
+	Until string `json:"until,omitempty"`
+}
 
 // EndData ends a stream that answered, with what the answer came to.
 type EndData struct {
@@ -100,10 +119,30 @@ func Changed(dropped int) Event {
 }
 
 // None says the model wrote no answer. An answer that kept no link is not none, and neither is
-// one the server reduced or dropped every word of: each is shown with what it came to, and
-// end's items of 0 is what tells the reader it rests on no source.
+// one the server reduced or dropped every word of: each is shown with what it came to. Such an
+// answer whose end counts 0 items rests on no source, unless it draws a block, which rests on the
+// read that filled it.
 func None() Event {
 	return Event{Name: contracts.GoingEventNone, Data: NoneData{}}
+}
+
+// Replace says the answer some of whose words had already streamed is void: the server's check
+// refused it, or the model began its answer again after words a finished model call wrote. Every
+// text, item, cut, changed and none frame before it is void, and the frames after it are the
+// answer from its first word.
+func Replace() Event {
+	return Event{Name: contracts.GoingEventReplace, Data: ReplaceData{}}
+}
+
+// Wait says the run's model call waits for the model service up to the moment until, when its
+// wait on a 429 ends, or, given the zero time, that the wait ended and the call is made again. It
+// changes the meaning of no other frame.
+func Wait(until time.Time) Event {
+	var data WaitData
+	if !until.IsZero() {
+		data.Until = until.UTC().Format(time.RFC3339)
+	}
+	return Event{Name: contracts.GoingEventWait, Data: data}
 }
 
 // End ends a stream that answered.

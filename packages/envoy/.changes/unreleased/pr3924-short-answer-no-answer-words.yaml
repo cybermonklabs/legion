@@ -1,0 +1,110 @@
+kind: Fixed
+body: |-
+  When the items and reads it was given do not hold the answer, the command bar's short answer
+  says only that Dispatch holds no answer to the question, and never that a read, a count or other
+  work is still going on or will come later, since it answers after every read it made has ended.
+  Where the question asks for counts that a read it made holds, it gives those counts in digits.
+  A question about what an agent, a session or a role such as the planner is doing is answered
+  from the roster read, with that session's state, claims, last activity and open asks, and from a
+  search of the issue its last activity is on, with what the session reported there in its own
+  words. A link to an issue that a read of the run names by its key, such as a claim the roster
+  names, reaches the reader as an item, as a link to an item a search or a read gave does. An
+  answer that says Dispatch holds none of something stands only where a read the run made covers
+  what it says Dispatch lacks, and a read covers only what it returns: a search of the run's own
+  covers the text of a comment, a document or a message; `read_progress` covers issues and their
+  counts by status, such as "Dispatch holds no DEMO issues in testing."; and the roster covers
+  sessions and the claims they hold, such as "Dispatch has no session that claims DEMO-9". No
+  read the short answer may call returns the `blocks` and `blocked_by` links between issues, so
+  an answer such as "Dispatch holds no blocked issues in DEMO." is asked once more, on any model
+  call, to say instead that the question needs the full answer, which reads those links, such as
+  "This needs the full answer, which reads the issues' links.", and not that Dispatch holds no
+  answer: Dispatch holds the links, and the card keeps Open in panel for the full answer. Where
+  the run can still make the read that covers it - its search or read budget is not spent, the
+  tool is offered, and the answering call is not the attempt's last - any other such answer is
+  asked to make that read, and the call that answers must make it: "Dispatch holds no further
+  report of what that comment says.", after a read of the roster alone, is asked to search the
+  issue that comment is on; otherwise it is asked to answer without that claim. Such an
+  answer is read by its form, a sentence in which Dispatch is the subject of a denied hold or
+  have, such as one in which Dispatch "has no", "does not hold", "doesn't have" or "holds
+  nothing", where "Dispatch holds no answer" alone is an answer of no answer; what it lacks is
+  read from its own words, so a word such as "planner" in them makes no claim about sessions.
+  The answer is checked against the read that fills the block drawn beside it. Where the run made
+  that read, an answer that says Dispatch holds no answer, or, beside a chart, a metric or a
+  progress block, one that gives none of the counts that read holds, is refused. Where the run has
+  not made that read, an answer that says Dispatch holds no answer, or, beside a chart, a metric or
+  a progress block, one that gives no count, is asked to make it first, and so is an answer that
+  says Dispatch holds no answer beside no block the server draws, to words that ask for a block,
+  before the run made any read that fills one. Whatever the words ask for, an answer that says
+  Dispatch holds no answer beside no block the server draws, written before the run called any
+  read, is asked to call the read the question needs and answer from it, where the run may call
+  one. An answer that says Dispatch holds no answer beside no block the server draws, after a read
+  whose rows name an issue the words name by its key, such as DEMO-7, is asked to answer from
+  those rows. To words that ask for a chart, a table, a metric or a progress block, or for a count,
+  an answer that says Dispatch holds no answer beside no block the server draws, after a read of
+  the run that fills such a block returned rows, is asked to answer from those rows, or, where
+  they hold none, to say so again: such rows need not answer the words, as the progress's rows do
+  not answer "how many DEMO issues mention the S3 quota?". Where the words ask for a chart, a
+  table, a metric or a progress block, or for a
+  count, an answer that writes a whole number that is none of the counts and totals the reads the
+  run made returned is refused, whatever block it draws: a number no read returned, or one worked
+  out from them, such as a difference of two counts. A number inside an issue key, a date, a time,
+  a priority such as P1 or a link is no such number, nor is a day or a year written beside a
+  month's name, such as the 23 of "the week of November 23" or the 2026 of "November 2026", nor
+  one the words themselves write, such as the 7 of "closed in the last 7 days". Where the words
+  ask for a chart or a table, so is an answer that names a chart, a graph, a plot or a table
+  beside no block the server draws, by any word that would name one in a question, such as
+  "plotted" or "tabular". Each of these two is asked to make a read that returns the counts the
+  words ask for where the run can still make one, and otherwise to answer without such a number
+  and without naming a chart or a table. The model is asked for a refused answer once more, and
+  once a run at most, so the rules are read together. An answer of no answer that another rule
+  refuses, beside a block's read or beside rows that name the issue asked about, is asked with
+  that rule's sentence alone, since the rule of such rows refuses the same answer. An answer that
+  another rule refuses for a claim of what Dispatch lacks, a number or a chart, and that the rule
+  of such rows refuses too, is asked with both sentences, the other rule's first. The reply to
+  that ask, as any last reply the run has no model call left to ask again for, is held by the
+  server itself to the rule of a number no read returned or a chart named beside no block, and,
+  unless the sentence it was asked with invites an answer of no answer, to that rule. A sentence
+  invites one where it asks the model, where what it names holds none, to say so, or to say that
+  Dispatch holds no answer, as the rule of such rows' own does, and as most sentences that ask
+  the model to make a read or a search do. So an answer of no answer in reply to such a sentence
+  stands, as to "how many DEMO issues mention the S3 quota?". After a sentence that asks for the
+  answer from a read the run made, from rows that name the issue asked about, or without a number
+  no read returned, an answer of no answer is held to the rule of such rows as any reply is: it
+  does not stand to words that ask for a chart, a table, a metric or a progress block, or for a
+  count, after a read of the run that fills such a block returned rows, and it stands otherwise,
+  as to "what is the planner doing on DEMO-7?" after rows that name DEMO-7. Where the server
+  refuses the reply, the reader is given the server's own sentence in its place, "Dispatch could
+  not check this answer against what it read. Open in panel for the full answer.", after a
+  `replace` frame where some of that reply had streamed, and the answer ends as answered, with no
+  block. So is a reply to that ask that the service refuses with a 400, or that does not fit the
+  structured answer: once the run has asked again, it never asks for the answer in prose, which
+  no check would read.
+  Where a
+  refusal asks it to call a read that no block of the answer has the server make, and the
+  run has made none of the reads it names, the call that answers must call one of them, so the
+  answer cannot skip the read. The run's last model call can call no read, so a refusal that call
+  answers asks for none: it asks for the answer without the claim, the number or the chart it
+  refused, or, of the links no read covers, for the answer that the full answer is needed, as on
+  any call; and an answer that says Dispatch holds no answer before the read that would back it
+  stands there. Every short answer, to words of any kind, a chart, a table, a metric, a progress
+  block or a count among them, but one that opens with "Dispatch holds no answer", streams as the
+  model writes it, and the check reads its whole reply as the stream ends; where the check
+  refuses one some of whose words had already streamed, the stream carries a
+  `replace` frame before the answer the model is asked for again, which voids every text, item,
+  cut, changed and none frame before it, and the bar's card then shows that answer alone with the
+  line "Dispatch replaced the first answer." The stream carries a `replace` frame too where a
+  model call's answer goes back on words an earlier call wrote as its answer beside a read it
+  called, such as "Calling read_progress for DEMO." beside a chart whose answer, after the read,
+  gives the read's counts, so the card shows the answer the check judged, with those counts, and
+  not the words the earlier call left. An answer that writes a count a read of
+  the run returned, or an issue key the read's rows name, rests on that read: after the answer's
+  text the stream carries an `item` frame naming the read's source - a project's progress,
+  architecture or activity, an issue, the Agents page, Delivery or Pipeline - which the `end`
+  frame counts, so the card links it among its sources and says "This answer rests on no source."
+  only where no read of the run backs the answer. Each short answer writes one log line,
+  `going: the short answer's steps`, with each step's start and end in milliseconds from the
+  run's start - the seeding search, each model call, each tool call by its tool's name and the
+  quota's wait - with the tokens the quota drew for each model call and the tokens the call spent,
+  and the run's total, its model calls and reads, the tokens drawn and spent in all, the quota's
+  share of tokens a minute where the run is paced, whether it asked again, and how it ended, with
+  no word of the question or the answer.

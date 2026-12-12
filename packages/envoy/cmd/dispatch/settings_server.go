@@ -32,6 +32,8 @@ var _ = declareSettingGroup(settingGroup{
 				"before the WebSocket upgrade."},
 		{Name: "XDG_CONFIG_HOME", Default: "`~/.config`", Required: "no",
 			Description: "Directory whose `legion/envoy.json` is the user `envoy.json`, which `DISPATCH_SERVER_URL` and `NATS_URLS` fall back to; set but empty, it is `~/.config` too, and a path that is not absolute refuses startup."},
+		{Name: "XDG_RUNTIME_DIR", Default: "a directory of the process's own under the system's temporary directory", Required: "no",
+			Description: "Directory of the process's runtime files: the server makes the socket its agent process (`envoy-dispatch agent`) calls it at in `dispatch-agent` under it, with mode 0700, so only the server's user can open it."},
 		{Name: "DISPATCH_SERVER_URL", Default: "`dispatch.serverUrl` from `envoy.json`", Required: "no",
 			Description: "The origin people open in a browser, and, where the `DISPATCH_SIGNIN_*` settings configure browser sign-in, the sign-in callback origin (`<origin>/auth/callback`): an absolute http(s) URL with no path. Set, it overrides `envoy.json`; set but empty, it refuses startup." +
 				" This URL is the canonical origin. Dispatch uses it when a router request's `Host` matches neither a " +

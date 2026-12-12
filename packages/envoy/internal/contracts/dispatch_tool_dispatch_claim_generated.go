@@ -15,5 +15,6 @@ var tool_dispatch_claim = dispatchToolEntry{
 			{Name: "release", Kind: ToolFieldBoolean, Description: "Give up your claim instead of taking it; the issue's status does not change."},
 		},
 		Example: json.RawMessage("{\"issue\":\"DSP-1\"}"),
+		Label:   ToolLabel{Kind: "write", Verb: "change", Present: "Changing the claim on {issue}", Past: "Changed the claim on {issue}"},
 	},
 }

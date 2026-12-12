@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"sort"
@@ -441,6 +442,14 @@ func (s *server) openAsk(
 	// (model.Ask's own comment, and AskEventPayloadSchema in packages/contracts, which strips it).
 	ask.WaitingOnPerson = waitingOnPerson
 	appended = append(appended, event)
+	// The ask as /api/v1 answers it (createAskFor), with the id of the event that opened it, which
+	// the write phase fills in: the record the command bar's landing of this request makes in this
+	// transaction (goingRecordAnswer), which is the response's value, its display trees aside.
+	goingRecordAnswer(r.Context(), http.StatusCreated, func() any {
+		opened := ask
+		opened.OpenedEventID = &event.ID
+		return newShapedAsk(opened, false)
+	})
 	// A /api/v2 route reads its answer between the write phase, which writes the rows it reads,
 	// and the commit (askReadBack).
 	if err := readBack.commit(r.Context(), ledger, ask.ID); err != nil {
@@ -478,6 +487,59 @@ type editAskInput struct {
 	Actor    *model.Actor       `json:"actor"`
 }
 
+// askExpectationRefusal is the refusal of an edit whose condition (goingCondition.Expect, on the
+// request's context of the command bar's in-process undo) names a part - question, options,
+// multiple, urgency - the ask, as the edit's transaction read it under the ask's lock, no longer
+// holds as an edit writes it (askFieldValue), nil where it holds every one: a write back undoing
+// another edit puts its words back only while the ask still holds what that edit left, decided
+// under the lock the edit itself takes.
+func askExpectationRefusal(ask model.Ask, expect map[string]json.RawMessage) error {
+	var changed []string
+	for _, field := range slices.Sorted(maps.Keys(expect)) {
+		if !slices.Contains(goingAskFields, field) {
+			return errorf(apicode.InvalidAsk, "the condition names %q, which is no part of an ask an edit writes", field)
+		}
+		if now := goingJSONOrNull(askFieldValue(ask, field)); !goingSameJSON(now, expect[field]) {
+			changed = append(changed, fmt.Sprintf("%s holds %s", field, now))
+		}
+	}
+	if len(changed) > 0 {
+		return errorf(apicode.AskChanged, "the ask no longer holds what the edit expected: %s", strings.Join(changed, "; "))
+	}
+	return nil
+}
+
+// askEdited is what PATCH /api/v1/asks/{id} answers (editAsk): the ask as the edit left it, and
+// beside it Previous, each part the edit names - question, options, multiple, urgency - as the ask
+// held it when the edit took its lock, spelled as an edit writes it (askFieldValue). A caller that
+// undoes the edit reads it here: what it reads of the ask before or after the edit may have moved
+// on either side of the edit's own transaction.
+type askEdited struct {
+	shapedAsk
+	Previous map[string]any `json:"previous"`
+}
+
+// askReword is what rewordAsk wrote: the ask as the edit left it, and the parts the edit names as
+// the ask held them when the edit took its lock, which PATCH /api/v1/asks/{id} answers beside the
+// ask (askEdited).
+type askReword struct {
+	ask      model.Ask
+	previous map[string]any
+}
+
+// askPartsNamed is each part of an ask the edit names, as goingAskFields names them.
+func askPartsNamed(input editAskInput) []string {
+	named := map[string]bool{"question": input.Question != nil, "options": input.Options != nil,
+		"multiple": input.Multiple != nil, "urgency": input.Urgency != nil}
+	parts := make([]string, 0, len(named))
+	for _, part := range goingAskFields {
+		if named[part] {
+			parts = append(parts, part)
+		}
+	}
+	return parts
+}
+
 func (s *server) editAsk(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -487,22 +549,31 @@ func (s *server) editAsk(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	ask, ok := s.rewordAsk(w, r, input, nil)
+	reworded, ok := s.rewordAsk(w, r, input, nil)
 	if !ok {
 		return
 	}
-	WriteJSON(w, http.StatusOK, newShapedAsk(ask, wantsDisplayTrees(r)))
+	WriteJSON(w, http.StatusOK, askEdited{shapedAsk: newShapedAsk(reworded.ask, wantsDisplayTrees(r)), Previous: reworded.previous})
 }
 
 // rewordAsk rewords the open ask the path names as input asks, once the route has read its body:
 // its question, options, multiple and urgency, written into a block ask's `:::ask` block first,
 // and its ask.edited event. PATCH /api/v1/asks/{id} (editAsk) and PATCH /api/v2/asks/{id}
 // (editAskV2) each answer what it wrote in their own shape, the /api/v2 route reading its own on
-// the write's transaction (readBack). It writes a refusal itself and answers false.
-func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAskInput, readBack askReadBack) (model.Ask, bool) {
+// the write's transaction (readBack). The command bar's undo makes it conditional
+// (goingCondition.Expect, on the request's context): each part its write back writes must hold,
+// under the ask's lock, what the edit it undoes left, else 409 ASK_CHANGED with nothing written
+// (askExpectationRefusal). It writes a refusal itself and answers false.
+func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAskInput, readBack askReadBack) (askReword, bool) {
 	if input.Question == nil && input.Options == nil && input.Multiple == nil && input.Urgency == nil {
 		writeError(w, r, apicode.InvalidAsk, "ask edit requires at least one field")
-		return model.Ask{}, false
+		return askReword{}, false
+	}
+	// The command bar's undo conditions every part its write back writes (going_conditions.go).
+	condition := goingConditionOf(r)
+	if refusal := condition.writeBackRefusal(condition.expects(askPartsNamed(input)), "expected value for every part it writes"); refusal != nil {
+		s.writeHandlerError(w, r, refusal)
+		return askReword{}, false
 	}
 	// A block ask's text is written into its document, where text reaches the parser with line
 	// feeds alone (pmdoc.LineFeeds); the ask's row takes the same text.
@@ -519,21 +590,21 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 	}
 	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {
-		return model.Ask{}, false
+		return askReword{}, false
 	}
 	if !requireUUIDPath(w, r, "ask", apicode.AskIDInput) {
-		return model.Ask{}, false
+		return askReword{}, false
 	}
 	if input.Question != nil {
 		if err := validateAskQuestion(*input.Question); err != nil {
 			s.writeHandlerError(w, r, err)
-			return model.Ask{}, false
+			return askReword{}, false
 		}
 	}
 	if input.Options != nil {
 		if err := validateAskOptions(*input.Options); err != nil {
 			s.writeHandlerError(w, r, err)
-			return model.Ask{}, false
+			return askReword{}, false
 		}
 	}
 	var requestedUrgency string
@@ -542,7 +613,7 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 		requestedUrgency, err = normalizeAskUrgency(*input.Urgency)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
-			return model.Ask{}, false
+			return askReword{}, false
 		}
 	}
 	// The person this credential acts for, where it holds the `person` scope, resolved here and
@@ -555,10 +626,10 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 	if writer.person {
 		person, held := s.actingPerson(w, r)
 		if !held {
-			return model.Ask{}, false
+			return askReword{}, false
 		}
 		if person, ok = actSessionFromBody(w, r, person, input.Actor); !ok {
-			return model.Ask{}, false
+			return askReword{}, false
 		}
 		asThePerson = &person
 	}
@@ -566,7 +637,7 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
-		return model.Ask{}, false
+		return askReword{}, false
 	}
 	defer tx.Rollback(r.Context())
 	// A block ask's text lives in its `:::ask` block and the row projects it, so writing both
@@ -583,24 +654,24 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 	unlockedAsk, err := s.loadAsk(r.Context(), tx, r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
-		return model.Ask{}, false
+		return askReword{}, false
 	}
 	if err := s.requireOpenOwner(documentCtx, tx, ownerOf(unlockedAsk.IssueKey, unlockedAsk.ArtifactID)); err != nil {
 		s.writeHandlerError(w, r, err)
-		return model.Ask{}, false
+		return askReword{}, false
 	}
 	ask, scope, err := s.readAskForTransition(documentCtx, tx, unlockedAsk.ID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
-		return model.Ask{}, false
+		return askReword{}, false
 	}
 	if ask.State != "open" {
 		writeError(w, r, apicode.AskNotOpen, "only open asks may be edited")
-		return model.Ask{}, false
+		return askReword{}, false
 	}
 	if ask.Kind == "approval" {
 		writeError(w, r, apicode.AskKindFixed, "an approval ask's question and options are fixed; revise its document, then, once the human has agreed to every point in it, hand the request back with `dispatch request-approval`")
-		return model.Ask{}, false
+		return askReword{}, false
 	}
 	if actor.Kind == "session" && !ask.Author.SameAs(actor) {
 		// A session rewording its own ask is recorded as that session acting for its owner, as
@@ -612,11 +683,19 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 		if asThePerson == nil {
 			writeError(w, r, apicode.NotAuthor,
 				"only the asking session, or a credential holding the person scope, may edit an ask")
-			return model.Ask{}, false
+			return askReword{}, false
 		}
 		actor = *asThePerson
 	}
 
+	if refusal := askExpectationRefusal(ask, condition.Expect); refusal != nil {
+		s.writeHandlerError(w, r, refusal)
+		return askReword{}, false
+	}
+	found := make(map[string]any, 4)
+	for _, part := range askPartsNamed(input) {
+		found[part] = askFieldValue(ask, part)
+	}
 	wording := askWording{Question: input.Question, Options: input.Options, Multiple: input.Multiple}
 	if input.Urgency != nil {
 		wording.Urgency = &requestedUrgency
@@ -626,30 +705,33 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 	edited := wording.applyTo(ask)
 	if err := validateAskWording(edited.Question, edited.Options); err != nil {
 		s.writeHandlerError(w, r, err)
-		return model.Ask{}, false
+		return askReword{}, false
 	}
 	if ask.BlockID != nil {
 		blockArtifact, err := blockArtifactOf(ask)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
-			return model.Ask{}, false
+			return askReword{}, false
 		}
 		// The check of who writes an issue's spec or Verification document, on the block's
 		// document alone: an edit settles no copy of the ask, and a copy takes only its source's
 		// server attributes, not its wording.
 		if err := refuseSpecWriterOfDocuments(r.Context(), tx, writer, blockArtifact); err != nil {
 			s.writeHandlerError(w, r, err)
-			return model.Ask{}, false
+			return askReword{}, false
 		}
 	}
 	ask, previous, event, err := s.writeAskEdit(documentCtx, tx, ledger, ask, scope, wording, actor, nil)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
-		return model.Ask{}, false
+		return askReword{}, false
 	}
+	// What the edit answers it found and left, handed to the command bar's landing of this
+	// request, which records it in this transaction (goingRecordAnswer).
+	goingRecordAnswer(r.Context(), http.StatusOK, func() any { return askEdited{shapedAsk: newShapedAsk(ask, false), Previous: found} })
 	if err := readBack.commit(r.Context(), ledger, ask.ID); err != nil {
 		s.writeHandlerError(w, r, err)
-		return model.Ask{}, false
+		return askReword{}, false
 	}
 	s.publish(r.Context(), *event)
 	// The question and options this edit replaced are stored beside the new ones: the row holds
@@ -657,7 +739,7 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 	// previous wording, which no other write would ever store.
 	s.storeDisplayTrees(r.Context(), ask.ID, texttrees.AskWrittenTexts(
 		texttrees.AskWrittenTexts(nil, ask.Question, ask.Options), previous.Question, previous.Options)...)
-	return ask, true
+	return askReword{ask: ask, previous: found}, true
 }
 
 // askWording is a rewording of an ask: the fields an edit names, nil for each it leaves as it

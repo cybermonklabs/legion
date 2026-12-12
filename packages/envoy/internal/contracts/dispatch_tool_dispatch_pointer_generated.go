@@ -18,6 +18,8 @@ var tool_dispatch_pointer = dispatchToolEntry{
 			{Name: "to", Kind: ToolFieldString, Required: true, Description: "The pointer's far end: the one added or removed, or the one a retarget moves it to. A has_kind's is a lens_kind id; a constrained_by's is the dispatch://constraint/<uuid> address of a constraint of the issue or of the catalogue; a prevented_by's is the dispatch:// address of a check block of any issue of the issue's project; any other is a dispatch:// address of the issue.", Min: new(float64(1))},
 			{Name: "from", Kind: ToolFieldString, Description: "For retarget alone: the far end the node's pointer is at now.", Min: new(float64(1))},
 		},
-		Example: json.RawMessage("{\"issue\":\"DSP-1\",\"node\":\"dispatch://lens/01234567-0000-4000-8000-000000000001\",\"kind\":\"has_kind\",\"action\":\"retarget\",\"from\":\"trade-off\",\"to\":\"botec\"}"),
+		Example:    json.RawMessage("{\"issue\":\"DSP-1\",\"node\":\"dispatch://lens/01234567-0000-4000-8000-000000000001\",\"kind\":\"has_kind\",\"action\":\"retarget\",\"from\":\"trade-off\",\"to\":\"botec\"}"),
+		Validation: "from goes with action retarget, and a retarget names it: the far end the node's pointer is at now.",
+		Label:      ToolLabel{Kind: "write", Verb: "change", Present: "Changing the {kind} pointers of {node}", Past: "Changed the {kind} pointers of {node}"},
 	},
 }

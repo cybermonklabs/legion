@@ -21,6 +21,12 @@
         "string"
       ]
     },
+    "last_activity_issue": {
+      "type": "string"
+    },
+    "last_activity_type": {
+      "type": "string"
+    },
     "last_seen": {
       "format": "int64",
       "type": "integer"

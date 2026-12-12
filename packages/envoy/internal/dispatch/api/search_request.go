@@ -43,16 +43,15 @@ import (
 // hit's snippet is cut and marked into beside its text (scanSearchRows); the answerer's own
 // search reads a hit's title and href alone and asks for none.
 //
-// who is the credential the search acts for as the record of a write stores it
-// (model.Actor.Recorded), which every statement binds after its own values
-// (searchQueryArguments) so that no read answers a node reserved for an author who is not that
-// credential's (refs.VisibilityArg). The zero actor proves no author. viewer is what the live
-// caller may read now (access.Resolve over the request's credential, which who no longer
-// carries): every statement binds it after who (access.VisibilityArgument), as q's viewer, and
-// every arm holds its rows to the projects it sees before any candidate limit, count or rank
-// (searchReadable). A search at a cut reads it as it stands now too. Its zero value is not a
-// resolved viewer, so each search entry point refuses it (requireSearchViewer) rather than silently
-// returning no project results.
+// who is the actor the search acts for, which every statement binds after its own values
+// (searchQueryArguments), so no read answers a node reserved for another author
+// (refs.VisibilityArg). Routed searches keep the live credential, including its person scope
+// where a source's visibility rule needs it. The zero actor proves no author. viewer is what
+// the live caller may read now (access.Resolve): every statement binds it after who
+// (access.VisibilityArgument), as q's viewer, and every arm holds its rows to the projects it
+// sees before any candidate limit, count or rank (searchReadable). A search at a cut reads it
+// as it stands now too. Its zero value is not a resolved viewer, so each search entry point
+// refuses it (requireSearchViewer) rather than silently returning no project results.
 //
 // reading is text read as the words a person wrote and the operators around them
 // (readSearchQuery), taken once by whoever builds the parameters and handed to every reader of
@@ -94,6 +93,9 @@ type searchParameters struct {
 	who      model.Actor
 	viewer   model.Viewer
 	logKey   string
+	// goingScope is set only for a project-scoped short answer. It searches all indexed
+	// kinds, but only in projects that the author may read.
+	goingScope string
 }
 
 // projectScope is the form of the statements this search runs: several where it names a list of
@@ -264,18 +266,25 @@ func searchKeyForms(q string) (keys []string, number int) {
 	return keys, 0
 }
 
-// searchOwnIssueKeys resolves bare numbers in project order. The issue arm matches explicit
-// and compact key candidates directly, so neither form needs a separate database read.
-func (s *server) searchOwnIssueKeys(ctx context.Context, q, scope string) ([]string, error) {
-	keys, number := searchKeyForms(q)
+// searchOwnIssueKeys is the issues the query names by key, which lead the page
+// (searchOwnKeyLead). The issue arm matches explicit and compact key candidates directly, so
+// neither form needs a read of its own, and a candidate no issue holds matches nothing. A number
+// alone names the issue of that number in each project, in project order, which only this one
+// read can answer, and only a query that is a bare number ever pays for it. The search's
+// numberScope narrows the lookup to the selected project when there is one. A scoped run only
+// looks up keys it may read.
+func (s *server) searchOwnIssueKeys(ctx context.Context, parameters searchParameters) ([]string, error) {
+	keys, number := searchKeyForms(parameters.text)
 	if len(keys) != 0 {
 		return keys, nil
 	}
 	if number == 0 {
 		return []string{}, nil
 	}
-	rows, err := s.deps.Store.Pool.Query(ctx,
-		`select key from issues where number = $1 and ($2 = '' or project_key = $2) order by project_key`, number, scope)
+	rows, err := s.deps.Store.Pool.Query(ctx, `
+		select i.key from issues i where i.number = $1 and ($2 = '' or i.project_key = $2)
+		and `+access.ScopeCoversSQL("i.project_key", "$3")+` order by i.project_key`,
+		number, parameters.numberScope(), parameters.goingScope)
 	if err != nil {
 		return nil, err
 	}

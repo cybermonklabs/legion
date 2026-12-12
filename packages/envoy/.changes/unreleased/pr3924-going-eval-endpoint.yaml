@@ -1,0 +1,16 @@
+kind: Changed
+body: |-
+  The eval of the command bar (`going-eval run`) now runs its servers on either form of the
+  server's chat model, which `DISPATCH_ANSWERER` picks as it picks the server's. With
+  `DISPATCH_ANSWERER=endpoint` it reads `DISPATCH_CHAT_ENDPOINT` (an https URL, or an http URL on a
+  cluster-local host), `DISPATCH_CHAT_MODEL` and `DISPATCH_CHAT_TOKEN_FILE`, each required and
+  refused by name where missing, and gives each server those settings, with the eval's chat proxy
+  in place of the endpoint, and its share of the token limit as `DISPATCH_CHAT_TOKENS_PER_MINUTE`,
+  and no `DISPATCH_AZURE_*` setting; the proxy sends each call on as it came, the server's bearer
+  header included. With `DISPATCH_ANSWERER` unset or `azure` it runs them on the Azure deployment as
+  before, and refuses a `DISPATCH_CHAT_*` setting set beside it, naming it. The judge stays on the
+  Azure deployment in either form: with the endpoint form `run` still requires
+  `DISPATCH_AZURE_CHAT_ENDPOINT`, the judge's deployment (`--judge-deployment`, else
+  `DISPATCH_AZURE_CHAT_DEPLOYMENT`) and the keyless Azure sign-in, for the judge alone. The
+  report's header names the chat model the servers ran on and, apart from it, the judge's
+  deployment. `calibrate` and `replay` read the Azure deployment as before.

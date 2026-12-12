@@ -17,6 +17,8 @@ var tool_dispatch_review = dispatchToolEntry{
 			{Name: "verdict", Kind: ToolFieldEnum, Required: true, Description: "approved records an approval; changes_requested records a request for changes and requires reason.", Values: []string{"approved", "changes_requested"}},
 			{Name: "reason", Kind: ToolFieldString, Description: "What must change before the document can be approved. changes_requested requires it; an approval may carry one."},
 		},
-		Example: json.RawMessage("{\"issue\":\"DSP-1\",\"version\":2,\"verdict\":\"approved\"}"),
+		Example:    json.RawMessage("{\"issue\":\"DSP-1\",\"version\":2,\"verdict\":\"approved\"}"),
+		Validation: "verdict changes_requested requires reason, a non-empty note saying what must change before the document can be approved.",
+		Label:      ToolLabel{Kind: "write", Verb: "review", Present: "Reviewing version {version} of {artifact|the spec} of {issue}", Past: "Reviewed version {version} of {artifact|the spec} of {issue}"},
 	},
 }

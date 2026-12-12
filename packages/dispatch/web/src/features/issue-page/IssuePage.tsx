@@ -1,5 +1,7 @@
 import { lazy, type ReactNode } from "react";
+import { useParams } from "react-router-dom";
 
+import { PlannedChanges } from "../going/PlannedChanges";
 import { IssuePage as TodaysIssuePage } from "../issue/IssuePage";
 import { useIssuePageChoice } from "./choice";
 import { FollowingReaderActsProvider } from "./reader-acts";
@@ -9,7 +11,9 @@ const IssueOutlinePage = lazy(() =>
 );
 
 /**
- * The page an issue's address draws: the new page for a reader who chose it, else today's.
+ * The page an issue's address draws: the new page for a reader who chose it, else today's, under
+ * the open conversation's planned changes of the issue itself (`PlannedChanges`), whichever page
+ * draws it.
  *
  * The reader-act watch of the address's following stands above the choice: a stored choice that
  * draws the other page keeps that watch and ends it (`FollowingReaderActsProvider`), so the page
@@ -23,10 +27,14 @@ const IssueOutlinePage = lazy(() =>
  * it, and the app's `Suspense` shows today's skeleton while its chunk loads.
  */
 export function IssuePage(): ReactNode {
+  const { key = "" } = useParams();
   const [choice] = useIssuePageChoice();
   return (
-    <FollowingReaderActsProvider choice={choice}>
-      {choice === "outline" ? <IssueOutlinePage /> : <TodaysIssuePage />}
-    </FollowingReaderActsProvider>
+    <>
+      <PlannedChanges surface={{ issue: key, kind: "issue" }} />
+      <FollowingReaderActsProvider choice={choice}>
+        {choice === "outline" ? <IssueOutlinePage /> : <TodaysIssuePage />}
+      </FollowingReaderActsProvider>
+    </>
   );
 }

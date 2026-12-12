@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
@@ -28,10 +29,9 @@ type bootConfig struct {
 	// parent's status out of line with its children's. Unset or off is false.
 	ParentStatusRule bool
 	// NewIssueLabel and NewIssueSession are DISPATCH_NEW_ISSUE_LABEL and
-	// DISPATCH_NEW_ISSUE_SESSION: the label an issue the search bar files from a person's typed
-	// words carries, and the session that issue is routed to and its first message is sent to.
-	// Empty is a deployment that configured neither: the issue carries no label, and no
-	// conversation is started on it.
+	// DISPATCH_NEW_ISSUE_SESSION: the label an issue the command bar's File as a new issue files
+	// carries, and the session that issue is routed to; its new_issue run posts nothing on it.
+	// Empty is a deployment that configured neither: the issue carries no label, and takes no route.
 	NewIssueLabel   string
 	NewIssueSession string
 	// SpecRoots is DISPATCH_SPEC_ROOTS: the issue keys of the roots of The Spec, separated by
@@ -223,6 +223,62 @@ type bootConfig struct {
 	// longer than that interval (textversions.MaxReleaseTimeout), so it can only shorten the
 	// release.
 	SearchFillReleaseTimeout time.Duration
+	// AgentCeiling is the resident memory above which this process kills its agent process, zero
+	// for the ceiling its container gives (agentLimits); only DISPATCH_TEST_AGENT_CEILING, under the
+	// test hooks, sets it, since no process-level test can hold the agent at gigabytes.
+	AgentCeiling int64
+	// AgentLimit is the agent's GOMEMLIMIT, zero for the one its container gives (agentLimits);
+	// only DISPATCH_TEST_AGENT_GOMEMLIMIT, under the test hooks, sets it, so a test holds the
+	// agent above its claim gate.
+	AgentLimit int64
+	// AgentHooks hands DISPATCH_TEST_AGENT_HOOKS=1 on to the agent process, which turns its test
+	// hooks on (going/agent's hooks.go); only DISPATCH_TEST_AGENT_HOOKS=1, under the test hooks,
+	// sets it.
+	AgentHooks bool
+	// AgentGrowAfter hands DISPATCH_TEST_AGENT_GROW_AFTER on to the agent process, which waits
+	// that long after each start and then allocates at full speed until it is killed
+	// (growAgentHeap); zero for none. Only DISPATCH_TEST_AGENT_GROW_AFTER, under the test hooks,
+	// sets it, for the test of the memory group.
+	AgentGrowAfter time.Duration
+	// AgentNow hands DISPATCH_TEST_AGENT_NOW on to the agent process, whose runs tell their model
+	// that time as the time now and write each time they give the model relative to it, in place
+	// of the clock's; zero for the clock's. Only DISPATCH_TEST_AGENT_NOW, under the test hooks,
+	// sets it, for an eval whose seeded times are written for one day. Nothing of the server
+	// reads it: its leases, timeouts and stored times stay on the clock.
+	AgentNow time.Time
+	// ServerHeap is how many bytes this process holds on its heap from its boot until it exits,
+	// each page resident (holdServerHeap); zero for none. Only DISPATCH_TEST_SERVER_HEAP, under
+	// the test hooks, sets it, so the test of the memory group holds the server near its peak
+	// beside its agent.
+	ServerHeap int64
+	// KeepClosedRooms keeps a copy of the document of each room a document socket leaves, on ygo's
+	// heap until the process exits (keepClosedRoomDocuments), and KeepRequestMegabytes stores 1 MB
+	// for each request in a map nothing prunes (keepRequestMegabytes): the leaks the negative
+	// control of the comparison of production's heap plants. Only DISPATCH_TEST_KEEP_CLOSED_ROOMS=1
+	// and DISPATCH_TEST_KEEP_REQUEST_MEGABYTES=1, under the test hooks, set them.
+	KeepClosedRooms      bool
+	KeepRequestMegabytes bool
+	// AgentCallHook is the rules on routes every call of which this process runs for its agent
+	// panics in, or is held in before or after its route (api.Deps.AgentCallHook); only
+	// DISPATCH_TEST_AGENT_CALL_HOOK, under the test hooks, sets it.
+	AgentCallHook api.AgentCallHook
+	// AgentSlots is how many runs the agent works at once, zero for the slots its limits give
+	// (agentLimits); only DISPATCH_TEST_AGENT_SLOTS, under the test hooks, sets it, so a test
+	// crosses the server's bound of calls at once, which the agent's own slots stay under.
+	AgentSlots int
+	// AgentProcs is the agent's GOMAXPROCS, zero for the CPUs agentEnvironment gives it (as many as
+	// this process schedules on, agentMaxProcs at the most); only DISPATCH_TEST_AGENT_PROCS, under
+	// the test hooks, sets it, so a test on a runner of few CPUs gives the agent production's share
+	// of them: a quarter, 4 of a container's 16.
+	AgentProcs int
+	// TrustFile is SSL_CERT_FILE, the file of certificate authorities crypto/x509 trusts in place
+	// of the system's, which this process hands on to its agent process, so the agent trusts the
+	// chat model's endpoint as the server does; empty for the system's.
+	TrustFile string
+	// RuntimeDir is XDG_RUNTIME_DIR, the directory the agent's socket is made in
+	// (api.Background.ListenAgent); empty, the socket is made in a directory of its own under the
+	// system's temporary directory.
+	RuntimeDir string
 	// RateReadingBeforeReset sets how early the GitHub rate reading aims before a reset.
 	// Zero keeps githubrate.BeforeReset; only DISPATCH_TEST_RATE_READING_BEFORE_RESET, under the
 	// test hooks, sets it.
@@ -382,6 +438,18 @@ type bootConfig struct {
 	// or DISPATCH_CHAT_* settings of the place it names), checked whole; an empty Place is no
 	// model configured, which the server says at boot rather than refusing to start.
 	Answerer answererConfig
+	// AgentUnavailable is why this process cannot start a configured chat model's agent.
+	// Empty means the chat quota can serve the split, or no answerer is configured.
+	// The boot resolves it after Writing, before any limiter or agent is built.
+	AgentUnavailable string
+	// Decision is the decision model the command bar asks before it answers
+	// (DISPATCH_DECISION_MODEL, _ENDPOINT and _TOKEN_FILE), checked whole; newDecider builds it,
+	// or none, which the server says at boot rather than refusing to start.
+	Decision decisionConfig
+	// GoingRunWindow is how long one short answer of the command bar may take from the POST that
+	// asked it (DISPATCH_GOING_RUN_WINDOW): contracts.GoingRunWindow unless the setting names
+	// another, which the router hands the API (api.Deps.GoingRunWindow).
+	GoingRunWindow time.Duration
 	// Writing is Rewrite and Define (DISPATCH_REVIEWER_RULES, the DISPATCH_REWRITE_DEFINE_MODEL_*
 	// settings and DISPATCH_MODEL_DEPLOYMENT_QUOTAS) and a test process's stand-in model and test
 	// models (DISPATCH_TEST_MODEL_URL and DISPATCH_TEST_MODELS*), checked whole.

@@ -467,6 +467,11 @@ It keeps it too when the agent changed, answered or closed the question meanwhil
 The badge then reads **Rewrite failed** and says why in its tooltip, and `r` tries again.
 Rewrite and Define work only where the deployment gives them a model ([Running Dispatch](/legion/dispatch/running-dispatch/#rewrite-and-define)).
 
+The command bar can request a Rewrite through a plan.
+It waits for your approval in both Ask and Auto-review.
+An accepted request does not mean the wording changed: the ask still shows whether the rewrite runs, finished or failed.
+Undo does not cancel or reverse it.
+
 ### Define
 
 Select words of the question, or of a document, and choose **Define** on the bar that appears over them, or press `d`.
@@ -476,6 +481,11 @@ The agent's answer appears beside the definition when it comes within a minute.
 
 A definition changes nothing on the issue, and nobody else sees it.
 Dispatch records it as your question about those words.
+
+The command bar can also Define selected words through a plan, after your approval in either mode.
+It keeps the definition private, including any later answer from the asking session, and adds no issue or document event.
+A definition says when that answer is waiting, answered or unanswered, and keeps a model failure instead of inventing a meaning.
+Undo does not remove the private record or recall the question sent to the session.
 
 ### Quote reply
 

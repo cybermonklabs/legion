@@ -17,6 +17,8 @@ var tool_dispatch_request_approval = dispatchToolEntry{
 			{Name: "summary", Kind: ToolFieldString, Required: true, Description: "What the human is approving, in one to three sentences, and nothing else: no commentary on itself or the conversation, and no question; after an earlier approval, one sentence naming what changed since it, since the card shows that approval and a diff. Request approval only once the human has agreed to every point in the document.", Min: new(float64(1))},
 			{Name: "include_verification", Kind: ToolFieldBoolean, Description: "Ask for the issue's Verification document in the same request, beside this one: one Inbox card names both at their current versions, and the answer records the human's review on each. 409 NO_VERIFICATION_DOCUMENT when the issue has no verification.md. Without it the request names this document alone and records nothing on the Verification document."},
 		},
-		Example: json.RawMessage("{\"issue\":\"DSP-1\",\"summary\":\"A live sync replaces the nightly export.\"}"),
+		Example:    json.RawMessage("{\"issue\":\"DSP-1\",\"summary\":\"A live sync replaces the nightly export.\"}"),
+		Validation: "Exactly one of issue and project is required; with project, artifact names the document.",
+		Label:      ToolLabel{Kind: "write", Verb: "request", Present: "Requesting approval of {artifact|the spec} of {issue|{project|the page's issue}}", Past: "Requested approval of {artifact|the spec} of {issue|{project|the page's issue}}"},
 	},
 }

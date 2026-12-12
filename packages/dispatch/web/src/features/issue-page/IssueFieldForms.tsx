@@ -11,8 +11,9 @@ import {
   pageQuietText,
 } from "../../theme/shell-classes";
 import type { IssueDrafts } from "../issue/useIssueDrafts";
-import { HELP_LINES, PROPERTY_LABELS, pageChrome } from "./page-structure";
+import { HELP_LINES, pageChrome } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
+import { PROPERTY_LABELS } from "./property-labels";
 import type { IssueHeaderWrites } from "./useIssueHeaderWrites";
 
 /**

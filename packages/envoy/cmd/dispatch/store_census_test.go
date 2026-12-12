@@ -79,13 +79,14 @@ const censusSigningKey = "store-census-signing-key"
 var censusKinds = []string{"comment", "block", "block_ref", "person", "session", "role", "page"}
 
 // addedCensusKinds are the kinds `census --store` prints a line for that this change adds: the
-// interaction and frame projections of the command bar's runs (going_requests, going_events), and
+// interaction and frame projections of short answers and conversation turns (going_requests,
+// going_events and going_runs), and
 // the visibility and state of each kind whose nodes may be kept for their author or proposed. The
 // older build writes no run and no node of those kinds, and this build's migrations seed only the
 // lens kind nodes, so a store this run seeds may hold none of one: no row and no node is no
 // refusal, and a difference is.
 var addedCensusKinds = []string{
-	"interaction", "frame", "interaction_visibility_state", "lens_visibility_state",
+	"interaction", "interaction_turn", "frame", "interaction_visibility_state", "lens_visibility_state",
 	"finding_visibility_state", "risk_visibility_state", "constraint_visibility_state",
 	"lens_kind_visibility_state",
 }

@@ -22,6 +22,7 @@ func (startup *startupState) configureWakes() {
 	database, documentService := startup.database, startup.documentService
 	embedder, natsClient, appCtx := startup.embedder, startup.natsClient, startup.appCtx
 	appCfg, mergeWindow := startup.appCfg, startup.mergeWindow
+	goingRuns, goingRunEvents := startup.goingRuns, startup.goingRunEvents
 	// This process's one shared LISTEN connection. Its name is what makes this process a member:
 	// the other envoy-dispatch processes read it in pg_stat_activity (docs/room_sync.go), and only
 	// one connection per process can answer for that, so the woken loops' wakes and the document
@@ -70,6 +71,10 @@ func (startup *startupState) configureWakes() {
 	if appCfg != nil {
 		gitHubReadsWake = listenerHub.Wake(githubreads.Channel)
 	}
+	listenerHub.Handle(api.GoingRunsChannel, goingRuns.Notify)
+	listenerHub.OnConnected(goingRuns.Wake)
+	listenerHub.Handle(api.GoingRunEventsChannel, goingRunEvents.Notify)
+	listenerHub.OnConnected(goingRunEvents.Wake)
 	var windowRefreshWake <-chan struct{}
 	var mergeWindowWakes []<-chan struct{}
 	if len(mergeWindow) > 0 {

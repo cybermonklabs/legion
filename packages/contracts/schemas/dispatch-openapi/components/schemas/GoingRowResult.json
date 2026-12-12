@@ -1,0 +1,32 @@
+{
+  "properties": {
+    "code": {
+      "type": "string"
+    },
+    "delivery": {
+      "enum": [
+        "sent",
+        "queued",
+        "refused",
+        null
+      ],
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "message": {
+      "type": "string"
+    },
+    "status": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "status",
+    "code",
+    "message",
+    "delivery"
+  ],
+  "type": "object"
+}

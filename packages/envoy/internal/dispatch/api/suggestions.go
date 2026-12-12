@@ -1218,6 +1218,7 @@ func (s *server) retryRecord(err error, write func(context.Context) error, messa
 		return
 	}
 	s.detached.Go(func() {
+		defer recoverDetachedPanic()
 		defer s.relatedRecordRetrying.Add(-1)
 		ctx, cancel := s.clock().WithTimeout(s.lifetime, relatedRecordRetryTimeout)
 		defer cancel()

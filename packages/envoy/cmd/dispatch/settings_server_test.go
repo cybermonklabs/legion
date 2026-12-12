@@ -136,4 +136,15 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("relative: err = %v, want a refusal naming XDG_CONFIG_HOME and its value", err)
 		}
 	},
+	"XDG_RUNTIME_DIR": func(t *testing.T) {
+		// The directory the agent's socket is made in, handed to the API server's listener;
+		// unset, the listener makes a directory of its own.
+		runtime := t.TempDir()
+		if boot := resolveWith(t, map[string]string{"XDG_RUNTIME_DIR": " " + runtime + " "}); boot.RuntimeDir != runtime {
+			t.Errorf("RuntimeDir = %q, want %q", boot.RuntimeDir, runtime)
+		}
+		if boot := resolveWith(t, map[string]string{}); boot.RuntimeDir != "" {
+			t.Errorf("unset: RuntimeDir = %q, want empty", boot.RuntimeDir)
+		}
+	},
 })

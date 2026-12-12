@@ -20,5 +20,6 @@ var tool_dispatch_constraint = dispatchToolEntry{
 			{Name: "visibility", Kind: ToolFieldEnum, Description: "Who the constraint is for: project or author. Left out, it is the visibility of the node it is written under or on, and project where there is none; project under or on a node reserved for its author is refused with 400 VISIBILITY_WIDER_THAN_PARENT, naming both nodes. author keeps it to you alone and is refused with 403 AUTHOR_NAMES_NOBODY under the deployment's shared agent token, which proves no author.", Values: []string{"project", "author"}},
 		},
 		Example: json.RawMessage("{\"issue\":\"DSP-1\",\"standard\":\"RFC 9110\",\"reference\":\"section 9.2.2, idempotent methods\"}"),
+		Label:   ToolLabel{Kind: "write", Verb: "write", Present: "Writing a constraint of {issue}", Past: "Wrote a constraint of {issue}"},
 	},
 }

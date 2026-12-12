@@ -16,5 +16,6 @@ var tool_dispatch_plan_approve = dispatchToolEntry{
 			{Name: "version", Kind: ToolFieldNumber, Required: true, Description: "The plan version the review read and approved.", Min: new(float64(1))},
 		},
 		Example: json.RawMessage("{\"issue\":\"DSP-1\",\"version\":2}"),
+		Label:   ToolLabel{Kind: "write", Verb: "approve", Present: "Approving version {version} of the plan of {issue}", Past: "Approved version {version} of the plan of {issue}"},
 	},
 }

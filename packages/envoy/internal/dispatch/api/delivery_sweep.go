@@ -89,14 +89,15 @@ import (
 // is held while it runs: a send may now wait a listener take-over out, listenerTakeoverWindow
 // (12 s) from its first try, and the try that starts just inside that window is bounded by the
 // listener client's own five seconds, so one attempt is about 17 seconds at worst. A pass reads
-// four kinds - the owed message attempts, the keyed sends with no attempt, the owed mention
-// attempts and the owed side questions - deliverySweepBatch of each, and sends them
-// broadcastDeliveryWorkers (4) at a time. The 300 attempts of the first three kinds are 75 rounds
-// of about 17 seconds, some 21 minutes; a side question's send has no take-over wait, so its batch
-// adds at most 25 rounds of the client's five seconds, about two minutes. Some 23 minutes is the
-// worst case, and no other process runs a pass of that loop for the whole of it. It needs every
-// one of those 300 attempts to meet a take-over, and every side question a listener silent for
-// the whole of the client's window; a pass with nothing owed ends in six reads and one update.
+// five kinds - the owed message attempts, the keyed sends with no attempt, the sends a run's call
+// landed with no attempt, the owed mention attempts and the owed side questions -
+// deliverySweepBatch of each, and sends them broadcastDeliveryWorkers (4) at a time. The 400
+// attempts of the first four kinds are 100 rounds of about 17 seconds, some 28 minutes; a side
+// question's send has no take-over wait, so its batch adds at most 25 rounds of the client's five
+// seconds, about two minutes. Some 30 minutes is the worst case, and no other process runs a pass
+// of that loop for the whole of it. It needs every one of those 400 attempts to meet a take-over,
+// and every side question a listener silent for the whole of the client's window; a pass with
+// nothing owed ends in seven reads and one update.
 const deliverySweepBatch = 100
 
 // sweepBatchSize is the batch one pass of the delivery sweep reads of each kind: deliverySweepBatch
@@ -169,6 +170,20 @@ var (
 	owedKeyedSendsQuery = `select m.id::text, k.recovery ->> 'delivery' ` + owedKeyedSend + `
 		order by k.created_at
 		limit $3`
+	// owedLandedSendsQuery reads, oldest first and $2 at a time, every send a command-bar run's
+	// call landed in-process whose landing names its message as the recovery point
+	// (goingRecordRecovery) and whose targeted message has no attempt at all, landed inside the
+	// key's $1 seconds (IdempotencyKeyTTL): the same send as a keyed one whose holder is gone,
+	// since a landing is written by the transaction that stored the message, and nothing else
+	// holds it.
+	owedLandedSendsQuery = `select m.id::text, l.recovery ->> 'delivery'
+		from going_landings l
+		join messages m on m.id = (l.recovery ->> 'message_id')::uuid
+		where l.recovery ? 'message_id' and l.landed_at > now() - make_interval(secs => $1)
+		  and m.target is not null
+		  and not exists (select 1 from message_deliveries d where d.message_id = m.id)
+		order by l.landed_at
+		limit $2`
 )
 
 // owedDelivery is one delivery the sweep resumes: a message's attempt or a comment mention's,
@@ -291,9 +306,10 @@ func (s *server) resumeOwedDelivery(ctx context.Context, owed owedDelivery) erro
 }
 
 // owedDeliveries reads what the sweep resumes: the owed message attempts, the first attempt of
-// every keyed send that has none, the owed comment mention attempts, less every one
-// settleUndeliverable settles, and the side questions owed still with no answer that are older
-// than their send's window and still in their wait, each kind oldest first.
+// every keyed send that has none and of every send a run's call landed that has none, the owed
+// comment mention attempts, less every one settleUndeliverable settles, and the side questions owed
+// still with no answer that are older than their send's window and still in their wait, each kind
+// oldest first.
 func (s *server) owedDeliveries(ctx context.Context) ([]owedDelivery, error) {
 	window := contracts.DeliveryDuplicateWindow.Seconds()
 	var owed []owedDelivery
@@ -340,6 +356,20 @@ func (s *server) owedDeliveries(ctx context.Context) ([]owedDelivery, error) {
 		return nil, fmt.Errorf("read the keyed sends with no attempt: %w", err)
 	}
 	owed = append(owed, unattempted...)
+
+	rows, err = s.deps.Store.Pool.Query(ctx, owedLandedSendsQuery, contracts.IdempotencyKeyTTL.Seconds(), s.sweepBatchSize())
+	if err != nil {
+		return nil, fmt.Errorf("read the sends a run landed with no attempt: %w", err)
+	}
+	landed, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (owedDelivery, error) {
+		delivery := owedDelivery{attempt: 1}
+		err := row.Scan(&delivery.messageID, &delivery.delivery)
+		return delivery, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read the sends a run landed with no attempt: %w", err)
+	}
+	owed = append(owed, landed...)
 
 	rows, err = s.deps.Store.Pool.Query(ctx, `
 		select d.comment_id::text, d.target, d.attempt, d.delivery

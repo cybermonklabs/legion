@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  The shared `dispatch_read_agent_history` tool reads one page of an agent session's earlier
+  conversation, which the running session answers and Dispatch keeps none of.
+time: 2026-12-07T20:09:43Z
+custom:
+    Issue: pr3924

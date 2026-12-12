@@ -131,7 +131,7 @@ var (
 )
 
 // stepWriteRefusals are the refusals of the step write routes
-// (requireIssueDaemon, writeIssueStep).
+// (issueDaemonRefusal, writeIssueStep).
 func stepWriteRefusals() []apicode.Refusal {
 	return []apicode.Refusal{
 		undeclaredKeyRefusal, issueMissingRefusal, stepMissingRefusal, stepInputInvalidRefusal,

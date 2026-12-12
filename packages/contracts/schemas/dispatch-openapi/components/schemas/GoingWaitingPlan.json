@@ -1,0 +1,40 @@
+{
+  "properties": {
+    "conversation": {
+      "type": "string"
+    },
+    "created_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "plan": {
+      "type": "integer"
+    },
+    "run": {
+      "type": "string"
+    },
+    "summary": {
+      "type": "string"
+    },
+    "version": {
+      "type": "string"
+    },
+    "waiting": {
+      "type": "integer"
+    },
+    "words": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "run",
+    "conversation",
+    "words",
+    "plan",
+    "summary",
+    "waiting",
+    "created_at",
+    "version"
+  ],
+  "type": "object"
+}

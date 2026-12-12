@@ -1,0 +1,25 @@
+kind: Changed
+body: |-
+  A Dispatch deployment with `DISPATCH_ANSWERER=endpoint` uses
+  `DISPATCH_CHAT_TOKENS_PER_MINUTE` as the chat model's quota Q when it is a positive integer.
+  With no valid Q, the server boots and warns once, naming the setting and the change to make.
+  Its short answer uses a named deployment quota, else the largest caller ceiling, else no
+  pacing. Its background agent does not start, and the capability route reports why.
+  New runs and worker hand-offs that resume existing work fail with that reason and a
+  terminal frame in the same transaction. Follow-ups and Continue have the same finite
+  outcome. An answered plan keeps its answer, and no worker is notified.
+  The existing maintenance sweep also recovers queued runs left by an earlier server when
+  no live process can serve their saved shape. Unavailable processes register no run
+  capability. Recovery serializes with registration and heartbeats, and commits the failed
+  state, reason and terminal frame together through the same hand-off. Saved steps, grants
+  and accepted plan answers remain intact. Waiting plans, working leases and newer saved
+  shapes remain unchanged. A healthy replica can still claim shared queued work.
+  `DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE` remains required for the Azure form. An available
+  agent paces its model calls at floor(3Q/4), and server callers share floor(Q/4).
+  `DISPATCH_CHAT_ENDPOINT` takes https or http on a cluster-local host: localhost, a loopback
+  address, or a name ending `.svc` or `.cluster.local`. An http URL on any other host is
+  refused. `DISPATCH_AZURE_CHAT_ENDPOINT` takes https alone.
+  The `gcp:Dispatch` component accepts optional `chatTokensPerMinute` with `chatEndpoint`.
+  A supplied value must be a positive integer and renders as `DISPATCH_CHAT_TOKENS_PER_MINUTE`.
+  With no quota, the component leaves that variable unset.
+  The server warns and serves short answers with the agent unavailable.

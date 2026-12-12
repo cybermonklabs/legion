@@ -185,6 +185,10 @@ func (s *server) startAskRewrite(ctx context.Context, person model.Actor, id str
 	if err != nil {
 		return askRewriteAnswer{}, project, true, err
 	}
+	accepted := func() askRewriteAnswer {
+		return askRewriteAnswer{AskID: ask.ID, Started: true, Rewrite: rewrite}
+	}
+	goingRecordAnswer(ctx, http.StatusAccepted, func() any { return accepted() })
 	if err := tx.Commit(ctx); err != nil {
 		return askRewriteAnswer{}, project, true, err
 	}
@@ -192,8 +196,11 @@ func (s *server) startAskRewrite(ctx context.Context, person model.Actor, id str
 	// The run sends the asking session its side question and appends the rewrite's events after
 	// this answer (runAskRewrite), so the answer cannot name who the write reaches.
 	partialWriteRecipients(ctx)
-	s.detached.Go(func() { s.runAskRewrite(s.postContext(), run) })
-	return askRewriteAnswer{AskID: ask.ID, Started: true, Rewrite: rewrite}, project, true, nil
+	s.detached.Go(func() {
+		defer recoverDetachedPanic()
+		s.runAskRewrite(s.postContext(), run)
+	})
+	return accepted(), project, true, nil
 }
 
 // postContext is the context a Rewrite's run and a request's own record of it run on: the

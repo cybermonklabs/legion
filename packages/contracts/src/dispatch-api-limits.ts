@@ -51,6 +51,32 @@ export type DeliveryCapability = (typeof DELIVERY_CAPABILITIES)[number];
 export type MessageDeliveryMode = DeliveryCapability;
 
 /**
+ * The most files and images one `GET /api/v1/agents/{session_id}/artifacts` lists: a
+ * conversation's newest, each with its versions. An older file is still read by its slug. Generated
+ * into Go as `contracts.AgentArtifactsListMax`, the server's bound, so the route and the tool that
+ * describes it name one number.
+ */
+export const AGENT_ARTIFACTS_LIST_MAX = 100;
+
+/**
+ * The most selections one `POST /api/v1/definitions` defines: the entries of its `words` that are
+ * not blank once trimmed as Go's `strings.TrimSpace` trims them, a blank one counting for none.
+ * Past it the server answers `400 DEFINITION_INPUT`, and `dispatch_define_words` refuses the call
+ * before it sends one. Generated into Go as `contracts.DefineSelectionsMax`, which the server
+ * enforces, so the route's refusal and the tool's are one number.
+ */
+export const DEFINE_SELECTIONS_MAX = 20;
+
+/**
+ * The most characters (Unicode code points, Go's runes) of one selection in the `words` of a
+ * `POST /api/v1/definitions`, counted after it is trimmed as Go's `strings.TrimSpace` trims it.
+ * Past it the server answers `400 DEFINITION_INPUT`, and `dispatch_define_words` refuses the call
+ * before it sends one. Generated into Go as `contracts.DefineSelectionMax`, which the server
+ * enforces, so the route's refusal and the tool's are one number.
+ */
+export const DEFINE_SELECTION_MAX = 500;
+
+/**
  * The most bytes the entries of one `GET /api/v1/issues/{key}/handoffs/bodies` answer come to.
  * The route adds each entry's size as it is sent to a count: its body as a JSON string, each `<`,
  * `>` and `&` written as six bytes by Dispatch's encoder, and its `field_trees` where it carries

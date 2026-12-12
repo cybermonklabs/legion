@@ -4,6 +4,7 @@ import { resetFakeBroker } from "./fake-broker-helpers";
 import { resetFakeEmbedder } from "./fake-embedder-helpers";
 import { resetFakeGithub } from "./fake-github-helpers";
 import { resetFakeModel } from "./fake-model-helpers";
+import { resetFakeModels } from "./fake-models-helpers";
 import { harnessProcessCount } from "./harness-processes";
 import { measured } from "./measure";
 import { controlPort, restoreProcesses } from "./process-control";
@@ -56,6 +57,11 @@ const tables = [
   "user_agent_read",
   "user_agent_reply_read",
   "user_agent_thread_dismissed",
+  // A person's command-bar setting (migration 20261112220930) and their command-bar runs
+  // (20261112173940), tables no foreign key reaches: an Auto-review mode a row chose would let the
+  // next row's plans through without asking, and a run a row left would be the next row's undo.
+  "user_going_settings",
+  "going_runs",
   "user_threads",
   "events",
   // Each session's stored title (migration 20261117100008), which a trigger on events writes. No
@@ -244,14 +250,16 @@ const tablesIfPresent = [
   "refs_result_forms_owed",
 ];
 
-/** The closure a TRUNCATE ... CASCADE of `tables` would empty, which is the closure the deletes
- *  reach: each table `tables` names, each table of `tablesIfPresent` the schema holds
+/** The closure a TRUNCATE ... CASCADE of `names` would empty, which is the closure the deletes
+ *  reach: each table `names` holds, each table of `tablesIfPresent` the schema holds
  *  (`to_regclass` is null for one it lacks), and each table whose foreign key names one already in
  *  it, as the CTE `truncated` of `regclass` rows. packages/envoy/internal/pgmigrate/touched.go
  *  (reachedByForeignKeys) walks the same closure for a migration's truncate. The reset
- *  (`resetDatabaseOnce`) and its schema check (`tablesTheResetMisses`) both read this one text. */
-const truncated = `WITH RECURSIVE truncated(rel) AS (
-          SELECT unnest(ARRAY[${tables.map(sqlLiteral).join(", ")}]::regclass[] || ARRAY(
+ *  (`resetDatabaseOnce`) walks it from the tables a base build's database holds (`resetTables`),
+ *  and its schema check (`tablesTheResetMisses`) from `tables` (`truncated`). */
+function truncatedFrom(names: readonly string[]): string {
+  return `WITH RECURSIVE truncated(rel) AS (
+          SELECT unnest(ARRAY[${names.map(sqlLiteral).join(", ")}]::regclass[] || ARRAY(
             SELECT to_regclass(present.table_name)
               FROM unnest(ARRAY[${tablesIfPresent.map(sqlLiteral).join(", ")}]::text[]) AS present(table_name)
               WHERE to_regclass(present.table_name) IS NOT NULL))
@@ -260,6 +268,9 @@ const truncated = `WITH RECURSIVE truncated(rel) AS (
             FROM pg_constraint c JOIN truncated ON c.confrelid = truncated.rel
             WHERE c.contype = 'f'
         )`;
+}
+
+const truncated = truncatedFrom(tables);
 
 // The node and tuple store (migration 20261109013400), which the closure above never reaches:
 // it walks foreign keys from a named table to the tables that reference it, and the key runs the
@@ -299,6 +310,53 @@ const storeDeletes = [
     keep: `kind IN ('supertag', 'attribute', 'lens_kind') OR (kind = 'constraint' AND id IN ${catalogueSources})`,
   },
 ].map(({ table, keep }) => ({ table, rows: `${table} WHERE NOT (${keep})` }));
+
+/** Whether the server under test is a base build's (`DISPATCH_E2E_BASE_BUILD=1`): this head's
+ *  harness run against a server binary and web dist of an older commit
+ *  (DISPATCH_E2E_SERVER_BIN, DISPATCH_E2E_SERVER_WEB_DIST), as a negative control does. That
+ *  server migrated the database to its own schema, which lacks the tables this head adds, and the
+ *  reset below names every table by regclass, which fails on one the database does not hold. So
+ *  under the switch the reset leaves out the listed tables, and the store's (storeDeletes), the
+ *  database does not hold, read once per process through to_regclass and printed once, and
+ *  without it a missing table still fails the reset, since there it is a head whose own
+ *  migrations did not run. */
+const baseBuild = process.env.DISPATCH_E2E_BASE_BUILD === "1";
+
+/** The tables the reset names: the listed ones, whose foreign-key closure it empties, and the
+ *  store's, which it empties by a scoped delete of each. */
+interface ResetTables {
+  targets: readonly string[];
+  store: typeof storeDeletes;
+}
+
+/** The listed tables and the store's that a base build's database holds, once read. */
+let baseBuildTables: ResetTables | undefined;
+
+async function resetTables(): Promise<ResetTables> {
+  if (!baseBuild) return { targets: tables, store: storeDeletes };
+  if (baseBuildTables === undefined) {
+    const named = [...tables, ...storeDeletes.map((entry) => entry.table)];
+    const missing = (
+      await sql(
+        `SELECT name FROM unnest(ARRAY[${named.map(sqlLiteral).join(", ")}]::text[]) AS name ` +
+          "WHERE to_regclass(name) IS NULL"
+      )
+    )
+      .split("\n")
+      .filter((name) => name !== "");
+    if (missing.length > 0) {
+      console.log(
+        `DISPATCH_E2E_BASE_BUILD=1: the reset leaves out ${missing.join(", ")}, which the ` +
+          "base build's database does not hold"
+      );
+    }
+    baseBuildTables = {
+      targets: tables.filter((table) => !missing.includes(table)),
+      store: storeDeletes.filter((entry) => !missing.includes(entry.table)),
+    };
+  }
+  return baseBuildTables;
+}
 
 // The singleton rows the reset keeps and writes back to the value their migration seeded, because
 // that value names a place in the event log this reset restarts. The suggestion outcome sweep's
@@ -659,6 +717,7 @@ const elapsedMs = "round(1000 * extract(epoch FROM clock_timestamp() - phase_sta
 // The deletes and inserts share one DO block, so they commit together in one psql request.
 // The vacuum is a separate request after that transaction commits (sql, e2e/psql.ts).
 async function resetDatabaseOnce(): Promise<void> {
+  const { targets, store } = await resetTables();
   await sql(
     `DO $$
       DECLARE
@@ -724,14 +783,14 @@ async function resetDatabaseOnce(): Promise<void> {
         IF cardinality(ended) > 0 THEN
           RAISE WARNING 'reset: ended the backends % an earlier row left running', ended;
         END IF;
-        -- The closure the deletes below reach (truncated, above this function).
-        ${truncated}
+        -- The closure the deletes below reach (truncatedFrom, above this function).
+        ${truncatedFrom(targets)}
         SELECT array_agg(rel ORDER BY rel::text) INTO targets FROM truncated;
         -- Every table this block empties, which is the closure plus the store's own two, and every
         -- row it writes back: the locks cover what the scoped deletes and the write-backs below
         -- touch as well, so nothing writes a node or a tuple between the projection's delete and
         -- theirs, and no pass reads a cursor between the log's delete and its write-back.
-        locked := targets || ARRAY[${scopedTables.map(sqlLiteral).join(", ")}]::regclass[];
+        locked := targets || ARRAY[${[...store, ...rewrites].map((entry) => sqlLiteral(entry.table)).join(", ")}]::regclass[];
         LOOP
           tries := tries + 1;
           -- A failed try rolls back this block, releasing every lock it took.
@@ -824,7 +883,7 @@ ${storeDeletes
         -- The store, after the projections it holds: a node may go only once the rows whose
         -- foreign key names it are gone, which the loop above did. Each delete keeps the rows
         -- the schema migration seeded and takes every row a scenario wrote.
-${storeDeletes
+${store
   .map(
     (entry) =>
       `        DELETE FROM ${entry.rows};\n        RAISE LOG 'reset: ${entry.table} % ms', ${elapsedMs};\n        phase_start := clock_timestamp();`
@@ -890,8 +949,10 @@ ${rewrites
  * process-local subscriptions outlive an emptied database and otherwise match recycled issue keys,
  * the fake broker, whose seeded credential requests would otherwise reach every later row's
  * Inbox, the fake GitHub, whose installations would otherwise let a later row's reconcile
- * succeed against repositories it never seeded, and the fake embedder, whose counted calls and
- * seeded markers belong to the row that made them; those resets wait on nothing in the database,
+ * succeed against repositories it never seeded, the fake embedder, whose counted calls and
+ * seeded markers belong to the row that made them, and in the models lane the fake chat model
+ * and the fake decision model, whose scripts and counted calls are the row's too; those resets
+ * wait on nothing in the database,
  * so they run beside the quiesce and delete, which keep their order. All settle before this
  * returns, a failed one included, so a reset that fails never leaves another running into the
  * next test's.
@@ -922,6 +983,7 @@ export async function resetDatabase(): Promise<void> {
         resetFakeGithub(),
         resetFakeEmbedder(),
         resetFakeModel(),
+        resetFakeModels(),
       ]);
       for (const fake of fakes) if (fake.status === "rejected") throw fake.reason;
     }),

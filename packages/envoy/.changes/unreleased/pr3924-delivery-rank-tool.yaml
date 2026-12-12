@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  The command bar can read a project's waiting line in delivery rank through
+  `POST /api/v1/projects/{key}/delivery-rank`, which changes nothing.
+time: 2026-12-06T23:29:32Z
+custom:
+    Issue: pr3924

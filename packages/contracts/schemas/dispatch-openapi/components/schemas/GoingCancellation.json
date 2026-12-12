@@ -1,0 +1,19 @@
+{
+  "properties": {
+    "cancelled_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "id": {
+      "type": "string"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "required": [
+    "id",
+    "cancelled_at"
+  ],
+  "type": "object"
+}

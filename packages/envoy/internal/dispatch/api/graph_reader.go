@@ -23,12 +23,9 @@ func requireSearchViewer(viewer model.Viewer) error {
 	return nil
 }
 
-// actingReader is the credential a read of the graph answers for: the person at the browser,
-// the session a broker-issued token proved, or the person a personal token belongs to, as the
-// record stores an actor (model.Actor.Recorded). Every read that reaches the node and tuple
-// store takes one, and a node reserved for its author answers to that author alone - to a
-// reader who is anybody else, such a node is one the graph does not hold (refs' visibility
-// registry).
+// actingReader resolves the caller of a graph read. Its request-only credential and viewer stay
+// attached: source-specific visibility rules need the current person scope as well as identity.
+// A node reserved for another author is absent from that caller's graph.
 //
 // A request whose credential does not resolve is the caller's error, answered as every gate on
 // this server answers one; a route that admits an unauthenticated caller gets the zero actor,
@@ -39,17 +36,17 @@ func (s *server) actingReader(w http.ResponseWriter, r *http.Request) (model.Act
 		s.writeAuthenticationError(w, r, err)
 		return model.Actor{}, false
 	}
-	return actor.Recorded(), true
+	return actor, true
 }
 
 // actingViewer is actingReader beside what the request's caller may read now: access.Resolve
-// over the live credential optionalActor resolved, which Recorded drops. The recorded actor is
-// what a read compares an item's author with (refs' visibility registry), and the viewer is the
-// projects the credential reads (access.ProjectClause), so a read that binds both answers no item
-// its author keeps to themselves and no item of a project the caller may not read. The viewer is
-// read with no cut (viewerOf), so a read at a past time holds its items to today's access. A
-// credential that does not resolve is refused as actingReader refuses it, and a viewer that
-// cannot be read is a failed read.
+// over the same live credential optionalActor resolved. The actor keeps that credential, as
+// actingReader's does, so a read binds the caller's person scope where a source's rule needs it
+// (refs' visibility registry), and the viewer is the projects the credential reads
+// (access.ProjectClause), so a read that binds both answers no item its author keeps to themselves
+// and no item of a project the caller may not read. The viewer is read with no cut (viewerOf), so a
+// read at a past time holds its items to today's access. A credential that does not resolve is
+// refused as actingReader refuses it, and a viewer that cannot be read is a failed read.
 func (s *server) actingViewer(w http.ResponseWriter, r *http.Request) (model.Actor, model.Viewer, bool) {
 	actor, _, err := s.optionalActor(r)
 	if err != nil {
@@ -61,7 +58,7 @@ func (s *server) actingViewer(w http.ResponseWriter, r *http.Request) (model.Act
 		s.writeHandlerError(w, r, err)
 		return model.Actor{}, model.Viewer{}, false
 	}
-	return actor.Recorded(), viewer, true
+	return actor, viewer, true
 }
 
 // callerViewer is the projects the caller of a request a gate already admitted may read now
@@ -92,7 +89,7 @@ func (s *server) requestReader(r *http.Request) model.Actor {
 	if err != nil {
 		return model.Actor{}
 	}
-	return actor.Recorded()
+	return actor
 }
 
 // everyReader is who a read of the graph answers for when what it reads is kept or sent where

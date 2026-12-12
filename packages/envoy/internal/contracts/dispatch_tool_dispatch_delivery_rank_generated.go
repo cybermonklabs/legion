@@ -19,6 +19,8 @@ var tool_dispatch_delivery_rank = dispatchToolEntry{
 				{Name: "waiting", Kind: ToolFieldArray, Description: "Keys in returned or starting that wait for a slot.", Item: &ToolField{Kind: ToolFieldString, Required: true}},
 			}},
 		},
-		Example: json.RawMessage("{\"project\":\"CORE\",\"body\":{\"returned\":[\"CORE-1\"],\"starting\":[\"CORE-2\"],\"holding\":[],\"waiting\":[\"CORE-2\"]}}"),
+		Example:    json.RawMessage("{\"project\":\"CORE\",\"body\":{\"returned\":[\"CORE-1\"],\"starting\":[\"CORE-2\"],\"holding\":[],\"waiting\":[\"CORE-2\"]}}"),
+		Validation: "project is not a project key: an uppercase letter, then 1 to 9 uppercase letters or digits, such as CORE",
+		Label:      ToolLabel{Kind: "read", Verb: "read", Present: "Reading the delivery rank of {project}'s waiting line", Past: "Read the delivery rank of {project}'s waiting line"},
 	},
 }

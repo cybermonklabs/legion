@@ -14,6 +14,7 @@ import (
 
 	"golang.org/x/time/rate"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
@@ -27,7 +28,7 @@ import (
 
 const (
 	// cspReportsRoute is the report route's path, which every page's policy names in report-uri.
-	cspReportsRoute = "/api/csp-reports"
+	cspReportsRoute = api.CSPReportsPath
 	// cspReportsMetric counts the reports the route took, by the directive each names and the
 	// format it came in.
 	cspReportsMetric = "envoy_dispatch_csp_reports_total"

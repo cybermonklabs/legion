@@ -32,7 +32,10 @@ var _ = declareRow(func(s *server) routeRow {
 		Body:  requestBody{Kind: bodyJSON, Type: stepExperimentInput{}},
 		Shape: routeShape{Status: http.StatusOK, Response: model.StepRecord{}},
 		Scope: scopeProject, ProjectOf: projectPathIssue,
-		IDs:      &idRoute{Reason: "a step record id: the uuid the Legion daemon derives for one run of one step"},
-		Refusals: stepWriteRefusals(),
+		// Only a Legion daemon's session writes a run's experiment, 403 STEP_WRITER for every other
+		// writer, as at PUT /api/v1/issues/{key}/steps/{id}/experiment.
+		DaemonWrites: &daemonWrite{Check: daemonRecordWriter, Record: "a step record"},
+		IDs:          &idRoute{Reason: "a step record id: the uuid the Legion daemon derives for one run of one step"},
+		Refusals:     stepWriteRefusals(),
 	}
 })

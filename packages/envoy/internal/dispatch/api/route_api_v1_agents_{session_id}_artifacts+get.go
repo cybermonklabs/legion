@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -15,7 +16,7 @@ var _ = declareRoute(routeDecl{
 		" The session query identifies the session the caller acts for, not the conversation named by "+
 		"session_id. If the credential proves a different session, this query returns 403 "+
 		"ACTOR_SESSION_MISMATCH.",
-		agentArtifactsListMax,
+		contracts.AgentArtifactsListMax,
 	),
 	Handler:     (*server).listAgentArtifacts,
 	Successor:   successorIs(http.MethodGet, "/agents/{session_id}/artifacts"),

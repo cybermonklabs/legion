@@ -31,5 +31,6 @@ var tool_dispatch_issue = dispatchToolEntry{
 			{Name: "due_date", Kind: ToolFieldString, Nullable: true, Description: "The day the issue is due, YYYY-MM-DD, such as 2026-12-03, a day in the past included; null clears it, so the new issue has no due date, as when it is left out. Dispatch refuses any other form with 400 DUE_DATE_INPUT."},
 		},
 		Example: json.RawMessage("{\"project\":\"DSP\",\"title\":\"Native workspace\"}"),
+		Label:   ToolLabel{Kind: "write", Verb: "create", Present: "Creating the issue \"{title}\" in {project}", Past: "Created the issue \"{title}\" in {project}"},
 	},
 }

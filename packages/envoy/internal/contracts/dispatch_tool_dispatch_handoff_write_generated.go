@@ -15,6 +15,8 @@ var tool_dispatch_handoff_write = dispatchToolEntry{
 			{Name: "phase", Kind: ToolFieldString, Required: true, Description: "The phase the handoff ends: a lowercase slug such as plan, implement, test or review."},
 			{Name: "body", Kind: ToolFieldString, Required: true, Description: "The handoff: one JSON object, at most 262144 bytes, stored as sent with each CR LF and lone CR of its whitespace written as a line feed, and read back as stored.", Min: new(float64(1))},
 		},
-		Example: json.RawMessage("{\"issue\":\"DSP-1\",\"phase\":\"implement\",\"body\":\"{\\\"head\\\":\\\"0123456789abcdef0123456789abcdef01234567\\\",\\\"note\\\":\\\"Run the checks with bun test src/x.test.ts in packages/x.\\\"}\"}"),
+		Example:    json.RawMessage("{\"issue\":\"DSP-1\",\"phase\":\"implement\",\"body\":\"{\\\"head\\\":\\\"0123456789abcdef0123456789abcdef01234567\\\",\\\"note\\\":\\\"Run the checks with bun test src/x.test.ts in packages/x.\\\"}\"}"),
+		Validation: "phase is not a handoff phase: a lowercase letter, then up to 31 lowercase letters, digits or hyphens, such as implement; the body is one JSON object.",
+		Label:      ToolLabel{Kind: "write", Verb: "write", Present: "Writing the {phase} handoff of {issue}", Past: "Wrote the {phase} handoff of {issue}"},
 	},
 }

@@ -85,7 +85,8 @@ const heartbeatTimeout = 2 * time.Second
 // two processes booting at once are serialised and the second one's read sees the first one's row.
 // Every heartbeat takes it too, so a process whose heartbeat lapsed and a process registering
 // meanwhile are serialised the same way (Registration.renew).
-// It is a single 64-bit key ("DPROCREG"): every other single-key advisory lock of the server is
+// LiveGoingRunShape holds it through a queued-run recovery's capability decision and commit.
+// registryLock is a single 64-bit key ("DPROCREG"): every other single-key advisory lock of the server is
 // either a hashtext, which Postgres widens from 32 bits and so never reaches this value, or one of
 // four fixed keys of their own (the migration runner's 8150001 in store/store.go, the search index
 // build's "SRCHIDXB" in store/search_indexes.go, the events' commit order "DISPATCH" in
@@ -124,6 +125,10 @@ type Instance struct {
 	EmbedderIdentity string
 	// FileStore is whether the process stores uploaded files in a bucket.
 	FileStore bool
+	// GoingRunShape is the highest saved shape of a command-bar run the process reads
+	// (server_processes.going_run_shape, api.Background.GoingRunShape); 0 is a process that runs
+	// no run, whose row holds null.
+	GoingRunShape int
 	// Clock is the clock Register's wait between two admissions and the heartbeat's ticks run on;
 	// nil means clock.Real(). Which rows are live is measured on the database's clock whatever it
 	// is, so a test hands a clocktest.Fake and moves it past Register's give-up while a live peer
@@ -273,6 +278,24 @@ func Live(ctx context.Context, db store.Queryer) ([]Process, error) {
 		return nil, fmt.Errorf("read the live server processes: %w", err)
 	}
 	return live, nil
+}
+
+// LiveGoingRunShape returns the highest saved command-bar run shape a live process can work,
+// or 0 when none can. It holds registryLock until tx ends, serializing the decision with
+// registration and renewal. Read the database's clock after taking the lock so a heartbeat
+// that lapsed while this transaction waited no longer protects queued work.
+func LiveGoingRunShape(ctx context.Context, tx pgx.Tx) (int, error) {
+	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, registryLock); err != nil {
+		return 0, fmt.Errorf("lock the live run capability: %w", err)
+	}
+	var shape int
+	if err := tx.QueryRow(ctx, `
+		select coalesce(max(going_run_shape), 0) from server_processes
+		where heartbeat_at > clock_timestamp() - make_interval(secs => $1)
+	`, LiveWindow.Seconds()).Scan(&shape); err != nil {
+		return 0, fmt.Errorf("read the live run capability: %w", err)
+	}
+	return shape, nil
 }
 
 // Bucketless returns the live processes (Live) with no bucket: each one started without
@@ -521,13 +544,13 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 		with registered as (
 			insert into server_processes (instance, commit, dashboard_build, signing_keys,
 				schema_version, schema_creatable, embedder_identity, file_store, owner_lock_protocol,
-				legion_state_intake)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+				going_run_shape, legion_state_intake)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, nullif($10::integer, 0), $11)
 			on conflict (instance) do update set heartbeat_at = now()
 			returning instance
 		), keywords as (
 			insert into server_process_keyword_spec_vectors (instance, keyword_spec_vectors)
-			select instance, $11::integer from registered
+			select instance, $12::integer from registered
 			on conflict (instance) do nothing
 		)
 		insert into server_process_excerpts_owed_by_document (instance)
@@ -535,7 +558,7 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 		on conflict (instance) do nothing`,
 		id, instance.Commit, instance.DashboardBuild, instance.SigningKeys,
 		instance.SchemaVersion, instance.SchemaCreatable, instance.EmbedderIdentity, instance.FileStore,
-		store.OwnerLockProtocol, LegionStateIntake, KeywordSpecVectors); err != nil {
+		store.OwnerLockProtocol, instance.GoingRunShape, LegionStateIntake, KeywordSpecVectors); err != nil {
 		return nil, err
 	}
 	return nil, nil

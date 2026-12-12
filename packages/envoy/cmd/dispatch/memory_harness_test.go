@@ -59,6 +59,9 @@ import (
 // TestTableRowsOfSpannedTablesShareOneSpanBudget run alone because they measure this test
 // process's allocations. TestTheHeaviestStoredDocumentsStayWithinTheMemoryBound runs after them
 // and before the parallel tests resume, so its parallel rows build the stored copies first.
+// The agent's load checks in agent_load_test.go (TestTheServerHeapUnderEightDeepRuns and
+// TestTheAgentLeavesTheServerItsCPU) run alone too: they hold one server's heap and CPU to bounds
+// other servers' load would move.
 // At most testlimits.MaxProcessesAtOnce servers run at once (dispatchSlots), the count the lane's
 // Postgres is sized for. A row opens every template another test can build before reserving its
 // most servers at once, and reserves before a start that runs beside another of its own. A
@@ -1138,9 +1141,9 @@ func requireAnswered(t *testing.T, upload uploadResult) {
 	}
 }
 
-// loadOverWebsocket opens the document's room as a browser does - it connects and asks for the
-// whole document - closes once the room has sent it, and returns once the server has ended the
-// socket, the settlement attempt its departure makes included.
+// loadOverWebsocket opens the document's room as a browser does (openRoom), closes the connection
+// once the room has sent the document, and returns once the server has ended the socket, the
+// settlement attempt its departure makes included.
 func (p *memoryServer) loadOverWebsocket(t *testing.T, artifactID string) {
 	t.Helper()
 	if err := p.tryLoadOverWebsocket(artifactID); err != nil {
@@ -1150,42 +1153,9 @@ func (p *memoryServer) loadOverWebsocket(t *testing.T, artifactID string) {
 
 func (p *memoryServer) tryLoadOverWebsocket(artifactID string) error {
 	written := p.output.Len()
-	address := "ws" + strings.TrimPrefix(p.base, "http") + "/ws/doc/" + artifactID + "?schema_version=" + strconv.Itoa(pmdoc.SchemaVersion())
-	connection, answer, err := gws.DefaultDialer.DialContext(p.waitCtx, address, http.Header{"X-Dispatch-User": {"alice"}})
+	connection, err := p.tryOpenRoom(artifactID)
 	if err != nil {
-		return fmt.Errorf("connect to the document's room: %w (%#v)", err, answer)
-	}
-	defer connection.Close()
-	stop := context.AfterFunc(p.waitCtx, func() { _ = connection.Close() })
-	defer stop()
-	frame := encoding.EncodeBytes(func(encoder *encoding.Encoder) {
-		encoder.WriteVarString(artifactID)
-		encoder.WriteVarUint(0)
-	})
-	if err := connection.WriteMessage(gws.BinaryMessage, append(frame, ygsync.EncodeSyncStep1(crdt.New())...)); err != nil {
-		return fmt.Errorf("ask the room for the document: %w", err)
-	}
-	// The room's answer is read under the shared wait's give-up, which is every wait's one bound.
-	if deadline, bounded := p.waitCtx.Deadline(); bounded {
-		if err := connection.SetReadDeadline(deadline); err != nil {
-			return fmt.Errorf("set the read deadline: %w", err)
-		}
-	}
-	for {
-		_, message, err := connection.ReadMessage()
-		if err != nil {
-			return fmt.Errorf("read the room's answer: %w", err)
-		}
-		decoder := encoding.NewDecoder(message)
-		if _, err := decoder.ReadVarString(); err != nil {
-			continue
-		}
-		if kind, err := decoder.ReadVarUint(); err != nil || kind != 0 {
-			continue
-		}
-		if kind, _, err := ygsync.ReadSyncMessage(decoder.RemainingBytes()); err == nil && kind == ygsync.MsgSyncStep2 {
-			break
-		}
+		return err
 	}
 	if err := connection.Close(); err != nil {
 		return fmt.Errorf("close the connection: %w", err)
@@ -1198,8 +1168,6 @@ func (p *memoryServer) tryLoadOverWebsocket(artifactID string) error {
 	// counts them. A settlement whose timer fired before the departure, or one that attempt arms
 	// again, runs on its own and can end after the line; this load sends no update, and the
 	// server it meets started owing nothing (drainBeforeStart), so it leaves neither.
-	// A fixed 3 s stood here before, which counted no settlement that ran past it: across nine
-	// cold loads of heavy documents the server spent at most 40 ms of CPU in those 3 s.
 	return p.tryWaitForRequestLine(written, "route=/ws/doc/{room}", "path=/ws/doc/"+artifactID)
 }
 
@@ -1221,6 +1189,111 @@ func (p *memoryServer) tryWaitForRequestLine(offset int, fields ...string) error
 		}
 		return "what the server wrote since the request began: " + tailOf(logged), false, nil
 	})
+}
+
+// openRoom opens the document's room as a browser does - it connects and asks for the whole
+// document - and returns the connection, with no read deadline left on it, once the room has
+// sent the document (tryOpenRoom). It fails the test where the room does not.
+func (p *memoryServer) openRoom(t *testing.T, artifactID string) *gws.Conn {
+	t.Helper()
+	connection, err := p.tryOpenRoom(artifactID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return connection
+}
+
+// tryOpenRoom is openRoom under the test's wait bound (p.waitCtx): the dial, the request and the
+// read of the room's answer each end when that bound does, and it reports why the room was not
+// opened.
+func (p *memoryServer) tryOpenRoom(artifactID string) (*gws.Conn, error) {
+	address := "ws" + strings.TrimPrefix(p.base, "http") + "/ws/doc/" + artifactID + "?schema_version=" + strconv.Itoa(pmdoc.SchemaVersion())
+	connection, answer, err := gws.DefaultDialer.DialContext(p.waitCtx, address, http.Header{"X-Dispatch-User": {"alice"}})
+	if err != nil {
+		return nil, fmt.Errorf("connect to the document's room: %w (%#v)", err, answer)
+	}
+	opened := false
+	defer func() {
+		if !opened {
+			_ = connection.Close()
+		}
+	}()
+	stop := context.AfterFunc(p.waitCtx, func() { _ = connection.Close() })
+	defer stop()
+	frame := encoding.EncodeBytes(func(encoder *encoding.Encoder) {
+		encoder.WriteVarString(artifactID)
+		encoder.WriteVarUint(0)
+	})
+	if err := connection.WriteMessage(gws.BinaryMessage, append(frame, ygsync.EncodeSyncStep1(crdt.New())...)); err != nil {
+		return nil, fmt.Errorf("ask the room for the document: %w", err)
+	}
+	// The room's answer is read under the shared wait's give-up, which is every wait's one bound.
+	if deadline, bounded := p.waitCtx.Deadline(); bounded {
+		if err := connection.SetReadDeadline(deadline); err != nil {
+			return nil, fmt.Errorf("set the read deadline: %w", err)
+		}
+	}
+	for {
+		_, message, err := connection.ReadMessage()
+		if err != nil {
+			return nil, fmt.Errorf("read the room's answer: %w", err)
+		}
+		decoder := encoding.NewDecoder(message)
+		if _, err := decoder.ReadVarString(); err != nil {
+			continue
+		}
+		if kind, err := decoder.ReadVarUint(); err != nil || kind != 0 {
+			continue
+		}
+		if kind, _, err := ygsync.ReadSyncMessage(decoder.RemainingBytes()); err == nil && kind == ygsync.MsgSyncStep2 {
+			break
+		}
+	}
+	if err := connection.SetReadDeadline(time.Time{}); err != nil {
+		return nil, fmt.Errorf("clear the read deadline: %w", err)
+	}
+	opened = true
+	return connection, nil
+}
+
+// profiler is the address of the server's profiler, for a server started with
+// DISPATCH_PPROF_PORT=0, which takes a port the kernel chooses and logs it (pprofListening). The
+// server logs it before it serves, but its output reaches this test through a pipe the test
+// copies on its own goroutine, so the line is waited for, until the server exits.
+func (p *memoryServer) profiler(t *testing.T) string {
+	t.Helper()
+	var listening []string
+	testwait.Eventually(t, "the server's line naming its profiler's address, or its exit", func() bool {
+		listening = pprofListening.FindStringSubmatch(p.output.String())
+		select {
+		case <-p.exited:
+			return true
+		default:
+			return listening != nil
+		}
+	})
+	if listening == nil {
+		t.Fatalf("the server logged no line naming its profiler's address:\n%s", p.outputTail())
+	}
+	return listening[1]
+}
+
+// roomFigures reads dispatch_rooms, the document rooms' figures, from /debug/vars on the server's
+// profiler, whose address is profiler (memoryServer.profiler).
+func roomFigures(t *testing.T, profiler string) docs.RoomFigures {
+	t.Helper()
+	response, err := http.Get("http://" + profiler + "/debug/vars")
+	if err != nil {
+		t.Fatalf("GET /debug/vars on the server's profiler: %v", err)
+	}
+	defer response.Body.Close()
+	var vars struct {
+		Rooms *docs.RoomFigures `json:"dispatch_rooms"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&vars); err != nil || response.StatusCode != http.StatusOK || vars.Rooms == nil {
+		t.Fatalf("GET /debug/vars on the server's profiler = %d (%v), want the process's expvar variables with dispatch_rooms", response.StatusCode, err)
+	}
+	return *vars.Rooms
 }
 
 // outputTail is the last 4,000 bytes the server has written, for a failure to show.

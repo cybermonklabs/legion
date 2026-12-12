@@ -308,6 +308,9 @@ type scriptedAnswerer struct {
 	found map[string][]going.Hit
 }
 
+// Blocks says the answerer's blocks are not yet known, as an answerer that never asked for one does.
+func (a *scriptedAnswerer) Blocks() (blocks, known bool) { return false, false }
+
 func (a *scriptedAnswerer) Run(ctx context.Context, request going.Request, emit func(going.Event) error) error {
 	searching := ctx
 	if deadline := a.deadlines[request.Words]; deadline != nil {
@@ -346,6 +349,23 @@ func (a *scriptedAnswerer) wantRecord(login, agent, project, words string) store
 		want.ResultKinds, want.ResultIDs = append(want.ResultKinds, hit.Kind), append(want.ResultIDs, hit.ID)
 	}
 	return want
+}
+
+// issueSpecID is the id of issue's spec, its primary document, as the list of its documents
+// answers it.
+func issueSpecID(t *testing.T, handler http.Handler, issue string) string {
+	t.Helper()
+	listed := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue+"/artifacts", nil, "alice")
+	if listed.Code != http.StatusOK {
+		t.Fatalf("list %s's documents: status=%d body=%s", issue, listed.Code, listed.Body.String())
+	}
+	for _, document := range decodeBody[[]model.Artifact](t, listed) {
+		if document.Primary {
+			return document.ID
+		}
+	}
+	t.Fatalf("%s holds no spec", issue)
+	return ""
 }
 
 // heldDeadline is an answer run's deadline that the test passes itself (pass): a context that
@@ -430,24 +450,26 @@ func renameMessages(t *testing.T, database *store.Store) {
 
 // searchEntryPoints is each function of this package that calls runSearch, with the source of each
 // search that reaches runSearch through it: the three routes searchAnswer answers, and the answerer
-// goingSearch searches for. TestEverySearchEntryPointWritesOneRecord drives a search of each source,
+// runGoingSearch searches for, for the run's exact-name lookup (goingNamedHit) and for its answer
+// (goingSearch). TestEverySearchEntryPointWritesOneRecord drives a search of each source,
 // and TestEveryCallerOfRunSearchIsAnEntryPointTheRecordTestDrives holds the list to the package's
 // source, so each new caller of runSearch is a search the record test must drive.
 var searchEntryPoints = map[string][]string{
-	"searchAnswer": {searchorigin.V1Search.String(), searchorigin.V1SearchResults.String(), searchorigin.V2SearchResults.String()},
-	"goingSearch":  {searchorigin.AnswererSource},
+	"searchAnswer":   {searchorigin.V1Search.String(), searchorigin.V1SearchResults.String(), searchorigin.V2SearchResults.String()},
+	"runGoingSearch": {searchorigin.AnswererSource},
 }
 
 // Each search runSearch handles stores exactly one record, whatever its entry point: a search of
 // each route searchAnswer serves stores one, under that route's source and the id its answer
-// carries, and an answer run's goingSearch stores one for each search the run makes, source
-// answerer - three for a run whose answerer searches three times.
+// carries, and an answer run stores one for each search the run makes, source answerer: its
+// exact-name lookup of the question's words, keywords alone (goingNamedHit), then one for each of
+// its answer's searches - four for a run whose answerer searches three times.
 func TestEverySearchEntryPointWritesOneRecord(t *testing.T) {
 	t.Parallel()
 	const question, asker = "when do the pelicans arrive?", "Mozilla/5.0 (X11; Linux x86_64)"
 	answerer := &scriptedAnswerer{searches: map[string][]string{question: {"pelican", "migration", "spring arrival"}}}
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{answerer: answerer})
-	seedGoingProject(t, handler, "ENTRY")
+	entry, _ := seedGoingProject(t, handler, "ENTRY")
 	// A drive sends the searches of one source and answers the record each should store: a route
 	// search's under the search_id its answer carries, holding the results it answered, and each
 	// search of an answer run's, holding the hits that search answered.
@@ -469,7 +491,12 @@ func TestEverySearchEntryPointWritesOneRecord(t *testing.T) {
 			askAs(t, handler, "/api/v1/going/requests", "alice", asker, map[string]any{"words": question, "project": "ENTRY"})
 			// What each search answered is read once the run is over.
 			served.detached.Wait()
-			var wants []storedSearchRecord
+			// The run's exact-name lookup searches the question's words, keywords alone: it finds the
+			// seeded issue and then its spec, and names neither, so the run goes on to its answer.
+			named := answerer.wantRecord("alice", asker, "ENTRY", question)
+			named.KeywordsOnly = true
+			named.ResultKinds, named.ResultIDs = []string{"issue", "document"}, []string{entry, issueSpecID(t, handler, entry)}
+			wants := []storedSearchRecord{named}
 			for _, words := range answerer.searches[question] {
 				wants = append(wants, answerer.wantRecord("alice", asker, "ENTRY", words))
 			}
@@ -1097,6 +1124,49 @@ func TestAnAnswerersSearchRecordsTheClientOfTheQuestion(t *testing.T) {
 			record := oneSearchRecord(t, database, "words = $1", row.searched)
 			requireSearchRecordFields(t, "the run's search asked through "+row.path, record,
 				answerer.wantRecord(row.login, row.agent, "ASKER", row.searched), before, after)
+		})
+	}
+}
+
+// The fast tier's keyword search of a question's words (goingNamedHit) is a search of the
+// answerer too: a question that names an issue by its key, which the fast tier answers with that
+// issue and no model, stores one record of its words, source answerer and keyword-only, with the
+// caller and the client of the request that asked it, whichever version of the route asked it,
+// each question asked with a User-Agent of its own. The record holds every field of RA2-1 as the
+// fast tier's search sent and answered it (requireSearchRecordFields): the project the question
+// named as its filter, and the hits runGoingSearch answers for the key in that project, which the
+// test reads after the run in a direct search of its own, whose record names another source.
+func TestTheFastTiersSearchRecordsTheAskingClient(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{answerer: &scriptedAnswerer{}})
+	for _, row := range []struct {
+		path, project, login, agent string
+	}{
+		{"/api/v1/going/requests", "FAST", "alice", "Mozilla/5.0 (X11; Linux x86_64)"},
+		{"/api/v2/going-requests", "QUICK", "bob", "pi-envoy/1.4.0"},
+	} {
+		t.Run(row.path, func(t *testing.T) {
+			key, _ := seedGoingProject(t, handler, row.project)
+			before := time.Now()
+			askAs(t, handler, row.path, row.login, row.agent, map[string]any{"words": key, "project": row.project})
+			served.detached.Wait()
+			after := time.Now()
+			record := oneSearchRecord(t, database, "words = $1", key)
+			if record.Source != searchorigin.AnswererSource || !record.KeywordsOnly || record.CallerKind != accesslog.KindUser ||
+				record.CallerID != row.login || record.Client != row.agent {
+				t.Errorf("the fast tier's search of %s is recorded as %s, keyword-only %t, for %s %q from %q; want answerer, keyword-only, for user %q from %q",
+					key, record.Source, record.KeywordsOnly, record.CallerKind, record.CallerID, record.Client, row.login, row.agent)
+			}
+			want := storedSearchRecord{Source: searchorigin.AnswererSource, CallerKind: accesslog.KindUser, CallerID: row.login, Client: row.agent,
+				Words: key, KeywordsOnly: true, Limit: searchDefaultLimit, Filters: searchRecordFilters{Projects: []string{row.project}, ProjectCount: 1}}
+			found, err := served.runGoingSearch(t.Context(), directSearchOrigin(), key, row.project, model.Actor{Kind: "user", ID: row.login}, model.BrowserActor(row.login), true)
+			if err != nil {
+				t.Fatalf("the direct keyword search of %s: %v", key, err)
+			}
+			for _, result := range found.Results {
+				want.ResultKinds, want.ResultIDs = append(want.ResultKinds, result.Kind), append(want.ResultIDs, result.ID)
+			}
+			requireSearchRecordFields(t, "the fast tier's search of "+key+" asked through "+row.path, record, want, before, after)
 		})
 	}
 }

@@ -28,7 +28,7 @@ var _ = declareRoute(routeDecl{
 		"conversation artifacts have no document comments, asks, events or subscribers. Their document item " +
 		"routes under /api/v1/artifacts/{id}/ return 400 ARTIFACT_AGENT_OWNED. A session_id that is empty or " +
 		"holds /, ?, #, whitespace, a control character or a character that ends a reference in text " +
-		"(<>\"'`[]|) is 400 INVALID_SESSION_ID on every agent artifact route.",
+		"(<>\"'`[]|) is 400 INVALID_SESSION_ID on every agent artifact route. The command bar's upload is conditional as on an issue upload, by an in-process condition on the request's context: a create alone, with force too (409 DOCUMENT_EXISTS), unless the write's read before found the file of its name, when it expects that file at the version the read found (409 DOCUMENT_CHANGED). The answer's previous_version is, as an issue upload's, the version the upload wrote its next version over (null where it made the artifact).",
 	Handler:    (*server).uploadAgentArtifact,
 	Successor:  successorIs(http.MethodPost, "/agents/{session_id}/artifacts"),
 	WriteClass: scopeSession,

@@ -162,9 +162,11 @@ func TestAnApproveOnlyTokenApprovesAsItsPersonAndNothingElse(t *testing.T) {
 // TestTheApproveListIsTheApproveRowsLessTheTokenMintsAndTheAnswer: the routes an approve-only token
 // may call are, on each version, every row of the route table that needs approve, less the mint and
 // the change of a personal token - a token they make or widen would be an approve credential on the
-// box - and with the answer of an ask, which checks approve in its handler for an approval request.
-// The list is read against the table, so a row added later that needs approve is on it unless it is
-// named here. It is written for /api/v1 (approveList, over the route files that state
+// box - and less the approval of a command-bar run's plan, which runs every write of the plan as
+// its person, while an approve-only token approves a document, an ask or a credential, never a run
+// of writes; and with the answer of an ask, which checks approve in its handler for an approval
+// request. The list is read against the table, so a row added later that needs approve is on it
+// unless it is named here. It is written for /api/v1 (approveList, over the route files that state
 // ApproveOnly), with the /api/v2 state of an entry beside it; the /api/v2 routes are the
 // successors the table gives them, which the table's build stamps on its rows once
 // (applyApprovePolicy), and this test names them from the rows that need approve, so the two lists
@@ -179,7 +181,8 @@ func TestTheApproveListIsTheApproveRowsLessTheTokenMintsAndTheAnswer(t *testing.
 	for _, route := range approveRows(rig.served) {
 		name := route.Method + " " + route.Pattern
 		if name == "POST /api/v1/me/agent-tokens" || name == "PATCH /api/v1/me/agent-tokens/{id}" ||
-			name == "POST /api/v2/me/agent-tokens" || name == "PATCH /api/v2/me/agent-tokens/{id}" {
+			name == "POST /api/v2/me/agent-tokens" || name == "PATCH /api/v2/me/agent-tokens/{id}" ||
+			name == "POST /api/v1/going/runs/{id}/plan/approve" {
 			continue
 		}
 		want = append(want, name)

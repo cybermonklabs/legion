@@ -21,6 +21,8 @@ var tool_dispatch_results = dispatchToolEntry{
 			{Name: "as_of", Kind: ToolFieldString, Description: "A past time in RFC 3339, such as 2026-11-10T12:00:00Z. The command reads Dispatch as it stood at that time. It reads the checks and results that Dispatch recorded by that time. It reads nothing from GitHub, so it leaves out what each check is compared with and where each commit stands. Name no --at with it. It goes with issue alone: Dispatch keeps no history of the results that CI jobs and its own reads of CI-results runs stored for the spec files. The first line, \"Left out at <time>:\", names each part that the command did not read and each field that Dispatch cannot give at that time. With json, standard output is the JSON alone, and that line goes to standard error. A token that carries a cut reads at its cut, and its cut replaces this time."},
 			{Name: "json", Kind: ToolFieldBoolean, Description: "Print the full results response as JSON. With issue, this ignores brief and sends the \"Left out at <time>:\" notice for a historical read to standard error. With project, this prints the results array where each stored result is an in-toto statement, or with reads the run_reads array (or the one-line notice when Dispatch answered no run_reads)."},
 		},
-		Example: json.RawMessage("{\"issue\":\"DSP-1\"}"),
+		Example:    json.RawMessage("{\"issue\":\"DSP-1\"}"),
+		Validation: "Exactly one of issue and project is required. With issue, the read prints the checks of the issue's Verification document. With project, it prints the results that CI jobs and Dispatch's own reads of CI-results runs stored for checks of the spec files at commit, or with reads the reads Dispatch recorded of the project's CI-results runs at commit.",
+		Label:      ToolLabel{Kind: "read", Verb: "read", Present: "Reading the check results of {issue|{project|the page's issue}}", Past: "Read the check results of {issue|{project|the page's issue}}", Count: "result"},
 	},
 }

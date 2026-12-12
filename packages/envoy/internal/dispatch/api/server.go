@@ -14,8 +14,10 @@ import (
 	"net/url"
 	"regexp"
 	"runtime"
+	"runtime/debug"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -101,11 +103,12 @@ type Deps struct {
 	Store       *store.Store
 	Identity    identity.Identity
 	AgentTokens *auth.SharedAgentTokens
-	// NewIssueLabel and NewIssueSession configure the issue the dashboard's search bar files
-	// from the words a person typed when those words match nothing it found
-	// (GET /api/v1/settings/new-issue and GET /api/v2/settings/new-issue; cmd/dispatch:
-	// DISPATCH_NEW_ISSUE_LABEL, DISPATCH_NEW_ISSUE_SESSION). NewIssueLabel empty is an issue that
-	// carries no label; NewIssueSession empty is an issue made with no conversation started on it.
+	// NewIssueLabel and NewIssueSession configure the issue the command bar's File as a new issue
+	// files from a person's words (GET /api/v1/settings/new-issue and GET
+	// /api/v2/settings/new-issue; cmd/dispatch: DISPATCH_NEW_ISSUE_LABEL,
+	// DISPATCH_NEW_ISSUE_SESSION), which its new_issue run's create carries (going_new_issue.go).
+	// NewIssueLabel empty is an issue that carries no label; NewIssueSession empty is an issue made
+	// with no route.
 	NewIssueLabel   string
 	NewIssueSession string
 	// SpecForm is the form of The Spec the API judges with (spec_form.go): the roots that
@@ -123,6 +126,13 @@ type Deps struct {
 	// dispatch command reads the list the page reads and the API keeps no copy of the settings it
 	// is built from. nil, where neither list is set or no router built the API, names none.
 	WhoamiOrigins []string
+	// RequestOrigin is the address a request came to, as the router's one origin table reads its
+	// Host (routes: hostOrigins), which routes.BuildAppContext hands over: the cookie-origin check
+	// the command bar's in-process route table is behind reads it (EnforceCookieOrigin,
+	// server.inProcess), and so does the address that table is called at for a person
+	// (goingBarDoer). NewDeps gives a server no router built the reading of one address: ServerURL's
+	// origin at every Host, and no former address (canonicalOrigin).
+	RequestOrigin RequestOrigin
 	// Embedder embeds a search request's query for meaning search (LEGION-549), and its Identity
 	// is the only one search compares queries with (INFRA-393); nil means Dispatch has no
 	// embedder, and search answers keyword-only on every request, always setting
@@ -131,8 +141,21 @@ type Deps struct {
 	// Answerer answers one question from what Dispatch holds (INFRA-1279), for the three going
 	// routes; nil means the deployment configured no model, where a run is still recorded and
 	// its stream carries the error frame contracts.GoingErrorNoModelConfigured, and the
-	// capability route says no model is configured.
+	// capability route says no model is configured. Its Blocks is the capability's answer.blocks.
 	Answerer Answerer
+	// AnswerModel is the model the Answerer was configured with, as the capability route names
+	// it (cmd/dispatch: DISPATCH_AZURE_CHAT_DEPLOYMENT or DISPATCH_CHAT_MODEL); empty with no
+	// Answerer.
+	AnswerModel string
+	// AgentUnavailable is why this process cannot run the command bar's agent with its
+	// configured answerer. Empty means no quota restriction, including with no answerer.
+	// The capability route reports it only beside a configured answerer.
+	AgentUnavailable string
+	// Decider is the decision model, a measured one (NewDecider), or nil where the deployment
+	// configured none or named a model the record does not hold (cmd/dispatch:
+	// DISPATCH_DECISION_MODEL and its endpoint and token file), which the capability route
+	// reports unset.
+	Decider *Decider
 	// RewriteDefine is a person's Rewrite and Define (rewrite_define.go); nil is
 	// a deployment that sets no model group for them (cmd/dispatch:
 	// DISPATCH_REWRITE_DEFINE_MODEL_*), whose Rewrite and Define routes answer 503.
@@ -145,6 +168,11 @@ type Deps struct {
 	Envoy                    *envoy.Client
 	Events                   *events.Broker
 	ResolveWriteDestinations WriteDestinationResolver
+	// GoingRunWindow replaces how long one short answer may take from the POST that asked it,
+	// the window each run's record keeps as going_requests.ends_at (goingQuickTime). Zero keeps
+	// contracts.GoingRunWindow, 20 minutes; cmd/dispatch sets it from DISPATCH_GOING_RUN_WINDOW,
+	// which a test sets short so that a run whose model never replies ends within seconds.
+	GoingRunWindow time.Duration
 	// GitHub calls the GitHub App API for architecture-source access checks and the web app's
 	// GitHub reads; nil is the "no app credentials yet" state and answers ErrNoAppKey.
 	GitHub *githubapp.Client
@@ -297,6 +325,11 @@ type Deps struct {
 	// row), so a test that changes the listener's sessions sees the change at its next read. A
 	// deployment leaves it false.
 	ListenerRosterUncached bool
+	// AgentCallHook is for end-to-end test processes only: a route every call of which the server
+	// runs for its agent panics in, or is held in (AgentCallHook), so a test holds the recover
+	// around a call, the call slots and the call's time to the server's own process (runCall). A
+	// deployment leaves it zero.
+	AgentCallHook AgentCallHook
 	// OutboxPublishes is that an outbox publishes this deployment's events: cmd/dispatch sets it
 	// unless NATS is disabled (DISPATCH_NATS_DISABLED=1). A mention's send then goes only once no
 	// earlier event of its comment's owner still owes a send its session may take
@@ -325,6 +358,23 @@ type Deps struct {
 	// it empty, which is one identity for every such build and is why a deploy is what it is
 	// for rather than a key anything depends on being unique.
 	BuildCommit string
+	// GoingRuns wakes the agent's waiting claims and renews at each announcement on
+	// GoingRunsChannel, which cmd/dispatch registers it for on its listener hub; nil is a server
+	// no announcement reaches, which register gives a signal of its own, so its claims and renews
+	// wait out their bounds.
+	GoingRuns *GoingRunSignal
+	// GoingRunEvents wakes the streams of a run's events at each announcement of that run on
+	// GoingRunEventsChannel, which cmd/dispatch registers it for on its listener hub; nil is a
+	// server no announcement reaches, which register gives a signal of its own, so its streams
+	// read again every goingRunStreamCheck.
+	GoingRunEvents *GoingRunEventSignal
+	// WouldDeliver is the delivery rule the command bar's plan asks whether a row's write would
+	// reach an agent session, which makes the row wait for the person in both modes
+	// (goingRowWaits). routes.BuildAppContext sets it to outbox.WouldDeliver for every process
+	// that serves Dispatch, and this package's test server does too. Nil is a server with no rule,
+	// which cannot tell that a write reaches no session: every row whose write appends an event
+	// waits for the person, as one whose event reaches a session does.
+	WouldDeliver DeliveryRule
 	// QuestionMapETagKeys are the 32-byte AES-256 keys derived from DISPATCH_SIGNING_KEY under
 	// QuestionMapETagKeyInfo that seal and open GET /api/v1/references/questions ETags
 	// (question_map_etag.go): the first seals, and any opens during key rotation. Nil disables
@@ -408,6 +458,10 @@ type DepsInput struct {
 	// WhoamiOrigins is the router's list of the origins GET /api/v1/whoami names; see
 	// Deps.WhoamiOrigins.
 	WhoamiOrigins []string
+	// RequestOrigin is the router's reading of the address a request came to; see
+	// Deps.RequestOrigin. Left unset (no Public or no AtFormer), NewDeps reads every request as come
+	// to ServerURL's origin (canonicalOrigin).
+	RequestOrigin RequestOrigin
 	EnvoyURL      string
 	// EnvoyToken is the bearer the listener client sends (cmd/dispatch: ENVOY_TOKEN); empty sends
 	// none.
@@ -439,11 +493,20 @@ type DepsInput struct {
 	// Answerer answers a going request's question (INFRA-1279); nil means no model is
 	// configured. See Deps.Answerer; cmd/dispatch builds it (newAnswerer).
 	Answerer Answerer
+	// AnswerModel is the model the Answerer was configured with; see Deps.AnswerModel.
+	AnswerModel string
+	// AgentUnavailable is the boot's reason for not starting its agent. See Deps.AgentUnavailable.
+	AgentUnavailable string
+	// Decider is the measured decision model, nil for none; see Deps.Decider. cmd/dispatch
+	// builds it (newDecider).
+	Decider *Decider
 	// RewriteDefine is Rewrite and Define; nil is none. See Deps.RewriteDefine.
 	RewriteDefine *RewriteDefine
 	// TestModels are the models the Dispatch-Test-Model header may name; see Deps.TestModels.
-	TestModels               map[string]reviewer.Model
-	Events                   *events.Broker
+	TestModels map[string]reviewer.Model
+	Events     *events.Broker
+	// GoingRunWindow replaces the window of a short answer; see Deps.GoingRunWindow.
+	GoingRunWindow           time.Duration
 	ResolveWriteDestinations WriteDestinationResolver
 	// Renames is the rename pairs the boot read; see Deps.Renames. The zero value holds none.
 	// NewDeps builds Deps.Attributor of them.
@@ -510,6 +573,8 @@ type DepsInput struct {
 	// ListenerRosterUncached is for end-to-end test processes only; see
 	// Deps.ListenerRosterUncached.
 	ListenerRosterUncached bool
+	// AgentCallHook is for end-to-end test processes only; see Deps.AgentCallHook.
+	AgentCallHook AgentCallHook
 	// OutboxPublishes is that an outbox publishes this deployment's events; see
 	// Deps.OutboxPublishes.
 	OutboxPublishes bool
@@ -522,6 +587,12 @@ type DepsInput struct {
 	DashboardEntry string
 	// BuildCommit is the commit this process was built from; see Deps.BuildCommit.
 	BuildCommit string
+	// GoingRuns is the signal of GoingRunsChannel; see Deps.GoingRuns.
+	GoingRuns *GoingRunSignal
+	// GoingRunEvents is the signal of GoingRunEventsChannel; see Deps.GoingRunEvents.
+	GoingRunEvents *GoingRunEventSignal
+	// WouldDeliver is the command bar's delivery rule; see Deps.WouldDeliver.
+	WouldDeliver DeliveryRule
 	// QuestionMapETagKeys are the derived AES-256 keys for question-map ETags; see Deps.QuestionMapETagKeys.
 	QuestionMapETagKeys [][]byte
 	// DashboardAssets is the store of every dashboard build's files; see Deps.DashboardAssets.
@@ -598,6 +669,11 @@ func NewDeps(input DepsInput) (Deps, error) {
 	if heartbeat == 0 {
 		heartbeat = defaultStreamHeartbeat
 	}
+	// A server no router built serves one address, ServerURL's (canonicalOrigin).
+	requestOrigin := input.RequestOrigin
+	if requestOrigin.Public == nil || requestOrigin.AtFormer == nil {
+		requestOrigin = canonicalOrigin(input.ServerURL)
+	}
 	deps := Deps{
 		Store:                    input.Store,
 		Identity:                 input.Identity,
@@ -607,9 +683,14 @@ func NewDeps(input DepsInput) (Deps, error) {
 		SpecForm:                 *specForm,
 		Origins:                  origins,
 		WhoamiOrigins:            input.WhoamiOrigins,
+		RequestOrigin:            requestOrigin,
 		Docs:                     input.Docs,
 		Embedder:                 input.Embedder,
 		Answerer:                 input.Answerer,
+		AnswerModel:              strings.TrimSpace(input.AnswerModel),
+		AgentUnavailable:         strings.TrimSpace(input.AgentUnavailable),
+		Decider:                  input.Decider,
+		GoingRunWindow:           input.GoingRunWindow,
 		RewriteDefine:            input.RewriteDefine,
 		TestModels:               input.TestModels,
 		Envoy:                    envoyClient,
@@ -639,11 +720,15 @@ func NewDeps(input DepsInput) (Deps, error) {
 		HorizonStallAfter:        input.HorizonStallAfter,
 		HorizonWarnEvery:         input.HorizonWarnEvery,
 		ListenerRosterUncached:   input.ListenerRosterUncached,
+		AgentCallHook:            input.AgentCallHook,
 		OutboxPublishes:          input.OutboxPublishes,
 		Metrics:                  input.Metrics,
 		AnswersLatency:           input.AnswersLatency,
 		DashboardEntry:           input.DashboardEntry,
 		BuildCommit:              input.BuildCommit,
+		GoingRuns:                input.GoingRuns,
+		GoingRunEvents:           input.GoingRunEvents,
+		WouldDeliver:             input.WouldDeliver,
 		QuestionMapETagKeys:      input.QuestionMapETagKeys,
 		DashboardAssets:          input.DashboardAssets,
 		Clock:                    input.Clock,
@@ -692,6 +777,37 @@ type server struct {
 	// (directServer) has none, and every method of the cache takes a nil one, which keeps
 	// nothing.
 	listAnswers *listAnswerCache
+	// inProcess is the route table this server mounts, behind the cross-site origin check
+	// routes.New puts in front of the whole server (EnforceCookieOrigin), at the router's reading
+	// of the address a request came to (Deps.RequestOrigin): what a command-bar write is performed
+	// through, as its caller, so every check a route makes runs on it exactly as on a request off
+	// the network (going_writes.go). Its requests name their caller on their context and carry no
+	// cookie, so the origin check passes them. register sets it, and waitBackground clears it
+	// once nothing is left to call it: the table holds every route's handler, each of which holds
+	// the server, so a server some other holder keeps after that wait keeps none of them.
+	inProcess atomic.Pointer[inProcessTable]
+	// goingRuns wakes the agent's waiting claims and renews (going_agent.go): Deps.GoingRuns, or a
+	// signal of the server's own where it is nil.
+	goingRuns *GoingRunSignal
+	// goingRunEvents wakes the streams of a run's events (going_run_stream.go):
+	// Deps.GoingRunEvents, or a signal of the server's own where it is nil.
+	goingRunEvents *GoingRunEventSignal
+	// goingReaders counts the streams of runs' events this process serves, by run and by person,
+	// and goingAnswerReaders the streams of short answers (streamGoingFrames), by run and by
+	// person (goingQuickPerson).
+	goingReaders       goingRunReaders
+	goingAnswerReaders goingRunReaders
+	// goingCancels is the cancel function of every going run this process is answering, by its
+	// request id, so a cancel that lands on this process ends that run at once rather than at
+	// its next frame (cancelGoingRequest), and shutdown ends each (endGoingRunsAtShutdown).
+	// startGoingRun adds and removes its own entry.
+	goingCancels sync.Map
+	// goingStopping is set as shutdown begins to end the going runs (endGoingRunsAtShutdown), so
+	// a run that takes its place in goingCancels after that ends itself the same way.
+	goingStopping atomic.Bool
+	// quick holds the bounds of the short answers this process answers (going_quick.go): its
+	// slots, and each person's one question in flight.
+	quick goingQuick
 	serverRouteState
 	serverSearchState
 	serverSourceMapsState
@@ -728,8 +844,11 @@ type queryer interface {
 // RouteMux is what Register mounts the routes on: an *http.ServeMux in a server, and in the routes
 // package's TestAKeyedWriteNeverRunsUnkeyed one that also keeps the pattern of each, so the test
 // reads every route the router mounts from the mounting itself rather than from a list kept beside
-// it, and finds a write mounted beside the table, which runs outside keyedWrites.
+// it, and finds a write mounted beside the table, which runs outside keyedWrites. It serves what is
+// mounted on it as well, since the command bar's writes call the table in-process through it
+// (server.inProcess).
 type RouteMux interface {
+	http.Handler
 	Handle(pattern string, handler http.Handler)
 	HandleFunc(pattern string, handler func(http.ResponseWriter, *http.Request))
 }
@@ -790,13 +909,22 @@ type RouteMux interface {
 // started the relay, or at once under the test hooks.
 func Register(mux RouteMux, lifetime context.Context, deps Deps) Background {
 	s := register(mux, lifetime, deps)
+	shape := goingRunShape
+	if deps.AgentUnavailable != "" {
+		shape = 0
+	}
 	return Background{
 		Wait:              s.waitBackground,
 		ArmExit:           s.natsExit.arm,
 		ResumeDeliveries:  s.resumeOwedDeliveries,
+		RecoverGoingRuns:  s.recoverGoingRuns,
 		EventHead:         s.eventFeedHead,
 		EventHorizon:      s.horizon,
 		PostSystemMessage: s.postSystemMessage,
+		ListenAgent:       s.listenAgentAtItsDirectory,
+		GoingRunShape:     shape,
+		GoingRunCounts:    s.goingRunCounts,
+		ListAnswerBytes:   s.listAnswers.Held,
 		PrepareOpenAPI:    s.openAPI.load,
 	}
 }
@@ -809,10 +937,28 @@ type Background struct {
 	// ArmExit starts the absolute deadline for any agent-stream join or queued publish.
 	// Call it once, before draining HTTP.
 	ArmExit func(time.Time)
+	// ListenAgent listens for the agent process on its Unix socket, under a secret of its own
+	// (AgentListener): agent.sock in dispatch-agent under the runtime directory it is given (the
+	// process's XDG_RUNTIME_DIR), or in a directory of its own under the system's temporary
+	// directory where that is empty, each of mode 0700. The api package reads no environment.
+	ListenAgent func(runtimeDir string) (*AgentListener, error)
+	// GoingRunShape is the highest saved shape of a command-bar run this process can work,
+	// or 0 when its agent is unavailable. The registry stores 0 as NULL
+	// (processes.Instance.GoingRunShape). A no-model boot still starts its agent.
+	GoingRunShape int
+	// GoingRunCounts counts the command-bar runs that work, wait in the queue and wait for their
+	// person, which the process's /metrics shows.
+	GoingRunCounts func(context.Context) (GoingRunCounts, error)
+	// ListAnswerBytes is the bytes the list-answer cache holds (listAnswers), which the process's
+	// /metrics shows.
+	ListAnswerBytes func() int64
 	// ResumeDeliveries is one pass of the delivery sweep (resumeOwedDeliveries): every delivery a
 	// process that died left owed is sent, once, under its own attempt number. The maintenance loop
 	// runs it (RunMaintenanceSweep).
 	ResumeDeliveries func(context.Context) error
+	// RecoverGoingRuns is one bounded pass over queued runs no live process can work, through
+	// the same hand-off as new work. RunMaintenanceSweep runs it separately from deliveries.
+	RecoverGoingRuns func(context.Context) error
 	// EventHead is the event_head GET /auth/whoami answers (eventFeedHead): an id at or below which
 	// every event is already final, which a page resumes its first events subscription from.
 	EventHead func(context.Context) (int64, error)
@@ -841,8 +987,13 @@ type Background struct {
 // listener. The detached work comes first because it is the only work lifetime does not stop: a
 // keyed handler is bounded by IdempotencyRunLimit, and each delivery's listener calls have a
 // receipt timeout. Queued publishes also have the NATS exit deadline, if supplied; no such
-// deadline changes the database work this wait holds the pool open for.
+// deadline changes the database work this wait holds the pool open for. A short answer is
+// detached work too, which its window bounds alone, so this wait ends each one first
+// (endGoingRunsAtShutdown) rather than wait out that window. Last it lets go of the route table
+// the command bar calls in-process (server.inProcess): nothing is left to call it, and a server
+// some other holder keeps after this wait then keeps no route's handler.
 func (s *server) waitBackground() {
+	s.endGoingRunsAtShutdown()
 	s.detached.Wait()
 	s.liveSockets.wait()
 	if count := s.natsExit.abandonedSubscriptions.Swap(0); count != 0 {
@@ -854,9 +1005,14 @@ func (s *server) waitBackground() {
 	if s.testHooks != nil {
 		s.testHooks.wait()
 	}
+	s.inProcess.Store(nil)
 }
 
-// detachedFrom is ctx for work a request hands to the server's background work (detached.Go),
+// inProcessTable is the route table the command bar calls in-process (server.inProcess), behind
+// the cross-site origin check.
+type inProcessTable struct{ http.Handler }
+
+// detachedFrom is ctx for work a request hands to the server's background work (s.detached.Go),
 // which runs on past the request: the request's values without its cancellation
 // (context.WithoutCancel), and without its access-log line (accesslog.Detached), so the work's
 // statements and waits for a connection add nothing to the request's db_ms, db_calls and
@@ -865,6 +1021,17 @@ func (s *server) waitBackground() {
 // nothing else from it.
 func detachedFrom(ctx context.Context) context.Context {
 	return accesslog.Detached(context.WithoutCancel(ctx))
+}
+
+// recoverDetachedPanic recovers and logs a panic inside a goroutine started through s.detached.Go,
+// so a delivery, a run of the command bar or any other work a request leaves running stops alone,
+// and the process serves on. Callers defer it directly inside the function passed to s.detached.Go
+// rather than wrapping s.detached.Go in a helper, so the keyed-write guard recognizes the detached
+// boundary directly.
+func recoverDetachedPanic() {
+	if recovered := recover(); recovered != nil {
+		slog.Error("dispatch: detached work panicked", "panic", recovered, "stack", string(debug.Stack()))
+	}
 }
 
 // goReadWorker counts a read worker for a test that joins it. Production leaves readWorkers nil
@@ -1108,6 +1275,22 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 			s.going = going
 		}
 	}
+	s.inProcess.Store(&inProcessTable{EnforceCookieOrigin(deps.RequestOrigin, mux)})
+	s.goingRuns = deps.GoingRuns
+	if s.goingRuns == nil {
+		s.goingRuns = NewGoingRunSignal()
+	}
+	s.goingRunEvents = deps.GoingRunEvents
+	if s.goingRunEvents == nil {
+		s.goingRunEvents = NewGoingRunEventSignal()
+	}
+	goingReads, err := goingReadRoutesOf(routes)
+	if err != nil {
+		// A read tool naming a row this table does not serve would offer a read nothing judges
+		// the caller's credential against, so the table is refused rather than mounted.
+		panic("api.Register: the route table does not serve a row a going read tool reads: " + err.Error())
+	}
+	s.goingReads = goingReads
 	if shapeless := shapelessRoutes(routes); len(shapeless) > 0 {
 		// A row with no shape is a row the generated OpenAPI document would leave out, so the
 		// one definition of the API would stop being one; the table is refused rather than
@@ -1167,6 +1350,20 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 		decoder = mustV2Decoder(route)
 	}
 	handler := route.Handler
+	if route.DaemonWrites != nil {
+		// Around the row's handler alone, so its gate answers a caller that is not the Legion
+		// daemon past every layer below, the keyed one among them, once the body's actor and the
+		// writer are read as the handler reads them. A body that is not sent as JSON, is too
+		// large, is not one JSON value, holds U+0000 in a string or whose actor does not decode
+		// still reaches the handler, which refuses it; of any other body such a caller is answered
+		// 403 before any member beside the actor is judged (refuseNonDaemon). Nothing the handler
+		// does with the write runs for such a caller. On a path that names no issue (or no
+		// project) the gate answers such a caller 404 itself, and the handler does not run
+		// either (refuseNonDaemon). A /api/v2 row that states it is gated here too, inside its
+		// decoder, which has judged the body by then as it did before the gate took the check
+		// over from the handler.
+		handler = s.refuseNonDaemon(*route.DaemonWrites, route.ProjectOf, handler)
+	}
 	if reportsWriteRecipients(route) {
 		handler = s.nameWriteRecipients(handler)
 	}
@@ -1890,6 +2087,19 @@ func bearerSessionActor(r *http.Request, authenticated model.Actor, supplied *mo
 	}, nil
 }
 
+// presentsBearer reports whether r's caller is an agent's bearer: a request off the network that
+// presents an Authorization header, or a request the command bar sent in-process as a caller that
+// is no person's own sign-in, which names its caller on its context and sends no header. The
+// routes only an agent's session writes - the accept and the replies of a delivery - refuse every
+// other caller before they read anything.
+func presentsBearer(r *http.Request) bool {
+	if goingServedInProcess(r.Context()) {
+		caller, named := r.Context().Value(resolvedCallerKey{}).(resolvedCaller)
+		return named && !caller.human
+	}
+	return strings.TrimSpace(r.Header.Get("Authorization")) != ""
+}
+
 // actorWithOriginLineFeeds is supplied, a body's actor, with each member of its origin written
 // with line feeds alone (pmdoc.LineFeeds): supplied itself where no member holds a carriage
 // return, else a copy, so the actor the body decoded is left as it was. The id stays as sent.
@@ -2374,12 +2584,14 @@ func queryNamesAsOf(raw string) bool {
 // The agent is not lost: Act names the credential that acted — its scopes, the personal token it
 // is, the session a broker-issued token proved — so a write records which credential made it and
 // not only whom it was made for. A browser's cookie names no agent, since the person themselves
-// acted, and carries none. A credential that proved no session takes the one the `session` query
-// parameter names where the caller gives it, the convention messages.go already reads; one that
-// proved a session is refused a parameter naming another, 403 ACTOR_SESSION_MISMATCH, which is
-// what bearerSessionActor answers the same disagreement in a body. On a /api/v2 route the
-// parameter is the one the decoder read (requestSession, R4); on every other route it is read off
-// the raw query, as it always was.
+// acted, and carries none. An act the resolved caller already carries is kept: the command bar's,
+// which the caller of a run's call names (going_grant.go), and which no request off the network
+// can carry, since only the server's own in-process caller is resolved with one. A credential
+// that proved no session takes the one the `session` query parameter names where the caller gives
+// it, the convention messages.go already reads; one that proved a session is refused a parameter
+// naming another, 403 ACTOR_SESSION_MISMATCH, which is what bearerSessionActor answers the same
+// disagreement in a body. On a /api/v2 route the parameter is the one the decoder read
+// (requestSession, R4); on every other route it is read off the raw query, as it always was.
 func (s *server) actingPerson(w http.ResponseWriter, r *http.Request) (model.Actor, bool) {
 	actor, _, err := s.optionalActor(r)
 	if err != nil {
@@ -2399,6 +2611,12 @@ func (s *server) actingPerson(w http.ResponseWriter, r *http.Request) (model.Act
 		person = *actor.Owner
 	}
 	var act *model.ActorAct
+	if actor.Act != nil {
+		// A copy: the caller rides on every request of its run's call, and the session below is
+		// this request's alone.
+		carried := *actor.Act
+		act = &carried
+	}
 	if credential.TokenID != "" || credential.Session != "" {
 		sent := requestSessionSent(r)
 		warnOfALoneCR(r, "session", sent)
@@ -2412,15 +2630,13 @@ func (s *server) actingPerson(w http.ResponseWriter, r *http.Request) (model.Act
 			}
 			session = named
 		}
-		act = &model.ActorAct{
-			Session: session,
-			// Only the session the credential itself proved; one a personal token's `?session=`
-			// names is the caller's word.
-			SessionProven: session != "" && session == credential.Session,
-			TokenID:       credential.TokenID,
-			TokenName:     credential.TokenName,
-			Scopes:        actScopes(credential),
+		if act == nil {
+			act = &model.ActorAct{TokenID: credential.TokenID, TokenName: credential.TokenName, Scopes: actScopes(credential)}
 		}
+		act.Session = session
+		// Only the session the credential itself proved; one a personal token's `?session=`
+		// names is the caller's word.
+		act.SessionProven = session != "" && session == credential.Session
 	}
 	// Proven: every credential that holds the person scope proves its person - the cookie its
 	// login, a personal or broker-issued token the owner it names.
@@ -2430,22 +2646,23 @@ func (s *server) actingPerson(w http.ResponseWriter, r *http.Request) (model.Act
 // actSessionFromBody records on actor's act the session the request body names, for the
 // person-scope handlers that decode a body actor: an ask's answer and decline (recordAnswer,
 // recordDecline), its reword (rewordAsk), document reviews (recordArtifactReview,
-// createArtifactReviewV2), the issue state (putUserState), an issue mark's write (planMarkWrite)
-// and the follower routes (askFollowerActor). A credential that proved no session of its own -
-// a personal token - names its agent nowhere else on a route whose body is
-// already read, so the body's actor is taken for it, exactly as `?session=` is taken on every
-// other route (actingPerson). A credential that did prove one - a broker-issued token - decides
-// it, and a body naming another session is the disagreement bearerSessionActor and actingPerson
-// both refuse, 403 ACTOR_SESSION_MISMATCH, rather than a write recorded as a session the caller
-// merely asked for. The act keeps SessionProven only when the body names the session the
-// credential proved; a session the body alone names is not proven.
+// createArtifactReviewV2), the issue state (putUserState), an issue mark's write (planMarkWrite),
+// a comment thread's reopen (reopenComment) and the follower routes (askFollowerActor). A
+// credential that proved no session of its own - a personal token - names its agent nowhere else
+// on a route whose body is already read, so the body's actor is taken for it, exactly as
+// `?session=` is taken on every other route (actingPerson). A credential that did prove one - a
+// broker-issued token - decides it, and a body naming another session is the disagreement
+// bearerSessionActor and actingPerson both refuse, 403 ACTOR_SESSION_MISMATCH, rather than a write
+// recorded as a session the caller merely asked for. The act keeps SessionProven only when the
+// body names the session the credential proved; a session the body alone names is not proven.
 //
-// Only those routes read it: decodeJSON ignores a member the route's input struct does not
-// declare (it logs the member at debug and decodes the rest), so a body actor on any other route
-// is dropped unread and the caller's credential alone decides the act, and four of the mutating
-// rows a person's scope opened are DELETEs with no body at all. A browser's actor names no agent
-// (act is nil), so there is nothing for a body to name, and its body actor is ignored here as it
-// always was.
+// Only those routes read it: a route whose input struct declares no actor never sees one - off the
+// network decodeJSON ignores a member its input does not declare, logs it at debug and decodes the
+// rest, and only a request the command bar sends in-process refuses one, 400
+// (judgeUndeclaredMembers) - so the caller's credential alone decides the act, and four of the
+// mutating rows a person's scope opened are DELETEs with no body at all. A browser's actor names no
+// agent (act is nil), so there is nothing for a body to name, and its body actor is ignored here as
+// it always was.
 func actSessionFromBody(w http.ResponseWriter, r *http.Request, actor model.Actor, supplied *model.Actor) (model.Actor, bool) {
 	warnLoneCRActSession(r, actor, supplied)
 	named := ""
@@ -2607,8 +2824,10 @@ type actorInput struct {
 // whose loss would change what a request does therefore ships as a new route, never as a member.
 // The ignored top-level members are logged at debug with the route (logUndeclaredMembers); the
 // test hooks, which no other build calls, refuse them instead (decodeJSONTestHook, and
-// refuseUndeclaredMembers for a hook that reads its body itself). A string the body holds
-// anywhere that carries U+0000 is refused, naming where it stands (unstorableJSON).
+// refuseUndeclaredMembers for a hook that reads its body itself), and so does a request the
+// command bar sends in-process (goingInProcess.Do), whose sender is always this same build
+// (judgeUndeclaredMembers). A string the body holds anywhere that carries U+0000 is refused,
+// naming where it stands (unstorableJSON).
 func decodeJSON(r *http.Request, value any) error {
 	return decodeJSONWithin(r, value, maxJSONRequestBytes, errJSONTooLarge)
 }
@@ -2620,19 +2839,35 @@ func decodeJSONWithin(r *http.Request, value any, limit int64, tooLarge *apiErro
 	if err != nil {
 		return err
 	}
+	return judgeUndeclaredMembers(r, value, body)
+}
+
+// judgeUndeclaredMembers is what a route does with the top-level members of body that value does
+// not declare. A request the command bar sends in-process (goingInProcess.Do) refuses them by name
+// (refuseUndeclaredMembers): the bar and the route are one build, so such a member is a
+// translation or an undo naming a member under a name the route does not take, which would
+// otherwise be dropped and the write made without it. Every other request logs them and goes on
+// (logUndeclaredMembers), as decodeJSON says.
+func judgeUndeclaredMembers(r *http.Request, value any, body []byte) error {
+	if goingServedInProcess(r.Context()) {
+		return refuseUndeclaredMembers(value, body)
+	}
 	logUndeclaredMembers(r, value, body)
 	return nil
 }
 
 // decodeJSONBody is decodeJSON for a route that reads its body's bytes again for what the decoded
 // value cannot say, such as whether a member was there at all (replaceFieldsRefusal); it answers
-// them.
+// them. It judges the members value does not declare as decodeJSON does (judgeUndeclaredMembers):
+// a request the command bar sends in-process is refused one, and any other is logged.
 func decodeJSONBody(r *http.Request, value any) ([]byte, error) {
 	body, err := readJSONBody(r, value, maxJSONRequestBytes, errJSONTooLarge)
 	if err != nil {
 		return nil, err
 	}
-	logUndeclaredMembers(r, value, body)
+	if err := judgeUndeclaredMembers(r, value, body); err != nil {
+		return nil, err
+	}
 	return body, nil
 }
 
@@ -2649,11 +2884,18 @@ func decodeJSONTestHook(r *http.Request, value any) error {
 }
 
 // refuseUndeclaredMembers is decodeJSONTestHook's refusal on its own, for a test hook that reads
-// its body itself and decodes it after: it answers the error naming the top-level members of body
-// that value's type does not declare, and nil when it declares them all.
+// its body itself and decodes it after, and judgeUndeclaredMembers' for a request the command bar
+// sends in-process: it answers the error naming the top-level members of body that value's type
+// does not declare, and nil when it declares them all.
 func refuseUndeclaredMembers(value any, body []byte) error {
-	if undeclared := undeclaredMembers(value, body); len(undeclared) > 0 {
-		return errorf(apicode.InvalidJSON, "the hook does not take: %s", strings.Join(undeclared, ", "))
+	return refuseUndeclared(undeclaredMembers(value, body))
+}
+
+// refuseUndeclared is the refusal of the members or fields undeclared a body names that its route
+// does not take, each by name, nil for none.
+func refuseUndeclared(undeclared []string) error {
+	if len(undeclared) > 0 {
+		return errorf(apicode.InvalidJSON, "this route does not take: %s", strings.Join(undeclared, ", "))
 	}
 	return nil
 }

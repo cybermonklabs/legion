@@ -14,5 +14,6 @@ var tool_dispatch_constraints = dispatchToolEntry{
 			{Name: "issue", Kind: ToolFieldString, Required: true, Description: "An issue is a native KEY or external owner/repo#n reference. An external reference addresses an existing Dispatch issue, including one linked to that GitHub pull request; only dispatch issue with --external creates a native issue."},
 		},
 		Example: json.RawMessage("{\"issue\":\"DSP-1\"}"),
+		Label:   ToolLabel{Kind: "read", Verb: "list", Present: "Listing the constraints of {issue}", Past: "Listed the constraints of {issue}", Count: "constraint"},
 	},
 }

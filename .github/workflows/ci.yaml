@@ -125,6 +125,7 @@ jobs:
       envoy_go_claim_model: ${{ steps.select.outputs.envoy_go_claim_model }}
       envoy_go_race_docs: ${{ !steps.scope.outputs.two_builds_alone && !steps.scope.outputs.formal_models_deep && 'true' || 'false' }}
       dispatch_memory: ${{ steps.select.outputs.dispatch_memory }}
+      dispatch_memory_group: ${{ steps.select.outputs.dispatch_memory_group }}
       dispatch_multiprocess: ${{ steps.select.outputs.dispatch_multiprocess }}
       dispatch_two_builds: ${{ steps.scope.outputs.two_builds_alone && 'true' || steps.select.outputs.dispatch_two_builds }}
       dispatch_two_builds_go: ${{ steps.scope.outputs.two_builds_alone && 'true' || steps.select.outputs.dispatch_two_builds_go }}
@@ -705,6 +706,20 @@ jobs:
     secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-dispatch-memory.yaml
     with:
+      job: dispatch-memory
+      ci-ok-changes: ${{ toJSON(needs.changes) }}
+
+  # why: .github/ci-notes/ci.md#the-memory-group-test
+  dispatch-memory-group:
+    needs: changes
+    if: needs.changes.outputs.dispatch_memory_group == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    permissions:
+      contents: read
+      actions: read
+      checks: write
+    uses: ./.github/workflows/ci-job-dispatch-memory.yaml
+    with:
+      job: dispatch-memory-group
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
   # why: .github/ci-notes/ci.md#the-dispatch-servers-two-process-tests
@@ -1035,6 +1050,7 @@ jobs:
       - envoy-go-claim-model
       - envoy-go-race-docs
       - dispatch-memory
+      - dispatch-memory-group
       - dispatch-multiprocess
       - dispatch-two-builds
       - listener-server-change

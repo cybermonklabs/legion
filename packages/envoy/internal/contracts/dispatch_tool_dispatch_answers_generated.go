@@ -14,5 +14,6 @@ var tool_dispatch_answers = dispatchToolEntry{
 			{Name: "as_of", Kind: ToolFieldString, Description: "A past time in RFC 3339, such as 2026-11-10T12:00:00Z. The command reads Dispatch as it stood at that time. It lists what people wrote in the 72 hours before that time, and nothing written after it. The first line, \"Left out at <time>:\", names each part that the command did not read and each field that Dispatch cannot give at that time. A token that carries a cut reads at its cut, and its cut replaces this time."},
 		},
 		Example: json.RawMessage("{}"),
+		Label:   ToolLabel{Kind: "read", Verb: "read", Present: "Reading the answers people wrote to you", Past: "Read the answers people wrote to you", Count: "answer"},
 	},
 }

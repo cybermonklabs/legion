@@ -396,6 +396,38 @@ test("in the bar's look the trigger is quiet at rest, on a tint with its count w
   }
 });
 
+/** A trigger in the bar's look, given `look`, with hover words that name neither it nor its
+ *  panel (`hint`), as the bar's mode menu is drawn. */
+function HintedTrigger({ look }: { look: BarLook }) {
+  return (
+    <PanelTrigger
+      appearance={{ kind: "bar", look }}
+      hint="How much work the next run may do."
+      label="Standard"
+      onOpenChange={() => undefined}
+      open={false}
+    >
+      {() => <span>Nothing here.</span>}
+    </PanelTrigger>
+  );
+}
+
+// The hover words stand where the trigger draws its label, which names it. A trigger drawn as its
+// glyph alone, as the bar's mode menu is below 640 px, says no label, so its hover says its name.
+test("a trigger drawn as its glyph alone shows its name on hover, and one that draws its label shows its hint", () => {
+  const view = render(<HintedTrigger look={{ icon: <svg aria-hidden="true" /> }} />);
+  try {
+    expect(screen.getByRole("button", { name: "Standard" })).toHaveAttribute("title", "Standard");
+    view.rerender(<HintedTrigger look={{}} />);
+    expect(screen.getByRole("button", { name: "Standard" })).toHaveAttribute(
+      "title",
+      "How much work the next run may do."
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
 test("a trigger outside any bar keeps its own look, its count said at zero as well", () => {
   const view = render(<Host count={0} />);
   try {

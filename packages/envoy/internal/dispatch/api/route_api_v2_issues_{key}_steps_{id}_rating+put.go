@@ -36,7 +36,10 @@ var _ = declareRow(func(s *server) routeRow {
 		Body:  requestBody{Kind: bodyJSON, Type: stepRatingInput{}},
 		Shape: routeShape{Status: http.StatusOK, Response: model.StepRecord{}},
 		Scope: scopeProject, ProjectOf: projectPathIssue,
-		IDs:      &idRoute{Reason: "a step record id: the uuid the Legion daemon derives for the run of a retro"},
-		Refusals: stepWriteRefusals(),
+		// Only a Legion daemon's session rates a retro, 403 STEP_WRITER for every other writer, as
+		// at PUT /api/v1/issues/{key}/steps/{id}/rating.
+		DaemonWrites: &daemonWrite{Check: daemonRecordWriter, Record: "a step record"},
+		IDs:          &idRoute{Reason: "a step record id: the uuid the Legion daemon derives for the run of a retro"},
+		Refusals:     stepWriteRefusals(),
 	}
 })

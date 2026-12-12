@@ -136,6 +136,10 @@
             "value": "example-chat-model"
           },
           {
+            "name": "DISPATCH_CHAT_TOKENS_PER_MINUTE",
+            "value": "120000"
+          },
+          {
             "name": "DISPATCH_CHAT_TOKEN_FILE",
             "value": "/var/run/secrets/chat-token/token"
           }

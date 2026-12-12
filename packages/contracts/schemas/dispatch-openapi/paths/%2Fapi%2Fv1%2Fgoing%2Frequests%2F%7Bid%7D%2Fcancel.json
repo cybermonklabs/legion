@@ -1,0 +1,57 @@
+{
+  "post": {
+    "description": "Cancel one run its author typed past or closed: answers 200 {id, cancelled_at}, cancelled_at the first cancel's moment for a run cancelled before. Its optional body {reason} says why: stopped, the reason of a cancel with no body or no reason, is the person's stop, and superseded a newer question of the person's, which a client sends where it cancels the older run as the newer question is typed; any other reason is refused 400 INVALID_BODY, naming the two, and cancels nothing, and a body that is not JSON is 400 INVALID_JSON. With the cancel the run stores its ending, the error frame ANSWER_STOPPED for a stop and ANSWER_SUPERSEDED for a newer question, so every reader of its stream, on any pod, is written the frames it stored and then that ending, and the stream ends at once; a run that had already ended keeps its own ending. From then on the run stores no frame that does not end its stream, so its answer ends at its next delta on whichever pod is writing it, and at once on the pod this call lands on. A run the record does not hold, an id that is not a uuid, and a run that is another caller's are one answer, 404 GOING_REQUEST_NOT_FOUND, as the stream answers them.",
+    "operationId": "postApiV1GoingRequestsByIdCancel",
+    "parameters": [
+      {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "requestBody": {
+      "content": {
+        "application/json": {
+          "schema": {
+            "$ref": "#/components/schemas/GoingCancelInput"
+          }
+        }
+      }
+    },
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "200": {
+        "description": "OK",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/GoingCancellation"
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "any",
+    "x-write-scope": "session"
+  }
+}

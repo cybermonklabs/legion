@@ -1,0 +1,14 @@
+{
+  "anyOf": [
+    {
+      "type": "boolean"
+    },
+    {
+      "enum": [
+        "unknown"
+      ],
+      "type": "string"
+    }
+  ],
+  "description": "true once the model accepted a structured reply, false once its service refused one, \"unknown\" while neither has happened or with no answering model"
+}

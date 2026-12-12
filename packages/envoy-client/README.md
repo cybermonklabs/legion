@@ -2058,6 +2058,17 @@ or `-`) is a usage error that names the variable.
 Where every record is off, or the environment names no session (CI, a terminal, a script), every
 method is sent.
 
+A command whose spec binds its routes (`DispatchToolSpec.routes`, served by `routeCommand`,
+`src/dispatch-commands/route-tools.ts`), such as `dispatch broadcast` or `dispatch decline-ask`,
+reaches a route that a gated session could reach before only through
+`dispatch api`, and AskGate reviews neither. So it keeps `dispatch api`'s rule: in a session whose
+AskGate record is on, or cannot be read, it sends its route where that route is a `GET`, and
+refuses any other method the same way (`gatedWriteRefusal`), before any request, with exit 1 and
+AskGate's mark on its ledger line. The refusal of `dispatch api` names no such command: a route
+that a hand-written command sends too names that command alone, and a route that only such
+commands send names none. The commands AskGate reviews (`gatedWrite`'s list, `dispatch comment`
+among them) still post each write it reviewed.
+
 A GitHub Actions job runs it with no host plugin. The command is the `bin/dispatch` of
 `@sjawhar/codex-envoy`, which is that package's npm `bin`
 (`npx --package @sjawhar/codex-envoy dispatch api …`), or of `@sjawhar/pi-envoy`, which declares
@@ -2577,6 +2588,14 @@ and example. `dispatch-command.ts` derives one command and its flags from each s
 adds aliases or descriptions of its own. No spec defines `dispatch proxy` or `dispatch login`,
 which `dispatch-command.ts` lists in `COMMANDS_OUTSIDE_THE_SPECS`: `dispatch-proxy-command.ts`
 holds the proxy's parser and help, and `dispatch-login-command.ts` holds the login's help.
+`dispatch read-definition --definition <UUID>` reads one private definition of the caller.
+`dispatch list-my-definitions [--limit <N>] [--offset <N>]` pages only the caller's definitions.
+`dispatch list-reader-words --reader <login> [--limit <N>] [--offset <N>]` pages that reader's recorded word questions.
+The definitions include source inputs, model failures and the state of any question sent to the asking session.
+The server keeps private ownership and reader restrictions.
+Rewrite and Define themselves are command-bar plan writes, not commands of this client.
+Both require explicit person approval in Ask and Auto-review.
+
 `dispatch issue-update` reads the issue first and sends `PATCH /api/v1/issues/{key}` as the
 session actor: `status` (a Legion lifecycle status), `title`, `labels` (`--label`, replacing the
 set), `labels_add` (`--labels-add`, repeated, adding to the labels the issue holds inside

@@ -318,6 +318,30 @@ const ISSUE_PATCH_MEMBERS = {
   external_links: { form: "links", copied: true },
 } as const satisfies Record<string, { form: "pointer" | "raw" | "links"; copied: boolean }>;
 
+/** The fields an update names, in issue_patch.go issueFieldsNamed's order: a pointer member
+ *  present and not null, a raw member present even as null. The rank's place, which Dispatch also
+ *  answers where an update writes a rank, is not named: the stand-in moves no rank. */
+function updateFieldsNamed(input: Json): string[] {
+  const pointer = (member: string) => input[member] != null;
+  const raw = (member: string) => Object.hasOwn(input, member);
+  const named: [string, boolean][] = [
+    ["title", pointer("title")],
+    ["status", pointer("status")],
+    ["labels", pointer("labels") || pointer("labels_add")],
+    ["priority", raw("priority")],
+    ["assignee", raw("assignee")],
+    ["route", pointer("route")],
+    ["parent", raw("parent")],
+    ["blocked_by", pointer("blocked_by")],
+    ["advances", pointer("advances")],
+    ["components", raw("components")],
+    ["repo", raw("repo")],
+    ["due_date", raw("due_date")],
+    ["external_links", pointer("external_links")],
+  ];
+  return named.filter(([, writes]) => writes).map(([field]) => field);
+}
+
 /** A closed issue takes only a rank, components, existing links or a reopening status. */
 function refuseClosedUpdate(issue: Json, input: Json, status: string | undefined): void {
   const links = Array.isArray(input.external_links) ? input.external_links : undefined;
@@ -531,6 +555,14 @@ export class ReplayWrites {
       throw refusal(400, "INVALID_STATUS", "status is not in the Legion lifecycle");
     const issue = this.memory.known(key, "update");
     refuseClosedUpdate(issue, input, status);
+    // What the update found (issueUpdated's previous): each field it names as the issue's read
+    // spelled it before the write, with advances_revision beside advances (issueFieldValues).
+    const before = this.memory.issueAnswer(key);
+    const previous: Json = {};
+    for (const field of updateFieldsNamed(input)) {
+      previous[field] = before[field] ?? null;
+      if (field === "advances") previous.advances_revision = before.advances_revision ?? null;
+    }
     const now = this.memory.now();
     const fields: Json = {};
     for (const [member, { copied }] of Object.entries(ISSUE_PATCH_MEMBERS)) {
@@ -555,15 +587,32 @@ export class ReplayWrites {
     markSpecWriter(this.#parser, met);
     this.memory.patchIssue(key, { ...fields, updated_at: now });
     this.memory.countWrite(key);
-    return new Answer(200, { ...this.memory.issueAnswer(key), ...this.memory.advice(key) });
+    return new Answer(200, {
+      ...this.memory.issueAnswer(key),
+      previous,
+      ...this.memory.advice(key),
+    });
   }
 
+  /** A claim of issue `key`, or its release, answered as Dispatch's claim route answers it
+   *  (issue_claim.go claimAnswer): the claim that stood when it took the issue (previous_claim),
+   *  and whether it changed it (claim_changed), which a claim of an issue its caller already held
+   *  does not, keeping the time work started, and nor does a release of an issue nobody held. */
   #claim(key: string, actor: Json, release: boolean): Answer {
     this.memory.known(key, release ? "claim's release" : "claim");
-    this.memory.patchIssue(key, { claim: release ? null : { actor, at: this.memory.now() } });
+    const previous = this.memory.issueAnswer(key).claim;
+    const held = isJson(previous) ? previous : null;
+    const holder = held !== null && isJson(held.actor) ? held.actor : undefined;
+    const changed = release
+      ? held !== null
+      : holder === undefined || holder.kind !== actor.kind || holder.id !== actor.id;
+    if (changed)
+      this.memory.patchIssue(key, { claim: release ? null : { actor, at: this.memory.now() } });
     return new Answer(200, {
       ...this.memory.issueAnswer(key),
       legion_managed_status: this.memory.legionManaged(key),
+      claim_changed: changed,
+      previous_claim: held,
     });
   }
 
@@ -629,7 +678,8 @@ export class ReplayWrites {
         this.memory.newDocument(key, project, name, slug, input.kind, input.actor),
         input,
         precondition,
-        met
+        met,
+        null
       );
     }
     const held = holder.artifact;
@@ -642,6 +692,7 @@ export class ReplayWrites {
         input,
         precondition,
         met,
+        holder.versions.at(-1)?.number ?? 0,
         holder.versions.map((version) => version.listed)
       );
     }
@@ -696,8 +747,10 @@ export class ReplayWrites {
       "bytes" in content || holder.markdown === undefined
         ? []
         : this.memory.brokenPointers(doc, content, live);
-    // The v1 answer lists the versions read before the upload, not the version it writes.
+    // The v1 answer lists the versions read before the upload, not the version it writes, and
+    // names the newest of them as the version it wrote over (artifactUploadResponse).
     const uploaded = this.memory.artifactRow(doc);
+    const previous = holder.versions.at(-1)?.number ?? 0;
     const version = this.memory.writeVersion(doc, input.actor, content, input.summary, met);
     if (role === undefined) this.memory.store(doc);
     else this.memory.hold(doc);
@@ -706,6 +759,7 @@ export class ReplayWrites {
       201,
       {
         artifact: uploaded,
+        previous_version: previous,
         version: version.listed,
         ...this.memory.advice(key, askBlocks("bytes" in content ? undefined : content)),
       },
@@ -717,12 +771,16 @@ export class ReplayWrites {
 
   /** A new artifact's upload, or a file converted to a document: neither has a live document tree,
    *  so a precondition names no token and Markdown is seeded rather than replaced. A conversion
-   *  answers with the versions it read; only a created artifact answers with its first version. */
+   *  answers with the versions it read; only a created artifact answers with its first version.
+   *  previous is the version the upload wrote over, as Dispatch's v1 upload names it
+   *  (artifactUploadResponse): null where the upload made the artifact, else the newest version
+   *  it read, 0 where it read none. */
   #seedUpload(
     doc: HeldDocument,
     input: UploadInput,
     precondition: string | undefined,
     met: MetPaths,
+    previous: number | null,
     versions?: readonly Json[]
   ): Answer {
     if (specWriterHolds(doc.artifact)) markSpecWriter(this.#parser, met);
@@ -742,6 +800,7 @@ export class ReplayWrites {
           ...this.memory.artifactRow(doc),
           ...(versions === undefined ? {} : { versions }),
         },
+        previous_version: previous,
         version: version.listed,
         ...this.memory.advice(doc.issueKey, askBlocks("bytes" in content ? undefined : content)),
       },
@@ -811,7 +870,9 @@ export class ReplayWrites {
     if (edited.changed && summary === null && doc.versions.length === 0)
       throw refusal(404, "NOT_FOUND", "not found");
     const broken = edited.changed ? this.memory.brokenPointers(doc, edited.text, live) : [];
-    // The edit's storing step: each of its refusals is above (`store`).
+    // The edit's storing step: each of its refusals is above (`store`). The answer names the
+    // document's token as the edit found it beside the one it leaves (editArtifactResponse).
+    const previousToken = doc.token;
     const version = edited.changed
       ? this.memory.writeVersion(doc, actorOf(input), edited.text, summary, met)
       : undefined;
@@ -824,6 +885,7 @@ export class ReplayWrites {
         changed: edited.changed,
         // No concurrent change reaches a run's document: none of the edit's text was lost.
         lost_ops: [],
+        previous_token: previousToken,
         token: doc.token,
         unchanged_ops: edited.unchanged,
         version: version?.listed ?? null,

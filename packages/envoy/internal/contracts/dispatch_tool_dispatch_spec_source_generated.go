@@ -16,6 +16,8 @@ var tool_dispatch_spec_source = dispatchToolEntry{
 			{Name: "repo", Kind: ToolFieldString, Description: "The repository, owner/name, that add names or remove takes off; list takes none."},
 			{Name: "branch", Kind: ToolFieldString, Description: "The branch whose files The Spec of the repository is read from; add needs it."},
 		},
-		Example: json.RawMessage("{\"action\":\"add\",\"project\":\"CORE\",\"repo\":\"acme/app\",\"branch\":\"main\"}"),
+		Example:    json.RawMessage("{\"action\":\"add\",\"project\":\"CORE\",\"repo\":\"acme/app\",\"branch\":\"main\"}"),
+		Validation: "add names repo as owner/name and a branch; remove names repo alone; list names neither.",
+		Label:      ToolLabel{Kind: "write", Verb: "change", Present: "Changing the spec sources of {project}", Past: "Changed the spec sources of {project}"},
 	},
 }

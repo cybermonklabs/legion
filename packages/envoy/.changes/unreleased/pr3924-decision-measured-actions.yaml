@@ -1,0 +1,19 @@
+kind: Fixed
+body: |-
+  The command bar's decision call offers the decision model Jev only 19 actions, those of them the
+  caller may run: the twenty the bake-off measured it on (`going/decision_models.json`) but
+  `dispatch_follow`. Neither `dispatch_follow` nor `dispatch_unfollow`, now a tool of its own, is
+  offered: each binds the calling session, and a bar run acts as a person with no session, so its
+  plan refuses every row of them. Both stay tools a session calls. Before, the decision offered
+  every write tool the caller could call: sixty to a person at a browser, forty of which no
+  measurement had put to Jev. The bake-off's cases (`going/bakeoff/cases.json`) drop the three
+  follow cases, so R13 names 114 of them. They hold one case more outside R13's: the search words
+  "board drag" typed on an issue's page, labelled none, for which Jev chose
+  `dispatch_issue_update`, so the line on top read Do for words that ask for nothing to change.
+  The decision record is measured again over the 117 cases spec v61's R13 named, 90 repeats each:
+  jev-latest is right on 10,511 of 10,530 answers and jev-preview on 10,507, so R13's rule now
+  names jev-latest (the paired test, 18 against 14 pairs, p = 0.597, names no model); both chose
+  `dispatch_issue_update` for "board drag" in all 90 repeats, which the record keeps apart.
+  The bake-off's check c14 measures the 19 actions over the 114 cases, and
+  `going/decision_models.json` keeps the record of the measurement over the twenty actions and
+  117 cases, which the server reads to know which models were measured.
