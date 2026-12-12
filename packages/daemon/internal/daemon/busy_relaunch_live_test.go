@@ -126,10 +126,11 @@ const relaunchFirstPromptWithin = 90 * time.Second
 // (pi-legion/extensions/legion.ts, SESSION_ACTIVITY_PERIOD_MS).
 const relaunchReportWithin = time.Minute
 
-// deepWorkerSystemLine is the first line of packages/pi-legion/agents/deep-worker.md's body, below
-// its frontmatter, which Oh My Pi puts in the system prompt of a `task` subagent of that agent,
-// and nowhere else: it is how the stand-in tells the subagent's own request from a turn of the
-// role's, as the plugins' own pin tests do (isRequestOf, packages/pi-shared/test/omp-harness.ts).
+// deepWorkerSystemLine returns the first non-empty body line of
+// packages/pi-legion/agents/deep-worker.md below its frontmatter that is not a Markdown heading.
+// The stand-in uses it to tell a `task` subagent's own request from a turn of the role's.
+// Section headings such as "## Principles" also appear in role prompts, so they do not
+// distinguish the subagent's system prompt from a role's.
 // It is read from the file the pane loads, so this proof holds no word of the definition.
 func deepWorkerSystemLine(t *testing.T, root string) string {
 	t.Helper()
@@ -144,11 +145,11 @@ func deepWorkerSystemLine(t *testing.T, root string) string {
 		t.Fatalf("%s has no frontmatter", file)
 	}
 	for _, line := range strings.Split(body, "\n") {
-		if line = strings.TrimSpace(line); line != "" {
+		if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, "#") {
 			return line
 		}
 	}
-	t.Fatalf("%s has no body below its frontmatter", file)
+	t.Fatalf("%s has no body line other than headings below its frontmatter", file)
 	return ""
 }
 
