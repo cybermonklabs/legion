@@ -140,16 +140,46 @@ func meaningCatalogBound(t *testing.T, s *server) time.Duration {
 }
 
 // meaningCatalogKept reports whether statement, sent on a meaning transaction after its settings,
-// goes into the catalog. Three kinds stay out, because their text, and with it their query id, is
+// goes into the catalog. Two groups stay out, because their text, and with it their query id, is
 // also sent outside a meaning transaction, so a sample of one would tie to beginMeaningScan a
 // transaction it did not open: pgx's savepoints around embeddingProjectKeysFilled's read, the
 // read's lock bound, and the read itself, which store.FillEmbeddingProjectKeys sends with the same
-// text. Leaving one out can only leave a meaning transaction untied. Every other statement goes
-// in, so a statement a later change sends on the transaction is planned here and fails the run
-// where Postgres cannot plan it, rather than being passed over.
+// text; and each statement of the bm25 read (meaningCatalogBM25Read), which the keyword statement
+// of the present runs in its own transaction with the same texts. Leaving one out can only leave a
+// meaning transaction untied: its meaning statement still ties it. Every other statement goes in,
+// so a statement a later change sends on the transaction is planned here and fails the run where
+// Postgres cannot plan it, rather than being passed over.
 func meaningCatalogKept(statement string) bool {
 	return !meaningCatalogSavepoint.MatchString(statement) &&
-		statement != embeddingProjectKeysFilledLockWait && statement != embeddingProjectKeysFilledQuery
+		statement != embeddingProjectKeysFilledLockWait && statement != embeddingProjectKeysFilledQuery &&
+		!meaningCatalogBM25Read(statement)
+}
+
+// meaningCatalogBM25Texts is every text of the bm25 read (readBM25) for every set of kinds and each
+// of its forms, the several-projects and Until ones.
+var meaningCatalogBM25Texts = sync.OnceValue(func() map[string]bool {
+	texts := map[string]bool{}
+	for kinds := range searchStatementsByKinds {
+		statements := searchKinds(kinds).statements()
+		for _, text := range []string{statements.bm25Read, statements.bm25ReadSeveral, statements.bm25ReadUntil, statements.bm25ReadSeveralUntil} {
+			texts[text] = true
+		}
+	}
+	return texts
+})
+
+// meaningCatalogBM25Read reports whether statement is one readBM25 sends: the query's reading
+// (readSearchEngine), the read's plan settings or their reset (meaningCatalogBM25Settings), or the
+// read itself.
+func meaningCatalogBM25Read(statement string) bool {
+	return statement == searchEngineReadingSQL || meaningCatalogBM25Settings(statement) || meaningCatalogBM25Texts()[statement]
+}
+
+// meaningCatalogBM25Settings reports whether statement is the bm25 read's plan settings, or their
+// reset with the bound the rest of the transaction keeps: statements of SET and SAVEPOINT, which
+// no plan answers.
+func meaningCatalogBM25Settings(statement string) bool {
+	return statement == searchBM25ReadPlanSettings || strings.HasPrefix(statement, searchBM25ReadPlanReset+"; ")
 }
 
 // meaningCatalogShapeKey marks the context of each request or check the test runs with the name
@@ -404,7 +434,7 @@ func meaningCatalogSearchTarget(q string, more url.Values) string {
 // under both answers of the embeddings project_key fill, and answers the shapes it ran.
 func (f *meaningCatalogFixture) runShapes(t *testing.T) []meaningCatalogShape {
 	t.Helper()
-	const query, broadened = "zyzzyva", "zyzzyva wombat"
+	const query, unmatched = "zyzzyva", "zyzzyva wombat"
 	searches := []struct {
 		shape   meaningCatalogShape
 		handler http.Handler
@@ -416,10 +446,10 @@ func (f *meaningCatalogFixture) runShapes(t *testing.T) []meaningCatalogShape {
 			want:   []string{meaningCatalogSearch}, transactions: 1,
 		}, f.handler, meaningCatalogSearchTarget(query, nil)},
 		{meaningCatalogShape{
-			name:   "search q=<two words matching nothing>&limit=20, as typed and broadened",
-			source: "the same load with a query no item matches: runSearch runs it again over its rarest words, in a second transaction",
-			want:   []string{meaningCatalogSearch}, transactions: 2,
-		}, f.handler, meaningCatalogSearchTarget(broadened, nil)},
+			name:   "search q=<two words matching nothing>&limit=20",
+			source: "the same load with a query no item matches: runSearch runs the query as typed, in one transaction",
+			want:   []string{meaningCatalogSearch}, transactions: 1,
+		}, f.handler, meaningCatalogSearchTarget(unmatched, nil)},
 		{meaningCatalogShape{
 			name:   "search q=<one word>&limit=20 on a server with DISPATCH_SEARCH_HEDGE_AFTER",
 			source: "the same load on a deployment that hedges: runHedgedMeaningSearch, its keyword read in a transaction of its own",
@@ -933,15 +963,16 @@ func meaningCatalogRunOf(t *testing.T) meaningCatalogRun {
 //
 // It runs the real code of every caller of beginMeaningScan (runMeaningSearch,
 // relatedMeaningSearch, relatedOtherProjects) for each request shape that reaches one: the
-// recipe's search load as typed, broadened and hedged, and every route that runs the related-item
-// check, each of the check's under both answers of the embeddings project_key fill, since each
-// answer picks another statement. A tracer on the servers' pool records each transaction whose
-// begin beginMeaningScan's frame sent, by the caller in the frame above it, every statement sent
-// on it, and nothing of any other transaction. Each such transaction must start with exactly the
-// settings beginSearchScan sends for searchMeaningScan under the bound searchBounds gives a search
-// of the present (meaningCatalogBound, SearchStatementBound), so its meaning statement ran under
-// that statement_timeout, or the test fails; the catalog records that bound. The statements a
-// meaning transaction shares with other transactions stay out (meaningCatalogKept).
+// recipe's search load, of one word and of two words matching nothing, plain and hedged, and every
+// route that runs the related-item check, each of the check's under both answers of the embeddings
+// project_key fill, since each answer picks another statement. A tracer on the servers' pool
+// records each transaction whose begin beginMeaningScan's frame sent, by the caller in the frame
+// above it, every statement sent on it, and nothing of any other transaction. Each such
+// transaction must start with exactly the settings beginSearchScan sends for searchMeaningScan
+// under the bound searchBounds gives a search of the present (meaningCatalogBound,
+// SearchStatementBound), so its meaning statement ran under that statement_timeout, or the test
+// fails; the catalog records that bound. The statements a meaning transaction shares with other
+// transactions stay out (meaningCatalogKept).
 //
 // It then runs each caller again while the smallest index of embeddings is held, so that every
 // meaning statement waits in its planning, and reads each waiting backend's
@@ -1058,6 +1089,11 @@ func TestTheMeaningCatalogTiesEveryMeaningStatementToItsLiveQueryID(t *testing.T
 		for _, statement := range recorded.statements[min(1, len(recorded.statements)):] {
 			if kept[statement] {
 				t.Fatalf("the keyword statement of %q is catalogued:\n%s", recorded.shape, statement)
+			}
+			// The bm25 read's settings and their reset are statements no plan answers, so the
+			// negative control, which plans each keyword text, plans its read and not them.
+			if meaningCatalogBM25Settings(statement) {
+				continue
 			}
 			if !slices.Contains(keywordTexts, statement) {
 				keywordTexts = append(keywordTexts, statement)
