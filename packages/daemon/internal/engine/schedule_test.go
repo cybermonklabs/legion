@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/engine"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -158,7 +159,7 @@ func TestAtMostEWorkersRunTasks(t *testing.T) {
 
 // Tasks of one to three keys out of four, submitted in a random order on two workers, all end, and
 // on each key they run in the order they were submitted, whichever other keys each also holds.
-func TestMultiKeyTasksKeepOneOrderAndNeverDeadlock(t *testing.T) {
+func TestMultiKeyTasksKeepOneOrderInMemory(t *testing.T) {
 	t.Parallel()
 	seed := time.Now().UnixNano()
 	t.Logf("seed %d", seed)
@@ -213,28 +214,62 @@ func TestMultiKeyTasksKeepOneOrderAndNeverDeadlock(t *testing.T) {
 // on the key runs once the first ends.
 func TestSubmitWaitsAtTheQueueBoundHoldingNothing(t *testing.T) {
 	t.Parallel()
-	e := newEngine(t, engine.Config{QueueBound: 2})
+	st := storeRig(t, "")
+	e := newEngine(t, engine.Config{QueueBound: 2, Pool: st.PG()})
 	gate := make(chan struct{})
+	pids := make(chan int32, 2)
 	var wg sync.WaitGroup
 	for i := range 2 {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if _, err := e.Submit(context.Background(), task("held", func(context.Context) error { <-gate; return nil }, engine.Tree(fmt.Sprint(i)))); err != nil {
+			_, err := e.Submit(context.Background(), engine.Task{
+				Name: "held", Keys: []engine.Key{engine.Tree(fmt.Sprint(i))}, Root: engine.NoTree(),
+				Open: engine.Write(st.PG(), func(ctx context.Context, tx pg.Tx, _ engine.Turn) (engine.Outcome, error) {
+					var pid int32
+					if err := tx.QueryRow(ctx, pg.Observe(`select pg_backend_pid()`)).Scan(&pid); err != nil {
+						return engine.Outcome{}, err
+					}
+					pids <- pid
+					<-gate
+					return engine.Outcome{}, nil
+				}),
+			})
+			if err != nil {
 				t.Errorf("Submit of a held task: %v", err)
 			}
 		}()
 	}
-	testwait.Eventually(t, "two tasks hold the two places", func() bool { return e.Series().QueuedTasks == 2 })
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-	defer cancel()
-	opened := false
-	_, err := e.Submit(ctx, task("third", func(context.Context) error { opened = true; return nil }, engine.Tree("third")))
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("Submit past the queue bound returned %v, want its context's deadline", err)
+	first := testwait.Receive(t, "first held transaction's backend", pids)
+	second := testwait.Receive(t, "second held transaction's backend", pids)
+	if first == second {
+		t.Fatal("the two held transactions share a backend")
 	}
-	if opened {
+	testwait.Eventually(t, "both held backends are idle in their transactions", func() bool {
+		return count(t, st, `select count(*) from pg_stat_activity where pid = any($1) and state = 'idle in transaction'`, []int32{first, second}) == 2
+	})
+	backends := count(t, st, `select count(*) from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid()`)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	opened := make(chan struct{}, 1)
+	waiting := make(chan error, 1)
+	go func() {
+		_, err := e.Submit(ctx, task("third", func(context.Context) error { opened <- struct{}{}; return nil }, engine.Tree("third")))
+		waiting <- err
+	}()
+	if testwait.Holds(150*time.Millisecond, 10*time.Millisecond, func() bool {
+		return count(t, st, `select count(*) from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid()`) != backends
+	}) {
+		t.Fatal("the waiting Submit took a database connection")
+	}
+	cancel()
+	if err := testwait.Receive(t, "the waiting Submit returns", waiting); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Submit past the queue bound returned %v, want context.Canceled", err)
+	}
+	select {
+	case <-opened:
 		t.Fatal("the task that never got a place was opened")
+	default:
 	}
 	if s := e.Series(); s.QueuedTasks != 2 {
 		t.Fatalf("QueuedTasks = %d after the waiting Submit gave up, want 2", s.QueuedTasks)
