@@ -9,6 +9,7 @@ import {
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useEffect, useRef, useState } from "react";
+import { createRoot } from "react-dom/client";
 import { Link, MemoryRouter, useLocation } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
@@ -19,6 +20,7 @@ import { afterFrameAndTasks, nextFrame } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { pressAsInputMethod } from "../../__tests__/input-method-keys";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { pickNamed } from "../../__tests__/list-picks";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
@@ -51,7 +53,7 @@ import type {
 } from "../../api/types";
 import { pageFailedText, pageHeaderControl } from "../../theme/classes";
 import { linkText, pageInkText } from "../../theme/shell-classes";
-import { assigneeControlName } from "../issue/AssigneeControl";
+import { AssigneeControl, assigneeControlName } from "../issue/AssigneeControl";
 import { dueDateControlName, dueDateTextControlName } from "../issue/DueDateControl";
 import { COMPONENT_CHIP, componentsControlName } from "../issue/IssueComponentsLine";
 import { labelsControlName } from "../issue/IssueLabels";
@@ -105,6 +107,7 @@ import {
   type MarginDrawer,
   useDetailsDrawn,
   useDetailsHold,
+  useMarginDrawerState,
   useMarginSlotFill,
 } from "./margin-slot";
 import { NoTooltips } from "./NoTooltips";
@@ -120,6 +123,7 @@ import {
   STATE_LINES,
 } from "./page-words";
 import { Publisher, publishedNames } from "./projection-fixture";
+import { FollowingReaderActsProvider } from "./reader-acts";
 import { architecture, offPageColours } from "./shared-controls-fixture";
 import { PAGE_SIZE, SHOW_MORE, showMoreName } from "./show-more-fixture";
 import { DetailsSlot } from "./slots/details";
@@ -214,6 +218,7 @@ function filesRow(): HTMLElement {
 
 /** An open Details drawer, whose `setOpen` and `setPage` do nothing. */
 const OPEN_DRAWER: MarginDrawer = {
+  closedByReader: () => false,
   open: true,
   setOpen: () => undefined,
   setPage: () => undefined,
@@ -255,16 +260,18 @@ function renderDetails(
         <MarginProvider>
           <ReferenceNamesProvider>
             <MarginSlotProvider drawer={inDrawer}>
-              <NoTooltips>
-                <CachedIssue>
-                  {(details, state) => (
-                    <>
-                      {beside?.(details)}
-                      <Details issue={details} state={state} />
-                    </>
-                  )}
-                </CachedIssue>
-              </NoTooltips>
+              <FollowingReaderActsProvider>
+                <NoTooltips>
+                  <CachedIssue>
+                    {(details, state) => (
+                      <>
+                        {beside?.(details)}
+                        <Details issue={details} state={state} />
+                      </>
+                    )}
+                  </CachedIssue>
+                </NoTooltips>
+              </FollowingReaderActsProvider>
             </MarginSlotProvider>
           </ReferenceNamesProvider>
         </MarginProvider>
@@ -1048,14 +1055,16 @@ function renderBesideControl(
           <MarginProvider>
             <ReferenceNamesProvider>
               <ShellDetails>
-                <NoTooltips>
-                  <IssueIdentityRow actions={[]} issueKey="CORE-1" parent={null} project="CORE" />
-                  {beside}
-                  <CachedIssue>
-                    {(details, state) => <Details issue={details} state={state} />}
-                  </CachedIssue>
-                  <OpeningStage record={record} />
-                </NoTooltips>
+                <FollowingReaderActsProvider>
+                  <NoTooltips>
+                    <IssueIdentityRow actions={[]} issueKey="CORE-1" parent={null} project="CORE" />
+                    {beside}
+                    <CachedIssue>
+                      {(details, state) => <Details issue={details} state={state} />}
+                    </CachedIssue>
+                    <OpeningStage record={record} />
+                  </NoTooltips>
+                </FollowingReaderActsProvider>
               </ShellDetails>
             </ReferenceNamesProvider>
           </MarginProvider>
@@ -1684,6 +1693,63 @@ test("on a closed issue, leaving the blocked-by editor hands the focus to the fi
       "Escape in the blocked-by editor of a closed issue did not give the focus to the first issue it waits on"
     ).toBe(within(detailsRow(PROPERTY_LABELS.blocked_by)).getByRole("link", { name: "CORE-3" }));
   } finally {
+    unmount();
+    restore();
+  }
+});
+
+// The editor's Save and Cancel are held while its save is out, never disabled, so the reader's
+// own save keeps the focus in the editor until it lands, and the editor hands that focus back to
+// the row's control as it closes (the rows above). A focus on the page's body as the save lands
+// says only that a control went, not who took it: here the reader moved to the parent's link
+// while the save was out, and another session cleared the parent, which took the link away. The
+// editor closing as the save lands leaves that focus on the body, as every page of Dispatch
+// leaves a loss no act of the reader's caused, rather than taking it for the save's own.
+test("a blocked-by save that lands after a live update took away the control the reader moved to leaves the focus on the body", async () => {
+  const user = userEvent.setup();
+  const { getIssue, patchIssue, restore } = stubIssueApi();
+  getIssue.mockResolvedValue({ ...issue, parent: "CORE-2" });
+  const saving = Promise.withResolvers<Issue>();
+  patchIssue.mockImplementationOnce(() => saving.promise);
+  const { queryClient, unmount } = renderDetails();
+
+  try {
+    await user.click(
+      await screen.findByRole("button", { name: blockedByControlName("CORE-1", 0) })
+    );
+    await user.click(await screen.findByLabelText("Issues CORE-1 waits on"));
+    await user.paste("CORE-3");
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
+    expect(
+      screen.getByLabelText("Issues CORE-1 waits on"),
+      "the save left the editor's box without the focus"
+    ).toHaveFocus();
+
+    const parentLink = await within(detailsRow(PROPERTY_LABELS.parent)).findByRole("link", {
+      name: "CORE-2",
+    });
+    act(() => parentLink.focus());
+    drawIssue(getIssue, queryClient, { ...issue, parent: null });
+    await waitFor(() => expect(parentLink).not.toBeInTheDocument());
+    expect(document.activeElement, "the parent's link went with the focus elsewhere").toBe(
+      document.body
+    );
+
+    await act(async () => {
+      saving.resolve(narrowIssue({ ...issue, blocked_by: ["CORE-3"] }));
+      await saving.promise;
+    });
+    await waitFor(() =>
+      expect(screen.queryByLabelText("Issues CORE-1 waits on")).not.toBeInTheDocument()
+    );
+    await settleFocus();
+    expect(
+      document.activeElement,
+      "the save landing took the focus off the page's body a live update had left it on"
+    ).toBe(document.body);
+  } finally {
+    saving.resolve(narrowIssue({ ...issue, blocked_by: ["CORE-3"] }));
     unmount();
     restore();
   }
@@ -5491,7 +5557,9 @@ function renderDetailsDrawer(details: IssueDetails) {
       <QueryClientProvider client={queryClient}>
         <MarginProvider>
           <MarginSlotProvider drawsSlot>
-            <DetailsSlot issue={details} route={{ key: "CORE-1", kind: "issue" }} />
+            <FollowingReaderActsProvider>
+              <DetailsSlot issue={details} route={{ key: "CORE-1", kind: "issue" }} />
+            </FollowingReaderActsProvider>
             <aside {...{ [DETAILS_ATTRIBUTE]: "" }}>
               <div data-testid="sheet-body">
                 <MarginBody />
@@ -5661,7 +5729,7 @@ interface PressHold {
  *  inside Details as the shell holds it (`useDetailsHold`), which starts shut. */
 function AddInPanel({ hold }: { hold: PressHold }): ReactNode {
   const details = useDetailsHold();
-  hold.press = () => details.setOpen("CORE-1", true, true);
+  hold.press = () => details.setOpen("CORE-1", true, "reader", true);
   return (
     <MarginSlotProvider held={{ hold: details, issue: "CORE-1" }}>
       <RowsPanel />
@@ -5745,62 +5813,134 @@ test("Add reads no control in the commit that draws a press's rows, nor as a his
   }
 });
 
-/** The issue of the two cases below: a value for every property Add lists but the assignee, so
- *  Add's one entry is Assignee. */
-const assigneeOnly: IssueDetails = {
+/** The issue of the two cases below: a value for every property Add lists but the parent and the
+ *  assignee, so Add lists Parent, whose entry it always reaches, and Assignee, which it lists only
+ *  while it finds the header's assignee control. */
+const parentAndAssigneeOnly: IssueDetails = {
   ...advancesOnly,
   advances: [{ id: "PRI-7", inherited: false }],
   assignee: null,
+  parent: null,
 };
 
-/** The page's header, not yet on the page, with the assignee's control as the header draws it:
- *  a select named by `assigneeControlName` (`AssigneeControl.tsx`), which Add focuses rather
- *  than clicks. */
-function assigneeHeader(): { assignee: HTMLSelectElement; header: HTMLElement } {
+/** Draws the page's header after whatever is on the page, in a React root of its own, with the
+ *  assignee's control as the new page's header draws it (`IssuePropertiesRow.tsx`): the real
+ *  `AssigneeControl` of CORE-1 with nobody assigned, inside `NoTooltips`, over a client of its
+ *  own. Its trigger is a single pick's, named through `aria-labelledby` by `assigneeControlName`
+ *  and then the words it shows, and Add presses it rather than focuses it. The header is drawn
+ *  and taken off inside `act`, so each read that Add's observers make of it is inside `act` too.
+ *  Answers what takes it off the page again. A draw that throws takes the header off again
+ *  before it rethrows. */
+async function drawAssigneeHeader(): Promise<() => Promise<void>> {
   const header = document.createElement("div");
   header.setAttribute("data-issue-header", "");
-  const assignee = document.createElement("select");
-  assignee.setAttribute("aria-label", assigneeControlName("CORE-1"));
-  header.append(assignee);
-  return { assignee, header };
+  const root = createRoot(header);
+  try {
+    await act(async () => {
+      document.body.append(header);
+      root.render(
+        <QueryClientProvider client={detailsQueryClient()}>
+          <NoTooltips>
+            <AssigneeControl assignee={null} issueKey="CORE-1" variant="header" />
+          </NoTooltips>
+        </QueryClientProvider>
+      );
+    });
+  } catch (error) {
+    root.unmount();
+    header.remove();
+    throw error;
+  }
+  return async () => {
+    await act(async () => {
+      root.unmount();
+      header.remove();
+    });
+  };
 }
 
 // The assignee's control is the header's, and the header can be drawn after Details. Add then
 // finds no header to watch, so it watches the body for one drawn later, and lists Assignee once
 // a header that draws the assignee's control is on the page, though that is no commit of Add's.
+// Parent's entry reaches no control of the page, so Add is drawn before then with Parent alone.
+// The menu stays open while the header is drawn, and Add is pressed no more: each commit of Add
+// reads the page, so a press after the header would list Assignee with no observer at all, and
+// here only Add's observers, which see the header drawn after it, update the open menu. The
+// header's control is a single pick's trigger, named through `aria-labelledby`, which Add finds
+// by the same words in `CONTROL_NAME_ATTRIBUTE`.
 test("Add lists Assignee once a header drawn after it draws the assignee's control", async () => {
   const user = userEvent.setup();
   const { getIssue, restore } = stubIssueApi();
   const priorities = spyOn(api, "listPriorities").mockResolvedValue(noLivePriorities);
-  getIssue.mockResolvedValue(assigneeOnly);
-  const { header } = assigneeHeader();
+  getIssue.mockResolvedValue(parentAndAssigneeOnly);
   const view = renderDetails();
+  let removeHeader: (() => Promise<void>) | undefined;
   try {
     await screen.findByRole("link", { name: "CORE-3" });
     await waitFor(() => expect(priorities).toHaveBeenCalled());
-    expect(
-      addMenuControl(),
-      "Add is drawn before any header draws the assignee's control, which its one entry reaches"
-    ).toBeNull();
-    await act(async () => document.body.append(header));
-    await user.click(await screen.findByRole("button", { name: CONTROL_LABELS.add }));
+    const add = await screen.findByRole("button", { name: CONTROL_LABELS.add });
+    await user.click(add);
     expect(
       screen.getAllByRole("menuitem").map((entry) => entry.textContent),
-      "Add lists other than Assignee once the header draws the assignee's control"
-    ).toEqual([PROPERTY_LABELS.assignee]);
+      "Add lists other than Parent while no header draws the assignee's control"
+    ).toEqual([PROPERTY_LABELS.parent]);
+    removeHeader = await drawAssigneeHeader();
+    await waitFor(() =>
+      expect(
+        screen.getAllByRole("menuitem").map((entry) => entry.textContent),
+        "Add lists no Assignee once the header draws the assignee's control"
+      ).toEqual([PROPERTY_LABELS.parent, PROPERTY_LABELS.assignee])
+    );
   } finally {
-    header.remove();
     view.unmount();
+    await removeHeader?.();
     priorities.mockRestore();
     restore();
   }
 });
 
+/** Details as `renderDetails` draws it, in the shell's own Details drawer, as `app.tsx` holds it
+ *  (`useMarginDrawerState`), which the reader has opened. `held.drawer` is that drawer as its
+ *  last render left it. Answers what unmounts it. */
+function renderInShellDrawer(held: { drawer?: MarginDrawer }): () => void {
+  function ShellDrawer(): ReactNode {
+    const drawer = useMarginDrawerState("CORE-1");
+    held.drawer = drawer;
+    return (
+      <MarginSlotProvider drawer={drawer}>
+        <FollowingReaderActsProvider>
+          <NoTooltips>
+            <CachedIssue>
+              {(details, state) => <Details issue={details} state={state} />}
+            </CachedIssue>
+          </NoTooltips>
+        </FollowingReaderActsProvider>
+      </MarginSlotProvider>
+    );
+  }
+  const view = render(
+    <MemoryRouter initialEntries={["/issues/CORE-1"]}>
+      <QueryClientProvider client={detailsQueryClient()}>
+        <MarginProvider>
+          <ReferenceNamesProvider>
+            <ShellDrawer />
+          </ReferenceNamesProvider>
+        </MarginProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  act(() => held.drawer?.setOpen(true, "reader"));
+  return view.unmount;
+}
+
 // The assignee's control is in the header, which the phone's Details sheet covers, so Add's
 // Assignee closes an open Details and reaches the control two frames on, once the drawer has
-// given the focus back as it closes. The header draws that control as a select, and a script's
-// click opens no select's list, so Add puts the focus on it.
-test("Add's Assignee closes an open Details, then puts the focus on the header's assignee select", async () => {
+// given the focus back as it closes. The header draws that control as a single pick's trigger,
+// which Add presses rather than focuses, and its list opens with the focus in the list's text
+// box, which reads who has signed in as the focus reaches it. The close is the reader's own, so
+// an opening of the page's own after it, as an address that opens Details asks one, draws
+// Details over the header no more (`useMarginDrawerState`).
+test("Add's Assignee closes an open Details, then opens the header's assignee list", async () => {
   const user = userEvent.setup();
   const { getIssue, restore } = stubIssueApi();
   const priorities = spyOn(api, "listPriorities").mockResolvedValue(noLivePriorities);
@@ -5810,23 +5950,60 @@ test("Add's Assignee closes an open Details, then puts the focus on the header's
     edges: [],
     node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference }),
   });
-  getIssue.mockResolvedValue(assigneeOnly);
-  const { assignee, header } = assigneeHeader();
-  document.body.append(header);
-  const setOpen = jest.fn((_open: boolean) => undefined);
-  const { unmount } = renderDetails(undefined, { ...OPEN_DRAWER, setOpen });
+  // Open, the assignee's list reads who has signed in.
+  const listUsers = spyOn(api, "listUsers").mockResolvedValue([
+    { login: "alice" },
+    { login: "bob" },
+  ]);
+  getIssue.mockResolvedValue(parentAndAssigneeOnly);
+  const held: { drawer?: MarginDrawer } = {};
+  const assignee = assigneeControlName("CORE-1");
+  let removeHeader: (() => Promise<void>) | undefined;
+  let unmount: (() => void) | undefined;
   try {
+    removeHeader = await drawAssigneeHeader();
+    unmount = renderInShellDrawer(held);
+    expect(held.drawer?.open, "the reader's open drew no Details").toBe(true);
     await user.click(await screen.findByRole("button", { name: CONTROL_LABELS.add }));
+    expect(
+      screen.getAllByRole("menuitem").map((entry) => entry.textContent),
+      "Add lists other than Parent and Assignee while the header draws the assignee's control"
+    ).toEqual([PROPERTY_LABELS.parent, PROPERTY_LABELS.assignee]);
     await user.click(screen.getByRole("menuitem", { name: PROPERTY_LABELS.assignee }));
-    expect(setOpen.mock.calls, "Add's Assignee left Details open over the header").toEqual([
-      [false],
-    ]);
+    expect(held.drawer?.open, "Add's Assignee left Details open over the header").toBe(false);
+    act(() => held.drawer?.setOpen(true, "automatic"));
+    expect(
+      held.drawer?.open,
+      "an opening of the page's own drew Details over the header again after Add's Assignee"
+    ).toBe(false);
     await waitFor(() =>
-      expect(assignee, "Add's Assignee put no focus on the header's select").toHaveFocus()
+      expect(
+        screen.queryByRole("listbox", { name: `${assignee} options` }),
+        "Add's Assignee opened no list of the header's assignee control"
+      ).not.toBeNull()
+    );
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: pickNamed(assignee) }),
+        "the header's assignee trigger says its list is shut"
+      ).toHaveAttribute("aria-expanded", "true")
+    );
+    await waitFor(() =>
+      expect(
+        screen.getByRole("combobox", { name: "Search people" }),
+        "Add's Assignee put no focus in the assignee list's text box"
+      ).toHaveFocus()
+    );
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("option", { name: "bob" }),
+        "the assignee list offers nobody who has signed in"
+      ).not.toBeNull()
     );
   } finally {
-    header.remove();
-    unmount();
+    unmount?.();
+    await removeHeader?.();
+    listUsers.mockRestore();
     getReferences.mockRestore();
     priorities.mockRestore();
     restore();
@@ -6605,7 +6782,9 @@ test("the margin's own cards are drawn only while a document's editor is on the 
       <QueryClientProvider client={queryClient}>
         <MarginProvider>
           <MarginSlotProvider drawsSlot>
-            <DetailsSlot issue={issue} route={{ key: "CORE-1", kind: "issue" }} />
+            <FollowingReaderActsProvider>
+              <DetailsSlot issue={issue} route={{ key: "CORE-1", kind: "issue" }} />
+            </FollowingReaderActsProvider>
             <MarginBody />
             <DocumentEditor />
           </MarginSlotProvider>
@@ -6659,7 +6838,9 @@ test("a request for the Labels row opens a closed Development in the drawer that
       <QueryClientProvider client={queryClient}>
         <MarginProvider>
           <MarginSlotProvider drawsSlot>
-            <DetailsSlot issue={issue} route={{ key: "CORE-1", kind: "issue" }} />
+            <FollowingReaderActsProvider>
+              <DetailsSlot issue={issue} route={{ key: "CORE-1", kind: "issue" }} />
+            </FollowingReaderActsProvider>
             <aside {...{ [DETAILS_ATTRIBUTE]: "" }}>
               <MarginBody />
             </aside>
@@ -6752,7 +6933,9 @@ function renderWithKeys(details: IssueDetails) {
           <IssueKeys />
           <MarginProvider>
             <MarginSlotProvider drawsSlot>
-              <DetailsSlot issue={details} route={{ key: "CORE-1", kind: "issue" }} />
+              <FollowingReaderActsProvider>
+                <DetailsSlot issue={details} route={{ key: "CORE-1", kind: "issue" }} />
+              </FollowingReaderActsProvider>
               <MarginBody />
             </MarginSlotProvider>
           </MarginProvider>
@@ -6877,7 +7060,9 @@ test("with Details closed, l is on for the labels control, and off while its row
           <IssueKeys />
           <MarginProvider>
             <MarginSlotProvider drawsSlot>
-              <DetailsSlot issue={issue} route={{ key: "CORE-1", kind: "issue" }} />
+              <FollowingReaderActsProvider>
+                <DetailsSlot issue={issue} route={{ key: "CORE-1", kind: "issue" }} />
+              </FollowingReaderActsProvider>
               {/* Closed, as the drawer draws it (`Margin.tsx`): `hidden`, which a browser draws
                   as `display: none` and happy-dom draws as nothing at all. */}
               <aside hidden style={{ display: "none" }} {...{ [DETAILS_ATTRIBUTE]: "" }}>

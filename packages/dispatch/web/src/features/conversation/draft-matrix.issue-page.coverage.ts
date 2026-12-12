@@ -37,6 +37,11 @@ export const coverage: readonly CoverageEntry[] = [
     { reason: REASONS[1] }
   ),
   ...answers(
+    'IssueDetail | ConversationTab | early return | if (landing?.kind === "redirect" && landing.owner !== undefined) return …',
+    cells("docked composer · owner redirect, then back"),
+    cells("phone thread · owner redirect, then back")
+  ),
+  ...answers(
     'IssueDetail | ConversationTab | early return | if (landing?.kind === "redirect" || landing?.kind === "rewrite") return …',
     { reason: REASONS[1] }
   ),
@@ -76,7 +81,7 @@ export const coverage: readonly CoverageEntry[] = [
     cells("docked composer · issue left, then back"),
     cells("phone thread · issue left, then back")
   ),
-  ...answers('IssuePage | IssuePage | conditional | !(useIssuePageChoice()[0] === "outline") ? …', {
+  ...answers('IssuePage | IssuePage | conditional | !(choice === "outline") ? …', {
     reason: REASONS[2],
   }),
   ...answers(

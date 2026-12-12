@@ -49,7 +49,7 @@ function DetailsControl(): ReactNode {
     <button
       aria-expanded={details?.open}
       data-page={details?.page === undefined ? "none" : "set"}
-      onClick={() => details?.setOpen(!details.open, true)}
+      onClick={() => details?.setOpen(!details.open, "reader", true)}
       type="button"
     >
       Details
@@ -161,7 +161,7 @@ test("a press commits one Details stage per task after its acknowledgment frame"
     const drawn: (number | undefined)[] = [];
     const stop = hold.subscribe(() => drawn.push(hold.held().opening?.drawn));
     try {
-      hold.setOpen(issue.key, true, true);
+      hold.setOpen(issue.key, true, "reader", true);
       expect(drawn).toEqual([0]);
       await frames.run();
       expect(drawn, "a stage ran in the acknowledgment frame").toEqual([0]);
@@ -197,7 +197,7 @@ test.each(["close", "navigation", "takeover"] as const)(
       const setTimer = spyOn(window, "setTimeout");
       const clearTimer = spyOn(window, "clearTimeout");
       try {
-        hold.setOpen(issue.key, true, true);
+        hold.setOpen(issue.key, true, "reader", true);
         await frames.run();
         const beforeHistory = setTimer.mock.results.length;
         act(() => jest.advanceTimersByTime(0));

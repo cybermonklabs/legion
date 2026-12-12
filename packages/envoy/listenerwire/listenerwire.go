@@ -153,8 +153,11 @@ const CodeIdentityUnchecked = "identity_unchecked"
 // session's unread messages was not recorded: the rule that holds a handover to one principal
 // could not be read, or the handover record did not store. The claimant holds the role; a caller
 // claims again (Retry-After: 1), and the claim it makes again judges and writes the handover.
-// Every other 503 of that route is a claim that wrote nothing.
+// A 503 with no code does not establish whether the claim landed.
 const CodeHandoverUnrecorded = "handover_unrecorded"
+
+// CodeRoleClaimNotWritten marks a role claim refused before its claim write landed.
+const CodeRoleClaimNotWritten = "role_claim_not_written"
 
 // CodeRoleNotKept is the code of POST /v1/messages/send's 404 for a send marked with a role
 // (SendRequest.Role) that names no source session, whose role no session holds live and no Legion
@@ -428,6 +431,15 @@ type NoLiveSessionRefusal struct {
 	Error    string       `json:"error"`
 	State    SessionState `json:"state"`
 	LastSeen int64        `json:"last_seen,omitempty"`
+	// Handoff is true on the 404 of a registry lookup (GET /v1/registry/<session_id>) when a send
+	// to this session would now go to its Legion daemon rather than be refused, by the test the
+	// send itself applies (the listener's answeringAgent): the Legion agent registry names the
+	// session, its project last said that its daemon answers, and the session has no record
+	// within the gone horizon. The send route's own 404 leaves it out, since that send was offered
+	// to the daemon before it was refused, and so does view=registration's, which reads the session
+	// bucket alone. An edge listener, which hands nothing off, never sets
+	// it, and a listener that predates the field leaves it out, which reads as false.
+	Handoff bool `json:"handoff,omitempty"`
 }
 
 // PublishResponse is the publish route's accepted answer. Holder and HolderState name the role
@@ -627,6 +639,8 @@ type SessionSuccessors struct {
 	SessionID  string   `json:"session_id"`
 	Principal  string   `json:"principal"`
 	Successors []string `json:"successors"`
+	// ReadPending is reported to Dispatch when the known-session store cannot yet answer.
+	ReadPending bool `json:"read_pending,omitempty"`
 }
 
 // Interest is one session's persisted Envoy topic subscriptions, as the listener's interest bucket
@@ -643,18 +657,20 @@ type Interest struct {
 	UpdatedAt int64    `json:"updated_at"`
 	// Stopped says the row's session was gone when the interest reaper found the row past its
 	// grace. The row keeps the session's subscriptions for its next registration, which clears
-	// the mark, and its UpdatedAt is still the session's last write, which its life is counted
-	// from. A partial unsubscribe does not move that time. Left out of a row that is not
-	// stopped, so a live row encodes as it always has.
+	// the mark. Its UpdatedAt is the time the stop wrote, which its life is counted from: the
+	// later of the row's last write and the session's last heartbeat, or the stop's own time
+	// where the listener knew no heartbeat. A partial unsubscribe does not move that time. Left
+	// out of a row that is not stopped, so a live row encodes as it always has.
 	Stopped bool `json:"stopped,omitempty"`
 }
 
 // InterestRow is one persisted interest as GET /v1/interests/ and GET /v1/interests/<session_id>
 // answer it: the stored record plus LastSeen, the session's last heartbeat (Unix ms) as the
 // listener's session cache knows it, zero when it does not know it (it lost it in a restart, or
-// predates the field). UpdatedAt, the row's last write, can lag that heartbeat by up to the
-// listener's interest refresh age (store.InterestRefreshAge), since an unchanged row is rewritten
-// only that often.
+// predates the field). UpdatedAt, the last write of a row that is not stopped, can lag that
+// heartbeat by up to the listener's interest refresh age (store.InterestRefreshAge), since an
+// unchanged row is rewritten only that often; a stopped row's is the time its stop wrote
+// (Interest.Stopped).
 type InterestRow struct {
 	Interest
 	LastSeen int64 `json:"last_seen,omitempty"`
@@ -866,6 +882,13 @@ type RoleRefusal struct {
 	// listener can no longer name one.
 	LastSeen      *int64 `json:"last_seen,omitempty"`
 	ClaimReleased *bool  `json:"claim_released,omitempty"`
+	// Answering is true on GET /v1/roles/<role>'s 404 when the role is a Legion role token whose
+	// project last said that its daemon answers for its stopped agents (the listener's
+	// legionProjectAnswers), the flag a role send's hand-off to that daemon reads first, whether
+	// or not the registry holds a session of the role. The publish and send routes' 404s leave it
+	// out. An edge listener, which hands nothing off, never sets it, and a listener that predates
+	// the field leaves it out, which reads as false.
+	Answering bool `json:"answering,omitempty"`
 }
 
 // RoleSendFailure is the 504 of a role send through POST /v1/messages/publish whose delivery

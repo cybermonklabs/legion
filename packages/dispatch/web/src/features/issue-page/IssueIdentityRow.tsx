@@ -98,7 +98,7 @@ export function IssueIdentityRow({
           onClick={() => {
             const opening = !details.open;
             if (opening) details.page?.leaveFocusOnNextOpen();
-            details.setOpen(opening, true);
+            details.setOpen(opening, "reader", true);
           }}
           onMouseDown={(event) => event.preventDefault()}
           type="button"

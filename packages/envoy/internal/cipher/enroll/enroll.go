@@ -19,6 +19,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -404,6 +405,11 @@ type Service struct {
 	// account for (AuthenticateLauncher), so dropping the account ends its credentials at their
 	// next call.
 	Policy *exchange.Set
+
+	// jtiPruneAfter is the next time Replay may prune expired jtis (jtiPruneDue).
+	// Its zero value makes the first Replay eligible; later values retain the monotonic clock.
+	jtiPruneMu    sync.Mutex
+	jtiPruneAfter time.Time
 
 	// testConflictHook, when set, runs once a 23505 insert conflict is detected in createAttempt,
 	// before the recovery lookup. It exists only so a test can deterministically reproduce the
@@ -3181,13 +3187,20 @@ func (s *Service) SessionID(ctx context.Context, id string) (string, error) {
 	return *sessionID, nil
 }
 
+// jtiPruneEvery is how often one broker process prunes the expired jtis: every DPoP proof it
+// verifies records a jti (Replay), several a second, and a prune at each would read the expired
+// entries of proof_jtis again each time.
+const jtiPruneEvery = time.Minute
+
 // Replay records a jti, answering false when it was already recorded. It runs in the transaction
 // ctx carries (oauthstore.TxFrom), as machine.Service.LoginDevice records a device login's request
 // object in the OAuth provider's transaction, and on the pool when ctx carries none, so a caller
 // holding a transaction never waits for a second pooled connection. A jti recorded on the pool
-// also prunes the expired ones, so the table stays bounded without a separate job; one recorded in
-// a transaction prunes nothing, since the prune's row locks would hold every concurrent caller's
-// prune behind that transaction until it ends.
+// also prunes the expired ones, at most once a jtiPruneEvery (jtiPruneDue), so the table stays
+// bounded without a separate job; one recorded in a transaction prunes nothing, since the prune's
+// row locks would hold every concurrent caller's prune behind that transaction until it ends. A
+// jti that expires between two prunes refuses nothing in the meantime: its expiry is past the
+// moment a proof or request object carrying it can still pass its own time check.
 func (s *Service) Replay(ctx context.Context, jti string, expires time.Time) (bool, error) {
 	var db execer = s.Store.Pool
 	tx, inTx := oauthstore.TxFrom(ctx)
@@ -3201,10 +3214,23 @@ func (s *Service) Replay(ctx context.Context, jti string, expires time.Time) (bo
 	if tag.RowsAffected() == 0 {
 		return false, nil
 	}
-	if !inTx {
+	if !inTx && s.jtiPruneDue(time.Now()) {
 		_, _ = s.Store.Pool.Exec(ctx, `delete from proof_jtis where expires_at < now()`)
 	}
 	return true, nil
+}
+
+// jtiPruneDue reports whether a Replay at now prunes the expired jtis: the first of the process,
+// and then the first jtiPruneEvery or more after the last prune. The mutex lets one concurrent
+// Replay move the next prune on and prune.
+func (s *Service) jtiPruneDue(now time.Time) bool {
+	s.jtiPruneMu.Lock()
+	defer s.jtiPruneMu.Unlock()
+	if now.Before(s.jtiPruneAfter) {
+		return false
+	}
+	s.jtiPruneAfter = now.Add(jtiPruneEvery)
+	return true
 }
 
 func nullable(s string) *string {

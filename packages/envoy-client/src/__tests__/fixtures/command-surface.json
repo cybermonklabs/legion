@@ -1,6 +1,6 @@
 {
-  "commands": 62,
-  "refusals": 38,
+  "commands": 63,
+  "refusals": 41,
   "runs": [
     {
       "tool": "dispatch_answer",
@@ -874,7 +874,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1",
+          "path": "/api/v1/issues/DSP-1?referenced_by_count=none",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -977,7 +977,7 @@
         },
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1",
+          "path": "/api/v1/issues/DSP-1?referenced_by_count=none",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -1282,6 +1282,7 @@
             "Accept": "application/json",
             "Authorization": "Bearer secret",
             "Content-Type": "application/json",
+            "Prefer": "return=representation; include=\"dispatch-recipients\"",
             "User-Agent": "dispatch-client/0.1.0"
           },
           "body": {
@@ -1301,6 +1302,75 @@
       "outcome": "result",
       "text": [
         "Following ask 01234567-0000-4000-8000-000000000001: its answer and replies reach this session directly."
+      ]
+    },
+    {
+      "tool": "dispatch_followers",
+      "call": "refusal: both a comment and an issue",
+      "args": {
+        "comment": "<id>",
+        "issue": "DSP-1"
+      },
+      "requests": [],
+      "outcome": "error",
+      "text": [
+        "dispatch followers was not called: 1 problem",
+        "- Name exactly one of comment and issue: comment for the sessions that follow a comment thread, issue for the sessions subscribed to an issue.",
+        "- Allowed flags: --comment, --comment-file, --issue, --issue-file, --help, --dry-run",
+        "- Example: dispatch followers --comment 01234567-0000-4000-8000-000000000001"
+      ]
+    },
+    {
+      "tool": "dispatch_followers",
+      "call": "refusal: comment that is not a comment reference",
+      "args": {
+        "comment": "dispatch://DSP-1/ask/<id>"
+      },
+      "requests": [],
+      "outcome": "error",
+      "text": [
+        "dispatch followers was not called: 1 problem",
+        "- comment must be a bare comment id - a whole uuid, or a prefix of at least 8 hex characters - or a dispatch://.../comment/<id> reference",
+        "- Allowed flags: --comment, --comment-file, --issue, --issue-file, --help, --dry-run",
+        "- Example: dispatch followers --comment 01234567-0000-4000-8000-000000000001"
+      ]
+    },
+    {
+      "tool": "dispatch_followers",
+      "call": "refusal: neither a comment nor an issue",
+      "args": {},
+      "requests": [],
+      "outcome": "error",
+      "text": [
+        "dispatch followers was not called: 1 problem",
+        "- issue is required; supply issue or set LEGION_ISSUE",
+        "- Allowed flags: --comment, --comment-file, --issue, --issue-file, --help, --dry-run",
+        "- Example: dispatch followers --comment 01234567-0000-4000-8000-000000000001"
+      ]
+    },
+    {
+      "tool": "dispatch_followers",
+      "call": "valid",
+      "args": {
+        "comment": "<id>"
+      },
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/api/v1/comments/01234567-0000-4000-8000-000000000001/followers",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "Thread of comment 01234567-0000-4000-8000-000000000001: 2 followers",
+        "session-1 writer Record the command surface",
+        "session-2 explicit -"
       ]
     },
     {
@@ -1472,7 +1542,7 @@
       "text": [
         "Created DSP-216: Native workspace → http://dispatch.test/issues/DSP-216; assigned to person@example.com",
         "No related-item check was made: the server sent no check result. Search before you rely on this being new: dispatch search --project DSP --query 'Native workspace'",
-        "Project DSP has an architecture model, but this issue is not linked to any of its current components. Review the `dispatch` skill, \"Architecture components\", to attach it to the parts it changes or mark it as non-architectural with a reason."
+        "Project DSP has an architecture model, but this issue is not linked to any of its current components. Review the `using-dispatch` skill to attach it to the parts it changes or mark it as non-architectural with a reason."
       ]
     },
     {
@@ -1486,7 +1556,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1",
+          "path": "/api/v1/issues/DSP-1?referenced_by_count=none",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -1789,7 +1859,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1",
+          "path": "/api/v1/issues/DSP-1?referenced_by_count=none",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -1799,7 +1869,7 @@
         },
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1",
+          "path": "/api/v1/issues/DSP-1?referenced_by_count=none",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2283,7 +2353,7 @@
         },
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1",
+          "path": "/api/v1/issues/DSP-1?referenced_by_count=none",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2303,7 +2373,7 @@
         },
         {
           "method": "GET",
-          "path": "/api/v1/references?to=dispatch://DSP-1",
+          "path": "/api/v1/references?kind=child_of,blocked_by&to=dispatch://DSP-1",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2324,6 +2394,16 @@
         {
           "method": "GET",
           "path": "/api/v1/issues/DSP-1/coverage",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        },
+        {
+          "method": "GET",
+          "path": "/api/v1/references?to=dispatch://DSP-1",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2403,7 +2483,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1",
+          "path": "/api/v1/issues/DSP-1?referenced_by_count=none",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2656,7 +2736,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1",
+          "path": "/api/v1/issues/DSP-1?referenced_by_count=none",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2844,7 +2924,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1",
+          "path": "/api/v1/issues/DSP-1?referenced_by_count=none",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -3000,7 +3080,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1",
+          "path": "/api/v1/issues/DSP-1?referenced_by_count=none",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -3101,6 +3181,7 @@
             "Accept": "application/json",
             "Authorization": "Bearer secret",
             "Content-Type": "application/json",
+            "Prefer": "return=representation; include=\"dispatch-recipients\"",
             "User-Agent": "dispatch-client/0.1.0"
           },
           "body": {

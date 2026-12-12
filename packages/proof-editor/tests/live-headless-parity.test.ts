@@ -57,6 +57,7 @@ import * as Y from "yjs";
 import { type DocumentReading, readDocument } from "../src/document-reading";
 import { blockIdsPluginKey } from "../src/editor/schema/block-ids-plugin";
 import { BLOCK_ID_ATTR, createHeadlessProof, withBlockIds } from "../src/lib-headless.js";
+import { withNullAlignmentsAsNone } from "../src/table-cell-alignment";
 import { DOCUMENT_LOAD_META } from "../src/table-editing";
 import { serverBlockSchema } from "./block-schema-fixture";
 import { type MarksEditor, withMarksEditor } from "./marks-editor";
@@ -1288,10 +1289,12 @@ test("the live editor writes an empty paragraph and an empty cell as the headles
 
         handle.setMarkdown(written);
         const readBack = withoutBlockIds(view.state.doc);
+        // A cell whose column aligns nowhere reads as `null` in the engine, and the live editor
+        // stores "none" for it (src/table-cell-alignment.ts).
         expect(
           readBack,
           `the live editor reads what it wrote of ${holding} otherwise than the engine reads it`
-        ).toEqual(withoutBlockIds(engine.parseMarkdown(written)));
+        ).toEqual(withoutBlockIds(withNullAlignmentsAsNone(engine.parseMarkdown(written))));
         handle.setMarkdown(handle.getMarkdown());
         expect(
           withoutBlockIds(view.state.doc),

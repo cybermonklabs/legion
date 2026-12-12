@@ -12,6 +12,7 @@ import {
 import { flushSync } from "react-dom";
 
 import { afterComponents } from "../../components/after-components";
+import { useFollowing } from "./slots/following";
 
 /**
  * The slot a page fills in the shell's margin.
@@ -40,6 +41,9 @@ const MarginFillRegistry = createContext<(fill: MarginFill | undefined) => void>
  *  handing it to a margin that is not there. */
 const MarginDrawsSlotContext = createContext(false);
 
+/** An explicit reader command, or a change observed from an owner or an address. */
+export type MarginDrawerCause = "reader" | "automatic";
+
 /**
  * The margin as a drawer: on the issue page the panel opens over the right of the page, the
  * Details drawer, instead of keeping a column of its own, so the page's own column is the window
@@ -48,6 +52,8 @@ const MarginDrawsSlotContext = createContext(false);
  * wherever the margin is a column, which is every other page.
  */
 export interface MarginDrawer {
+  /** The live explicit-close choice of this following, including before the page's read answers. */
+  readonly closedByReader: () => boolean;
   readonly open: boolean;
   /** The new page's words and its address rule, where its root has set them (`setPage`):
    *  undefined until then, and on every page that is not the new one. */
@@ -58,8 +64,8 @@ export interface MarginDrawer {
    *  unset, for an open by anything else - an address, a key or a control that opens Details at a
    *  place in it, a landing - which looks for that place as Details draws. */
   readonly pressed?: boolean;
-  /** Opens or shuts it; `press` says the reader's press opened it (`pressed`). */
-  readonly setOpen: (open: boolean, press?: boolean) => void;
+  /** Opens or shuts it for `cause`; `press` stages an opening from the Details toggle. */
+  readonly setOpen: (open: boolean, cause: MarginDrawerCause, press?: boolean) => void;
   /** Sets `page`, and with `undefined` takes it away again when the new page goes. */
   readonly setPage: (page: MarginDrawerPage | undefined) => void;
 }
@@ -71,6 +77,9 @@ export interface MarginDrawer {
  * slot of the page (`drawer-page.ts`).
  */
 export interface MarginDrawerControls {
+  readonly closedByReader: MarginDrawer["closedByReader"];
+  /** The page read at the time of a command, without subscribing its caller to page changes. */
+  readonly page: MarginDrawer["page"];
   /** Whether the drawer is open now, read when called, for a reader that asks it inside a
    *  callback and draws nothing from it. */
   readonly isOpen: () => boolean;
@@ -163,6 +172,7 @@ export class DetailsHold {
   readonly #listeners = new Set<() => void>();
   /** Ends the wait for the next stage of a press's opening, while one is out. */
   #stopStage: (() => void) | undefined;
+  #visit: { closed: boolean; following: string; owner: string | undefined } | undefined;
 
   /** Calls `listener` at each change of what the hold holds, until the answer is called. */
   readonly subscribe = (listener: () => void): (() => void) => {
@@ -180,10 +190,39 @@ export class DetailsHold {
     return this.#held.opening?.issue === issue;
   }
 
-  /** Opens Details for `issue`, or shuts it; `press` says the reader's press opened it. A
+  /** Selects the current owner and following without notifying open-state readers. */
+  visit(owner: string | undefined, following: string): void {
+    if (this.#visit === undefined || this.#visit.following !== following) {
+      this.#visit = { closed: false, following, owner };
+    } else {
+      this.#visit.owner = owner;
+    }
+  }
+
+  /** Whether a callback still belongs to the selected owner and following. */
+  isCurrent(owner: string | undefined, following: string): boolean {
+    return this.#visit?.owner === owner && this.#visit?.following === following;
+  }
+
+  /** The current following's explicit reader-close choice. */
+  closedByReader(): boolean {
+    return this.#visit?.closed === true;
+  }
+
+  /** Opens Details for `issue`, or shuts it for `cause`; `press` stages a toggle's opening. A
    *  non-press request during a staged opening draws every stage now, so its address or key
    *  measures the whole drawer. A request for an already complete opening changes nothing. */
-  setOpen(issue: string, open: boolean, press = false): void {
+  setOpen(
+    issue: string,
+    open: boolean,
+    cause: MarginDrawerCause = "automatic",
+    press = false
+  ): void {
+    const visit = this.#visit;
+    if (visit?.owner === issue) {
+      if (cause === "automatic" && open && visit.closed) return;
+      if (cause === "reader") visit.closed = !open;
+    }
     const current = this.#held.opening;
     if (open && current?.issue === issue) {
       if (press || !current.press || current.drawn >= DETAILS_STAGES.length) return;
@@ -242,6 +281,7 @@ export function useDetailsHold(): DetailsHold {
 export interface HeldDetails {
   readonly hold: DetailsHold;
   readonly issue: string | undefined;
+  readonly following?: string;
 }
 
 /** Where the drawer's readers read it (`MarginSlotProvider`). */
@@ -263,15 +303,29 @@ const noDrawer = (): undefined => undefined;
 
 /** The drawer of `issue` as `hold` holds it. `setOpen` and `setPage` stay the same for as long as
  *  the issue does, so an open or a shut draws no reader of `useMarginDrawerControls` again. */
-function heldSource(hold: DetailsHold, issue: string): DrawerSource {
-  const setOpen = (open: boolean, press?: boolean) => hold.setOpen(issue, open, press);
+function heldSource(hold: DetailsHold, issue: string | undefined, following: string): DrawerSource {
+  const isOpen = () => issue !== undefined && hold.isOpen(issue);
+  const closedByReader = () => hold.isCurrent(issue, following) && hold.closedByReader();
+  const setOpen: MarginDrawer["setOpen"] = (open, cause, press = false) => {
+    if (issue !== undefined && hold.isCurrent(issue, following)) {
+      hold.setOpen(issue, open, cause, press);
+    }
+  };
   const setPage = (page: MarginDrawerPage | undefined) => hold.setPage(page);
   let last: MarginDrawer | undefined;
   return {
-    controls: { isOpen: () => hold.isOpen(issue), setOpen, setPage },
+    controls: {
+      closedByReader,
+      get page() {
+        return hold.held().page;
+      },
+      isOpen,
+      setOpen,
+      setPage,
+    },
     drawer: () => {
       const { opening, page } = hold.held();
-      const open = opening?.issue === issue;
+      const open = issue !== undefined && opening?.issue === issue;
       const pressed = open && opening?.press === true;
       if (
         last === undefined ||
@@ -279,7 +333,7 @@ function heldSource(hold: DetailsHold, issue: string): DrawerSource {
         last.pressed !== pressed ||
         last.page !== page
       ) {
-        last = { open, page, pressed, setOpen, setPage };
+        last = { closedByReader, open, page, pressed, setOpen, setPage };
       }
       return last;
     },
@@ -297,6 +351,18 @@ export const DrawerSourceContext = createContext<DrawerSource | undefined>(undef
 export const MarginDrawerControlsContext = createContext<MarginDrawerControls | undefined>(
   undefined
 );
+
+/** A controlled reader of the same hold the shell uses, for standalone drawer hosts. */
+export function useMarginDrawerState(owner: string | undefined): MarginDrawer {
+  const following = useFollowing();
+  const hold = useDetailsHold();
+  hold.visit(owner, following);
+  const source = useMemo(() => heldSource(hold, owner, following), [following, hold, owner]);
+  useLayoutEffect(() => {
+    hold.follow(owner);
+  }, [hold, owner]);
+  return useSyncExternalStore(source.subscribe, source.drawer);
+}
 
 /** The attribute the Details drawer and the control that opens it carry, so the outline can tell
  *  the focus moving to Details - where the facts of the node it leaves are read - from the focus
@@ -326,9 +392,14 @@ export function MarginSlotProvider({
   const register = useCallback((next: MarginFill | undefined) => setFill(() => next), []);
   const hold = held?.hold;
   const heldIssue = held?.issue;
+  const following = held?.following ?? "";
+  hold?.visit(heldIssue, following);
   const source = useMemo(
-    () => (hold === undefined || heldIssue === undefined ? undefined : heldSource(hold, heldIssue)),
-    [heldIssue, hold]
+    () =>
+      hold === undefined || heldIssue === undefined
+        ? undefined
+        : heldSource(hold, heldIssue, following),
+    [following, heldIssue, hold]
   );
   // Leaving the issue forgets Details held open for it, in the commit that leaves: every reader
   // drew it shut for the issue the shell is at already, as it is held for another.

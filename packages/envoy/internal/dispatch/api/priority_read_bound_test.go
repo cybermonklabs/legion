@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -136,7 +136,7 @@ func measurePrioritiesRead(t *testing.T, corpus readCorpus, served prioritiesRea
 	target := form.target(nil)
 	described := form.called + " under " + served.plan.called
 	answer, statements, roundTrips := served.warm(t, target)
-	if faults := readCorpusAnswerFaults(decodeBody[model.Priorities](t, answer), form.summary); len(faults) > 0 {
+	if faults := readCorpusAnswerFaults(decodeBody[displaymodel.Priorities](t, answer), form.summary); len(faults) > 0 {
 		t.Fatalf("%s answers what the corpus was not built to answer, so its time would show nothing: %v", described, faults)
 	}
 

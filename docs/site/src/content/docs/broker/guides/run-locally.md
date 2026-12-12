@@ -37,6 +37,16 @@ secrets below is served, since they are the memory store's. Its profiles file na
 so the broker binds no proxy port and the banner's `proxy:` line says `none`.
 One of the two alone is refused (exit 2).
 
+Set `DEV_BROKER_ONEPASSWORD_VAULT` (a vault id, as `op vault list` prints it) and
+`DEV_BROKER_ONEPASSWORD_TOKEN_FILE` (a file holding the token of a service account with
+`read_items` on that vault) together to give the broker that 1Password vault as its store, under
+the title prefix `agent-secrets-`, at a daily budget of 900 requests or
+`DEV_BROKER_ONEPASSWORD_DAILY_REQUESTS`, with no memory secrets file. `agent-secrets secret` then
+writes the vault under `OP_SERVICE_ACCOUNT_TOKEN`, or else as your own `op` is signed in, while the
+broker serves none of the demo secrets below, and the profiles file names no profile, as on GCP.
+One of the two alone, the budget alone, and either beside the `DEV_BROKER_GCP_*` settings are
+refused (exit 2).
+
 ## Start the stack
 
 With Docker the command is the script alone; this run used a Postgres server of its own:
@@ -356,11 +366,11 @@ agent-secrets machine list: IN_SESSION: pid 2857619 is inside a registered machi
 
 The refusal covers the session's process tree only: a process the session sends out of it (with
 `( cmd & )`, `setsid -f` or a tmux server it started) passes, and any process running as your user
-can stop the helper. Through these commands such a process can list and revoke your own machine
-logins, never a service's machine login, and your grants, which include every grant whose
-approver is you — those you approved and those the model judge approved in your stead — and
-every grant the judge approved in anyone's stead. `agent-secrets enroll --helper` is open to any
-process of your user, so such a process can also enroll a box and read your agent secrets.
+can stop the helper.
+Through these commands such a process can list and revoke your own machine logins, never a service's machine login.
+It can list your grants: every grant whose approver is you or a group the broker lists you in, the ones the model judge approved in your or the group's stead included, and every grant of a session that acts for you.
+It can also revoke each grant you may revoke by its id, a grant the judge approved in anyone's stead included, which your list shows only when a session that acts for you holds it.
+`agent-secrets enroll --helper` is open to any process of your user, so such a process can also enroll a box and read your agent secrets.
 
 ## Write a secret and see it served
 
@@ -395,8 +405,9 @@ The path is this run's `$DEV_BROKER_DIR/memory-secrets.json`. This create ran in
 the session registered above, so its reread was not signed by a session of the stack and the line
 says `rereading`; the line it printed after (`...`) says the broker's view was not checked, and
 why. Inside that session the reread is signed and the line says `serving`. Every form, in order,
-against a fresh stack of its own: `packages/envoy/scripts/store-forms-check.sh --store memory`
-([scripts/README.md](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/scripts/README.md#store-forms-checksh)).
+runs against a real broker on the memory, AWS, GCP and 1Password stores in `cmd/cipher`'s e2e tests:
+`go test -run '^TestSecretE2E' ./cmd/cipher/` from `packages/envoy`, with `BROKER_TEST_DATABASE_URL`
+naming a Postgres server.
 
 An edit of the file by hand is a write too. Add a secret of `ada@example.com`'s to it, here with
 `jq`:
@@ -586,9 +597,13 @@ ok   POST /api/v1/issues/EXAMPLE-1/comments [example entry's read token]: 403 RE
 ok   GET /ws/live [example entry's read token]: 403 READ_ONLY_TOKEN (want 403 READ_ONLY_TOKEN)
 ok   GET /api/v1/issues/EXAMPLE-1/comments [alice]: 0 comment(s) with this run's body (want 0)
 ok   POST /api/v1/issues/EXAMPLE-1/comments [example entry's token]: 201 - (want 2xx)
+ok   POST /v1/oauth/introspect [machine login's read token] validity: valid_for=8 (want 8 to 8 whole seconds)
+ok   POST /v1/oauth/introspect [machine login's read token] credential time: credential_created_at=1796990400 (want an integer within 60 seconds of now)
 ok   POST /v1/oauth/introspect [machine login's read token]: the answer machine-login (want machine-login)
 ok   GET /api/v1/issues/EXAMPLE-1 [machine login's read token]: 200 - (want 200)
 ok   GET /ws/live [machine login's read token]: 403 READ_ONLY_TOKEN (want 403 READ_ONLY_TOKEN)
+ok   POST /v1/oauth/introspect [machine login's read token with a cut] validity: valid_for=8 (want 8 to 8 whole seconds)
+ok   POST /v1/oauth/introspect [machine login's read token with a cut] credential time: credential_created_at=1796990400 (want an integer within 60 seconds of now)
 ok   POST /v1/oauth/introspect [machine login's read token with a cut]: the answer machine-login-with-a-cut (want machine-login-with-a-cut)
 ok   GET /api/v1/whoami [machine login's read token with a cut]: 200 cut 2026-11-18T09:30:00.123456Z (want 200 cut 2026-11-18T09:30:00.123456Z)
 ok   GET /api/v1/issues/EXAMPLE-1 [machine login's read token with a cut]: 404 NOT_FOUND (want 404)
@@ -602,7 +617,10 @@ token, then the account entry's token with `scope=read`, and sends each a read, 
 account entry's ordinary token, which may write `EXAMPLE`. It logs a machine in, approved through
 this stack, and trades that machine login's token with `scope=read`, then with `scope=read` and
 the cut the golden answers name. It checks each answer of the broker's introspection against
-`packages/envoy/internal/ciphertoken/testdata/narrowed-answers.json`, sends the first token a read
+`packages/envoy/internal/ciphertoken/testdata/narrowed-answers.json`, with the run's own expiry,
+key, session and machine-login credential time put in. It holds the answer's `valid_for` apart:
+whole seconds, at most eight, no later than a second before the expiry or than a not-held
+deadline, and rounded down, on the script's clock. It sends the first token a read
 and a `GET /ws/live`, and sends the cut token its `GET /api/v1/whoami`, the issue read, a read of
 the issue's references and a `GET /ws/live`. The issue read answers `404`, because the script
 made the issue after the cut. The references hold no past answer. It prints one line for each

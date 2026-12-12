@@ -71,7 +71,7 @@ type questionMapTrigger struct {
 }
 
 // parsedStatements is sql's statements as Postgres's own parser (libpg_query, through go-pgquery,
-// which the census reads migrations with) reads them.
+// which pgmigrate's loader parses non-transactional migrations with) reads them.
 func parsedStatements(sql string) ([]*pg_query.RawStmt, error) {
 	tree, err := pgquery.Parse(sql)
 	if err != nil {
@@ -175,8 +175,8 @@ func amongTheNine(names []string) []string {
 //   - questionMapRevisionsVersion's forward migration creates, replaces, drops, renames, enables,
 //     disables or ties to an extension no trigger;
 //   - the forward migration of questionMapTriggerVersion(i) names questionMapTriggerTables[i] and
-//     no other of the nine, in its parse tree and in pgmigrate.TouchedTables, the census's reading
-//     of the tables it locks;
+//     no other of the nine, in its parse tree and as pgmigrate.TouchedTables reads it from the
+//     text;
 //   - those nine migrations together create, each with `or replace`, exactly the triggers first
 //     creates on the nine tables, each once, on the same table and with the same definition.
 func questionMapTriggerSplitProblems(set fs.FS, first string) []string {
@@ -386,7 +386,7 @@ func TestTheQuestionMapRevisionTriggersAreOneMigrationForEachTable(t *testing.T)
 		merged := string(set["migrations/"+access].Data) + "\n" + string(set["migrations/"+projects].Data)
 		set["migrations/"+access] = &fstest.MapFile{Data: []byte(merged)}
 		stem := strings.TrimSuffix(projects, ".up.sql")
-		for _, suffix := range []string{".up.sql", ".down.sql", ".census.sql"} {
+		for _, suffix := range []string{".up.sql", ".down.sql"} {
 			delete(set, "migrations/"+stem+suffix)
 		}
 		requireAProblemNaming(t, questionMapTriggerSplitProblems(set, string(first)), access, "project_access and projects")

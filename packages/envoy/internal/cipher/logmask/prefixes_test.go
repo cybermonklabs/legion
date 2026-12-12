@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 // tinker and second are two kinds' own placeholder prefixes (proxyrules.Kind.PlaceholderPrefix):
@@ -115,7 +116,7 @@ func TestTheMaskMasksAKindsPlaceholderWhereItReachesALine(t *testing.T) {
 				if !strings.Contains(decodedText(t, plain), spelled) {
 					t.Fatalf("the premise: the handler's own line does not hold %q, so the row tests nothing: %q", spelled, plain)
 				}
-				var want bytes.Buffer
+				var want logtest.Buffer
 				message, attrs = c.record(Mark)
 				lineOf(t, logging.NewCloudHandler(&want), nil, message, attrs...)
 				if masked != want.String() {

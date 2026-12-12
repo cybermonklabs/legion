@@ -549,22 +549,25 @@ func routes() []apiRoute {
 		// the request names, which the broker still takes on the caller's word: a revoke only takes
 		// power away.
 		{http.MethodPost, "/v1/launcher-credentials/{id}/revoke-by-approver", accountAuth(relaysDecisions, (*server).revokeLauncherCredential)},
-		// List the live grants the named person's Live grants page shows: those the person
-		// approved, those of their own sessions, those the model judge approved in anyone's stead,
-		// and those a pod that acts for no person took without asking (a service's pod, or a
-		// person's pod BROKER_POD_OPERATORS no longer maps), which nobody may revoke. A grant the
-		// person approved, or whose session acts for them, is listed whatever project it touches;
-		// an unmapped person's pod acts for no one, so its other grants are listed to its former
-		// person naming no operator. Any other grant of a private project the person may not see is
-		// left out, and one Dispatch cannot answer for is left out while it cannot. A person
-		// Dispatch calls a restricted member is no approver of a secret and sees nothing beyond
-		// their own projects, so their list holds the grants of the sessions that act for them
-		// alone: no grant they approved or could approve, no grant of a service's pod, and none of
-		// a person's pod that BROKER_POD_OPERATORS no longer maps to them. While Dispatch cannot
-		// say what kind of member the person is, the list holds no grant of a session that does not
-		// act for them either; while Dispatch does not answer, a person it last answered a full
-		// member is read as one, from the kind the broker keeps. The person is the one the caller
-		// names.
+		// List the live grants the named person's Live grants page shows: each grant whose
+		// recorded approver is the person, the model judge's approvals in the person's stead
+		// included; each grant whose approver is a group whose last good read lists the person,
+		// however old that read is; and each grant of a session that acts for the person now
+		// (operatorOf), automatic or approved. A grant the model judge approved for a shared
+		// secret records anyone as its approver, and an automatic grant records none, so each is
+		// listed only to the person whose session holds it now: an automatic grant of a pod that
+		// acts for no person (a service's pod, or a person's pod BROKER_POD_OPERATORS no longer
+		// maps) is on no list. A grant whose approver is the person, or whose session acts for
+		// them, is listed whatever project it touches. The former person of a pod
+		// BROKER_POD_OPERATORS no longer maps lists only the pod's grants whose recorded approver
+		// is that person or one of their groups, naming no operator. Any other grant of a private
+		// project the person may not see is left out, and one Dispatch cannot answer for is left
+		// out while it cannot. A person Dispatch calls a restricted member lists the grants of the
+		// sessions that act for them alone, and no grant through an approver or a group. While
+		// Dispatch cannot say what kind of member the person is, the list holds those grants alone
+		// too; while Dispatch does not answer, a person it last answered a full member is read as
+		// one, from the kind the broker keeps. The list does not bound the revoke below, which
+		// decides by its own rule. The person is the one the caller names.
 		{http.MethodGet, "/v1/grants", accountAuth(relaysDecisions, (*server).listGrantsForApprover)},
 		// End a grant as its approver or as the person its enrollment acts for (an unmapped person's
 		// pod acts for no one), whatever project it touches and whether or not Dispatch answers for it,
@@ -664,8 +667,9 @@ func routes() []apiRoute {
 		// more and cannot refresh, while the sessions it enrolled keep running and renewing with their
 		// own keys. {id} must be the calling credential.
 		{http.MethodPost, "/v1/operator/machines/{id}/retire", launcherEndAuth((*server).retireOperatorMachine)},
-		// List the live grants of the operator's sessions and those the operator approved, exactly as
-		// Dispatch's Live grants page lists them.
+		// List the operator's grants exactly as Dispatch's Live grants page lists them (GET
+		// /v1/grants): each live grant whose recorded approver is the operator or a group that
+		// lists the operator, and each live grant of a session that acts for the operator now.
 		{http.MethodGet, "/v1/operator/grants", launcherEndAuth((*server).listOperatorGrants)},
 		// End a grant as the operator: the revocation Dispatch's page offers, which also withholds an
 		// automatic grant's secrets from its session. It answers as the person's own revoke of the

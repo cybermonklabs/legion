@@ -94,6 +94,9 @@ echo "approve-check: work directory $WORK" >&2
 # (approve-check.test.sh drives them).
 # shellcheck source=lib/approve-check-steps.sh
 . "$SCRIPT_DIR/lib/approve-check-steps.sh"
+# The readers of dev-stack.sh's banner: rig_banner_complete, rig_banner_lines and rig_banner_read.
+# shellcheck source-path=SCRIPTDIR source=lib/rig-banner.sh
+. "$SCRIPT_DIR/lib/rig-banner.sh"
 
 # --- The two control builds, from this tree with one patch each, through go build's -overlay so
 # the tree is never written. ---
@@ -124,24 +127,32 @@ start_stack() { # <name> <dev-stack.sh options>...
   setsid bash "$SCRIPT_DIR/dev-stack.sh" "$@" >"$STACK_DIR/stack.log" 2>&1 &
   STACK_PID=$!
   local waited=0
-  until grep -q '^dev-stack: ready\.$' "$STACK_DIR/stack.log" 2>/dev/null; do
+  until rig_banner_complete "$STACK_DIR/stack.log" "${DEV_STACK_BANNER[@]}"; do
     if ! kill -0 "$STACK_PID" 2>/dev/null || [ "$waited" -ge 1800 ]; then
       stop_unknown "$name stack" "dev-stack.sh $* did not start; see $STACK_DIR/stack.log"
     fi
     sleep 0.5
     waited=$((waited + 1))
   done
-  sed -n 's/^  export \([A-Z_0-9]*\)=\(.*\)$/\1=\2/p' "$STACK_DIR/stack.log" | grep -v '^PATH=' >"$STACK_DIR/exports"
-  while IFS='=' read -r variable value; do
-    printf -v "$variable" '%s' "$value"
-  done <"$STACK_DIR/exports"
+  # The banner's exports, from its own block of the log alone (lib/rig-banner.sh), once its last
+  # line is written: the log holds the stack's processes' output too, and a line there that looks
+  # like an export runs nothing. Each value is decoded without eval, undoing the printf %q escapes
+  # dev-stack.sh prints on paths. A log that holds the banner's first line twice
+  # is refused, by name, and read not at all, so the run stops rather than go on with an earlier
+  # stack's values. PATH stays this run's own: the box puts the stack's binaries first itself
+  # (BOX_ENV), and no later stack starts with an earlier one's binaries ahead of its own.
+  local banner
+  if ! banner="$(rig_banner_lines "$STACK_DIR/stack.log" "${DEV_STACK_BANNER[@]}")" ||
+    ! RIG_BANNER_SKIP_PATH=1 rig_banner_read "$STACK_DIR/stack.log" "${DEV_STACK_BANNER[@]}"; then
+    stop_unknown "$name stack" "dev-stack.sh $* printed its banner's first line more than once, so none of its values was read; see $STACK_DIR/stack.log"
+  fi
   BIN_DIR="$DEV_STACK_DIR/bin"
   BROKER_LOG="$DEV_STACK_DIR/logs/broker.log"
   # The two databases the stack created, by the names its banner prints.
   local admin="${LEGION_TEST_PG_DSN:-${DATABASE_URL:-}}" database
   for database in broker dispatch; do
     local database_name url
-    database_name="$(sed -n "s/^  databases:  .*\(dev_stack_${database}_[a-z0-9]*\).*/\1/p" "$STACK_DIR/stack.log" | head -n1)"
+    database_name="$(sed -n "s/^  databases:  .*\(dev_stack_${database}_[a-z0-9]*\).*/\1/p" <<<"$banner" | head -n1)"
     url="${admin%%\?*}"
     url="${url%/*}/$database_name"
     [[ "$admin" != *\?* ]] || url="$url?${admin#*\?}"

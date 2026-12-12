@@ -2,11 +2,14 @@ import { QueryClient } from "@tanstack/react-query";
 import {
   type ComponentProps,
   type ReactNode,
+  useCallback,
+  useContext,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
+import { createPortal } from "react-dom";
 
 import { Margin } from "../margin/Margin";
 import { MarginProvider } from "../margin/margin-context";
@@ -20,8 +23,9 @@ import {
   type MarginDrawer,
   type MarginDrawerControls,
   MarginDrawerControlsContext,
-  type MarginDrawerPage,
   MarginSlotProvider,
+  useFillMarginSlot,
+  useMarginDrawerState,
 } from "./margin-slot";
 
 // What `details-drawer-focus.test.tsx` and `details-focus-keeper.test.tsx` both draw the new
@@ -54,16 +58,43 @@ export function TestMarginSlotProvider({
   drawer,
   ...props
 }: ComponentProps<typeof MarginSlotProvider> & { drawer?: MarginDrawer }): ReactNode {
+  return (
+    <MarginSlotProvider {...props}>
+      <TestDrawerSource drawer={drawer}>{children}</TestDrawerSource>
+    </MarginSlotProvider>
+  );
+}
+
+/** Keeps the margin mounted when its host changes, as the shell's providers do. */
+function TestDrawerSource({
+  children,
+  drawer,
+}: {
+  children: ReactNode;
+  drawer: MarginDrawer | undefined;
+}): ReactNode {
+  const inherited = useContext(DrawerSourceContext);
   const openNow = useRef(false);
   openNow.current = drawer?.open === true;
   const setOpen = drawer?.setOpen;
   const setPage = drawer?.setPage;
+  const closedByReader = drawer?.closedByReader;
+  const pageNow = useRef(drawer?.page);
+  pageNow.current = drawer?.page;
   const controls = useMemo<MarginDrawerControls | undefined>(
     () =>
-      setOpen === undefined || setPage === undefined
+      setOpen === undefined || setPage === undefined || closedByReader === undefined
         ? undefined
-        : { isOpen: () => openNow.current, setOpen, setPage },
-    [setOpen, setPage]
+        : {
+            closedByReader,
+            get page() {
+              return pageNow.current;
+            },
+            isOpen: () => openNow.current,
+            setOpen,
+            setPage,
+          },
+    [closedByReader, setOpen, setPage]
   );
   const source = useMemo(
     () =>
@@ -78,17 +109,13 @@ export function TestMarginSlotProvider({
     [controls, drawer]
   );
   return (
-    <MarginSlotProvider {...props}>
-      {drawer === undefined ? (
-        children
-      ) : (
-        <DrawerSourceContext.Provider value={source}>
-          <MarginDrawerControlsContext.Provider value={controls}>
-            {children}
-          </MarginDrawerControlsContext.Provider>
-        </DrawerSourceContext.Provider>
-      )}
-    </MarginSlotProvider>
+    <DrawerSourceContext.Provider value={drawer === undefined ? inherited : source}>
+      <MarginDrawerControlsContext.Provider
+        value={drawer === undefined ? inherited?.controls : controls}
+      >
+        {children}
+      </MarginDrawerControlsContext.Provider>
+    </DrawerSourceContext.Provider>
   );
 }
 
@@ -118,9 +145,7 @@ function NewPageDrawerPage(): null {
  *  providers, with Details as the margin's drawer, closed on the load and holding the new page's
  *  `MarginDrawerPage`; `children`, what the case draws on the page; and the margin itself. */
 export function DetailsDrawerShell({ children }: { children: ReactNode }): ReactNode {
-  const [open, setOpen] = useState(false);
-  const [page, setPage] = useState<MarginDrawerPage | undefined>(undefined);
-  const drawer = useMemo<MarginDrawer>(() => ({ open, page, setOpen, setPage }), [open, page]);
+  const drawer = useMarginDrawerState(issue.key);
   return (
     <MarginProvider>
       <TestMarginSlotProvider drawer={drawer} drawsSlot>
@@ -130,4 +155,23 @@ export function DetailsDrawerShell({ children }: { children: ReactNode }): React
       </TestMarginSlotProvider>
     </MarginProvider>
   );
+}
+
+/** Draws a case's pane through the actual drawer host, retaining its React context as the
+ *  production Details slot does. The host detaches the pane when it leaves. */
+export function DetailsDrawerPane({ children }: { children: ReactNode }): ReactNode {
+  const [stage] = useState(() => document.createElement("div"));
+  const attach = useCallback(
+    (host: HTMLDivElement | null) => {
+      if (host === null) return;
+      host.append(stage);
+      return () => {
+        if (stage.parentElement === host) stage.remove();
+      };
+    },
+    [stage]
+  );
+  const fill = useCallback(() => <div ref={attach} />, [attach]);
+  useFillMarginSlot(fill);
+  return createPortal(children, stage);
 }

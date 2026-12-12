@@ -49,16 +49,18 @@ const DEADLINE_MS = 3_000;
 const RESERVE_MS = 1_000;
 
 /** Moves the fake clock on a millisecond at a time, settling what each step set off before the
- *  next, until `done()` holds or `most` milliseconds have passed, and answers how far it moved. A
- *  row calls it only once nothing but a timer is left to happen. */
-async function stepUntil(done: () => boolean, most: number): Promise<number> {
+ *  next, until `done()` holds, and answers how far it moved; a wait that would not end fails at
+ *  the row's deadline, naming `what` (`turnsUntil`). A row calls it only once nothing but a timer
+ *  is left to happen. */
+async function stepUntil(what: string, done: () => boolean): Promise<number> {
   let moved = 0;
   await turn();
-  while (!done() && moved < most) {
-    jest.advanceTimersByTime(1);
-    moved += 1;
-    await turn();
-  }
+  await turnsUntil(what, done, {
+    each: () => {
+      jest.advanceTimersByTime(1);
+      moved += 1;
+    },
+  });
   return moved;
 }
 
@@ -114,7 +116,7 @@ test("inside the renewal window, a broker that hangs leaves a Dispatch call its 
       answered = true;
     }
   );
-  await turnsUntil(() => renewing, "the renewal the broker holds");
+  await turnsUntil("the renewal the broker holds", () => renewing);
   // A millisecond short of the credential's share, 2 s of the client's 3 s, nothing has gone.
   jest.advanceTimersByTime(DEADLINE_MS - RESERVE_MS - 1);
   await turn();
@@ -123,11 +125,10 @@ test("inside the renewal window, a broker that hangs leaves a Dispatch call its 
   // answers: a credential that waited longer sends nothing while it stands, which the wait names.
   jest.advanceTimersByTime(1);
   await turnsUntil(
-    () => sentAt.length === 2,
     "the call sent at the credential's share of its deadline, 2 s of 3",
-    { boundMs: 10_000 }
+    () => sentAt.length === 2
   );
-  await turnsUntil(() => answered, "Dispatch's answer to the call", { boundMs: 10_000 });
+  await turnsUntil("Dispatch's answer to the call", () => answered);
   await second;
   expect(sentAt.slice(1).map((at) => at - started)).toEqual([DEADLINE_MS - RESERVE_MS]);
   expect(trades).toBe(2);
@@ -191,10 +192,10 @@ test.each([
         .finally(() => {
           settled = true;
         });
-      await turnsUntil(() => read, "the credential's first trade read", { boundMs: 10_000 });
+      await turnsUntil("the credential's first trade read", () => read);
       // The write ends where the credential's share ends, or where the client's deadline ends
       // the pause; a write that went on past its deadline is read as moving the clock further.
-      const moved = await stepUntil(() => settled, deadlineMs + 5_000);
+      const moved = await stepUntil("the write's end", () => settled);
       expect(moved).toBe(endsAt === "share" ? deadlineMs - RESERVE_MS : deadlineMs);
       expect(await error).toBeInstanceOf(failure);
       expect(dispatch.asked).toHaveLength(0);

@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/cievidence"
 )
 
 // compareRunJobs is the order a run's jobs are read in (ListRunJobs, ListRunJobsForRuns): by when
@@ -30,7 +32,7 @@ func compareOptionalTime(aTime, bTime *time.Time, aName, bName string) int {
 func FailedJobs(jobs []DeliveryRunJob) []DeliveryRunJob {
 	var failed []DeliveryRunJob
 	for _, job := range jobs {
-		if job.Conclusion != nil && *job.Conclusion == DeliveryJobConclusionFailure {
+		if job.Conclusion != nil && cievidence.Conclusion(*job.Conclusion).Class() == cievidence.ClassFail {
 			failed = append(failed, job)
 		}
 	}

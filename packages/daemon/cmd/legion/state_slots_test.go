@@ -75,6 +75,16 @@ func (slotsStateSource) ObservedState(context.Context, pgx.Tx) (api.State, []sup
 	return api.State{}, nil, nil
 }
 
+// Claim is the project's stored claim of token, read through tx from the store State reads the
+// project's claims from.
+func (s slotsStateSource) Claim(ctx context.Context, tx pgx.Tx, token legionclaim.Token) (supervise.Claim, bool, error) {
+	project, err := legionclaim.ProjectToken(slotsProject)
+	if err != nil {
+		return supervise.Claim{}, false, err
+	}
+	return s.store.ClaimOfProjectTx(ctx, tx, project, token)
+}
+
 // slotsLinePattern is the slots line as the spec writes it, with a group for every number
 // and every oldest time it prints, the number of P0 holders after the slots in use included. A
 // count with no known time prints no oldest, and the last sentence names the first issue that

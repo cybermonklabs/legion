@@ -278,6 +278,11 @@ func (s carryState) ObservedState(ctx context.Context, tx pgx.Tx) (api.State, []
 	return observed, nil, err
 }
 
+// Claim answers no claim: the state this source answers holds none.
+func (carryState) Claim(context.Context, pgx.Tx, claim.Token) (supervise.Claim, bool, error) {
+	return supervise.Claim{}, false, nil
+}
+
 // childServedSpec is the child's spec step as GET /legion/v1/state serves it under steps: the route
 // the `legion` tool's read_record reads an issue's record from, over the state the projection
 // builds from the store.

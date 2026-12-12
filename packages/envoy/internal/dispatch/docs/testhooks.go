@@ -18,6 +18,20 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// blockReadBacksCounted is the count a test installs over every read-back of a document-level
+// block this package makes (blockReadBacks.of, pmdoc.ReadBackBlock), as documentRenders is the
+// record over its renders: the block an edit lands in can hold the whole document's text, so an
+// edit costs what its read-backs cost. Outside a test it is nil, and a read-back loads it and does
+// nothing else. One test at a time holds it, and clears it in a cleanup.
+var blockReadBacksCounted atomic.Pointer[atomic.Int64]
+
+// countBlockReadBack counts one read-back of a document-level block on the count a test installed.
+func countBlockReadBack() {
+	if count := blockReadBacksCounted.Load(); count != nil {
+		count.Add(1)
+	}
+}
+
 // InjectSchemaInvalidForTest writes the malformed element a crafted client can persist. It is
 // mounted only through Dispatch's test-hook route.
 func (s *Service) InjectSchemaInvalidForTest(ctx context.Context, artifactID string) error {
@@ -138,7 +152,7 @@ func (s *Service) ResumeOwedSettlementsForTest(ctx context.Context, age time.Dur
 // before ctx ends. For the first two it waits on the service's own signals: the evictions' group
 // (waitEvictions) and each such room's idle signal (waitForPendingUpdates, waitForDurableAppends),
 // and it looks the rooms over again after each wait, since an eviction or an append can leave work
-// behind it. Nothing signals a settlement's end - settleWG counts the armed timers too, and a
+// behind it. Nothing signals a settlement's end - settles counts the armed timers too, and a
 // service whose settle delay outlasts its test keeps one armed throughout - so IdleForTest does
 // not wait for a settlement: it answers an error naming the document one runs on
 // (roomState.settling) or is armed for (isSettleTimerArmed, which holds for a fired timer until
@@ -432,7 +446,7 @@ func AppendNestedLinkForTest(ctx context.Context, database *store.Store, artifac
 }
 
 // DocumentReadWeightForTest is the cache weight of markdown parsed as a document read. The
-// memory-process test uses it to choose enough distinct documents to cross documentReadBudget
+// memory-process test uses it to choose enough distinct documents to cross ColdReadBudgetDefault
 // without duplicating the cache's accounting.
 func DocumentReadWeightForTest(markdown string) (int64, error) {
 	tree, err := pmdoc.Parse(markdown)

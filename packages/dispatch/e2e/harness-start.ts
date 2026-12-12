@@ -85,10 +85,11 @@ export interface HarnessProcess {
   readonly drained: Promise<void>;
 }
 
-/** Serializes transitions of the harness-owned Dispatch servers. A single server is A;
- *  two-process mode also informs the round-robin proxy around each transition. */
+/** Serializes stops, kills, starts, restarts and restores of harness-owned Dispatch servers.
+ *  A single server is A; two-process mode also informs the proxy around each transition. */
 export interface HarnessProcessControl {
   stop(target: DispatchProcess): Promise<void>;
+  kill(target: DispatchProcess): Promise<void>;
   start(target: DispatchProcess, options?: StartProcessOptions): Promise<void>;
   restore(): Promise<void>;
   restart(): Promise<readonly ProcessRestartReceipt[]>;
@@ -397,13 +398,14 @@ function createProcessControl(
     );
   };
 
-  const stopUnlocked = async (target: DispatchProcess): Promise<void> => {
+  const stopUnlocked = async (target: DispatchProcess, kill = false): Promise<void> => {
     const state = stateOf(target);
     await notifyProxy("stopped", target);
     if (state.current !== undefined) {
       const running = state.current;
       state.current = undefined;
-      await supervisor.stopOne(running.child);
+      if (kill) await supervisor.killOne(running.child);
+      else await supervisor.stopOne(running.child);
     }
   };
 
@@ -492,6 +494,7 @@ function createProcessControl(
         }
         return receipts;
       }),
+    kill: (target) => serialized(() => stopUnlocked(target, true)),
     restore: () =>
       serialized(async () => {
         for (const target of dispatchProcesses) {

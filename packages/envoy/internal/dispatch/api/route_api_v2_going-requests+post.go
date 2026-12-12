@@ -21,7 +21,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"project may ask of any project or of every project. Such a credential gets 404 PROJECT_NOT_FOUND, and "+
 			"records nothing, for a project that does not exist and for a private project that it does not name. The run belongs to the credential that asked it, which the stream "+
 			"compares its reader with, so a credential that names nobody - the deployment's shared token - is "+
-			"refused 403 %s and records nothing. With no model configured the run is recorded all the same and its "+
+			"refused 403 %s and records nothing. Each search the run makes finds only items of the projects that "+
+			"credential may read when the search runs. With no model configured the run is recorded all the same and its "+
 			"stream carries the error frame %s.", contracts.GoingRunWindow, contracts.GoingWordsMax,
 			apicode.GoingAskerNamesNobody.Name(), contracts.GoingErrorNoModelConfigured),
 		Handler:  s.createGoingRequestV2,

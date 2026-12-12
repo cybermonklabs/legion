@@ -27,6 +27,7 @@ go_library(
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/processes",
+        "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/sessionanswers",
         "//packages/envoy/internal/dispatch/store",
         "@com_github_google_uuid//:uuid",
@@ -53,6 +54,7 @@ go_test(
         "reread_test.go",
         "restore_test.go",
         "rollback_cancellation_test.go",
+        "run_backoff_test.go",
         "specvectors_test.go",
         "templates_test.go",
     ],
@@ -64,6 +66,9 @@ go_test(
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
     ],
     embed = [":textversions"],
+    # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
+    # input of the test's action holds that server's state, so no pass of it is reused.
+    tags = ["external"],  # keep
     deps = [
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
@@ -102,5 +107,11 @@ go_test_part(
         anchored(ALONE),
         "-test.parallel=1",
     ],
-    tags = ["exclusive"],
+    # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
+    # input of the test's action holds that server's state, so no pass of it is reused. These
+    # tags replace the ones it would take from textversions_test, so they name external again.
+    tags = [
+        "exclusive",
+        "external",
+    ],
 )

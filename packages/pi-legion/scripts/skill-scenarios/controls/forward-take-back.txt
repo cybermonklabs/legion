@@ -1,0 +1,3 @@
+# ctl-take-back (W16): remove instructions to ask an accepted ancestor's merger to send it back.
+drop packages/daemon/internal/prompts/go/architect-common.md controls/drops/forward-take-back-release.txt
+drop packages/daemon/internal/prompts/go/architect-common.md controls/drops/forward-take-back-notice.txt

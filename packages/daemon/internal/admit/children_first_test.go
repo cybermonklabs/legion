@@ -51,7 +51,7 @@ func cfTree(t *testing.T, pool *pgxpool.Pool, cap int) *Admission {
 func openGate(t *testing.T, pool *pgxpool.Pool, admission *Admission, id string) {
 	t.Helper()
 	applyFact(t, pool, admission, id, intake.DispatchArtifact{Key: cfRoot, ArtifactID: "artifact-1",
-		Kind: intake.DispatchArtifactApproved, Version: 1, Mark: record.EventMark{Seq: 4, At: reviewedAt}})
+		Kind: intake.DispatchArtifactApproved, Version: 1, Mark: record.EventMark{Seq: 4, At: reviewedAt}, Actor: alice})
 }
 
 // releaseChild applies the todo event the architect's release_children makes for a child of
@@ -81,7 +81,9 @@ func blockedNow(t *testing.T, pool *pgxpool.Pool, admission *Admission) []record
 	t.Helper()
 	var blocked []record.BlockedIssue
 	inTx(t, pool, func(tx pgx.Tx) {
-		read, err := admission.tickRead(context.Background(), tx, func() (*passJudgement, error) { return admission.finalJudgement(context.Background(), tx) })
+		read, err := admission.tickRead(context.Background(), tx, func() (*passJudgement, error) {
+			return (&operation{Admission: admission}).finalJudgement(context.Background(), tx)
+		})
 		if err != nil {
 			t.Fatalf("read what is blocked: %v", err)
 		}
