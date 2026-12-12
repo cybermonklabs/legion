@@ -41,7 +41,9 @@ var passedOver = map[string]string{
 		"workflow it skipped under the caller's name alone, where a neutral job, of the same class, ran under its own",
 	"internal/dispatch/delivery/deliveryseed/deliveryseed.go seeding.checkRun if chain *jobs[i].Conclusion": "the seed generator leaves a job it made skipped as it is when it cancels a run",
 	"internal/dispatch/legion/legionbench/delivery.go checkJobsOf if chain *job.conclusion":                 "the benchmark's generator leaves a job it made skipped as it is when it cancels a run",
-	"internal/dispatch/mergewindow/cancel/github.go activeStatuses slice []string":                          "the statuses of a workflow run that has not completed, no conclusion",
+	"internal/dispatch/delivery/window_checks.go RankOfRun expression conclusion": "the exact word skipped, not its class: a run GitHub skipped did not run its job, " +
+		"so it decides a check name only where no other run of that name is at the head, where a neutral run, of the same class, ran and decides by its id",
+	"internal/dispatch/mergewindow/cancel/github.go activeStatuses slice []string": "the statuses of a workflow run that has not completed, no conclusion",
 	"internal/dispatch/mergewindow/evaluator.go publication.deferSuccesses if chain c.verdict.Conclusion": "the conclusion the merge window writes on its own check run, " +
 		"failure or success, which orders its posts; it reads no conclusion GitHub gave",
 	"internal/dispatch/mergewindow/evaluator.go planPosts if chain v.Conclusion": "the conclusion the merge window writes on its own check run, failure or success; " +
