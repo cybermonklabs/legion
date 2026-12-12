@@ -229,23 +229,21 @@ type Config struct {
 	// and end use these reads (keepStartTotals, writeCounts). Nil reads nothing, and an end then
 	// writes neither a set model nor answers.
 	ReadTotals func(ctx context.Context, agents []claim.Token) FactReads
-	// WorkspaceDir is the directory the runtime starts a role's process of the issue key in, when
-	// it works repo, that role's working copy: the reviewer's own clone of the issue for the
-	// reviewer, which no other role writes, and the issue's workspace for every other role. The
-	// working copy line each start and resume of a phase's worker opens its task with
-	// (WorkingCopy, task, resumeText) names it for the repository the issue's record holds at the
-	// composing and the phase's worker, and names the branch alone for a record that holds no
-	// repository, every launch of which the daemon refuses; every send of such a task names it
-	// again for the repository the process it goes to works and that process's role
-	// (Engine.WorkingCopyAtSend), the zero Repository for a launch that named none, so a task kept
-	// across a correction of the issue's repository names the workspace that process is in. Asked
-	// for the name of the working copy of a task on a branch of its own, <KEY>.<part> in place of
-	// key (workingCopyName), it is the directory beside the issue's workspace for every role, the
-	// reviewer included, which each start of that task names (taskWorkingCopy) and each send names
-	// again. The daemon reads it from the runtime it runs (engineWorkspaceDir in internal/daemon), the one
-	// place each runtime puts that directory. Nil, or "" for a key, a repository and a role, names
-	// no directory, and the task names the branch alone: an API-only daemon and every test that
-	// runs no runtime.
+	// WorkspaceDir is the issue's workspace of the issue key, when it works repo: the directory the
+	// runtime tells every role's process as LEGION_WORKSPACE, and the one every role's process
+	// starts in. The working copy line each start and resume of a phase's worker opens its task
+	// with (WorkingCopy, task, resumeText) names it for the repository the issue's record holds at
+	// the composing, and names
+	// the branch alone for a record that holds no repository, every launch of which the daemon
+	// refuses; every send of such a task names it again for the repository the process it goes to
+	// works (Engine.WorkingCopyAtSend), the zero Repository for a launch that named none, so a task
+	// kept across a correction of the issue's repository names the workspace that process is in.
+	// Asked for the name of the working copy of a task on a branch of its own, <KEY>.<part> in place
+	// of key (workingCopyName), it is the directory beside the issue's workspace, which each start
+	// of that task names (taskWorkingCopy) and each send names again. The daemon reads it from the
+	// runtime it runs (engineWorkspaceDir in internal/daemon), the one place each runtime puts that
+	// directory. Nil, or "" for a key and a repository, names no directory, and the task names the
+	// branch alone: an API-only daemon and every test that runs no runtime.
 	WorkspaceDir WorkspaceDir
 }
 
@@ -460,6 +458,18 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.forwardMergeComputed(ctx, tx, fact)
 	case intake.PullRequestMissing:
 		return e.pullRequestMissing(ctx, tx, fact)
+	case intake.ClaimLaunched:
+		if fact.Issue == "" {
+			return intake.Result{}, nil
+		}
+		if err := e.store.KeepLaunch(ctx, tx, record.LaunchKey{Claim: fact.Claim, Generation: fact.Generation}, fact.Profile); err != nil {
+			return intake.Result{}, err
+		}
+		issue, err := e.store.Issue(ctx, tx, fact.Issue)
+		if err != nil || issue == nil {
+			return intake.Result{}, err
+		}
+		return intake.Result{}, e.splitAtProfile(ctx, tx, *issue, fact.Claim, fact.Generation)
 	case intake.ClaimReady:
 		return e.claimReady(ctx, tx, fact)
 	case intake.ClaimFailed:
@@ -561,7 +571,27 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	// repository (ApplyRepositoryChange). This runs before any fence below: an edit of the
 	// repository alone changes no status. So does the telling of a root a person has made a child
 	// of a live tree (tellReparented), which is a parent change and often no status change at all.
+	//
+	// The mark of a parent change, which admission reads after this handler to run this fact's
+	// pass in its own transaction (DispatchParentChangedInFact), is kept here too, before anything
+	// below records the observation: the event of a next change's own todo write
+	// (ownNextChangeWrite) and a stale hand-over's todo (rejectStaleHandover) are consumed after
+	// they write the observed parent and sequence (keepStatus), as keepStatus or another workflow
+	// write past the sequence fence does, and admission then finds the record level with the
+	// observation. The first recording of a child above counts too (recordChild): its new parent
+	// can make a queued root adoptable even when the Dispatch ancestry has not changed.
 	if !issue.Outdates(record.EventSeq, fact.Seq) {
+		previousParent := ""
+		if issue.Parent != nil {
+			previousParent = *issue.Parent
+		}
+		if fact.Parent != previousParent {
+			runs, err := factRunsOf(ctx)
+			if err != nil {
+				return intake.Result{}, err
+			}
+			runs.parentChanged = true
+		}
 		if err := e.ApplyRepositoryChange(ctx, tx, *issue, fact); err != nil {
 			return intake.Result{}, err
 		}
@@ -1179,6 +1209,11 @@ func (e *Engine) recordChild(ctx context.Context, tx pgx.Tx, root record.Issue, 
 	if err := e.enterChild(ctx, tx, root, fact, root.TreeRun(), false, resolution); err != nil {
 		return err
 	}
+	runs, err := factRunsOf(ctx)
+	if err != nil {
+		return err
+	}
+	runs.parentChanged = true
 	e.HearRepository(ctx, resolution.GitHubRepo)
 	return e.drawExperiments(ctx, tx, fact.Key)
 }
@@ -1454,7 +1489,7 @@ func (e *Engine) returnToOf(s TaskScope, fact intake.HandoffComplete, reported p
 	return record.TaskPlace{}, refused("RETURN_REFUSED", why).Refusal
 }
 
-func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComplete) (intake.Result, error) {
+func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComplete) (result intake.Result, err error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
 		return intake.Result{}, err
@@ -1661,6 +1696,15 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 		}
 		return intake.Result{}, nil
 	}
+	// Only this task's transition can name the completion's next worker. The scope ends before
+	// the fact's settlers run, which may start other work the completion merely made ready.
+	started := completionStart{issue: issue.Key, task: s.walk.Task}
+	ctx = context.WithValue(ctx, completionStartKey{}, &started)
+	defer func() {
+		if err == nil && result.Refusal == nil {
+			result.Started = started.role
+		}
+	}()
 	switch issue.Phase {
 	case phase.Planning:
 		return intake.Result{}, e.transition(ctx, tx, s, TriggerPlannerCompleted, record.TaskPlace{}, row, pr, "")
@@ -2414,13 +2458,15 @@ func missingList(list []record.VolumeMissing) string {
 // record does not hold tells nobody.
 //
 // The fact's cause chooses the words, the notice kind and the warning line. A session no store
-// holds (gone, and a fact with no cause) and a Claude Code claim's session with no transcript file
-// are told as lost, in a notice of the kind session-lost. A session that the pod's launcher, older
-// than this release, could not look up by its id, and that Oh My Pi did not resume by that id, is
-// told as forgotten, in a notice of the kind session-forgotten, and nothing says it was lost:
-// nothing of it was deleted, and a store may hold it still (dispatch://INFRA-4108 R3). The kind is
-// part of what the architect hears, since the outbox publishes each notice as `<kind> on <issue>`
-// (the daemon's noticeSummary), so that forget has a kind of its own.
+// holds (gone, and a fact with no cause), a Claude Code claim's session with no transcript file
+// and a Claude Code session left behind because its role instructions changed since its
+// last launch are told as lost, in a notice of the kind session-lost, whose detail says which. A
+// session that the pod's launcher, older than this release, could not look up by its id, and that
+// Oh My Pi did not resume by that id, is told as forgotten, in a notice of the kind
+// session-forgotten, and nothing says it was lost: nothing of it was deleted, and a store may hold
+// it still (dispatch://INFRA-4108 R3). The kind is part of what the architect hears, since the
+// outbox publishes each notice as `<kind> on <issue>` (the daemon's noticeSummary), so that forget
+// has a kind of its own.
 //
 // The detail of a lost session can be the runtime's own account of the failed resume, which
 // carries a session file name and a transport error from outside the daemon, and this sentence is
@@ -2439,12 +2485,23 @@ func (e *Engine) sessionLost(ctx context.Context, tx pgx.Tx, fact intake.Session
 		fact.Role, issue.Key, strconv.Quote(fact.Detail))
 	line := "workflow: a worker's recorded session was in no session store"
 	fields := []any{"issue", issue.Key, "role", fact.Role, "detail", fact.Detail}
-	if fact.Cause == supervise.SessionLossNotResumedByID {
+	switch fact.Cause {
+	case supervise.SessionLossNotResumedByID:
 		kind = "session-forgotten"
 		told = fmt.Sprintf("The %s of %s forgot the session it recorded, %s: its pod's launcher is older than this release and could not look the session up by its id, and Oh My Pi did not resume it by that id. "+
 			"The daemon deleted nothing of that session. The %s is running a fresh agent, which has read none of its own earlier turns; only what it pushed and committed survives.",
 			fact.Role, issue.Key, strconv.Quote(fact.Session), fact.Role)
 		line = "workflow: a worker forgot its recorded session, which its pod's launcher could not look up and Oh My Pi did not resume by its id"
+		fields = []any{"issue", issue.Key, "role", fact.Role, "session", fact.Session, "cause", fact.Cause, "detail", fact.Detail}
+	case supervise.SessionLossResumeDirectoryUnknown:
+		// Told as forgotten, in the existing kind: the session was not lost, and the store still
+		// holds it. The words say why it was not resumed.
+		kind = "session-forgotten"
+		told = fmt.Sprintf("The %s of %s did not resume the session it recorded, %s: its pod, which an earlier release made on another worker image, cannot show that its Oh My Pi takes --resume-in-cwd, "+
+			"and without that option the session could run in the directory it was saved in rather than the workspace. "+
+			"The daemon deleted nothing of that session or of the workspace. The %s is running a fresh agent in the workspace, which has read none of its own earlier turns, and any task the claim holds goes to that agent.",
+			fact.Role, issue.Key, strconv.Quote(fact.Session), fact.Role)
+		line = "workflow: a worker did not resume its recorded session in a pod that cannot show its Oh My Pi takes --resume-in-cwd, and runs a fresh agent"
 		fields = []any{"issue", issue.Key, "role", fact.Role, "session", fact.Session, "cause", fact.Cause, "detail", fact.Detail}
 	}
 	if err := e.enqueue(ctx, tx, issue.Key, record.MessagePost{Body: told}); err != nil {
@@ -2506,7 +2563,7 @@ func (e *Engine) claimWriteRefused(ctx context.Context, tx pgx.Tx, fact intake.C
 
 // claimWriteRefusedReason is the reason of a claim-write-refused notice, built from the fact's
 // fields alone: what the store refused and what the daemon did, then what each reader does. The
-// architect's part is left out where no architect is told (tellsArchitect). The controller's part
+// architect's part is left out where no architect is told (tellsArchitect). The operator's part
 // names supervise's two log lines whole (supervise.RefusedWriteLine, supervise.RereadLine): the
 // refused write, with its store call, states, SQLSTATE and constraint, and the read of the claim's
 // row after it. The constraint is the server's name for it or the store's rule word, so it is
@@ -2534,10 +2591,9 @@ func claimWriteRefusedReason(issue string, fact intake.ClaimWriteRefused, tellsA
 	}
 	out.WriteString("The daemon put the claim back to the row in the store, and it asks the agent for its state. ")
 	if tellsArchitect {
-		out.WriteString("Architect: act only if the role stays stuck for more than one probe interval (probe_interval_seconds). " +
-			"Then send the claim and this notice to the controller. ")
+		out.WriteString("Architect: if the role stays stuck for more than one probe interval (probe_interval_seconds), send the claim and this notice to the controller with the legion tool's escalate. ")
 	}
-	fmt.Fprintf(&out, "Controller: treat this as a defect of the daemon. In the daemon's log, find the lines %s and %s for this claim. "+
+	fmt.Fprintf(&out, "Operator: treat this as a defect of the daemon. In the daemon's log, find the lines %s and %s for this claim. "+
 		"File the defect with the claim, the SQLSTATE and the constraint.", strconv.Quote(supervise.RefusedWriteLine), strconv.Quote(supervise.RereadLine))
 	return out.String()
 }
@@ -2602,8 +2658,7 @@ func (e *Engine) memoryGuardKill(ctx context.Context, tx pgx.Tx, fact intake.Mem
 // note.
 const (
 	memoryKillGoesOn    = "The pod's other processes and your session go on. "
-	memoryKillHeavyWork = "Heavy work — a build, a whole test suite, anything that needs much memory — runs where your deployment's instructions say, not in this pod: " +
-		"read skill://legion-worker/references/tools.md before you run it again."
+	memoryKillHeavyWork = "Run heavy work where your deployment instructions say, not in this pod."
 )
 
 // kernelProtectedKillEnd is what a role reads of one of the processes that run its session

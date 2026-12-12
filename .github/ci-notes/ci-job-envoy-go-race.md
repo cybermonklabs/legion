@@ -42,7 +42,7 @@ Service initialization, tool and cache setup, the service checks and Bazel analy
 
 Both legs of the `envoy-go-race/store` unit install PostgreSQL 18's client for schema dumps and fetch the real comparison base with `.github/scripts/edited-migrations-base.sh`.
 The store test targets run the apply-order, down-file and seed checks under `--config=race`.
-The action passes `DISPATCH_MIGRATION_BASE` and explicit `DISPATCH_MIGRATION_HEAD` through `--test_env`, so both commit values are test inputs.
+The store step sets `DISPATCH_MIGRATION_BASE` and an explicit `DISPATCH_MIGRATION_HEAD` in its environment, and the `envoy-go-race-store` configuration in `.github/ci/configurations.json` passes both through `--test_env`, so both commit values are test inputs.
 The tests read those commits from the real checkout.
 Both store test targets carry `no-sandbox`, which `test_tags` (`bazel/sh/defs.bzl`) turns into `external`, so Bazel runs them on each invocation and serves no cached result for them.
 
