@@ -10,6 +10,7 @@ import (
 	"slices"
 	"sort"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -31,6 +32,10 @@ import (
 func appliedFactKinds(t *testing.T) []string {
 	t.Helper()
 	kinds := map[string]bool{}
+	bySource := map[string]map[string]bool{
+		"../workflow/engine.go": {},
+		"admit.go":              {},
+	}
 	collect := func(file, receiver, function string) {
 		t.Helper()
 		parsed, err := parser.ParseFile(token.NewFileSet(), file, nil, 0)
@@ -59,6 +64,7 @@ func appliedFactKinds(t *testing.T) []string {
 				for _, typ := range types {
 					if sel, ok := typ.(*ast.SelectorExpr); ok && sel.X.(*ast.Ident).Name == "intake" {
 						kinds[sel.Sel.Name] = true
+						bySource[file][sel.Sel.Name] = true
 					}
 				}
 				return true
@@ -70,6 +76,38 @@ func appliedFactKinds(t *testing.T) []string {
 	}
 	collect("../workflow/engine.go", "Engine", "apply")
 	collect("admit.go", "Admission", "applyFact")
+	// Each scan must retain its own known kinds, including those the other scan also finds.
+	// A deliberate removal from a handler needs the corresponding baseline update.
+	baselines := map[string]string{
+		"../workflow/engine.go": `
+			BackwardMove BasePush BasisChangesRead CatchUpApplied CheckBound CheckLookEnded CheckReport
+			CheckWakeDue ClaimFailed ClaimLaunched ClaimReady ClaimWriteRefused CloseChecksRead CloseRoot
+			ConflictConfirmDone ControllerMemoryGuardKill ControllerTick CutoverMergerRepair DaemonBooted
+			DefectReport DefectWithdrawal DispatchApprovalMoved DispatchArtifact DispatchAskClosed
+			DispatchAskOpened DispatchAskReply DispatchAskRestored DispatchIssue DispatchResultChanged
+			EntrySweep ForwardMergeComputed GateAboveDispatch GateRegistered GateRequestFound HandoffComplete
+			LingerExpired ListenerWake MemoryGuardKill MergeQueueReadDone MergeSnapshotRead
+			OwnersAcceptanceRepair PendingBasisRead PlanGiven PodBackstopDue PullRequestBranchReadDone
+			PullRequestChecks PullRequestClosed PullRequestDequeued PullRequestLinkReadDone
+			PullRequestMergeStateUnread PullRequestMergeability PullRequestMerged PullRequestMissing
+			PullRequestOpened PullRequestReview PullRequestReviewRequests PullRequestSynchronized Push
+			ReparentRead RestartPhase RetroBoundEnded RetroReport RetryOrEscalate SessionLost
+			SessionStoreFault SignOff TaskStopped VolumeNearFull WorkerBackgroundStalled WorkerSilent`,
+		"admit.go": `
+			ChildAdoption ControllerTick DispatchConsumerPosition DispatchIssue EntrySweep Handover
+			LingerDeadline OwedPass P0BoundChanged SignalDeadline`,
+	}
+	for file, baseline := range baselines {
+		actual := bySource[file]
+		if len(actual) == 0 {
+			t.Fatalf("%s fact-kind scan found no kinds", file)
+		}
+		for _, kind := range strings.Fields(baseline) {
+			if !actual[kind] {
+				t.Fatalf("%s fact-kind scan lost %s", file, kind)
+			}
+		}
+	}
 	var list []string
 	for kind := range kinds {
 		list = append(list, kind)
