@@ -2,6 +2,7 @@ import { createIssue, createIssueArtifact, createProject, documentBase, search }
 import type { ChatReply, ChatRunScript } from "./fake-chat-model";
 import { proposePlan, say } from "./fake-models-helpers";
 import { answerText } from "./going-locators";
+import { searchable } from "./search";
 import { expect, type Page } from "./test";
 
 // What the command bar's rows share beside the bar's locators (`e2e/going-locators.ts`): the
@@ -29,12 +30,15 @@ export async function seedIssues(
 }
 
 /** Seeds project CORE and one issue titled `title`, and answers that issue's key and the href the
- *  search for `question` gives its hit, which is the link the model is given. */
+ *  search for `question` gives its hit, which is the link the model is given. The server's search
+ *  items worker makes the issue searchable on its next tick, so the read waits for it first
+ *  (searchable). */
 export async function seedIssue(
   question: string,
   title: string
 ): Promise<{ readonly key: string; readonly href: string }> {
   const key = await seedCoreIssue(title);
+  await searchable(question, "issue", key);
   const hit = ((await search(question)).results ?? []).find(
     (result) => result.owner.kind === "issue" && result.owner.key === key
   );
