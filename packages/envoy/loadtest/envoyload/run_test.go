@@ -690,8 +690,12 @@ func TestAnUnrelayedPlantRunServesOnlyTheChecksWhoseManifestNamesIt(t *testing.T
 // check whose manifest names no clause of it stands beside that check or in its place.
 func TestACaseRunServesOnlyTheChecksWhoseManifestNamesItsVariant(t *testing.T) {
 	t.Parallel()
+	// A case run's window moves no session and changes no listener, server, consumer or bucket
+	// (side B's run rules), so it keeps none of the fixture's events.
 	caseRun := func(checks, variant string) string {
-		return strings.Replace(runTestLoadRun, "checks: [h-v-job]\n", "checks: "+checks+"\nvariant: "+variant+"\n", 1)
+		head, rest, _ := strings.Cut(runTestLoadRun, "    events:\n")
+		_, tail, _ := strings.Cut(rest, "settle:\n")
+		return strings.Replace(head+"settle:\n"+tail, "checks: [h-v-job]\n", "checks: "+checks+"\nvariant: "+variant+"\n", 1)
 	}
 	for _, row := range []struct{ variant, check, lacking string }{
 		{VariantRepairWindow, "h-v-counters", "h-v-recipients"},
