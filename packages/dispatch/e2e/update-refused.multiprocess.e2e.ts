@@ -50,12 +50,13 @@ import { paragraphTexts, yjsStateOn } from "./process-hooks";
 import { type Browser, expect, type Page, type TestInfo, test } from "./test";
 
 /**
- * c-page of the page-update check. Each row opens one document as alice in a context pinned to
- * Dispatch A, with the page's document sockets routed (`documentTransport`) and its mounted editor
- * exposed, and puts the edits of earlier pages of the same browser into IndexedDB
- * (`seedPendingEdits`) before the page admits, so the page's own restore sends each row in an
- * Update frame of its own. Every row's update is built in Node with yjs from the document's stored
- * state (`GET .../_test/yjs-state`), as the page that made it would have.
+ * The document page's pending rows under the page-update check. Each row opens one document as
+ * alice in a context pinned to Dispatch A, with the page's document sockets routed
+ * (`documentTransport`) and its mounted editor exposed, and puts the edits of earlier pages of the
+ * same browser into IndexedDB (`seedPendingEdits`) before the page admits, so the page's own
+ * restore sends each row in an Update frame of its own. Every row's update is built in Node with
+ * yjs from the document's stored state (`GET .../_test/yjs-state`), as the page that made it would
+ * have.
  *
  * The document is pmdoc's `editor-frames-requirement` corpus file: a requirement holding a
  * paragraph, then the paragraphs `Before insertion.`, `Insertion slot.` and `After insertion.`.
@@ -66,7 +67,7 @@ import { type Browser, expect, type Page, type TestInfo, test } from "./test";
 const SEED = fixture("editor-frames-requirement").markdown;
 const REQUIREMENT_BODY = "Edit the requirement body.";
 
-/** The words each of c-page's rows adds, so the stored text and the page say which landed. */
+/** The words each row of `caseOneRows` adds, so the stored text and the page say which landed. */
 const WORDS = {
   a: " A was kept.",
   b: " B was refused.",
@@ -161,10 +162,10 @@ interface Row {
   readonly range: ClientClockRange;
 }
 
-/** c-page's five rows, built from `state`: A, an ordinary edit of client `x`; the invalid update
- *  of c-refuse's case 1, a bullet list inside the requirement, by `x` after A; B, `x`'s text in the
- *  list's item; C, `x`'s text in another block after B; and D, client `y`'s edit after all of them
- *  of a block that stood before the invalid update. */
+/** Five pending rows, built from `state`: A, an ordinary edit of client `x`; the invalid update, a
+ *  bullet list inside the requirement, by `x` after A; B, `x`'s text in the list's item; C, `x`'s
+ *  text in another block after B; and D, client `y`'s edit after all of them of a block that stood
+ *  before the invalid update. */
 function caseOneRows(state: Uint8Array, x: number, y: number) {
   const first = clientDoc(x, state);
   const a = changeOf(first, () => {
@@ -213,11 +214,14 @@ function firstParagraph(doc: Y.Doc): { paragraph: Y.XmlElement; text: Y.XmlText 
   return { paragraph, text };
 }
 
-/** c-refuse's depth cases as one pending row of client `x` each, built from `state` as the Go
- *  fixtures build them (`cmd/dispatch/page_update_check_test.go`), and for the refused cases a
- *  dependent row of `x` after it that builds on what it inserts. `refusedAt` is the smallest
- *  clock the server refuses: case 9's 999 quotes and its paragraph stand within the depth bound,
- *  and its text, at level 1,001, is the first node past it. */
+/** A pending row of client `x` past one of the read's nesting bounds, built from `state` as the Go
+ *  row whose name starts with `kind` builds it (`checkedPageRefusalRows` in
+ *  `cmd/dispatch/page_update_check_multiprocess_test.go`): 6, a node attribute of 101 arrays
+ *  around a scalar, which ygo's decoder cannot read; 7, a node attribute nested 101 deep; 8, a mark
+ *  attribute nested 100 deep; 9, a node 1,001 levels deep. For each refused kind, a dependent row
+ *  of `x` after it builds on what it inserts. `refusedAt` is the smallest clock the server
+ *  refuses: for 9, the 999 quotes and the paragraph stand within the depth bound, and the text, at
+ *  level 1,001, is the first node past it. */
 function depthRows(kind: "6" | "7" | "8" | "9", state: Uint8Array, x: number) {
   const doc = clientDoc(x, state);
   switch (kind) {
@@ -271,7 +275,7 @@ function depthRows(kind: "6" | "7" | "8" | "9", state: Uint8Array, x: number) {
       });
       const dependent = changeOf(doc, () => {
         const deep = made.deep;
-        if (deep === undefined) throw new Error("case 9 holds no text");
+        if (deep === undefined) throw new Error("the deep chain holds no text");
         deep.insert(deep.length, " and deeper");
       });
       return { dependent, refusedAt: row.range.from + 1000, row };
@@ -376,10 +380,11 @@ async function holdsWhatTheServerKept(
 }
 
 /**
- * Runs c-page's refusal of the invalid update of c-refuse's case 1 with rows A, B, C and D around
- * it. `update`: the restore sends each row in an Update frame of its own and D's frame is held
- * until the refusal. `step2`: the restore's five frames are held, the socket is severed and the
- * held frames dropped with it, so the reconnect's SyncStep2 carries all five together.
+ * Runs the refusal of a pending row that puts a bullet list inside the requirement, with rows A,
+ * B, C and D around it (`caseOneRows`). `update`: the restore sends each row in an Update frame of
+ * its own and D's frame is held until the refusal. `step2`: the restore's five frames are held,
+ * the socket is severed and the held frames dropped with it, so the reconnect's SyncStep2 carries
+ * all five together.
  */
 async function refusedRow(
   browser: Browser,
@@ -650,9 +655,10 @@ test("a second tab restores the first tab's stored refused row, sends it once, d
         (clocks) => clocks.client === client && clocks.to > from
       )
     );
-    // The first tab's editor takes the invalid update of case 1 into its document as an edit of
-    // its own: the editor's schema draws no list in a requirement, so the edit is made on the
-    // editor's Yjs document, which the page's pending sync records and its provider sends.
+    // The first tab's editor takes an invalid update, a list inside the requirement, into its
+    // document as an edit of its own: the editor's schema draws no list in a requirement, so the
+    // edit is made on the editor's Yjs document, which the page's pending sync records and its
+    // provider sends.
     const to = await documentEditor(first.page).evaluate((dom, text) => {
       const handle = window.__dispatchEditorHandles?.get(dom);
       const state = handle?.view.state as unknown as
@@ -872,7 +878,7 @@ async function refusedDepthRow(
 
 // SLOW(>=2s): three documents refused at once, each admitted again and reloaded, each watched for
 // 30 s after both.
-test("a pending row past a depth bound (c-refuse's cases 7, 8 and 9) is refused, and it and the row built on it are dropped and never sent again", async ({
+test("a pending row past a depth bound (a node attribute nested 101 deep, a mark attribute nested 100 deep or a node 1,001 levels deep) is refused, and it and the row built on it are dropped and never sent again", async ({
   browser,
 }, testInfo) => {
   test.setTimeout(240_000);
@@ -883,11 +889,11 @@ test("a pending row past a depth bound (c-refuse's cases 7, 8 and 9) is refused,
 
 // SLOW(>=2s): one document's row sent three times: by the restore, by a reconnect's SyncStep2 and
 // by the restore after a reload.
-test("a pending row the decoder cannot read (c-refuse's case 6) gets main's answer and is kept, through a reconnect and a reload", async ({
+test("a pending row the decoder cannot read (a node attribute of 101 arrays around a scalar) gets SyncStatus(0), no refusal message and no close, and is kept, through a reconnect and a reload", async ({
   browser,
 }, testInfo) => {
   test.setTimeout(120_000);
-  const document = await seededDocument("Depth case 6 as a pending row");
+  const document = await seededDocument("An unreadable node attribute as a pending row");
   const x = earlierClient();
   const { row } = depthRows("6", document.state, x);
   const context = await contextOn(browser, "a");
@@ -979,7 +985,8 @@ test("a pending row the decoder cannot read (c-refuse's case 6) gets main's answ
       key
     );
 
-    // Main's answer: no refusal message, no close for a refused update, and no refusal line.
+    // The answer to an update the decoder cannot read: SyncStatus(0) above, and no refusal
+    // message, no close and no refusal line.
     expect(refusalCloses(transport), "no close names a refusal").toEqual([]);
     expect(
       transport.closes().filter((close) => close.by === "server"),

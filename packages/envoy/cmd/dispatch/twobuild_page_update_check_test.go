@@ -39,10 +39,10 @@ import (
 // after a change, so none writes a row a case compares.
 var checkedPageSettleEnv = map[string]string{"DISPATCH_TEST_SETTLE_DELAY": "1h"}
 
-// previousBuildChecksPages sends, from a page of the running earlier build, case 1's update, a
-// list in a requirement, into a document of its own, and answers whether the build refused it:
-// its socket closed with the refusal code and the store held nothing of it. A build without the
-// check stores it, and its API then reads the document as outside the schema.
+// previousBuildChecksPages sends, from a page of the running earlier build, an update that puts a
+// list in a requirement into a document of its own, and answers whether the build refused it: its
+// socket closed with the refusal code and the store held nothing of it. A build without the check
+// stores it, and its API then reads the document as outside the schema.
 func previousBuildChecksPages(t *testing.T, b *twoBuilds) bool {
 	t.Helper()
 	project := uniqueProjectKey(t, "PRB")
@@ -98,9 +98,9 @@ func startTwoBuildPair(t *testing.T, b *twoBuilds, binary, web string) (*dispatc
 	return start(), start()
 }
 
-// A page on the earlier build's process sends case 1's update, a list in a requirement, which that
-// build applies and stores. This tree's process applies it, unchecked, as the catch-up brings it:
-// no refusal, no page closed, and its room equals its real stored load, which equals what the
+// A page on the earlier build's process sends an update that puts a list in a requirement, which
+// that build applies and stores. This tree's process applies it, unchecked, as the catch-up brings
+// it: no refusal, no page closed, and its room equals its real stored load, which equals what the
 // update leaves; the API of both builds reads the document as outside the schema.
 func TestAHeadProcessAppliesAMainProcesssOutOfSchemaUpdateAsStored(t *testing.T) {
 	b := newTwoBuilds(t)
@@ -269,11 +269,11 @@ func TestAMainProcessLoadsWhatTheHeadStoredWithAMarker(t *testing.T) {
 	}
 }
 
-// This tree's process receives case 5's mixed frame (a valid edit and a parked invalid list), then
-// its predecessor P: it keeps the valid edit, refuses the parked list and rewrites the stored
-// history without the refused client's structs. The earlier build then boots alone on the same
-// database and loads and serves the document through both the API and a page's socket, with the
-// valid edit and P and without the list.
+// This tree's process receives the mixed frame (a valid edit and a parked invalid list), then its
+// predecessor P: it keeps the valid edit, refuses the parked list and rewrites the stored history
+// without the refused client's structs. The earlier build then boots alone on the same database
+// and loads and serves the document through both the API and a page's socket, with the valid edit
+// and P and without the list.
 func TestAMainProcessServesWhatTheHeadRewroteAfterAParkedRefusal(t *testing.T) {
 	b := newTwoBuilds(t)
 	current := b.startCurrent(t, checkedPageSettleEnv)

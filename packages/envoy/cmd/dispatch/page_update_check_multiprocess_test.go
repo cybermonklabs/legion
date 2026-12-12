@@ -295,11 +295,11 @@ func checkedPageDeepChain(doc *crdt.Doc, level int) []byte {
 	return docspeer.Transact(doc, func(txn *crdt.Transaction) { crafted.WriteDeepChain(txn, fragment, level, "deep") })
 }
 
-// ───── c-refuse ──────────────────────────────────────────────────────────────
+// ───── updates outside the schema ────────────────────────────────────────────
 
-// checkedPageRefusalRow is one hand-made update of c-refuse's own-apply cases: refused at its
-// apply, answered SyncStatus 0 with no close, as every update ygo's decoder fails on is answered
-// (decoder), or one of the bounds the read accepts, which applies (accepted).
+// checkedPageRefusalRow is one hand-made update judged at its own apply: refused there, answered
+// SyncStatus 0 with no close, as every update ygo's decoder fails on is answered (decoder), or one
+// of the bounds the read accepts, which applies (accepted).
 type checkedPageRefusalRow struct {
 	name   string
 	change func(*testing.T, *crdt.Doc) []byte
@@ -352,13 +352,17 @@ func checkedPageRefusalRows() []checkedPageRefusalRow {
 	}
 }
 
-// c-refuse on two real processes: the sender, a page on A; a second page on A and one on B. The
-// own-apply cases 1, 2, 4 and the depth cases 7, 8 and 9 are refused with the message, SyncStatus
-// 0, the close and one line naming the room, the connection and the cause, and change nothing on
-// either process, in the store or on the other pages. Case 6, which ygo's decoder fails on, is
-// answered as every such update is: SyncStatus 0, no refusal message, no close, no refusal log,
-// socket still writable. The read's bounds apply and are stored. Cases 3a, 3b, 3c and 5 park on a
-// predecessor and are refused when it lands (checkParkedPage).
+// A page's update outside the schema, on two real processes: the sender, a page on A; a second
+// page on A and one on B. A list in a requirement, a heading in a check, a strong mark whose
+// payload is true, and an update past one of the read's bounds (a node attribute of 101 arrays
+// whose innermost is empty, a mark attribute nested 100 deep, a node 1,001 levels deep) are
+// refused with the message, SyncStatus 0, the close and one line naming the room, the connection
+// and the cause, and change nothing on either process, in the store or on the other pages. A node
+// attribute of 101 arrays around a scalar, which ygo's decoder fails on, is answered as every such
+// update is: SyncStatus 0, no refusal message, no close, no refusal log, socket still writable. An
+// update at each of the read's bounds applies and is stored. A list in a requirement that parks on
+// a predecessor the room lacks, alone or beside a valid edit in one frame, is refused when the
+// predecessor lands (checkParkedPage).
 func TestAPageUpdateOutsideTheSchemaHasNoEffectOnEitherProcess(t *testing.T) {
 	t.Parallel()
 	// Each subtest runs on a stack of its own, whose processes it starts and stops.
@@ -462,10 +466,10 @@ func checkOwnApplies(t *testing.T) {
 	}
 }
 
-// checkedPageParkMode is one of c-refuse's parked cases: the parked list of case 3, whose
-// predecessor P arrives after a restart of both processes (3a), from a page on B (3b) or from the
-// page that sent the list (3c); or the mixed frame of case 5, with its sender connected, gone
-// before P, or with a restart of both processes between the park and P.
+// checkedPageParkMode is one way a list in a requirement that parks on its predecessor P meets P:
+// the list alone, whose P arrives after a restart of both processes, from a page on B or from the
+// page that sent the list; or the mixed frame, the list beside a valid edit, with its sender
+// connected, gone before P, or with a restart of both processes between the park and P.
 type checkedPageParkMode string
 
 const (
@@ -583,7 +587,7 @@ func checkParkedPage(t *testing.T, s *checkedPageStack, mode checkedPageParkMode
 	}
 }
 
-// ───── c-ordinary on real processes ─────────────────────────────────────────
+// ───── ordinary edits on real processes ──────────────────────────────────────
 
 // A page on A sends an attribute urgency="high" on a paragraph, a core node, though an ask declares
 // an attribute of that name, and an unknown entry inside the object payload of a proofComment

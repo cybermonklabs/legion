@@ -1,8 +1,9 @@
-/** @stack real with the page-update check on, what pages ordinarily send works as on main: edits
- *  of every typed kind from pages on two processes, concurrent body-row deletions whose merge
- *  breaks a count rule, the retype of a paragraph inside an ask, a stored document already outside
- *  the schema, three reconnects with an edit still pending, and a page's setMarkdown of proof
- *  metadata holding a mark nested past the reader's bound, over one Postgres */
+/** @stack real with the page-update check on, what pages ordinarily send is applied and stored
+ *  with no refusal: edits of every typed kind from pages on two processes, concurrent body-row
+ *  deletions whose merge breaks a count rule, the retype of a paragraph inside an ask, a stored
+ *  document already outside the schema, three reconnects with an edit still pending, and a
+ *  page's setMarkdown of proof metadata holding a mark nested past the reader's bound, over one
+ *  Postgres */
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DOCUMENT_SCHEMA_CLOSE_CODE } from "@legion/contracts/dispatch-api-constants";
@@ -62,12 +63,12 @@ import { type Browser, type BrowserContext, expect, type Page, type TestInfo, te
 import { editorCreates, kindIssue, kinds, manifest, PASTED } from "./typed-kinds";
 
 /**
- * c-ordinary's browser rows. Every page is alice's, in a context pinned to one Dispatch process
- * (`contextOn`), with its document sockets routed (`documentTransport`) and its mounted editor
- * exposed. A process's room and a fresh load of the stored history are read through
- * `GET .../_test/yjs-state` at that process's own port (`yjsStateOn`), and the API read through
- * `GET /api/v1/artifacts/{id}/text` at each process's port (`processRequest`). Runs in two-process
- * mode alone (`bun run e2e:multiprocess`).
+ * The browser rows of ordinary page edits under the page-update check. Every page is alice's, in
+ * a context pinned to one Dispatch process (`contextOn`), with its document sockets routed
+ * (`documentTransport`) and its mounted editor exposed. A process's room and a fresh load of the
+ * stored history are read through `GET .../_test/yjs-state` at that process's own port
+ * (`yjsStateOn`), and the API read through `GET /api/v1/artifacts/{id}/text` at each process's
+ * port (`processRequest`). Runs in two-process mode alone (`bun run e2e:multiprocess`).
  */
 
 /** An envoy-dispatch built from `main`, which the differential row runs both processes on before
@@ -842,8 +843,7 @@ test("the two concurrent body-row deletions give what main gives: each room, a f
 // level: `ask-content.ts` keeps an ask's strict content rule, so the retype never makes a callout
 // inside an ask. This row holds that the retype the editor makes is sent, applied and stored with
 // no refusal; the ask's own alphabet is proved in
-// `cmd/dispatch/page_update_check_multiprocess_test.go`
-// (dispatch://LINUX-3245/comment/75e1d9fd-f222-4002-a54d-e286f33c09bf).
+// `cmd/dispatch/page_update_check_multiprocess_test.go`.
 test("the mounted editor's retype of a paragraph inside an ask into a callout is sent, applied and stored with no refusal, and the other page shows it", async ({
   browser,
 }, testInfo) => {
