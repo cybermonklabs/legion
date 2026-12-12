@@ -118,8 +118,16 @@ function heldScopes(scopes: readonly string[] | null): DispatchTokenScope[] {
   return DISPATCH_TOKEN_SCOPES.filter((known) => scopes?.includes(known) ?? false);
 }
 
-/** Apply the chosen scope without silently dropping held scopes that the form does not offer.
- * Read-only excludes approve, p0 and settings; selecting one of those excludes read. */
+/** The whole set after one box is ticked or cleared: the words `offered` draws, in its order, and
+ *  after them each word of `held` it does not draw, kept as it is. A row draws Set P0 only once
+ *  Dispatch says the person at the browser holds `p0`, so a change made on a row before then
+ *  still sends the `p0` its token holds, and no change drops it in silence. No token holds
+ *  `approve` without `person`, so ticking Approve ticks Act as you and clearing Act as you clears
+ *  Approve, and leaves Set P0, which needs no other scope; and no token holds `read` beside
+ *  `approve`, `p0` or `settings`, since these scopes allow writes, so ticking Read only clears all
+ *  three and ticking any of them clears Read only. The server refuses every such pair (400
+ *  TOKEN_SCOPES_INPUT), and a form that offered one would be a refusal waiting to happen. No box
+ *  is ever disabled for these rules: each press is taken, and the other boxes follow it. */
 function scopesAfterChoice<Id extends DispatchTokenScope>(
   offered: readonly DispatchScopeChoice<Id>[],
   held: readonly Id[],
