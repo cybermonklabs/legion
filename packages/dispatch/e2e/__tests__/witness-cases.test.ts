@@ -208,10 +208,17 @@ test("line 5: a case for each list-kind and Tab step, the other page typing in t
   expect(byId.get("K-markdown-replace")?.uses).toEqual(["witness-K-ordered"]);
 });
 
-test("line 6: each writer alone and a whole-container delete for each shape of lines 1 to 5", () => {
+test("line 6: each writer alone for each sequence of lines 1 to 5, and a whole-container delete for each shape", () => {
   const ids = [
+    ...KINDS.flatMap((kind) =>
+      BLOCKS.flatMap((block) =>
+        PLACES.flatMap((place) =>
+          ["A-alone", "B-alone"].map((control) => `control:L-${kind}-${block}-${place}:${control}`)
+        )
+      )
+    ),
     ...BLOCKS.flatMap((block) =>
-      ["A-alone", "B-alone", "delete-item-node", "delete-item-api"].map(
+      ["delete-item-node", "delete-item-api"].map(
         (control) => `control:L-checked-${block}-only:${control}`
       )
     ),

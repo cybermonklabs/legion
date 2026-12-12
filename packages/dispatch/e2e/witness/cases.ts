@@ -706,16 +706,24 @@ const deleteWholeList: WitnessStep = {
   writer: "A",
 };
 
-/** The negative controls of line 6, for each shape of lines 1 to 5: each writer alone, and a
- *  deliberate delete of the whole container the case edits. A list item's shape is each block
- *  type as a checked item alone, and each kind of the item before a bullet list the API deletes
- *  from; the table's is the seed both the table and the cell cases share; a list's is the bullet
- *  list and the nested list. */
+/** The negative controls of line 6: each writer alone for each case of lines 1 to 5, and a
+ *  deliberate delete of the whole container for each shape the cases edit. A list item's shape is
+ *  each block type as a checked item alone, and each kind of the item before a bullet list the
+ *  API deletes from; the table's is the seed both the table and the cell cases share; a list's is
+ *  the bullet list and the nested list. The checked items alone come first, so that the list
+ *  items' one shape outside witness mode (`oneShapeControls`) holds their delete controls. */
+const checkedItemsAlone = listBlocks.map(
+  (block) => [block, caseNamed(`L-checked-${block}-only`)] as const
+);
+
 export const witnessControls: readonly WitnessCase[] = [
-  ...listBlocks.flatMap((block) => {
-    const shape = caseNamed(`L-checked-${block}-only`);
-    return [...aloneControls(shape), ...itemDeleteControls(shape, "checked", block)];
-  }),
+  ...checkedItemsAlone.flatMap(([block, shape]) => [
+    ...aloneControls(shape),
+    ...itemDeleteControls(shape, "checked", block),
+  ]),
+  ...listItemCases
+    .filter((item) => !checkedItemsAlone.some(([, shape]) => shape === item))
+    .flatMap(aloneControls),
   ...apiDeleteCases.flatMap(aloneControls),
   ...itemKinds.flatMap((kind) =>
     itemDeleteControls(caseNamed(`A-${kind}-delete-p2`), kind, "bullet-list")
