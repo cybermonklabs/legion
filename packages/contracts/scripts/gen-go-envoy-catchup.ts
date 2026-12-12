@@ -114,7 +114,7 @@ const KINDS: Record<CatchupFieldType["of"], string> = {
   time: "catchupTime",
   text: "catchupText",
   word: "catchupWord",
-  token: "catchupToken",
+  segment: "catchupSegment",
   project: "catchupProject",
   subject: "catchupSubject",
   topic: "catchupTopic",

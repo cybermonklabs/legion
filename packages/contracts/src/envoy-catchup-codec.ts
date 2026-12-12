@@ -507,7 +507,7 @@ function decodeValue(what: string, type: CatchupFieldType, value: unknown): unkn
         (t) => WORD.test(t) && t.length <= type.maxBytes,
         `one lowercase word of at most ${type.maxBytes} bytes`
       );
-    case "token":
+    case "segment":
       return text(isSubjectToken, "one subject token");
     case "project":
       return text((t) => PROJECT_KEY_PATTERN.test(t), "a project key");

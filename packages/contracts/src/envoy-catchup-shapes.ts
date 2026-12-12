@@ -46,8 +46,8 @@ export type CatchupFieldType =
   | { readonly of: "text"; readonly maxBytes?: number }
   /** One lowercase ASCII word (a letter, then letters, digits, `_` and `-`) of at most maxBytes. */
   | { readonly of: "word"; readonly maxBytes: number }
-  /** One NATS subject token (`isSubjectToken`). */
-  | { readonly of: "token" }
+  /** One NATS subject segment, a whole token (`isSubjectToken`). */
+  | { readonly of: "segment" }
   /** A project key (`PROJECT_KEY_PATTERN`). */
   | { readonly of: "project" }
   /** A subject with no wildcard: subject tokens joined by `.`, of at most SUBJECT_MAX_BYTES. */
@@ -548,7 +548,7 @@ export const CATCHUP_SHAPES = {
       {
         name: "role",
         go: "Role",
-        type: { of: "token" },
+        type: { of: "segment" },
         optional: true,
         doc: "A role mailbox's role; with project.",
       },
@@ -720,13 +720,13 @@ export const CATCHUP_SHAPES = {
       {
         name: "owner",
         go: "Owner",
-        type: { of: "token" },
+        type: { of: "segment" },
         doc: "The repository's owner in the GitHub producers' lower-case encoding.",
       },
       {
         name: "repo",
         go: "Repo",
-        type: { of: "token" },
+        type: { of: "segment" },
         doc: "The repository's name in the same encoding.",
       },
       {

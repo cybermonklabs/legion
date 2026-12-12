@@ -43,7 +43,7 @@ const (
 	catchupTime
 	catchupText
 	catchupWord
-	catchupToken
+	catchupSegment
 	catchupProject
 	catchupSubject
 	catchupTopic
@@ -429,7 +429,7 @@ func validCatchupText(field catchupField, text string) (string, bool) {
 	case catchupWord:
 		return fmt.Sprintf("one lowercase word of at most %d bytes", field.maxBytes),
 			len(text) <= field.maxBytes && catchupWordPattern.MatchString(text)
-	case catchupToken:
+	case catchupSegment:
 		return "one subject token", native.ValidSubjectToken(text)
 	case catchupProject:
 		return "a project key", catchupProjectKeyPattern.MatchString(text)

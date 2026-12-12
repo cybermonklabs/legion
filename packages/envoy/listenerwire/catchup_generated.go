@@ -1020,7 +1020,7 @@ var catchupShapes = map[string]catchupShape{
 		{json: "session_id", goName: "SessionID", kind: catchupSession, optional: true},
 		{json: "context_id", goName: "ContextID", kind: catchupContext, optional: true},
 		{json: "project", goName: "Project", kind: catchupProject, optional: true},
-		{json: "role", goName: "Role", kind: catchupToken, optional: true},
+		{json: "role", goName: "Role", kind: catchupSegment, optional: true},
 		{json: "since", goName: "Since", kind: catchupTime, optional: true},
 		{json: "stream_id", goName: "StreamID", kind: catchupStreamID, optional: true},
 		{json: "after_seq", goName: "AfterSeq", kind: catchupCount, min: 0, max: 9007199254740991, optional: true},
@@ -1072,8 +1072,8 @@ var catchupShapes = map[string]catchupShape{
 		{json: "named_seq", goName: "NamedSeq", kind: catchupCount, min: 1, max: 9007199254740991, optional: true},
 	}},
 	"CatchupRepositoryAuthorityRecord": {kind: catchupRecord, fields: []catchupField{
-		{json: "owner", goName: "Owner", kind: catchupToken},
-		{json: "repo", goName: "Repo", kind: catchupToken},
+		{json: "owner", goName: "Owner", kind: catchupSegment},
+		{json: "repo", goName: "Repo", kind: catchupSegment},
 		{json: "projects", goName: "Projects", kind: catchupList, item: &catchupField{kind: catchupProject}, minItems: 0, unique: true, sorted: true},
 	}},
 	"CatchupPassProject": {kind: catchupRecordPart, fields: []catchupField{
