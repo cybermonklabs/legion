@@ -623,9 +623,11 @@ jobs:
       - *upload
       - *verdict
 
-  # The five native envoy-go legs, kept native until their port lands.
+  # The five native envoy-go legs, kept native until their port lands. Its display name keeps the
+  # check runs `envoy-go / envoy-go (leg N)`, while dispatch names its job id.
   # why: .github/ci-notes/ci.md#what-the-envoy-go-job-runs
   envoy-go-legs:
+    name: envoy-go
     needs: targets
     if: ${{ github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || inputs.job == 'envoy-go-legs' }}
     permissions:

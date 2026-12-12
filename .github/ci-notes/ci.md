@@ -1358,7 +1358,9 @@ through .github/scripts/go_legs.py ([why legs](#why-envoys-go-tests-run-in-legs)
 Envoy test, the race lane but the document service, the container-backed NATS matrix, the
 integration suite, the timing-sensitive rows and the plain runs the race build cannot make, is a
 Bazel target that a test leg runs where the graph places it. The legs stay native until their port
-to Bazel targets lands. Every admitted call runs all five.
+to Bazel targets lands. Every admitted call runs all five. The job's display name is `envoy-go`, so
+its check runs keep the names `envoy-go / envoy-go (leg N)` that Verification checks read; a
+dispatch names the job by its id, `envoy-go-legs`.
 
 The Bazel targets whose every test these legs, or the document service's race legs, already run
 carry the tag `native-envoy-go`, and `targets` selects none of them on any route, so a test runs
