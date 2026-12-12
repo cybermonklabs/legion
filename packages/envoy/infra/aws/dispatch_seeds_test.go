@@ -131,6 +131,10 @@ func dispatchSeedRows() []seedRow[envoyaws.DispatchArgs] {
 		str("broker.eksClusterEndpoint", func(a *A, v string) { a.Broker.EksClusterEndpoint = pulumi.String(v) }, "https://"+lowerSeed+".internal.example", "https://other-eks.internal.example"),
 		str("broker.eksClusterCaData", func(a *A, v string) { a.Broker.EksClusterCaData = pulumi.String(v) }, testSeed, "other-ca-data"),
 		str("alarmTopicArn", func(a *A, v string) { a.AlarmTopicArn = pulumi.String(v) }, alarmTopicArn+"-"+testSeed, alarmTopicArn+"-other"),
+		{input: "alarmTopicEncryption", selects: true, set: func(a *A, s bool) string {
+			a.AlarmTopicEncryption = pick(s, testSeed, "none")
+			return a.AlarmTopicEncryption
+		}},
 		str("backupSchedule", func(a *A, v string) { a.BackupSchedule = v }, "cron("+testSeed+")", "cron(0 1 * * ? *)"),
 		str("taskSecurityGroupDescription", func(a *A, v string) { a.TaskSecurityGroupDescription = v }, "tasks "+testSeed, "other task group text"),
 		str("backupScheduleBoundaryDescription", func(a *A, v string) { a.BackupScheduleBoundaryDescription = v }, "boundary "+testSeed, "other boundary text"),
@@ -156,7 +160,7 @@ func TestDispatchRefusesASeedInAnyInput(t *testing.T) {
 			clean := row.set(args, false)
 			m, resp, err = constructDispatch(t, name, args)
 			require.NoError(t, err)
-			if !row.orders {
+			if !row.orders && !row.selects {
 				require.True(t, slices.ContainsFunc(carried(m, resp.State), func(s string) bool { return strings.Contains(s, clean) }),
 					"the clean value %q reaches the run", clean)
 			}

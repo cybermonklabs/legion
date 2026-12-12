@@ -120,7 +120,7 @@ func TestLegacyInputsReproduceMain(t *testing.T) {
 					_, children = runNats(t, args)
 				case "listener":
 					args := minimalListenerArgs()
-					args.EcsExec = true
+					args.EcsExec, args.AlarmTopicEncryption = true, "none"
 					if placement == "named" {
 						args.VpcId = pulumi.String("vpc-example")
 						args.SubnetIds = []pulumi.StringInput{pulumi.String("subnet-a"), pulumi.String("subnet-b")}
@@ -142,6 +142,7 @@ func TestLegacyInputsReproduceMain(t *testing.T) {
 						}
 					}
 					args.EcsExec, args.DatabaseTls, args.DatabaseClientImage = true, "require", "postgres:16.11-alpine"
+					args.AlarmTopicEncryption = "none"
 					if placement == "made" {
 						args.DatabaseMasterSecretProtection = "none"
 					}
@@ -150,7 +151,7 @@ func TestLegacyInputsReproduceMain(t *testing.T) {
 					require.NoError(t, err)
 				case "broker":
 					args := minimalBrokerArgs()
-					args.DatabaseClientImage = "postgres:17.11-alpine"
+					args.DatabaseClientImage, args.AlarmTopicEncryption = "postgres:17.11-alpine", "none"
 					var err error
 					children, err = runDefaultBroker(t, args)
 					require.NoError(t, err)

@@ -119,7 +119,11 @@ type DispatchArgs struct {
 	SignIn                *DispatchSignInArgs `pulumi:"signIn,optional"`
 	Broker                *DispatchBrokerArgs `pulumi:"broker,optional"`
 	AlarmTopicArn         pulumi.StringInput  `pulumi:"alarmTopicArn,optional"`
-	BackupSchedule        string              `pulumi:"backupSchedule,optional"` // unset: cron(0 0 * * ? *)
+	// AlarmTopicEncryption is how the topic the component makes is encrypted: key (unset) under
+	// <N>-alarms-key, which the component makes and lets CloudWatch alarms of the account publish
+	// under; none keeps it unencrypted. Refused beside alarmTopicArn.
+	AlarmTopicEncryption string `pulumi:"alarmTopicEncryption,optional"`
+	BackupSchedule       string `pulumi:"backupSchedule,optional"` // unset: cron(0 0 * * ? *)
 	// The description of the backup schedule's boundary policy; unset, a Legion sentence. IAM
 	// replaces a policy whose description changes, so an adopted deployment passes its own.
 	BackupScheduleBoundaryDescription string `pulumi:"backupScheduleBoundaryDescription,optional"`
@@ -306,6 +310,9 @@ func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) 
 	}
 	if args.ExistingDatabaseServer != nil && args.DatabaseMasterSecretProtection != "" {
 		return dispatchSettings{}, core.InputErrorf("databaseMasterSecretProtection", "databaseMasterSecretProtection applies only to a database the component makes")
+	}
+	if err := checkAlarmTopicEncryption(args.AlarmTopicEncryption, args.AlarmTopicArn != nil); err != nil {
+		return dispatchSettings{}, err
 	}
 	if !dispatchImageShape.MatchString(args.Image) {
 		return dispatchSettings{}, core.InputErrorf("image", "image %q is not an image by digest, <repository>@sha256:<64 hex>: a tag can move under a running Dispatch", args.Image)

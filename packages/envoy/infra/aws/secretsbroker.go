@@ -146,8 +146,12 @@ type SecretsBrokerArgs struct {
 	SignInDomain          string             `pulumi:"signInDomain,optional"`
 	SignInIssuer          string             `pulumi:"signInIssuer,optional"`
 
-	AlarmTopicArn  pulumi.StringInput `pulumi:"alarmTopicArn,optional"`
-	BackupSchedule string             `pulumi:"backupSchedule,optional"` // unset: cron(30 0 * * ? *)
+	AlarmTopicArn pulumi.StringInput `pulumi:"alarmTopicArn,optional"`
+	// AlarmTopicEncryption is how the topic the component makes is encrypted: key (unset) under
+	// <N>-alarms-key, which the component makes and lets CloudWatch alarms of the account publish
+	// under; none keeps it unencrypted. Refused beside alarmTopicArn.
+	AlarmTopicEncryption string `pulumi:"alarmTopicEncryption,optional"`
+	BackupSchedule       string `pulumi:"backupSchedule,optional"` // unset: cron(30 0 * * ? *)
 }
 
 // SecretsBrokerAccessTagArgs is the session tag a key user's role must carry.
@@ -271,6 +275,9 @@ func resolveSecretsBroker(name string, args *SecretsBrokerArgs) (brokerSettings,
 	}
 	if !dispatchImageShape.MatchString(args.Image) {
 		return fail("image", "image %q is not an image by digest, <repository>@sha256:<64 hex>: a tag can move under a running broker", args.Image)
+	}
+	if err := checkAlarmTopicEncryption(args.AlarmTopicEncryption, args.AlarmTopicArn != nil); err != nil {
+		return brokerSettings{}, err
 	}
 	switch {
 	case args.CertificateArn == nil && args.Tailnet == nil:

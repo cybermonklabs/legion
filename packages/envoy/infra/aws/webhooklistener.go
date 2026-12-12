@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 
+	awssdk "github.com/pulumi/pulumi-aws/sdk/v7/go/aws"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/cloudwatch"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/ecs"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/servicediscovery"
@@ -93,10 +94,14 @@ type WebhookListenerArgs struct {
 	SenderMessagesPerMinute *int `pulumi:"senderMessagesPerMinute,optional"`
 	SenderMessageBurst      *int `pulumi:"senderMessageBurst,optional"`
 
-	AlarmTopicArn   pulumi.StringInput `pulumi:"alarmTopicArn,optional"`   // the SNS topic the alarms page and clear on; unset: <N>-alarms
-	BaseTags        map[string]string  `pulumi:"baseTags,optional"`        // the component adds `service`
-	MetricNamespace string             `pulumi:"metricNamespace,optional"` // unset: Envoy/<N>
-	NatsServiceArn  pulumi.StringInput `pulumi:"natsServiceArn,optional"`  // NatsService's serviceArn; orders this service after it
+	AlarmTopicArn pulumi.StringInput `pulumi:"alarmTopicArn,optional"` // the SNS topic the alarms page and clear on; unset: <N>-alarms
+	// AlarmTopicEncryption is how the topic the component makes is encrypted: key (unset) under
+	// <N>-alarms-key, which the component makes and lets CloudWatch alarms of the account publish
+	// under; none keeps it unencrypted. Refused beside alarmTopicArn.
+	AlarmTopicEncryption string             `pulumi:"alarmTopicEncryption,optional"`
+	BaseTags             map[string]string  `pulumi:"baseTags,optional"`        // the component adds `service`
+	MetricNamespace      string             `pulumi:"metricNamespace,optional"` // unset: Envoy/<N>
+	NatsServiceArn       pulumi.StringInput `pulumi:"natsServiceArn,optional"`  // NatsService's serviceArn; orders this service after it
 	// Each child takes over the root-level resource of its own name and type:
 	// pulumi.Alias{NoParent: true}.
 	Adopt bool `pulumi:"adopt,optional"`
@@ -404,8 +409,17 @@ func NewWebhookListener(ctx *pulumi.Context, name string, args *WebhookListenerA
 	var alarmTopic pulumi.StringOutput
 	if args.AlarmTopicArn != nil {
 		alarmTopic = args.AlarmTopicArn.ToStringOutput()
-	} else if alarmTopic, err = newAlarmTopic(ctx, name, tags, child); err != nil {
-		return nil, err
+	} else {
+		// The listener has no deletionProtection and no administrators input: its topic's key is
+		// protected and kept on removal, administered by the identity that applies.
+		topic := alarmTopicSettings{name: name, encryption: args.AlarmTopicEncryption, tags: tags, protect: true, retain: true,
+			deletionWindow: keyDeletionWindow(false)}
+		if topic.encryption != "none" {
+			topic.ids = callerIDs(awssdk.GetCallerIdentityOutput(ctx, awssdk.GetCallerIdentityOutputArgs{}, invoke), region, nil)
+		}
+		if alarmTopic, err = newAlarmTopic(ctx, topic, child); err != nil {
+			return nil, err
+		}
 	}
 	for _, signal := range rendering.ListenerLogSignals {
 		for _, filter := range signal.MetricFilters(name, s.metricNamespace) {
@@ -500,6 +514,9 @@ func (args *WebhookListenerArgs) validate() error {
 	// on, so the component takes no default and refuses a list never given.
 	if args.Webhooks == nil {
 		return core.InputErrorf("webhooks", "webhooks is required: give [] for a listener with no webhook")
+	}
+	if err := checkAlarmTopicEncryption(args.AlarmTopicEncryption, args.AlarmTopicArn != nil); err != nil {
+		return err
 	}
 	arns := args.webhookSecretArns()
 	inputs := make([]rendering.OwnedInput, len(rendering.Webhooks))

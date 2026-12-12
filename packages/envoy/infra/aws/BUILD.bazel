@@ -88,6 +88,7 @@ go_test(
         "secretsbroker_oracle_test.go",
         "seeds_test.go",
         "taskparts_test.go",
+        "topic_test.go",
         "webhooklistener_defaults_test.go",
         "webhooklistener_test.go",
     ],

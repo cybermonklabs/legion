@@ -69,7 +69,8 @@ func (b *dispatchBuild) keptPolicies() pulumi.ResourceOption {
 // build registers every child, in the order each needs the ones before it.
 func (b *dispatchBuild) build() error {
 	b.region = resolveRegion(b.ctx, "", b.invoke)
-	b.account = awssdk.GetCallerIdentityOutput(b.ctx, awssdk.GetCallerIdentityOutputArgs{}, b.invoke).AccountId()
+	caller := awssdk.GetCallerIdentityOutput(b.ctx, awssdk.GetCallerIdentityOutputArgs{}, b.invoke)
+	b.account = caller.AccountId()
 	var err error
 	if b.args.SubnetIds != nil {
 		b.vpcId, b.subnetIds = b.args.VpcId.ToStringOutput(), b.args.SubnetIds.ToStringArrayOutput()
@@ -87,7 +88,11 @@ func (b *dispatchBuild) build() error {
 	}
 	if b.args.AlarmTopicArn != nil {
 		b.alarmTopic = b.args.AlarmTopicArn.ToStringOutput()
-	} else if b.alarmTopic, err = newAlarmTopic(b.ctx, b.s.name, b.tags(""), b.child); err != nil {
+	} else if b.alarmTopic, err = newAlarmTopic(b.ctx, alarmTopicSettings{
+		name: b.s.name, encryption: b.args.AlarmTopicEncryption, tags: b.tags(""),
+		ids:     callerIDs(caller, b.region, b.secretAdministrators()),
+		protect: b.s.protect, retain: !b.s.disposable, deletionWindow: keyDeletionWindow(b.s.disposable),
+	}, b.child); err != nil {
 		return err
 	}
 	if err := b.newRoles(); err != nil {

@@ -59,13 +59,7 @@ func callerAdministrators(account, arn string) []string {
 func (b *brokerBuild) resolveIDs() {
 	caller := awssdk.GetCallerIdentityOutput(b.ctx, awssdk.GetCallerIdentityOutputArgs{}, b.invoke)
 	b.account = caller.AccountId()
-	b.ids = pulumi.All(caller.AccountId(), caller.Arn(), b.region).ApplyT(func(v []any) brokerIDs {
-		id := brokerIDs{account: v[0].(string), region: v[2].(string), admins: b.args.Administrators}
-		if len(id.admins) == 0 {
-			id.admins = callerAdministrators(id.account, v[1].(string))
-		}
-		return id
-	}).(pulumi.AnyOutput)
+	b.ids = callerIDs(caller, b.region, b.args.Administrators)
 }
 
 // policy is document rendered from the broker's ids and the values of others.

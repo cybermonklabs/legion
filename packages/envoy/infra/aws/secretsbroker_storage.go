@@ -72,10 +72,7 @@ func (b *brokerBuild) newKeys() error {
 	s := b.s
 	protect := pulumi.Protect(s.protect)
 	keep := pulumi.RetainOnDelete(!s.disposable)
-	window := 30
-	if s.disposable {
-		window = 7
-	}
+	window := keyDeletionWindow(s.disposable)
 	var err error
 	b.key, err = kms.NewKey(b.ctx, s.logical("kms-key"), &kms.KeyArgs{
 		Description:          pulumi.String(s.environment + " agent secrets; decrypted via Secrets Manager for the broker roles; administrators hold kms:*"),
