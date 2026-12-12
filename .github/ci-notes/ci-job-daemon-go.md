@@ -108,9 +108,9 @@ The rules the legs keep under Bazel:
   the flags are the unit's and no leg's own.
 - **ci-ok reads the legs through the caller.** It needs `.github/workflows/ci.yaml#daemon-go`,
   whose result GitHub makes out of every job of this file, legs included.
-  The producers run independently; only the stable memory-guard case proof waits for the plain legs
-  ([ci.md](ci.md#the-stable-proof-names-and-what-each-one-covers)).
-  It judges the selected legs' artifacts and every case its declaration in
+  The producers run independently; only the stable memory-guard and workflow-regression case proofs
+  wait for the plain legs ([ci.md](ci.md#the-stable-proof-names-and-what-each-one-covers)).
+  Each judges the selected legs' artifacts and every case its declaration in
   `.github/ci/stable-proofs.json` requires, without running tests again, and refuses a producer
   matrix whose result is not success.
   Each producer leg ends with the ci-ok report, so a leg that fails while its merge group is at
@@ -118,7 +118,7 @@ The rules the legs keep under Bazel:
   A leg whose runner is lost never reaches that step, and a leg that fails while its group is
   behind the front posts nothing; in both cases ci.yaml's ci-ok job carries the failing verdict
   at the end of the run.
-  The stable proof has no report step of its own, matching the component-input proof's convention.
+  The stable proofs have no report step of their own, matching the component-input proof's convention.
 
 What it costs:
 
