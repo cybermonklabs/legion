@@ -92,12 +92,13 @@ var (
 	// the daemon alone counts. The read logs the project and the reason (budgetLine).
 	ErrSnapshotBudget = errors.New(contracts.LegionStateSnapshotBudget + ": the daemon's snapshots took their stream budget")
 	// ErrSnapshotPartOutOfOrder is a part that came where another was due: a body part before part
-	// 0, or a body part whose number is not the next one, so a part is missing or out of order. It
+	// 0, or a body part whose number is past the next one, so a part is missing or out of order. It
 	// names the part that came and the part due.
 	ErrSnapshotPartOutOfOrder = errors.New("a snapshot part came out of its order")
-	// ErrSnapshotSecondAnswer is a part of a second answer to one request: a second part 0, a part
-	// of another run or store than the answer's first message, or a body part that names another
-	// body than the parts before it. It names the part.
+	// ErrSnapshotSecondAnswer is a part of a second answer to one request: a part of another run or
+	// store than the answer's first message, part 0 among them, or a body part that names another
+	// body than the parts before it. It names the part. A part of the answer delivered a second
+	// time is none (snapshotWait.take).
 	ErrSnapshotSecondAnswer = errors.New("a part of a second answer to the snapshot request came")
 	// ErrSnapshotUndecodable is an answer whose message, gzip or body does not decode.
 	ErrSnapshotUndecodable = errors.New("the snapshot does not decode")
@@ -242,10 +243,19 @@ func newSnapshotWait(project string) *snapshotWait {
 // The answer's first message, whatever it is, ends the wait for an answer (answered). Part 0
 // accepts the request, and the body parts are then due in order from part 1; an error, first or
 // after part 0, ends the answer with it. A message of another project, one that does not decode,
-// a body part out of its order, a part of a second answer and a body past ResponseLimit each end
+// a body part past the one due, a part of a second answer and a body past ResponseLimit each end
 // the answer as a failed read, named; the answer's last body part ends it whole. The first body
 // part's length is refused past ResponseLimit before any piece is taken, and the pieces taken are
 // held under ResponseLimit of gzip.
+//
+// A part of the answer can reach w a second time while the answer is open: JetStream delivers a
+// message at least once, and where NATS refuses deliverPart's acknowledgement the message goes
+// back to the stream and comes again at once (delivery's acknowledge). Such a repeated part is a
+// part 0 of the answer's own run and store after its part 0, or a body part that names the
+// answer's body (snapshotHead) and a number below the one due (takeBody). w takes it, and nothing
+// changes: the part it repeats was taken already, and to end the answer for it would fail a good
+// read for a message that was its own. A part 0 or a body part that differs, of another run or
+// store, of another body or numbered past the one due, ends the answer as above.
 func (w *snapshotWait) take(message snapshotMessage, undecodable error) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -279,7 +289,7 @@ func (w *snapshotWait) take(message snapshotMessage, undecodable error) bool {
 	case part.Error != "":
 		w.end(answeredWith(part.Error))
 	case *part.Part == 0:
-		w.end(fmt.Errorf("%w: %w: a second part 0 came", ErrUnavailable, ErrSnapshotSecondAnswer))
+		// The answer's part 0 delivered again: it is taken, and nothing changes.
 	default:
 		w.takeBody(message)
 	}
@@ -289,7 +299,9 @@ func (w *snapshotWait) take(message snapshotMessage, undecodable error) bool {
 // takeBody takes a body part of the answer, after part 0: the first one's head, refused where its
 // body is over ResponseLimit (the head kept all the same, for the length the read records), and
 // then each part whose head is the first one's and whose number is the next one, its piece of gzip
-// decoded and kept, until the last part ends the answer whole. Runs under w.mu.
+// decoded and kept, until the last part ends the answer whole. A part whose head is the first
+// one's and whose number is below the next one is a part taken already that the stream delivered
+// again (take): it is taken, and nothing changes. Runs under w.mu.
 func (w *snapshotWait) takeBody(message snapshotMessage) {
 	part := message.Snapshot
 	head := snapshotHead{parts: part.Parts, bytes: part.Bytes, seq: part.Seq, at: message.At}
@@ -303,6 +315,9 @@ func (w *snapshotWait) takeBody(message snapshotMessage) {
 	case head != *w.head:
 		w.end(fmt.Errorf("%w: %w: %s names a body of %d bytes at sequence %d written at %s, and the parts before it one of %d bytes at sequence %d in %d parts written at %s",
 			ErrUnavailable, ErrSnapshotSecondAnswer, part, part.Bytes, part.Seq, message.At, w.head.bytes, w.head.seq, w.head.parts, w.head.at))
+		return
+	case *part.Part < w.next:
+		// A part taken already, delivered again (take): nothing changes.
 		return
 	}
 	if *part.Part != w.next {
@@ -355,13 +370,24 @@ func (w *snapshotWait) end(failure error) {
 	close(w.ended)
 }
 
+// snapshotBufferRatio is how many bytes the decompression's buffer of an answer starts with, at
+// the most, for each byte of gzip the answer carried (snapshotWait.state).
+const snapshotBufferRatio = 8
+
 // state is the state w's answer carries, once it has ended, and the size the read records of it
 // (wholeRead.bytes): its failure, with the body length its first body part named where one came,
 // or its pieces joined and decompressed, refused past ResponseLimit as an HTTP read refuses an
 // answer over it, checked against the body length its parts name, and decoded as Client.State
 // decodes an HTTP read's body, loosely, so the judging after it is an HTTP read's
-// (wholeRead.judge). The decompression's buffer starts at that length, so a body as long as its
-// parts name is read without growing it.
+// (wholeRead.judge).
+//
+// The decompression's buffer starts at that body length or at snapshotBufferRatio bytes for each
+// byte of gzip the answer carried, whichever is less, and grows as the body is read, under the
+// same ResponseLimit+1. The length is the publisher's word, not a fact, until the body is read:
+// any user that may publish on a state lane can name ResponseLimit over a gzip of a few bytes, and
+// a buffer started at the length alone would allocate ResponseLimit for each such read in flight.
+// A body as long as its parts name is read without growing the buffer where it is no more than
+// snapshotBufferRatio times its gzip.
 func (w *snapshotWait) state(read *wholeRead) (State, error) {
 	w.mu.Lock()
 	failure, compressed, head := w.failure, w.gzip, w.head
@@ -377,7 +403,7 @@ func (w *snapshotWait) state(read *wholeRead) (State, error) {
 	if err != nil {
 		return State{}, fmt.Errorf("%w: %w: its parts joined are no gzip: %v", ErrUnavailable, ErrSnapshotUndecodable, err)
 	}
-	buffer := bytes.NewBuffer(make([]byte, 0, int(head.bytes)+bytes.MinRead))
+	buffer := bytes.NewBuffer(make([]byte, 0, int(min(head.bytes, snapshotBufferRatio*int64(len(compressed))))+bytes.MinRead))
 	_, err = buffer.ReadFrom(io.LimitReader(reader, ResponseLimit+1))
 	body := buffer.Bytes()
 	read.bytes = int64(len(body))

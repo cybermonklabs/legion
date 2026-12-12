@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -194,15 +195,18 @@ func bodyMessages(request snapshotRequestSeen, run string, pieces []string, size
 // server's own answers: a whole read of each row's project (fetchWhole) publishes its request on
 // Dispatch's lane, the rig's responder answers as the row's daemon, and the parts reach the read
 // through the intake's durable. A read takes the state from a whole answer in one part or in
-// several; a body past ResponseLimit, by its length or by what it decompresses to, a missing part,
-// parts out of their order, parts of a second answer, an error (busy, budget, or a reason) and a
-// snapshot of another project are each a failed read that names why, and none reads the address;
-// with no part 0 within the accept bound the read reads the address where the project names one,
-// in one HTTP read after that bound, and fails naming that no daemon accepted otherwise; part 0 and
-// then no last part within the transfer bound is a failed read naming the part due, with no
-// address read; and a part that comes once its read has ended is acknowledged and logged once for
-// its project. Each request is an Envoy envelope of source dispatch whose event id and message id
-// are the request's id. Every part is acknowledged by the end.
+// several, and from one whose part 0 or a body part comes a second time, as JetStream may deliver
+// it, right after itself or after later parts, with no late part logged; a body past
+// ResponseLimit, by its length or by what it decompresses to, a missing part, parts out of their
+// order, parts of a second answer (of another run, or an earlier part of another body), an error
+// (busy, budget, or a reason) and a snapshot of another project are each a failed read that names
+// why, and none reads the address; with no part 0 within the accept bound the read reads the
+// address where the project names one, in one HTTP read after that bound, and fails naming that no
+// daemon accepted otherwise; part 0 and then no last part within the transfer bound is a failed
+// read naming the part due, with no address read; and a part that comes once its read has ended is
+// acknowledged and logged once for its project. Each request is an Envoy envelope of source
+// dispatch whose event id and message id are the request's id. Every part is acknowledged by the
+// end.
 func TestTheSnapshotWireTable(t *testing.T) {
 	t.Parallel()
 	const long, short = 20 * time.Second, 300 * time.Millisecond
@@ -218,6 +222,36 @@ func TestTheSnapshotWireTable(t *testing.T) {
 	twicePieces := gzipPieces(t, strings.NewReader(twiceBody), 2)
 	anotherBody := daemonState("ANOTHER", 30, planning("ANOTHER"))
 	anotherPieces := gzipPieces(t, strings.NewReader(anotherBody), 1)
+	otherBody := state("WIREOTHERBODY")
+	otherBodyPieces := gzipPieces(t, strings.NewReader(otherBody), 3)
+	// again is the rig's whole answer of project's state at 30, part 0 and three body parts,
+	// published in the order order numbers them, 0 for part 0 and n for body part n: a number
+	// named twice is one part the stream delivers a second time, with the same payload.
+	again := func(project string, order ...int) snapshotAnswer {
+		body := state(project)
+		pieces := gzipPieces(t, strings.NewReader(body), 3)
+		return func(request snapshotRequestSeen) []map[string]any {
+			parts := append([]map[string]any{partZero(request, rigRun)}, bodyMessages(request, rigRun, pieces, len(body), 30)...)
+			messages := make([]map[string]any, 0, len(order))
+			for _, number := range order {
+				messages = append(messages, parts[number])
+			}
+			return messages
+		}
+	}
+	// whole checks a good read of project's whole state at the snapshot's 30 that logged no part
+	// of project as late: the read took each part that came a second time.
+	whole := func(project string) func(t *testing.T, read *wholeRead) {
+		return func(t *testing.T, read *wholeRead) {
+			if read.stateSeq == nil || *read.stateSeq != 30 || read.bytes != int64(len(state(project))) || !read.observed {
+				t.Errorf("%s: the read is at %s with %d bytes (observed %t), want the snapshot's 30 and its %d bytes",
+					project, orNone(read.stateSeq), read.bytes, read.observed, len(state(project)))
+			}
+			if late := slices.DeleteFunc(rig.logRecords(latePartLine), func(line map[string]any) bool { return line["project"] != project }); len(late) != 0 {
+				t.Errorf("%s: the parts of its answer logged as late %v, want none: the read takes a part that comes a second time", project, late)
+			}
+		}
+	}
 	type row struct {
 		name, project string
 		address       bool
@@ -245,6 +279,14 @@ func TestTheSnapshotWireTable(t *testing.T) {
 					t.Errorf("many parts: the read is at %s, want the snapshot's 30", orNone(read.stateSeq))
 				}
 			}},
+		{name: "part 0 delivered twice", project: "WIREZEROTWICE", address: true, answer: again("WIREZEROTWICE", 0, 0, 1, 2, 3),
+			transport: transportSnapshot, check: whole("WIREZEROTWICE")},
+		{name: "a body part delivered twice in a row", project: "WIREPARTTWICE", address: true, answer: again("WIREPARTTWICE", 0, 1, 1, 2, 3),
+			transport: transportSnapshot, check: whole("WIREPARTTWICE")},
+		{name: "an earlier body part delivered again after a later one", project: "WIREPARTAGAIN", address: true,
+			answer: again("WIREPARTAGAIN", 0, 1, 2, 1, 3), transport: transportSnapshot, check: whole("WIREPARTAGAIN")},
+		{name: "part 0 delivered again after body parts", project: "WIREZEROAGAIN", address: true, answer: again("WIREZEROAGAIN", 0, 1, 2, 0, 3),
+			transport: transportSnapshot, check: whole("WIREZEROAGAIN")},
 		{name: "bytes past ResponseLimit", project: "WIRELARGE", address: true, answer: partsAnswer(t, state("WIRELARGE"), 30, 2, ResponseLimit+1, 1, 2),
 			fails: []error{ErrUnavailable, ErrResponseTooLarge}, transport: transportSnapshot,
 			check: func(t *testing.T, read *wholeRead) {
@@ -270,6 +312,12 @@ func TestTheSnapshotWireTable(t *testing.T) {
 			answer: func(request snapshotRequestSeen) []map[string]any {
 				first, second := bodyMessages(request, rigRun, twicePieces, len(twiceBody), 30), bodyMessages(request, otherRun, twicePieces, len(twiceBody), 30)
 				return []map[string]any{partZero(request, rigRun), partZero(request, otherRun), first[0], second[0], first[1], second[1]}
+			},
+			fails: []error{ErrUnavailable, ErrSnapshotSecondAnswer}, transport: transportSnapshot},
+		{name: "an earlier body part of another body", project: "WIREOTHERBODY", address: true,
+			answer: func(request snapshotRequestSeen) []map[string]any {
+				first, other := bodyMessages(request, rigRun, otherBodyPieces, len(otherBody), 30), bodyMessages(request, rigRun, otherBodyPieces, len(otherBody), 31)
+				return []map[string]any{partZero(request, rigRun), first[0], first[1], other[0], first[2]}
 			},
 			fails: []error{ErrUnavailable, ErrSnapshotSecondAnswer}, transport: transportSnapshot},
 		{name: "an error", project: "WIREERROR", address: true,
@@ -369,6 +417,56 @@ func TestTheSnapshotWireTable(t *testing.T) {
 		}
 	}
 	rig.settled()
+}
+
+// TestABodyLengthItsGzipDoesNotCarryIsNotAllocated: the body length an answer's first body part
+// names is the publisher's word, and any user that may publish on a state lane can name
+// ResponseLimit over a gzip of a few bytes. A read takes an answer whose part 0 accepts and whose
+// one body part names a body of ResponseLimit bytes and carries the gzip of the 2 bytes `{}`, a
+// state document that decodes. The read's state (snapshotWait.state) is then a failed read,
+// undecodable, that records the 2 bytes the gzip decompressed to: the body is not as long as its
+// part names. And the call allocates less than 4 MiB.
+//
+// A decompression buffer started at the length the part names allocates ResponseLimit, 64 MiB,
+// for each such read, and 512 MiB with stateMaxReads of them in flight.
+func TestABodyLengthItsGzipDoesNotCarryIsNotAllocated(t *testing.T) {
+	// Not parallel: it measures the process's allocations (runtime.ReadMemStats, TotalAlloc), which a parallel test's would add to.
+	const body, most = `{}`, 4 << 20
+	request := snapshotRequestSeen{project: "INFRA", id: uuid.NewString()}
+	wait := newSnapshotWait(request.project)
+	pieces := gzipPieces(t, strings.NewReader(body), 1)
+	for _, message := range append([]map[string]any{partZero(request, rigRun)}, bodyMessages(request, rigRun, pieces, ResponseLimit, 30)...) {
+		payload, err := json.Marshal(message)
+		if err != nil {
+			t.Fatalf("encode the snapshot message: %v", err)
+		}
+		decoded, err := decodeSnapshotMessage(&contracts.Envelope{Payload: string(payload)}, nil)
+		if err != nil {
+			t.Fatalf("control: the snapshot message %s does not decode: %v", payload, err)
+		}
+		if !wait.take(decoded, nil) {
+			t.Fatalf("control: the read did not take %s", decoded.Snapshot)
+		}
+	}
+	select {
+	case <-wait.ended:
+	default:
+		t.Fatal("control: the answer's one body part did not end it")
+	}
+
+	read := &wholeRead{}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	_, err := wait.state(read)
+	runtime.ReadMemStats(&after)
+	if !errors.Is(err, ErrUnavailable) || !errors.Is(err, ErrSnapshotUndecodable) || read.bytes != int64(len(body)) {
+		t.Errorf("the read failed with %v and records %d bytes, want an undecodable answer that records the %d bytes its gzip decompressed to",
+			err, read.bytes, len(body))
+	}
+	if allocated := after.TotalAlloc - before.TotalAlloc; allocated >= most {
+		t.Errorf("the read's state allocated %d bytes for an answer whose %d characters of gzip in base64 name a body of %d bytes, want less than %d",
+			allocated, len(pieces[0]), ResponseLimit, most)
+	}
 }
 
 // TestASnapshotPartIsKeyedApartFromItsProject: a snapshot read waits on its project's runner, and
