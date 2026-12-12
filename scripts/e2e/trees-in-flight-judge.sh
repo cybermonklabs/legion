@@ -4,10 +4,11 @@
 #   trees-in-flight-judge.sh --revision R --from S --to E [--consumers NAME,NAME,...]
 # It refuses a line with a missing field or a field of the wrong type, a line of another revision,
 # a line whose minute ends at or before S (the minute the daemon booted in, which starts before S,
-# is allowed) or starts at or after E, and a line that lacks any consumer: those --consumers names,
-# else every consumer any line names. It passes a day of at least 1,380 distinct minutes in which
-# every prefixLagSeconds is at most 300, every exclusive wait at most 5 s, and some peak is 2 or
-# more. An empty log is UNKNOWN. It prints one verdict line and exits 0 for PASS, 1 otherwise.
+# is allowed) or starts at or after E, and a line that lacks a consumer: each of the --consumers
+# names, else a name ending in -dispatch, -github and -wake. It passes a day of at least 1,380
+# distinct minutes in which every prefixLagSeconds is at most 300, every exclusive wait at most 5 s,
+# and some peak is 2 or more. An empty log is UNKNOWN. It prints one verdict line and exits 0 for
+# PASS, 1 otherwise.
 set -euo pipefail
 revision= from= to= consumers=
 while [ "$#" -gt 0 ]; do
@@ -43,12 +44,15 @@ result=$(jq -sr --arg revision "$revision" --argjson from_s "$from_s" --argjson 
   elif length != 1 or (.[0] | type != "array") then "FAIL: input must be one JSON array"
   elif .[0] | length == 0 then "UNKNOWN: no minute lines"
   else [.[0][].jsonPayload] |
-    (if $consumers == "" then [.[].consumers? | objects | keys[]] | unique else $consumers | split(",") end) as $names |
+    # The first consumer a line lacks: a --consumers name, else the -dispatch, -github or -wake one.
+    def lacking: .consumers as $c | if $consumers == "" then
+        ["dispatch", "github", "wake"] | map(select(. as $k | $c | keys | any(endswith("-" + $k)) | not) | "the \(.) consumer") | first
+      else $consumers | split(",") | map(select($c[.] == null)) | first end;
     if any(.[]; valid | not) then "FAIL: missing or invalid minute-line field"
     elif any(.[]; .revision != $revision) then "FAIL: wrong revision"
     elif any(.[]; outside) then "FAIL: minute outside range"
-    elif ([.[] | .consumers as $c | $names[] | select($c[.] == null)] | first) as $lacking | $lacking != null
-      then "FAIL: a minute line lacks consumer \([.[] | .consumers as $c | $names[] | select($c[.] == null)] | first)"
+    elif ([.[] | lacking | select(. != null)] | first) as $lacking | $lacking != null
+      then "FAIL: a minute line lacks \([.[] | lacking | select(. != null)] | first)"
     elif ([.[].minute] | unique | length) < 1380 then "FAIL: fewer than 1380 distinct minutes"
     elif any(.[]; any(.consumers[]; .prefixLagSeconds > 300)) then "FAIL: prefix lag exceeds 300 seconds"
     elif any(.[]; .exclusiveWaitMaxSeconds > 5 or .exclusiveWaitingOldestSeconds > 5) then "FAIL: exclusive wait exceeds 5 seconds"

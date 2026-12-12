@@ -1251,6 +1251,11 @@ func TestAdmissionPassLoadHotTree(t *testing.T) {
 		start := time.Now()
 		report.BurstStart = start.Add(5 * time.Minute)
 		report.BurstEnd = report.BurstStart.Add(time.Minute)
+		// The burst's start, for a control's scratch commit to gate its hold on
+		// (loadBurstStartDaemonEnv): written before the burst begins.
+		if err := os.WriteFile(r.loadBurstStartFile(), []byte(report.BurstStart.UTC().Format(time.RFC3339Nano)+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
 		r.observer = &loadEventObserver{}
 		ctx, cancel := context.WithCancel(t.Context())
 		observed := make(chan struct{})

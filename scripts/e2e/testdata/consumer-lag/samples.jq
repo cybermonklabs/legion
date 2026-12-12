@@ -1,7 +1,8 @@
-# One sample of scripts/e2e/consumer-lag-sample.sh, 30 s into minute $i of 2026-01-01 (UTC): the
-# daemon booted at the day's start, its third boot, and its three consumers are caught up.
+# One sample of scripts/e2e/consumer-lag-sample.sh, 30 s into minute $i of 2026-01-01 (UTC): project
+# ACME's daemon booted at the day's start, its third boot, and its three consumers are caught up.
 def sample($i): {
   at: (1767225600 + $i * 60 + 30 | strftime("%Y-%m-%dT%H:%M:%SZ")),
+  project: "ACME",
   startedAt: "2026-01-01T00:00:00Z",
   boots: 3,
   consumers: [

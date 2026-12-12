@@ -132,12 +132,17 @@ const loadProject = "ACME"
 
 // The variables the rig's builds of `legion` read the two sleeps from, Y inside each live records
 // read (the patch's record.liveIssuesSleep) and X inside each pass's read (admit.passReadSleep),
-// and the turn patch its threshold (intake.turnHolderLong).
+// the turn patch its threshold (intake.turnHolderLong), and a hot-tree control's scratch commit
+// the file c-hot-tree writes its burst's start to, RFC 3339 (loadBurstStartFile), once it is known.
 const (
 	loadLiveIssuesSleepDaemonEnv = "LEGION_RIG_LIVE_ISSUES_SLEEP"
 	loadPassReadSleepDaemonEnv   = "LEGION_RIG_PASS_READ_SLEEP"
 	loadTurnHoldLongDaemonEnv    = "LEGION_RIG_TURN_HOLD_LONG"
+	loadBurstStartDaemonEnv      = "LEGION_RIG_BURST_START_FILE"
 )
+
+// loadBurstStartFile is where c-hot-tree writes its burst's start, beside the run's daemon.log.
+func (r *loadRig) loadBurstStartFile() string { return filepath.Join(r.in.out, "burst-start") }
 
 // loadPoolConns is the daemon's pool size, INFRA's: its deployment builds its DSN with
 // pool_max_conns=32, where pgxpool's default is the machine's CPU count.
@@ -1234,7 +1239,7 @@ github_apps:
 	}
 	r.env = append(archivedDaemonEnv(r.home, r.in.legion, wrapper, proxy, ca),
 		loadLiveIssuesSleepDaemonEnv+"="+r.in.liveIssuesSleep.String(), loadPassReadSleepDaemonEnv+"="+r.in.passReadSleep.String(),
-		loadTurnHoldLongDaemonEnv+"="+r.in.turnHoldLong.String())
+		loadTurnHoldLongDaemonEnv+"="+r.in.turnHoldLong.String(), loadBurstStartDaemonEnv+"="+r.loadBurstStartFile())
 	r.logPath = filepath.Join(r.in.out, "daemon.log")
 	t.Cleanup(func() {
 		cleanup := exec.Command("tmux", "-L", "legion-"+strings.ToLower(loadProject), "kill-server")

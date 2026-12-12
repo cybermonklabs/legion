@@ -1,29 +1,30 @@
 #!/usr/bin/env bash
 # Judges a day of scripts/e2e/consumer-lag-sample.sh's samples of the daemon's durable consumers,
 # one JSON object a line on stdin (INFRA-9065's c-production check, reading 4):
-#   consumer-lag-judge.sh --from S --to E --started T [--consumers NAME,NAME,NAME]
+#   consumer-lag-judge.sh --project P --from S --to E --started T
 # T is the daemon.startedAt of the first sample at or after S; it refuses a T before S. Of the
-# samples in [S, E), every readable one must be of that boot (its startedAt and boots) and name the
-# Dispatch, GitHub and wake consumers: those --consumers names, else a name ending in -dispatch,
-# -github and -wake. A sample the sampler could not read, or in which a consumer reads unavailable
-# or has a null oldestAgeSeconds while waiting is above 0, does not count. At every counted sample
-# each consumer's oldestAgeSeconds is at most 300, and the counted samples cover at least 1,380
-# distinct minutes; stalled is not judged. An empty input is UNKNOWN. It prints one verdict line and
-# exits 0 for PASS, 1 otherwise.
+# samples in [S, E), every readable one must be of project P, of that boot (its startedAt and boots),
+# and name P's Dispatch, GitHub and wake consumers, legion-go-<P>-dispatch, -github and -wake. In
+# every readable sample, each consumer entry the daemon read (not unavailable, and an age where
+# messages wait) must have an oldestAgeSeconds of at most 300. A sample the sampler could not read,
+# or in which a consumer reads unavailable or has a null oldestAgeSeconds while waiting is above 0,
+# does not count toward coverage: the counted samples must cover at least 1,380 distinct minutes.
+# stalled is not judged. An empty input is UNKNOWN. It prints one verdict line and exits 0 for PASS,
+# 1 otherwise.
 set -euo pipefail
-from= to= started= consumers=
+project= from= to= started=
 while [ "$#" -gt 0 ]; do
   [ "$#" -ge 2 ] || { echo 'FAIL: option requires a value' >&2; exit 2; }
   case "$1" in
+    --project) project=$2 ;;
     --from) from=$2 ;;
     --to) to=$2 ;;
     --started) started=$2 ;;
-    --consumers) consumers=$2 ;;
     *) echo "FAIL: unknown option $1" >&2; exit 2 ;;
   esac
   shift 2
 done
-[ -n "$from" ] && [ -n "$to" ] && [ -n "$started" ] || { echo 'FAIL: --from, --to and --started are required' >&2; exit 2; }
+[ -n "$project" ] && [ -n "$from" ] && [ -n "$to" ] && [ -n "$started" ] || { echo 'FAIL: --project, --from, --to and --started are required' >&2; exit 2; }
 # Each instant as microseconds since the epoch: exact in jq's numbers, which are doubles.
 micros() { local s ns; s=$(date -u -d "$1" +%s) && ns=$(date -u -d "$1" +%N) && echo $((s * 1000000 + 10#${ns:0:6})); }
 from_us=$(micros "$from") || { echo 'FAIL: invalid --from' >&2; exit 2; }
@@ -34,7 +35,7 @@ if [ "$started_us" -lt "$from_us" ]; then
   echo 'FAIL: the boot started before --from'
   exit 1
 fi
-result=$(jq -sr --argjson from_us "$from_us" --argjson to_us "$to_us" --arg started "$started" --arg consumers "$consumers" '
+result=$(jq -sr --argjson from_us "$from_us" --argjson to_us "$to_us" --arg started "$started" --arg project "$project" '
   # An RFC 3339 UTC instant as microseconds since the epoch.
   def micros: capture("^(?<s>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(\\.(?<f>[0-9]{1,9}))?Z$") |
     ((.s + "Z") | fromdateiso8601) * 1000000 + ((.f // "") + "000000" | .[0:6] | tonumber);
@@ -44,24 +45,28 @@ result=$(jq -sr --argjson from_us "$from_us" --argjson to_us "$to_us" --arg star
     (.unavailable == null or (.unavailable | type == "string"));
   def readable: has("error") | not;
   def valid: type == "object" and (.at | type == "string" and test("Z$")) and (try (.at | micros | true) catch false) and
-    (if readable then (.startedAt | type == "string") and (.boots | type == "number") and (.consumers | type == "array" and all(.[]; consumer))
+    (if readable then (.project | type == "string") and (.startedAt | type == "string") and (.boots | type == "number") and
+      (.consumers | type == "array" and all(.[]; consumer))
      else .error | type == "string" end);
-  def counted: readable and all(.consumers[]; (.unavailable // "") == "" and (.oldestAgeSeconds != null or .waiting == 0));
-  def lacking: if $consumers == "" then
-      . as $s | ["dispatch", "github", "wake"] | map(select(. as $k | $s.consumers | any(.name | endswith("-" + $k)) | not) | "the \(.) consumer") | first
-    else . as $s | $consumers | split(",") | map(select(. as $n | $s.consumers | any(.name == $n) | not)) | first end;
+  # An entry whose numbers the daemon read: not unavailable, and an age wherever messages wait.
+  def read_entry: (.unavailable // "") == "" and (.oldestAgeSeconds != null or .waiting == 0);
+  def counted: readable and all(.consumers[]; read_entry);
+  def expected: ["dispatch", "github", "wake"] | map("legion-go-\($project)-\(.)");
+  def lacking: . as $s | expected | map(select(. as $n | $s.consumers | any(.name == $n) | not)) | first;
+  def over: [.[] | select(readable) | .consumers[] | select(read_entry and (.oldestAgeSeconds // 0) > 300) | .name] | first;
   if length == 0 then "UNKNOWN: no samples"
   elif any(.[]; valid | not) then "FAIL: invalid sample"
   else [.[] | (.at | micros) as $at | select($at >= $from_us and $at < $to_us) | . + {minute: (($at / 60000000) | floor)}] |
     if length == 0 then "UNKNOWN: no samples in the range"
     else
       ([.[] | select(readable)] | first) as $first |
+      ([.[] | select(readable and .project != $project) | .project] | first) as $other |
       if $first == null then "FAIL: fewer than 1380 distinct minutes"
+      elif $other != null then "FAIL: a sample of another project: \($other)"
       elif any(.[]; readable and (.startedAt != $started or .boots != $first.boots)) then "FAIL: a sample from another boot"
       elif ([.[] | select(readable) | lacking | select(. != null)] | first) as $l | $l != null
         then "FAIL: a sample lacks \([.[] | select(readable) | lacking | select(. != null)] | first)"
-      elif ([.[] | select(counted) | .consumers[] | select((.oldestAgeSeconds // 0) > 300) | .name] | first) as $o | $o != null
-        then "FAIL: \([.[] | select(counted) | .consumers[] | select((.oldestAgeSeconds // 0) > 300) | .name] | first)'"'"'s oldest message is over 300 s old"
+      elif over != null then "FAIL: \(over)'"'"'s oldest message is over 300 s old"
       elif ([.[] | select(counted) | .minute] | unique | length) < 1380 then "FAIL: fewer than 1380 distinct minutes"
       else "PASS: \([.[] | select(counted) | .minute] | unique | length) distinct minutes" end
     end

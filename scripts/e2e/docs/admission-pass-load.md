@@ -271,8 +271,8 @@ Pipe the JSON array returned by `gcloud logging read --format=json` for the daem
 `bash scripts/e2e/trees-in-flight-judge.sh --revision <revision> --from <start> --to <end>`.
 A line whose minute ends at or before `<start>` is refused; the minute the daemon booted in, which
 starts before `<start>`, is allowed. A line whose minute starts at or after `<end>` is refused.
-Each line must name every consumer: those `--consumers a,b,c` names, else every consumer any line
-names. An empty log is `UNKNOWN` and exits nonzero. Run
+Each line must name each consumer: those `--consumers a,b,c` names, else a name ending in
+`-dispatch`, `-github` and `-wake`. An empty log is `UNKNOWN` and exits nonzero. Run
 `bash scripts/e2e/trees-in-flight-judge-fixtures.sh` to exercise the passing day and fault cases.
 
 ## Production consumer-lag samples
@@ -280,32 +280,42 @@ names. An empty log is `UNKNOWN` and exits nonzero. Run
 The minute lines cannot see a consumer that stops fetching: its `prefixLagSeconds` reads 0 when
 nothing is delivered. JetStream's view can. From the deploy, run
 `bash scripts/e2e/consumer-lag-sample.sh --until <start + 24h> --out <file> -- <legion state arguments>`,
-which appends one line a minute with `legion state --json`'s `daemon.startedAt`, `daemon.boots` and
-each consumer's `name`, `waiting`, `oldestAgeSeconds`, `stalled` and `unavailable`, or `{at, error}`
-when the read failed. Judge it with
-`bash scripts/e2e/consumer-lag-judge.sh --from <start> --to <end> --started <the first sample's startedAt> < <file>`.
-It refuses a `--started` before `<start>`, a sample from another boot, and a sample that lacks the
-Dispatch, GitHub or wake consumer (`--consumers a,b,c` names them exactly). A failed read, and a
-sample in which a consumer reads `unavailable` or has a null `oldestAgeSeconds` while messages wait,
-does not count. At every counted sample each consumer's `oldestAgeSeconds` must be at most 300, and
-the counted samples must cover at least 1,380 distinct minutes. Run
+which appends one line a minute with `legion state --json`'s `daemon.project`, `daemon.startedAt`,
+`daemon.boots` and each consumer's `name`, `waiting`, `oldestAgeSeconds`, `stalled` and
+`unavailable`, or `{at, error}` when the read failed. It parses only the command's standard output;
+standard error goes into `error` when the read fails. Judge it with
+`bash scripts/e2e/consumer-lag-judge.sh --project <project> --from <start> --to <end> --started <the first sample's startedAt> < <file>`.
+It refuses a `--started` before `<start>`, a sample of another project or another boot, and a sample
+that lacks `legion-go-<project>-dispatch`, `-github` or `-wake`. In every readable sample, each
+consumer entry the daemon read (not `unavailable`, and with an age wherever messages wait) must have
+an `oldestAgeSeconds` of at most 300, even when another consumer's read in the same sample failed.
+A failed read, and a sample in which a consumer reads `unavailable` or has a null
+`oldestAgeSeconds` while messages wait, does not count toward coverage: the counted samples must
+cover at least 1,380 distinct minutes. Run
 `bash scripts/e2e/consumer-lag-judge-fixtures.sh` to exercise its fixtures and the sampler.
 
 ## Hot-tree controls
 
 The hot-tree commit-delay control applies `scripts/e2e/admission-pass-load-commit-delay.patch` to a
 scratch commit with `treelock.Take` before building its daemon; `git apply` refuses it where
-`internal/treelock/treelock.go` is absent, as on main. Every fact of a tree other than the hot tree
-then holds its keys 30 s before it commits: its completion in the report comes late while its
-`processed_at`, the transaction's start, stays early.
+`internal/treelock/treelock.go` is absent, as on main. Every tree-scope `Take` whose roots leave out
+the hot tree, ACME-1, then sleeps 30 s holding its keys: facts, and also API routes, supervise loops
+and outbox lanes that take tree keys. A fact's completion in the report comes late while its
+`processed_at`, the transaction's start, stays early; compare the two in the report, since no check
+reads `processed_at`.
 
 For the one-key control, replace `hashtext('tree/' || t)` with `hashtext('tree/project')` in
 the tree-lock migration, leaving the write fence unchanged. For the stop-before-drain control, set
 `LOAD_HOT_TREE_STOP=burst-end`: the publishers stop with the burst and the daemon stops at once,
 with no drain wait, so whatever the burst left unfinished counts as failures. For the
 acknowledgement-record control, set `LOAD_ACK_RECORD=off`: the daemon logs no acknowledgement, so
-every envelope with no fact has no completion and counts as a failure. For the GitHub-hold control,
-hold each fact of another tree that the GitHub consumer receives during the burst's minute for 90 s
-before it commits, in a scratch commit of the head: the GitHub consumer's own p99 passes 10 s and
-the run fails, while the pooled p99 can stay under it. Run each control with the head run's
-`LOAD_GITHUB_MIX_FILE`, and keep its result with the ordinary run.
+every envelope with no fact has no completion and counts as a failure.
+
+For the GitHub-hold control, make a scratch commit of the head whose intake holds a fact 90 s
+before it commits when three things hold: the fact came from the GitHub consumer, its tree is not
+ACME-1, and its transaction starts within the 60 s from the burst's start. The rig gives the daemon
+`LEGION_RIG_BURST_START_FILE`, a file to which c-hot-tree writes the burst's start (RFC 3339) before
+the burst begins; the scratch commit reads it, and holds nothing while the file is absent or empty.
+The GitHub consumer's own p99 then passes 10 s and the run fails, while the pooled p99 can stay
+under it. Run each control with the head run's `LOAD_GITHUB_MIX_FILE`, and keep its result with
+the ordinary run.

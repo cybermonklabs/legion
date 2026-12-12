@@ -17,7 +17,8 @@ declare -A reason=(
   [wait-max]='FAIL: exclusive wait exceeds 5 seconds'
   [missing-minutes]='FAIL: fewer than 1380 distinct minutes'
   [missing-field]='FAIL: missing or invalid minute-line field'
-  [missing-consumer]='FAIL: a minute line lacks consumer legion-go-ACME-github'
+  [missing-consumer]='FAIL: a minute line lacks the github consumer'
+  [wake-absent]='FAIL: a minute line lacks the wake consumer'
   [wrong-type]='FAIL: missing or invalid minute-line field'
   [wrong-revision]='FAIL: wrong revision'
   [outside]='FAIL: minute outside range'
@@ -52,7 +53,7 @@ done
 output=$(jq -n -L "$fixtures" 'include "day"; day' |
   bash "$here/trees-in-flight-judge.sh" --revision fixture --from 2026-01-01T00:00:00Z --to 2026-01-02T00:00:00Z \
     --consumers legion-go-ACME-dispatch,legion-go-ACME-github,legion-go-ACME-wake,legion-go-ACME-other 2>&1) && status=0 || status=$?
-[ "$status:$output" = '1:FAIL: a minute line lacks consumer legion-go-ACME-other' ] || { echo "FAIL named consumers: exit $status: $output" >&2; exit 1; }
+[ "$status:$output" = '1:FAIL: a minute line lacks legion-go-ACME-other' ] || { echo "FAIL named consumers: exit $status: $output" >&2; exit 1; }
 echo "PASS named consumers: $output"
 
 [ "$count" -gt 0 ] || { echo 'UNKNOWN: no fixtures ran' >&2; exit 1; }

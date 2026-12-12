@@ -29,7 +29,7 @@
       "omp": false,
       "evidence_variable": "",
       "timeout_minutes": 5,
-      "why_hosted": "A Linux runner with bash and jq runs this proof. It runs scripts/e2e/consumer-lag-judge.sh over the committed fixtures of scripts/e2e/testdata/consumer-lag/, and scripts/e2e/consumer-lag-sample.sh against a stand-in legion for three seconds, and reaches no service.",
+      "why_hosted": "A Linux runner with bash and jq runs this proof. It runs scripts/e2e/consumer-lag-judge.sh over the committed fixtures of scripts/e2e/testdata/consumer-lag/, and scripts/e2e/consumer-lag-sample.sh against a stand-in legion for four seconds, and reaches no service.",
       "jj": false
     },
     {
@@ -599,7 +599,7 @@
     },
     {
       "script": "consumer-lag-judge.sh",
-      "needs": "the samples consumer-lag-sample.sh wrote, one JSON object a line, on its standard input, with its --from, --to and --started, and jq"
+      "needs": "the samples consumer-lag-sample.sh wrote, one JSON object a line, on its standard input, with its --project, --from, --to and --started, and jq"
     },
     {
       "script": "consumer-lag-sample.sh",
