@@ -42,11 +42,18 @@ type writerProgram struct {
 	fieldSets map[*types.Var][]writerValue
 	// callers are the production calls of each function of the three packages.
 	callers map[*types.Func][]writerCall
-	// heads are the function literals that reach kvchunk.Write's head argument: Write calls such a
+	// heads are the function literals kvchunk.Write alone calls: each reaches Write's head argument
+	// (reachHeads) and is used nowhere but as such an argument (headOnly). Write calls such a
 	// literal with the handle that Write call was handed, so resolveHandle reads a write through
 	// the literal's handle parameter at the Write call. A literal outside heads is called by
-	// whoever holds it, with a handle of that caller's choosing.
+	// whoever holds it, with a handle of that caller's choosing: so is a literal Write is handed
+	// that is also called, passed or kept anywhere else.
 	heads map[*ast.FuncLit]bool
+	// literalUses is where each function literal stands, and variableUses where each use of a
+	// variable of function type stands, which headOnly reads. They hold these expressions alone,
+	// not the parent of every node: the three packages are large.
+	literalUses  map[*ast.FuncLit]writerUse
+	variableUses map[*types.Var][]writerUse
 
 	sent       types.Type
 	counters   *types.Named
@@ -76,6 +83,14 @@ type writerValue struct {
 	value ast.Expr
 	index int
 	in    *writerFunction
+}
+
+// writerUse is where an expression stands: the nearest node above it that is not a parenthesis,
+// and the expression under that node, which is the expression itself or the outermost parenthesis
+// around it.
+type writerUse struct {
+	parent ast.Node
+	child  ast.Expr
 }
 
 // writerCall is one production call: where it is, the function it is in, and what it calls.
@@ -309,11 +324,15 @@ func writerFieldName(selection *types.Selection) string {
 }
 
 // index records the three packages' functions, their parameters, what each variable and field is
-// set to, and every production call, then the function literals that reach kvchunk.Write's head
-// argument (heads), from that argument of each production call of Write (reachHeads). heads
-// starts empty on each call, since index runs again when a file is added (plantSessionFile) and
-// the set must be the one the files now hold.
+// set to, every production call, and where each function literal and each use of a variable of
+// function type stands, then the function literals kvchunk.Write alone calls (heads), from the
+// head argument of each production call of Write (reachHeads). heads, literalUses and
+// variableUses start empty on each call, since index runs again when a file is added
+// (plantSessionFile, which resets only the maps it names) and they must be the ones the files
+// now hold.
 func (p *writerProgram) index() {
+	p.literalUses = map[*ast.FuncLit]writerUse{}
+	p.variableUses = map[*types.Var][]writerUse{}
 	for path, files := range p.files {
 		for _, file := range files {
 			for _, declared := range file.Decls {
@@ -366,13 +385,14 @@ func (p *writerProgram) index() {
 	}
 }
 
-// reachHeads adds to heads each function literal expr carries: expr itself where it is one; for a
-// parameter of a declared function of the three packages, each argument a production call of that
-// function hands it; for a local variable, each value it is set to that answers one result. Any
-// other expression (a field, a call's result, a method value, a package-level variable) can be set
-// where the walk does not look, so it reaches nothing: a literal that flows to Write only through
-// one stays out of heads, and a write through its handle parameter fails the inventory. seen ends
-// a loop through variables and parameters that carry each other.
+// reachHeads adds to heads each function literal expr carries that is used nowhere but as a head
+// argument of kvchunk.Write (headOnly): expr itself where it is one; for a parameter of a declared
+// function of the three packages, each argument a production call of that function hands it; for
+// a local variable, each value it is set to that answers one result. Any other expression (a
+// field, a call's result, a method value, a package-level variable) can be set where the walk
+// does not look, so it reaches nothing: a literal that flows to Write only through one stays out
+// of heads, and a write through its handle parameter fails the inventory. seen ends a loop
+// through variables and parameters that carry each other.
 func (p *writerProgram) reachHeads(expr ast.Expr, seen map[ast.Expr]bool) {
 	expr = ast.Unparen(expr)
 	if seen[expr] {
@@ -381,7 +401,9 @@ func (p *writerProgram) reachHeads(expr ast.Expr, seen map[ast.Expr]bool) {
 	seen[expr] = true
 	switch e := expr.(type) {
 	case *ast.FuncLit:
-		p.heads[e] = true
+		if p.headOnly(e) {
+			p.heads[e] = true
+		}
 	case *ast.Ident:
 		variable, ok := p.info.Uses[e].(*types.Var)
 		if !ok {
@@ -406,6 +428,95 @@ func (p *writerProgram) reachHeads(expr ast.Expr, seen map[ast.Expr]bool) {
 	}
 }
 
+// headOnly reports whether every use of lit is a head argument of kvchunk.Write (headUse). A
+// literal that is also called, or passed or kept anywhere else, may be called there with a handle
+// its caller chose, though Write is handed it too, so the walk cannot read that write at a Write
+// call.
+func (p *writerProgram) headOnly(lit *ast.FuncLit) bool {
+	use, ok := p.literalUses[lit]
+	return ok && p.headUse(use, map[*types.Var]bool{})
+}
+
+// headUse reports whether use, where a function literal or a variable that may hold one stands,
+// is a head argument of kvchunk.Write: the argument at Write's head; an argument of a declared
+// function of the three packages whose parameter there is used only as one; the value of a local
+// variable, one value to each name, that is used only as one. The variable an assignment sets is
+// not used there, so that use passes. Anything else does not: the literal or variable called, an
+// argument of any other call, a comparison, a return, a field, an element of a composite literal,
+// a package-level variable. seen holds the variables already judged for the literal, so a loop
+// through variables and parameters that carry each other ends; a revisit passes, since the first
+// visit judges that variable's uses.
+func (p *writerProgram) headUse(use writerUse, seen map[*types.Var]bool) bool {
+	var variable *types.Var
+	switch parent := use.parent.(type) {
+	case *ast.CallExpr:
+		index := slices.Index(parent.Args, use.child)
+		if index < 0 {
+			return false
+		}
+		callee, _ := p.callee(parent)
+		switch {
+		case callee == nil:
+			return false
+		case callee == p.chunkWrite:
+			return index == p.chunkHead
+		case p.functions[callee] == nil:
+			return false
+		}
+		params := callee.Signature().Params()
+		return index < params.Len() && p.usedAsHead(params.At(index), seen)
+	case *ast.AssignStmt:
+		if slices.Contains(parent.Lhs, use.child) {
+			return true
+		}
+		index := slices.Index(parent.Rhs, use.child)
+		if index < 0 || len(parent.Lhs) != len(parent.Rhs) {
+			return false
+		}
+		target, ok := ast.Unparen(parent.Lhs[index]).(*ast.Ident)
+		if !ok {
+			return false
+		}
+		object := p.info.Defs[target]
+		if object == nil {
+			object = p.info.Uses[target]
+		}
+		variable, _ = object.(*types.Var)
+	case *ast.ValueSpec:
+		index := slices.Index(parent.Values, use.child)
+		if index < 0 || len(parent.Names) != len(parent.Values) {
+			return false
+		}
+		variable, _ = p.info.Defs[parent.Names[index]].(*types.Var)
+	default:
+		return false
+	}
+	if variable == nil || variable.Parent() == nil || variable.Parent() == variable.Pkg().Scope() {
+		return false
+	}
+	return p.usedAsHead(variable, seen)
+}
+
+// usedAsHead reports whether every use of variable, a local variable or a parameter, is a head
+// argument of kvchunk.Write (headUse). Only the uses of a variable of function type are recorded
+// (variableUses); a variable of any other type (an interface, the slice of a variadic parameter)
+// holds the literal where the walk does not follow it, so it is not used only as a head.
+func (p *writerProgram) usedAsHead(variable *types.Var, seen map[*types.Var]bool) bool {
+	if _, ok := variable.Type().Underlying().(*types.Signature); !ok {
+		return false
+	}
+	if seen[variable] {
+		return true
+	}
+	seen[variable] = true
+	for _, use := range p.variableUses[variable] {
+		if !p.headUse(use, seen) {
+			return false
+		}
+	}
+	return true
+}
+
 // indexNode records what a declaration sets and calls. in is nil for a package-level declaration.
 func (p *writerProgram) indexNode(node ast.Node, in *writerFunction) {
 	var stack []ast.Node
@@ -417,11 +528,18 @@ func (p *writerProgram) indexNode(node ast.Node, in *writerFunction) {
 		stack = append(stack, n)
 		switch x := n.(type) {
 		case *ast.FuncLit:
+			p.literalUses[x] = useOf(stack)
 			for _, field := range x.Type.Params.List {
 				for _, name := range field.Names {
 					if variable, ok := p.info.Defs[name].(*types.Var); ok {
 						p.literalParams[variable] = x
 					}
+				}
+			}
+		case *ast.Ident:
+			if variable, ok := p.info.Uses[x].(*types.Var); ok && !variable.IsField() {
+				if _, ok := variable.Type().Underlying().(*types.Signature); ok {
+					p.variableUses[variable] = append(p.variableUses[variable], useOf(stack))
 				}
 			}
 		case *ast.AssignStmt:
@@ -453,6 +571,20 @@ func (p *writerProgram) indexNode(node ast.Node, in *writerFunction) {
 		}
 		return true
 	})
+}
+
+// useOf is where the last node of stack, the path from a declaration to an expression, stands.
+func useOf(stack []ast.Node) writerUse {
+	child := stack[len(stack)-1].(ast.Expr)
+	index := len(stack) - 2
+	for {
+		paren, ok := stack[index].(*ast.ParenExpr)
+		if !ok {
+			break
+		}
+		child, index = paren, index-1
+	}
+	return writerUse{parent: stack[index], child: child}
 }
 
 // recordSets records what each variable or field of lhs is set to by rhs.
