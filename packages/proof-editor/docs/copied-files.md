@@ -342,6 +342,11 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     Its `parseSyntax` takes a fourth argument, `typedBlocks: "none"`, which reads the same assembly's syntax tree through its processor with no typed-block step, as the writer's own probes do: every container directive stays a directive with every attribute its opening line writes.
     It re-exports `DirectiveAttributeFacts` and `DirectiveAttributesFacts` from legion's own `./syntax-facts`, where each attribute of a container directive's `{…}` stands.
 
+90. Which assembly the live editor's parse and write belong to, through legion's own `./assembly-identity`.
+    `src/lib-headless.ts`'s `createHeadlessProof` records the write of each assembly it builds with the options it was built with (`registerAssembly`), with a comment naming the module.
+    `src/lib.ts` sets `parserCtx` to that module's `assemblyParse` of its engine with soft breaks `'inline'` in place of its own closure, its `installCreationGate` wraps the parse through the module's `guardedParse`, and its handle's new `markdownAssembly` answers the module's `markdownAssemblyOf` for what `parserCtx` and `serializerCtx` hold: an identity a browser check reads (`packages/dispatch/e2e/one-markdown-engine.e2e.ts`), through which no parse or write is reached.
+    It re-exports the module's `MarkdownAssembly`.
+
 ## The two micromark copies
 
 `src/directive-factories.ts` and `src/html-flow.ts` have no counterpart in the fork.

@@ -91,6 +91,12 @@ import type { Awareness } from "y-protocols/awareness";
 import type * as Y from "yjs";
 import { relaxAskContentCheck } from "./ask-content";
 import { brokenAskInputGuards, keepUnselectedAskBlocks } from "./ask-content-plugin";
+import {
+  assemblyParse,
+  guardedParse,
+  type MarkdownAssembly,
+  markdownAssemblyOf,
+} from "./assembly-identity";
 import { authoredTrackerPlugin } from "./authored-tracker";
 import {
   assertCreatable,
@@ -213,6 +219,7 @@ export type {
 } from "@milkdown/kit/prose/view";
 export type { StoredMark } from "proof-sdk-upstream/src/editor/plugins/marks";
 export type { Doc as YDoc } from "yjs";
+export type { MarkdownAssembly } from "./assembly-identity";
 export { holdEditsToBlock } from "./block-edit-hold";
 export type {
   BlockAttributeKind,
@@ -419,6 +426,15 @@ export interface ProofEditorHandle extends TypedBlockCommands {
   view: EditorView;
   /** Serialize the current document to markdown via the configured serializer. */
   getMarkdown(): string;
+  /** The assembly of the engine (./assembly-identity.ts) the functions Milkdown's `parserCtx`
+   *  and `serializerCtx` hold now belong to, for a browser check that reads which parser and
+   *  writer the editor runs; `undefined` for a function of none. An identity, through which no
+   *  parse or write is reached. It reads the editor's ctx, so it throws after teardown, as
+   *  `getMarkdown` does. */
+  markdownAssembly(): {
+    readonly parser: MarkdownAssembly | undefined;
+    readonly serializer: MarkdownAssembly | undefined;
+  };
   /** Replace the current document with parsed markdown. An editor with `'edit'` access writes
    *  it, so it throws for content the editor may not create yet; one that takes no edits only
    *  shows it. */
@@ -615,11 +631,10 @@ function installCreationGate(ctx: Ctx, blockSchema: BlockSchema): void {
   const schema = ctx.get(schemaCtx);
   schema.cached.domParser = creatableDomParser(schema, blockSchema);
   const parse = ctx.get(parserCtx);
-  ctx.set(parserCtx, (markdown) => {
-    const doc = parse(markdown);
-    assertCreatable(blockSchema, doc.content);
-    return doc;
-  });
+  ctx.set(
+    parserCtx,
+    guardedParse(parse, (doc) => assertCreatable(blockSchema, doc.content))
+  );
 }
 
 /**
@@ -909,7 +924,7 @@ async function theConstruction(
   });
 
   editor.action((ctx) => {
-    ctx.set(parserCtx, (markdown) => engine.parseMarkdown(markdown, "inline"));
+    ctx.set(parserCtx, assemblyParse(engine, "inline"));
     ctx.set(serializerCtx, engine.serializeMarkdown);
     if (opts.blockSchema) installCreationGate(ctx, opts.blockSchema);
     setDefaultMarkdownParser(ctx.get(parserCtx));
@@ -992,6 +1007,12 @@ async function theConstruction(
     getMarkdown(): string {
       const serializer = editor.ctx.get(serializerCtx);
       return serializer(view.state.doc);
+    },
+    markdownAssembly() {
+      return {
+        parser: markdownAssemblyOf(editor.ctx.get(parserCtx)),
+        serializer: markdownAssemblyOf(editor.ctx.get(serializerCtx)),
+      };
     },
     setMarkdown(markdown: string): void {
       if (view.isDestroyed) return;
