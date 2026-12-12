@@ -3,9 +3,11 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -136,9 +138,10 @@ func newFakeListener(t *testing.T, interests map[string][]string, sessions []map
 			if state.refuseList != nil && state.refuseList(w, r.URL.Path) {
 				return
 			}
+			// The real listener lists its interests in session id order (store.Registry.ListMatching).
 			rows := make([]map[string]any, 0, len(state.interests))
-			for id, topics := range state.interests {
-				row := map[string]any{"session_id": id, "topics": topics, "updated_at": 1700000000000}
+			for _, id := range slices.Sorted(maps.Keys(state.interests)) {
+				row := map[string]any{"session_id": id, "topics": state.interests[id], "updated_at": 1700000000000}
 				if lastSeen, ok := state.lastSeen[id]; ok {
 					row["last_seen"] = lastSeen
 				}
