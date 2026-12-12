@@ -47,5 +47,4 @@ go tools/bazelci/cmd/bazel-shards ^TestPlanWholeOnceSelectedRunsEveryFlaggedConf
 go tools/bazelci/cmd/bazel-shards ^TestPlanWholeOnceSelectedRefusesAnEmptyExpansion$ tools/bazelci/cmd/bazel-shards/plan_test.go
 go packages/envoy/cicase ^TestTheContractsEndedCasesAreTheTablesEndedConclusionsAndJobRecorded$ packages/envoy/cicase/ended_test.go
 go packages/daemon/internal/daemon ^TestBootRetriesTheCatchUpAttemptsOwnBoundWithoutRepeatingFinishedRoots$ packages/daemon/internal/daemon/catchup_duplicate_bus_test.go
-go packages/daemon/internal/store ^TestTheWayBackOfDoneByChecks$ packages/daemon/internal/store/migration_20261201223437_test.go packages/daemon/internal/store/migration_20261207134403_test.go packages/daemon/internal/store/migration_20261207134402_test.go
 go packages/daemon/internal/admit ^TestEveryFactKindRunsItsOwnPassOrOwesOne$ packages/daemon/internal/admit/owed_pass_test.go
