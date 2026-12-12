@@ -17,6 +17,7 @@ import {
   press,
   readOutline,
   recordInput,
+  rendererNodeId,
   requireCapability,
   root,
   row,
@@ -54,7 +55,7 @@ async function waiting(page: Page, source: ScenarioSource) {
   expect(entry.waiting_review).toBe(true);
   expect(entry.text_sha256).toMatch(/^[a-f0-9]{64}$/);
   await openView(page, fixture, "decisions");
-  await expect(row(page, decision.id)).toContainText(decision.words);
+  await expect(nodeRow(page, decision)).toContainText(decision.words);
   return {
     fixture,
     decision,
@@ -91,7 +92,7 @@ export const dn01: Scenario = async (page, source) => {
   for (const decision of fixture.decisions) {
     const entry = entries.find((item) => item.text.includes(decision.words));
     expect(entry).toBeDefined();
-    const target = row(page, decision.id);
+    const target = nodeRow(page, decision);
     await expect(target).toHaveCount(1);
     await wholeText(words(target), decision.words);
     await expect(target).toContainText(entry?.uncertainty ?? "");
@@ -114,7 +115,7 @@ export const dn02: Scenario = async (page, source) => {
   for (const decision of fixture.decisions) {
     const entry = read.entries?.find((item) => item.text.includes(decision.words));
     if (entry === undefined) throw new Error("authorship fixture decision is missing from the API");
-    const author = row(page, decision.id).locator("[data-node-author]");
+    const author = nodeRow(page, decision).locator("[data-node-author]");
     if (entry.decided_by === null) await expect(author).toHaveText("Author unknown");
     else {
       await expect(author).not.toContainText("Author unknown");
@@ -132,15 +133,17 @@ export const dn03: Scenario = async (page, source) => {
     `/api/v1/issues/${fixture.key}/decisions`
   );
   const counted = (read.entries ?? []).filter((entry) => entry.document?.block_id !== "restated");
+  const restatingRow = nodeRow(page, controlled.restating);
+  const additionalRow = nodeRow(page, controlled.additional);
   for (const view of ["conversation", "decisions", "spec", "graph"] as const) {
     const answer = await readOutline(source, fixture.key, view, { frame: "1" });
     await openView(page, fixture, view);
-    await expect(row(page, controlled.restating.id)).toHaveCount(0);
+    await expect(restatingRow).toHaveCount(0);
     await expect(
       root(page).locator(`[data-to=${JSON.stringify(controlled.restating.id)}]`)
     ).toHaveCount(0);
     if (view === "decisions" || view === "graph") {
-      await expect(row(page, controlled.additional.id)).toHaveCount(1);
+      await expect(additionalRow).toHaveCount(1);
     }
     if (view === "decisions") {
       await expect(root(page).locator('[data-filter-count="decisions"]')).toHaveText(
@@ -164,7 +167,7 @@ export const dn04: Scenario = async (page, source) => {
   await page.goto(target.href);
   await onScreen(page, row(page, restated.ask));
   await expect(row(page, restated.ask)).toContainText(/restates|restated/i);
-  await expect(row(page, restated.id)).toHaveCount(0);
+  await expect(nodeRow(page, restated)).toHaveCount(0);
 };
 
 export const dn05: Scenario = async (page, source) => {
@@ -197,16 +200,17 @@ export const dn06: Scenario = async (page, source) => {
     }
   );
   await openView(page, fixture, "decisions");
+  const looseRendererId = rendererNodeId(loose);
   const foot = root(page).getByRole("button", { name: /agent decisions/i });
   if (
     (await settledState("unattached agent decision", [
-      ["drawn", row(page, loose.id)],
+      ["drawn", row(page, looseRendererId)],
       ["folded", foot],
     ])) === "folded"
   ) {
     await press(source, foot);
   }
-  await expect(part(page, loose.id)).toHaveAttribute("data-decisions-part", "agents");
+  await expect(part(page, looseRendererId)).toHaveAttribute("data-decisions-part", "agents");
   const parts = await root(page)
     .locator("[data-decisions-part]")
     .evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-decisions-part")));
@@ -276,13 +280,14 @@ export const dn08: Scenario = async (page, source) => {
   expect(shaped).not.toContain(undefined);
   expect(agentEntry.shaped?.map((tie) => tie.to.ref)).toContain(statement.reference);
   await openView(page, fixture, "decisions");
-  const target = row(page, person.id);
+  const personRendererId = rendererNodeId(person);
+  const target = row(page, personRendererId);
   await expect(target).toHaveCount(1);
   await expect(target).not.toHaveAttribute("data-waiting", "true");
   await expect(target.getByRole("button", { name: /^(Keep|Change)$/ })).toHaveCount(0);
   await expect(target.locator("[data-decision-level], [data-waiting-count]")).toHaveCount(0);
   await expect(target).not.toContainText(/Waiting for review|Kept by|Changed by/);
-  await expect(part(page, person.id)).toHaveAttribute("data-decisions-part", "yours");
+  await expect(part(page, personRendererId)).toHaveAttribute("data-decisions-part", "yours");
   await openView(page, fixture, "spec");
   const column = await expectSpecColumn(page, statement);
   // The base's cell holds the leading decision; its inline line holds the complete ordered run.
@@ -341,7 +346,7 @@ export const dn09: Scenario = async (page, source) => {
   );
   await openView(page, fixture, "decisions");
   for (const decision of [...fixture.decisions, ...variants(fixture).paged]) {
-    const target = row(page, decision.id);
+    const target = nodeRow(page, decision);
     await expect(target.locator("[data-decision-card]")).toHaveCount(1);
     await expect(target.locator("[data-node-author]")).toContainText(
       decision.author ?? "Synthetic writer"
@@ -354,8 +359,9 @@ export const dn09: Scenario = async (page, source) => {
     await expect(target).toContainText(entry?.uncertainty_reason ?? "^missing$");
   }
   const person = variants(fixture).person;
-  await expect(row(page, person.id).locator("[data-decision-card]")).toHaveCount(0);
-  await wholeText(words(row(page, person.id)), person.words);
+  const personRow = nodeRow(page, person);
+  await expect(personRow.locator("[data-decision-card]")).toHaveCount(0);
+  await wholeText(words(personRow), person.words);
   for (const ask of fixture.asks) {
     await expect(row(page, ask.id).locator("[data-ask-body]")).toHaveCount(1);
     await expect(row(page, ask.id)).toContainText(ask.words);
@@ -364,8 +370,10 @@ export const dn09: Scenario = async (page, source) => {
 
 export const dn10: Scenario = async (page, source) => {
   const fixture = await source.load("ordinary");
+  const decision = fixture.decisions[0];
+  if (decision === undefined) throw new Error("decision actions fixture has no decision");
   await openView(page, fixture, "decisions");
-  const target = row(page, fixture.decisions[0]?.id ?? "");
+  const target = nodeRow(page, decision);
   await target.focus();
   const card = target.locator("[data-decision-card]");
   await expect(card).toHaveCount(1);
@@ -375,15 +383,15 @@ export const dn10: Scenario = async (page, source) => {
 
 export const dn11KeepPending: Scenario = async (page, source) => {
   const { fixture, decision, entry, path } = await waiting(page, source);
+  const decisionRendererId = rendererNodeId(decision);
+  const target = row(page, decisionRendererId);
   const held = await holdRequest(page, `**${path}`, "POST");
   try {
-    await press(source, row(page, decision.id).getByRole("button", { name: "Keep", exact: true }));
+    await press(source, target.getByRole("button", { name: "Keep", exact: true }));
     const sent = await held.arrived;
     expect(sent.postDataJSON()).toEqual({ text_sha256: entry.text_sha256 });
-    await expect(part(page, decision.id)).toHaveAttribute("data-decisions-part", "review");
-    await expect(
-      row(page, decision.id).getByRole("button", { name: /Keeping|Keep.*pending/i })
-    ).toBeVisible();
+    await expect(part(page, decisionRendererId)).toHaveAttribute("data-decisions-part", "review");
+    await expect(target.getByRole("button", { name: /Keeping|Keep.*pending/i })).toBeVisible();
     expect((await readDecision(source, fixture.key, entry.ref)).kept).toBeNull();
     held.release();
     await expect
@@ -396,10 +404,12 @@ export const dn11KeepPending: Scenario = async (page, source) => {
 
 export const dn11KeepSuccess: Scenario = async (page, source) => {
   const { fixture, decision, entry, path } = await waiting(page, source);
+  const decisionRendererId = rendererNodeId(decision);
+  const target = row(page, decisionRendererId);
   const held = await holdRequest(page, `**${path}`, "POST");
   const reread = await holdRequest(page, decisionReadPattern(fixture.key));
   try {
-    await press(source, row(page, decision.id).getByRole("button", { name: "Keep", exact: true }));
+    await press(source, target.getByRole("button", { name: "Keep", exact: true }));
     await held.arrived;
     held.release();
     await expect
@@ -407,10 +417,10 @@ export const dn11KeepSuccess: Scenario = async (page, source) => {
         message: "a stored Keep dispatches the Decisions re-read",
       })
       .toBe(1);
-    await expect(part(page, decision.id)).toHaveAttribute("data-decisions-part", "review");
+    await expect(part(page, decisionRendererId)).toHaveAttribute("data-decisions-part", "review");
     reread.release();
-    await expect(part(page, decision.id)).toHaveAttribute("data-decisions-part", "yours");
-    await expect(row(page, decision.id)).toContainText(/Kept by.*alice/i);
+    await expect(part(page, decisionRendererId)).toHaveAttribute("data-decisions-part", "yours");
+    await expect(target).toContainText(/Kept by.*alice/i);
     const stored = await readDecision(source, fixture.key, entry.ref);
     expect(stored.kept?.kept_by).toBe("alice");
     expect(stored.waiting_review).toBe(false);
@@ -419,24 +429,26 @@ export const dn11KeepSuccess: Scenario = async (page, source) => {
     await reread.dispose();
   }
   await page.reload();
-  await expect(row(page, decision.id)).toContainText(/Kept by.*alice/i);
-  await expect(part(page, decision.id)).toHaveAttribute("data-decisions-part", "yours");
+  await expect(target).toContainText(/Kept by.*alice/i);
+  await expect(part(page, decisionRendererId)).toHaveAttribute("data-decisions-part", "yours");
 };
 
 export const dn11KeepNetworkRetry: Scenario = async (page, source) => {
   const { fixture, decision, entry, path } = await waiting(page, source);
+  const decisionRendererId = rendererNodeId(decision);
+  const target = row(page, decisionRendererId);
   let outage = true;
   const held = await holdRequest(page, `**${path}`, "POST", async (route) => {
     if (outage) await route.abort("failed");
     else await route.continue();
   });
   try {
-    await press(source, row(page, decision.id).getByRole("button", { name: "Keep", exact: true }));
+    await press(source, target.getByRole("button", { name: "Keep", exact: true }));
     const first = await held.arrived;
     held.release();
     const retry = root(page).getByRole("button", { name: "Retry", exact: true }).first();
     await expect(retry).toBeVisible();
-    await expect(part(page, decision.id)).toHaveAttribute("data-decisions-part", "review");
+    await expect(part(page, decisionRendererId)).toHaveAttribute("data-decisions-part", "review");
     await editArtifact(
       fixture.spec.id,
       {
@@ -513,11 +525,10 @@ export const dn11: Scenario = async (page, source) => {
   await page.route(pattern, withoutDigest);
   try {
     await openView(page, fixture, "decisions");
-    await expect(row(page, decision.id)).toHaveCount(1);
-    await expect(
-      row(page, decision.id).getByRole("button", { name: "Keep", exact: true })
-    ).toHaveCount(0);
-    await row(page, decision.id).focus();
+    const target = nodeRow(page, decision);
+    await expect(target).toHaveCount(1);
+    await expect(target.getByRole("button", { name: "Keep", exact: true })).toHaveCount(0);
+    await target.focus();
     await page.keyboard.press("k");
     expect(writes).toHaveLength(0);
     await source.record("injected-missing-decision-digest", { decision: decision.id });
@@ -529,10 +540,12 @@ export const dn11: Scenario = async (page, source) => {
 
 export const dn12KeepChanged: Scenario = async (page, source) => {
   const { fixture, decision, entry, path } = await waiting(page, source);
+  const decisionRendererId = rendererNodeId(decision);
+  const target = row(page, decisionRendererId);
   const held = await holdRequest(page, `**${path}`, "POST");
   const changed = "Zinnia decision words changed in another session.";
   try {
-    await press(source, row(page, decision.id).getByRole("button", { name: "Keep", exact: true }));
+    await press(source, target.getByRole("button", { name: "Keep", exact: true }));
     const request = await held.arrived;
     expect(request.postDataJSON()).toEqual({ text_sha256: entry.text_sha256 });
     await editArtifact(
@@ -547,8 +560,8 @@ export const dn12KeepChanged: Scenario = async (page, source) => {
     const refused = await response;
     expect(refused.status()).toBe(409);
     expect((await refused.json()).code).toBe("DECISION_CHANGED");
-    await expect(row(page, decision.id)).toContainText(/decision changed since you read it/i);
-    await expect(part(page, decision.id)).toHaveAttribute("data-decisions-part", "review");
+    await expect(target).toContainText(/decision changed since you read it/i);
+    await expect(part(page, decisionRendererId)).toHaveAttribute("data-decisions-part", "review");
     const next = await readDecision(source, fixture.key, entry.ref);
     expect(next.text).toContain(changed);
     expect(next.kept).toBeNull();
@@ -557,7 +570,7 @@ export const dn12KeepChanged: Scenario = async (page, source) => {
     await held.dispose();
   }
   await page.reload();
-  await expect(row(page, decision.id)).toContainText(changed);
+  await expect(target).toContainText(changed);
 };
 
 export const dn12: Scenario = dn12KeepChanged;
@@ -568,7 +581,8 @@ async function changeDecision(page: Page, source: ScenarioSource, pending: boole
   const decision = fixture.decisions[0];
   if (decision === undefined) throw new Error("Change fixture has no decision");
   await openView(page, fixture, "decisions");
-  const target = row(page, decision.id);
+  const decisionRendererId = rendererNodeId(decision);
+  const target = row(page, decisionRendererId);
   await press(source, target.getByRole("button", { name: "Change", exact: true }));
   const composer = target.locator("form");
   await expect(composer).toHaveCount(1);
@@ -631,7 +645,7 @@ async function changeDecision(page: Page, source: ScenarioSource, pending: boole
       await onScreen(page, thread);
       await expect(target).not.toContainText(draft);
       await expect(target).toContainText(/Changed by.*alice/i);
-      await expect(part(page, decision.id)).toHaveAttribute("data-decisions-part", "yours");
+      await expect(part(page, decisionRendererId)).toHaveAttribute("data-decisions-part", "yours");
       await page.reload();
       await expect(thread).toContainText(draft);
       await expect(target).not.toContainText(draft);
@@ -658,6 +672,8 @@ export const dn13: Scenario = dn13SendSuccess;
 export const dn14: Scenario = async (page, source) => {
   await requireCapability(page, source, 1);
   const fixture = await source.load("ordinary");
+  const decision = fixture.decisions[0];
+  if (decision === undefined) throw new Error("Decisions navigation fixture has no decision");
   const reads = watchRequests(
     page,
     (request, url) =>
@@ -674,7 +690,7 @@ export const dn14: Scenario = async (page, source) => {
     await press(source, root(page).locator('[data-control="display-menu"]'));
     await press(source, page.getByRole("radio", { name: /^Decisions(?: |$)/ }));
   } else await press(source, root(page).getByRole("button", { name: /^Decisions(?: |$)/ }));
-  await expect(row(page, fixture.decisions[0]?.id ?? "")).toHaveCount(1);
+  await expect(nodeRow(page, decision)).toHaveCount(1);
   expect(reads).toHaveLength(1);
   expect(new URL(reads[0]?.url() ?? "http://invalid").searchParams.get("view")).toBe("decisions");
 };

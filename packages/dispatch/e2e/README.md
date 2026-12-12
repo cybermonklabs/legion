@@ -596,10 +596,10 @@ Each control must send an actual PUT and fail at its host's no-write assertion; 
 Only `33c09deb8c61b701d1a26b5cb90338e34dd2e05b` enables stored slug/block row mapping and the base DecisionCell locator.
 Unset or empty values keep canonical-only identities and locators.
 Any other nonempty value throws when the helper module is imported.
-Block-row mappings cover both admission and exclusion assertions, expected DOM parents and Plan order comparisons.
+Block-row mappings cover both admission and exclusion assertions, expected DOM parents, Plan order comparisons, document-decision rows and `data-decisions-part` lookups.
 They use each fixture node's stored slug and block metadata; missing metadata or two canonical identities mapping to one renderer identity fail setup.
 Repeated placements of the same canonical node remain valid.
-Canonical fixture identities, references, API requests and serving relationships do not change.
+Canonical fixture identities, ask and comment identities, references, API requests and serving relationships do not change.
 
 `LI-08` and `RO-01` require each host's successful browser data and a visible fixture witness before running that host's absence assertions.
 `e2e/redesign/host-readiness.ts` installs request, response, request-failure and navigation listeners before each full navigation.
@@ -763,6 +763,8 @@ It reads both identified packets in the statement's one complete column on the c
 On the pinned base it reads the complete ordered run from the statement row's inline because line, not the cell that holds only the leading decision.
 Both words must be present and both text indexes nonnegative before the person-before-agent comparison.
 In Decisions it requires the person's own grouping, no waiting state, no Keep or Change, no review count or level, and no review wording.
+Its Decisions row and grouping are found through `rendererNodeId(person)`.
+API lookups, edits and exact reference readback keep canonical identities.
 It then sends one `retype` edit to the person's decision artifact and stored block ID, keeping every read `shaped` reference and setting `replaced: true` without rewriting the words or supplying the server-owned `decided_by`.
 The existing `readDecision` helper reads that same decision back to require unchanged node and document identities, person attribution, words and shaping references, with `replaced: true` and no waiting state.
 The final Decisions-view assertions still require "Replaced" and reject "Waiting for review", "Kept by" and "Changed by".
