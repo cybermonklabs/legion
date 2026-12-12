@@ -40,6 +40,14 @@ func TestEveryNativeEnvoyFamilyHasASubjectProjectRow(t *testing.T) {
 		if project, repo, ok := contracts.SubjectProject(family); project != contracts.NoProject || repo != "" || !ok {
 			t.Errorf("SubjectProject(%q) = %q, %q, %t; want no project", family, project, repo, ok)
 		}
+		// A name of the family whose tokens are project keys as written still answers no project:
+		// no row reads a project key out of a native family's tokens.
+		if prefix, wildcard := strings.CutSuffix(family, ">"); wildcard {
+			subject := prefix + "INFRA.INFRA"
+			if project, repo, ok := contracts.SubjectProject(subject); project != contracts.NoProject || repo != "" || !ok {
+				t.Errorf("SubjectProject(%q) = %q, %q, %t; want no project", subject, project, repo, ok)
+			}
+		}
 	}
 }
 

@@ -133,6 +133,22 @@ func TestStopIfOutcomesUnderTheKVReadGrant(t *testing.T) {
 		require.Equal(t, relaunch, entryOf(t, sid, missing).Revision, "the relaunch's entry")
 	})
 
+	t.Run("an entry stored after the end is kept at the revision the conditions name", func(t *testing.T) {
+		// The daemon's read answered the relaunch's own entry, so the conditions name its revision,
+		// but the process ended a moment before the server stored it: a delete at that revision
+		// would remove the relaunch's presence.
+		const sid = "ses_late"
+		relaunch := write(t, sid, first)
+		entry := entryOf(t, sid, first)
+		require.Equal(t, relaunch, entry.Revision)
+		outcome, err := presence.StopIf(ctx, daemon, sid, conditions(t, first, entry, entry.StoredAt.Add(-time.Nanosecond)))
+		require.NoError(t, err)
+		require.Equal(t, presence.StopOutcome{Result: presence.Kept, Reason: presence.RegisteredAfter}, outcome)
+		session := readOn(t, sid)
+		require.Len(t, session.Entries, 1, "the stop removed the relaunch's entry")
+		require.Equal(t, relaunch, session.Entries[0].Revision, "the relaunch's entry")
+	})
+
 	t.Run("a write between the read and the delete is kept", func(t *testing.T) {
 		const sid = "ses_heartbeat"
 		write(t, sid, first)

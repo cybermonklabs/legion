@@ -44,6 +44,12 @@ type budgetVectors struct {
 		StoredReadItemMaxBytes    int64 `json:"stored_read_item_max_bytes"`
 		StoredReadPageBudgetBytes int64 `json:"stored_read_page_budget_bytes"`
 	} `json:"stages"`
+	LargestSourceLimits []struct {
+		Budget      string `json:"budget"`
+		ContextCap  int    `json:"context_cap"`
+		SourceLimit int64  `json:"source_limit"`
+		Bytes       int64  `json:"bytes"`
+	} `json:"largest_source_limits"`
 	Pages []struct {
 		Name string `json:"name"`
 		Page struct {
@@ -133,8 +139,10 @@ func headersOf(pairs [][2]string) native.Headers {
 // FanoutCopyHeaderMaxBytes of its cap, the formula FanoutCopyHeaderBaseBytes + 26 + 65·cap − 1,
 // whatever the source's own header block held; the largest role copy header is exactly
 // RoleCopyHeaderMaxBytes; a block one byte over, one that copies the source's block and one of a
-// larger cap each fail the size case; and every stage budget and stored-read page holds the
-// committed values, every header block under JetStream's header limit.
+// larger cap each fail the size case; every stage budget and stored-read page holds the
+// committed values, every header block under JetStream's header limit; and each budget takes the
+// largest source limit whose budget stays at JSONSequenceMax or below, to its exact budget, and
+// refuses that limit plus one.
 func TestCopyHeaderBound(t *testing.T) {
 	var digests digestVectors
 	readVectors(t, "digest", &digests)
@@ -146,6 +154,7 @@ func TestCopyHeaderBound(t *testing.T) {
 	atLeast(t, "stages", len(vectors.Stages), 5)
 	atLeast(t, "pages", len(vectors.Pages), 3)
 	atLeast(t, "takes", len(vectors.Takes), 5)
+	atLeast(t, "largest source limits", len(vectors.LargestSourceLimits), 8)
 
 	var largestCaps []int
 	for _, vector := range digests.CopyHeaders {
@@ -249,6 +258,46 @@ func TestCopyHeaderBound(t *testing.T) {
 		want := []int64{stage.MailboxMaxMsgSize, stage.RepublishedFrameMaxBytes, stage.ServiceFrameMaxBytes, stage.StoredReadItemMaxBytes, stage.StoredReadPageBudgetBytes}
 		if err := errors.Join(err1, err2, err3, err4, err5); err != nil || !slices.Equal(got, want) {
 			t.Errorf("source limit %d, context cap %d: budgets %v (%v), want %v", stage.SourceLimit, stage.ContextCap, got, err, want)
+		}
+	}
+
+	// The TypeScript twins compute each budget as a JavaScript number, exact up to JSONSequenceMax,
+	// so both languages refuse a source limit whose budget passes it. Each budget has a vector at
+	// the largest limit it takes at caps of 1 and 64, or one vector, which names no cap, where it
+	// reads none.
+	type budgetFunc = func(sourceLimit int64, contextCap int) (int64, error)
+	budgets := map[string]struct {
+		budget budgetFunc
+		caps   []int
+	}{
+		"mailbox_max_msg_size":        {native.MailboxMaxMsgSize, []int{1, 64}},
+		"republished_frame_max_bytes": {native.RepublishedFrameMaxBytes, []int{1, 64}},
+		"service_frame_max_bytes":     {native.ServiceFrameMaxBytes, []int{1, 64}},
+		"stored_read_item_max_bytes": {func(sourceLimit int64, _ int) (int64, error) {
+			return native.StoredReadItemMaxBytes(sourceLimit)
+		}, []int{0}},
+		"stored_read_page_budget_bytes": {func(sourceLimit int64, _ int) (int64, error) {
+			return native.StoredReadPageBudgetBytes(sourceLimit)
+		}, []int{0}},
+	}
+	covered := map[string][]int{}
+	for _, vector := range vectors.LargestSourceLimits {
+		entry, ok := budgets[vector.Budget]
+		if !ok {
+			t.Errorf("a largest source limit names no budget: %q", vector.Budget)
+			continue
+		}
+		covered[vector.Budget] = append(covered[vector.Budget], vector.ContextCap)
+		if got, err := entry.budget(vector.SourceLimit, vector.ContextCap); err != nil || got != vector.Bytes {
+			t.Errorf("%s(%d, cap %d) = %d (%v), want %d", vector.Budget, vector.SourceLimit, vector.ContextCap, got, err, vector.Bytes)
+		}
+		if got, err := entry.budget(vector.SourceLimit+1, vector.ContextCap); err == nil {
+			t.Errorf("%s(%d, cap %d) = %d, want a refusal", vector.Budget, vector.SourceLimit+1, vector.ContextCap, got)
+		}
+	}
+	for name, entry := range budgets {
+		if !slices.Equal(covered[name], entry.caps) {
+			t.Errorf("%s has largest source limits at caps %v, want %v", name, covered[name], entry.caps)
 		}
 	}
 

@@ -320,6 +320,54 @@
       "stored_read_page_budget_bytes": 11209324
     }
   ],
+  "largest_source_limits": [
+    {
+      "budget": "mailbox_max_msg_size",
+      "context_cap": 1,
+      "source_limit": 9007199254736186,
+      "bytes": 9007199254740991
+    },
+    {
+      "budget": "mailbox_max_msg_size",
+      "context_cap": 64,
+      "source_limit": 9007199254732091,
+      "bytes": 9007199254740991
+    },
+    {
+      "budget": "republished_frame_max_bytes",
+      "context_cap": 1,
+      "source_limit": 9007199254731980,
+      "bytes": 9007199254740991
+    },
+    {
+      "budget": "republished_frame_max_bytes",
+      "context_cap": 64,
+      "source_limit": 9007199254727885,
+      "bytes": 9007199254740991
+    },
+    {
+      "budget": "service_frame_max_bytes",
+      "context_cap": 1,
+      "source_limit": 9007199254732117,
+      "bytes": 9007199254740991
+    },
+    {
+      "budget": "service_frame_max_bytes",
+      "context_cap": 64,
+      "source_limit": 9007199254731786,
+      "bytes": 9007199254740991
+    },
+    {
+      "budget": "stored_read_item_max_bytes",
+      "source_limit": 6755399441037525,
+      "bytes": 9007199254740988
+    },
+    {
+      "budget": "stored_read_page_budget_bytes",
+      "source_limit": 6755399441037357,
+      "bytes": 9007199254740988
+    }
+  ],
   "pages": [
     {
       "name": "a page of two messages that names no gap",
