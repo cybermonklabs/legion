@@ -577,8 +577,8 @@ export async function messageCommand(context: CommandContext): Promise<DispatchT
       }
     }
     // If the read gives no attempt, 1 still works: Dispatch answers a follow-up body naming
-    // attempt 1, where attempt 1 is withdrawn or another session's, on this session's later
-    // attempt, chosen by the same rule.
+    // attempt 1, where a Stop withdrew attempt 1 or it is another session's that this session may
+    // not answer, on this session's later attempt where it has one, chosen by the same rule.
     const attempt = accepted ?? open ?? latest ?? 1;
     // A model calling dispatch_message means to post, so it asks to follow up: once the
     // attempt is answered, Dispatch posts new text as this session's follow-up, threaded

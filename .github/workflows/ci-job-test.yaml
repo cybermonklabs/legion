@@ -337,9 +337,9 @@ jobs:
     name: tooling-checks-share
     if: inputs.job == 'tooling-checks'
     runs-on: ubuntu-24.04-arm
-    # 498 s at 193bf73e with bun_test_long alone beside the checks (400 s, the critical path);
-    # Oh My Pi's four order targets add about 840 CPU-s in parallel on a run that changes their
-    # inputs, under the 30 minutes kept here.
+    # 445 s at 80f7e059 (CI run 48956197625) with bun_test_long (388 s, its longest target), the
+    # checks and Oh My Pi's four order targets, which took 309 CPU-s in parallel on that run, which
+    # changed their inputs: a quarter of the 30 minutes kept here.
     # why: .github/ci-notes/ci.md#what-the-tooling-checks-job-runs
     timeout-minutes: 30
     env:

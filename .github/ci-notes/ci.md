@@ -2007,7 +2007,7 @@ The job also runs two tests, each here because this job has room for it:
   Beside the pi-envoy job's own tests they took that job to 761 s of its 15 minutes at 193bf73e, past 80% of its limit, and the pi-shared job, which runs the other order targets, keeps the rest of its room for its jj-attribution guard.
 
 Measured at 193bf73e: the job took 498 s with `bun_test_long` (400.3 s, its critical path) and the checks, and the four Oh My Pi targets took 142.7, 234.2, 233.1 and 227.9 s in the pi-envoy job, about 840 CPU-s.
-Run together on the runner's four cores they make a job of about 500 to 550 s, an estimate, under a third of its 30-minute limit; the CI time of that job at the head of the pull request that moved them here is in its body.
+Run together on the runner's four cores they made a job of 445 s at 80f7e059 (CI run 48956197625), a quarter of its 30-minute limit: `bun_test_long` took 387.8 s, and the four Oh My Pi targets 61.8, 84.3, 79.4 and 83.6 s, 309 CPU-s.
 
 ## The harness pool
 
@@ -2227,7 +2227,8 @@ A failure names its selection, its index in the whole selection with the call th
 Each target prints the line that runs its shard's orders again, in its host's package directory; `packages/claude-envoy/README.md`'s "The attempt orders" gives it for each host, and the commands that run each whole cover outside CI.
 
 Each host's count of order targets is the denominator of its shards (`_ORDER_SHARDS` in `packages/claude-envoy/BUILD.bazel` and `packages/pi-envoy/BUILD.bazel`): 6 for Claude Code, 1 for Codex and 4 for Oh My Pi.
-Each count aims to keep its host's slowest target at three quarters of its bound or less in CI: 225 s of the 300 s bound for Claude Code and Codex in the pi-shared job, and 360 s of the 480 s bound for Oh My Pi in the tooling-checks job; in the pi-shared job the targets' total over the runner's four slots must also keep the latest start plus 300 s inside the job's 660 s. A host whose slowest target takes more than its three quarters in CI gets one more target, and the first CI run at the new count checks it again.
+Each count aims to keep its host's slowest target at three quarters of its bound or less in CI: 225 s of the 300 s bound for Claude Code and Codex in the pi-shared job, and 360 s of the 480 s bound for Oh My Pi in the tooling-checks job; in the pi-shared job the targets' total over the runner's four slots must also keep the latest start plus 300 s inside the job's 660 s.
+A host whose slowest target takes more than its three quarters in CI gets one more target, and the first CI run at the new count checks it again.
 A projection from a measurement outside CI that puts a host's slowest target above its three quarters raises its count as well, before the change reaches CI, to a count whose projection does not.
 
 Measured in a build Job of 4 CPUs and 8 GiB at 5f30610a, every target run 4 at a time over its whole cover and the fixed seed's seeded orders, at the counts that tree had: Claude Code's 44 shards took 213 to 341 s each, 12,015 CPU-s in all; Codex's 8 shards 73 to 82 s, 620 CPU-s; Oh My Pi's 9 shards 1,130 to 1,269 s, 11,072 CPU-s; and the model targets 388 s (Claude Code), 102 s (Oh My Pi) and 27 s (Codex); 24,224 CPU-s in all, in 6,763 s of wall time.
@@ -2236,7 +2237,7 @@ The transition covers hold 300,241 orders for Claude Code, 18,157 for Codex and 
 A run that changes every host's inputs runs an eighth of each cover, both seeds' orders and the models: about 2,930 CPU-s (the whole-cover figures less the fixed seed's orders, over 8), 556 and 517, so about 4,000 CPU-s in that Job, an estimate of 40 to 52 CPU-min in CI, where claude-envoy's test rows ran 1.3 to 1.7 times faster than in such a Job.
 By host, an eighth and both seeds' orders over the host's count come to about 290 s a target for Claude Code, 110 s for Codex and 410 s for Oh My Pi in that Job, about 170 to 220 s, 60 to 85 s and 240 to 320 s in CI: averages over each host's targets, and projections.
 In CI run 48941795965 at 193bf73e the targets took 129.8 to 151.3 s for Claude Code, 115.6 s for Codex and 142.7 to 234.2 s for Oh My Pi, and the models 155.1 s (Claude Code), 39.7 s (Oh My Pi) and 11.4 s (Codex), each under its host's three quarters of its bound.
-The CI job times at the head of the pull request that moved these targets into the pi-shared and tooling-checks jobs are recorded in that pull request's body.
+In CI run 48956197625 at 80f7e059 the targets took 93.2 to 114.2 s for Claude Code, 71.3 s for Codex and 61.8 to 84.3 s for Oh My Pi, and the models 149.6 s (Claude Code), 35.6 s (Oh My Pi) and 10.1 s (Codex); the pi-shared job took 330 s of its 11 minutes, and the tooling-checks job 445 s of its 30.
 
 Each variant's count of seeded orders is fixed (each test file's `RANDOM_ORDERS`), 5,200, 510 and 1,400 for each seed for the three hosts.
 The counts were 8% of each variant's cover at cb323824, rounded down to hundreds for Claude Code and Oh My Pi and to tens for Codex, when the covers held 66,727 orders for Claude Code (13,923, 24,858, 13,973 and 13,973 for plain/bridge, plain/mod-prompt, command/bridge and command/mod-prompt), 6,535 for Codex (5,684 plain and 851 command) and 18,218 for Oh My Pi (11,965 plain and 6,253 command).
