@@ -15,8 +15,8 @@ import (
 const agentTokenScopesExpansionVersion = 20261211114441
 
 // TestTheScopeExpansionKeepsEachTokensRoutesInBothShapes checks the stored rows, defaults and
-// writes of both token tables. Only person grants the ten scopes; neither shape grants approve
-// or p0, and metadata writes leave the scopes and the read-only boundary intact.
+// writes of both token tables. person adds each table's expansion, and only the complete expansion
+// adds person. Neither grants approve or p0, and metadata writes leave the exact scopes intact.
 func TestTheScopeExpansionKeepsEachTokensRoutesInBothShapes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -58,12 +58,13 @@ func TestTheScopeExpansionKeepsEachTokensRoutesInBothShapes(t *testing.T) {
 		after   []string
 		revoked bool
 	}{
-		{"agent_tokens", "stored person", []string{"person"}, granularWith("person"), false},
-		{"agent_tokens", "stored person and approve", []string{"person", "approve"}, granularWith("person", "approve"), false},
+		{"agent_tokens", "stored person", []string{"person"}, granularWith("person", "issue-create"), false},
+		{"agent_tokens", "stored person and approve", []string{"person", "approve"}, granularWith("person", "approve", "issue-create"), false},
 		{"agent_tokens", "stored no scopes", []string{}, []string{}, false},
-		{"agent_tokens", "stored revoked person", []string{"person"}, granularWith("person"), true},
+		{"agent_tokens", "stored revoked person", []string{"person"}, granularWith("person", "issue-create"), true},
 		{"agent_tokens", "stored p0 alone", []string{"p0"}, []string{"p0"}, false},
-		{"agent_tokens", "stored person approve p0", []string{"person", "approve", "p0"}, granularWith("person", "approve", "p0"), false},
+		{"agent_tokens", "stored person approve p0", []string{"person", "approve", "p0"}, granularWith("person", "approve", "p0", "issue-create"), false},
+		{"agent_tokens", "stored issue-create alone", []string{"issue-create"}, []string{"issue-create"}, false},
 		{"agent_read_tokens", "stored read and person", []string{"read", "person"}, granularWith("read", "person"), false},
 		{"agent_read_tokens", "stored read alone", []string{"read"}, []string{"read"}, false},
 	}
@@ -126,7 +127,7 @@ func TestTheScopeExpansionKeepsEachTokensRoutesInBothShapes(t *testing.T) {
 		`, []byte("expanded default")); err != nil {
 			t.Fatalf("insert a token without naming scopes: %v", err)
 		}
-		assertScopes(t, "agent_tokens", "expanded default", granularWith("approve", "person"))
+		assertScopes(t, "agent_tokens", "expanded default", granularWith("approve", "issue-create", "person"))
 	})
 
 	for _, table := range []string{"agent_tokens", "agent_read_tokens"} {
@@ -137,6 +138,11 @@ func TestTheScopeExpansionKeepsEachTokensRoutesInBothShapes(t *testing.T) {
 			}
 			person := append(slices.Clone(base), "person")
 			bothShapes := granularWith(person...)
+			allTenWant := bothShapes
+			if table == "agent_tokens" {
+				bothShapes = append(bothShapes, "issue-create")
+				allTenWant = granularScopes
+			}
 			type scopeWrite struct {
 				name   string
 				scopes []string
@@ -144,16 +150,22 @@ func TestTheScopeExpansionKeepsEachTokensRoutesInBothShapes(t *testing.T) {
 			}
 			writes := []scopeWrite{
 				{"person", person, bothShapes},
-				{"all ten", granularWith(base...), bothShapes},
+				{"all ten", granularWith(base...), allTenWant},
 				{"no person", base, base},
 			}
 			for i, missing := range granularScopes {
 				partial := append(slices.Clone(granularScopes[:i]), granularScopes[i+1:]...)
 				partial = append(partial, base...)
 				writes = append(writes, scopeWrite{"missing " + missing, partial, partial})
+				if table == "agent_tokens" {
+					withIssueCreate := append(slices.Clone(partial), "issue-create")
+					writes = append(writes, scopeWrite{"issue-create missing " + missing, withIssueCreate, withIssueCreate})
+				}
 			}
 			if table == "agent_tokens" {
 				writes = append(writes,
+					scopeWrite{"all ten and issue-create", granularWith("issue-create"), bothShapes},
+					scopeWrite{"issue-create alone", []string{"issue-create"}, []string{"issue-create"}},
 					scopeWrite{"approve alone", []string{"approve"}, []string{"approve"}},
 					scopeWrite{"p0 alone", []string{"p0"}, []string{"p0"}},
 				)
@@ -169,11 +181,11 @@ func TestTheScopeExpansionKeepsEachTokensRoutesInBothShapes(t *testing.T) {
 					})
 					t.Run("update", func(t *testing.T) {
 						name := "update " + write.name
-						if err := insertAgentTokenRow(ctx, store, table, name, bothShapes); err != nil {
-							t.Fatalf("seed the token in both shapes: %v", err)
+						if err := insertAgentTokenRow(ctx, store, table, name, person); err != nil {
+							t.Fatalf("seed the token through the legacy writer: %v", err)
 						}
-						// An earlier build replaces the expanded set with person (and read in the
-						// read-only table). The trigger must restore the ten scopes on that write.
+						// Replacing both shapes with a partial set must drop person; replacing them
+						// with person must restore the table's whole expansion set.
 						if _, err := store.Pool.Exec(ctx, "update "+table+" set scopes = $1 where name = $2", write.scopes, name); err != nil {
 							t.Fatalf("update scopes to %q: %v", write.scopes, err)
 						}
@@ -193,6 +205,7 @@ func TestTheScopeExpansionKeepsEachTokensRoutesInBothShapes(t *testing.T) {
 		{"agent_read_tokens", "unknown scope", granularWith("read", "person", "unknown")},
 		{"agent_read_tokens", "forbidden approve", granularWith("read", "person", "approve")},
 		{"agent_read_tokens", "forbidden p0", granularWith("read", "person", "p0")},
+		{"agent_read_tokens", "forbidden issue-create", []string{"read", "issue-create"}},
 		{"agent_read_tokens", "missing read", granularWith("person")},
 	} {
 		t.Run("refused/"+row.table+"/"+row.name, func(t *testing.T) {
