@@ -2,8 +2,9 @@
 # Harness for bazel/cache-fill.sh: matrix, platforms, repository and build verbs over fixture
 # units and a stand-in Bazel. Verifies that the fill emits one shared repository cache per OS and
 # architecture (no job in the platform list) and per-job disk caches (excluding changes and jobs
-# with restore-cache: false), and, over workflows the real bazel/bazel-select.sh reads, that a
-# unit a job starts beside its other steps and collects later is built once, as its start runs it.
+# with restore-cache: false), and, over a catalog and workflows the real bazel/bazel_patterns.py
+# reads, that a configured group a job starts beside its other steps and collects later is built
+# once, as its catalog entry configures it, its startup flags apart.
 #
 # Run from anywhere: bash bazel/cache-fill.test.sh
 set -euo pipefail
@@ -226,54 +227,109 @@ err=$(cd "$bad_root" && bazel/cache-fill.sh platforms 2>&1) || status=$?
 check "platforms rejects macos-15" "$(is "$([ "$status" -ne 0 ] && echo yes || echo no)" yes)"
 check "platforms names the runner" "$(contains "$err" 'macos-15')"
 
-echo "case: background-unit-warms: a started and collected unit is built under its own configuration, once"
-# A unit the job runs beside its other steps: a start step that carries the unit's flags and
-# queues its run in the job's harness pool, the pool's wait, and a collect step that keeps that
-# run's evidence and runs nothing. The fill reads the units through the real bazel/bazel-select.sh
-# over the fixture's workflows, as ci-caches.yaml's fill does, in place of make_fixture's stand-in.
-bg=$(make_fixture background-unit-warms '{}')
-cat >> "$bg/.github/workflows/ci.yaml" <<'YAML'
+echo "case: background-unit-warms: a started and collected group is built once, as its catalog configures it"
+# envoy-go-build runs its darwin vet beside its other steps: right after the job's setup-bazel
+# call, a step of .github/actions/bazel-test in the mode start queues the group's run in the job's
+# harness pool; the foreground groups' steps follow; then the pool's wait, and a step in the mode
+# collect, which judges that run and keeps its evidence. The fill reads the groups through the
+# real bazel/bazel_patterns.py inventory, as ci-caches.yaml's fill does, in place of
+# make_fixture's stand-in: the catalog gives each group's command and flags, and the workflow its
+# setup-bazel calls alone. The fixture's catalog holds envoy-go-build's three groups as
+# .github/ci/configurations.json gives them, each cut to one target, the vet's with its startup
+# flags (--batch, an output base of its own, a heap cap).
+# envoy_go_build_fixture <name> <steps>: make_fixture's root with the real inventory reader, that
+# catalog, and ci.yaml's envoy-go-build job calling ci-job-envoy-go-build.yaml, whose one job sets
+# Bazel up and then runs the steps given (YAML, indented as a job's steps).
+envoy_go_build_fixture() {
+  local root
+  root=$(make_fixture "$1" '{}')
+  cp "$script_dir/bazel_patterns.py" "$root/bazel/bazel_patterns.py"
+  mkdir -p "$root/.github/scripts" "$root/.github/ci"
+  cp "$repo_root/.github/scripts/workflow_expressions.py" "$root/.github/scripts/"
+  local executor='"executor":{"workflow":".github/workflows/ci-job-envoy-go-build.yaml","job":"envoy-go-build","matrix":[{}],"deadline_minutes":15,"runner":"ubuntu-24.04"}'
+  cat > "$root/.github/ci/configurations.json" << JSON
+{"configurations":[
+  {"name":"envoy-go-build","architecture":"x86-64","execution":"bazel","command":"test","flags":["--test_timeout=600"],$executor,"pattern_sets":[{"from":"envoy-go-build/envoy-go-build","patterns":["//packages/envoy/cmd/spec-check:spec-check_test"]}]},
+  {"name":"envoy-go-build-services","architecture":"x86-64","execution":"bazel","command":"build","flags":[],$executor,"pattern_sets":[{"from":"envoy-go-build/services","patterns":["//packages/envoy/cmd/dispatch:dispatch"]}]},
+  {"name":"envoy-go-build-vet-darwin","architecture":"x86-64","execution":"bazel","command":"test","startup_flags":["--batch","--output_base=/tmp/bazel-vet-darwin","--host_jvm_args=-Xmx1g"],"flags":["--test_timeout=1800"],$executor,"pattern_sets":[{"from":"envoy-go-build/vet-darwin","patterns":["//packages/envoy:go_vet_darwin"]}]}
+]}
+JSON
+  cat >> "$root/.github/workflows/ci.yaml" << 'YAML'
   envoy-go-build:
     needs: changes
     uses: ./.github/workflows/ci-job-envoy-go-build.yaml
 YAML
-cat > "$bg/.github/workflows/ci-job-envoy-go-build.yaml" <<'YAML'
+  {
+    cat << 'YAML'
 on: workflow_call
 jobs:
   envoy-go-build:
     runs-on: ubuntu-24.04
-    env:
-      BAZEL_UNIT: envoy-go-build/envoy-go-build
-      BAZEL_TARGETS: //packages/envoy/cmd/spec-check:spec-check_test
-      BAZEL_UNIT_2: envoy-go-build/vet-darwin
-      BAZEL_TARGETS_2: //packages/envoy:go_vet_darwin
     steps:
       - uses: ./.github/actions/setup-bazel
         with:
           job: envoy-go-build
-      - uses: ./.github/actions/bazel-test
+YAML
+    printf '%s\n' "$2"
+  } > "$root/.github/workflows/ci-job-envoy-go-build.yaml"
+  printf '%s' "$root"
+}
+# The job's steps after its setup-bazel call, as ci-job-envoy-go-build.yaml runs the vet.
+bg=$(envoy_go_build_fixture background-unit-warms "$(cat << 'YAML'
+      - id: vet-darwin-start
+        env:
+          GOCACHE: ${{ runner.temp }}/go-build-darwin
+        uses: ./.github/actions/bazel-test
         with:
           workflow: ${{ job.workflow_file_path }}
           job: envoy-go-build
           unit: vet-darwin
           mode: start
-          flags: --config=race --test_timeout=1800
-          startup-flags: --batch --output_base=${{ runner.temp }}/vet-darwin-base
       - uses: ./.github/actions/bazel-test
         with:
           workflow: ${{ job.workflow_file_path }}
           job: envoy-go-build
           unit: envoy-go-build
-          flags: --test_timeout=600
-      - run: .github/scripts/harness-pool.sh wait
       - uses: ./.github/actions/bazel-test
+        with:
+          workflow: ${{ job.workflow_file_path }}
+          job: envoy-go-build
+          unit: services
+      - run: .github/scripts/harness-pool.sh wait
+      - if: always() && steps.vet-darwin-start.outcome == 'success'
+        uses: ./.github/actions/bazel-test
         with:
           workflow: ${{ job.workflow_file_path }}
           job: envoy-go-build
           unit: vet-darwin
           mode: collect
 YAML
-printf '#!/usr/bin/env bash\nexec %q "$@"\n' "$script_dir/bazel-select.sh" > "$bg/bazel/bazel-select.sh"
+)")
+# The same groups, each run in a plain step of its own: no start, no wait and no collect.
+plain=$(envoy_go_build_fixture background-unit-plain "$(cat << 'YAML'
+      - uses: ./.github/actions/bazel-test
+        with:
+          workflow: ${{ job.workflow_file_path }}
+          job: envoy-go-build
+          unit: vet-darwin
+      - uses: ./.github/actions/bazel-test
+        with:
+          workflow: ${{ job.workflow_file_path }}
+          job: envoy-go-build
+          unit: envoy-go-build
+      - uses: ./.github/actions/bazel-test
+        with:
+          workflow: ${{ job.workflow_file_path }}
+          job: envoy-go-build
+          unit: services
+YAML
+)")
+inventory=$(cd "$bg" && python3 bazel/bazel_patterns.py inventory)
+check "the inventory gives the started group one run of one step, its catalog command and flags, and no startup flag" \
+  "$(is "$(jq -c '.["envoy-go-build"]["vet-darwin"] | [.legs, .patterns, (.runs | length), .runs[0].setup_bazel, .runs[0].restore_cache, .runs[0].steps]' <<< "$inventory")" \
+    '[1,["//packages/envoy:go_vet_darwin"],1,true,true,[{"command":"test","flags":["--test_timeout=1800"]}]]')"
+check "  the inventory of a job that runs each group in a plain step: the start, the wait and the collect add nothing" \
+  "$(is "$inventory" "$(cd "$plain" && python3 bazel/bazel_patterns.py inventory)")"
 log="$work/build-background.log"
 : > "$log"
 status=0
@@ -283,13 +339,11 @@ out=$(cd "$bg" && env -u REPOSITORY_CACHE BAZEL="$bg/stub-bazel" STUB_LOG="$log"
 builds=$(paste - - < "$log")
 tab=$'\t'
 check "build exits 0" "$(is "$status" 0)"
-check "the started unit is built under its start's --config=race, on its own target" \
-  "$(contains "$builds" "^ARGS: build --config=ci --keep_going --config=race --target_pattern_file=[^ ]*${tab}PATTERNS: //packages/envoy:go_vet_darwin$")"
-check "  and analysed by no --nobuild entry, as a unit no step runs would be" "$(is "$(contains "$builds" '--nobuild')" false)"
-check "the collect step adds no entry: one build holds the started unit's target" \
-  "$(is "$(grep -c 'go_vet_darwin' <<<"$builds")" 1)"
-check "the foreground unit is built under the default configuration, on its own target alone" \
-  "$(contains "$builds" "^ARGS: build --config=ci --keep_going --target_pattern_file=[^ ]*${tab}PATTERNS: //packages/envoy/cmd/spec-check:spec-check_test$")"
-check "two builds in all" "$(is "$(wc -l <<<"$builds")" 2)"
+check "one build holds the three groups' targets, the started group's once, as no flag of theirs names a configuration" \
+  "$(contains "$builds" "^ARGS: build --config=ci --keep_going --target_pattern_file=[^ ]*${tab}PATTERNS: //packages/envoy/cmd/spec-check:spec-check_test //packages/envoy/cmd/dispatch:dispatch //packages/envoy:go_vet_darwin$")"
+check "  and no other build: no --nobuild entry and no second build of the started group" \
+  "$(is "$(wc -l <<< "$builds")/$(grep -c 'go_vet_darwin' <<< "$builds")" 1/1)"
+check "  with none of the started group's startup flags, which its own run takes and the fill's build does not" \
+  "$(is "$(contains "$builds" '--batch\|--output_base\|--host_jvm_args')" false)"
 
 summary "bazel/cache-fill.sh"

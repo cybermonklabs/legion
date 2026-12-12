@@ -1,0 +1,14 @@
+bazel-shards: fixture-started: bazel --batch --output_base=/tmp/tmp.QnvouVsSMJ/tmp/tmp.M825dQAYGL/units/started/bazel-base --host_jvm_args=-Xmx512m test --config=ci --nocache_test_results --test_env=CONTROL_DIR=/tmp/tmp.QnvouVsSMJ/tmp/tmp.M825dQAYGL/units/started/control --test_env=FIXTURE_GROUP=fixture-started --nozip_undeclared_test_outputs --build_event_json_file=/tmp/tmp.QnvouVsSMJ/tmp/tmp.M825dQAYGL/jobs/started/temp/bazel-test/fixture-started-1/bep.json --nobuild_event_json_file_path_conversion --execution_log_compact_file=/tmp/tmp.QnvouVsSMJ/tmp/tmp.M825dQAYGL/jobs/started/temp/bazel-test/fixture-started-1/execution-log.binpb.zst --target_pattern_file=/tmp/tmp.QnvouVsSMJ/tmp/tmp.M825dQAYGL/jobs/started/temp/configured-plan/configured-plan-labels/fixture-started-1-fixture-started.txt
+OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.
+INFO: Analyzed target //:block (4 packages loaded, 16 targets configured).
+INFO: Found 1 test target...
+Target //:block up-to-date:
+  /tmp/tmp.QnvouVsSMJ/tmp/tmp.M825dQAYGL/units/started/bazel-base/execroot/_main/bazel-out/k8-fastbuild/bin/block.sh
+INFO: Elapsed time: 13.142s, Critical Path: 10.82s
+INFO: 6 processes: 4 internal, 2 local.
+INFO: Build completed successfully, 6 total actions
+//:block                                                                 PASSED in 10.7s
+
+Executed 1 out of 1 test: 1 test passes.
+There were tests whose specified size is too big. Use the --test_verbose_timeout_warnings command line option to see which ones these are.
+INFO: Build Event Protocol files produced successfully.

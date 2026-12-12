@@ -1422,27 +1422,34 @@ run_check "$root"
 check "an excluded job with no include is unserved" "$(is "$status" 1)"
 check "names image, not app" "$(contains "$out" 'job image restores cache family bazel-disk.*but no save')"
 
-# pooled_unit <root>: dynamic_action_fill's fixture with app's unit run as envoy-go-build runs a unit
-# beside its other steps: after the job's setup-bazel call, a step of .github/actions/bazel-test in
-# the mode start, which carries the unit's flags and queues its run in the job's harness pool; the
-# pool's wait; and a step in the mode collect, which keeps that run's evidence and runs nothing.
+# pooled_unit <root>: dynamic_action_fill's fixture with app's group run as envoy-go-build runs its
+# darwin vet beside its other steps: app's catalog group a Bazel group with the startup flags a
+# started group needs (--batch, an output base of its own, a heap cap); right after the job's
+# setup-bazel call, a step of .github/actions/bazel-test in the mode start, which queues the
+# group's run in the job's harness pool; the pool's wait; and after it a step in the mode collect,
+# under `always()` and the start's success, which judges that run and keeps its evidence.
 pooled_unit() {
   dynamic_action_fill "$1"
+  replace "$1/.github/ci/configurations.json" \
+    '{"name":"app","architecture":"x86-64","execution":"native","command":"test","flags":[],' \
+    '{"name":"app","architecture":"x86-64","execution":"bazel","command":"test","startup_flags":["--batch","--output_base=/tmp/bazel-app-test","--host_jvm_args=-Xmx1g"],"flags":["--test_timeout=1800"],'
   replace "$1/.github/workflows/ci.yaml" $'          job: app\n      - name: Test the app' \
-    $'          job: app\n      - name: Start the app\'s unit beside the job\'s other steps\n        uses: ./.github/actions/bazel-test\n        with:\n          workflow: ${{ job.workflow_file_path }}\n          job: app\n          unit: test\n          mode: start\n          flags: --config=race --test_timeout=1800\n          startup-flags: --batch --output_base=${{ runner.temp }}/app-test-base\n      - name: Test the app'
+    $'          job: app\n      - id: app-test-start\n        name: Start the app\'s group beside the job\'s other steps\n        uses: ./.github/actions/bazel-test\n        with:\n          workflow: ${{ job.workflow_file_path }}\n          job: app\n          unit: test\n          mode: start\n      - name: Test the app'
   replace "$1/.github/workflows/ci.yaml" $'        working-directory: mod\n      - name: Report ci-ok' \
-    $'        working-directory: mod\n      - name: Wait for the script harnesses and judge them\n        run: .github/scripts/harness-pool.sh wait\n      - name: Keep the evidence of the app\'s unit\n        uses: ./.github/actions/bazel-test\n        with:\n          workflow: ${{ job.workflow_file_path }}\n          job: app\n          unit: test\n          mode: collect\n      - name: Report ci-ok'
+    $'        working-directory: mod\n      - name: Wait for the script harnesses and judge them\n        run: .github/scripts/harness-pool.sh wait\n      - name: Collect the app\'s group\n        if: always() && steps.app-test-start.outcome == \'success\'\n        uses: ./.github/actions/bazel-test\n        with:\n          workflow: ${{ job.workflow_file_path }}\n          job: app\n          unit: test\n          mode: collect\n      - name: Report ci-ok'
 }
 
-echo "case: pooled-unit: a started and collected unit's job keeps its setup-bazel call's restores and their fill"
+echo "case: pooled-unit: a started and collected group's job keeps its setup-bazel call's restores and their fill"
 root=$(fixture cache-action-pooled-unit)
 pooled_unit "$root"
 run_check "$root"
 check "exits 0" "$(is "$status" 0)"
 check "names no cache-key problem" "$(is "$(contains "$out" '::error.*bazel-disk')" false)"
+check "  and no problem at all: the start right after setup-bazel and the collect after the wait pass" \
+  "$(is "$(contains "$out" '::error')" false)"
 replace "$root/.github/workflows/ci-caches.yaml" '[${{ matrix.job }}]-${{ github.sha }}' '[${{ matrix.job }}]-${{ github.run_id }}'
 run_check "$root"
-check "a fill that saves the unit's job's disk cache under another key: fails" "$(is "$status" 1)"
+check "a fill that saves the group's job's disk cache under another key: fails" "$(is "$status" 1)"
 check "  naming the fill's key and the key the pooled job's setup-bazel call restores" \
   "$(contains "$out" 'job bazel saves family bazel-disk under key `bazel-disk-.*-\[app]-${{ github.run_id }}`, but action .github/actions/setup-bazel/action.yml restores it under `bazel-disk-.*-\[app]-${{ github.sha }}` where job app of .github/workflows/ci.yaml calls it')"
 root=$(fixture cache-action-pooled-unit-path)
@@ -1452,13 +1459,6 @@ run_check "$root"
 check "a fill that saves the disk cache from another path: fails" "$(is "$status" 1)"
 check "  naming both paths and the pooled job's call" \
   "$(contains "$out" 'job bazel saves family bazel-disk from /tmp/legion-bazel/other-disk-cache, but action .github/actions/setup-bazel/action.yml restores it into /tmp/legion-bazel/disk-cache where job app of .github/workflows/ci.yaml calls it')"
-root=$(fixture cache-action-pooled-unit-mode)
-pooled_unit "$root"
-replace "$root/.github/workflows/ci.yaml" '          mode: collect' '          mode: Collect'
-run_check "$root"
-check "a mode the action refuses: a refused read of the units, never a passing check" "$(is "$status" 1)"
-check "  naming the unit producer and the mode" \
-  "$(contains "$out" "file=bazel/bazel-select\.sh::cannot read repository input: units: .*has mode 'Collect'")"
 
 # suite_bazel_cache <root>: the called workflow's rows job restores its own disk cache, and
 # the fill saves that key beside app's. Each composite call must be served on its own.
