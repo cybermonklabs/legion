@@ -104,18 +104,32 @@ def dispatch_build_test(
     if "previous" in builds.values():
         inherited.append("TWO_BUILDS_PREVIOUS")
 
+    # The public test holds every file its inner holds, as bazel/test-inventory.sh holds a wrapper
+    # to each attribute its inner sets, and passes on GO_TEST_RUN_FROM_BAZEL=1, the variable
+    # rules_go's go_test gives its test so that it changes to its package's directory.
+    files = []
+    for label in data + tools + [inner, _RUNNER, "//packages/envoy/scripts:dispatch_build_prepare", "//:bazel_pins"] + _inner_data(inner):
+        if label not in files:
+            files.append(label)
     deadline_test(
         name = name,
         src = _RUNNER,
         deadline = deadline,
         args = args,
-        data = data + tools + [
-            inner,
-            _RUNNER,
-            "//packages/envoy/scripts:dispatch_build_prepare",
-            "//:bazel_pins",
-        ],
+        data = files,
+        env = dict(kwargs.pop("env", None) or {}, GO_TEST_RUN_FROM_BAZEL = "1"),
         env_inherit = inherited,
         tags = test_tags(tags),
         **kwargs
     )
+
+def _inner_data(inner):
+    """The data of the inner test inner, a label of this package written before the scenario,
+    each label spelled as this package spells its own (":name") where it is one of them."""
+    if not inner.startswith(":"):
+        return []
+    rule = native.existing_rule(inner[1:])
+    if not rule:
+        fail("%s: the inner test is written after the scenario, or not in this package" % inner)
+    own = "//%s:" % native.package_name()
+    return [":" + label[len(own):] if label.startswith(own) else label for label in (rule.get("data") or [])]

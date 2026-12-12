@@ -139,6 +139,10 @@ def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, attrs):
     for attr in _PUBLIC_ATTRS:
         if attr in attrs:
             public[attr] = attrs.pop(attr)
+    # rules_go's go_test gives its test GO_TEST_RUN_FROM_BAZEL=1, the variable on which the test
+    # changes to its package's directory (its rundir) before it runs. Bazel runs the public test,
+    # never the inner, so the public test passes the variable on to the inner it runs.
+    public["env"] = dict(public.get("env") or {}, GO_TEST_RUN_FROM_BAZEL = "1")
     if tagged:
         attrs["gotags"] = [tagged] + [tag for tag in attrs.get("gotags", []) if tag != tagged]
     inner = name + "_inner"
