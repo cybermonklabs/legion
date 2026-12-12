@@ -54,7 +54,7 @@ unmeasured; their `run_timeout_minutes` stand one minute below `timeout_minutes`
 
 ## Rows that came after the measurement sample
 
-issue-branch-after-merge.sh (main's #9020) came after the Round 94 sample, so no run of it was
+issue-branch-after-merge.sh came after the Round 94 sample, so no run of it was
 measured: its `run_timeout_minutes` is 24, one minute below its `timeout_minutes` of 25, as the
 rule of "The proof step's own limit" above gives an unmeasured row. The script sources
 scripts/e2e/lib/live-daemon-proof.sh, so its retried `go install` of nats-server, 1075 s at most,
