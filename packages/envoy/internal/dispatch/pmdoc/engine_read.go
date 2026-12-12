@@ -209,15 +209,17 @@ func readEngineSource(markdown string, options readOptions, placeholder byte) (e
 	// with the bytes the server wrote ahead of the caller's markdown weighing nothing.
 	counting := options.budget != nil && options.budget.elements.limit > 0
 	if counting || options.measure {
-		remaining := measuredElements
+		remaining, limit, nodes := measuredElements, measuredElements, 0
 		if counting {
 			remaining = options.budget.elements.limit - options.budget.elements.made
+			limit = options.budget.elements.limit
+			nodes = options.budget.elements.nodes
 		}
 		server := options.at.server
 		if inserted >= 0 && server > inserted {
 			server++
 		}
-		policy.Elements = &mdengine.ElementBudget{Remaining: remaining, Server: server}
+		policy.Elements = &mdengine.ElementBudget{Remaining: remaining, Server: server, Limit: limit, Nodes: nodes}
 	}
 	e, err := engine()
 	if err != nil {
@@ -265,6 +267,7 @@ func readEngineSource(markdown string, options readOptions, placeholder byte) (e
 	}
 	elements := result.Elements
 	if counting {
+		options.budget.elements.nodes += result.GuardNodes
 		options.budget.elements.spend(elements, 0)
 	}
 	for _, row := range padded {

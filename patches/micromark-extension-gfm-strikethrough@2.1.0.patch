@@ -1,7 +1,133 @@
 diff --git a/dev/lib/syntax.js b/dev/lib/syntax.js
+index dc4c18723c7beb47e819280f698c6718fdaaa15e..e2402e679658d46dc7e58d9e7eaa476322c4b52b 100644
 --- a/dev/lib/syntax.js
 +++ b/dev/lib/syntax.js
-@@ -125,6 +125,14 @@ export function gfmStrikethrough(options) {
+@@ -9,6 +9,20 @@ import {classifyCharacter} from 'micromark-util-classify-character'
+ import {resolveAll} from 'micromark-util-resolve-all'
+ import {codes, constants, types} from 'micromark-util-symbol'
+ 
++/**
++ * The type of the one event that stands for a resolved strikethrough span while the resolver
++ * that built it runs (`resolveStrikethrough`).
++ */
++const resolvedSpan = 'strikethroughResolvedSpan'
++
++/**
++ * How many calls of `resolveAllStrikethrough` are open for the text of a tokenize context: a call
++ * resolves the inside of each span it builds through `insideSpan`, which calls it again.
++ *
++ * @type {WeakMap<TokenizeContext, number>}
++ */
++const openCalls = new WeakMap()
++
+ /**
+  * Create an extension for `micromark` to enable GFM strikethrough syntax.
+  *
+@@ -42,21 +56,74 @@ export function gfmStrikethrough(options) {
+    *
+    * @type {Resolver}
+    */
+-  function resolveAllStrikethrough(events, context) {
++  function resolveAllStrikethrough(input, context) {
++    const outer = openCalls.get(context) || 0
++    openCalls.set(context, outer + 1)
++
++    try {
++      return resolveStrikethrough(input, context, outer === 0)
++    } finally {
++      openCalls.set(context, outer)
++    }
++  }
++
++  /**
++   * Each span built stands as one event (`resolvedSpan`) holding its events until the outermost
++   * call returns, which puts them back in its place (`withSpans`). A walk back, a copy and a
++   * resolution of the inside of an enclosing span then pass it once, not each event it holds:
++   * with spans nested in spans, passing those events at every level costs the square of the
++   * length. Nothing these resolvers do inside a resolved span, from any level, changes it: its
++   * runs are matched or data, and its data runs are merged.
++   *
++   * @param {Array<Event>} input
++   * @param {TokenizeContext} context
++   * @param {boolean} outermost
++   * @returns {Array<Event>}
++   */
++  function resolveStrikethrough(input, context, outermost) {
++    /** @type {Array<Event>} */
++    let events = []
++    // A walk back that finds no opener of a closer's size finds none for any later closer of that
++    // size either, while the events it walked stay as they are: the matching test below reads a
++    // closer's size and nothing else of it. So each size keeps the place below which no event
++    // opens it, and a walk stops there. A match rewrites the events from its opener on, so every
++    // kept place past that opener moves back before it.
++    /** @type {Map<number, number>} */
++    const noOpenerBelow = new Map()
++    let cursor = 0
+     let index = -1
+ 
+-    // Walk through all events.
+-    while (++index < events.length) {
++    // Append input as the walk reaches it. A match then replaces only a tail of the events seen,
++    // not a middle of the whole input: splicing that middle moves every later event for each
++    // match.
++    while (++index < events.length || cursor < input.length) {
++      if (index === events.length) {
++        events.push(input[cursor++])
++
++        // A match replaces the closer's exit together with its enter.
++        if (
++          events[index][0] === 'enter' &&
++          events[index][1].type === 'strikethroughSequenceTemporary' &&
++          cursor < input.length
++        ) {
++          events.push(input[cursor++])
++        }
++      }
++
+       // Find a token that can close.
+       if (
+         events[index][0] === 'enter' &&
+         events[index][1].type === 'strikethroughSequenceTemporary' &&
+         events[index][1]._close
+       ) {
++        const size =
++          events[index][1].end.offset - events[index][1].start.offset
++        const bottom = noOpenerBelow.get(size) || 0
+         let open = index
++        let matched = false
+ 
+         // Now walk back to find an opener.
+-        while (open--) {
++        while (open-- > bottom) {
+           // Find a token that can open the closer.
+           if (
+             events[open][0] === 'exit' &&
+@@ -112,12 +179,22 @@ export function gfmStrikethrough(options) {
+               ['exit', strikethrough, context]
+             ])
+ 
+-            splice(events, open - 1, index - open + 3, nextEvents)
++            splice(events, open - 1, index - open + 3, [
++              ['enter', {...strikethrough, type: resolvedSpan, _events: nextEvents}, context]
++            ])
++
++            index = open - 1
+ 
+-            index = open + nextEvents.length - 2
++            for (const [kept, below] of noOpenerBelow) {
++              if (below > open - 1) noOpenerBelow.set(kept, open - 1)
++            }
++
++            matched = true
+             break
+           }
+         }
++
++        if (!matched) noOpenerBelow.set(size, index)
+       }
+     }
+ 
+@@ -125,11 +202,54 @@ export function gfmStrikethrough(options) {
  
      while (++index < events.length) {
        if (events[index][1].type === 'strikethroughSequenceTemporary') {
@@ -16,10 +142,161 @@ diff --git a/dev/lib/syntax.js b/dev/lib/syntax.js
          events[index][1].type = types.data
        }
      }
+ 
+-    return events
++    if (outermost) events = withSpans(events)
++
++    splice(input, 0, input.length, events)
++    return input
++  }
++
++  /**
++   * `events` with each resolved span in it, and in each span it holds, replaced by its events.
++   *
++   * @param {Array<Event>} events
++   * @returns {Array<Event>}
++   */
++  function withSpans(events) {
++    /** @type {Array<Event>} */
++    const result = []
++    // A stack, not a recursion, since spans can nest deeper than the call stack.
++    /** @type {Array<{events: Array<Event>, index: number}>} */
++    const stack = [{events, index: 0}]
++
++    while (stack.length > 0) {
++      const top = stack[stack.length - 1]
++
++      if (top.index === top.events.length) {
++        stack.pop()
++      } else {
++        const event = top.events[top.index++]
++
++        if (event[1].type === resolvedSpan) {
++          stack.push({events: event[1]._events, index: 0})
++        } else {
++          result.push(event)
++        }
++      }
++    }
++
++    return result
+   }
+ 
+   /**
 diff --git a/lib/syntax.js b/lib/syntax.js
+index 715d5ba4cc0af432ddf7b7ad006398668cdce9ba..22656b40dd94b5fbf41a116f5680f06f9f56344b 100644
 --- a/lib/syntax.js
 +++ b/lib/syntax.js
-@@ -96,6 +96,14 @@ export function gfmStrikethrough(options) {
+@@ -6,6 +6,20 @@
+ import { splice } from 'micromark-util-chunked';
+ import { classifyCharacter } from 'micromark-util-classify-character';
+ import { resolveAll } from 'micromark-util-resolve-all';
++
++/**
++ * The type of the one event that stands for a resolved strikethrough span while the resolver
++ * that built it runs (`resolveStrikethrough`).
++ */
++const resolvedSpan = 'strikethroughResolvedSpan';
++
++/**
++ * How many calls of `resolveAllStrikethrough` are open for the text of a tokenize context: a call
++ * resolves the inside of each span it builds through `insideSpan`, which calls it again.
++ *
++ * @type {WeakMap<TokenizeContext, number>}
++ */
++const openCalls = new WeakMap();
+ /**
+  * Create an extension for `micromark` to enable GFM strikethrough syntax.
+  *
+@@ -43,17 +57,62 @@ export function gfmStrikethrough(options) {
+    *
+    * @type {Resolver}
+    */
+-  function resolveAllStrikethrough(events, context) {
++  function resolveAllStrikethrough(input, context) {
++    const outer = openCalls.get(context) || 0;
++    openCalls.set(context, outer + 1);
++    try {
++      return resolveStrikethrough(input, context, outer === 0);
++    } finally {
++      openCalls.set(context, outer);
++    }
++  }
++
++  /**
++   * Each span built stands as one event (`resolvedSpan`) holding its events until the outermost
++   * call returns, which puts them back in its place (`withSpans`). A walk back, a copy and a
++   * resolution of the inside of an enclosing span then pass it once, not each event it holds:
++   * with spans nested in spans, passing those events at every level costs the square of the
++   * length. Nothing these resolvers do inside a resolved span, from any level, changes it: its
++   * runs are matched or data, and its data runs are merged.
++   *
++   * @param {Array<Event>} input
++   * @param {TokenizeContext} context
++   * @param {boolean} outermost
++   * @returns {Array<Event>}
++   */
++  function resolveStrikethrough(input, context, outermost) {
++    /** @type {Array<Event>} */
++    let events = [];
++    // A walk back that finds no opener of a closer's size finds none for any later closer of that
++    // size either, while the events it walked stay as they are: the matching test below reads a
++    // closer's size and nothing else of it. So each size keeps the place below which no event
++    // opens it, and a walk stops there. A match rewrites the events from its opener on, so every
++    // kept place past that opener moves back before it.
++    /** @type {Map<number, number>} */
++    const noOpenerBelow = new Map();
++    let cursor = 0;
+     let index = -1;
+ 
+-    // Walk through all events.
+-    while (++index < events.length) {
++    // Append input as the walk reaches it. A match then replaces only a tail of the events seen,
++    // not a middle of the whole input: splicing that middle moves every later event for each
++    // match.
++    while (++index < events.length || cursor < input.length) {
++      if (index === events.length) {
++        events.push(input[cursor++]);
++        // A match replaces the closer's exit together with its enter.
++        if (events[index][0] === 'enter' && events[index][1].type === 'strikethroughSequenceTemporary' && cursor < input.length) {
++          events.push(input[cursor++]);
++        }
++      }
+       // Find a token that can close.
+       if (events[index][0] === 'enter' && events[index][1].type === 'strikethroughSequenceTemporary' && events[index][1]._close) {
++        const size = events[index][1].end.offset - events[index][1].start.offset;
++        const bottom = noOpenerBelow.get(size) || 0;
+         let open = index;
++        let matched = false;
+ 
+         // Now walk back to find an opener.
+-        while (open--) {
++        while (open-- > bottom) {
+           // Find a token that can open the closer.
+           if (events[open][0] === 'exit' && events[open][1].type === 'strikethroughSequenceTemporary' && events[open][1]._open &&
+           // If the sizes are the same:
+@@ -86,20 +145,73 @@ export function gfmStrikethrough(options) {
+ 
+             // Closing.
+             splice(nextEvents, nextEvents.length, 0, [['exit', text, context], ['enter', events[index][1], context], ['exit', events[index][1], context], ['exit', strikethrough, context]]);
+-            splice(events, open - 1, index - open + 3, nextEvents);
+-            index = open + nextEvents.length - 2;
++            splice(events, open - 1, index - open + 3, [['enter', {
++              ...strikethrough,
++              type: resolvedSpan,
++              _events: nextEvents
++            }, context]]);
++            index = open - 1;
++            for (const [kept, below] of noOpenerBelow) {
++              if (below > open - 1) noOpenerBelow.set(kept, open - 1);
++            }
++            matched = true;
+             break;
+           }
+         }
++        if (!matched) noOpenerBelow.set(size, index);
+       }
+     }
      index = -1;
      while (++index < events.length) {
        if (events[index][1].type === 'strikethroughSequenceTemporary') {
@@ -34,3 +311,44 @@ diff --git a/lib/syntax.js b/lib/syntax.js
          events[index][1].type = "data";
        }
      }
+-    return events;
++    if (outermost) events = withSpans(events);
++    splice(input, 0, input.length, events);
++    return input;
++  }
++
++  /**
++   * `events` with each resolved span in it, and in each span it holds, replaced by its events.
++   *
++   * @param {Array<Event>} events
++   * @returns {Array<Event>}
++   */
++  function withSpans(events) {
++    /** @type {Array<Event>} */
++    const result = [];
++    // A stack, not a recursion, since spans can nest deeper than the call stack.
++    /** @type {Array<{events: Array<Event>, index: number}>} */
++    const stack = [{
++      events,
++      index: 0
++    }];
++    while (stack.length > 0) {
++      const top = stack[stack.length - 1];
++      if (top.index === top.events.length) {
++        stack.pop();
++      } else {
++        const event = top.events[top.index++];
++        if (event[1].type === resolvedSpan) {
++          stack.push({
++            events: event[1]._events,
++            index: 0
++          });
++        } else {
++          result.push(event);
++        }
++      }
++    }
++    return result;
+   }
+ 
+   /**

@@ -155,7 +155,7 @@ func (e *Engine) Read(ctx context.Context, markdown string, policy ReadPolicy, s
 	if got.Doc == nil {
 		return ReadResult{}, errors.New("mdengine: a read answered no document")
 	}
-	return ReadResult{Doc: got.Doc, Blocks: got.Blocks, Syntax: got.Syntax, AskBlocks: got.AskBlocks, Elements: got.Elements}, nil
+	return ReadResult{Doc: got.Doc, Blocks: got.Blocks, Syntax: got.Syntax, AskBlocks: got.AskBlocks, Elements: got.Elements, GuardNodes: got.GuardNodes}, nil
 }
 
 // Reads is how many reads this engine was asked to run since it was made.
@@ -311,6 +311,7 @@ type answer struct {
 	Syntax         *SyntaxNode          `json:"syntax"`
 	AskBlocks      []AskBlock           `json:"askBlocks"`
 	Elements       int                  `json:"elements"`
+	GuardNodes     int                  `json:"guardNodes"`
 	Refusal        *Refusal             `json:"refusal"`
 	Error          *ScriptError         `json:"error"`
 }

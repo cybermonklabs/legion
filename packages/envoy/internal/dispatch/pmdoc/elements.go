@@ -29,11 +29,11 @@ var ErrTooManyElements = errors.New("document too large to store")
 
 type elementCount struct {
 	limit, made int
-	// nodes is what goldmark has made while parsing the write's markdown, counted as it goes:
-	// every block it opens and every line a block reads (elementBlockCounter), every node a
-	// textblock's inline syntax leaves (elementInlineCounter), every mark a delimiter pair makes
-	// (emphasisDelimiters.OnMatch), and every table cell (lazyTableRows). Past nodeGuard*limit the
-	// parse stops making them.
+	// nodes is what the engine's parse guard counted while reading the write's markdown, summed
+	// over the write's strict reads (mdengine.ReadResult.GuardNodes): every block it opens and line
+	// a block reads, every inline node a textblock leaves, every mark a delimiter pair makes, and
+	// every table cell. A read stops once the write's count passes twice the limit, so a read late
+	// in a write starts from what the reads before it counted.
 	nodes int
 }
 

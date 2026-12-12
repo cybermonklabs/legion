@@ -100,7 +100,7 @@ func throughMethods(ctx context.Context, engine *Engine, raw json.RawMessage, wa
 		if err != nil {
 			return nil, nil, err
 		}
-		return result, ReadResult{Doc: decoded.Doc, Blocks: decoded.Blocks, Syntax: decoded.Syntax, AskBlocks: decoded.AskBlocks, Elements: decoded.Elements}, nil
+		return result, ReadResult{Doc: decoded.Doc, Blocks: decoded.Blocks, Syntax: decoded.Syntax, AskBlocks: decoded.AskBlocks, Elements: decoded.Elements, GuardNodes: decoded.GuardNodes}, nil
 	case "write":
 		result, err := engine.Write(ctx, r.Doc)
 		if err != nil || refused != nil {

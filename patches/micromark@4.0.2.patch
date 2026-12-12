@@ -159,7 +159,7 @@ index bca159ead63c2ccb5910d09076ef63b94c307e90..f33d300b95c269380f235b3759ba8506
      childFlow = undefined
      self.containerState._closeFlow = undefined
 diff --git a/dev/lib/initialize/text.js b/dev/lib/initialize/text.js
-index 7192e70a0972e808d779999e57153bf3ed7bfc3a..60aba4d7d65682c275f3e43ac721e29cd33cdb77 100644
+index 7192e70a0972e808d779999e57153bf3ed7bfc3a..c0b5911e2d864c93914a94614ee43827ae18d86d 100644
 --- a/dev/lib/initialize/text.js
 +++ b/dev/lib/initialize/text.js
 @@ -5,7 +5,8 @@
@@ -172,7 +172,24 @@ index 7192e70a0972e808d779999e57153bf3ed7bfc3a..60aba4d7d65682c275f3e43ac721e29c
   * } from 'micromark-util-types'
   */
  
-@@ -114,8 +115,22 @@ function createResolver(extraResolver) {
+@@ -38,12 +39,16 @@ function initializeFactory(field) {
+   function initializeText(effects) {
+     const self = this
+     const constructs = this.parser.constructs[field]
++    const guard = field === 'text' ? this.parser.constructs.elementGuard : undefined
+     const text = effects.attempt(constructs, start, notText)
+ 
+     return start
+ 
+     /** @type {State} */
+     function start(code) {
++      if (guard && guard.null && self.events.length - (self._elementGuardFrom || 0) >= 2048) {
++        for (const fold of guard.null) fold(self.events, self, false, true)
++      }
+       return atBreak(code) ? text(code) : notText(code)
+     }
+ 
+@@ -114,8 +119,22 @@ function createResolver(extraResolver) {
    /** @type {Resolver} */
    function resolveAllText(events, context) {
      let index = -1
@@ -195,7 +212,7 @@ index 7192e70a0972e808d779999e57153bf3ed7bfc3a..60aba4d7d65682c275f3e43ac721e29c
  
      // A rather boring computation (to merge adjacent `data` events) which
      // improves mm performance by 29%.
-@@ -123,20 +138,26 @@ function createResolver(extraResolver) {
+@@ -123,20 +142,26 @@ function createResolver(extraResolver) {
        if (enter === undefined) {
          if (events[index] && events[index][1].type === types.data) {
            enter = index
@@ -225,7 +242,7 @@ index 7192e70a0972e808d779999e57153bf3ed7bfc3a..60aba4d7d65682c275f3e43ac721e29c
      return extraResolver ? extraResolver(events, context) : events
    }
  }
-@@ -154,6 +175,17 @@ function createResolver(extraResolver) {
+@@ -154,6 +179,17 @@ function createResolver(extraResolver) {
   */
  function resolveAllLineSuffixes(events, context) {
    let eventIndex = 0 // Skip first.
@@ -243,7 +260,7 @@ index 7192e70a0972e808d779999e57153bf3ed7bfc3a..60aba4d7d65682c275f3e43ac721e29c
  
    while (++eventIndex <= events.length) {
      if (
-@@ -223,16 +255,21 @@ function resolveAllLineSuffixes(events, context) {
+@@ -223,16 +259,21 @@ function resolveAllLineSuffixes(events, context) {
  
          data.end = {...token.start}
  
@@ -272,7 +289,7 @@ index 7192e70a0972e808d779999e57153bf3ed7bfc3a..60aba4d7d65682c275f3e43ac721e29c
          }
        }
  
-@@ -240,5 +277,18 @@ function resolveAllLineSuffixes(events, context) {
+@@ -240,5 +281,18 @@ function resolveAllLineSuffixes(events, context) {
      }
    }
  
@@ -431,7 +448,7 @@ index 75e47495681f63306f98a1146f15b9ff4682a063..3fa893c41b0b12644e7ea9cadeed209d
      childFlow = undefined;
      self.containerState._closeFlow = undefined;
 diff --git a/lib/initialize/text.js b/lib/initialize/text.js
-index b9383cb721b95c68bd0e684da6cbf441ed82b8eb..3cd33c4f5385f94d616a3b96ecc8077cbb26751e 100644
+index b9383cb721b95c68bd0e684da6cbf441ed82b8eb..045ae4ccc3e1d685f7e3e660b7c5371f080e5942 100644
 --- a/lib/initialize/text.js
 +++ b/lib/initialize/text.js
 @@ -5,7 +5,8 @@
@@ -444,7 +461,23 @@ index b9383cb721b95c68bd0e684da6cbf441ed82b8eb..3cd33c4f5385f94d616a3b96ecc8077c
   * } from 'micromark-util-types'
   */
  
-@@ -105,8 +106,22 @@ function createResolver(extraResolver) {
+@@ -35,11 +36,15 @@ function initializeFactory(field) {
+   function initializeText(effects) {
+     const self = this;
+     const constructs = this.parser.constructs[field];
++    const guard = field === 'text' ? this.parser.constructs.elementGuard : undefined;
+     const text = effects.attempt(constructs, start, notText);
+     return start;
+ 
+     /** @type {State} */
+     function start(code) {
++      if (guard && guard.null && self.events.length - (self._elementGuardFrom || 0) >= 2048) {
++        for (const fold of guard.null) fold(self.events, self, false, true);
++      }
+       return atBreak(code) ? text(code) : notText(code);
+     }
+ 
+@@ -105,8 +110,22 @@ function createResolver(extraResolver) {
    /** @type {Resolver} */
    function resolveAllText(events, context) {
      let index = -1;
@@ -467,7 +500,7 @@ index b9383cb721b95c68bd0e684da6cbf441ed82b8eb..3cd33c4f5385f94d616a3b96ecc8077c
  
      // A rather boring computation (to merge adjacent `data` events) which
      // improves mm performance by 29%.
-@@ -114,18 +129,23 @@ function createResolver(extraResolver) {
+@@ -114,18 +133,23 @@ function createResolver(extraResolver) {
        if (enter === undefined) {
          if (events[index] && events[index][1].type === "data") {
            enter = index;
@@ -494,7 +527,7 @@ index b9383cb721b95c68bd0e684da6cbf441ed82b8eb..3cd33c4f5385f94d616a3b96ecc8077c
      return extraResolver ? extraResolver(events, context) : events;
    }
  }
-@@ -143,7 +163,17 @@ function createResolver(extraResolver) {
+@@ -143,7 +167,17 @@ function createResolver(extraResolver) {
   */
  function resolveAllLineSuffixes(events, context) {
    let eventIndex = 0; // Skip first.
@@ -513,7 +546,7 @@ index b9383cb721b95c68bd0e684da6cbf441ed82b8eb..3cd33c4f5385f94d616a3b96ecc8077c
    while (++eventIndex <= events.length) {
      if ((eventIndex === events.length || events[eventIndex][1].type === "lineEnding") && events[eventIndex - 1][1].type === "data") {
        const data = events[eventIndex - 1][1];
-@@ -198,15 +228,31 @@ function resolveAllLineSuffixes(events, context) {
+@@ -198,15 +232,31 @@ function resolveAllLineSuffixes(events, context) {
          data.end = {
            ...token.start
          };

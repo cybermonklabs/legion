@@ -1,5 +1,6 @@
 import { beforeAll, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
+import { elementCountExtension } from "../src/element-stop.js";
 import { createEngineHost, type EngineAnswer, type EngineHost } from "../src/engine-host.js";
 import { serverBlockSchema } from "./block-schema-fixture.js";
 
@@ -19,9 +20,11 @@ beforeAll(async () => {
   await host.ready;
 });
 
-/** A strict read of `markdown` with `remaining` elements left of its budget, or with none. */
+/** A strict read of `markdown` with `remaining` elements left of its budget, or with none, as the
+ *  first read of a write whose limit is `remaining`. */
 function read(markdown: string, remaining?: number, server = 0): EngineAnswer {
-  const elements = remaining === undefined ? {} : { elements: { remaining, server } };
+  const elements =
+    remaining === undefined ? {} : { elements: { remaining, server, limit: remaining, nodes: 0 } };
   return host.call({
     op: "read",
     markdown,
@@ -174,4 +177,67 @@ test("a strict guard counts each mark made by attention resolution", () => {
   const stopped = refusal(read("*a* ".repeat(300), 650));
   expect(stopped.kind).toBe("elements");
   expect(JSON.parse(stopped.message).stopped).toBe(true);
+});
+
+test("a strict guard holds the nodes a write's reads counted against twice its limit", () => {
+  const items = "- a\n".repeat(100);
+  const call = (remaining: number, nodes: number): EngineAnswer =>
+    host.call({
+      op: "read",
+      markdown: items,
+      policy: { ...strict, elements: { remaining, server: 0, limit: 65_536, nodes } },
+    });
+  const first = call(65_536, 0);
+  const counted = "guardNodes" in first && first.guardNodes !== undefined ? first.guardNodes : 0;
+  expect(counted).toBeGreaterThan(0);
+  expect(call(65_536, 2 * 65_536 - counted)).toHaveProperty("doc");
+  expect(JSON.parse(refusal(call(65_536, 2 * 65_536 - counted + 1)).message).stopped).toBe(true);
+  // Ten elements left of the write's limit leave the guard to the write's nodes: the read weighs
+  // the whole tree and names where its weight passes what is left.
+  expect(JSON.parse(refusal(call(10, 0)).message).stopped).toBeUndefined();
+});
+
+test("an inline stop refuses inline nesting only in the text read before it", () => {
+  const delimiters = ")_".repeat(70_000);
+  expect(refusal(read(`${inlineNesting}\n\n${delimiters}`, 65_536)).kind).toBe("inlineNesting");
+  for (const markdown of [`${delimiters}${inlineNesting}`, `${delimiters}\n${inlineNesting}`]) {
+    const stopped = refusal(read(markdown, 65_536));
+    expect(stopped.kind).toBe("elements");
+    expect(JSON.parse(stopped.message).stopped).toBe(true);
+  }
+  // Unmatched openers before the stop make nesting possible there, so the read is made again, but
+  // build no mark; the marks nested past the bound stand on the same line after the stop.
+  const possible = refusal(read(`${"*a ".repeat(101)}${delimiters}${inlineNesting}`, 1_000));
+  expect(possible.kind).toBe("elements");
+  expect(JSON.parse(possible.message).stopped).toBe(true);
+});
+
+test("an inline stop still refuses deeply nested marks, images and single-star runs", () => {
+  const huge = `${"**".repeat(262_140)}x${"**".repeat(262_140)}`;
+  expect(refusal(read(huge, 65_536)).kind).toBe("inlineNesting");
+  const images = `${"![".repeat(101)}a${"](u)".repeat(101)}${")_".repeat(70_000)}`;
+  expect(refusal(read(images, 65_536)).kind).toBe("inlineNesting");
+  const singleStars = `${"*a ".repeat(101)}x${" a*".repeat(101)}\n\n${")_".repeat(70_000)}`;
+  expect(refusal(read(singleStars, 65_536)).kind).toBe("inlineNesting");
+});
+
+test("an inline stop stops tokenizing an over-limit paragraph before reading its tail", () => {
+  const hooks = elementCountExtension.elementGuard.null;
+  const guard = hooks[0];
+  if (guard === undefined) throw new Error("the element guard has no hook");
+  let reached = 0;
+  hooks[0] = (events, context, labelResolved, streaming) => {
+    reached = Math.max(reached, context.now().offset);
+    return guard(events, context, labelResolved, streaming);
+  };
+  try {
+    const stopped = refusal(read(")_".repeat(524_288), 1_000));
+    expect(stopped.kind).toBe("elements");
+    expect(JSON.parse(stopped.message)).toEqual({ at: 2_000, stopped: true });
+  } finally {
+    hooks[0] = guard;
+  }
+  // The guard runs while the text tokenizes, so the tokenizer stands a batch past the stop when
+  // it throws, never at the end of the 1 MiB paragraph.
+  expect(reached).toBeLessThan(2_000 + 16_384);
 });

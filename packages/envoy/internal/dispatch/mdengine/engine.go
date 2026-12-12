@@ -117,20 +117,28 @@ type ReadPolicy struct {
 	// Elements is the read's share of its write's element budget: the read weighs the syntax tree
 	// against it before it builds the document, refuses markdown past it (a Refusal of the kind
 	// "elements" whose Message is {"at": the byte offset that passed it}), and answers the weight
-	// (ReadResult.Elements). A strict read also counts the blocks, table rows and hard breaks its
-	// parse makes as it goes, and stops the parse where that count passes the budget; it then reads
-	// the lines up to the end of that line again without the count and answers that read's refusal
-	// of a block or typed block nested past its bound or of its weight, or else a Refusal whose
-	// Message is {"at": the byte offset where the parse stopped, "stopped": true}. pmdoc's write
-	// budget reads with it.
+	// (ReadResult.Elements). A strict read also counts the blocks, lines, inline nodes, marks and
+	// table cells its parse makes as it goes, beside the nodes the write's earlier reads counted
+	// (ElementBudget.Nodes), stops the parse where that count passes twice the write's limit
+	// (ElementBudget.Limit), and otherwise answers its own count (ReadResult.GuardNodes). A stopped
+	// read answers a block nested past its bound that its parse met; where a typed block or inline
+	// syntax that can nest stood before the stop, it reads again without the count (the lines up to
+	// the end of the stopping line for a stop among blocks; for one in inline text, the whole
+	// Markdown after a typed block and otherwise the text before the stop) and answers that read's
+	// refusal of a typed block or inline marks nested past their bound; otherwise it answers a
+	// Refusal whose Message is {"at": the byte offset where the parse stopped, "stopped": true}.
+	// pmdoc's write budget reads with it.
 	Elements *ElementBudget `json:"elements,omitempty"`
 }
 
-// ElementBudget is how many elements a read may make, and how many bytes its Markdown opens with
-// that the server wrote ahead of the caller's text, which make none.
+// ElementBudget is how many elements a read may make, how many bytes its Markdown opens with that
+// the server wrote ahead of the caller's text (which make none), the write's whole element limit,
+// and how many nodes the write's earlier parses already counted against the parse guard.
 type ElementBudget struct {
 	Remaining int `json:"remaining"`
 	Server    int `json:"server"`
+	Limit     int `json:"limit"`
+	Nodes     int `json:"nodes"`
 }
 
 // BlockSpan is where the block at Path, the child indices from the document down to it, stands
@@ -163,6 +171,8 @@ type ReadResult struct {
 	AskBlocks []AskBlock `json:"askBlocks,omitempty"`
 	// Elements is what the syntax tree weighs, when the read had an element budget.
 	Elements int `json:"elements,omitempty"`
+	// GuardNodes is how many nodes the parse guard counted while reading, when the read had a budget.
+	GuardNodes int `json:"guardNodes,omitempty"`
 }
 
 // AskBlock is one question block of a read: its id, and the uuid its copied_from names in its

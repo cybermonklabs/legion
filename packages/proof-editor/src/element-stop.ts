@@ -4,14 +4,21 @@ import type { Event, ParseContext, TokenizeContext } from "micromark-util-types"
 import { blockNestingRefusal } from "./block-nesting.js";
 import type { ElementBudget } from "./element-budget.js";
 
+const INLINE_NESTING_BOUND = 100;
+
 export class EarlyElementStop extends Error {
   /** `linesPast` line breaks past `at` start the line that stopped: a table keeps only where its
-   *  head starts until it ends, when its rows are charged. */
+   *  head starts until it ends, when its rows are charged. `typedBlocks` says a typed block opened
+   *  before the stop, `inlineNesting` that an inline stop can nest past the inline bound, and
+   *  `reReadWhole` that attention matching stopped past the closing run, so the check reads the
+   *  whole markdown. */
   constructor(
     readonly at: number,
     readonly phase: "block" | "inline",
     readonly blockRefusalAt: number | undefined,
-    readonly needsNestingRead: boolean,
+    readonly typedBlocks: boolean,
+    readonly inlineNesting: boolean,
+    readonly reReadWhole = false,
     readonly linesPast = 0
   ) {
     super("the parser's native count passed the element guard");
@@ -24,6 +31,9 @@ interface InlineCount {
   nested: number;
   previousDataEnd: number;
   lastAt: number;
+  openMarks: number;
+  openLabels: number;
+  pureMarker: string;
 }
 
 interface OpenTable {
@@ -38,7 +48,8 @@ type CountBlock = (kind: string, at: number, units: number, parser?: ParseContex
 type CountInline = (
   events: readonly Event[],
   context: GuardContext,
-  labelResolved?: boolean
+  labelResolved?: boolean,
+  streaming?: boolean
 ) => void;
 
 interface WeighedRead {
@@ -50,7 +61,14 @@ interface WeighedRead {
 
 let weighed: WeighedRead | undefined;
 
-export function weighing<T>(budget: ElementBudget, from: number, early: boolean, read: () => T): T {
+/** Runs `read` under `budget`, answering its result and the nodes its parse counted, which the
+ *  write adds to the nodes its later reads start from. */
+export function weighing<T>(
+  budget: ElementBudget,
+  from: number,
+  early: boolean,
+  read: () => T
+): { readonly result: T; readonly nodes: number } {
   const outer = weighed;
   let blocks = 0;
   let inlines = 0;
@@ -60,20 +78,36 @@ export function weighing<T>(budget: ElementBudget, from: number, early: boolean,
   const reached = new Map<string, number>();
   const inlineCounts = new WeakMap<GuardContext, InlineCount>();
   let table: OpenTable | undefined;
-  const stop = (at: number, phase: "block" | "inline", linesPast = 0): never => {
+  // Goldmark's guard held every node a write's parses made against twice its limit, so a read
+  // late in a write starts from the nodes the write's earlier reads made, not from what its
+  // weight has left.
+  const guard = 2 * budget.limit - budget.nodes;
+  const stop = (
+    at: number,
+    phase: "block" | "inline",
+    linesPast = 0,
+    reReadWhole = false
+  ): never => {
     throw new EarlyElementStop(
       at,
       phase,
       parser === undefined ? undefined : blockNestingRefusal(parser),
-      directives > 0 || (phase === "inline" && inlineNestingPossible),
+      directives > 0,
+      phase === "inline" && inlineNestingPossible,
+      reReadWhole,
       linesPast
     );
   };
-  const charge = (phase: "block" | "inline", at: number, units: number): void => {
+  const charge = (
+    phase: "block" | "inline",
+    at: number,
+    units: number,
+    reReadWhole = false
+  ): void => {
     if (at < from || units === 0) return;
     if (phase === "block") blocks += units;
     else inlines += units;
-    if (blocks + inlines > 2 * budget.remaining) stop(at, phase);
+    if (blocks + inlines > guard) stop(at, phase, 0, reReadWhole);
   };
   // Goldmark's table transformer charges every row, the head's included, at the delimiter row's
   // width when the table's paragraph closes, after each of its lines was charged.
@@ -82,7 +116,7 @@ export function weighing<T>(budget: ElementBudget, from: number, early: boolean,
     const { at, width, header, rows } = table;
     table = undefined;
     const charged = rows + (header ? 1 : 0);
-    const passing = Math.floor((2 * budget.remaining - blocks - inlines) / width);
+    const passing = Math.floor((guard - blocks - inlines) / width);
     if (passing < charged) {
       const row = header ? passing : passing + 1;
       stop(at, "block", row === 0 ? 0 : row + 1);
@@ -124,15 +158,26 @@ export function weighing<T>(budget: ElementBudget, from: number, early: boolean,
         break;
     }
   };
-  const inline: CountInline = (events, context, labelResolved = false) => {
+  const inline: CountInline = (events, context, labelResolved = false, streaming = false) => {
     parser = context.parser;
     let state = inlineCounts.get(context);
     if (state === undefined) {
-      state = { pending: 0, nested: 0, previousDataEnd: -1, lastAt: from };
+      state = {
+        pending: 0,
+        nested: 0,
+        previousDataEnd: -1,
+        lastAt: from,
+        openMarks: 0,
+        openLabels: 0,
+        pureMarker: "",
+      };
       inlineCounts.set(context, state);
     }
-    let { pending, nested, previousDataEnd } = state;
-    for (let index = context._elementGuardFrom ?? 0; index < events.length; index++) {
+    let { pending, nested, previousDataEnd, openMarks, openLabels, pureMarker } = state;
+    // A trailing line ending at a streaming cut needs later events to know whether it is last.
+    let end = events.length;
+    if (streaming && end >= 2 && events[end - 1]?.[1].type === "lineEnding") end -= 2;
+    for (let index = context._elementGuardFrom ?? 0; index < end; index++) {
       const event = events[index];
       if (event === undefined) continue;
       const [kind, token] = event;
@@ -146,17 +191,50 @@ export function weighing<T>(budget: ElementBudget, from: number, early: boolean,
         if (atom) nested--;
         continue;
       }
-      if (
-        (token.type === "attentionSequence" && token._open) ||
-        token.type === "labelLink" ||
-        token.type === "labelImage" ||
-        atom
-      ) {
-        inlineNestingPossible = true;
-      }
       if (nested > 0) {
         if (atom) nested++;
         continue;
+      }
+      // Sound upper bound on inline nesting depth: single-character runs of one marker with no
+      // open label match their nearest opener immediately (`(1+1)%3 !== 0`); everything else adds
+      // its full run length and never decrements until the textblock ends.
+      if (token.type === "codeText") {
+        if (openMarks + openLabels + 1 > INLINE_NESTING_BOUND) inlineNestingPossible = true;
+      } else if (token.type === "labelLink" || token.type === "labelImage") {
+        openLabels += 1;
+        pureMarker = "";
+      } else if (token.type === "labelEnd") {
+        if (labelResolved && openLabels + openMarks > INLINE_NESTING_BOUND) {
+          inlineNestingPossible = true;
+        }
+      } else if (token.type === "attentionSequence" && (token._open || token._close)) {
+        const length = token.end.offset - token.start.offset;
+        if (length === 1 && openLabels === 0) {
+          const marker = context.sliceSerialize(token);
+          if (token._close && openMarks > 0 && pureMarker === marker) {
+            if (openMarks > INLINE_NESTING_BOUND) inlineNestingPossible = true;
+            openMarks -= 1;
+            if (openMarks === 0) pureMarker = "";
+          } else if (token._open) {
+            if (token._close && openMarks > INLINE_NESTING_BOUND) inlineNestingPossible = true;
+            pureMarker = openMarks === 0 || pureMarker === marker ? marker : "";
+            openMarks += 1;
+          } else if (openMarks > INLINE_NESTING_BOUND) {
+            inlineNestingPossible = true;
+          }
+        } else {
+          pureMarker = "";
+          if (token._close && openMarks + openLabels > INLINE_NESTING_BOUND) {
+            inlineNestingPossible = true;
+          }
+          if (token._open) openMarks += length;
+        }
+      } else if (token.type === "strikethroughSequenceTemporary") {
+        pureMarker = "";
+        if (token._close && openMarks + openLabels > INLINE_NESTING_BOUND) {
+          inlineNestingPossible = true;
+        }
+        if (token._open) openMarks += 1;
       }
       const at = token.start.offset;
       state.lastAt = at;
@@ -194,13 +272,23 @@ export function weighing<T>(budget: ElementBudget, from: number, early: boolean,
         nested++;
       }
     }
+    if (labelResolved) {
+      if (openLabels + openMarks > INLINE_NESTING_BOUND) inlineNestingPossible = true;
+      if (openLabels > 0) openLabels -= 1;
+    } else {
+      context._elementGuardFrom = end;
+    }
     state.pending = labelResolved ? 0 : pending;
     state.nested = nested;
     state.previousDataEnd = labelResolved ? -1 : previousDataEnd;
+    state.openMarks = openMarks;
+    state.openLabels = openLabels;
+    state.pureMarker = pureMarker;
   };
   const matched = (units: number, context: GuardContext): void => {
+    if (units > INLINE_NESTING_BOUND) inlineNestingPossible = true;
     const state = inlineCounts.get(context);
-    if (state !== undefined) charge("inline", state.lastAt, units);
+    if (state !== undefined) charge("inline", state.lastAt, units, true);
   };
   weighed = {
     count: early ? count : undefined,
@@ -209,7 +297,7 @@ export function weighing<T>(budget: ElementBudget, from: number, early: boolean,
     refusal: undefined,
   };
   try {
-    return read();
+    return { result: read(), nodes: blocks + inlines };
   } finally {
     weighed = outer;
   }
@@ -224,8 +312,12 @@ export const elementCountExtension = {
   },
   elementGuard: {
     null: [
-      (events: readonly Event[], context: GuardContext, labelResolved?: boolean) =>
-        weighed?.inline?.(events, context, labelResolved),
+      (
+        events: readonly Event[],
+        context: GuardContext,
+        labelResolved?: boolean,
+        streaming?: boolean
+      ) => weighed?.inline?.(events, context, labelResolved, streaming),
     ],
   },
   elementGuardMatch: {

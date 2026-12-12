@@ -471,10 +471,26 @@ index ac7df7d79141514367f4b124db8f3076cebcd43d..c9f3f04f0447cdec6e48f93b3daf2ffd
      }
  
 diff --git a/dev/lib/html-text.js b/dev/lib/html-text.js
-index 386199fd79f026cae0c05ea860be519a47dc6960..e2b411132e8944fb70019ccf42d31dd5328b2b3e 100644
+index 386199fd79f026cae0c05ea860be519a47dc6960..28f276a28aa0afc78d499e3e66cf3b42c07bfd14 100644
 --- a/dev/lib/html-text.js
 +++ b/dev/lib/html-text.js
-@@ -29,6 +29,21 @@ export const htmlText = {name: 'htmlText', tokenize: tokenizeHtmlText}
+@@ -19,6 +19,15 @@ import {
+ } from 'micromark-util-character'
+ import {codes, constants, types} from 'micromark-util-symbol'
+ 
++/**
++ * Where a scan for a closer of each kind reached the end of the text, and the offset of that end,
++ * by the context of the tokenizer that read it: from that opener on, no later opener of the same
++ * kind finds a closer, and its failed attempt reaches the same end offset.
++ *
++ * @type {WeakMap<TokenizeContext, Partial<Record<'cdata' | 'comment' | 'declaration' | 'instruction', {from: number, end: number}>>>}
++ */
++const unclosedFrom = new WeakMap()
++
+ /** @type {Construct} */
+ export const htmlText = {name: 'htmlText', tokenize: tokenizeHtmlText}
+ 
+@@ -29,12 +38,29 @@ export const htmlText = {name: 'htmlText', tokenize: tokenizeHtmlText}
   */
  function tokenizeHtmlText(effects, ok, nok) {
    const self = this
@@ -496,6 +512,153 @@ index 386199fd79f026cae0c05ea860be519a47dc6960..e2b411132e8944fb70019ccf42d31dd5
    /** @type {NonNullable<Code> | undefined} */
    let marker
    /** @type {number} */
+   let index
+   /** @type {State} */
+   let returnState
++  /** @type {'cdata' | 'comment' | 'declaration' | 'instruction'} */
++  let kind
+ 
+   return start
+ 
+@@ -82,6 +108,8 @@ function tokenizeHtmlText(effects, ok, nok) {
+     }
+ 
+     if (code === codes.questionMark) {
++      const stop = unclosedEnd('instruction')
++      if (stop !== undefined) return rejectAt(stop, code)
+       effects.consume(code)
+       return instruction
+     }
+@@ -122,6 +150,8 @@ function tokenizeHtmlText(effects, ok, nok) {
+     }
+ 
+     if (asciiAlpha(code)) {
++      const stop = unclosedEnd('declaration')
++      if (stop !== undefined) return rejectAt(stop, code)
+       effects.consume(code)
+       return declaration
+     }
+@@ -141,6 +171,8 @@ function tokenizeHtmlText(effects, ok, nok) {
+    */
+   function commentOpenInside(code) {
+     if (code === codes.dash) {
++      const stop = unclosedEnd('comment')
++      if (stop !== undefined) return rejectAt(stop, code)
+       effects.consume(code)
+       return commentEnd
+     }
+@@ -160,7 +192,7 @@ function tokenizeHtmlText(effects, ok, nok) {
+    */
+   function comment(code) {
+     if (code === codes.eof) {
+-      return nok(code)
++      return unclosed(code)
+     }
+ 
+     if (code === codes.dash) {
+@@ -228,6 +260,11 @@ function tokenizeHtmlText(effects, ok, nok) {
+     const value = constants.cdataOpeningString
+ 
+     if (code === value.charCodeAt(index++)) {
++      if (index === value.length) {
++        const stop = unclosedEnd('cdata')
++        if (stop !== undefined) return rejectAt(stop, code)
++      }
++
+       effects.consume(code)
+       return index === value.length ? cdata : cdataOpenInside
+     }
+@@ -247,7 +284,7 @@ function tokenizeHtmlText(effects, ok, nok) {
+    */
+   function cdata(code) {
+     if (code === codes.eof) {
+-      return nok(code)
++      return unclosed(code)
+     }
+ 
+     if (code === codes.rightSquareBracket) {
+@@ -317,7 +354,11 @@ function tokenizeHtmlText(effects, ok, nok) {
+    * @type {State}
+    */
+   function declaration(code) {
+-    if (code === codes.eof || code === codes.greaterThan) {
++    if (code === codes.eof) {
++      return unclosed(code)
++    }
++
++    if (code === codes.greaterThan) {
+       return end(code)
+     }
+ 
+@@ -342,7 +383,7 @@ function tokenizeHtmlText(effects, ok, nok) {
+    */
+   function instruction(code) {
+     if (code === codes.eof) {
+-      return nok(code)
++      return unclosed(code)
+     }
+ 
+     if (code === codes.questionMark) {
+@@ -706,6 +747,59 @@ function tokenizeHtmlText(effects, ok, nok) {
+     return nok(code)
+   }
+ 
++  /**
++   * The end offset of an earlier unclosed scan of `scanned` at or before this opener, or undefined
++   * where none has reached the end of the text.
++   *
++   * @param {'cdata' | 'comment' | 'declaration' | 'instruction'} scanned
++   * @returns {number | undefined}
++   */
++  function unclosedEnd(scanned) {
++    kind = scanned
++    const entry = unclosedFrom.get(self)?.[scanned]
++    return entry !== undefined && entry.from <= startOffset
++      ? entry.end
++      : undefined
++  }
++
++  /**
++   * Reject a known-unclosed opener while recording the end offset a full scan would have reached.
++   *
++   * @param {number} endOffset
++   * @param {Code} code
++   */
++  function rejectAt(endOffset, code) {
++    self.parser.constructs.inlineSourceFact?.null?.[0]?.('htmlTextAttempt', {
++      start: startOffset,
++      end: endOffset,
++      closed: false
++    })
++    return rejected(code)
++  }
++
++  /**
++   * At the end of the text, with no closer of `kind` after this opener.
++   *
++   * @type {State}
++   */
++  function unclosed(code) {
++    assert(code === codes.eof, 'expected eof')
++    let entries = unclosedFrom.get(self)
++
++    if (entries === undefined) {
++      entries = {}
++      unclosedFrom.set(self, entries)
++    }
++
++    const previous = entries[kind]
++
++    if (previous === undefined || startOffset < previous.from) {
++      entries[kind] = {from: startOffset, end: self.now().offset}
++    }
++
++    return nok(code)
++  }
++
+   /**
+    * At eol.
+    *
 diff --git a/dev/lib/label-end.js b/dev/lib/label-end.js
 index 492756f04eb7e5f0b77d0c4283692ef7457e6d7c..87c33e7ac5d944b2fffdc9268f623957a9cb5653 100644
 --- a/dev/lib/label-end.js
@@ -1395,10 +1558,26 @@ index 530ade444940b25445aa831a8161a7d5ae6cb079..e7d0aa62ca9fef45e2c0210b5d90aa73
      }
      return nok(code);
 diff --git a/lib/html-text.js b/lib/html-text.js
-index a455bb09227fc88e0e72932bdd1a3daa00885910..0c5cb4f5d27b8fd9726e8d06440c90642ba6e24e 100644
+index a455bb09227fc88e0e72932bdd1a3daa00885910..19debe74e135a93d1f26db5e7e77a8cbdbfdadd3 100644
 --- a/lib/html-text.js
 +++ b/lib/html-text.js
-@@ -23,6 +23,21 @@ export const htmlText = {
+@@ -16,6 +16,15 @@ export const htmlText = {
+   tokenize: tokenizeHtmlText
+ };
+ 
++/**
++ * Where a scan for a closer of each kind reached the end of the text, and the offset of that end,
++ * by the context of the tokenizer that read it: from that opener on, no later opener of the same
++ * kind finds a closer, and its failed attempt reaches the same end offset.
++ *
++ * @type {WeakMap<TokenizeContext, Partial<Record<'cdata' | 'comment' | 'declaration' | 'instruction', {from: number, end: number}>>>}
++ */
++const unclosedFrom = new WeakMap();
++
+ /**
+  * @this {TokenizeContext}
+  *   Context.
+@@ -23,12 +32,29 @@ export const htmlText = {
   */
  function tokenizeHtmlText(effects, ok, nok) {
    const self = this;
@@ -1420,6 +1599,142 @@ index a455bb09227fc88e0e72932bdd1a3daa00885910..0c5cb4f5d27b8fd9726e8d06440c9064
    /** @type {NonNullable<Code> | undefined} */
    let marker;
    /** @type {number} */
+   let index;
+   /** @type {State} */
+   let returnState;
++  /** @type {'cdata' | 'comment' | 'declaration' | 'instruction'} */
++  let kind;
+   return start;
+ 
+   /**
+@@ -72,6 +98,8 @@ function tokenizeHtmlText(effects, ok, nok) {
+       return tagCloseStart;
+     }
+     if (code === 63) {
++      const stop = unclosedEnd("instruction");
++      if (stop !== undefined) return rejectAt(stop, code);
+       effects.consume(code);
+       return instruction;
+     }
+@@ -109,6 +137,8 @@ function tokenizeHtmlText(effects, ok, nok) {
+       return cdataOpenInside;
+     }
+     if (asciiAlpha(code)) {
++      const stop = unclosedEnd("declaration");
++      if (stop !== undefined) return rejectAt(stop, code);
+       effects.consume(code);
+       return declaration;
+     }
+@@ -127,6 +157,8 @@ function tokenizeHtmlText(effects, ok, nok) {
+    */
+   function commentOpenInside(code) {
+     if (code === 45) {
++      const stop = unclosedEnd("comment");
++      if (stop !== undefined) return rejectAt(stop, code);
+       effects.consume(code);
+       return commentEnd;
+     }
+@@ -145,7 +177,7 @@ function tokenizeHtmlText(effects, ok, nok) {
+    */
+   function comment(code) {
+     if (code === null) {
+-      return nok(code);
++      return unclosed(code);
+     }
+     if (code === 45) {
+       effects.consume(code);
+@@ -204,6 +236,10 @@ function tokenizeHtmlText(effects, ok, nok) {
+   function cdataOpenInside(code) {
+     const value = "CDATA[";
+     if (code === value.charCodeAt(index++)) {
++      if (index === value.length) {
++        const stop = unclosedEnd("cdata");
++        if (stop !== undefined) return rejectAt(stop, code);
++      }
+       effects.consume(code);
+       return index === value.length ? cdata : cdataOpenInside;
+     }
+@@ -222,7 +258,7 @@ function tokenizeHtmlText(effects, ok, nok) {
+    */
+   function cdata(code) {
+     if (code === null) {
+-      return nok(code);
++      return unclosed(code);
+     }
+     if (code === 93) {
+       effects.consume(code);
+@@ -286,7 +322,10 @@ function tokenizeHtmlText(effects, ok, nok) {
+    * @type {State}
+    */
+   function declaration(code) {
+-    if (code === null || code === 62) {
++    if (code === null) {
++      return unclosed(code);
++    }
++    if (code === 62) {
+       return end(code);
+     }
+     if (markdownLineEnding(code)) {
+@@ -309,7 +348,7 @@ function tokenizeHtmlText(effects, ok, nok) {
+    */
+   function instruction(code) {
+     if (code === null) {
+-      return nok(code);
++      return unclosed(code);
+     }
+     if (code === 63) {
+       effects.consume(code);
+@@ -615,6 +654,50 @@ function tokenizeHtmlText(effects, ok, nok) {
+     return nok(code);
+   }
+ 
++  /**
++   * The end offset of an earlier unclosed scan of `scanned` at or before this opener, or undefined
++   * where none has reached the end of the text.
++   *
++   * @param {'cdata' | 'comment' | 'declaration' | 'instruction'} scanned
++   * @returns {number | undefined}
++   */
++  function unclosedEnd(scanned) {
++    kind = scanned;
++    const entry = unclosedFrom.get(self)?.[scanned];
++    return entry !== undefined && entry.from <= startOffset ? entry.end : undefined;
++  }
++
++  /**
++   * Reject a known-unclosed opener while recording the end offset a full scan would have reached.
++   *
++   * @param {number} endOffset
++   * @param {Code} code
++   */
++  function rejectAt(endOffset, code) {
++    self.parser.constructs.inlineSourceFact?.null?.[0]?.('htmlTextAttempt', {
++      start: startOffset, end: endOffset, closed: false
++    });
++    return rejected(code);
++  }
++
++  /**
++   * At the end of the text, with no closer of `kind` after this opener.
++   *
++   * @type {State}
++   */
++  function unclosed(code) {
++    let entries = unclosedFrom.get(self);
++    if (entries === undefined) {
++      entries = {};
++      unclosedFrom.set(self, entries);
++    }
++    const previous = entries[kind];
++    if (previous === undefined || startOffset < previous.from) {
++      entries[kind] = {from: startOffset, end: self.now().offset};
++    }
++    return nok(code);
++  }
++
+   /**
+    * At eol.
+    *
 diff --git a/lib/label-end.js b/lib/label-end.js
 index 927808f648bac3803c8149d3b24c97e6def7e103..f7a5fe4fa1edb27df353ac536176bedeb0630b7c 100644
 --- a/lib/label-end.js

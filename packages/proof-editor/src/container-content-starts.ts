@@ -14,20 +14,112 @@ import { openedOnLine } from "./block-nesting.js";
 declare module "micromark-util-types" {
   interface Token {
     /** Where each line of this container starts its content past the container's own prefix,
-     *  by the line's number (recordContentStarts). */
-    _contentStarts?: (number | undefined)[] | undefined;
-    /** The column the run of spaces and tabs at each of those starts reaches, by the line's
-     *  number (runEndColumn). */
-    _contentColumns?: (number | undefined)[] | undefined;
+     *  and the column the run of spaces and tabs there reaches (recordContentStarts). */
+    _contentLines?: ContentLines | undefined;
   }
 
   interface ContainerState {
     /** Where each line of this container starts its content past the container's own prefix,
-     *  by the line's number (recordContentStarts). */
-    _contentStarts?: (number | undefined)[] | undefined;
-    /** The column the run of spaces and tabs at each of those starts reaches, by the line's
-     *  number (runEndColumn). */
-    _contentColumns?: (number | undefined)[] | undefined;
+     *  and the column the run of spaces and tabs there reaches (recordContentStarts). */
+    _contentLines?: ContentLines | undefined;
+  }
+}
+
+/**
+ * The content start and column a container recorded for each line it goes on to, by the line's
+ * number, the last record of a line standing for it. Consecutive lines whose starts step by the
+ * same width and whose columns are the same are held as one run: every container a line goes on
+ * to records it, so the blank lines below a deep list would otherwise hold a start for each line
+ * of each container, the depth times the lines.
+ */
+export class ContentLines {
+  /** Each run's first line, its number of lines, its first start, the step from one line's start
+   *  to the next's, and the column of every line in it. */
+  #firstLines: number[] = [];
+  #counts: number[] = [];
+  #starts: number[] = [];
+  #steps: number[] = [];
+  #columns: number[] = [];
+
+  record(line: number, start: number, column: number): void {
+    const last = this.#firstLines.length - 1;
+    if (last >= 0) {
+      const count = this.#counts[last] as number;
+      const end = (this.#firstLines[last] as number) + count - 1;
+      const endStart = (this.#starts[last] as number) + (this.#steps[last] as number) * (count - 1);
+      const sameColumn = column === this.#columns[last];
+      if (line === end) {
+        if (count === 1) {
+          this.#starts[last] = start;
+          this.#columns[last] = column;
+          return;
+        }
+        if (start === endStart && sameColumn) return;
+        this.#counts[last] = count - 1;
+      } else if (line === end + 1 && sameColumn) {
+        if (count === 1) {
+          this.#steps[last] = start - endStart;
+          this.#counts[last] = 2;
+          return;
+        }
+        if (start - endStart === this.#steps[last]) {
+          this.#counts[last] = count + 1;
+          return;
+        }
+      } else if (line < end) {
+        this.#recordEarlier(line, start, column);
+        return;
+      }
+    }
+    this.#push(line, 1, start, 0, column);
+  }
+
+  /** Every recorded start, in line order. */
+  starts(): number[] {
+    const starts: number[] = [];
+    this.#each((_line, start) => starts.push(start));
+    return starts;
+  }
+
+  /** The column of every recorded start, in the same order. */
+  columns(): number[] {
+    const columns: number[] = [];
+    this.#each((_line, _start, column) => columns.push(column));
+    return columns;
+  }
+
+  #push(line: number, count: number, start: number, step: number, column: number): void {
+    this.#firstLines.push(line);
+    this.#counts.push(count);
+    this.#starts.push(start);
+    this.#steps.push(step);
+    this.#columns.push(column);
+  }
+
+  #each(visit: (line: number, start: number, column: number) => void): void {
+    for (let run = 0; run < this.#firstLines.length; run++) {
+      const first = this.#firstLines[run] as number;
+      const start = this.#starts[run] as number;
+      const step = this.#steps[run] as number;
+      const column = this.#columns[run] as number;
+      const count = this.#counts[run] as number;
+      for (let index = 0; index < count; index++) visit(first + index, start + step * index, column);
+    }
+  }
+
+  /** A record of a line before the last one recorded: every line is recorded again in order. */
+  #recordEarlier(line: number, start: number, column: number): void {
+    const lines = new Map<number, readonly [number, number]>();
+    this.#each((at, held, heldColumn) => lines.set(at, [held, heldColumn]));
+    lines.set(line, [start, column]);
+    this.#firstLines = [];
+    this.#counts = [];
+    this.#starts = [];
+    this.#steps = [];
+    this.#columns = [];
+    for (const [at, [held, heldColumn]] of [...lines].sort(([a], [b]) => a - b)) {
+      this.record(at, held, heldColumn);
+    }
   }
 }
 
@@ -112,16 +204,28 @@ export function recordExtensionContentStarts(
 function record(context: TokenizeContext): void {
   const state = context.containerState;
   if (state === undefined) return;
-  state._contentStarts ??= [];
-  state._contentColumns ??= [];
+  state._contentLines ??= new ContentLines();
   const point = context.now();
-  state._contentStarts[point.line] = point.offset;
-  state._contentColumns[point.line] = runEndColumn(context);
+  state._contentLines.record(point.line, point.offset, columnAt(context, point));
   const opened = openedOnLine(context);
-  if (opened !== undefined && opened._contentStarts === undefined) {
-    opened._contentStarts = state._contentStarts;
-    opened._contentColumns = state._contentColumns;
+  if (opened !== undefined && opened._contentLines === undefined) {
+    opened._contentLines = state._contentLines;
   }
+}
+
+/** The last column each tokenizer read (runEndColumn), by the place in its stream it was read at:
+ *  every container a blank line goes on to records the same place. */
+const lastColumns = new WeakMap<
+  TokenizeContext,
+  { readonly index: number; readonly bufferIndex: number; readonly column: number }
+>();
+
+function columnAt(context: TokenizeContext, point: Point): number {
+  const last = lastColumns.get(context);
+  if (last?.index === point._index && last.bufferIndex === point._bufferIndex) return last.column;
+  const column = runEndColumn(context);
+  lastColumns.set(context, { index: point._index, bufferIndex: point._bufferIndex, column });
+  return column;
 }
 
 /** How many chunks one step of runEndColumn's walk reads. */

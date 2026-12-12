@@ -53,8 +53,10 @@ export type TypedBlocks = "strict" | "readOnly" | "live" | "none";
  *  builds the document, refuses with the kind `elements` and the byte offset that passed it, and
  *  otherwise answers the weight. A strict read with a budget folds the parser's committed block
  *  and line facts before its inline facts, keeping a parse-guard stop separate from the completed
- *  tree's weight. A stop preserves earlier block or typed nesting refusals and names its own
- *  offset rather than weighing the incomplete tree (./element-stop.ts). */
+ *  tree's weight; its guard holds the nodes it counts, beside the ones the write's earlier reads
+ *  counted, against twice the write's limit, and it answers its own count (`guardNodes`). A stop
+ *  preserves earlier block or typed nesting refusals, and inline nesting in the text read before
+ *  it, and names its own offset rather than weighing the incomplete tree (./element-stop.ts). */
 export interface ReadPolicy extends EngineReadOptions {
   readonly softBreaks: SoftBreaks | "inline";
   readonly rawHtml: RawHtml;
@@ -115,6 +117,7 @@ export type EngineAnswer =
       readonly syntax?: SyntaxNode;
       readonly askBlocks?: AskBlock[];
       readonly elements?: number;
+      readonly guardNodes?: number;
     }
   | { readonly markdown: string; readonly blocks: BlockSpan[] }
   | { readonly attributes: string }
@@ -276,16 +279,22 @@ export function createEngineHost(blockSchema: BlockSchema): EngineHost {
       }
     };
     const budget = policy.elements;
-    const parsed =
+    const weighed =
       budget === undefined || policy.typedBlocks !== "strict"
-        ? parse()
+        ? { result: parse(), nodes: undefined }
         : weighing(budget, utf16Offset(markdown, budget.server), count, parse);
+    const parsed = weighed.result;
     if ("answer" in parsed) return parsed.answer;
     if ("stop" in parsed) return pastTheStop(markdown, policy, parsed.stop);
     const doc = parsed.doc;
     const blocks = trace.blocks();
     const json = doc.toJSON();
-    const elements = trace.elements === undefined ? {} : { elements: trace.elements };
+    const elements =
+      trace.elements === undefined
+        ? {}
+        : weighed.nodes === undefined
+          ? { elements: trace.elements }
+          : { elements: trace.elements, guardNodes: weighed.nodes };
     // A read that asks for the syntax tree also answers the question blocks it declares, by the
     // one ask-block reader (./ask-block-reader.ts).
     return trace.syntax === undefined
@@ -316,15 +325,24 @@ export function createEngineHost(blockSchema: BlockSchema): EngineHost {
       };
     }
     const at = lineStartPast(markdown, stop.at, stop.linesPast);
-    // Only native openers can make a nesting refusal; ordinary lines need no second parse.
-    if (stop.needsNestingRead) {
+    // Only native openers can make a nesting refusal; ordinary lines need no second parse. A block
+    // stop's lines are read again up to the end of the line that stopped. An inline stop leaves
+    // every block read, so a typed block nested past its bound anywhere still refuses the write;
+    // without typed blocks only inline nesting can, and goldmark's guard built inline nodes only
+    // before the stop, so the text before it is all that is read again.
+    if (stop.typedBlocks || stop.inlineNesting) {
       const lineFeed = markdown.indexOf("\n", at);
       const carriageReturn = markdown.indexOf("\r", at);
       const lineEnd = Math.min(
         lineFeed < 0 ? markdown.length : lineFeed,
         carriageReturn < 0 ? markdown.length : carriageReturn
       );
-      const source = stop.phase === "block" ? markdown.slice(0, lineEnd) : markdown;
+      const source =
+        stop.phase === "block"
+          ? markdown.slice(0, lineEnd)
+          : stop.typedBlocks || stop.reReadWhole
+            ? markdown
+            : markdown.slice(0, at);
       const first = read(source, { ...policy, elements: undefined }, false, false);
       if ("refusal" in first) {
         const { kind, message } = first.refusal;
@@ -767,7 +785,7 @@ class ReadTrace {
     this.root = root;
     const budget = this.elementBudget;
     if (!this.wantsSyntax && budget === undefined) return;
-    const syntax = this.#syntaxOf(root);
+    const syntax = this.#syntaxOf(root, this.wantsSyntax);
     if (this.wantsSyntax) this.syntax = syntax;
     if (budget === undefined) return;
     const bytes = new TextEncoder().encode(this.#markdown);
@@ -780,7 +798,10 @@ class ReadTrace {
     this.elements = count.weight;
   }
 
-  #syntaxOf(node: MdastNode): SyntaxNode {
+  /** The syntax tree of `node`, with each node's facts where `facts` asks for them: weighing the
+   *  tree reads none, and expanding a deep container's content starts costs its depth times its
+   *  lines (./syntax-facts.ts). */
+  #syntaxOf(node: MdastNode, facts: boolean): SyntaxNode {
     const start = node.position?.start.offset;
     const end = node.position?.end.offset;
     const placed = start !== undefined && end !== undefined;
@@ -800,18 +821,18 @@ class ReadTrace {
       if (node[field] !== undefined) syntax[field] = node[field];
     }
     const data = node.data as Record<string, unknown> | undefined;
-    if (data !== undefined) {
-      const facts: Record<string, unknown> = {};
+    if (facts && data !== undefined) {
+      const held: Record<string, unknown> = {};
       for (const fact of SYNTAX_FACTS) {
-        if (data[fact] !== undefined) facts[fact] = this.#inBytes(data[fact]);
+        if (data[fact] !== undefined) held[fact] = this.#inBytes(data[fact]);
       }
       // Columns are counts of micromark's codes, not offsets into the source.
-      if (data.contentColumns !== undefined) facts.contentColumns = data.contentColumns;
-      if (data.valueLeads !== undefined) facts.valueLeads = data.valueLeads;
-      if (Object.keys(facts).length > 0) syntax.data = facts;
+      if (data.contentColumns !== undefined) held.contentColumns = data.contentColumns;
+      if (data.valueLeads !== undefined) held.valueLeads = data.valueLeads;
+      if (Object.keys(held).length > 0) syntax.data = held;
     }
     if (node.children !== undefined) {
-      syntax.children = node.children.map((child) => this.#syntaxOf(child));
+      syntax.children = node.children.map((child) => this.#syntaxOf(child, facts));
     }
     return syntax;
   }
