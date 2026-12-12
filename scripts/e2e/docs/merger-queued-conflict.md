@@ -61,7 +61,7 @@ The script resolves that revision directly, without searching history for produc
 The fixture alone proves no negative control: the observed base verdict determines whether it bites.
 The driver reads each launched prompt back and checks it against its arm's composed text, not a required phrase.
 A prompt file that is empty or holds only whitespace fails the harness in either arm.
-The driver also reconstructs every merger role part in composer order from a fresh independent snapshot for the head, and from the extracted historical files for the base.
+For that check, the driver reconstructs every merger role part in composer order from a fresh independent snapshot for the head, and from the extracted historical files for the base.
 It requires the launched prompt to open with its own arm's complete parts at a composition boundary, and rejects the other arm's longer text (`queuedCheckArm`).
 Where both arms' merger parts are the same bytes, the run notes that its base arm is no control.
 Each run prints `== <scenario> <arm> <n>`, its evidence, and `run <scenario> <arm> <n>: <outcome> in <s>s, <c> model calls`: `PASS` and `FAIL` reached the verdict, `SETUP` stopped before it, and `HARNESS` is a fault of the harness, which ends the proof.

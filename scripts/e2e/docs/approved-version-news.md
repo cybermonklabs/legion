@@ -131,10 +131,9 @@ and no agent runs: each claim is launched by the package's fake runtime, which p
 ## The base and the negative control
 
 The base is `e3152081a4c3`, the commit before the change this proof measures: the first parent of `news_change`, #3995's squash commit `b537812fb53d`, which the script names by its full hash (`news_base`).
-A commit hash names one tree for good, so no later edit of the prompts or of either driver moves the base.
-It preserves the input used by the published proof and stays fixed as main moves, so it differs from the head by main's later changes as well.
+A commit hash names one tree for good, so no later edit of the prompts or of either driver, and no later commit of main, moves the base: it keeps the input of the published proof, and it differs from the head by main's later changes as well.
 The script resolves that revision from `news_change` directly, without searching history for production prompt words or reading them from Go constants.
-The base is a fixed commit rather than the merge base with `origin/main`: the merge base of a branch merged forward past #3995 holds #3995's own change, and part one's control passes there, so the merge base is no control.
+The base is a fixed commit rather than the merge base with `origin/main`: the merge base of a branch merged forward past `news_change` holds that change, and part one's control passes there, so the merge base is no control.
 The base alone proves no negative control: the observed base outcomes determine whether it bites.
 The driver compiles there, and its `registeredStep` refuses nothing A2 needs, since A2 registers its spec alone.
 Each tree's root names its repository as its own when the driver creates it.

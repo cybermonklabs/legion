@@ -68,5 +68,4 @@ A one-line `if …; then …; fi` in an `else` branch, with more after its `fi` 
 It also drives both parts over the same stand-ins, from a scratch checkout whose first commit is its base, whose next commit is the change, and whose `HEAD` names that change in its copy of the script's `news_change`, with prompt inputs this harness owns.
 Part two receives that base's prompt files rather than `HEAD`'s.
 It also drives the script, both parts and `--control`, from a branch merged forward past main's commit that brings the change, where the base is that commit's parent and the merge base of `HEAD` and `origin/main` holds the change, and from a clone that holds no commit `news_change` names, a `HEAD` that does not descend from it and a clone that lacks its parent, which the script refuses.
-The rows cover the refusal with exit 2 of a clone that holds no commit `news_change` names for a run of both parts and for part one's `--control`.
 An explicit `--base-commit` bypasses `news_base` for that control.

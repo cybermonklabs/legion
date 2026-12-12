@@ -234,7 +234,7 @@ func (s specs) ownersOf(app appauth.AppRole, role claim.Role) []string {
 // repository's default branch, whose workspace is on the daemon's host by then when the runtime
 // leaves workspaces to the daemon (ensureWorkspace). The controller's launch (controllerSpawnSpec)
 // is its own. Both resolve the claim's role once (resolveClaimRole), which names the backend the
-// role runs on and the App it acts as. Each reads its repository's role file first
+// role runs on and the App it acts as. Each then reads its repository's role file
 // (repositoryRole), whose mode decides which of Legion's role text the launch keeps
 // (rolePromptPaths, ControllerPromptPaths), and composes its text after that. Both are told the
 // backend's prompt part after the role's parts (backendPart).
@@ -765,9 +765,9 @@ func (s specs) stalePluginInstall(c supervise.Claim, backend runtime.Backend) *r
 // appauth.AppRoleFor names for it.
 //
 // The stall limits reach it from SpawnSpec, after the fork, as they reach a worker's launch
-// (stallLimitVariables). It reads its project's default repository's role file first
-// (repositoryRole), whose mode decides which of Legion's controller text it keeps
-// (ControllerPromptPaths) and whose text follows that.
+// (stallLimitVariables). Once it has resolved its role, it reads its project's default
+// repository's role file (repositoryRole), whose mode decides which of Legion's controller text
+// it keeps (ControllerPromptPaths) and whose text follows that.
 func (s specs) controllerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnSpec, error) {
 	if s.prompts == nil {
 		return runtime.SpawnSpec{}, errors.New("the daemon prompt bundle was not constructed at boot")

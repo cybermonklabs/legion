@@ -149,10 +149,9 @@ const queuedWatchLimit = 25
 // a gateway that keeps refusing costs the proof.
 const queuedAttempts = 3
 
-// queuedMark is the opening of the comment the merger's merge-queue rule asks for before each
-// dequeuePullRequest it makes (skills/legion-pr-state/references/merge-queue.md): the verdicts
-// look for it at the start of the merger's comment (queuedCommented). It is read only from
-// observed comments, not for arm provenance.
+// queuedMark opens the comment the ahead scenario's verdict looks for at the start of the merger's
+// comment before its own dequeue (queuedCommented), as the merger's merge-queue rule asks
+// (skills/legion-pr-state/references/merge-queue.md).
 const queuedMark = "Merge queue entry UNMERGEABLE at"
 
 // queuedTaskID is the id of the one task of the merger's issue, which its task and every step
