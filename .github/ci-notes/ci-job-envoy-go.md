@@ -158,9 +158,10 @@ The complete native unit legs still run these tests through their package assign
 No obsolete graph-selected `envoy-go/legs` unit replaces those native legs.
 
 The outer `envoy-go` caller retains main's native admission policy, including its event, lane and draft rules.
-The fixed-name job has no additional `if:`, so it runs whenever that caller runs.
-A later component can inherit its `ci_check` without reaching any proof target.
+Inside it, the job runs when `bazel_units` lists `envoy-go/check-states`, as each modelled job of the file runs on its own units.
+`.github/ci/configurations.json` marks the unit `whole_once_selected`.
+Reach selects it as it selects any unit, and once selected it runs all three declared targets, not the reached subset.
+A head that reaches none of them skips the job.
 A skipped job or a pass at an earlier head proves nothing at the current head.
-Its proof step uses `whole-unit: 'true'` to run all three declared targets, regardless of the reached subset.
 Its setup omits only what none of these tests reads: test images, Quint and the connections sampler.
 
