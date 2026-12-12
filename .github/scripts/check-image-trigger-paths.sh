@@ -60,16 +60,16 @@
 #   * GATES are an ALLOWLIST: unknown means refused, never ungated. A gate resolves to outputs
 #     of ci.yaml's changes job's Bazel answer tested `== 'true'` and joined by `||`, to event
 #     terms, or to terms that cannot narrow by path, or it is refused. That answer is a step
-#     that runs bazel/bazel-select.sh (selector_step). The `changes` output such a test names
+#     that runs the native configured planner (planner_step). The `changes` output such a test names
 #     is read WHOLE, never searched for a `steps.<id>.outputs.<name>` inside it: a reference a
 #     term this check has not read decides reaches the job narrower than its answer, and
 #     crediting the job with the answer's whole coverage would assert a build the gate does not
 #     start. Two shapes are read (output_filter): the PLAIN one, where the reference is a `||`
-#     disjunct of its own — `${{ steps.select.outputs.x }}` or a widening form such as `${{
-#     <term> && 'true' || steps.select.outputs.x }}`, whose earlier disjunct can only hand the
-#     job the string 'true' — and the NARROWED one, where the reference is the last
-#     `&&` conjunct of its disjunct, `${{ <term> && steps.select.outputs.x || 'false' }}`, the shape
-#     of the held-back outputs of `.github/workflows/ci.yaml#changes`. A narrowed output runs the job on fewer changes than its
+#     disjunct of its own — `${{ steps.select.outputs.x }}`, the shape of ci.yaml's outputs, and the
+#     widened form `${{ <term> && 'true' || steps.select.outputs.x }}`, whose earlier disjunct can
+#     only hand the job the string 'true' — and the NARROWED one, where the
+#     reference is the last `&&` conjunct of its disjunct,
+#     `${{ <term> && steps.select.outputs.x || 'false' }}`. A narrowed output runs the job on fewer changes than its
 #     answer selects, so it is admitted only for a job whose every `docker/build-push-action`
 #     step publishes nothing (step_publishes): there a change the answer selects publishes no
 #     image either way, so no pin can name the commit it skipped. Other selector-output shapes
@@ -87,11 +87,17 @@
 #     refused, naming them.
 #     A build with no such gate needs no image target: every admitted event reaches the native
 #     job, and every input is still held to that event's filters and the job's other gates.
-#   * A native policy output needs no image target. Its original scope-only expression
-#     can be preceded by its own steps.select output mask for one-job dispatches, refusals
-#     and serialized same-head skips. Ordinary path events omit that mask and keep the
-#     original policy. DISPATCH_SCOPE_RUN identifies the scope verb; only its dispatch-only
-#     two_builds_alone and formal_models_deep flags may narrow ordinary admission.
+#     A DISPATCH-ONLY POLICY output also needs no image target. Its whole expression is optional
+#     widening disjuncts, then `!steps.<id>.outputs.<flag> && ... && 'true'`, with an optional
+#     `|| 'false'` fallback. It must read no planner step. Every step reference must name the
+#     exact scope script pinned by DISPATCH_SCOPE_RUN below: the policy may negate only its
+#     two_builds_alone and formal_models_deep outputs, which that script sets to true only on
+#     workflow_dispatch and leaves empty on every path event. Widening disjuncts read the same
+#     two outputs and must end in 'true'. Unknown terms and unverified steps are refused. Such a
+#     policy cannot skip a path event, so every build input is checked against the workflow's
+#     triggers directly, with no Bazel filter.
+#     Its own leading `steps.scope.outputs.<output> ||` mask restricts only one-job dispatches,
+#     refusals and serialized same-head skips; ordinary path events omit that mask.
 #     One more term is
 #     admitted beside the answers, in a job's `if:` only: a
 #     CALL MODE, `inputs.<name> == ''`, exactly the empty literal, on a <name> the workflow's
@@ -161,10 +167,10 @@
 # triggers whose event is still admitted - for a calling job, the CALLER's triggers, since a
 # called workflow sees its caller's event. Any other use of github.event_name is refused.
 # A top-level `&&` conjunct `needs.<job>.outputs.pull_request == 'true'` is an event term too: that
-# output is the changes job's statement that the run selects as a pull request. Named branch-job
-# dispatches ignore as-pull-request-labels, and main rejects it, so of the events coverage is
-# owed on it admits `pull_request` alone. It is read so only where that output is exactly the
-# `pull_request` output of a step that runs `bazel/bazel-select.sh event-fields`; any other is refused.
+# output is the changes job's literal pull-request event expression, which only a `pull_request`
+# event makes true, so of the events coverage is owed on it admits `pull_request` alone. It is
+# read so only where that output is exactly the literal native event expression; any unrelated
+# output is refused.
 # `!github.event.pull_request.draft` as a top-level `&&` conjunct of neutral terms skips only a
 # draft's run; it is path-neutral while every `pull_request` and `pull_request_target` trigger
 # that runs its holder - its own workflow's and each `workflow_call` caller's - lists
@@ -254,9 +260,8 @@ from workflow_paths import (
 )
 
 WORKFLOWS = Path(".github/workflows")
-# The script the changes job selects its jobs with: a step that runs it is the
-# job's answer for the jobs it gates (selector_step).
-SELECTOR_SCRIPT = "bazel/bazel-select.sh"
+# The existing native configured planner is the upstream graph-admission producer.
+PLANNER_TARGET = "//tools/bazelci/cmd/bazel-shards"
 # What a test target's data hold that is no input of an image build: every test target holds the
 # Bazel pins (bazel/sh/defs.bzl), and the image target is a test of the build, not its context.
 PINS = "//:bazel_pins"
@@ -485,12 +490,8 @@ RESULT_TERM = re.compile(r"needs\.([\w-]+)\.result\s*(==|!=)\s*'([A-Za-z_]+)'", 
 EVENT_TERM = re.compile(r"github\.event_name\s*(==|!=)\s*'([\w-]+)'", re.I)
 # The event term that reads the changes job's pull_request output (the header's paragraph on event
 # terms): true on a run that selects as a pull request. Read so only where the output is
-# EVENT_OUTPUT's.
+# the literal native event expression.
 PULL_REQUEST_TERM = re.compile(r"needs\.([\w-]+)\.outputs\.pull_request\s*==\s*'true'", re.I)
-# The verb of SELECTOR_SCRIPT that reads the event rather than the change, and the one shape of the
-# changes job's pull_request output PULL_REQUEST_TERM is read through.
-EVENT_VERB = "event-fields"
-EVENT_OUTPUT = re.compile(r"\$\{\{\s*steps\.([\w-]+)\.outputs\.pull_request\s*\}\}")
 # A CALL MODE (the GATES paragraph above): `inputs.<name> == ''`, exactly the empty literal, so
 # `== ''''` (GitHub's escaped quote, the one-quote string) is not one. Neutral only for the input
 # names call_inputs admits for the job's own workflow, the `modes` gate_outputs is handed.
@@ -692,8 +693,8 @@ NOT_A_BUILD_STEPS: list[tuple[str, str, str, tuple[str, ...], str]] = [
 #     commit under the consumers' policy and the image's version label against the release;
 #   * a non-release run keeps the image the commit's sha- tag names without that proof and
 #     attests nothing it did not build;
-#   * merge groups skip the kept step, leaving the term true, and still build and probe the
-#     tree that lands;
+#   * merge groups and calls with publish=false skip the kept step, leaving the term true,
+#     and still build and probe the tree that lands or the daily full run's commit;
 #   * release naming and deployment pinning still require attestation verification:
 #     .github/workflows/release.yaml's worker_image_release before it tags or names a digest,
 #     and the hand-pin verification in docs/kubernetes.md, "Pin by digest, never by tag".
@@ -742,9 +743,9 @@ PINNED_IMAGE_GATES: list[tuple[str, str, str, str]] = [
         "workflow at refs/heads/main, for source ref refs/heads/main and source digest BUILT_SHA, "
         "on a GitHub-hosted runner, with org.opencontainers.image.version equal to the release's "
         "version; otherwise only that release build may move an existing tag. "
-        "The kept step skips on merge_group, so the term is true there: "
-        "ci.yaml's worker-image job, which its Bazel answer selects for every change to a build "
-        "input, builds and probes the tree that lands whatever the registry holds. Where the term "
+        "The kept step skips on merge_group and when publish is false, so the term is true "
+        "for both ci.yaml calls: its worker-image job builds and probes the reached merge "
+        "group or daily full run's commit whatever the registry holds. Where the term "
         "is false, a non-release run deliberately reuses the commit's existing tag, not a proof "
         "of its provenance, and adds no attestation claiming it built that image. This keeps a "
         "dispatch from replacing a release's image in the interval between its push and its "
@@ -1330,7 +1331,7 @@ def gating_filters(
             problems.append(
                 f"::error::{describe} builds or calls an image, and its if: tests "
                 f"needs.{term.group(1)}.outputs.pull_request, which is not the pull_request output "
-                f"of a step that runs {SELECTOR_SCRIPT} {EVENT_VERB}, so this check cannot read it as "
+                "of the literal pull-request event expression, so this check cannot read it as "
                 f"the run's event; hand the job that output, or test github.event_name"
             )
             return [], set(PATH_EVENTS)
@@ -1360,7 +1361,7 @@ def gating_filters(
             problems.append(
                 f"::error::{describe} builds or calls an image and is gated on "
                 f"needs.{needed}.outputs.{output}, which is not the changes job's Bazel answer (the "
-                f"output of a step that runs {SELECTOR_SCRIPT}) in a shape this check can read, nor a "
+                f"output of a step that runs {PLANNER_TARGET} plan) in a shape this check can read, nor a "
                 f"dispatch-only policy over the scope step DISPATCH_SCOPE_RUN pins; hand the job that "
                 f"answer, or drop the gate"
             )
@@ -1404,11 +1405,12 @@ def output_filter(document: dict, needed: str, output: str) -> tuple[str, str, s
     shapes are read:
 
       * PLAIN, the reference being the whole disjunct: `${{ steps.select.outputs.x }}`, and
-        `${{ <term> && 'true' || steps.select.outputs.x }}`. An earlier disjunct may only widen,
-        which `widening` holds it to: `||` yields the first truthy operand, so one whose own last
-        conjunct is the literal `'true'` either falls through to the reference or hands the job
-        'true', and the answer reaches the job's `if:` unnarrowed either way, whatever the
-        <term> reads.
+        `${{ <term> && 'true' || steps.select.outputs.x }}`. An earlier disjunct may only
+        widen, which `widening`
+        holds it to: `||` yields the first truthy operand, so one whose own last conjunct is
+        the literal `'true'` either falls through to the reference or hands the job 'true',
+        and the answer reaches the job's `if:` unnarrowed either way, whatever the
+        <term> reads, another step's output among them.
         The term is "".
       * NARROWED, the reference being the LAST conjunct of its disjunct:
         `${{ <term> && steps.select.outputs.x || 'false' }}`, the shape of a held-back
@@ -1426,7 +1428,7 @@ def output_filter(document: dict, needed: str, output: str) -> tuple[str, str, s
     expression = str((upstream.get("outputs") or {}).get(output, "")).strip()
     if not (expression.startswith("${{") and expression.endswith("}}")):
         return None
-    filter_ids = {str(s.get("id")) for s in selector_steps(upstream)}
+    filter_ids = {str(s.get("id")) for s in planner_steps(upstream)}
 
     disjuncts = [unwrap(part) for part in split_top(unwrap(expression), "||")]
     holders = [index for index, part in enumerate(disjuncts) if filter_reference(part, filter_ids)]
@@ -1447,13 +1449,12 @@ def output_filter(document: dict, needed: str, output: str) -> tuple[str, str, s
 def widening(disjunct: str) -> bool:
     """True when a `||` disjunct before the reference can only widen the output: its value,
     when truthy, is the string 'true', which the job's `if:` tests for. `<term> && 'true'`
-    and a bare `'true'` are the two supported forms."""
+    and a bare `'true'` are the two."""
     return unwrap(split_top(disjunct, "&&")[-1]) == "'true'"
 
 
-# The scope verb reads event inputs as data after checkout. Its flags specialize dispatches,
-# not ordinary path admission; the selector's leading mask also suppresses same-head work.
-DISPATCH_SCOPE_RUN = "bazel/bazel-select.sh scope"
+# Scope specializes dispatches and suppresses same-head work after checkout.
+DISPATCH_SCOPE_RUN = "python3 .github/scripts/ci-dispatch-scope.py scope"
 
 
 def dispatch_only_output(document: dict, needed: str, output: str) -> bool:
@@ -1467,10 +1468,10 @@ def dispatch_only_output(document: dict, needed: str, output: str) -> bool:
     expression = str((upstream.get("outputs") or {}).get(output, "")).strip()
     if not (expression.startswith("${{") and expression.endswith("}}")):
         return False
-    filter_ids = {str(s.get("id")) for s in selector_steps(upstream)}
+    filter_ids = {str(s.get("id")) for s in planner_steps(upstream)}
     body = unwrap(expression)
-    # Ignore only the leading mask of this output; another selector read is graph admission.
-    body = re.sub(r"^steps\.select\.outputs\." + re.escape(output) + r"\s*\|\|\s*", "",
+    # Strip only this output's leading restriction; any planner read still needs graph coverage.
+    body = re.sub(r"^steps\.scope\.outputs\." + re.escape(output) + r"\s*\|\|\s*", "",
                   body, count=1, flags=re.I)
     if filter_reference(body, filter_ids):
         return False
@@ -1493,8 +1494,7 @@ def dispatch_only_output(document: dict, needed: str, output: str) -> bool:
             if policy and not negated:
                 return False
             reference = STEP_OUTPUT.fullmatch(unwrap(term[1:]) if negated else term)
-            allowed = dispatch_flags if policy else dispatch_flags | {"every_job"}
-            if not reference or reference.group(2) not in allowed:
+            if not reference or reference.group(2) not in dispatch_flags:
                 return False
             step_ids.add(reference.group(1))
     for step_id in step_ids:
@@ -1516,29 +1516,21 @@ def dispatch_only_output(document: dict, needed: str, output: str) -> bool:
     return True
 
 
-def selector_step(step) -> bool:
-    """The selector's answer verb, not its scope, event, plan or output-log verbs."""
+def planner_step(step) -> bool:
+    """A configured-plan invocation supplies the graph-admission outputs."""
     run = str(step.get("run", "")) if isinstance(step, dict) else ""
-    return SELECTOR_SCRIPT in run and not any(
-        f"{SELECTOR_SCRIPT} {verb}" in run for verb in (EVENT_VERB, "scope", "plan", "log")
-    )
+    return PLANNER_TARGET in run and re.search(r"\bplan(?:\s|$)", run) is not None
 
 
 def pull_request_output(document: dict, needed: str) -> bool:
-    """True when job <needed>'s pull_request output is EVENT_OUTPUT's shape, naming a step of that
-    job that runs SELECTOR_SCRIPT's EVENT_VERB: the one output PULL_REQUEST_TERM is read through."""
+    """Recognize the native event expression; no removed event-fields producer is needed."""
     upstream = (document.get("jobs") or {}).get(needed) or {}
-    found = EVENT_OUTPUT.fullmatch(str((upstream.get("outputs") or {}).get("pull_request", "")).strip())
-    return bool(found) and any(
-        isinstance(step, dict) and str(step.get("id")) == found.group(1)
-        and f"{SELECTOR_SCRIPT} {EVENT_VERB}" in str(step.get("run", ""))
-        for step in upstream.get("steps") or []
-    )
+    expression = re.sub(r"\s+", "", str((upstream.get("outputs") or {}).get("pull_request", "")))
+    return expression == "${{github.event_name=='pull_request'&&'true'||''}}"
 
 
-def selector_steps(job: dict) -> list[dict]:
-    """The steps of a job whose outputs a gate may read: its Bazel answer (selector_step)."""
-    return [s for s in job.get("steps") or [] if selector_step(s)]
+def planner_steps(job: dict) -> list[dict]:
+    return [step for step in job.get("steps") or [] if planner_step(step)]
 
 
 documents = {
