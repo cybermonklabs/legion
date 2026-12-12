@@ -1342,6 +1342,10 @@ func (m *sessionRelays) start(sessionID string, previous *relayRun, cause relayS
 			m.enqueue(sessionID, relayResume, heard, relayConsumerFloor{})
 		}
 		observeRunExit(ctx, cause)
+		// The observation build's relay-after-exit-before-done holds here, the run returning and
+		// its done channel still open, so a registration the loop applies meanwhile replaces it
+		// (cause returning); every other build passes at once.
+		observeRelayAfterExitBeforeDone(ctx, sessionID)
 	})
 }
 

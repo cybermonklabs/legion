@@ -124,6 +124,7 @@ func init() {
 	observeSessionConsumers = observeSessionConsumersControl
 	observeRunStart = observeRunStartControl
 	observeRunExit = observeRunExitControl
+	observeRelayAfterExitBeforeDone = observeRelayAfterExitBeforeDoneControl
 	observeRelayBeforeRestart = observeRelayBeforeRestartControl
 	observeRelayAfterRestart = observeRelayAfterRestartControl
 	observeRelayStartBeforeRecord = observeRelayStartBeforeRecordControl
@@ -256,6 +257,12 @@ func observeRunStartControl(ctx context.Context, sessionID string, done <-chan s
 func observeRunExitControl(ctx context.Context, cause relayCancelReason) {
 	origin, _ := bus.PullOriginOf(ctx)
 	listenerObservation.record(observationEvent{Kind: observationRunExit, observationPoint: originPoint(origin), Reason: cause.String()})
+}
+
+// observeRelayAfterExitBeforeDoneControl holds sessionID's run at relay-after-exit-before-done, on
+// ctx, the run's context, after it marked itself returning and before its done channel closes.
+func observeRelayAfterExitBeforeDoneControl(ctx context.Context, sessionID string) {
+	listenerObservation.wait(ctx, barrierRelayAfterExitBeforeDone, relayPoint(ctx, sessionID), nil)
 }
 
 // latestRun is sessionID's latest run, and false when no run of it started.

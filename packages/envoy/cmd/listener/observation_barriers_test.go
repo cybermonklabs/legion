@@ -57,7 +57,9 @@ const readyLine = `"msg":"envoy-listener ready (NATS connected)"`
 // by TestTheRelayLogRecordsSplitByListenerRelayAndRun. registration-after-mark-before-entry-write,
 // armed by session, holds a registration's entry write in a listener process in
 // TestAnEntryWriteHeldAcrossALossAndAGainCountsAMachineMove and
-// TestAPassThatReadsTheEarlierEntryBeforeTheWriteLeavesTheMachineMove.
+// TestAPassThatReadsTheEarlierEntryBeforeTheWriteLeavesTheMachineMove. relay-after-exit-before-done,
+// armed by session, holds a run that returned on its own while its session registers in
+// TestARegistrationWhileARunReturnsReplacesItAsReturning.
 func TestEachObservationBarrierHoldsItsSessionUntilReleased(t *testing.T) {
 	t.Parallel()
 	if !slices.Equal(observationBarrierNames, listenertest.Barriers) {

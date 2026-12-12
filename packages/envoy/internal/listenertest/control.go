@@ -37,6 +37,10 @@ const (
 	BarrierFloorAfterPublish                     = "floor-after-publish"
 	BarrierRegistrationAfterMarkBeforeEntryWrite = "registration-after-mark-before-entry-write"
 	BarrierRegistrationBeforeConfirm             = "registration-before-confirm"
+	// BarrierRelayAfterExitBeforeDone holds a run that returned on its own, after it marked itself
+	// returning and before its done channel closes: a registration applied meanwhile replaces it
+	// with a run of cause returning.
+	BarrierRelayAfterExitBeforeDone = "relay-after-exit-before-done"
 )
 
 // GateRelayBeforeFirstStart is the observation build's gate on the making of a new relay of a
@@ -66,6 +70,7 @@ var Barriers = []string{
 	BarrierFloorAfterPublish,
 	BarrierRegistrationAfterMarkBeforeEntryWrite,
 	BarrierRegistrationBeforeConfirm,
+	BarrierRelayAfterExitBeforeDone,
 	BarrierAPIAttemptRecorded,
 	BarrierAPIAnswerBeforeAccounting,
 	BarrierAPIRawRefusalBeforeAccounting,

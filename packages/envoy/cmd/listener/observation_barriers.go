@@ -91,6 +91,12 @@ const (
 	// hold selects it by session. It waits on the confirm's context, which keeps the registration's
 	// deadline and not its client's cancel.
 	barrierRegistrationBeforeConfirm = "registration-before-confirm"
+	// barrierRelayAfterExitBeforeDone: in a run's goroutine, after the run returned and marked
+	// itself returning (relayRun.exit) and before it closes its done channel, holding no lock. A
+	// registration the relay loop applies while it holds finds the run neither waking nor ended,
+	// so a run in its place takes it as a run replacement of cause returning. A hold selects it
+	// by session, relay id or run id. It waits on the run's context.
+	barrierRelayAfterExitBeforeDone = "relay-after-exit-before-done"
 )
 
 // gateRelayBeforeFirstStart is the observation build's gate on the making of a new relay of a
@@ -128,6 +134,7 @@ var observationBarrierNames = []string{
 	barrierFloorAfterPublish,
 	barrierRegistrationAfterMarkBeforeEntryWrite,
 	barrierRegistrationBeforeConfirm,
+	barrierRelayAfterExitBeforeDone,
 	barrierAPIAttemptRecorded,
 	barrierAPIAnswerBeforeAccounting,
 	barrierAPIRawRefusalBeforeAccounting,

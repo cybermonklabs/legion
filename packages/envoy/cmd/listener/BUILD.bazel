@@ -303,6 +303,7 @@ go_test(
         "observation_hooks_control_test.go",
         "observation_registration_confirm_test.go",
         "observation_relay_start_test.go",
+        "observation_run_returning_test.go",
         "oidc_discovery_process_test.go",
         "old_plugin_registration_test.go",
         "other_sender_repeat_test.go",

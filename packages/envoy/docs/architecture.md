@@ -1739,6 +1739,13 @@ So the records of sessions whose events interleave split by listener, process, r
 A reconnect's new pass writes no record.
 A run canceled before any successful start writes no start and no end, and counts no open receipt.
 
+A run replacement of cause `returning` is a registration the relay loop applies while the run is returning on its own: after it marked itself returning and before it closes its done channel.
+No client of the listener makes one on purpose on a normal build: the window is a few instructions of the run's own goroutine, and a registration that comes later finds the run ended and replaces it as `resumed_after_end`.
+The observation build (`envoy_observation_test`) holds a run in that window at the barrier `relay-after-exit-before-done`, armed by session, relay id or run id through `POST /test/holds` and released through `POST /test/holds/{id}/release` (`cmd/listener/observation_barriers.go`).
+The held run holds no lock and waits on its own context, which its replacement does not cancel and the listener's stop does.
+A registration of the session while it holds writes `run_replaced` with cause `returning`, and the run that replaces it starts its pull only after the release.
+A normal build passes the point at once and serves no `/test/` route.
+
 A bind's branch is `same` where this process held the binding before, otherwise `holder` where the bind's read found another process holding it, and otherwise `none`, a first bind that found no holder.
 The `binding` series and the record take the same judgment.
 The holder fields are what the durable's info answer says: that it is push-bound, its deliver subject and the durable's creation time.

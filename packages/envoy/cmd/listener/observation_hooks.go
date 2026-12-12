@@ -42,6 +42,9 @@ var observeRunStart = func(context.Context, string, <-chan struct{}) {}
 // observeRunExit records nothing.
 var observeRunExit = func(context.Context, relayCancelReason) {}
 
+// observeRelayAfterExitBeforeDone passes relay-after-exit-before-done at once.
+var observeRelayAfterExitBeforeDone = func(context.Context, string) {}
+
 // observeRelayBeforeRestart passes relay-before-restart at once, and reports that nothing held it.
 var observeRelayBeforeRestart = func(context.Context, string) bool { return false }
 
