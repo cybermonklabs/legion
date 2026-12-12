@@ -33,7 +33,7 @@ import {
   MarginComposerSlot,
   MarginKeptDrafts,
 } from "./CommentsTab";
-import { marginReplySendKey } from "./margin-context";
+import { marginReplySendKey, useMargin } from "./margin-context";
 import { PinnedTab } from "./PinnedTab";
 import { ThreadCard } from "./ThreadCard";
 import type { CommentActionFailure } from "./useCommentActionQueue";
@@ -191,9 +191,10 @@ interface MarginSheetProps {
  * Below `xl` the margin is a sheet fixed at the foot of the screen, collapsed to its toggle or
  * expanded as a modal dialog up to 85dvh; from `xl` up it is a sticky column beside the
  * document. While it is expanded it publishes its height as `--margin-sheet-height`, and marks
- * the document element (`data-margin-sheet-expanded`), and below `80rem` the editor's selection
- * bar docks 12 px above the sheet's top edge (`styles.css`), so the bar neither covers the
- * sheet's controls nor leaves the reader's reach.
+ * the document element (`data-margin-sheet-expanded`). While Review's popup is open, its own
+ * layer hosts the editor's operative selection bar and Define answer without moving the editor.
+ * The layer makes no containing block for fixed descendants. Below `80rem` the bar still docks
+ * 12 px above the sheet's top edge (`styles.css`), inside the popup's modal Tab and AT extent.
  */
 export function MarginSheet({
   collapsed = false,
@@ -274,13 +275,11 @@ export function MarginSheet({
   // modal sheet over the page, and adds nothing.
   useFootInset(panelRef, compactSheet && owner !== undefined && !sheet.expanded, "page");
   // How tall the sheet stands while it is the modal one, on the document element as
-  // `--margin-sheet-height`. The editor's selection bar is no element of ours - the library
-  // fixes it at the foot of a touch screen, where this sheet is - so `styles.css` lifts the bar
-  // above the sheet by this height, and the reader can still send a selection of the document to
-  // the margin's view while the panel is open (dispatch://INFRA-5200). A ResizeObserver on the
-  // sheet publishes it, since the sheet's height follows its content up to 85dvh with no render
-  // of this component: a card's own state, a picture loading, or the dvh changing as a phone's
-  // toolbar collapses all change it.
+  // `--margin-sheet-height`. The library fixes its bar to the viewport, even while Review hosts
+  // it inside the popup, so `styles.css` lifts the bar above the sheet by this height. A reader's
+  // preselection can then reach the margin through the bar while Review is open.
+  // A ResizeObserver publishes it without a render of this component: a card's own state, a
+  // picture loading, or the dvh changing as a phone's toolbar collapses can change the height.
   const modalSheet = compactSheet && sheet.expanded;
   useLayoutEffect(() => {
     const root = document.documentElement;
@@ -575,6 +574,11 @@ export function MarginPhoneThread({
       marginDrawer?.closedByReader() === true ||
       model.readerNavigated()
   );
+  const popup = useRef<HTMLDivElement | null>(null);
+  const focusReply = useCallback(
+    () => popup.current?.querySelector<HTMLTextAreaElement>('textarea[aria-label="Reply"]') ?? true,
+    []
+  );
   if (
     !isPhoneViewport ||
     phoneThread === undefined ||
@@ -596,6 +600,8 @@ export function MarginPhoneThread({
       <DialogPopup
         aria-label="Thread"
         className={`inset-0 flex flex-col gap-0! p-0! ${card}`}
+        initialFocus={focusReply}
+        ref={popup}
         placement="bottom"
         render={<section />}
       >
@@ -700,6 +706,20 @@ function ReviewPanel({
   thread?: MarginSheetModel;
 }): ReactNode {
   const content = useMarginContent(open);
+  const { attachActionBarHost } = useMargin();
+  const barLayer = useRef<HTMLElement | null>(null);
+  const attachBarLayer = useCallback(
+    (element: HTMLDivElement | null) => {
+      barLayer.current = element;
+      if (element === null) return;
+      const release = attachActionBarHost(element);
+      return () => {
+        if (barLayer.current === element) barLayer.current = null;
+        release();
+      };
+    },
+    [attachActionBarHost]
+  );
   const body = createPortal(
     <div
       className={className}
@@ -728,8 +748,19 @@ function ReviewPanel({
     <>
       <Dialog
         open={open}
-        onOpenChange={(next) => {
-          if (!next) onClose();
+        onOpenChange={(next, details) => {
+          if (next) return;
+          // Define retains ProofDocument's React ancestry. Let its Base UI Escape handler close
+          // that top popup before closing Review, even while focus stays in Review's composer.
+          if (
+            details.reason === "escape-key" &&
+            barLayer.current?.querySelector("[data-define-popover][data-open]") != null
+          ) {
+            details.cancel();
+            details.allowPropagation();
+            return;
+          }
+          onClose();
         }}
         restoreFocusTo={restoreFocusTo}
       >
@@ -750,6 +781,7 @@ function ReviewPanel({
               placement="bottom"
               ref={content.popupRef}
             >
+              <div className="contents" data-review-action-bar-host="" ref={attachBarLayer} />
               {thread === undefined ? null : <MarginPhoneThread drawer={false} model={thread} />}
             </DialogPopup>
           ) : null}

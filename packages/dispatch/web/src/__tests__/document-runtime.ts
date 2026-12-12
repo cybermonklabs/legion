@@ -31,6 +31,8 @@ import type { DocumentRuntimeValue } from "../features/doc/runtime";
 export interface FakeEditor {
   /** What the editor lets the reader do (`access`), as created or as the host last set it. */
   access: NonNullable<EditorOptions["access"]>;
+  /** Hosts received from construction through teardown, in call order. */
+  actionBarHosts: (HTMLElement | null)[];
   /** Each set of block marks the host handed the editor (`setBlockMarks`), in order. */
   blockMarks: BlockMark[][];
   /** How many times the host asked to comment on the selection. */
@@ -169,6 +171,7 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
     }
     const editor: FakeEditor = {
       access: options.access ?? "edit",
+      actionBarHosts: [],
       blockMarks: [],
       commented: 0,
       destroyed: false,
@@ -206,6 +209,9 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
       commentOnSelection() {
         editor.commented += 1;
         return true;
+      },
+      setActionBarHost(host: HTMLElement | null) {
+        editor.actionBarHosts.push(host);
       },
       destroy() {
         editor.destroyed = true;
@@ -325,6 +331,7 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
         await handle.destroy();
       },
       setAccess: (access) => handle.setAccess(access),
+      setActionBarHost: (host) => handle.setActionBarHost(host),
       view: handle.view,
     };
     options.onConstructed?.(construction);

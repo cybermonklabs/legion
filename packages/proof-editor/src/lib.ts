@@ -95,6 +95,7 @@ import { unified } from "unified";
 import { yCursorPluginKey, ySyncPluginKey } from "y-prosemirror";
 import type { Awareness } from "y-protocols/awareness";
 import type * as Y from "yjs";
+import { setActionBarHost } from "./action-bar-host";
 import { relaxAskContentCheck } from "./ask-content";
 import { brokenAskInputGuards, keepUnselectedAskBlocks } from "./ask-content-plugin";
 import { authoredTrackerPlugin } from "./authored-tracker";
@@ -337,9 +338,11 @@ export interface CreateProofEditorOptions {
    *  mutate and the change arrives back through the shared Y.Doc). */
   onMarkAction?: (action: MarkAction) => void | Promise<void>;
   /** Offers Define on the selection bar, on every access, for a selection that holds text, and
-   *  is called when the reader presses it (or `defineSelection`). It writes nothing: the host
-   *  reads the selected words and their place on screen from the selection itself. */
-  onDefine?: () => void;
+   *  is called when the reader presses it (or `defineSelection`), with the DOM range of the
+   *  selected words. It writes nothing: the host reads the words and their place on screen from
+   *  that range, which stays on them once the page's selection has left them, as a focus moved
+   *  into a host's dialog takes it. */
+  onDefine?: (words: Range) => void;
   /** Margin mode: report clicks and hover on mark spans and register neither
    *  the mark popover nor the arrow-comment plugin; the host renders threads
    *  itself. */
@@ -474,6 +477,12 @@ export interface ProofEditorHandle extends TypedBlockCommands {
    *  editor given no `onDefine`, and in an editor built with `proofMarks: false`, which has no
    *  bar. */
   defineSelection(): boolean;
+  /** Puts the selection bar in `host`, an element of the host's own, until the next call; `null`
+   *  puts it back beside the editable, where it left. The bar of every controller the editor
+   *  builds later stands there too: a host's modal dialog takes the bar into its extent this way,
+   *  and the editor stays where it is. The host's element must make no containing block for the
+   *  bar, which is `position: fixed`. See ./action-bar-host.ts. */
+  setActionBarHost(host: HTMLElement | null): void;
   /** Scrolls a mark's anchor into view and pulses it, and answers true; answers false, and does
    *  nothing, where the editor draws no such mark (yet). Works for both the
    *  unified marks system and dispatchAsk marks: both render `data-id`.
@@ -686,6 +695,9 @@ export interface ProofEditorConstruction {
    *  that lands while the socket is still syncing. The handle's `setAccess` is this same
    *  call. */
   setAccess(access: ProofEditorAccess): void;
+  /** Puts the selection bar in `host` before the binding, for a host whose dialog opened before
+   *  the editor existed. The handle's `setActionBarHost` is this same call. */
+  setActionBarHost(host: HTMLElement | null): void;
   /** Tears down a construction that will never be bound, or one whose binding is still
    *  building, whose build then stops; and shows the root again, unless a later construction
    *  has taken it. The handle's `destroy` is this same call, and answers what that one answers:
@@ -1145,6 +1157,9 @@ async function theConstruction(
       if (view.isDestroyed) return false;
       return defineSelection(view);
     },
+    setActionBarHost(host: HTMLElement | null): void {
+      if (alive) setActionBarHost(view, host);
+    },
     focusMark(markId: string, { reveal = true }: { reveal?: boolean } = {}): boolean {
       const escaped = cssEscapeAttrValue(markId);
       const elements = view.dom.querySelectorAll<HTMLElement>(`[data-id="${escaped}"]`);
@@ -1227,6 +1242,7 @@ async function theConstruction(
     destroy(): Promise<void> {
       // Idempotent: a second call would ask a ctx that no longer holds `collabServiceCtx` for it.
       if (!alive) return torndown;
+      setActionBarHost(view, null);
       alive = false;
       // A root this editor never revealed is still hidden, and the host builds its next editor
       // in the same element, which no longer takes this editor's edits. A root a later
@@ -1342,6 +1358,7 @@ async function theConstruction(
     bind,
     destroy: () => handle.destroy(),
     setAccess: (access) => handle.setAccess(access),
+    setActionBarHost: (host) => handle.setActionBarHost(host),
     view,
   };
 }

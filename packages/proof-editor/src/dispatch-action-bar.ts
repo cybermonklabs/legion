@@ -33,15 +33,19 @@
  * whose server anchors the comment by the quote it reads there.
  *
  * Define is offered on every access, for a selection that holds text, where
- * the host passes `onDefine`: it writes nothing and calls `onDefine`, and the
- * host reads the selected words and their place on screen from the selection
- * itself. The bar then steps aside until the selection changes, so the
+ * the host passes `onDefine`: it writes nothing and calls `onDefine` with the
+ * DOM range of the selected words (from `view.domAtPos`), from which the host reads
+ * the words and their place on screen, even once the page's selection has
+ * left them. The bar then steps aside until the selection changes, so the
  * host's answer beside the words is the one thing drawn over the text.
  * Define reads the page's selection first, which ProseMirror may not have
  * read yet when the reader presses it (`selectionToDefine`).
  * On a view only read, a press inside the words Define stands over is taken
  * as a press on words, so it places a caret or starts a selection rather than
  * clearing or dragging those words (`pressOnDefinedWords`).
+ *
+ * The bar stands beside the editable, or in the element the host names for
+ * it (`./action-bar-host.ts`).
  */
 
 import { Plugin, PluginKey } from "@milkdown/kit/prose/state";
@@ -49,6 +53,7 @@ import type { EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
 import type { MarkRange } from "proof-sdk-upstream/src/editor/plugins/marks";
 import { comment, deleteMark, suggestReplace } from "proof-sdk-upstream/src/editor/plugins/marks";
+import { placeActionBar } from "./action-bar-host";
 import { pressOnDefinedWords, selectionToDefine } from "./define-press";
 import type { MarkAction, SelectionBarActionKind } from "./dispatch-marks";
 import { createAskMark, removeAskMark } from "./dispatch-marks";
@@ -63,8 +68,9 @@ const TOUCH_SELECTION_SETTLE_DELAY = 400;
 export interface ActionBarOptions {
   by: string;
   onMarkAction?: (action: MarkAction) => void | Promise<void>;
-  /** Offers Define, and is called when the reader presses it (`defineSelection`). */
-  onDefine?: () => void;
+  /** Offers Define, and is called with the DOM range of the selected words when the reader
+   *  presses it (`defineSelection`). */
+  onDefine?: (words: Range) => void;
 }
 
 /** What the bar's buttons do: the three that write a mark, and Define, which writes nothing. */
@@ -196,6 +202,8 @@ class ActionBarController {
   /** The selection the reader last pressed Define on, over which the bar stays hidden: the host's
    *  answer is drawn beside those words. */
   private definedRange: MarkRange | null = null;
+  /** Takes the bar out of the place it stands in (`placeActionBar`). */
+  private readonly unplace: () => void;
   private readonly positionRead = createFrameRead(() => {
     if (
       this.destroyed ||
@@ -279,8 +287,7 @@ class ActionBarController {
       event.stopPropagation();
     });
 
-    const container = view.dom.parentElement ?? document.body;
-    container.appendChild(this.bar);
+    this.unplace = placeActionBar(view, this.bar);
     controllers.set(view, this);
     this.buildButtons();
 
@@ -313,7 +320,7 @@ class ActionBarController {
     window.removeEventListener("scroll", this.handleScroll, true);
     window.removeEventListener("resize", this.handleScroll);
     this.clearSelectionSettleTimer();
-    this.bar.remove();
+    this.unplace();
   }
 
   update(view: EditorView): void {
@@ -420,9 +427,16 @@ class ActionBarController {
     if (kind === "define") {
       const onDefine = this.options.onDefine;
       if (!onDefine || !holdsText(this.view, range)) return false;
+      // ProseMirror retains this validated selection after focus enters a modal text field and
+      // the browser's selection leaves the document.
+      const start = this.view.domAtPos(range.from);
+      const end = this.view.domAtPos(range.to);
+      const words = this.view.dom.ownerDocument.createRange();
+      words.setStart(start.node, start.offset);
+      words.setEnd(end.node, end.offset);
       this.definedRange = range;
       this.hideBar();
-      onDefine();
+      onDefine(words);
       return true;
     }
     if (this.view.editable) {

@@ -7,6 +7,7 @@ import { api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import type { Ask } from "../../api/types";
 import type { DefinitionPlace } from "../inbox/ask-rewrite";
+import { useDocumentActionBar } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { watchPicturePath } from "../refs/reference-target";
 import type { DocumentOwner } from "../refs/routes";
@@ -18,7 +19,7 @@ import { CHANGED_TEXT_SENTENCE } from "./changed-text";
 import { colorForLogin } from "./connection";
 import { defineKey, useDocumentDefine } from "./document-define";
 import { DocumentReferences, useReferenceClick } from "./document-references";
-import { createDoc, type EditorHandle } from "./editor";
+import { createDoc, type EditorConstruction, type EditorHandle } from "./editor";
 import { embedHighlight, type Highlight } from "./highlight";
 import { refocusWhenSettled } from "./refocus-when-settled";
 import { DocumentRuntime } from "./runtime";
@@ -85,11 +86,17 @@ export function VersionView({
     queryFn: () => api.getArtifactVersion(artifactId, version),
   });
   const definable = definePlace !== undefined;
+  const {
+    articleRef: actionBarArticleRef,
+    container: actionBarHost,
+    register: registerActionBar,
+  } = useDocumentActionBar(keyScope === "document");
   const { define, popover: definition } = useDocumentDefine(
     root,
     definePlace === undefined ? undefined : { ...definePlace, version },
     asks,
-    "d"
+    "d",
+    actionBarHost
   );
   // `d` defines words selected in this version, in the scope of the page it is drawn on.
   useKeymap(keyScope, definable ? [defineKey(root, () => editorHandle)] : []);
@@ -161,7 +168,8 @@ export function VersionView({
     }
 
     let ydoc: YDoc | undefined;
-    let handle: EditorHandle | undefined;
+    let construction: EditorConstruction | undefined;
+    let releaseActionBar: (() => void) | undefined;
     let mounted = true;
     let disposeRefocus = () => {};
     setRenderError(undefined);
@@ -178,12 +186,19 @@ export function VersionView({
         blockSchema: compiledBlockSchema,
         heatMapMode: "hidden",
         onAskBlockHosts: setAskBlockHosts,
+        onConstructed: (built) => {
+          if (!mounted) {
+            void built.destroy();
+            return;
+          }
+          construction = built;
+          releaseActionBar = registerActionBar(built);
+        },
         onDefine: definable ? define : undefined,
         user: { color: colorForLogin(login), name: login },
         watchPicture: (route, onPicture) => watchPicturePath(queryClient, route, onPicture),
         ydoc: doc,
       });
-      handle = editor;
       if (!mounted) {
         editor.destroy();
         return;
@@ -236,8 +251,10 @@ export function VersionView({
     mount().catch((error: unknown) => {
       // A version the editor cannot build the server's tree into must say so; an empty
       // read-only editor looks like an empty document.
-      handle?.destroy();
-      handle = undefined;
+      releaseActionBar?.();
+      releaseActionBar = undefined;
+      void construction?.destroy();
+      construction = undefined;
       setEditorHandle(undefined);
       if (mounted) {
         setRenderError(error instanceof Error ? error.message : String(error));
@@ -247,11 +264,24 @@ export function VersionView({
     return () => {
       mounted = false;
       disposeRefocus();
-      handle?.destroy();
+      releaseActionBar?.();
+      releaseActionBar = undefined;
+      void construction?.destroy();
       ydoc?.destroy();
       setEditorHandle(undefined);
     };
-  }, [baseline, createEditor, define, definable, highlighted, login, markdown, queryClient, tree]);
+  }, [
+    baseline,
+    createEditor,
+    define,
+    definable,
+    highlighted,
+    login,
+    markdown,
+    queryClient,
+    registerActionBar,
+    tree,
+  ]);
 
   if (versionQuery.isPending) {
     return <p>Loading version…</p>;
@@ -286,6 +316,7 @@ export function VersionView({
         className="dispatch-doc"
         data-read-only="true"
         onClick={followReference}
+        ref={actionBarArticleRef}
       >
         <div ref={root} />
         {/* The read-only editor paints the version itself and draws its references as

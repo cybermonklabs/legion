@@ -9,6 +9,7 @@ import { fakeDocumentRuntime, markedText } from "../../__tests__/document-runtim
 import { api } from "../../api/client";
 import type { AuthenticatedUser, Definition, DisplayTree } from "../../api/types";
 import type { DefinitionPlace } from "../inbox/ask-rewrite";
+import { MarginProvider, useMargin } from "../margin/margin-context";
 import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
 import { type ChangeBaseline, changeMarksAgainst } from "./change-marks";
 import type { CreateEditor, EditorHandle } from "./editor";
@@ -206,6 +207,7 @@ test("VersionView renders the version read-only with the highlighted quote focus
     expect(editors[0]?.root.textContent).toBe("Read the current specification");
     expect(markedText(editors[0]?.documentJSON, "proofComment")).toEqual(["current"]);
     expect(editors[0]?.options.awareness).toBeNull();
+    expect(editors[0]?.actionBarHosts).toHaveLength(0);
   } finally {
     view.unmount();
   }
@@ -244,7 +246,7 @@ test("VersionView's Define names the version it draws", async () => {
     range.setEnd(text, "Read the current".length);
     window.getSelection()?.removeAllRanges();
     window.getSelection()?.addRange(range);
-    act(() => editors[0]?.options.onDefine?.());
+    act(() => editors[0]?.options.onDefine?.(range));
     expect(await within(document.body).findByText("What the document says now.")).toBeTruthy();
     expect(defineWords.mock.calls.map(([input]) => input)).toEqual([
       { document: "artifact-1", version: 1, words: ["current"] },
@@ -535,5 +537,86 @@ test("VersionView draws the version's tree and parses nothing, on either engine"
     }
   } finally {
     counted.parse = enginesParse;
+  }
+});
+
+test("an Inbox version does not claim Review's host or re-create its read-only editor when that host changes", async () => {
+  const runtime = fakeDocumentRuntime();
+  const client = createQueryClient();
+  const markdown = "A version in the Inbox";
+  client.setQueryData(["whoami"], signedIn);
+  client.setQueryData(["artifact", "artifact-1", "version", 1], {
+    authors: [{ id: "alice", kind: "user" }],
+    created_at: "2026-09-09T00:00:00Z",
+    markdown,
+    markdown_tree: treeOf(markdown),
+    named: false,
+    number: 1,
+    summary: null,
+  });
+  const controls: {
+    attach?: (host: HTMLElement) => () => void;
+    register?: (editor: { setActionBarHost(host: HTMLElement | null): void }) => () => void;
+  } = {};
+  function HostProbe() {
+    const margin = useMargin();
+    controls.attach = margin.attachActionBarHost;
+    controls.register = margin.registerActionBar;
+    return null;
+  }
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <MarginProvider>
+          <HostProbe />
+          <DocumentRuntime.Provider value={runtime.runtime}>
+            <VersionView
+              artifactId="artifact-1"
+              asks={[]}
+              createdAt={undefined}
+              definePlace={{ document: "artifact-1" }}
+              highlight={undefined}
+              issueKey="CORE-1"
+              keyScope="inbox"
+              owner={undefined}
+              version={1}
+            />
+          </DocumentRuntime.Provider>
+        </MarginProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const host = document.body.appendChild(document.createElement("div"));
+  const pageCalls: (HTMLElement | null)[] = [];
+  let release: (() => void) | undefined;
+  let unregister: (() => void) | undefined;
+  try {
+    act(() => {
+      unregister = controls.register?.({
+        setActionBarHost: (element) => void pageCalls.push(element),
+      });
+      release = controls.attach?.(host);
+    });
+    await waitFor(() => expect(runtime.editors[0]?.root.textContent).toBe(markdown));
+    expect(runtime.editors[0]?.access).toBe("read");
+    expect(runtime.editors[0]?.options.onDefine !== undefined).toBe(true);
+    expect(runtime.editors[0]?.actionBarHosts).toHaveLength(0);
+    expect(pageCalls.at(-1) === host).toBe(true);
+    act(() => release?.());
+    expect(pageCalls.at(-1)).toBeNull();
+    act(() => {
+      release = controls.attach?.(host);
+    });
+    expect(pageCalls.at(-1) === host).toBe(true);
+    expect(runtime.editors).toHaveLength(1);
+    expect(runtime.editors[0]?.actionBarHosts).toHaveLength(0);
+  } finally {
+    act(() => {
+      view.unmount();
+      unregister?.();
+      release?.();
+    });
+    host.remove();
+    client.clear();
   }
 });

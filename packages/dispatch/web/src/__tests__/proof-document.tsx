@@ -150,6 +150,8 @@ function CurrentRoute() {
 
 /** The margin as the probe beside the document last read it (`useMargin`). */
 interface ProbedMargin {
+  actionBarHost: HTMLElement | null;
+  attachActionBarHost(host: HTMLElement): () => void;
   blockFilterId: string | undefined;
   focusBlock(blockId: string): void;
   documentBridge:

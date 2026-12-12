@@ -137,6 +137,8 @@ export type PopoverPopupProps = Omit<BasePopover.Popup.Props, "className" | "fin
     BasePopover.Positioner.Props,
     "side" | "align" | "sideOffset" | "alignOffset" | "anchor" | "collisionAvoidance"
   > & {
+    /** The public portal destination; omitted keeps Base UI's ordinary portal placement. */
+    container?: BasePopover.Portal.Props["container"];
     className?: string;
     ref?: Ref<HTMLDivElement>;
     keepFocus?: boolean;
@@ -160,6 +162,7 @@ export type PopoverPopupProps = Omit<BasePopover.Popup.Props, "className" | "fin
  */
 export function PopoverPopup({
   className,
+  container,
   keepFocus = false,
   closeOnTabExit = false,
   closeOnOutsidePointerDown = false,
@@ -305,7 +308,7 @@ export function PopoverPopup({
     []
   );
   return (
-    <BasePopover.Portal>
+    <BasePopover.Portal container={container}>
       <BasePopover.Positioner
         side={side}
         align={align}

@@ -18,6 +18,7 @@ import type { HeldSend, HeldSends } from "../conversation/held-sends";
 import { heldSends } from "../conversation/held-sends";
 import { awayDraftOf, type UnsentDrafts, unsentDraftsOf } from "../conversation/unsent-drafts";
 import type {
+  EditorConstruction,
   RecordMarkPlacement,
   RemarkOutcome,
   RemarkRefusal,
@@ -238,6 +239,12 @@ interface HeldCompose extends DocumentCompose {
 }
 
 interface MarginContextValue {
+  /** Review's open popup layer. React portals read this; editor placement uses the synchronous
+   *  ref callbacks below and never waits for this value to render. */
+  actionBarHost: HTMLElement | null;
+  attachActionBarHost(host: HTMLElement): () => void;
+  /** Registers the page editor from construction on, before its binding finishes. */
+  registerActionBar(editor: Pick<EditorConstruction, "setActionBarHost">): () => void;
   /** What the composer says in place of the server's words for a send it refused for a mark it
    *  cannot see, kept with the mark it answers: why the margin could not write that mark again
    *  (`REANCHOR_REFUSALS`, `DOCUMENT_CLOSED_REFUSAL`), or that the recovery is still running
@@ -296,6 +303,10 @@ const unavailableMargin = (): never => {
 };
 
 const MarginContext = createContext<MarginContextValue>({
+  actionBarHost: null,
+  // A bare sheet has no document to host.
+  attachActionBarHost: () => () => {},
+  registerActionBar: () => () => {},
   anchorRefusal: undefined,
   blockFilterId: undefined,
   blockPlacements: new Map(),
@@ -429,6 +440,38 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
   // it and its text again on going back there.
   const heldComposes = useRef<ReadonlyMap<string, HeldCompose>>(new Map());
   const bridgeRef = useRef<DocumentBridge | undefined>(undefined);
+  const [actionBarHost, setActionBarHost] = useState<HTMLElement | null>(null);
+  const barLayer = useRef<{ element: HTMLElement } | undefined>(undefined);
+  const barEditor = useRef<
+    { editor: Pick<EditorConstruction, "setActionBarHost"> } | undefined
+  >(undefined);
+  const attachActionBarHost = useCallback((element: HTMLElement) => {
+    const layer = { element };
+    barLayer.current = layer;
+    barEditor.current?.editor.setActionBarHost(element);
+    setActionBarHost(element);
+    return () => {
+      if (barLayer.current !== layer) return;
+      barLayer.current = undefined;
+      // Release before React removes the popup, including close, width and route commits.
+      barEditor.current?.editor.setActionBarHost(null);
+      setActionBarHost(null);
+    };
+  }, []);
+  const registerActionBar = useCallback(
+    (editor: Pick<EditorConstruction, "setActionBarHost">) => {
+      barEditor.current?.editor.setActionBarHost(null);
+      const registration = { editor };
+      barEditor.current = registration;
+      editor.setActionBarHost(barLayer.current?.element ?? null);
+      return () => {
+        if (barEditor.current !== registration) return;
+        editor.setActionBarHost(null);
+        barEditor.current = undefined;
+      };
+    },
+    []
+  );
   // Who waits for the next document to bind its bridge: a refused send whose document is still
   // loading (`whenBridgeBinds`). A wait only ever drops itself, which Set iteration allows.
   const bridgeWaiters = useRef(new Set<(bridge: DocumentBridge) => void>());
@@ -839,6 +882,9 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
   }, []);
   const value = useMemo<MarginContextValue>(
     () => ({
+      actionBarHost,
+      attachActionBarHost,
+      registerActionBar,
       anchorRefusal,
       blockFilterId,
       blockPlacements,
@@ -871,6 +917,9 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
       withdrawPlacements,
     }),
     [
+      actionBarHost,
+      attachActionBarHost,
+      registerActionBar,
       anchorRefusal,
       blockFilterId,
       blockPlacements,
@@ -927,4 +976,52 @@ export function useComposerRegistry(): (composer: ComposerBridge) => () => void 
  *  it, and answers what takes it back. A card stack measures again at each (`useCardStack`). */
 export function usePlacementReports(): (listener: () => void) => () => void {
   return useContext(PlacementReports);
+}
+
+/**
+ * A document's construction and its visible article meet here. A retained live editor under a
+ * hidden article must not send its bar into Review when a saved version is the visible editor.
+ * Ref attachment/release gates registration in the DOM commit; no effect or state handoff moves
+ * the bar. The construction can arrive before or after that ref attaches.
+ */
+export function useDocumentActionBar(visible: boolean) {
+  const { actionBarHost, registerActionBar } = useMargin();
+  const shown = useRef(false);
+  const held = useRef<
+    {
+      editor: Pick<EditorConstruction, "setActionBarHost">;
+      release: (() => void) | undefined;
+    } | undefined
+  >(undefined);
+  const articleRef = useCallback(
+    (element: HTMLElement | null) => {
+      shown.current = element !== null && visible;
+      const current = held.current;
+      if (current === undefined) return;
+      current.release?.();
+      current.release = shown.current ? registerActionBar(current.editor) : undefined;
+    },
+    [registerActionBar, visible]
+  );
+  const register = useCallback(
+    (editor: Pick<EditorConstruction, "setActionBarHost">) => {
+      held.current?.release?.();
+      const current = {
+        editor,
+        release: shown.current ? registerActionBar(editor) : undefined,
+      };
+      held.current = current;
+      return () => {
+        if (held.current !== current) return;
+        current.release?.();
+        held.current = undefined;
+      };
+    },
+    [registerActionBar]
+  );
+  return {
+    articleRef,
+    container: visible ? (actionBarHost ?? undefined) : undefined,
+    register,
+  };
 }

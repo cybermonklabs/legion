@@ -57,7 +57,7 @@ import {
   useArtifactUpload,
 } from "../artifacts/ArtifactUpload";
 import type { AskAnswered } from "../ask-body/ask-writes";
-import { useMargin } from "../margin/margin-context";
+import { useDocumentActionBar, useMargin } from "../margin/margin-context";
 import type { MarginOwner } from "../margin/useMarginItems";
 import { blockFragment } from "../refs/block-reference";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
@@ -513,6 +513,11 @@ export function ProofDocument({
   // newer-content note.
   const admissionHidesEditor =
     repairError !== undefined || rebuildError !== undefined || newerContent;
+  const {
+    articleRef: actionBarArticleRef,
+    container: actionBarHost,
+    register: registerActionBar,
+  } = useDocumentActionBar(page && version === undefined && !admissionHidesEditor);
   const shownLoadError = admission?.kind === "failed" ? admission.message : loadError;
   const blockReferencesQuery = useQuery({
     ...artifactBlocksQuery(artifact.id),
@@ -552,7 +557,8 @@ export function ProofDocument({
     root,
     definePlace,
     blockAsks,
-    defineRetryKey
+    defineRetryKey,
+    actionBarHost
   );
   const blocksReadOnly = isClosed || schemaReadOnly;
   const [askBlockHosts, setAskBlockHosts] = useState<readonly AskBlockHost[]>([]);
@@ -884,6 +890,7 @@ export function ProofDocument({
     // Whether the host has this effect's editor: its view as it was constructed, or its handle.
     let handedOver = false;
     let disposeEditorBindings: (() => void) | undefined;
+    let releaseActionBar: (() => void) | undefined;
     // Sockets the server refused in a row, since this editor last synced or a repair re-admitted it.
     let refusals = 0;
     // Admission reads in a row that found content this build cannot read yet.
@@ -909,6 +916,8 @@ export function ProofDocument({
     };
     const teardown = () => {
       const tornDown = editor;
+      releaseActionBar?.();
+      releaseActionBar = undefined;
       disposeEditorBindings?.();
       // The construction is the editor, built or still building: destroying it tears a bound
       // editor down and stops a build still running alike.
@@ -1241,6 +1250,8 @@ export function ProofDocument({
                   }
                   construction = built;
                   constructionRef.current = built;
+                  releaseActionBar?.();
+                  releaseActionBar = registerActionBar(built);
                   // An admission or a close that landed since `createEditor` was called, so the
                   // editor has the access from its first batch.
                   built.setAccess(
@@ -1298,6 +1309,7 @@ export function ProofDocument({
     pendingWaiter,
     queryClient,
     undo,
+    registerActionBar,
     whenSent,
   ]);
 
@@ -1352,6 +1364,7 @@ export function ProofDocument({
     };
   }, [editorHandle, highlightTerm, page]);
 
+  const refusal = quoteRefusal === undefined ? null : <p role="status">{quoteRefusal}</p>;
   return (
     <section aria-label="Document editor" className="space-y-4">
       <NameVersionDialog
@@ -1375,7 +1388,7 @@ export function ProofDocument({
           minute.
         </p>
       ) : null}
-      {quoteRefusal === undefined ? null : <p role="status">{quoteRefusal}</p>}
+      {actionBarHost === undefined || refusal === null ? refusal : createPortal(refusal, actionBarHost)}
       {repairError === undefined ? null : (
         <div className="space-y-3" role="alert">
           <p className={failedText}>{repairError.message}</p>
@@ -1529,6 +1542,7 @@ export function ProofDocument({
         data-read-only={isClosed || schemaReadOnly}
         hidden={version !== undefined || admissionHidesEditor}
         onClick={followReference}
+        ref={actionBarArticleRef}
       >
         <div ref={root} />
         {anchoredThread === undefined || anchoredHost === undefined

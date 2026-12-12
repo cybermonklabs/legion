@@ -1018,12 +1018,12 @@ html:has([data-issue-page])
 /* While a margin sheet is expanded, the editor's selection bar stands on the sheet's top edge
    rather than anywhere over it. The bar is `position: fixed` (`@legion/proof-editor`'s lib.css,
    `z-index: 190`): beside the selection, or docked at the foot of a touch screen. Either place
-   can be the sheet's, which holds the foot and up to 85dvh of the screen - and today's issue
-   header, tall at a phone's width, pushes the document down, so a selection in it sits low. The
-   bar then took the taps meant for the sheet's own controls (`e2e/phone.e2e.ts`'s trap rows,
-   `e2e/margin-composer-hold.e2e.ts`). Hiding it is not the answer: a reader does select document
-   text while the review panel is open, and the bar's Comment is how that selection reaches the
-   margin's view (`e2e/deep-links.e2e.ts`). So while the panel is open the bar is docked, in the
+   can be the sheet's, which holds the foot and up to 85dvh of the screen. A reader selects
+   document text before opening Review: while Review is open, its modal backdrop prevents a
+   new document selection. The open popup hosts the operative preselected bar in its own layer
+   (`MarginSheet.tsx`, `setActionBarHost`) so it stays pointer-, keyboard- and AT-reachable
+   without moving the editor. Define's answer and a comment-access refusal use that same layer.
+   The layer creates no containing block for fixed descendants. The bar remains docked in the
    one place that is neither over the sheet nor off the screen: 12 px above the sheet's top edge,
    by the height the sheet publishes (`--margin-sheet-height`,
    `features/margin/MarginSheet.tsx`). The sheet is a modal dialog, so it is no element of the

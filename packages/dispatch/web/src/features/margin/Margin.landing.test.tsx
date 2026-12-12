@@ -2212,7 +2212,7 @@ test("a sending phone Thread survives Review close and reopen across phone and 9
     expect(standalone.closest('[aria-hidden="true"], [data-base-ui-inert]') === null).toBe(true);
     expect(standalone.contains(document.activeElement)).toBe(true);
     expect(screen.queryByRole("dialog", { name: "Review panel" })).toBeNull();
-    assertReply(standalone);
+    expect(assertReply(standalone)).toHaveFocus();
 
     // Direction 2 (standalone -> nested): widen to 900px so the Thread unmounts, reopen Review
     // via its exposed control, then narrow back to phone.
@@ -2228,7 +2228,7 @@ test("a sending phone Thread survives Review close and reopen across phone and 9
     expect(nested.closest('[aria-hidden="true"], [data-base-ui-inert]') === null).toBe(true);
     expect(nested.contains(document.activeElement)).toBe(true);
     expect(screen.queryByRole("dialog", { name: "Review panel" })).toBeNull();
-    assertReply(nested);
+    expect(assertReply(nested)).toHaveFocus();
 
     // Once the send settles, closing the nested Thread reveals the open Review host beneath it.
     await act(async () => {

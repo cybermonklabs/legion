@@ -7,7 +7,12 @@ import type { KeyBinding } from "@legion/design/shell/keymap";
 import { type ReactNode, type RefObject, useCallback, useRef, useState } from "react";
 import type { Artifact, Ask } from "../../api/types";
 import type { DefinitionPlace } from "../inbox/ask-rewrite";
-import { DefinePopover, type SelectedWords, selectedWordsIn } from "../inbox/DefinePopover";
+import {
+  DefinePopover,
+  type SelectedWords,
+  selectedWordsIn,
+  selectedWordsOf,
+} from "../inbox/DefinePopover";
 import { BLOCK_ID_ATTRIBUTE, BLOCK_ID_SELECTOR } from "./block-id";
 import type { EditorHandle } from "./editor";
 
@@ -32,10 +37,8 @@ function enclosingAskFrame(node: Node, root: HTMLElement): HTMLElement | undefin
 
 /** The decision block the whole selection lies inside, by its block id, or undefined when the
  *  selection starts outside a block or runs past it into the document. */
-function selectedBlock(root: HTMLElement | null): string | undefined {
-  const selection = window.getSelection();
-  if (root === null || selection === null || selection.rangeCount === 0) return undefined;
-  const range = selection.getRangeAt(0);
+function selectedBlock(range: Range, root: HTMLElement | null): string | undefined {
+  if (root === null) return undefined;
   const start = enclosingAskFrame(range.startContainer, root);
   if (start === undefined) return undefined;
   if (enclosingAskFrame(range.endContainer, root) !== start) return undefined;
@@ -56,18 +59,22 @@ export function useDocumentDefine(
   root: RefObject<HTMLElement | null>,
   place: DefinitionPlace | undefined,
   asks: readonly Pick<Ask, "block_id" | "id">[],
-  retryKey: string
-): { define: () => void; popover: ReactNode } {
+  retryKey: string,
+  container?: HTMLElement
+): { define: (selection?: Range) => void; popover: ReactNode } {
   const [shown, setShown] = useState<
     { readonly place: DefinitionPlace; readonly words: SelectedWords } | undefined
   >(undefined);
   const latest = useRef({ asks, place });
   latest.current = { asks, place };
-  const define = useCallback(() => {
-    const selected = selectedWordsIn(root.current);
+  const define = useCallback((selection?: Range) => {
+    const selected =
+      selection === undefined
+        ? selectedWordsIn(root.current)
+        : selectedWordsOf(selection, root.current);
     const { asks: current, place: where } = latest.current;
     if (selected === null || where === undefined) return;
-    const block = selectedBlock(root.current);
+    const block = selectedBlock(selected.range, root.current);
     const ask = block === undefined ? undefined : current.find((one) => one.block_id === block);
     const { version } = where;
     setShown({
@@ -86,6 +93,7 @@ export function useDocumentDefine(
       shown === undefined ? null : (
         <DefinePopover
           column={shown.words.column}
+          container={container}
           onClose={() => setShown(undefined)}
           place={shown.place}
           range={shown.words.range}

@@ -49,6 +49,39 @@ test("defineSelection calls onDefine for a selection that holds text, on every a
   );
 });
 
+test("Define hands onDefine the selected words as a DOM range of the editable, which holds them once the page's selection has gone", async () => {
+  const defined: Range[] = [];
+  await withMarksEditor(
+    SENTENCE,
+    ({ handle, view }) => {
+      const page = view.dom.ownerDocument;
+      select(view, 5, 16);
+      page.getSelection()?.removeAllRanges();
+      expect(handle.defineSelection()).toBe(true);
+
+      // The bar's own Define, in a host's element, pressed while a field outside the editor
+      // holds the focus.
+      const host = page.body.appendChild(page.createElement("div"));
+      handle.setActionBarHost(host);
+      const field = page.body.appendChild(page.createElement("textarea"));
+      field.focus();
+      select(view, 1, 4);
+      page.getSelection()?.removeAllRanges();
+      const define = [...host.querySelectorAll("button")].find(
+        (button) => button.textContent === "Define"
+      );
+      if (define === undefined) throw new Error("the bar in the host offers no Define");
+      define.click();
+
+      expect(defined.map((words) => words.toString())).toEqual(["quick brown", "The"]);
+      expect(defined.every((words) => view.dom.contains(words.commonAncestorContainer))).toBe(
+        true
+      );
+    },
+    { onDefine: (words) => void defined.push(words) }
+  );
+});
+
 test("defineSelection does nothing in an editor given no onDefine, whose bar offers no Define", async () => {
   await withMarksEditor(SENTENCE, ({ handle, view }) => {
     select(view, 5, 16);

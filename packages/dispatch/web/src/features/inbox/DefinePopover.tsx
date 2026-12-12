@@ -77,15 +77,63 @@ export interface SelectedWords {
   column: { left: number; right: number };
 }
 
-/** Words selected under `root`, with where they stand on screen, or null when the selection is
- *  empty or reaches outside `root`. */
-export function selectedWordsIn(root: HTMLElement | null): SelectedWords | null {
-  const selection = window.getSelection();
-  if (root === null || selection === null || selection.rangeCount === 0 || selection.isCollapsed)
+/** The elements a line of a document's text ends at: a selection of the page reads a line
+ *  between the text of two of them. */
+const TEXT_BLOCKS = "p, pre, h1, h2, h3, h4, h5, h6, li, td, th, div, section, article, blockquote";
+
+/**
+ * The text of `range` as a reader reads it: what the page draws of it, with a line between the
+ * text of two blocks and at each line break, as the page's selection reads its own
+ * (`Selection.toString`). A range's own text (`Range.toString`) holds every character under it,
+ * text the page draws as nothing - a reference's stored text under the title drawn in its place,
+ * the blocks a fold hides - among them, and runs two blocks' text together. It reads from the
+ * range's start to its end alone, however large the element both stand in.
+ */
+function rangeText(range: Range): string {
+  const { commonAncestorContainer: root, endContainer, endOffset, startContainer, startOffset } =
+    range;
+  const walker = (root.ownerDocument ?? document).createTreeWalker(
+    root,
+    NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT
+  );
+  walker.currentNode = startContainer;
+  let text = "";
+  let block: Element | null = null;
+  for (let node: Node | null = startContainer; node !== null; node = walker.nextNode()) {
+    if (range.comparePoint(node, 0) > 0) break;
+    if (!range.intersectsNode(node)) continue;
+    if (node.nodeName === "BR") {
+      text += "\n";
+      continue;
+    }
+    const drawnIn = node.parentElement;
+    if (node.nodeType !== node.TEXT_NODE || drawnIn?.checkVisibility?.() === false) continue;
+    const owner = drawnIn?.closest(TEXT_BLOCKS) ?? null;
+    if (text !== "" && owner !== block) text += "\n";
+    block = owner;
+    const characters = node.nodeValue ?? "";
+    text += characters.slice(
+      node === startContainer ? startOffset : 0,
+      node === endContainer ? endOffset : characters.length
+    );
+  }
+  return text;
+}
+
+/** The words of `range`, a range under `root`, with where they stand on screen, or null when the
+ *  range is empty, holds no words or reaches outside `root`. `text` is the range's text as the
+ *  page reads it: a selection of the page gives its own (`selectedWordsIn`), and a range alone -
+ *  the one the editor hands its Define, which stays on the words once the page's selection has
+ *  left them - is read by `rangeText`. */
+export function selectedWordsOf(
+  range: Range,
+  root: HTMLElement | null,
+  text?: string
+): SelectedWords | null {
+  if (root === null || range.collapsed || !root.contains(range.commonAncestorContainer)) {
     return null;
-  const range = selection.getRangeAt(0);
-  if (!root.contains(range.commonAncestorContainer)) return null;
-  const words = selection.toString().replace(/\s+/g, " ").trim();
+  }
+  const words = (text ?? rangeText(range)).replace(/\s+/g, " ").trim();
   if (words === "") return null;
   const box = root.getBoundingClientRect();
   const style = getComputedStyle(root);
@@ -98,6 +146,14 @@ export function selectedWordsIn(root: HTMLElement | null): SelectedWords | null 
     rect: rangeBoxOutsideFolds(range),
     column: { left: box.left + inset("Left"), right: box.right - inset("Right") },
   };
+}
+
+/** Words selected under `root`, with where they stand on screen, or null when the selection is
+ *  empty or reaches outside `root`. */
+export function selectedWordsIn(root: HTMLElement | null): SelectedWords | null {
+  const selection = window.getSelection();
+  if (selection === null || selection.rangeCount === 0 || selection.isCollapsed) return null;
+  return selectedWordsOf(selection.getRangeAt(0), root, selection.toString());
 }
 
 /** Where the words of `range` stand now, or null once the reader can see none of them: their
@@ -222,6 +278,7 @@ function WebDefinitionLink({ href }: { href: string }): ReactNode {
  */
 export function DefinePopover({
   column,
+  container,
   onClose,
   place,
   range,
@@ -231,6 +288,8 @@ export function DefinePopover({
 }: {
   /** The text column the words are in: the popover keeps inside it where it can. */
   column: SelectedWords["column"];
+  /** The modal layer that hosts this document's bar, without changing its React context. */
+  container?: HTMLElement;
   onClose: () => void;
   place: DefinitionPlace;
   /** The selection's range when Define was pressed: where the words stand as the page scrolls. */
@@ -360,6 +419,7 @@ export function DefinePopover({
         aria-label={`What “${words}” means`}
         anchor={anchor}
         align="start"
+        container={container}
         side="bottom"
         sideOffset={0}
         keepFocus

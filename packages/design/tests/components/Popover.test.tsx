@@ -14,10 +14,12 @@ function Example({
   showTrigger = true,
   keepFocus = false,
   open,
+  container,
 }: {
   showTrigger?: boolean;
   keepFocus?: boolean;
   open?: boolean;
+  container?: HTMLElement;
 }) {
   return (
     <>
@@ -25,7 +27,7 @@ function Example({
         <section data-dialog-return="" tabIndex={-1} data-testid="successor">
           {showTrigger && <PopoverTrigger>Details</PopoverTrigger>}
         </section>
-        <PopoverPopup aria-label="Issue details" keepFocus={keepFocus}>
+        <PopoverPopup aria-label="Issue details" container={container} keepFocus={keepFocus}>
           <button type="button">Edit title</button>
           <PopoverClose>Close details</PopoverClose>
         </PopoverPopup>
@@ -186,5 +188,28 @@ test("a canceled open request leaves an uncontrolled popover closed", () =>
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     } finally {
       view.unmount();
+    }
+  }));
+
+test("a supplied portal container holds the popup DOM and keeps its trigger and Escape focus return", () =>
+  onFakeClock(async () => {
+    const destination = document.body.appendChild(document.createElement("div"));
+    const user = userOnFakeClock();
+    const view = render(<Example container={destination} />);
+    try {
+      const trigger = screen.getByRole("button", { name: "Details" });
+      await user.click(trigger);
+      await tick(0);
+      const popup = screen.getByRole("dialog", { name: "Issue details" });
+      expect(destination.contains(popup)).toBe(true);
+      expect(view.container.contains(popup)).toBe(false);
+      expect(popup.contains(document.activeElement)).toBe(true);
+      await user.keyboard("{Escape}");
+      await tick(0);
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(trigger).toHaveFocus();
+    } finally {
+      view.unmount();
+      destination.remove();
     }
   }));
