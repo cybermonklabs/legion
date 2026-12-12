@@ -4,7 +4,7 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { ownDatabase } from "@legion/test-fixtures/postgres";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { SQL, type Subprocess } from "bun";
-import { dispatchServerEnvironment } from "./dispatch-child-environment";
+import { type DispatchIdentity, dispatchServerEnvironment } from "./dispatch-child-environment";
 import {
   awaitReady,
   buildGoBinaries,
@@ -30,7 +30,7 @@ const {
  */
 export const dispatchStackEnabled = LEGION_E2E_DISPATCH_STACK === "1";
 
-/** A real Dispatch server, built from the selected checkout, on a database of its own. */
+/** A real Dispatch server on a database of its own. */
 export interface DispatchStack {
   /** The server's base URL, `http://127.0.0.1:<port>`, as `DISPATCH_URL` takes it. */
   readonly url: string;
@@ -59,11 +59,15 @@ export function useDispatchStackDirectory(): string {
 /** What a caller may change about the stack it starts. */
 export interface DispatchStackOptions {
   /**
-   * The directory the stack works in, which the caller reserved with
-   * {@link useDispatchStackDirectory}, whose `afterAll` hands it to a removal of its own. It exists
-   * and is empty when `startDispatchStack` is called, and one stack has it to itself.
+   * The directory the stack works in, empty and owned by this caller alone when it starts.
+   * Tests reserve it with {@link useDispatchStackDirectory}; scripts may make their own.
+   * The caller removes it after the stack stops.
    */
   readonly work: string;
+  /** Header identity by default; cookie-dev-signin mints real cookies at the dev sign-in route. */
+  readonly identity?: DispatchIdentity;
+  /** An existing Dispatch binary, for a negative control; absent, builds the selected checkout. */
+  readonly binary?: string;
   /** The source checkout to build and run. Left out, this helper's own checkout. */
   readonly checkout?: string;
   /** An isolated build environment for a separately pinned candidate. */
@@ -103,23 +107,24 @@ export function testDatabaseServer(): string {
 }
 
 /**
- * Starts a real Dispatch server, built from the selected checkout, on a loopback port and a database of
- * its own: a copy of template1 that `@legion/test-fixtures/postgres` makes on the server
- * `DISPATCH_TEST_DATABASE_URL` names, which the server migrates itself as it boots. It resolves
- * once `GET /api/v1` answers 200, and throws, naming why, when `go` or the DSN is missing, the
- * build fails, or the server does not come up.
+ * Starts a real Dispatch server, built from the selected checkout unless `binary` names another
+ * build, on a loopback port and a database of its own: a copy of template1 that
+ * `@legion/test-fixtures/postgres` makes on `DISPATCH_TEST_DATABASE_URL`'s server.
+ * The server migrates that database itself as it boots. It resolves
+ * once `GET /api/v1` answers 200, and throws, naming why, when the DSN is missing, a required Go
+ * build fails or cannot run, or the server does not come up.
  *
- * The server runs with NATS off and with header identity on (`X-Dispatch-User`), as
- * `startScratchDispatchOn` runs it for the daemon's own tests: no event leaves the process, and a
- * person's write is the header alone. Nothing of the caller's Dispatch, Envoy or NATS environment
- * reaches it, since the child is given `dispatchServerEnvironment`, with `options.env` over it, and
- * nothing else. It serves on a
- * socket the stack holds from the choice of its port (`DISPATCH_LISTEN_FD`, {@link startOnHeldPort}),
+ * The server runs with NATS off and with trusted header identity (`X-Dispatch-User`) by default.
+ * `identity: "cookie-dev-signin"` instead enables cookie identity, loopback-only dev sign-in and
+ * insecure cookies for the stack's plain HTTP origin. Nothing of the caller's Dispatch, Envoy or
+ * NATS environment reaches it: the child receives `dispatchServerEnvironment`'s result, built
+ * with that identity choice, and `options.env`. It serves on a socket the stack holds from
+ * the choice of its port (`DISPATCH_LISTEN_FD`, {@link startOnHeldPort}),
  * so no other program can take the port before it serves.
  *
- * The stack works in `options.work`, which the caller reserved with
- * {@link useDispatchStackDirectory}: `stop` leaves it, and the fixture removes it once the file
- * that reserved it is done, whether or not the stack ever reached `stop`.
+ * The stack works in `options.work`; `stop` leaves that directory for the caller to remove.
+ * Tests use {@link useDispatchStackDirectory}'s fixture for that removal, and scripts remove
+ * their own directory in a `finally` after stopping the stack.
  */
 export async function startDispatchStack(options: DispatchStackOptions): Promise<DispatchStack> {
   const work = options.work;
@@ -156,15 +161,18 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
   };
   try {
     const bin = path.join(work, "bin");
-    await buildGoBinaries({
-      bin,
-      packages: ["./cmd/dispatch"],
-      stack: "Dispatch",
-      binaries: "./cmd/dispatch",
-      module,
-      ...(options.buildEnv === undefined ? {} : { env: options.buildEnv }),
-      ...(options.signal === undefined ? {} : { signal: options.signal }),
-    });
+    const binary = options.binary ?? path.join(bin, "dispatch");
+    if (options.binary === undefined) {
+      await buildGoBinaries({
+        bin,
+        packages: ["./cmd/dispatch"],
+        stack: "Dispatch",
+        binaries: "./cmd/dispatch",
+        module,
+        ...(options.buildEnv === undefined ? {} : { env: options.buildEnv }),
+        ...(options.signal === undefined ? {} : { signal: options.signal }),
+      });
+    }
     options.signal?.throwIfAborted();
     const token = fixtureSecret("dsp");
     const home = path.join(work, "home");
@@ -182,6 +190,7 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
           token,
           port,
           webDist,
+          identity: options.identity,
         });
         for (const [name, value] of Object.entries(options.env ?? {})) {
           if (name in settings && name !== "DISPATCH_SERVER_URL") {
@@ -192,7 +201,7 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
           settings[name] = value;
         }
         return {
-          command: [path.join(bin, "dispatch")],
+          command: [binary],
           cwd: module,
           env: settings,
           log,

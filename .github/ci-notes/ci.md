@@ -3244,6 +3244,18 @@ envoy-client job sets up neither, so a suite gated on LEGION_E2E_DISPATCH_STACK 
 there for ever. The suite's Bazel target declares what it builds and reads, so a change to any
 of it starts this job.
 
+The count-filters HTTP driver (`packages/envoy/scripts/count-filters/run.ts`) runs in this same
+job, as two targets of its unit, `count_filters_typecheck` and `count_filters`
+(packages/envoy/scripts/BUILD.bazel): the first compiles the driver's own TypeScript program, and
+the second runs the driver.
+It starts the shared Dispatch launcher with cookie identity and dev sign-in, runs the driver
+against that isolated server and database, propagates its exit status, and stops the stack even
+when the driver fails.
+No browser or fake roster is needed.
+Both targets hold the web app's sources (`//packages/dispatch:count_filters_reads`) whose count
+rules the driver imports, so a change to `waitingOnYou`, `tallyBySession`, `sessionIssueKeys` or
+what they import starts this job, as a change to the driver does.
+
 Each of these suites, the role topics and CI-result suites and the role takeover smoke beside
 them starts a stack of its own (test/envoy-stack.ts, test/dispatch-stack.ts,
 test/ci-results-stack.ts, packages/pi-envoy/scripts/smoke-role-takeover.sh): its binaries built

@@ -1,6 +1,10 @@
 import { createContext } from "react";
 
-import type { Agent, IssueCollaboratorAgent, IssueCollaboratorLegionAgent } from "../../api/types";
+import type {
+  AgentStateRow,
+  IssueCollaboratorAgent,
+  IssueCollaboratorLegionAgent,
+} from "../../api/types";
 
 /**
  * What makes a role known, defined once: a role is known while a session the agent registry
@@ -10,11 +14,12 @@ import type { Agent, IssueCollaboratorAgent, IssueCollaboratorLegionAgent } from
  * exactly these roles and adds only each one's words (`party-options.ts`): a held role among the
  * live sessions' roles, and every recorded one nobody holds under "Not running". The renderer
  * names and links a role reference on the same two sets (`reference-target.ts`), so a role the
- * picker offers is a role its mention links, and no other. The registry (`GET /api/v1/agents`)
- * lists the live sessions and the unresponsive ones, each with the roles it holds. The
- * collaborators (`GET /api/v1/issues/{key}/collaborators`) list every Legion role the issue ever
- * had a session for (`legion.role_token`), one entry per session, the newest of a role's
- * sessions the one no later session replaced (`legion.replaced_by` null).
+ * picker offers is a role its mention links, and no other. The registry's reads - the states of
+ * the sessions and roles a page draws (`GET /api/v1/agents/states`) and the full list
+ * (`GET /api/v1/agents`) - list the live sessions and the unresponsive ones, each with the roles
+ * it holds. The collaborators (`GET /api/v1/issues/{key}/collaborators`) list every Legion role
+ * the issue ever had a session for (`legion.role_token`), one entry per session, the newest of a
+ * role's sessions the one no later session replaced (`legion.replaced_by` null).
  *
  * Delivery follows the first half alone. A comment's role mention goes to the role's holder,
  * live or unresponsive, and fails at once where the role has none: the Go API's
@@ -25,14 +30,19 @@ import type { Agent, IssueCollaboratorAgent, IssueCollaboratorLegionAgent } from
  * it too and the options module is the picker's.
  */
 
-const holdersOf = new WeakMap<readonly Agent[], ReadonlyMap<string, Agent>>();
+type HoldsRoles = Pick<AgentStateRow, "roles">;
 
-/** Every role the registry response `agents` lists a holder for, with that holder: built once per
- *  response and shared by every reader of it. */
-export function roleHolders(agents: readonly Agent[]): ReadonlyMap<string, Agent> {
+const holdersOf = new WeakMap<readonly HoldsRoles[], ReadonlyMap<string, HoldsRoles>>();
+
+/** Every role the registry answer `agents` lists a holder for, with that holder, as the row type
+ *  it was given: built once per answer and shared by every reader of it. */
+export function roleHolders<Row extends HoldsRoles>(
+  agents: readonly Row[]
+): ReadonlyMap<string, Row> {
   const known = holdersOf.get(agents);
-  if (known !== undefined) return known;
-  const holders = new Map<string, Agent>();
+  // The map was built from `agents` itself, so each holder is one of its rows.
+  if (known !== undefined) return known as ReadonlyMap<string, Row>;
+  const holders = new Map<string, Row>();
   for (const agent of agents) {
     for (const role of agent.roles ?? []) holders.set(role, agent);
   }

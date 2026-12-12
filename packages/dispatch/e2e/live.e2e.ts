@@ -70,8 +70,9 @@ test("live: bob's ask updates alice's Inbox and project badges without reload @p
   await inboxPage.goto("/");
   await expect(inboxPage.getByText("Nothing needs you")).toBeVisible();
 
-  // The badge below is a second read of the Inbox and the project list, which the scheduler
-  // holds back for `MIN_REFETCH_INTERVAL_MS`: this page's clock fires it rather than waiting.
+  // The badges below are a second read of the count of asks waiting on alice and of the project
+  // list, which the scheduler holds back for `MIN_REFETCH_INTERVAL_MS`: this page's clock fires
+  // them rather than waiting.
   const issuePage = await alice.newPage();
   await issuePage.clock.install();
   await issuePage.goto(`/issues/${readingIssue.key}`);
@@ -155,7 +156,7 @@ test("live: answering an ask updates the Inbox and project badges immediately", 
   await alice.close();
 });
 
-test("live: a message on another issue reads neither the Inbox nor the pinned list", async ({
+test("live: a message on another issue reads neither the Inbox count nor the pinned list", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -164,13 +165,13 @@ test("live: a message on another issue reads neither the Inbox nor the pinned li
 
   const alice = await asUser(browser, "alice");
   const page = await alice.newPage();
-  let inboxReads = 0;
+  let countReads = 0;
   let pinnedReads = 0;
   let viewedReads = 0;
   page.on("request", (request) => {
     if (request.method() !== "GET") return;
     const url = new URL(request.url());
-    if (url.pathname === "/api/v1/inbox") inboxReads += 1;
+    if (url.pathname === "/api/v1/me/asks/waiting-count") countReads += 1;
     if (url.pathname === "/api/v1/issues" && url.searchParams.get("pinned") === "true") {
       pinnedReads += 1;
     }
@@ -193,13 +194,14 @@ test("live: a message on another issue reads neither the Inbox nor the pinned li
     // and this window in Node is for it to reach Playwright's counter before the counters are
     // cleared, since the page's own clock cannot carry a request across the wire.
     await sleep(100);
-    inboxReads = 0;
+    expect(countReads, "waiting-count reads at the page's load").toBeGreaterThan(0);
+    countReads = 0;
     pinnedReads = 0;
 
     await createMessage(otherIssue.key, { body: "Unviewed issue update" }, bob);
     // Events reach the page in order, so once a rename written after the message shows, the
     // message's event has been handled too. A rename moves neither read: the issue has no pinned
-    // row and no Inbox row.
+    // row, and a title moves no count of asks.
     await renameUntilShown(viewedHeader, viewedIssue.key, "Viewed issue", () => viewedReads);
     // The page's own timers: the 100 ms event batch and a refresh the scheduler holds back for
     // `MIN_REFETCH_INTERVAL_MS` both fall due inside this jump, so a read either owed is sent and
@@ -210,7 +212,7 @@ test("live: a message on another issue reads neither the Inbox nor the pinned li
     // own clock cannot move it to. A read that never happens marks nothing else to wait on.
     await sleep(100);
 
-    expect([inboxReads, pinnedReads]).toEqual([0, 0]);
+    expect([countReads, pinnedReads]).toEqual([0, 0]);
   } finally {
     await alice.close();
   }

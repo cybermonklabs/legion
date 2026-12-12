@@ -42,9 +42,10 @@ export interface ConversationActions {
  *  comment's reply into its thread - is handed each card on its own (`ConversationTurnProps`), so
  *  none of this decides it. Each value changes only by the reader's own act or the issue's: a
  *  send, the issue closing, its artifacts changing, another person signing in (which mounts the
- *  shell afresh). The agent list, whose read settles after the tab mounts, is no value here but
- *  the tab's store's (`tab-values.ts`), with the reader's unread boundary, so neither draws a card
- *  again. */
+ *  shell afresh). The rows of the parties the tab's deliveries are aimed at, whose read settles
+ *  after the tab mounts, are no value here but the tab's store's (`tab-values.ts`), with the
+ *  reader's unread boundary, so a change of either draws again only the parts that read it
+ *  (`useTabAgents`, `useUnread`), not every card. */
 export interface TurnShared {
   readonly actions: ConversationActions;
   /** The docked composer, or one beneath its send name, has a send out: every Reply holds. */

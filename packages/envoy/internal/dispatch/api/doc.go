@@ -92,14 +92,16 @@
 // # Conditional reads
 //
 // Every /api/v2 GET whose answer is JSON, the delivery and Legion rows' and the test hooks' included, is a
-// conditional read (conditional_reads.go, tagAnswers). Its 200 carries a strong ETag, the quoted
-// hex SHA-256 of the bytes sent, so a gzip answer and a plain one carry different tags, and
-// Cache-Control: private, no-cache unless its route sets a Cache-Control of its own.
+// conditional read (conditional_reads.go, tagAnswers), and so is each /api/v1 GET whose row says why
+// it is one too (routeShape.TaggedAtV1; TestTheTagLayerServesTheseV1Reads holds their list). Its 200
+// carries a strong ETag, the quoted hex SHA-256 of the bytes sent, so a gzip answer and a plain one
+// carry different tags, and Cache-Control: private, no-cache unless its route sets a Cache-Control of
+// its own.
 //
-// On /api/v2, If-None-Match is read as RFC 9110 section 13.1.2 reads it: a list of tags compared
-// weakly (W/"x" matches "x"), or *, and a field that does not parse matches nothing. A read whose
-// If-None-Match matches is answered 304 with no body, carrying the ETag, Cache-Control and Vary of
-// the 200 and no Content-Type, Content-Encoding or Content-Length.
+// On /api/v2 and on those /api/v1 reads, If-None-Match is read as RFC 9110 section 13.1.2 reads it:
+// a list of tags compared weakly (W/"x" matches "x"), or *, and a field that does not parse matches
+// nothing. A read whose If-None-Match matches is answered 304 with no body, carrying the ETag,
+// Cache-Control and Vary of the 200 and no Content-Type, Content-Encoding or Content-Length.
 //
 // A route that sets its own ETag keeps it: the comment lists of an issue and of a document and
 // an issue's events read their validators from metadata before they read their rows, an issue's
@@ -117,9 +119,13 @@
 //
 // A row whose answer carries no ETag names why in its shape (routeShape.NoETag).
 //
-// A /api/v1 answer carries none of this: the five list routes keep their own ETags and answer 304
-// only where the first If-None-Match field line is exactly the tag, and a file version keeps its
-// bare stored hash and answers no 304.
+// On a /api/v1 read whose row names TaggedAtV1, a request that sends no If-None-Match is answered
+// the same 200 and the same bytes as before it was a conditional read, with the ETag and the
+// Cache-Control beside them, so a client that keeps no tag reads it as it did.
+//
+// Every other /api/v1 answer carries none of this: the five list routes keep their own ETags and
+// answer 304 only where the first If-None-Match field line is exactly the tag, and a file version
+// keeps its bare stored hash and answers no 304.
 //
 // A version read with its blocks (include=blocks, and /api/v1's blocks=true) gives each block the
 // same id on each read, the id its stored text names or one named from the stored text and the

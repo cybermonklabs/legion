@@ -12,7 +12,6 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { disarm } from "../__tests__/armed-press";
 import { layOutBar, layOutLine } from "../__tests__/chips-line";
 import { DEPLOY_NAMES, DEPLOY_NOUN } from "../__tests__/deploy-table";
@@ -24,6 +23,7 @@ import {
   installFakeLiveSockets,
   snapshotFrame,
 } from "../__tests__/live-socket-harness";
+import { answerRegistry } from "../__tests__/registry-states";
 import { installResizeObserver } from "../__tests__/scroll-box";
 import { ApiError, api } from "../api/client";
 import type {
@@ -550,12 +550,9 @@ const AGENTS = [
   },
 ] satisfies Agent[];
 
-/** The Agents page, its reads answered as `AgentsPage.test.tsx` answers them, and its list's
- *  region once the agents are listed. */
 async function drawAgents(): Promise<HTMLElement> {
   answering(
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
-    spyOn(api, "getInbox").mockResolvedValue([]),
     spyOn(api, "listAgents").mockResolvedValue(AGENTS),
     spyOn(api, "listAgentMessages").mockResolvedValue([]),
     spyOn(api, "listIssues").mockResolvedValue([]),
@@ -849,13 +846,15 @@ function savedIssue(key: string): Issue {
  *  in the shell's main content. `open` answers the listing of the open issues alone in place of
  *  `issues`, as a read the case holds out. */
 function drawList(issues: IssueSummary[], search = "", open?: Promise<IssueSummary[]>): void {
+  const registry = answerRegistry([]);
   answering(
     spyOn(api, "listIssues").mockImplementation(async (options = {}) => {
       if (options.open && open) return open;
       return issues.filter((each) => !options.open || each.status !== "done");
     }),
     spyOn(api, "getMyState").mockResolvedValue({}),
-    spyOn(api, "listAgents").mockResolvedValue([]),
+    registry.listAgents,
+    registry.listAgentStates,
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" })
   );
   // The unit DOM lays nothing out: the box the rows scroll in gets a window's height.

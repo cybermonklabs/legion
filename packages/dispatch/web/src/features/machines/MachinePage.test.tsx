@@ -6,7 +6,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { api } from "../../api/client";
-import type { Agent, TmuxPlace, UserAgentStates } from "../../api/types";
+import type { Agent, SessionAskCount, TmuxPlace, UserAgentStates } from "../../api/types";
 import { MachinePage } from "./MachinePage";
 
 const HOST = "sand-devbox";
@@ -50,10 +50,19 @@ function id(letter: string): string {
   return letter.repeat(16);
 }
 
-function renderMachine(agents: readonly Agent[], host = HOST, agentState: UserAgentStates = {}) {
+/** The machine page over `agents`, with `agentState` the viewer's per-agent state and `sessions`
+ *  what the by-session count read answers. The Inbox is not answered: a read of it reaches the
+ *  network, which fails the row. */
+function renderMachine(
+  agents: readonly Agent[],
+  host = HOST,
+  agentState: UserAgentStates = {},
+  sessions: readonly SessionAskCount[] = []
+) {
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([...agents]);
-  // The two reads the page takes its `Needs you` count from, which the shell already makes.
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
+  const getSessionAskCounts = spyOn(api, "getSessionAskCounts").mockResolvedValue({
+    sessions: [...sessions],
+  });
   const whoAmI = spyOn(api, "whoAmI").mockResolvedValue({
     event_head: "0",
     kind: "user",
@@ -71,10 +80,11 @@ function renderMachine(agents: readonly Agent[], host = HOST, agentState: UserAg
   return {
     close: () => {
       view.unmount();
-      for (const spy of [listAgents, getInbox, whoAmI, getMyAgentState]) {
+      for (const spy of [listAgents, getSessionAskCounts, whoAmI, getMyAgentState]) {
         spy.mockRestore();
       }
     },
+    getSessionAskCounts,
     listAgents,
   };
 }
@@ -377,6 +387,21 @@ test("a pane whose session the viewer has unread replies from reads Needs you", 
 
     await waitFor(() => expect(state.getAttribute("data-state")).toBe("needs-you"));
     expect(state.textContent).toBe("Needs you");
+  } finally {
+    machine.close();
+  }
+});
+
+test("a pane whose session has an ask waiting on the viewer reads Needs you, from the by-session read", async () => {
+  const machine = renderMachine([session(id("a"), PLACE), session(id("b"), undefined)], HOST, {}, [
+    { issue_keys: ["CORE-1"], session_id: id("a"), waiting_on_agent: 0, waiting_on_you: 1 },
+  ]);
+  try {
+    const state = await screen.findByTestId("window-pane-state");
+
+    await waitFor(() => expect(state.getAttribute("data-state")).toBe("needs-you"));
+    expect(state.textContent).toBe("Needs you");
+    expect(machine.getSessionAskCounts).toHaveBeenCalledTimes(1);
   } finally {
     machine.close();
   }

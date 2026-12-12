@@ -6,6 +6,8 @@ import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 // that run outside `bun test`, kind-at-cut/capture.ts and kind-at-cut/replay.ts, give their
 // children the same environments as dispatch-stack.ts and dispatch-cli-live.ts.
 
+export type DispatchIdentity = "header" | "cookie-dev-signin";
+
 /** What a fixture's Dispatch server takes from its caller. */
 interface DispatchServerSettings {
   /** The server's `PATH`, which the caller reads from its own environment. */
@@ -20,12 +22,14 @@ interface DispatchServerSettings {
   readonly port: number;
   /** The directory of the web build the server serves. */
   readonly webDist: string;
+  /** Trusted header identity by default; dev sign-in uses cookies on the loopback HTTP origin. */
+  readonly identity?: DispatchIdentity | undefined;
 }
 
 /**
- * The whole environment of a fixture's Dispatch server: NATS off, header identity on
- * (`X-Dispatch-User`), and the caller's agent token. Each call returns a new object, so a caller
- * may add its own settings to it.
+ * The whole environment of a fixture's Dispatch server: NATS off, the requested identity mode
+ * (trusted `X-Dispatch-User` by default), and the caller's agent token. Each call returns a new
+ * object, so a caller may add its own settings to it.
  */
 export function dispatchServerEnvironment(
   settings: DispatchServerSettings
@@ -36,8 +40,16 @@ export function dispatchServerEnvironment(
     HOME: settings.home,
     DATABASE_URL: settings.databaseUrl,
     DISPATCH_AGENT_TOKEN: settings.token,
-    DISPATCH_IDENTITY: "header:X-Dispatch-User",
-    DISPATCH_IDENTITY_HEADER_TRUSTED: "1",
+    ...(settings.identity === "cookie-dev-signin"
+      ? {
+          DISPATCH_IDENTITY: "cookie",
+          DISPATCH_DEV_SIGNIN: "1",
+          DISPATCH_INSECURE_COOKIE: "1",
+        }
+      : {
+          DISPATCH_IDENTITY: "header:X-Dispatch-User",
+          DISPATCH_IDENTITY_HEADER_TRUSTED: "1",
+        }),
     DISPATCH_NATS_DISABLED: "1",
     // With DISPATCH_LISTEN_FD these name the held socket's address, which the server checks.
     DISPATCH_LISTEN_HOST: "127.0.0.1",

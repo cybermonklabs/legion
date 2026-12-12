@@ -1255,6 +1255,8 @@
             "//packages/envoy/scripts/approve:bun_test",
             "//packages/envoy/scripts:all",
             "-//packages/envoy/scripts:callout_check_stack_test",
+            "-//packages/envoy/scripts:count_filters",
+            "-//packages/envoy/scripts:count_filters_typecheck",
             "-//packages/envoy/scripts:database_skips_test",
             "-//packages/envoy/scripts:dispatch_first_rollout_build",
             "-//packages/envoy/scripts:dispatch_previous_build",
@@ -1550,6 +1552,8 @@
             "//packages/envoy-client:bun_test_typed_block_insert",
             "//packages/envoy-client:bun_test_retired_document_read",
             "//packages/envoy-client:bun_test_result_role",
+            "//packages/envoy/scripts:count_filters_typecheck",
+            "//packages/envoy/scripts:count_filters",
             "//.github/ci/jobs:envoy-session-stall_steps"
           ]
         }
