@@ -924,7 +924,7 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 					covered[name] = true
 				}
 				if seen[at].sql == shape.statement {
-					if why := boundAfterTheRead(seen, readAt, at); why != "" {
+					if why := readBoundBetween(seen, readAt, at); why != "" {
 						t.Errorf("%s, run %d of this search: %s", name, ran[name], why)
 					}
 				}
@@ -949,26 +949,21 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 	}
 }
 
-// boundAfterTheRead says why the statement at position at of seen, a search of the present's page
-// statement, did not run after the bm25 read inside the bound the read left it, and is empty when
-// it did. readAt is the position of the read seen before it, or -1 where none was: every search of
-// the present runs readBM25 before its page statement, which takes the read's answer as its
-// arguments, so a page statement with no read before it is a defect, not a case to pass over.
-func boundAfterTheRead(seen []backendStatement, readAt, at int) string {
+// readBoundBetween says why the statement at position at of seen, a search of the present's page
+// statement, was not bounded by readBM25's own setting after the bm25 read at readAt, on the same
+// backend, and is empty when it was: one `set local statement_timeout` between the two, below
+// SearchStatementBound, which is what the read left of it. readAt is the position of the read seen
+// before the statement, or -1 where none was: every search of the present runs readBM25 before
+// its page statement, which takes the read's answer as its arguments, so a page statement with no
+// read before it is refused. readBM25 writes the bound less the read's own time, in whole
+// milliseconds (store.StatementTimeoutSetting), and a read takes time, so what it writes is at most
+// the bound less 1 ms: a setting of the whole bound is a fresh bound, which leaves the read's time
+// unpaid.
+func readBoundBetween(seen []backendStatement, readAt, at int) string {
+	const prefix = "set local statement_timeout = "
 	if readAt < 0 {
 		return "the statement ran before the bm25 read, whose answer it takes"
 	}
-	return readBoundBetween(seen, readAt, at)
-}
-
-// readBoundBetween says why the statement at position at of seen was not bounded by readBM25's
-// own setting after the bm25 read at readAt, on the same backend, and is empty when it was: one
-// `set local statement_timeout` between the two, below the 15 s bound (searchBoundSetting), which
-// is what the read left of it. readBM25 writes the bound less the read's own time, in whole
-// milliseconds (store.StatementTimeoutSetting), and a read takes time, so what it writes is at most
-// 14999: a setting of the whole 15000 is a fresh bound, which leaves the read's time unpaid.
-func readBoundBetween(seen []backendStatement, readAt, at int) string {
-	const prefix = "set local statement_timeout = "
 	pid := seen[at].pid
 	if seen[readAt].pid != pid {
 		return fmt.Sprintf("the bm25 read ran on backend %d and the statement on %d", seen[readAt].pid, pid)
@@ -991,39 +986,37 @@ func readBoundBetween(seen []backendStatement, readAt, at int) string {
 		return fmt.Sprintf("the transaction ran %q between the bm25 read and the statement, want one statement_timeout of what the read left of the bound", settings)
 	}
 	left, err := strconv.ParseInt(strings.TrimPrefix(settings[0], prefix), 10, 64)
-	if bound := (15 * time.Second).Milliseconds(); err != nil || left < 1 || left >= bound {
+	if bound := SearchStatementBound.Milliseconds(); err != nil || left < 1 || left >= bound {
 		return fmt.Sprintf("the transaction ran %q between the bm25 read and the statement, want a statement_timeout of 1 to %d ms, the bound less the read's time", settings[0], bound-1)
 	}
 	return ""
 }
 
-// boundAfterTheRead refuses a page statement that ran before the bm25 read, a bound written as
-// the whole 15 s, which leaves the read's time unpaid, and a bound the read set on another
-// backend, and passes the bound readBM25 writes after a read of 1 ms. Built from the statements as
-// TestEverySearchStatementRunsInsideItsBoundedTransaction records them, it holds the two refusals
-// that test leaned on and once passed over: a page statement with no read before it was skipped,
-// and a setting of 15000 passed.
-func TestBoundAfterTheReadRefusesAPageBeforeTheReadAndAFreshBound(t *testing.T) {
+// readBoundBetween refuses a page statement that ran before the bm25 read, a bound written as the
+// whole SearchStatementBound, which leaves the read's time unpaid, and a bound the read set on
+// another backend, and passes the bound readBM25 writes after a read of 1 ms. Each row is the
+// statements as TestEverySearchStatementRunsInsideItsBoundedTransaction records them, with the
+// positions it passes: the read's, -1 where no read came before the statement, and the
+// statement's.
+func TestReadBoundBetweenRefusesAPageBeforeTheReadAndAFreshBound(t *testing.T) {
 	t.Parallel()
 	const read, page = "bm25 read", "page statement"
 	reset := searchBM25ReadPlanReset + "; "
+	left := store.StatementTimeoutSetting(SearchStatementBound - time.Millisecond)
 	cases := []struct {
-		name   string
-		seen   []backendStatement
-		refuse bool
+		name       string
+		seen       []backendStatement
+		readAt, at int
+		refuse     bool
 	}{
-		{"the bound the read left", []backendStatement{{1, read}, {1, reset + store.StatementTimeoutSetting(15*time.Second-time.Millisecond)}, {1, page}}, false},
-		{"the page before the read", []backendStatement{{1, page}, {1, read}, {1, reset + store.StatementTimeoutSetting(15*time.Second-time.Millisecond)}}, true},
-		{"a fresh whole bound", []backendStatement{{1, read}, {1, reset + store.StatementTimeoutSetting(15*time.Second)}, {1, page}}, true},
-		{"the bound on another backend", []backendStatement{{1, read}, {2, reset + store.StatementTimeoutSetting(15*time.Second-time.Millisecond)}, {1, page}}, true},
+		{"the bound the read left", []backendStatement{{1, read}, {1, reset + left}, {1, page}}, 0, 2, false},
+		{"the page before the read", []backendStatement{{1, page}, {1, read}, {1, reset + left}}, -1, 0, true},
+		{"a fresh whole bound", []backendStatement{{1, read}, {1, reset + store.StatementTimeoutSetting(SearchStatementBound)}, {1, page}}, 0, 2, true},
+		{"the bound on another backend", []backendStatement{{1, read}, {2, reset + left}, {1, page}}, 0, 2, true},
 	}
 	for _, c := range cases {
-		readAt, at := slices.IndexFunc(c.seen, func(s backendStatement) bool { return s.sql == read }), slices.IndexFunc(c.seen, func(s backendStatement) bool { return s.sql == page })
-		if at < readAt {
-			readAt = -1
-		}
-		if why := boundAfterTheRead(c.seen, readAt, at); (why != "") != c.refuse {
-			t.Errorf("%s: boundAfterTheRead answered %q; want a refusal: %t", c.name, why, c.refuse)
+		if why := readBoundBetween(c.seen, c.readAt, c.at); (why != "") != c.refuse {
+			t.Errorf("%s: readBoundBetween answered %q; want a refusal: %t", c.name, why, c.refuse)
 		}
 	}
 }

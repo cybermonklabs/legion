@@ -305,15 +305,14 @@ func asOfCostTargetsAt(t *testing.T, database *store.Store, cut asof.Cut) asOfCo
 //
 // The test migrates the database. The shadows read the present tables beside events, which the
 // event log does not hold, so on its first run the test derives them from the copy and moves the
-// copy into public.events (testdata/asof_corpus_derive.test.sql), and vacuums them. The present
-// searches read search_items, which the derivation leaves empty, so the test then fills it with
-// the store's own fill and builds the search indexes on the filled table, as a boot does
-// (fillAsOfSearchItems). Each run then fills the keyword table to the copy's newest event
-// (textversions.FillToHorizon), which the first run does from the start of the log. What a copy
-// derived from the event log cannot give, the output says: no event holds a document's text, so
-// each document version is empty, and no event holds an embedding, so a search with meaning is not
-// timed. A database that holds no corpus.events, such as a restored dump, is read as it stands,
-// with no such notes, and with search_items filled where it holds none.
+// copy into public.events (testdata/asof_corpus_derive.test.sql), and vacuums them. It then fills
+// search_items, which the present searches read (fillAsOfSearchItems). Each run then fills the
+// keyword table to the copy's newest event (textversions.FillToHorizon), which the first run does
+// from the start of the log. What a copy derived from the event log cannot give, the output says:
+// no event holds a document's text, so each document version is empty, and no event holds an
+// embedding, so a search with meaning is not timed. A database that holds no corpus.events, such
+// as a restored dump, is read as it stands, with no such notes, its search_items filled where it
+// holds none (fillAsOfSearchItems).
 func TestAsOfCostOnACorpusCopy(t *testing.T) {
 	// Not parallel: it times reads with a wall clock and holds each run to its bound (asOfCostBound,
 	// or a search's present median and asOfCostSearchMargin: a run over it is the last), and the
@@ -342,9 +341,7 @@ func TestAsOfCostOnACorpusCopy(t *testing.T) {
 	}
 	t.Logf("migrated the copy in %v", time.Since(started).Round(time.Millisecond))
 	derived, _ := deriveAsOfCorpus(t, database)
-	// The present searches the test times read search_items and its indexes, which a boot fills
-	// and builds after its migrations: here after the derivation, so they hold the rows it wrote.
-	t.Logf("search_items: %s", strings.Join(fillAsOfSearchItems(t, database), "; "))
+	t.Logf("search_items: %s", strings.Join(fillAsOfSearchItems(t, database).steps, "; "))
 
 	var newest time.Time
 	if err := database.Pool.QueryRow(ctx, `select max(created_at) from public.events`).Scan(&newest); err != nil {
@@ -531,19 +528,28 @@ func fillReusedAsOfCorpus(t *testing.T, database *store.Store) {
 	t.Logf("filled issue_sessions on the copy an earlier run derived: %d rows in %v", written, time.Since(started).Round(time.Millisecond))
 }
 
+// asOfSearchItemsPrepared is what fillAsOfSearchItems did: whether it ran the fill, the search
+// indexes it built, and each step it took with its time.
+type asOfSearchItemsPrepared struct {
+	filled bool
+	built  []string
+	steps  []string
+}
+
 // fillAsOfSearchItems fills search_items on a corpus and builds the search indexes on the filled
 // table, as a production database holds them. The migration that made the table found the corpus's
 // public tables empty and so wrote the fill done (20261201082431), and the derivation writes the
 // present tables with their triggers off (testdata/asof_corpus_derive.test.sql), so nothing queued
 // a row: the table a search of the present reads is empty, and a present row would time a read of
 // nothing. Where search_items holds no row and issues holds one, it resets the fill's progress to
-// the start, as TestASearchOfThePresentWaitsForTheSearchItemsFill does; where the fill is then not
-// done, it runs store.FillSearchItems, which loops to the end of the pass, and drops the search
-// indexes, which a build on the empty table may have made, so that store.BuildSearchIndexes builds
-// each on the filled table, the order the migration's header gives. A corpus an earlier run filled
-// skips the fill. It then builds each missing index and analyzes the table, and answers each step
-// it took with its time.
-func fillAsOfSearchItems(t *testing.T, database *store.Store) []string {
+// the start, as TestASearchOfThePresentWaitsForTheSearchItemsFill does. Where the fill is then not
+// done, it drops the search indexes, which a build on the empty table may have made, and runs
+// store.FillSearchItems, which loops to the end of the pass, so that store.BuildSearchIndexes
+// builds each on the filled table, the order the migration's header gives: the fill does not keep
+// an index up to date row by row only to have it dropped. A corpus an earlier run filled skips the
+// fill. It then builds each missing index, and analyzes the table where it filled or built
+// anything, so a corpus an earlier run filled and indexed is read as it stands.
+func fillAsOfSearchItems(t *testing.T, database *store.Store) asOfSearchItemsPrepared {
 	t.Helper()
 	ctx := t.Context()
 	var empty, items, done bool
@@ -551,7 +557,7 @@ func fillAsOfSearchItems(t *testing.T, database *store.Store) []string {
 		(select done from public.search_items_fill)`).Scan(&empty, &items, &done); err != nil {
 		t.Fatalf("read whether search_items is filled: %v", err)
 	}
-	var steps []string
+	var prepared asOfSearchItemsPrepared
 	if empty && items {
 		if _, err := database.Pool.Exec(ctx, `update public.search_items_fill set kind = '', id = '', done = false, completed_at = null`); err != nil {
 			t.Fatalf("reset the search items fill: %v", err)
@@ -560,27 +566,33 @@ func fillAsOfSearchItems(t *testing.T, database *store.Store) []string {
 	}
 	if !done {
 		started := time.Now()
-		written, err := database.FillSearchItems(ctx)
-		if err != nil {
-			t.Fatalf("fill search_items: %v", err)
-		}
 		for _, index := range store.SearchIndexes() {
 			if _, err := database.Pool.Exec(ctx, "drop index if exists "+index.Name); err != nil {
 				t.Fatalf("drop %s to build it on the filled table: %v", index.Name, err)
 			}
 		}
-		steps = append(steps, fmt.Sprintf("fill %v (%d rows)", time.Since(started).Round(time.Millisecond), written))
+		written, err := database.FillSearchItems(ctx)
+		if err != nil {
+			t.Fatalf("fill search_items: %v", err)
+		}
+		prepared.filled = true
+		prepared.steps = append(prepared.steps, fmt.Sprintf("fill %v (%d rows)", time.Since(started).Round(time.Millisecond), written))
 	}
 	started := time.Now()
 	built, err := database.BuildSearchIndexes(ctx)
 	if err != nil {
 		t.Fatalf("build the search indexes: %v", err)
 	}
+	prepared.built = built
+	if !prepared.filled && len(built) == 0 {
+		return prepared
+	}
 	if _, err := database.Pool.Exec(ctx, `vacuum analyze public.search_items`); err != nil {
 		t.Fatalf("vacuum search_items: %v", err)
 	}
-	return append(steps, fmt.Sprintf("search indexes built (%s) and the table analyzed in %v",
+	prepared.steps = append(prepared.steps, fmt.Sprintf("search indexes built (%s) and the table analyzed in %v",
 		strings.Join(built, ", "), time.Since(started).Round(time.Millisecond)))
+	return prepared
 }
 
 // countAsOfCorpus counts the rows of each table of asOfCorpusDerived, logs them, and answers them by
@@ -860,13 +872,11 @@ func checkAsOfSearchItems(t testing.TB, database *store.Store) {
 }
 
 // TestAsOfCorpusFillsSearchItemsAfterTheDerivation derives asOfCorpusFixture's copy on a database
-// migrated to this head, whose migration wrote the search items fill done over empty tables, and
-// fills search_items after it (fillAsOfSearchItems): the table must hold the issue and its four
-// comments, the rows a search of the present reads, with the fill recorded done
-// (checkAsOfSearchItems). A second call finds the table filled and fills nothing. Control: the same
-// derivation without the fill leaves search_items empty, since the derivation writes with the
-// queue's triggers off, and the check must fail it: the cost tests' present rows timed that empty
-// table before the fill.
+// migrated to this head and fills search_items after it (fillAsOfSearchItems): the table must hold
+// the issue and its four comments, the rows a search of the present reads, with the fill recorded
+// done (checkAsOfSearchItems). A second call on the filled corpus runs no fill and builds no index:
+// the fill's completed_at is unchanged. Control: the same derivation without the fill, which the
+// check must fail.
 func TestAsOfCorpusFillsSearchItemsAfterTheDerivation(t *testing.T) {
 	t.Parallel()
 	database, control := storetest.Open(t), storetest.Open(t)
@@ -878,8 +888,20 @@ func TestAsOfCorpusFillsSearchItemsAfterTheDerivation(t *testing.T) {
 	}
 	fillAsOfSearchItems(t, database)
 	checkAsOfSearchItems(t, database)
-	if again := fillAsOfSearchItems(t, database); len(again) != 1 {
-		t.Errorf("a second fillAsOfSearchItems on the filled corpus took the steps %q; want the index build alone", again)
+	completed := func() time.Time {
+		t.Helper()
+		var at time.Time
+		if err := database.Pool.QueryRow(t.Context(), `select completed_at from public.search_items_fill`).Scan(&at); err != nil {
+			t.Fatalf("read when the search items fill finished: %v", err)
+		}
+		return at
+	}
+	first := completed()
+	if again := fillAsOfSearchItems(t, database); again.filled || len(again.built) != 0 {
+		t.Errorf("a second fillAsOfSearchItems on the filled corpus filled: %t and built %q; want no fill and no index built", again.filled, again.built)
+	}
+	if now := completed(); !now.Equal(first) {
+		t.Errorf("after a second fillAsOfSearchItems the fill finished at %s; want %s, unchanged, since the filled corpus needs no fill", now, first)
 	}
 	explaintest.RequireControlFails(t, "the derivation without fillAsOfSearchItems", "the control",
 		"a corpus whose search_items is filled after the derivation from one left as the derivation leaves it", nil,

@@ -234,9 +234,7 @@ var asOfSyntheticQueries = []string{"issue", "dispatch", "snapshot token", "wibb
 // asOfSyntheticCorpus.busyIssue. The corpus is written as production's log, into corpus.events,
 // and the present tables are derived from it and the keyword table filled as
 // TestAsOfCostOnACorpusCopy derives and fills its copy (deriveAsOfCorpus, fillTextVersionsPast),
-// and so is search_items, which a search of the present reads: filled by the store's own fill, with
-// the search indexes built on the filled table (fillAsOfSearchItems), a corpus an earlier run built
-// before that fill included.
+// and so is search_items, which a search of the present reads (fillAsOfSearchItems).
 // Each window of embeddings is one row, embedded after its item last changed, with every HNSW
 // index of embeddings (asOfSyntheticVectorIndexes) dropped while the rows load and built again
 // after.
@@ -255,8 +253,10 @@ var asOfSyntheticQueries = []string{"issue", "dispatch", "snapshot token", "wibb
 // With the two, a job that restarts PostgreSQL between runs times one query at one cut in each
 // process, its first run on cold shared buffers; the corpus's newest event is read only when it is
 // timed. The test migrates the database. A database that holds the corpus already (its
-// embeddings) is timed as it stands, with no build, so a second run after a restart of Postgres
-// reads cold shared buffers; a database that holds an event log and no embedding is a build that
+// embeddings) is timed with no build of the corpus, so a second run after a restart of Postgres
+// reads cold shared buffers; only fillAsOfSearchItems runs first, which fills and indexes
+// search_items where an earlier run left it empty and otherwise leaves it as it stands. A database
+// that holds an event log and no embedding is a build that
 // stopped, which the test refuses: make a new one. It is gated on DISPATCH_ASOF_SYNTHETIC_URL, so
 // CI never runs it, and it fails no bound.
 //
@@ -319,7 +319,7 @@ func TestAsOfMeaningCostOnASyntheticCorpus(t *testing.T) {
 			t.Fatalf("read how many windows the corpus holds: %v", err)
 		}
 		t.Logf("the database holds the synthetic corpus already (about %.0f windows embedded): no step of its build runs, "+
-			"and the reads are timed on it as it stands", windows)
+			"and the reads are timed on it once fillAsOfSearchItems has checked its search_items", windows)
 		steps = append(steps, "the corpus's build skipped: an earlier run built it")
 		if !indexed {
 			t.Logf("a vector index is missing (a build that stopped while it built the indexes): building each missing one")
@@ -333,10 +333,7 @@ func TestAsOfMeaningCostOnASyntheticCorpus(t *testing.T) {
 		t.Logf("building the synthetic corpus at scale %v: %+v", scale, counts)
 		steps = append(steps, buildAsOfSyntheticCorpus(t, database, counts, memory, workers)...)
 	}
-	// The present searches the test times read search_items and its indexes, which a boot fills
-	// and builds after its migrations: here after the build, so they hold the corpus's rows, and on
-	// a corpus an earlier run built as well, which may hold none.
-	steps = append(steps, fillAsOfSearchItems(t, database)...)
+	steps = append(steps, fillAsOfSearchItems(t, database).steps...)
 
 	cuts, heading := timed.fixed, ""
 	if timed.newest {
@@ -431,8 +428,9 @@ func asOfSyntheticOneCut(value string) (asOfSyntheticCuts, error) {
 // word of the vocabulary (asOfSyntheticItems, the words the corpus is drawn with), the key of
 // every project a build at any scale can make (asOfSyntheticProjectKeys over the whole vocabulary,
 // whose first keys are a build's), and the names and slugs of the documents of kind doc as
-// makeDocuments writes them: each spec's spec.md and spec, and each other one's phrase of the
-// vocabulary with .md after its last word, which the parser reads as one lexeme.
+// makeDocuments writes them: each spec's asOfSyntheticSpecName and asOfSyntheticSpecSlug, and each
+// other one's phrase of the vocabulary with asOfSyntheticDocExtension after its last word, which
+// the parser reads as one lexeme.
 //
 // What the keyword legs read of the corpus is an issue's key, its title and its spec, a comment's
 // or a message's body, and an ask's question, its options and its answer, in the present tables
@@ -449,9 +447,9 @@ func asOfSyntheticOneCut(value string) (asOfSyntheticCuts, error) {
 // uuids and hashes, and the text of its windows, no keyword leg reads.
 func asOfSyntheticCheckQueries(ctx context.Context, database *store.Store, queries []string) error {
 	_, words := asOfSyntheticItems()
-	documents := []string{"spec.md", "spec", store.SearchNameOfDocument("spec.md", "spec")}
+	documents := []string{asOfSyntheticSpecName, asOfSyntheticSpecSlug, store.SearchNameOfDocument(asOfSyntheticSpecName, asOfSyntheticSpecSlug)}
 	for _, word := range words {
-		documents = append(documents, word+".md")
+		documents = append(documents, word+asOfSyntheticDocExtension)
 	}
 	text := strings.Join(slices.Concat(words, asOfSyntheticProjectKeys(words, len(words)), documents), " ")
 	rows, err := database.Pool.Query(ctx, `
@@ -487,9 +485,9 @@ func asOfSyntheticCheckQueries(ctx context.Context, database *store.Store, queri
 
 // asOfSyntheticCheckQueries passes the measurement's own queries and refuses a query that shares a
 // lexeme only with a document's name or slug, which search_items holds in its text and its name:
-// a spec's spec.md and spec, and another document's name, a word of the vocabulary with .md after
-// it, which the parser reads as one lexeme. A check that read the vocabulary and the project keys
-// alone passed each of them, so the measurement could have timed a keyword leg that matched.
+// a spec's name and slug, and another document of kind doc's name, a word of the vocabulary with
+// asOfSyntheticDocExtension after it, which the parser reads as one lexeme. Each is a query a
+// keyword leg of the present would match, so the measurement would not time the meaning arms alone.
 func TestAsOfSyntheticCheckRefusesADocumentsNameAndSlug(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -497,7 +495,7 @@ func TestAsOfSyntheticCheckRefusesADocumentsNameAndSlug(t *testing.T) {
 		t.Fatalf("the measurement's own queries: %v; want them passed", err)
 	}
 	_, words := asOfSyntheticItems()
-	for _, query := range []string{"spec", "spec.md", words[0] + ".md"} {
+	for _, query := range []string{asOfSyntheticSpecSlug, asOfSyntheticSpecName, words[0] + asOfSyntheticDocExtension} {
 		err := asOfSyntheticCheckQueries(t.Context(), database, []string{query})
 		if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("the query %q shares ", query)) {
 			t.Errorf("q=%q answered %v; want the lexeme it shares with a document's name or slug", query, err)
@@ -1045,6 +1043,15 @@ func (c *asOfSyntheticCorpus) makeIssues() {
 	c.issueOrder = c.random.Perm(len(c.issues))
 }
 
+// asOfSyntheticSpecName and asOfSyntheticSpecSlug are the name and the slug of every issue's spec,
+// and asOfSyntheticDocExtension the extension of every other document of kind doc's name: what
+// makeDocuments writes, and what asOfSyntheticCheckQueries holds a query to.
+const (
+	asOfSyntheticSpecName     = "spec.md"
+	asOfSyntheticSpecSlug     = "spec"
+	asOfSyntheticDocExtension = ".md"
+)
+
 // makeDocuments makes each issue's spec, its primary document, which its issue.created names and
 // no artifact.created does; then the documents, files and images and their artifact.created,
 // one in asOfSyntheticProjectShare of each a project's; then the versions after the first of the
@@ -1053,14 +1060,14 @@ func (c *asOfSyntheticCorpus) makeIssues() {
 func (c *asOfSyntheticCorpus) makeDocuments() {
 	for index, issue := range c.issues {
 		c.documents = append(c.documents, asOfSyntheticDocument{
-			id: issue.spec, kind: "doc", name: "spec.md", slug: "spec", issue: index, project: issue.project,
+			id: issue.spec, kind: "doc", name: asOfSyntheticSpecName, slug: asOfSyntheticSpecSlug, issue: index, project: issue.project,
 			created: issue.created, text: issue.created, primary: true, version: 1,
 		})
 	}
 	for _, made := range []struct {
 		kind, extension string
 		count           int
-	}{{"doc", ".md", c.counts.documents}, {"file", ".pdf", c.counts.files}, {"image", ".png", c.counts.images}} {
+	}{{"doc", asOfSyntheticDocExtension, c.counts.documents}, {"file", ".pdf", c.counts.files}, {"image", ".png", c.counts.images}} {
 		for number := range made.count {
 			base := asOfSyntheticPhrase(c.random, c.words, 1, 3)
 			document := asOfSyntheticDocument{

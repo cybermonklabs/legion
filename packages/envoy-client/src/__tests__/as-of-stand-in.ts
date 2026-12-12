@@ -161,13 +161,13 @@ function cutTime(asOf: string): number {
 }
 
 /** The time a read is answered at: the cut the call sent, or the present on the test's clock. */
-export interface When {
+interface When {
   readonly ms: number;
   readonly cut: string | undefined;
 }
 
 /** What the world answers on one route: a body, and the fields it leaves out at a cut. */
-export interface Answered {
+interface Answered {
   readonly body: unknown;
   readonly absent?: readonly string[];
 }

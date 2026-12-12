@@ -2586,9 +2586,10 @@ func (s *server) readSearchDisplay(ctx context.Context, results []displaymodel.S
 // A query whose words some item holds can still match nothing: its conditions (a phrase, an
 // excluded word, an OR), the search's narrowing (project, status, author, kind, the updated
 // time) and the reader's visibility each leave out items, and they may leave out every item that
-// holds a word. A search at a cut runs its own statements (search_as_of.go), which match what the
-// query's websearch_to_tsquery matches and rank each kind by ts_rank_cd, and a query that matched
-// nothing at the cut answers no results. The page answered is then stamped with the
+// holds a word. A search at a cut runs its own statements (search_as_of.go), whose keyword legs
+// match what the query's websearch_to_tsquery matches, whose meaning legs test none of the query's
+// words, and which rank every kind on one fused score (searchFusedSQL). The page answered is then
+// stamped with the
 // edit times and the delete marks of its comments and messages (stampSearchPostMarks), one read by
 // id of the page's own posts.
 //

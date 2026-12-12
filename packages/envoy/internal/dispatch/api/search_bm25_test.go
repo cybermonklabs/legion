@@ -322,9 +322,9 @@ func TestASearchReadsTheSegmentAPostingBlockNearItsEndIsSpilledTo(t *testing.T) 
 // whether or not its own text holds the number as a word: its vector holds the key whole
 // ('rcond-1'), not the number. The answer's total counts it, as every hit the page holds is counted
 // (searchBM25Totals), for a keyword search and a meaning search alike. A total that counted the
-// vector's matches alone answered total 0 beside the one hit. The server has an embedder, so the
-// search that does not ask for keywords only runs the meaning statement, as its answer, not marked
-// degraded, shows; with no embedder it ran the keyword statement twice.
+// vector's matches alone answered total 0 beside the one hit. The server has an embedder: without
+// one, the search that does not ask for keywords only falls back to the keyword statement and the
+// test would not reach the meaning statement, so it requires that answer not to be marked degraded.
 func TestSearchCountsAnIssueTheQueryNamesByKeyAlone(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{embedder: &fakeEmbedder{}})
@@ -451,8 +451,8 @@ func TestSearchReadsAQueryAsPostgresReadsIt(t *testing.T) {
 
 // Each query the review of the conditions found refusing what it matches finds, through the route,
 // the comment its own websearch_to_tsquery matches, and keeps out each comment that tsquery does
-// not match: one that holds a word or a phrase the query excludes, or that holds a quoted phrase's
-// words apart. Each refused comment holds a word the query ranks by, so the bm25 read takes it as
+// not match: one that holds a word or a phrase the query excludes, or that holds only part of a
+// quoted phrase. Each refused comment holds a word the query ranks by, so the bm25 read takes it as
 // a candidate, which the test checks first by a search of those words alone: only the query's
 // conditions keep it out. A refused comment that holds none of those words is kept out whatever
 // the conditions do.
