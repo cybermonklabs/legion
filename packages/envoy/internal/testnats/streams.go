@@ -16,6 +16,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -112,25 +113,76 @@ func CreateStreamOn(t testing.TB, conn *natsgo.Conn, config natsgo.StreamConfig)
 	}
 }
 
-// firstUpdateReadWait is how long UpdateStream waits for the answer to its first read of the
-// stream before it takes the read as lost and reads again. A read sent while the stream's group
-// elects a leader can draw no answer, as the update can, so a read cut short is sent again rather
-// than waited out; each later read's wait follows what the reads before it came to
-// (updateReadLimit).
+// firstUpdateReadWait is how long a run of reads (ReadLimit) waits for the answer to its first read
+// before it takes the read as lost and reads again. A read sent while a stream's or a consumer's
+// group elects a leader can draw no answer, as UpdateStream's update can, so a read cut short is
+// sent again rather than waited out; each later read's wait follows what the reads before it came
+// to.
 const firstUpdateReadWait = 500 * time.Millisecond
 
-// updateReadLimit is the wait of UpdateStream's next read of the stream, set as the bus sets a
-// start's reads (readLimit, internal/bus/start_wait.go): a read the server leaves unanswered, or
-// answers with a 503 while it knows no leader, doubles it, up to jetStreamWait, and a read it
-// answers sets it to three times that read's own time, never under firstUpdateReadWait. So a
-// member that answers later than the first wait is waited for after a few reads, not read again
-// at that wait for as long as it stays slow.
-type updateReadLimit struct{ limit time.Duration }
+// ReadLimit is the wait of a fixture's next read of a stream's or a consumer's state in a run of
+// reads, set as the bus sets a start's reads (readLimit, internal/bus/start_wait.go): a read the
+// server leaves unanswered, or answers with a 503 while it knows no leader, doubles it, up to
+// jetStreamWait, and a read it answers sets it to three times that read's own time, never under
+// firstUpdateReadWait. So a member that answers later than the first wait is waited for after a
+// few reads, not read again at that wait for as long as it stays slow. UpdateStream's reads of the
+// stream make one run, and so do the reads a forced-order row makes inside a bounded window
+// (ReadWithin, ReadAgain).
+type ReadLimit struct{ limit time.Duration }
 
-func (r *updateReadLimit) lost() { r.limit = min(2*r.limit, jetStreamWait) }
+// NewReadLimit is a new run of reads, whose first read waits firstUpdateReadWait.
+func NewReadLimit() *ReadLimit { return &ReadLimit{limit: firstUpdateReadWait} }
 
-func (r *updateReadLimit) answered(took time.Duration) {
+func (r *ReadLimit) lost() { r.limit = min(2*r.limit, jetStreamWait) }
+
+func (r *ReadLimit) answered(took time.Duration) {
 	r.limit = min(max(firstUpdateReadWait, 3*took), jetStreamWait)
+}
+
+// ReadWithin sends read, a read of a stream's or a consumer's state, once, with a context that ends
+// at limit's wait or at ctx's end, whichever comes first, and sets the next read's wait from what
+// this one came to (ReadLimit). A read the server leaves unanswered then answers its context's
+// error (readLost) rather than holding its caller to the end of ctx: nats-server v2.15.1 leaves a
+// CONSUMER.INFO unanswered from every member while the consumer's new group has no leader and its
+// preferred member has not applied the assignment (jsConsumerInfoRequest, jetstream_api.go:5641-5646
+// and :5706-5716), and nats.go sends a request once, so a read sent into that moment never draws an
+// answer. It is for a read inside a bounded window that goes on to other work when the read comes
+// to nothing, as a fetch loop does between reads.
+func ReadWithin[T any](ctx context.Context, limit *ReadLimit, read func(context.Context) (T, error)) (T, error) {
+	send, cancel := context.WithTimeout(ctx, limit.limit)
+	defer cancel()
+	sent := time.Now()
+	value, err := read(send)
+	if readLost(err) {
+		limit.lost()
+	} else {
+		limit.answered(time.Since(sent))
+	}
+	return value, err
+}
+
+// ReadAgain sends read again while the server leaves it unanswered or answers the 503 of a member
+// that knows no leader (readLost), each send bounded as ReadWithin bounds it, until an answer or
+// ctx's end, and returns the last send's value and error. A read changes nothing, so a send cut
+// short is safe to send again. The 503 comes at once, so the next send waits until the wait of the
+// send before it would have ended, as UpdateStream's next send waits one read wait after a 503,
+// and a member electing its leader is not sent a read in a loop. It is for a read whose caller
+// waits for its answer, as a wait for a consumer to be led does.
+func ReadAgain[T any](ctx context.Context, limit *ReadLimit, read func(context.Context) (T, error)) (T, error) {
+	for {
+		next := time.Now().Add(limit.limit)
+		value, err := ReadWithin(ctx, limit, read)
+		if !readLost(err) || ctx.Err() != nil {
+			return value, err
+		}
+		pace := time.NewTimer(time.Until(next))
+		select {
+		case <-ctx.Done():
+			pace.Stop()
+			return value, err
+		case <-pace.C:
+		}
+	}
 }
 
 // clusterNotAvailable is the JetStream error code of the 503 a member answers while it knows no
@@ -140,10 +192,18 @@ func (r *updateReadLimit) answered(took time.Duration) {
 const clusterNotAvailable natsgo.ErrorCode = 10008
 
 // leaderUnknown reports whether err is that 503 (clusterNotAvailable), by its error code: the
-// HTTP status alone is shared by refusals.
+// HTTP status alone is shared by refusals. It reads the code from either client's error, wrapped or
+// not: the legacy context's (natsgo.JetStreamError, whose APIError is *natsgo.APIError) and the
+// jetstream package's (jetstream.JetStreamError, whose APIError is *jetstream.APIError), two types
+// neither of which errors.As converts to the other. A forced-order read through a jetstream.Consumer
+// or internal/bus's SessionConsumers gets the second.
 func leaderUnknown(err error) bool {
-	var answer natsgo.JetStreamError
-	return errors.As(err, &answer) && answer.APIError() != nil && answer.APIError().ErrorCode == clusterNotAvailable
+	var legacy natsgo.JetStreamError
+	if errors.As(err, &legacy) && legacy.APIError() != nil && legacy.APIError().ErrorCode == clusterNotAvailable {
+		return true
+	}
+	var modern jetstream.JetStreamError
+	return errors.As(err, &modern) && modern.APIError() != nil && modern.APIError().ErrorCode == jetstream.ErrorCode(clusterNotAvailable)
 }
 
 // readLost reports whether a request came to nothing a sender can use, so it can be sent again:
@@ -275,7 +335,7 @@ func (a leaderlessAttempt) String() string {
 //
 // It waits through the shared wait (testwait.Until), the reads before the send included, and has
 // no bound and no pace of its own. Each read waits as long as the reads before it showed the server
-// needs (updateReadLimit), and after the send each try reads the stream once, unless the stream
+// needs (ReadLimit), and after the send each try reads the stream once, unless the stream
 // already held config. When nothing ends the wait after the send, the give-up names the stream and
 // prints what the update drew and each setting the last read held otherwise, or, for a stream that
 // already held config, that it held them before the send, so no read can end the wait.
@@ -296,7 +356,7 @@ func (a leaderlessAttempt) String() string {
 // (holdKeeperUpdates, internal/bus/keeper_test.go).
 func UpdateStream(t testing.TB, js natsgo.JetStreamContext, config natsgo.StreamConfig) *natsgo.StreamInfo {
 	t.Helper()
-	limit := &updateReadLimit{limit: firstUpdateReadWait}
+	limit := NewReadLimit()
 	read := updateRead{config: config, heldBefore: heldBeforeUpdate(t, js, config, limit)}
 	type answer struct {
 		info *natsgo.StreamInfo
@@ -409,8 +469,8 @@ func (r updateRead) String() string {
 // end the wait while the update is in flight: when the stream holds config, the first read after
 // the send holds it too, before the update lands. So the read is sent again, through the shared
 // wait (testwait.Until), with no bound and no pace of its own, each read waiting as long as limit
-// says (updateReadLimit); the wait's give-up names the stream and the error the last read drew.
-func heldBeforeUpdate(t testing.TB, js natsgo.JetStreamContext, config natsgo.StreamConfig, limit *updateReadLimit) bool {
+// says (ReadLimit); the wait's give-up names the stream and the error the last read drew.
+func heldBeforeUpdate(t testing.TB, js natsgo.JetStreamContext, config natsgo.StreamConfig, limit *ReadLimit) bool {
 	t.Helper()
 	what := fmt.Sprintf("a read of stream %s, before its update is sent, to be answered with its info or \"stream not found\"", config.Name)
 	describe := func(*natsgo.StreamInfo) string { return "the read of stream " + config.Name }
@@ -422,8 +482,8 @@ func heldBeforeUpdate(t testing.TB, js natsgo.JetStreamContext, config natsgo.St
 }
 
 // readStream reads stream through js, waiting for the answer as long as limit says, and sets the
-// next read's wait from what this read came to (updateReadLimit).
-func readStream(js natsgo.JetStreamContext, stream string, limit *updateReadLimit) (*natsgo.StreamInfo, error) {
+// next read's wait from what this read came to (ReadLimit).
+func readStream(js natsgo.JetStreamContext, stream string, limit *ReadLimit) (*natsgo.StreamInfo, error) {
 	sent := time.Now()
 	info, err := js.StreamInfo(stream, natsgo.MaxWait(limit.limit))
 	if readLost(err) {

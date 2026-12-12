@@ -479,11 +479,12 @@ exports_files(
 # envoy's runs on the linked server and on v2.15.3 take the hooks' own tests (hooktest), the
 # session consumers' rows (internal/bus), the naming protocol's rows (consumernames) and the
 # listener durable's (cmd/listener), and the linked run also the consumer remake's row
-# (internal/topology), with go test's -timeout at 12 minutes, since every row of
-# internal/bus and consumernames runs on one copy, an R1 cluster and R3: internal/bus took 409 s
-# on the linked server and 392 s on v2.15.3 in run 48123142241 (job 147684657931). A 12-minute
-# package deadline fits the target's 900-second bound when compilation and listing take at most
-# three minutes. If they take longer, Bazel can end the target before Go prints its timeout dump.
+# (internal/topology), under the job's 10-minute GO_TEST_TIMEOUT: every row of internal/bus and
+# consumernames runs on one copy, an R1 cluster and R3, and internal/bus, the longest of them,
+# took 175 to 197 s in four-CPU build Jobs. The 10-minute package deadline fits the target's
+# 900-second bound when compilation and listing take at most five minutes; on an empty Go cache
+# the forced-order targets' builds, which run at once, ended at 334 s in such a Job, so Bazel can
+# end a hung run before Go prints its timeout dump.
 # The v2.10.29 run takes hooktest and consumernames alone: the session consumers and the listener
 # refuse 2.10.29 (natsversion.Refusal), and cmd/listener's row also holds the hooked server where
 # a stream update has re-armed its purge of remembered duplicate ids and not stored the new window
@@ -548,8 +549,6 @@ harness_test(
     args = [
         "-C",
         "packages/envoy",
-        "-timeout",
-        "12m",
         "./internal/testnats/hooktest/",
         "./internal/bus/",
         "./consumernames/",
@@ -587,8 +586,6 @@ harness_test(
         "packages/envoy",
         "-server",
         "2.15.3",
-        "-timeout",
-        "12m",
         "./internal/testnats/hooktest/",
         "./internal/bus/",
         "./consumernames/",
@@ -612,10 +609,10 @@ harness_test(
 )
 
 # nats-server 2.10.29 writes a consumer's o.dat in place, with no temporary file and no rename, so
-# a test that reads the file while the server writes it can read it empty
-# (testnats.AwaitConsumerStored). The `exclusive` tag runs this target alone, after the other
-# forced-order targets, as main's forced-order step for 2.10.29 ran it: beside three -race builds
-# and runs on four CPUs, a read of a consumer's state file came back empty.
+# a read during that write can find the file empty or cut short. Every reader of the file in these
+# runs reads it again until it is whole (testnats.AwaitConsumerStored, forcedorder.StoredState and
+# hooktest's state), so this target runs beside the other forced-order targets, and a busy machine
+# only makes such a reader read again.
 # keep
 harness_test(
     name = "forced_order_v2_10_29_test",
@@ -639,7 +636,6 @@ harness_test(
         "//packages/envoy/internal/testnats/hooktest:all_files",
     ],
     tags = [
-        "exclusive",
         "no-sandbox",
         "requires-network",
     ],
