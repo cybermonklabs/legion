@@ -358,6 +358,8 @@ unset_warning='^::warning::check-private-names: PRIVATE_NAME_TERMS is unset or e
 run_check_as pull_request - "$root"
 check "pull_request, unset: exits 0" "$(is "$status" 0)"
 check "pull_request, unset: warns that only the rules the script spells ran" "$(contains "$out" "$unset_warning")"
+check "pull_request, unset: names no broker command, since a job maps the list from its Environment" \
+  "$(is "$(contains "$out" 'agent-secrets')" false)"
 run_check_as pull_request "" "$root"
 check "an empty list exits 0 and warns the same way" \
   "$(is "$status:$(contains "$out" "$unset_warning")" 0:true)"
@@ -365,6 +367,8 @@ run_check_as pull_request "$(printf '\n \n\t')" "$root"
 check "a list of blank lines is an empty one" "$(is "$status:$(contains "$out" "$unset_warning")" 0:true)"
 run_check_as - - "$root"
 check "outside Actions, an unset list warns too" "$(is "$status:$(contains "$out" "$unset_warning")" 0:true)"
+check "outside Actions, the warning names the command that reads the list from a secrets broker" \
+  "$(contains "$out" 'run the check under it: agent-secrets PRIVATE_NAME_TERMS -- \.github/scripts/check-private-names\.sh \[path\.\.\.\]$')"
 printf '%s\n' "$key-7" > "$root/docs/notes.md"
 run_check_as pull_request - "$root"
 check "a hit of the rules the script spells still fails" "$(is "$status" 1)"
