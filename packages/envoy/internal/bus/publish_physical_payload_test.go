@@ -301,8 +301,9 @@ func TestAnUnansweredEnvelopeLimitReadRefusesNothing(t *testing.T) {
 // the publish connected over. A disconnect hook holds nats.go's callbacks once the drop's report
 // has cleared the flag, so the reconnect's report waits; every step waits for an event.
 // Under the ended ctx each publish's reads of the connection's status and its max payload
-// (readWithin) are waited for only until readFloor from their start, so the row raises readFloor to
-// the shared give-up: the verdict reads the case, not the machine's speed.
+// (readWithin) are waited for only until readFloor from their start, so the row sets readFloor to
+// the time left before the shared give-up (testwait.GiveUpAt) at the row's start, or the longest
+// duration under -timeout 0: the verdict reads the case, not the machine's speed.
 //
 // The controls: nats.go reads the connection connected, with the reconnect counted, while the flag
 // reads down; a fitting envelope under the same ended ctx answers that ctx's error without a

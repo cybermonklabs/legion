@@ -25,7 +25,6 @@ import (
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -107,7 +106,9 @@ func InfoFindsAnUnappliedConsumer() bool { return !findsNoUnappliedConsumer[nats
 // row's exact assertion reads as a failure (nats-server's, not the protocol's). It waits for
 // nothing on one copy, and nothing on a server that takes the start as the create gives it
 // (v2.15.1), whose rows keep creating while a replica lags. An unanswered INFO is resent after
-// 30 s; that guard ends only one send, while the shared give-up bounds the read and storage wait.
+// 30 s; that guard ends only one send. The shared give-up bounds the read; the storage wait
+// (testnats.Cluster.AwaitStreamStored) ends at testnats' own deadline, which comes after the
+// shared give-up when less than a minute is left.
 func (s *Servers) AwaitEveryCopyStored(t *testing.T, conn *natsgo.Conn, stream string) {
 	t.Helper()
 	if !ClampsStartToReplicaLast() || s.Topology.Replicas < 2 {
@@ -123,7 +124,7 @@ func (s *Servers) AwaitEveryCopyStored(t *testing.T, conn *natsgo.Conn, stream s
 		if err := ctx.Err(); err != nil {
 			return err, false
 		}
-		attempt, cancelAttempt := clock.WithShownTimeout(clock.Real(), ctx, 30*time.Second)
+		attempt, cancelAttempt := context.WithTimeout(ctx, 30*time.Second)
 		var err error
 		info, err = js.StreamInfo(stream, natsgo.Context(attempt))
 		attemptErr := attempt.Err()
@@ -177,7 +178,7 @@ func (s *Servers) hostsOf(ctx context.Context, js natsgo.JetStreamContext, strea
 	if err := ctx.Err(); err != nil {
 		return nil, err.Error()
 	}
-	attempt, cancelAttempt := clock.WithShownTimeout(clock.Real(), ctx, 30*time.Second)
+	attempt, cancelAttempt := context.WithTimeout(ctx, 30*time.Second)
 	info, err := js.ConsumerInfo(stream, consumer, natsgo.Context(attempt))
 	if err == nil {
 		err = attempt.Err()
@@ -366,7 +367,7 @@ func (s *Servers) consumersReady(ctx context.Context, t *testing.T, conn *natsgo
 	if err != nil {
 		return false, err.Error()
 	}
-	attempt, cancelAttempt := clock.WithShownTimeout(clock.Real(), ctx, 5*time.Second)
+	attempt, cancelAttempt := context.WithTimeout(ctx, 5*time.Second)
 	info, err := js.StreamInfo(stream, natsgo.Context(attempt))
 	if err == nil {
 		err = attempt.Err()
@@ -394,7 +395,7 @@ func (s *Servers) consumersReady(ctx context.Context, t *testing.T, conn *natsgo
 			if err = ctx.Err(); err != nil {
 				return err, true
 			}
-			attempt, cancelAttempt := clock.WithShownTimeout(clock.Real(), ctx, 5*time.Second)
+			attempt, cancelAttempt := context.WithTimeout(ctx, 5*time.Second)
 			reply, err = conn.RequestWithContext(attempt, "$JS.API.CONSUMER.NAMES."+stream, request)
 			attemptErr := attempt.Err()
 			cancelAttempt()
@@ -443,7 +444,7 @@ func (s *Servers) consumersReady(ctx context.Context, t *testing.T, conn *natsgo
 			if err := ctx.Err(); err != nil {
 				return false, err.Error()
 			}
-			attempt, cancelAttempt := clock.WithShownTimeout(clock.Real(), ctx, 5*time.Second)
+			attempt, cancelAttempt := context.WithTimeout(ctx, 5*time.Second)
 			consumer, err := js.ConsumerInfo(stream, name, natsgo.Context(attempt))
 			if err == nil {
 				err = attempt.Err()

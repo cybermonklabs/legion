@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -22,11 +24,12 @@ import (
 // while something changed the selection bucket's sentinel, makes no consumer call at its reconnect
 // until a read of the marker on the new connection says the store is still not converted: a
 // sentinel it cannot read (the server's STREAM.INFO answer stored over it through a request's
-// reply subject, the deep review's reproduction) keeps every call refused with ErrMarkerUnread and
-// today's fixed name uncreated, and a done marker stops the process and creates nothing. The
-// control is today's reconnect check (the hook alone, gating nothing), under which the same
-// reconnect over the unreadable sentinel creates s-<id>; the liveness row is a sentinel that still
-// says not converted, which opens the gate again on the new connection.
+// reply subject, the deep review's reproduction) keeps every call refused with ErrMarkerUnread,
+// through each of the recovery's retries of the failed read, and today's fixed name uncreated, and
+// a done marker stops the process and creates nothing. The control is today's reconnect check (the
+// hook alone, gating nothing), under which the same reconnect over the unreadable sentinel creates
+// s-<id>; the liveness row is a sentinel that still says not converted, which opens the gate again
+// on the new connection.
 func TestAFixedModeReconnectMakesNoConsumerCallUntilItReadsTheMarker(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -57,7 +60,18 @@ func TestAFixedModeReconnectMakesNoConsumerCallUntilItReadsTheMarker(t *testing.
 				t.Fatal(err)
 			}
 			t.Cleanup(owner.Close)
-			consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, answered(t, WithReconnectWait(shortReconnectWait))...)
+			options := []ConnectOption{WithReconnectWait(shortReconnectWait)}
+			// The row whose gate stays shut holds the client's clock although its server restarts,
+			// because the row steps on that clock the recovery's back-offs between retries of the
+			// failed marker read (recoverUntilHealthy); movedAtTheGiveUp ends any other wait on it
+			// at the shared give-up.
+			held := time.Now()
+			var fake *clocktest.Fake
+			if tc.gate && !tc.created && !tc.converted {
+				fake = movedAtTheGiveUp(t, clocktest.New(held))
+				options = append(options, WithClock(fake))
+			}
+			consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, answered(t, options...)...)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -102,6 +116,29 @@ func TestAFixedModeReconnectMakesNoConsumerCallUntilItReadsTheMarker(t *testing.
 					_, err := consumers.client.HookStall()
 					return err, errors.Is(err, consumernames.ErrMalformedSentinel)
 				})
+				// The recovery runs the failed read again at once, then after each back-off on the
+				// held clock, doubling from recoveryFirstBackoff; only a failed retry arms the next
+				// back-off, so each armed back-off is the fact that the retry before it failed.
+				end := held
+				for retry, backoff := range []time.Duration{recoveryFirstBackoff, 2 * recoveryFirstBackoff, 4 * recoveryFirstBackoff} {
+					if retry > 0 {
+						fake.Set(end)
+					}
+					end = end.Add(backoff)
+					armed := untilOrEnded(t, fmt.Sprintf("a failed retry of the marker read to arm the back-off ending at %v on the held clock", end.Sub(held)), func() bool {
+						_, err := consumers.client.HookStall()
+						return err == nil
+					}, func() bool { return slices.ContainsFunc(fake.Armed(), end.Equal) })
+					if !armed {
+						t.Fatalf("retry %d of the reconnect's marker read succeeded over the malformed sentinel", retry+1)
+					}
+					if _, err := consumers.client.HookStall(); !errors.Is(err, consumernames.ErrMalformedSentinel) {
+						t.Fatalf("retry %d of the reconnect's marker read = %v; want it failed on the malformed sentinel", retry+1, err)
+					}
+					if _, err := consumers.Ensure(ctx, probe, subjects, 0); !errors.Is(err, ErrMarkerUnread) {
+						t.Fatalf("the call after retry %d of the reconnect's marker read = %v; want ErrMarkerUnread", retry+1, err)
+					}
+				}
 			}
 			if tc.gate && !tc.created {
 				// Neither the unchanged malformed sentinel nor the done marker can open the
@@ -142,7 +179,7 @@ func TestAFixedModeReconnectMakesNoConsumerCallUntilItReadsTheMarker(t *testing.
 // bucket, whose read opens the gate.
 func TestAMarkerReadNoServerAnswersKeepsTheGateShut(t *testing.T) {
 	t.Parallel()
-	ctx := testwait.Context(t)
+	ctx, _ := clock.WithShownDeadline(testwait.Context(t))
 	for _, tc := range []struct {
 		name      string
 		jetstream bool
@@ -301,7 +338,10 @@ func TestACreatePublishedWhileCutOffNeverReachesTheServerAfterTheReconnect(t *te
 // and a failed read fails the hook's run, but no consumer call waits for any of it.
 func todaysReconnectCheck(s *SessionConsumers, converted func(error)) {
 	s.client.AddReconnectHook(func(ctx context.Context, _ *natsgo.Conn) error {
-		err := s.ReadMarker(ctx)
+		// The hook's context ends with its connection and shows no deadline, so the shown view
+		// keeps the selection store's own five-second wall timeout off this read.
+		readCtx, _ := clock.WithShownDeadline(ctx)
+		err := s.ReadMarker(readCtx)
 		switch {
 		case err == nil, errors.Is(err, ErrPublishDenied):
 			return nil

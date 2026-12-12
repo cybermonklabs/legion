@@ -174,6 +174,21 @@ func (r *forcedRig) restart(t *testing.T) {
 	}
 }
 
+// infoSend makes one INFO send, which waits at most wait inside ctx. An INFO sent across a
+// consumer's election can draw no answer, so an unanswered send ends alone and the shared wait that
+// calls infoSend reads again, while ctx, every caller's testwait.Context, keeps its give-up. A send
+// whose wait or ctx had ended when it returned reports that end in place of its answer, which
+// cannot then be told from one that came too late.
+func infoSend[T any](ctx context.Context, wait time.Duration, send func(context.Context) (T, error)) (T, error) {
+	attempt, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+	answer, err := send(attempt)
+	if ended := attempt.Err(); ended != nil {
+		err = ended
+	}
+	return answer, err
+}
+
 // publish stores n messages on subject and answers their stream sequences. A publish no server
 // answers is sent again until one does, with sends and retries ending at the test's shared give-up
 // (testwait.Context): after a restart (forcedorder's Restart
@@ -294,16 +309,12 @@ func (r *forcedRig) sameNameControl(t *testing.T) {
 			if err := ctx.Err(); err != nil {
 				return err, true
 			}
-			attempt, cancel := clock.WithShownTimeout(clock.Real(), ctx, 5*time.Second)
 			var err error
-			info, err = js.ConsumerInfo(Stream, name, natsgo.Context(attempt))
-			attemptErr := attempt.Err()
-			cancel()
+			info, err = infoSend(ctx, 5*time.Second, func(attempt context.Context) (*natsgo.ConsumerInfo, error) {
+				return js.ConsumerInfo(Stream, name, natsgo.Context(attempt))
+			})
 			if err := ctx.Err(); err != nil {
 				return err, true
-			}
-			if err == nil {
-				err = attemptErr
 			}
 			retry := err == natsgo.ErrJetStreamNotEnabled || errors.Is(err, natsgo.ErrTimeout) || errors.Is(err, context.DeadlineExceeded)
 			return err, !retry

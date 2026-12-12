@@ -82,19 +82,20 @@ func TestEachRequestFormAnswersEachConnectionEvent(t *testing.T) {
 
 				awaitFact := func(what string, fact <-chan struct{}) {
 					t.Helper()
-					testwait.Until(t, what, func() (bool, bool) {
-						select {
-						case <-call.done:
-							t.Fatalf("control: %s returned early while waiting for %s: reply=%v err=%v", form.name, what, call.value, call.err)
-						default:
+					seen := untilOrEnded(t, what, call.ended, func() bool {
+						if call.ended() {
+							return false
 						}
 						select {
 						case <-fact:
-							return true, true
+							return true
 						default:
-							return false, false
+							return false
 						}
 					})
+					if !seen {
+						t.Fatalf("control: %s returned early while waiting for %s: reply=%v err=%v", form.name, what, call.value, call.err)
+					}
 				}
 				awaitFact("request to begin reply wait", waiting)
 				awaitFact("responder to answer request", responded)

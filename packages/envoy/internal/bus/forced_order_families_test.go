@@ -93,41 +93,12 @@ func (r *forcedRig) removeFromOutside(t *testing.T, name string) {
 	if err := js.DeleteConsumer(Stream, name, natsgo.Context(requestCtx)); err != nil {
 		t.Fatalf("remove %s from outside: %v", name, err)
 	}
-	// Keep legacy ConsumerInfo's five-second per-send wait, inside the unchanged shared context.
 	testwait.Until(t, "the cluster to answer that consumer "+name+" is gone", func() (error, bool) {
-		attempt, cancel := clock.WithShownTimeout(clock.Real(), ctx, 5*time.Second)
-		_, err := js.ConsumerInfo(Stream, name, natsgo.Context(attempt))
-		if ended := attempt.Err(); ended != nil {
-			err = ended
-		}
-		cancel()
+		_, err := infoSend(ctx, 5*time.Second, func(attempt context.Context) (*natsgo.ConsumerInfo, error) {
+			return js.ConsumerInfo(Stream, name, natsgo.Context(attempt))
+		})
 		return err, errors.Is(err, natsgo.ErrConsumerNotFound)
 	})
-}
-
-// streamConsumerNames returns every consumer name of the stream, sorted, or fails if the listing
-// cannot complete.
-func (r *forcedRig) streamConsumerNames(t *testing.T) []string {
-	t.Helper()
-	ctx, _ := clock.WithShownDeadline(testwait.Context(t))
-	js, err := jetstream.New(r.conn, testnats.RequestTimeout(t))
-	if err != nil {
-		t.Fatalf("list the consumers of %s: create the JetStream client: %v", Stream, err)
-	}
-	stream, err := js.Stream(ctx, Stream)
-	if err != nil {
-		t.Fatalf("list the consumers of %s: open the stream: %v", Stream, err)
-	}
-	lister := stream.ConsumerNames(ctx)
-	var names []string
-	for name := range lister.Name() {
-		names = append(names, name)
-	}
-	if err := lister.Err(); err != nil {
-		t.Fatalf("list the consumers of %s: %v", Stream, err)
-	}
-	slices.Sort(names)
-	return names
 }
 
 // requireDeliveredFrom fails t unless got holds every one of want, and nothing the stream did not
@@ -307,7 +278,7 @@ func aPausedCreator(t *testing.T, topo forcedTopology) {
 	if twice := createdTwice(creates); twice != "" {
 		t.Fatalf("%s was sent to the server's create twice: %v", twice, creates)
 	}
-	if names := r.streamConsumerNames(t); len(names) != 1 || names[0] != forcedName(registered, id) {
+	if names := streamConsumers(t, r.conn); len(names) != 1 || names[0] != forcedName(registered, id) {
 		t.Fatalf("the stream holds %v, want the one consumer %s", names, forcedName(registered, id))
 	}
 	got := delivered(t, r, agent, func(ctx context.Context) (*SessionPull, error) { return forcedPull(t, ctx, other, registered, id) })
@@ -439,6 +410,16 @@ func expireHeldCreate(t *testing.T, consumers *SessionConsumers, session *pendin
 	ctx, cancel := context.WithCancel(parent)
 	store := consumers.client.SelectionStore()
 	answered := make(chan error, 1)
+	// A failing control returns its error into the product's create, which the row would read only
+	// at its give-up, so the control also reports itself here and expire fails with its text.
+	failed := make(chan error, 1)
+	fail := func(err error) error {
+		select {
+		case failed <- err:
+		default:
+		}
+		return err
+	}
 	var taken atomic.Bool
 	consumers.SetCreateFault(func(name string) error {
 		if !taken.CompareAndSwap(false, true) {
@@ -446,13 +427,13 @@ func expireHeldCreate(t *testing.T, consumers *SessionConsumers, session *pendin
 		}
 		record, _, err := store.Read(ctx, session.id)
 		if err != nil {
-			return err
+			return fail(fmt.Errorf("read the reservation of the held create: %w", err))
 		}
 		if record.Op == nil || record.Op.Candidate != name {
-			return fmt.Errorf("control: the reservation %+v does not name candidate %s", record.Op, name)
+			return fail(fmt.Errorf("control: the reservation %+v does not name candidate %s", record.Op, name))
 		}
 		if record.Start < session.seqs[0] || record.Start > session.seqs[len(session.seqs)-1] {
-			return fmt.Errorf("control: start %d is outside the stored messages %v", record.Start, session.seqs)
+			return fail(fmt.Errorf("control: start %d is outside the stored messages %v", record.Start, session.seqs))
 		}
 		request, cancel := fake.WithTimeout(ctx, storedMessageWait)
 		defer cancel()
@@ -472,7 +453,18 @@ func expireHeldCreate(t *testing.T, consumers *SessionConsumers, session *pendin
 			t.Fatalf("control: the held create answered %v before its request clock moved", err)
 		default:
 		}
-		fake.AwaitArmedAt(t, "the held create's request timeout", end)
+		var control error
+		armed := untilOrEnded(t, "the held create's request timeout", func() bool {
+			select {
+			case control = <-failed:
+				return true
+			default:
+				return false
+			}
+		}, func() bool { return slices.ContainsFunc(fake.Armed(), end.Equal) })
+		if !armed {
+			t.Fatal(control)
+		}
 		fake.Set(end)
 		if err := testwait.Receive(t, "the held create's request to end on its clock", answered); !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("control: the held create answered %v, want its request's timeout", err)
@@ -516,16 +508,15 @@ func aRegistrationWhoseHeldCandidateReadsAbsent(t *testing.T, r *forcedRig, othe
 		Candidate string
 		Retired   []string
 	}
-	readCtx, _ := clock.WithShownDeadline(ctx)
 	fresh := testwait.Until(t, "the registration to retire "+held+" and reserve a fresh candidate", func() (reservation, bool) {
-		_, candidate, retired := forcedSelection(t, readCtx, r.conn, s.id)
+		_, candidate, retired := forcedSelection(t, ctx, r.conn, s.id)
 		return reservation{candidate, retired}, candidate != "" && candidate != held && slices.Contains(retired, held)
 	}).Candidate
 	js, err := r.conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := js.ConsumerInfo(Stream, held, natsgo.Context(readCtx)); !errors.Is(err, natsgo.ErrConsumerNotFound) {
+	if _, err := js.ConsumerInfo(Stream, held, natsgo.Context(ctx)); !errors.Is(err, natsgo.ErrConsumerNotFound) {
 		t.Fatalf("control: the info of the held candidate %s when %s was reserved = %v, want %v", held, fresh, err, natsgo.ErrConsumerNotFound)
 	}
 	for _, hold := range holds {
@@ -538,21 +529,17 @@ func aRegistrationWhoseHeldCandidateReadsAbsent(t *testing.T, r *forcedRig, othe
 	if got.start.Name != fresh {
 		t.Fatalf("the registration answered %s, want the fresh candidate %s", got.start.Name, fresh)
 	}
-	// An unanswered INFO ends only its send, at the legacy client's five seconds or readCtx's end.
 	testwait.Until(t, "the held candidate "+held+" to be applied after the release", func() (error, bool) {
-		attempt, cancel := clock.WithShownTimeout(clock.Real(), readCtx, 5*time.Second)
-		_, err := js.ConsumerInfo(Stream, held, natsgo.Context(attempt))
-		if ended := attempt.Err(); ended != nil {
-			err = ended
-		}
-		cancel()
+		_, err := infoSend(ctx, 5*time.Second, func(attempt context.Context) (*natsgo.ConsumerInfo, error) {
+			return js.ConsumerInfo(Stream, held, natsgo.Context(attempt))
+		})
 		return err, err == nil
 	})
-	if current, _, retired := forcedSelection(t, readCtx, r.conn, s.id); current != fresh || !slices.Contains(retired, held) {
+	if current, _, retired := forcedSelection(t, ctx, r.conn, s.id); current != fresh || !slices.Contains(retired, held) {
 		t.Fatalf("the record names current %s and retired %v while the server holds %s; want current %s and %s retired", current, retired, held, fresh, held)
 	}
 	forcedCleanup(t, other, s.id)
-	if current, _, retired := forcedSelection(t, readCtx, r.conn, s.id); current != fresh || slices.Contains(retired, held) {
+	if current, _, retired := forcedSelection(t, ctx, r.conn, s.id); current != fresh || slices.Contains(retired, held) {
 		t.Fatalf("after the cleanup the record names current %s and retired %v; want current %s and %s dropped", current, retired, fresh, held)
 	}
 	if names := forcedSessionNames(t, other, s.id); !slices.Equal(names, []string{fresh}) {
@@ -661,7 +648,7 @@ func lostSelectionStateRefusesToCreate(t *testing.T, topo forcedTopology) {
 			if err == nil || !forcedLostState(err) {
 				t.Fatalf("the registration after the loss = %v, want a refusal for lost selection state", err)
 			}
-			if names := r.streamConsumerNames(t); len(names) != 0 {
+			if names := streamConsumers(t, r.conn); len(names) != 0 {
 				t.Fatalf("the stream holds %v after the refusal, want no consumer", names)
 			}
 		})
@@ -688,14 +675,13 @@ func aFullCap(t *testing.T, topo forcedTopology) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	requestCtx, _ := clock.WithShownDeadline(testwait.Context(t))
-	info, err := js.StreamInfo(Stream, natsgo.Context(requestCtx))
+	info, err := js.StreamInfo(Stream, natsgo.Context(ctx))
 	if err != nil {
 		t.Fatal(err)
 	}
 	capped := info.Config
 	capped.MaxConsumers = info.State.Consumers + 2
-	if _, err := js.UpdateStream(&capped, natsgo.Context(requestCtx)); err != nil {
+	if _, err := js.UpdateStream(&capped, natsgo.Context(ctx)); err != nil {
 		t.Fatalf("lower the consumer cap to %d: %v", capped.MaxConsumers, err)
 	}
 	filler := func(i int) *natsgo.ConsumerConfig {
@@ -703,13 +689,13 @@ func aFullCap(t *testing.T, topo forcedTopology) {
 	}
 	filled := 0
 	for ; filled < capped.MaxConsumers; filled++ {
-		if _, err := js.AddConsumer(Stream, filler(filled), natsgo.Context(requestCtx)); err != nil {
+		if _, err := js.AddConsumer(Stream, filler(filled), natsgo.Context(ctx)); err != nil {
 			break
 		}
 	}
 	// Control: the cap is full.
 	var api *natsgo.APIError
-	if _, err := js.AddConsumer(Stream, filler(filled+1), natsgo.Context(requestCtx)); !errors.As(err, &api) || api.ErrorCode != natsgo.ErrorCode(jetstream.JSErrCodeMaximumConsumersLimit) {
+	if _, err := js.AddConsumer(Stream, filler(filled+1), natsgo.Context(ctx)); !errors.As(err, &api) || api.ErrorCode != natsgo.ErrorCode(jetstream.JSErrCodeMaximumConsumersLimit) {
 		t.Fatalf("control: a create on the full cap answered %v, want the server's maximum consumers refusal", err)
 	}
 	spy := r.spy(t)
@@ -723,13 +709,19 @@ func aFullCap(t *testing.T, topo forcedTopology) {
 	})
 	requireDelivered(t, got, s.seqs[forcedAcked:], "the consumer restarted at a full cap")
 
-	if _, err := r.consumers.Delete(ctx, s.id, nil); err != nil {
+	floor, err := r.consumers.Delete(ctx, s.id, nil)
+	if err != nil {
 		t.Fatalf("the deregistration at a full cap: %v", err)
 	}
 	later := r.publish(t, s.agent, 3)
 	again, err := r.consumers.Ensure(ctx, s.id, []string{s.agent}, 0)
 	if err != nil {
 		t.Fatalf("the registration right after the deregistration at a full cap: %v", err)
+	}
+	// The delivery read below drops every marker the rig published (delivered), the acked marker
+	// that is the floor among them, so it cannot see a start at the floor: the start is read here.
+	if again.StartSeq != floor+1 {
+		t.Fatalf("the registration right after the deregistration at a full cap starts at %d, want %d: the deregistration's floor %d plus one", again.StartSeq, floor+1, floor)
 	}
 	got = delivered(t, r, s.agent, func(ctx context.Context) (*SessionPull, error) { return forcedPull(t, ctx, r.consumers, again, s.id) })
 	requireDelivered(t, got, later, "the consumer registered again at a full cap")
@@ -815,12 +807,11 @@ func aSavedStartRetentionPassed(t *testing.T, topo forcedTopology) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	requestCtx, _ := clock.WithShownDeadline(testwait.Context(t))
-	if err := js.PurgeStream(Stream, &natsgo.StreamPurgeRequest{Sequence: later[2]}, natsgo.Context(requestCtx)); err != nil {
+	if err := js.PurgeStream(Stream, &natsgo.StreamPurgeRequest{Sequence: later[2]}, natsgo.Context(ctx)); err != nil {
 		t.Fatal(err)
 	}
 	// Control: the stream no longer holds the first messages after the deregistration's floor.
-	if info, err := js.StreamInfo(Stream, natsgo.Context(requestCtx)); err != nil || info.State.FirstSeq != later[2] {
+	if info, err := js.StreamInfo(Stream, natsgo.Context(ctx)); err != nil || info.State.FirstSeq != later[2] {
 		t.Fatalf("control: the stream's first sequence after the purge is %v (%v), want %d", info, err, later[2])
 	}
 	again, err := r.consumers.Ensure(ctx, id, []string{agent}, 0)

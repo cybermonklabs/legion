@@ -32,8 +32,9 @@ import (
 // immediately and after 10 s of fake time, with every due testwait.Poll timer allowed to run.
 // Removing the barrier, or returning early from it, fails these controls before meta release.
 // The sentinel's write must have applied while the same member still led the parked meta group.
-// After release, an outside helper waits on the real clock for the bucket to apply. The bubble
-// waits for that helper without advancing fake time, then requires the barrier to return.
+// After release, a subtest on an outside goroutine waits on the real clock for the bucket to
+// apply. The bubble waits for that subtest without advancing fake time, then requires the barrier
+// to return.
 // Bucket creation, registration and every NATS request stay outside the bubble.
 func TestForcedOrderASelectionBucketIsReadOnlyOnceTheMetaLeaderHasAppliedIt(t *testing.T) {
 	// Not parallel: it installs the server's forced-order hook (testnats.Hook, through
@@ -56,11 +57,11 @@ func TestForcedOrderASelectionBucketIsReadOnlyOnceTheMetaLeaderHasAppliedIt(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	requestCtx, _ := clock.WithShownDeadline(testwait.Context(t))
+	ctx, _ := clock.WithShownDeadline(testwait.Context(t))
 	// The create is answered by the consumer's leader among the other two members; the row needs
 	// only the meta leader's apply of it, held.
 	go func() {
-		_, _ = js.AddConsumer(Stream, &natsgo.ConsumerConfig{Durable: parked, AckPolicy: natsgo.AckExplicitPolicy}, natsgo.Context(requestCtx))
+		_, _ = js.AddConsumer(Stream, &natsgo.ConsumerConfig{Durable: parked, AckPolicy: natsgo.AckExplicitPolicy}, natsgo.Context(ctx))
 	}()
 	t.Logf("held %s", meta.Reached(t))
 
@@ -91,7 +92,11 @@ func TestForcedOrderASelectionBucketIsReadOnlyOnceTheMetaLeaderHasAppliedIt(t *t
 		go func() {
 			defer close(applied)
 			<-released
-			r.Cluster.AwaitStreamApplied(t, natsserver.DEFAULT_GLOBAL_ACCOUNT, forcedSelectionStream)
+			// Only a test's own goroutine may end it (testing.T.FailNow), so the wait runs in a
+			// subtest of its own, whose give-up fails that subtest.
+			t.Run("every member applies the bucket", func(t *testing.T) {
+				r.Cluster.AwaitStreamApplied(t, natsserver.DEFAULT_GLOBAL_ACCOUNT, forcedSelectionStream)
+			})
 		}()
 		finish := func() {
 			release()
@@ -112,7 +117,7 @@ func TestForcedOrderASelectionBucketIsReadOnlyOnceTheMetaLeaderHasAppliedIt(t *t
 				bt.Fatalf("the applied-state barrier returned immediately or was omitted: meta leader's meta layer still parked %t", !meta.Released())
 			default:
 			}
-			testwait.Idle(bt, 10*time.Second, "AwaitStreamApplied's until uses the testwait.Poll timer after a false read. This span covers the base's 10 s meta park.")
+			testwait.Idle(bt, 10*time.Second, "AwaitStreamApplied's until uses the testwait.Poll timer after a false read.")
 			select {
 			case <-returned:
 				bt.Fatalf("the applied-state barrier returned early within 10 s of fake time: meta leader's meta layer still parked %t", !meta.Released())
@@ -150,7 +155,6 @@ func TestForcedOrderASelectionBucketIsReadOnlyOnceTheMetaLeaderHasAppliedIt(t *t
 		testnats.SetOnReached(hold, hold.Release)
 		api = append(api, hold)
 	}
-	ctx, _ := clock.WithShownDeadline(testwait.Context(t))
 	id := "ses_forced_bucket_applied"
 	agent := contracts.LegacyAgentSubject(id)
 	seqs := r.publish(t, agent, 2)

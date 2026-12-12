@@ -57,11 +57,12 @@ func freshSessionConsumersWithoutBucket(t *testing.T) (*Client, *SessionConsumer
 	return owner, consumers, conn
 }
 
-// streamConsumers names every consumer of the stream, or fails if the listing cannot complete.
-func streamConsumers(t *testing.T, owner *Client) []string {
+// streamConsumers names every consumer of the stream, sorted, read on conn, or fails if the listing
+// cannot complete.
+func streamConsumers(t *testing.T, conn *natsgo.Conn) []string {
 	t.Helper()
 	ctx, _ := clock.WithShownDeadline(testwait.Context(t))
-	js, err := jetstream.New(owner.Connection(), testnats.RequestTimeout(t))
+	js, err := jetstream.New(conn, testnats.RequestTimeout(t))
 	if err != nil {
 		t.Fatalf("list the consumers of %s: create the JetStream client: %v", Stream, err)
 	}
@@ -77,6 +78,7 @@ func streamConsumers(t *testing.T, owner *Client) []string {
 	if err := lister.Err(); err != nil {
 		t.Fatalf("list the consumers of %s: %v", Stream, err)
 	}
+	slices.Sort(names)
 	return names
 }
 
@@ -174,7 +176,7 @@ func TestTheFreshModeRefusesWithoutItsSelectionStateAndNeverUsesTheFixedName(t *
 			if health := consumers.SelectionHealth(ctx); health == nil {
 				t.Fatal("SelectionHealth names nothing after a refusal")
 			}
-			if names := streamConsumers(t, owner); len(names) != 0 {
+			if names := streamConsumers(t, owner.Connection()); len(names) != 0 {
 				t.Fatalf("the stream holds %v after the refusals; want no consumer, fixed or fresh", names)
 			}
 		})
@@ -228,8 +230,7 @@ func TestTheFreshModeCreatesAFreshNameAtEachCreation(t *testing.T) {
 	if record.Current != restarted.Name || record.Op != nil {
 		t.Fatalf("record %+v, want %s current with no op", record, restarted.Name)
 	}
-	requestCtx, _ := clock.WithShownDeadline(pullCtx)
-	if _, err := owner.JS().ConsumerInfo(Stream, created.Name, natsgo.Context(requestCtx)); !errors.Is(err, natsgo.ErrConsumerNotFound) {
+	if _, err := owner.JS().ConsumerInfo(Stream, created.Name, natsgo.Context(ctx)); !errors.Is(err, natsgo.ErrConsumerNotFound) {
 		t.Fatalf("the predecessor %s: %v, want it deleted", created.Name, err)
 	}
 
@@ -403,7 +404,8 @@ func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 		owner, consumers, store := freshSessionConsumersOnStream(t)
 		// The fresh mode's calls read and write the selection bucket, whose store gives a ctx that
 		// shows no deadline (ctx under -timeout 0) a timeout of its own, so they take ctx's shown
-		// view; the control's fixed-mode calls read no bucket and keep ctx.
+		// view, and so does the flush, which nats.go refuses under a ctx that reports no deadline;
+		// the control's fixed-mode calls read no bucket and keep ctx.
 		selectionCtx, _ := clock.WithShownDeadline(ctx)
 		spyConn := testnats.Connect(t, testnats.URL(t))
 		t.Cleanup(spyConn.Close)
@@ -460,8 +462,7 @@ func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 		if _, err := consumers.Ensure(selectionCtx, session, filters, 0); err != nil {
 			t.Fatal(err)
 		}
-		flushCtx, _ := clock.WithShownDeadline(ctx)
-		if err := consumers.client.Connection().FlushWithContext(flushCtx); err != nil {
+		if err := consumers.client.Connection().FlushWithContext(selectionCtx); err != nil {
 			t.Fatalf("flush the fresh mode's consumer creates before reading the spy: %v", err)
 		}
 		creates := spy.Take(t)
@@ -825,8 +826,7 @@ func TestAFreshSessionWhoseConsumerTheServerRemovedComesBackAtItsResumePoint(t *
 		if floor := selectionRecord(t, store, session).LastFloor; floor == nil || floor.Name != current.Name || floor.Floor != seqs[0] {
 			t.Fatalf("the record's last floor is %+v, want %d read from %s", floor, seqs[0], current.Name)
 		}
-		requestCtx, _ := clock.WithShownDeadline(testwait.Context(t))
-		if err := owner.JS().DeleteConsumer(Stream, current.Name, natsgo.Context(requestCtx)); err != nil {
+		if err := owner.JS().DeleteConsumer(Stream, current.Name, natsgo.Context(ctx)); err != nil {
 			t.Fatalf("the server's removal of %s: %v", current.Name, err)
 		}
 		return consumers, filters, seqs, current.Name
@@ -912,8 +912,7 @@ func TestAFreshRestartCreatesAnOpenReplacesCandidateAtItsSavedStartAfterTheServe
 		t.Fatalf("record after the faulted restart %+v, want an open replace of %s with the start %d saved", record, created.Name, first)
 	}
 	saved := record.Start
-	requestCtx, _ := clock.WithShownDeadline(testwait.Context(t))
-	if err := owner.JS().DeleteConsumer(Stream, created.Name, natsgo.Context(requestCtx)); err != nil {
+	if err := owner.JS().DeleteConsumer(Stream, created.Name, natsgo.Context(ctx)); err != nil {
 		t.Fatalf("the server's removal of %s: %v", created.Name, err)
 	}
 	consumers.SetCreateFault(nil)
