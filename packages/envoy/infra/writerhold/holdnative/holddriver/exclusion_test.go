@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -24,6 +25,9 @@ import (
 )
 
 const runtimeDriverLabel = "//packages/envoy/infra/writerhold/holdnative/holddriver:holddriver_test"
+
+// runtimeCaseConcurrency bounds case contention to the ARM CI runner's 4 CPUs.
+const runtimeCaseConcurrency = 4
 
 type natsRelease struct {
 	URL          string `json:"url"`
@@ -101,6 +105,11 @@ func TestRuntimeExclusion(t *testing.T) {
 	if len(runners) != 13 {
 		t.Fatalf("runtime case table has %d cases, want 13", len(runners))
 	}
+	ports, err := newFixedPortAllocator(kernelAutomaticPortRange)
+	if err != nil {
+		t.Fatalf("initialize runtime NATS ports: %v", err)
+	}
+	slots := make(chan struct{}, runtimeCaseConcurrency)
 	for _, deployment := range []struct{ version, env, source string }{
 		{"2.15.3", "HOLDDRIVER_NATS_2_15_3", "clustered hub / testnats.HubImage"},
 		{"2.15.1", "HOLDDRIVER_NATS_2_15_1", "VM hub / testnats.VMHubImage"},
@@ -125,21 +134,31 @@ func TestRuntimeExclusion(t *testing.T) {
 			t.Fatalf("nats-server version: got %q (%v), want v%s", version, err, deployment.version)
 		}
 		t.Logf("server_binary_version=%s server_binary_sha256=%s deployment_source=%s", strings.TrimSpace(string(version)), digest, source)
-		executed := 0
+		var executed atomic.Int32
+		// Parallel subtests finish after this body returns, before the parent's cleanup.
+		t.Cleanup(func() {
+			if count := executed.Load(); count != 13 {
+				t.Errorf("nats-server %s executed %d cases, want 13", deployment.version, count)
+			}
+		})
 		for _, name := range cases {
 			t.Run(deployment.version+"/"+name, func(t *testing.T) {
+				t.Parallel()
+				slots <- struct{}{}
+				t.Cleanup(func() { <-slots })
+
 				runner, ok := runners[name]
 				if !ok {
 					t.Fatalf("missing runtime case %q", name)
 				}
 				cfg := driverConfig{natsBin: server, natsVersion: deployment.version,
-					brokerBin: cipherd, issuerBin: issuer, workDir: t.TempDir(), pgDSN: pgDSN, timeout: 4 * time.Minute}
+					brokerBin: cipherd, issuerBin: issuer, workDir: t.TempDir(), pgDSN: pgDSN, timeout: 4 * time.Minute, ports: ports}
 				report := caseReport{Case: name, Version: deployment.version, Status: statusUnknown,
 					DriverPath: driverPath, DriverSHA256: driverDigest, DriverRevision: revision, Evidence: map[string]any{}}
 				ctx, cancel := context.WithTimeout(t.Context(), cfg.timeout)
 				defer cancel()
 				runner(ctx, cfg, &report)
-				executed++
+				executed.Add(1)
 				raw, err := json.Marshal(report)
 				if err != nil {
 					t.Fatalf("marshal caseReport: %v", err)
@@ -150,9 +169,6 @@ func TestRuntimeExclusion(t *testing.T) {
 					t.Fatalf("runtime case %s/%s status=%s assertion=%s step=%s detail=%s", deployment.version, name, report.Status, report.Assertion, report.Step, report.Detail)
 				}
 			})
-		}
-		if executed != 13 {
-			t.Fatalf("nats-server %s executed %d cases, want 13", deployment.version, executed)
 		}
 	}
 }

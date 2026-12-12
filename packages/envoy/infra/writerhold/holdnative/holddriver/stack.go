@@ -475,9 +475,9 @@ func (s *stack) startNATSCluster(ctx context.Context) error {
 	if s.opts.topologyKind == "undeclared-route" {
 		needPorts += 3
 	}
-	ports, err := reserveDistinctPorts(needPorts)
+	ports, err := s.cfg.ports.allocate(ctx, needPorts)
 	if err != nil {
-		return fmt.Errorf("reserve loopback ports: %w", err)
+		return fmt.Errorf("allocate fixed loopback NATS ports: %w", err)
 	}
 	routePass, err := randomHex(16)
 	if err != nil {
@@ -1661,25 +1661,6 @@ func (s *stack) populateReportMetadata(ctx context.Context, report *caseReport) 
 	} else if st.ExitCode != 0 {
 		report.HoldStatus = fmt.Sprintf("exit=%d (%s)", st.ExitCode, strings.TrimSpace(st.Stderr))
 	}
-}
-
-func reserveDistinctPorts(n int) ([]int, error) {
-	listeners := make([]net.Listener, 0, n)
-	ports := make([]int, 0, n)
-	defer func() {
-		for _, l := range listeners {
-			_ = l.Close()
-		}
-	}()
-	for range n {
-		l, err := net.Listen("tcp4", "127.0.0.1:0")
-		if err != nil {
-			return nil, err
-		}
-		listeners = append(listeners, l)
-		ports = append(ports, l.Addr().(*net.TCPAddr).Port)
-	}
-	return ports, nil
 }
 
 func randomHex(nBytes int) (string, error) {

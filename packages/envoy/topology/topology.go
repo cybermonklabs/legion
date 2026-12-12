@@ -16,10 +16,11 @@
 // keeps among them, each key's largest record and the records it keeps of each key (Term.History),
 // and keeps 64 MiB where that input ÷ 0.7 is smaller.
 //
-// The package imports the standard library, nats.go and legiontasks, for the task bucket's name,
-// and nothing else of the Envoy module (TestTopologyImportsNoServingPackage). natsgrant builds the
-// topology service's grant from this table and imports internal/bus, and internal/bus takes its
-// store names from here, so an import of either package would make a cycle.
+// The package imports the standard library, nats.go, cievidence for the CI names and legiontasks
+// for the task bucket's name, and nothing else of the Envoy module
+// (TestTopologyImportsNoServingPackage). natsgrant builds the topology service's grant from this
+// table and imports internal/bus, and internal/bus takes its store names from here, so an import
+// of either package would make a cycle.
 package topology
 
 import (
@@ -32,10 +33,13 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/cievidence"
 )
 
-// The names of the stores the table declares, and the metadata keys of the notification stream,
-// each spelled here once: internal/bus, natsgrant and every other package take them from here.
+// The names of the stores the table declares, and the metadata keys of the notification stream.
+// CI's names come from its public contract; internal/bus, natsgrant and every other package
+// take the table's names from here.
 const (
 	// Stream is the notification stream: every notification Envoy stores, the listener's own
 	// kept, resume and takeover lanes, and the reserved store-service records
@@ -63,7 +67,7 @@ const (
 	// by session id (internal/session).
 	KnownSessionBucket = "envoy_known_sessions"
 	// CIStateBucket holds the CI state of each commit of a pull request (internal/cistore).
-	CIStateBucket = "envoy_ci_state"
+	CIStateBucket = cievidence.BucketName
 	// LegionAgentBucket holds the Legion agent registry (internal/legionagents).
 	LegionAgentBucket = "legion_agents"
 	// DPoPProofBucket holds one record per RFC 9449 proof a listener has already spent, keyed by
@@ -86,11 +90,11 @@ const (
 
 	// CIRevisionsStream holds each CI revision until Dispatch's durable, DispatchCIRevisionsDurable,
 	// acknowledges it.
-	CIRevisionsStream = "ENVOY_CI_REVISIONS"
+	CIRevisionsStream = cievidence.RevisionsStream
 	// CIRevisionsSubjectPrefix begins the subject of every revision CIRevisionsStream stores.
-	CIRevisionsSubjectPrefix = "envoy.ci.revisions."
+	CIRevisionsSubjectPrefix = cievidence.RevisionsSubjectPrefix
 	// DispatchCIRevisionsDurable is Dispatch's pull durable on CIRevisionsStream.
-	DispatchCIRevisionsDurable = "dispatch-ci-revisions"
+	DispatchCIRevisionsDurable = cievidence.DispatchDurable
 	// CIEventsStream is the CI events stream: each CI event of a pull request's checks and
 	// workflows, on its subject under CIEventsSubjectPrefix
 	// (notifications.ci.<owner>.<repository>.<kind>), none of which Stream carries. Its row sizes

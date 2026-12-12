@@ -52,7 +52,9 @@ const (
 	// cmd/listener/role_holder.go) and the reapers each ask the session store, whose records
 	// end when the session is gone.
 	KnownSessionBucket = topology.KnownSessionBucket
-	// CIStateBucket holds the CI state of each commit of a pull request (internal/cistore).
+	// CIStateBucket holds the CI state of each commit of a pull request (internal/cistore). Its
+	// name comes through topology from the CI evidence contract (cievidence.BucketName), which
+	// Dispatch's senders of a read request open it by.
 	CIStateBucket = topology.CIStateBucket
 	// LegionAgentBucket holds the Legion agent registry: each Legion session the daemon ran, under
 	// session.<id>, and the same entry under its issue (issue.<ISSUE>.<id>) and its role token

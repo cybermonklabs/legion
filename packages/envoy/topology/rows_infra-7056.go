@@ -5,10 +5,11 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/cievidence"
 )
 
 // ciRevisionsSubjects is the one subject of CIRevisionsStream, and the filter of its durable.
-const ciRevisionsSubjects = CIRevisionsSubjectPrefix + ">"
+const ciRevisionsSubjects = cievidence.RevisionsSubjects
 
 // revisionsMaxBytes is CIRevisionsStream's byte limit, ⌈3,600 × 10 × r × s ÷ 0.7⌉ rounded up to a
 // whole MiB (ciRevisionsSizing): r = 84.73025210084033 writes a second and s =
