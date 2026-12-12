@@ -98,8 +98,8 @@ versions), about 89 MB from the package, under the fault.
 Each primary is a GitHub release asset the fault refuses and the stand-in shortens, so the
 cost is those bytes, less than one of the two Bun tarballs: with them the bytes item is 4
 minutes and the sum 13.
-The limit is 22, which no change raises, so the headroom over the
-sum is nine minutes.
+The limit is 22, which rises only when a change's measured runs need it, so the headroom
+over the sum is nine minutes.
 The action restores no Bazel cache here: the job runs no Bazel build or test, so its step
 passes `restore-cache: "false"`, and .github/workflows/ci-caches.yaml fills none for it.
 

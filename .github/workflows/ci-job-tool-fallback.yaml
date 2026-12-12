@@ -16,7 +16,7 @@ jobs:
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/ci-job-tool-fallback.md#the-jobs-budget-and-the-bound-every-install-step-carries
     # 1 (set-up, both checkouts, a merge group's base step) + 2 + 1 + 1 + 2 + 1 + 4 + 1 = 13 min + 9 = 22 min,
-    # a ceiling no change raises; an install step's 2 x 326 s -> 11 min.
+    # a ceiling that rises only when a change's measured runs need it; an install step's 2 x 326 s -> 11 min.
     timeout-minutes: 22
     env:
       JOB_TIMEOUT_MINUTES: 22 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)

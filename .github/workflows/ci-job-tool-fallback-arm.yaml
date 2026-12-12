@@ -315,9 +315,9 @@ jobs:
 
   # setup-bazel's three arm64 rows (bazelisk-aarch64, bazel-aarch64, bazel-diff-aarch64),
   # proved as the job above proves its other rows: once from their release assets and once more
-  # under the fault, from their ghcr copies. A job of its own because the job above's budget is
-  # 44 of its 45 minutes (no change raises a job's ceiling), and
-  # these six fetches would add 12.4 minutes to it.
+  # under the fault, from their ghcr copies. A job of its own rather than a higher ceiling for
+  # the job above: its budget is 44 of its 45 minutes, and these six fetches would add 12.4
+  # minutes to it, past 45; a job's ceiling rises only when a change's measured runs need it.
   # ci.yaml's call decides whether this file runs, so this job runs where that one does.
   # The budget, added up as the job above adds up its own, from the slowest run that still
   # passes: the checkout and the runner's download of the actions (1); one whole ladder per fetch

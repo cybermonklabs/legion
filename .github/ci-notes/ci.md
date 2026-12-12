@@ -1892,9 +1892,9 @@ carries `!cancelled()`, as tool-fallback does and for the reason
 gives.
 `setup-bazel`'s arm64 rows are proved the same way by a second job of the called file,
 `tool-fallback-arm-bazel`, which reports ci-ok under this job's name. They have a job of their own
-because this job's `timeout-minutes` ceiling is 44 of the 45 minutes it may have (a job's ceiling
-only goes down), and their fetches would add 12.4 minutes; the called file's comment on that job
-adds up its 17.
+rather than a higher ceiling for this one: its `timeout-minutes` ceiling is 44 of the 45 minutes
+it may have, their fetches would add 12.4 minutes and take it past 45, and a job's ceiling rises
+only when a change's measured runs need it. The called file's comment on that job adds up its 17.
 ## Why the tool-fallback-arm job needs no other scope
 
 contents: read is the checkout's; actions: read and checks: write are the ci-ok-report
