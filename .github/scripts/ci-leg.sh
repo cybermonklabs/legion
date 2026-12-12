@@ -51,8 +51,18 @@
 #             where a test of the part inherits DISPATCH_PG_STAT_DATABASE_URL (a bazel query of the
 #             part's env_inherit), a second Postgres on port 5433 that preloads pg_stat_statements,
 #             the container pg-stat-statements, failing the leg unless it answers and holds its two
-#             settings, recorded in leg/pg-stat-statements; and, in a test-x86_64 or test-browser
-#             leg, dispatch-e2e-prepare.sh over the part, which prepares only what the part's
+#             settings, recorded in leg/pg-stat-statements; where a test of the part inherits
+#             ENVOY_SMOKE_IMAGE or ENVOY_SMOKE_HELD_PORT_IMAGE (the same query), the image the
+#             variable names, built as the envoy-smoke job built it: under its tag
+#             (legion-envoy-smoke:<GITHUB_SHA>, legion-envoy-smoke-heldport:<GITHUB_SHA>), by its
+#             `bazel test` of the image target (//packages/envoy:smoke_image, and
+#             //packages/envoy/infra/host/heldportwrapper:heldport_image, which builds on the
+#             listener image, so a test that reads the held-port image has both built), failing
+#             the leg by name when a build fails, and recorded with the tests it is built for in
+#             leg/images, one `<variable>=<tag> <label>...` line each; every later subcommand
+#             exports each variable leg/images records, so the ordinary and daily runs pass it to
+#             the tests that inherit it; and, in a test-x86_64 or test-browser leg,
+#             dispatch-e2e-prepare.sh over the part, which prepares only what the part's
 #             Playwright tests read and uses the node_modules already there.
 #   service   Writes $RUNNER_TEMP/runtime.bazelrc once, after the leg's services started, as
 #             `test:ci --test_env=NAME=value` lines (test:ci, since --config=ci expands .bazelrc's
@@ -99,8 +109,10 @@
 #
 # Every subcommand but evidence validates the manifest first, so each acts on the same validated
 # entry, and none acts on a manifest validate refused; on a validated empty part, prepare,
-# service, ordinary and daily do nothing. Bazel records its client's environment in its build
-# events, so the script unsets the token-request variables before any Bazel command.
+# service, ordinary and daily do nothing. Then each exports the image variables leg/images records
+# (export_images), which a subcommand before prepare finds none of. Bazel records its client's
+# environment in its build events, so the script unsets the token-request variables before any
+# Bazel command.
 #
 # Exit codes: 0 done, 1 a failure (each reason a GitHub error annotation on stderr), 2 a usage
 # error.
@@ -261,14 +273,9 @@ cmd_prepare() {
   fi
   # The tests that inherit DISPATCH_PG_STAT_DATABASE_URL read a second Postgres that preloads
   # pg_stat_statements, which the job's service, held to postgres-service-settings.sh --command,
-  # does not. The workflow sets the variable to this container's port, 5433. The query reads the
-  # variable from each test's env_inherit, so a test that declares it later needs no edit here.
-  local query="$RUNNER_TEMP/ci-leg-pg-stat.query" quoted=() pg_stat
-  for label in "${labels[@]}"; do
-    quoted+=("\"$label\"")
-  done
-  printf 'attr(env_inherit, "\\bDISPATCH_PG_STAT_DATABASE_URL\\b", set(%s))\n' "${quoted[*]}" > "$query"
-  pg_stat=$(bazel query --query_file="$query" --output=label)
+  # does not. The workflow sets the variable to this container's port, 5433.
+  local pg_stat
+  pg_stat=$(inheritors DISPATCH_PG_STAT_DATABASE_URL)
   if [ -n "$pg_stat" ]; then
     echo "ci-leg: $job leg $leg: starting the Postgres that preloads pg_stat_statements, for:"
     sed 's/^/  /' <<<"$pg_stat"
@@ -277,9 +284,64 @@ cmd_prepare() {
     mkdir -p "$legdir"
     printf '%s\n' "$pg_stat" > "$legdir/pg-stat-statements"
   fi
+  # The images the part's tests run, each named by a variable they inherit. The held-port image's
+  # build reads the listener image (its BASE), so a test that reads only the held-port image has
+  # both built.
+  local smoke held_port
+  smoke=$(inheritors ENVOY_SMOKE_IMAGE)
+  held_port=$(inheritors ENVOY_SMOKE_HELD_PORT_IMAGE)
+  if [ -n "$smoke$held_port" ]; then
+    build_image ENVOY_SMOKE_IMAGE "legion-envoy-smoke:$GITHUB_SHA" "$(printf '%s\n' "$smoke" "$held_port" | sed '/^$/d' | sort -u)" \
+      --test_timeout=1200 --test_env=ENVOY_SMOKE_IMAGE //packages/envoy:smoke_image
+  fi
+  if [ -n "$held_port" ]; then
+    build_image ENVOY_SMOKE_HELD_PORT_IMAGE "legion-envoy-smoke-heldport:$GITHUB_SHA" "$held_port" \
+      --test_timeout=900 --test_env=ENVOY_SMOKE_IMAGE --test_env=ENVOY_SMOKE_HELD_PORT_IMAGE \
+      //packages/envoy/infra/host/heldportwrapper:heldport_image
+  fi
   case "$job" in
     test-x86_64 | test-browser) bash "$script_dir/dispatch-e2e-prepare.sh" "$part" ;;
   esac
+}
+
+# inheritors <variable>: the labels of the part whose env_inherit names the variable, one a line.
+# The query reads each test's env_inherit, so a test that declares the variable later needs no
+# edit here.
+inheritors() {
+  local query="$RUNNER_TEMP/ci-leg-inherit.query" quoted=() label
+  for label in "${labels[@]}"; do
+    quoted+=("\"$label\"")
+  done
+  printf 'attr(env_inherit, "\\b%s\\b", set(%s))\n' "$1" "${quoted[*]}" > "$query"
+  bazel query --query_file="$query" --output=label || fail "the query of the part's tests that inherit $1 failed"
+}
+
+# build_image <variable> <tag> <labels, one a line> <bazel test argument>...: builds the image the
+# labels read through the variable, by a run of its image target (the last argument), and fails
+# the leg by name when the build fails. It exports the variable to the builds after it, and records
+# it with the labels in leg/images, from which each later subcommand exports it (export_images).
+build_image() {
+  local variable=$1 tag=$2 readers=$3
+  shift 3
+  local target=${!#} named
+  named=$(paste -sd ' ' - <<<"$readers")
+  echo "ci-leg: $job leg $leg: building the image $variable=$tag ($target), for:"
+  sed 's/^/  /' <<<"$readers"
+  export "$variable=$tag"
+  bazel test --config=ci "$@" ||
+    fail "building the image $variable=$tag ($target) failed, so the tests that read it cannot run: $named"
+  mkdir -p "$legdir"
+  printf '%s=%s %s\n' "$variable" "$tag" "$named" >> "$legdir/images"
+}
+
+# export_images: exports each variable leg/images records, so this subcommand's Bazel commands
+# pass the image prepare built to the tests that inherit its variable.
+export_images() {
+  [ -f "$legdir/images" ] || return 0
+  local assignment
+  while read -r assignment _; do
+    export "${assignment?}"
+  done < "$legdir/images"
 }
 
 # start_pg_stat: the second Postgres on port 5433, from the pgvector-textsearch row of
@@ -478,6 +540,7 @@ cmd_verdict() {
 }
 
 validate_selection
+export_images
 case "$command" in
   validate) cmd_validate ;;
   verdict) cmd_verdict ;;

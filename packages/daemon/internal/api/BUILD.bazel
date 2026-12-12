@@ -455,6 +455,10 @@ go_test_part(
         ]),
     ],
     deadline = 60,
+    # Its two tests read neither variable api_test inherits: no Go file of the repository reads
+    # LEGION_E2E_PG_DSN, and only classify's fuzz tests read LEGION_RUN_FUZZ_ITERS. So its cache
+    # key does not change when either variable does from one event to the next.
+    env_inherit = [],
     # Its two tests read the contract entries and fixture files and open no database, so it takes
     # none of api_test's tags, and a pass of it may be reused.
     tags = ["x86_64"],
@@ -473,6 +477,10 @@ go_test_part(
     ],
     data = ["//:tree"],
     deadline = 900,
+    # Its test reads neither variable api_test inherits: no Go file of the repository reads
+    # LEGION_E2E_PG_DSN, and only classify's fuzz tests read LEGION_RUN_FUZZ_ITERS. So its cache
+    # key does not change when either variable does from one event to the next.
+    env_inherit = [],
     # Its test runs the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",

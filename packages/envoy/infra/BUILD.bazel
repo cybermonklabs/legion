@@ -134,8 +134,8 @@ step_test(
     data = [
         "check-plugin-schema.sh",
         ":plugin_go_srcs",
-        "//:go_work",
         "//.github/scripts:repo-paths.sh",
+        "//:go_work",
     ],
     directory = "packages/envoy/infra",
     tags = [

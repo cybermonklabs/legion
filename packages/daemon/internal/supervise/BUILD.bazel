@@ -274,6 +274,11 @@ go_test_part(
         anchored(TABLE_PINS),
     ],
     deadline = 900,
+    # Its two tests read the table alone, neither variable supervise_test inherits: no Go file of
+    # the repository reads LEGION_E2E_PG_DSN, and only classify's fuzz tests read
+    # LEGION_RUN_FUZZ_ITERS. So its cache key does not change when either variable does from one
+    # event to the next.
+    env_inherit = [],
     # Its own tags, not supervise_test's: the arm64 text-checks job runs it, so no x86_64.
     tags = [
         "no-sandbox",

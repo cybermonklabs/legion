@@ -383,8 +383,8 @@ step_test(
         "packages/envoy/scripts/e2e-local-bazel.sh",
     ],
     data = [
-        "e2e-local-bazel.sh",
         "e2e-local.sh",
+        "e2e-local-bazel.sh",
         ":files_fixtures_github_any",
         "//:bun_install_inputs",
         "//:go_work",

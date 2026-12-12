@@ -23,7 +23,10 @@
 #   - prepare's publication of @bun_checkout; its `go mod download` in tools for a part under
 #     //tools and for no other; its second Postgres, started where a test of the part inherits
 #     DISPATCH_PG_STAT_DATABASE_URL and not otherwise, refused when a setting is not the one asked
-#     for, and added to the service step's services; and the usage errors.
+#     for, and added to the service step's services; its smoke images, built where a test of the
+#     part inherits ENVOY_SMOKE_IMAGE or ENVOY_SMOKE_HELD_PORT_IMAGE and not otherwise, the
+#     held-port image on the listener image, a failed build refused by name, and each variable
+#     passed to the ordinary run; and the usage errors.
 #
 # Bazel, Docker, Git and Go are stand-ins, written below, on PATH ahead of everything else; jq,
 # sha256sum and the rest are the machine's. The checkout the script runs in is written here under
@@ -90,11 +93,12 @@ cat > "$work/verdicts/$flaky_uuid.json" <<'JSON'
 JSON
 
 # The stand-in Bazel. It logs each call's arguments to $STUB_LOG, one line each, and after a test
-# command the fuzz and property variables, LEGION_BASE_SHA and GITHUB_EVENT_NAME of its environment,
-# and answers:
+# command the fuzz and property variables, LEGION_BASE_SHA and GITHUB_EVENT_NAME of its environment
+# on one line, and its two image variables on the next, and answers:
 #   test  copies $STUB_ORDINARY_BEP or $STUB_FRESH_BEP, chosen by the directory of
 #         --build_event_json_file, to that file when set, and exits $STUB_ORDINARY_EXIT or
-#         $STUB_FRESH_EXIT (0 by default);
+#         $STUB_FRESH_EXIT (0 by default); with no BEP file, an image build of prepare's, it exits
+#         1 when its target is $STUB_FAILING_BUILD and 0 otherwise;
 #   run //tools/bazelci/cmd/runtime-inputs -- services ... --bazelrc PATH
 #         writes the two service identities to PATH as runtime-inputs does;
 #   run //bazel/tools:publish_bun_checkout   prints that it published;
@@ -104,8 +108,9 @@ JSON
 #   run //tools/bazelci/cmd/bazel-cache -- daily ...
 #         prints `same <label>` for each --target and exits $STUB_DAILY_EXIT (0 by default);
 #   query --query_file=FILE
-#         logs the query and prints each label of $STUB_PG_STAT_TESTS, the tests that inherit
-#         DISPATCH_PG_STAT_DATABASE_URL, that the query's set names.
+#         logs the query and prints, of the `<variable> <label>` lines of $STUB_INHERITS (the
+#         tests that inherit each variable), each label of the variable the query asks about
+#         that the query's set names.
 cat > "$work/bin/bazel" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -122,10 +127,19 @@ case "$command" in
     printf 'env LEGION_RUN_FUZZ_ITERS=%s LEGION_KEPT_PROPERTY_RUNS=%s LEGION_BASE_SHA=%s GITHUB_EVENT_NAME=%s\n' \
       "${LEGION_RUN_FUZZ_ITERS-unset}" "${LEGION_KEPT_PROPERTY_RUNS-unset}" "${LEGION_BASE_SHA-unset}" \
       "${GITHUB_EVENT_NAME-unset}" >> "$STUB_LOG"
+    printf 'images ENVOY_SMOKE_IMAGE=%s ENVOY_SMOKE_HELD_PORT_IMAGE=%s\n' \
+      "${ENVOY_SMOKE_IMAGE-unset}" "${ENVOY_SMOKE_HELD_PORT_IMAGE-unset}" >> "$STUB_LOG"
     case "$bep" in
       */ordinary/bep.json) source=${STUB_ORDINARY_BEP:-} status=${STUB_ORDINARY_EXIT:-0} ;;
       */fresh/bep.json) source=${STUB_FRESH_BEP:-} status=${STUB_FRESH_EXIT:-0} ;;
-      *) echo "stand-in bazel: a test with no leg BEP file" >&2; exit 2 ;;
+      '')
+        if [ "${!#}" = "${STUB_FAILING_BUILD:-}" ]; then
+          echo "stand-in bazel: the build of ${!#} failed" >&2
+          exit 1
+        fi
+        exit 0
+        ;;
+      *) echo "stand-in bazel: a test whose BEP file is no leg's" >&2; exit 2 ;;
     esac
     [ -z "$source" ] || cp "$source" "$bep"
     exit "$status"
@@ -174,10 +188,13 @@ case "$command" in
     for argument in "$@"; do
       case "$argument" in --query_file=*) file=${argument#*=} ;; esac
     done
-    printf 'query %s\n' "$(< "$file")" >> "$STUB_LOG"
-    for label in ${STUB_PG_STAT_TESTS:-}; do
-      if grep -qF "\"$label\"" "$file"; then echo "$label"; fi
-    done
+    query=$(< "$file")
+    printf 'query %s\n' "$query" >> "$STUB_LOG"
+    while read -r variable label; do
+      case "$query" in
+        *"\\b$variable\\b"*) if grep -qF "\"$label\"" <<<"$query"; then echo "$label"; fi ;;
+      esac
+    done <<<"${STUB_INHERITS:-}"
     ;;
   *) echo "stand-in bazel: no answer for $command" >&2; exit 2 ;;
 esac
@@ -226,7 +243,7 @@ new_case() {
   temp=$(mktemp -d "$work/temp.XXXXXX")
   mkdir -p "$temp/ci-targets/parts"
   unset STUB_ORDINARY_BEP STUB_FRESH_BEP STUB_ORDINARY_EXIT STUB_FRESH_EXIT STUB_DAILY_EXIT \
-    STUB_PG_STAT_TESTS STUB_PRELOAD STUB_GIT_FETCH_EXIT CI_LEG_FRESH CI_LEG_SERVICES_JSON \
+    STUB_INHERITS STUB_FAILING_BUILD STUB_PRELOAD STUB_GIT_FETCH_EXIT CI_LEG_FRESH CI_LEG_SERVICES_JSON \
     LEGION_RUN_FUZZ_ITERS LEGION_KEPT_PROPERTY_RUNS
   event=pull_request
   ref=refs/pull/7/merge
@@ -248,15 +265,17 @@ select_leg() {
   printf '%s\n' "$base_sha" > "$temp/ci-targets/base.txt"
 }
 
-# leg <argument>...: runs ci-leg.sh as run 4711 attempt 2 of $head_sha, with the stand-ins; stdout
-# in $out, stderr in $err, exit status in $status, and the calls so far of Bazel in $calls, of
-# Docker in $docker_calls, of Git in $git_calls and of Go in $go_calls.
+# leg <argument>...: runs ci-leg.sh as run 4711 attempt 2 of $head_sha, with the stand-ins and
+# neither image variable but what the script exports; stdout in $out, stderr in $err, exit status
+# in $status, and the calls so far of Bazel in $calls, of Docker in $docker_calls, of Git in
+# $git_calls and of Go in $go_calls.
 leg() {
   status=0
-  out=$(env RUNNER_TEMP="$temp" GITHUB_RUN_ID=4711 GITHUB_RUN_ATTEMPT=2 GITHUB_SHA="$head_sha" \
-    GITHUB_EVENT_NAME="$event" GITHUB_REF="$ref" PATH="$work/bin:$PATH" STUB_LOG="$temp/bazel.log" \
-    STUB_DOCKER_LOG="$temp/docker.log" STUB_GIT_LOG="$temp/git.log" STUB_GO_LOG="$temp/go.log" \
-    STUB_FIRST_PARENT="$first_parent" STUB_VERDICTS="$work/verdicts" STUB_READER="$reader" \
+  out=$(env -u ENVOY_SMOKE_IMAGE -u ENVOY_SMOKE_HELD_PORT_IMAGE RUNNER_TEMP="$temp" GITHUB_RUN_ID=4711 \
+    GITHUB_RUN_ATTEMPT=2 GITHUB_SHA="$head_sha" GITHUB_EVENT_NAME="$event" GITHUB_REF="$ref" \
+    PATH="$work/bin:$PATH" STUB_LOG="$temp/bazel.log" STUB_DOCKER_LOG="$temp/docker.log" \
+    STUB_GIT_LOG="$temp/git.log" STUB_GO_LOG="$temp/go.log" STUB_FIRST_PARENT="$first_parent" \
+    STUB_VERDICTS="$work/verdicts" STUB_READER="$reader" \
     bash "$root/.github/scripts/ci-leg.sh" "$@" 2> "$work/err") || status=$?
   err=$(< "$work/err")
   calls=$(cat "$temp/bazel.log" 2> /dev/null || true)
@@ -632,18 +651,31 @@ check "the fresh run and the comparator ran" \
 # ------------------------------------------------------------------------- prepare and usage
 
 pg_stat_test=//packages/envoy/internal/dispatch/api:api_pg_stat_test
+smoke_test=//packages/envoy/internal/smoke:smoke_test
+held_port_test=//packages/envoy/infra/host:host_pulumilive_test
+smoke_tag=legion-envoy-smoke:$head_sha
+held_port_tag=legion-envoy-smoke-heldport:$head_sha
+# inherits_all: STUB_INHERITS's line for each of the three variables prepare asks about.
+inherits_all="DISPATCH_PG_STAT_DATABASE_URL $pg_stat_test
+ENVOY_SMOKE_IMAGE $smoke_test
+ENVOY_SMOKE_HELD_PORT_IMAGE $held_port_test"
 
-new_case "prepare publishes @bun_checkout, and starts no second Postgres for a part whose tests do not inherit DISPATCH_PG_STAT_DATABASE_URL"
+new_case "prepare publishes @bun_checkout, and starts no second Postgres and builds no image for a part none of whose tests inherits their variables"
 select_leg test-arm64 1 '["//:pass_test", "//:reports_test"]' '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
-export STUB_PG_STAT_TESTS=$pg_stat_test
+export STUB_INHERITS=$inherits_all
 leg prepare test-arm64 1
 check "exits 0" "$(is "$status" 0)"
-check "publishes through Bazel, then asks which of the part's tests inherit the variable, and runs no other Bazel command" \
+check "publishes through Bazel, then asks which of the part's tests inherit each variable, and runs no other Bazel command" \
   "$(is "$calls" "run --config=ci //bazel/tools:publish_bun_checkout
-query --query_file=$temp/ci-leg-pg-stat.query --output=label
-query attr(env_inherit, \"\\bDISPATCH_PG_STAT_DATABASE_URL\\b\", set(\"//:pass_test\" \"//:reports_test\"))")"
+query --query_file=$temp/ci-leg-inherit.query --output=label
+query attr(env_inherit, \"\\bDISPATCH_PG_STAT_DATABASE_URL\\b\", set(\"//:pass_test\" \"//:reports_test\"))
+query --query_file=$temp/ci-leg-inherit.query --output=label
+query attr(env_inherit, \"\\bENVOY_SMOKE_IMAGE\\b\", set(\"//:pass_test\" \"//:reports_test\"))
+query --query_file=$temp/ci-leg-inherit.query --output=label
+query attr(env_inherit, \"\\bENVOY_SMOKE_HELD_PORT_IMAGE\\b\", set(\"//:pass_test\" \"//:reports_test\"))")"
 check "runs no Docker command" "$(is "$docker_calls" "")"
 check "records no second Postgres" "$(is "$(test -e "$temp/leg/pg-stat-statements" && echo yes || echo no)" no)"
+check "records no image" "$(is "$(test -e "$temp/leg/images" && echo yes || echo no)" no)"
 check "downloads no Go module for a part with no label under //tools" "$(is "$go_calls" "")"
 
 new_case "prepare downloads the workspace's Go modules in tools for a part with a label under //tools"
@@ -662,7 +694,7 @@ check "a package whose name only starts with tools, or holds tools deeper, does 
 
 new_case "prepare starts the second Postgres where a test of the part inherits DISPATCH_PG_STAT_DATABASE_URL, and the service step identifies it"
 select_leg test-arm64 1 "[\"//:pass_test\", \"$pg_stat_test\"]" '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
-export STUB_PG_STAT_TESTS=$pg_stat_test CI_LEG_SERVICES_JSON='{"postgres":{"id":"c0ffee"}}'
+export STUB_INHERITS=$inherits_all CI_LEG_SERVICES_JSON='{"postgres":{"id":"c0ffee"}}'
 leg prepare test-arm64 1
 check "exits 0" "$(is "$status" 0)"
 check "says which test it starts it for" "$(has "$out" "  $pg_stat_test")"
@@ -679,11 +711,69 @@ check "the service step adds the container to the job's services" \
 
 new_case "prepare fails the leg when the second Postgres does not hold a setting asked for"
 select_leg test-arm64 1 "[\"$pg_stat_test\"]" '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
-export STUB_PG_STAT_TESTS=$pg_stat_test STUB_PRELOAD=pg_stat_statements
+export STUB_INHERITS=$inherits_all STUB_PRELOAD=pg_stat_statements
 leg prepare test-arm64 1
 check "exits 1" "$(is "$status" 1)"
 check "names the setting" "$(contains "$err" "the Postgres on port 5433 preloads \"pg_stat_statements\", not pg_stat_statements,pg_textsearch")"
 check "records no second Postgres" "$(is "$(test -e "$temp/leg/pg-stat-statements" && echo yes || echo no)" no)"
+
+# The image cases run in a test-arm64 leg: prepare decides from the part alone, whatever the job,
+# and a test-x86_64 leg's prepare also runs dispatch-e2e-prepare.sh, which this harness has not.
+new_case "prepare builds the listener image where a test of the part inherits ENVOY_SMOKE_IMAGE, and the ordinary run passes it"
+select_leg test-arm64 1 "[\"//:pass_test\", \"$smoke_test\"]" '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
+export STUB_INHERITS=$inherits_all
+leg prepare test-arm64 1
+check "exits 0" "$(is "$status" 0)"
+check "says which test it builds it for" "$(has "$out" "  $smoke_test")"
+check "builds it by the envoy-smoke job's command, and no held-port image" \
+  "$(is "$(grep '^test ' <<<"$calls")" "test --config=ci --test_timeout=1200 --test_env=ENVOY_SMOKE_IMAGE //packages/envoy:smoke_image")"
+check "the build's environment holds the tag" "$(has "$calls" "images ENVOY_SMOKE_IMAGE=$smoke_tag ENVOY_SMOKE_HELD_PORT_IMAGE=unset")"
+check "runs no Docker command itself" "$(is "$docker_calls" "")"
+check "records the variable, its tag and the test" "$(is "$(cat "$temp/leg/images")" "ENVOY_SMOKE_IMAGE=$smoke_tag $smoke_test")"
+leg service test-arm64 1
+rm -f "$temp/bazel.log"
+export STUB_ORDINARY_BEP="$shapes/cold/bep.json"
+leg ordinary test-arm64 1
+check "the ordinary run exits 0" "$(is "$status" 0)"
+check "the ordinary run's environment holds the tag" \
+  "$(is "$(grep '^images ' <<<"$calls")" "images ENVOY_SMOKE_IMAGE=$smoke_tag ENVOY_SMOKE_HELD_PORT_IMAGE=unset")"
+
+new_case "prepare builds the held-port image on the listener image where a test inherits ENVOY_SMOKE_HELD_PORT_IMAGE"
+select_leg test-arm64 1 "[\"$held_port_test\"]" '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
+export STUB_INHERITS=$inherits_all
+leg prepare test-arm64 1
+check "exits 0" "$(is "$status" 0)"
+check "builds the listener image, then the held-port image, each by the envoy-smoke job's command" \
+  "$(is "$(grep '^test ' <<<"$calls")" "test --config=ci --test_timeout=1200 --test_env=ENVOY_SMOKE_IMAGE //packages/envoy:smoke_image
+test --config=ci --test_timeout=900 --test_env=ENVOY_SMOKE_IMAGE --test_env=ENVOY_SMOKE_HELD_PORT_IMAGE //packages/envoy/infra/host/heldportwrapper:heldport_image")"
+check "the held-port build's environment holds both tags" \
+  "$(is "$(grep '^images ' <<<"$calls")" "images ENVOY_SMOKE_IMAGE=$smoke_tag ENVOY_SMOKE_HELD_PORT_IMAGE=unset
+images ENVOY_SMOKE_IMAGE=$smoke_tag ENVOY_SMOKE_HELD_PORT_IMAGE=$held_port_tag")"
+check "records both, each for the test that reads the held-port image" "$(is "$(cat "$temp/leg/images")" "ENVOY_SMOKE_IMAGE=$smoke_tag $held_port_test
+ENVOY_SMOKE_HELD_PORT_IMAGE=$held_port_tag $held_port_test")"
+leg service test-arm64 1
+rm -f "$temp/bazel.log"
+export STUB_ORDINARY_BEP="$shapes/cold/bep.json"
+leg ordinary test-arm64 1
+check "the ordinary run's environment holds both tags" \
+  "$(is "$(grep '^images ' <<<"$calls")" "images ENVOY_SMOKE_IMAGE=$smoke_tag ENVOY_SMOKE_HELD_PORT_IMAGE=$held_port_tag")"
+
+new_case "a failed image build fails the leg by name"
+select_leg test-arm64 1 "[\"$held_port_test\"]" '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
+export STUB_INHERITS=$inherits_all STUB_FAILING_BUILD=//packages/envoy:smoke_image
+leg prepare test-arm64 1
+check "a failed listener image exits 1" "$(is "$status" 1)"
+check "names the image, its target and the test that reads it" \
+  "$(contains "$err" "building the image ENVOY_SMOKE_IMAGE=$smoke_tag (//packages/envoy:smoke_image) failed, so the tests that read it cannot run: $held_port_test")"
+check "builds no held-port image on it" "$(is "$(count "$calls" "heldport_image")" 0)"
+check "records no image" "$(is "$(test -e "$temp/leg/images" && echo yes || echo no)" no)"
+rm -f "$temp/bazel.log"
+export STUB_FAILING_BUILD=//packages/envoy/infra/host/heldportwrapper:heldport_image
+leg prepare test-arm64 1
+check "a failed held-port image exits 1" "$(is "$status" 1)"
+check "names it" \
+  "$(contains "$err" "building the image ENVOY_SMOKE_HELD_PORT_IMAGE=$held_port_tag (//packages/envoy/infra/host/heldportwrapper:heldport_image) failed")"
+check "records only the listener image" "$(is "$(cat "$temp/leg/images")" "ENVOY_SMOKE_IMAGE=$smoke_tag $held_port_test")"
 
 new_case "a job, leg or argument count it does not know is a usage error"
 select_leg test-arm64 1 '[]'
