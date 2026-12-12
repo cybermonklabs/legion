@@ -55,6 +55,7 @@ func isolationGrants(t *testing.T) map[string]natsgrant.Permissions {
 		"Operator/released":   natsgrant.Operator(natsgrant.OperatorPhaseReleased),
 		"Operator/prepare":    natsgrant.Operator(natsgrant.OperatorPhasePrepare),
 		"Operator/held":       natsgrant.Operator(natsgrant.OperatorPhaseHeld),
+		"Topology":            natsgrant.Topology(),
 	}
 	dir := filepath.Join("..", "..", "natsgrant")
 	entries, err := os.ReadDir(dir)
@@ -217,7 +218,8 @@ func TestCIRevisionsReaderIsolationIncludesAccountImports(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			prefix := map[string]string{"JSRead": natsgrant.JSReadInbox, "Measure": natsgrant.MeasureInbox,
 				"Operator/held": natsgrant.OperatorInbox, "Operator/prepare": natsgrant.OperatorInbox,
-				"Operator/released": natsgrant.OperatorInbox, "StepDown": natsgrant.StepDownInbox}[name]
+				"Operator/released": natsgrant.OperatorInbox, "StepDown": natsgrant.StepDownInbox,
+				"Topology": natsgrant.TopologyInbox}[name]
 			conn := isolationConnect(t, uri, seeds[name], prefix)
 			isolationRefused(t, conn, true, cievidence.RevisionsSubjects)
 			isolationRefused(t, conn, true, subject)
@@ -228,6 +230,12 @@ func TestCIRevisionsReaderIsolationIncludesAccountImports(t *testing.T) {
 				"DIRECT.GET." + stream, "DIRECT.GET." + stream + "." + subject,
 				"STREAM.SNAPSHOT." + stream, "STREAM.CREATE." + stream, "STREAM.UPDATE." + stream,
 			} {
+				// The provisioning Job's identity creates and updates the stream it declares, a
+				// management operation of its own (natsgrant.Topology), and is refused every other
+				// route here, a consumer create of any durable but Dispatch's among them.
+				if name == "Topology" && (api == "STREAM.CREATE."+stream || api == "STREAM.UPDATE."+stream) {
+					continue
+				}
 				isolationRefused(t, conn, false, "$JS.API."+api)
 			}
 			if name == "JSRead" || name == "Measure" {
@@ -239,6 +247,20 @@ func TestCIRevisionsReaderIsolationIncludesAccountImports(t *testing.T) {
 				consumer, err := monitor.Consumer(ctx, stream, "test-reader")
 				require.NoError(t, err, "monitoring keeps consumer info")
 				require.Equal(t, "test-reader", consumer.CachedInfo().Name)
+			}
+			if name == "Topology" {
+				// It keeps its declared operations: the stream's info and the create and info of
+				// Dispatch's durable, by its exact name.
+				provisioning, err := jetstream.New(conn, testnats.RequestTimeout(t))
+				require.NoError(t, err)
+				declared, err := provisioning.Stream(ctx, stream)
+				require.NoError(t, err, "the provisioning identity keeps the stream's info")
+				durable, err := declared.CreateOrUpdateConsumer(ctx, jetstream.ConsumerConfig{
+					Durable: cievidence.DispatchDurable, AckPolicy: jetstream.AckExplicitPolicy})
+				require.NoError(t, err, "the provisioning identity creates Dispatch's durable")
+				require.Equal(t, cievidence.DispatchDurable, durable.CachedInfo().Name)
+				_, err = declared.Consumer(ctx, cievidence.DispatchDurable)
+				require.NoError(t, err, "the provisioning identity keeps the info of Dispatch's durable")
 			}
 		})
 	}

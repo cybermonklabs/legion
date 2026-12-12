@@ -114,9 +114,9 @@ const revisionsReader = "reader"
 
 // revisionsServices are the grant functions that may hold a payload route of the revisions stream:
 // Dispatch's, its application reader's, and the root's management and recovery identities, the
-// operator's (Operator) and the leader step-down service's (StepDown), each with its own
-// operations alone. No other grant may hold one.
-var revisionsServices = []string{"Dispatch", "Operator", "StepDown"}
+// operator's (Operator), the leader step-down service's (StepDown) and the provisioning Job's
+// (Topology), each with its own operations alone. No other grant may hold one.
+var revisionsServices = []string{"Dispatch", "Operator", "StepDown", "Topology"}
 
 // revisionsReaders are the routes of revisionsRoutes each grant holds, keyed by grantTable's call
 // or, for a grant whose rows differ only in their machine id, by its function's name. A grant with
@@ -124,9 +124,14 @@ var revisionsServices = []string{"Dispatch", "Operator", "StepDown"}
 // JetStream reader (JSRead), hold every metadata route and no payload one. The held operator holds
 // the account's stream names and list, the stream's consumer list, and the stream's and its
 // consumers' delete, which its census of undeclared streams and consumers sends; its other phases
-// and the leader step-down service hold none. Dispatch holds none at this head: the change that
-// gives Dispatch its durable on the stream (cievidence.DispatchDurable) writes that durable's
-// routes in this row.
+// and the leader step-down service hold none. The provisioning Job's identity (Topology) holds the
+// stream's info, create and update, and the info and create of the one durable the topology
+// declares on it, Dispatch's (topology.DispatchCIRevisionsDurable): the stream's create and update
+// and that durable's create are payload routes, since a configuration of the caller's choosing can
+// republish or deliver every revision, which Topology's comment in natsgrant.go names and which only
+// that Job's service account holds. Dispatch holds none at this head: the change that gives
+// Dispatch its durable on the stream (cievidence.DispatchDurable) writes that durable's routes in
+// this row.
 var revisionsReaders = map[string][]string{
 	"Dispatch":           nil,
 	"Operator(released)": nil,
@@ -135,6 +140,7 @@ var revisionsReaders = map[string][]string{
 	"StepDown()":         nil,
 	"Measure()":          {"stream info", "consumer info", "consumer names", "consumer list", "stream names", "stream list"},
 	"JSRead()":           {"stream info", "consumer info", "consumer names", "consumer list", "stream names", "stream list"},
+	"Topology()":         {"stream info", "stream create", "stream update", "consumer info", "named consumer create"},
 }
 
 // revisionsReach is the entry of grant that reaches route, or "" for none: an allow entry of
@@ -210,7 +216,9 @@ func TestOnlyTheWebhookListenerPublishesTheCIRevisions(t *testing.T) {
 
 // Every grant is inventoried from source and checked against the exact named-route matrix.
 // Ordinary grants hold no payload route. Measure and JSRead keep metadata reads; the held
-// Operator keeps only its existing management operations. Dispatch has no reader grant yet.
+// Operator keeps only its existing management operations, and the provisioning Job's identity
+// (Topology) only the stream's and Dispatch's durable's declared ones. Dispatch has no reader
+// grant yet.
 // Removing an expected management operation also fails the matrix.
 //
 // The controls check broad API permissions, queue subscriptions and denies. The companion
