@@ -2687,11 +2687,11 @@ type ClaimReady struct {
 func (f ClaimReady) namedIssue() (string, bool) { return f.Issue, true }
 
 // TaskConfirmed is a role's agent taking the work the daemon gave it: a turn of its pending
-// delivery started (supervise's confirmCarrying). The workflow changes nothing on it; admission's
-// pass rule (admit.Admission.Apply) runs the pass on it whatever it wrote, since it stands for the
-// confirmation the supervisor wrote outside the fact, so a root whose wait was held because its
-// architect had not yet taken its task is decided here rather than at the next tick (workflow's
-// ReconcileAwaiting).
+// delivery started (supervise's confirmCarrying). The workflow changes nothing on it; admission
+// owes a pass on it whatever it wrote (admit.Admission.applyFact), since it stands for the
+// confirmation the supervisor wrote outside the fact. So a root whose wait was held because its
+// architect had not yet taken its task is decided at the owed pass (OwedPass, within one rest)
+// rather than at the next tick (workflow's ReconcileAwaiting).
 type TaskConfirmed struct {
 	Issue      string
 	Role       claim.Role
