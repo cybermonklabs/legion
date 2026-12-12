@@ -391,6 +391,8 @@ harness_test(
     name = "model_runtime_test",
     src = "model-runtime.test.sh",
     data = [
+        "ci_ok_classes.py",
+        "ci_router_outputs.py",
         "model-jobs.py",
         "model_job_records.py",
         "model-outcomes.sh",
@@ -1402,6 +1404,8 @@ exports_files(
 filegroup(
     name = "model_native_runtime",
     srcs = [
+        "ci_ok_classes.py",
+        "ci_router_outputs.py",
         "model-deep-storage.json",
         "model-jobs.py",
         "model-process.py",

@@ -249,8 +249,10 @@ def affected_code_problems(job, steps):
 
 def placement(model):
     """Each registration the native model lacks, as a line naming it: its directory, its README,
-    its affected-code declaration, each bound, each property step and each planted fault, and the
-    census of its steps against .dispatch/spec. An empty list places the model."""
+    its affected-code declaration, its caller parts, each bound, each property step and each planted
+    fault, and the census of its steps against .dispatch/spec. An empty list places the model."""
+    from ci_router_outputs import Evaluator, Refused, known, resolved_matrix
+
     problems = []
     directory = ROOT / "tests" / "models" / model
     prefix = "tests/models/" + model + "/"
@@ -267,6 +269,27 @@ def placement(model):
             continue
         steps = [step for step in entry["steps"] if step.get("env", {}).get("MODEL_ROW") in rows]
         fast = entry.get("depth") == "ci"
+        where = CALLER + " job " + job
+        try:
+            matrix = ((caller.get(job) or {}).get("strategy") or {}).get("matrix", {})
+            caller_rows, _ = resolved_matrix(matrix, Evaluator({"inputs": {"models": model}}))
+            known(caller_rows)
+            caller_parts = set()
+            for row in caller_rows:
+                if row.get("model") == model:
+                    part = row.get("part")
+                    if not isinstance(part, str) or not part:
+                        raise Refused("a caller row for model " + model + " has no part")
+                    caller_parts.add(part)
+        except Refused as failure:
+            problems.append(where + " cannot resolve caller parts: " + str(failure))
+        else:
+            hosted_parts = {row["part"] for row in rows.values() if fast or row.get("route") == "github"}
+            for part in sorted(hosted_parts - caller_parts):
+                problems.append(where + " has no caller leg for native part " + part)
+            for part in sorted(caller_parts - hosted_parts):
+                problems.append(where + " caller part " + part + " has no hosted native declaration for model "
+                                + model + " in " + WORKFLOW)
         if fast:
             # A fast row is a leg of the caller's job of the same id, which holds its bound and the
             # Bazel unit by which a change to the code the model covers selects the job.

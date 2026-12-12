@@ -35,6 +35,7 @@ The verdict replay's 29 modules live in separate sibling `.qnt` files beside the
 `modelScenarioFiles` routes the 27 scripts, the conflict-only sample and the saved race's start control without changing their bodies, imports, options or reach requirements.
 The placement leg runs `model-jobs.py placement --model merge-window` over the native steps, caller workflow, Bazel inputs and spec declarations.
 It refuses a missing model directory or model file, README, affected-code Bazel target, bound, property step or planted fault step, and a step or check without its census partner.
+Fast caller parts and GitHub-routed deep caller parts must match their native declarations for the same model and job.
 It reads `job_steps_test.data` from `.github/ci/jobs/BUILD.bazel`, rather than accepting an unrelated code label in the caller.
 The inputs must hold each Go comparison's tree and each code path that a registered fault changes.
 No fast passing time is claimed here.
@@ -730,7 +731,8 @@ A completed sample that finds no trace shows nothing about whether one exists, a
 ## Commands and observation causes
 
 Run these commands from the repository root with the step environment from the workflow.
-Use an isolated checkout for patches. A fault requires all its named baselines from the same row and run.
+Use an isolated checkout for patches.
+A fault requires all its named baselines from the same row and run.
 
 ### check-merge-window-ci-stale-becomes-current-id6a8ac7d1-stale-becomes-current
 

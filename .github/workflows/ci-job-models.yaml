@@ -460,6 +460,12 @@ jobs:
           service:
             postgres: false
           model: merge-window
+        - part: merge-window-ci-cap-applicability-at-ci-id957d10ab
+          go: false
+          java: false
+          service:
+            postgres: false
+          model: merge-window
         - part: merge-window-ci-cap-by-rank-at-ci-idbc22f755
           go: false
           java: false
@@ -778,6 +784,8 @@ jobs:
           {"part":"merge-window-deep-no-race-in-one-transition-id8923e440","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"service":{"postgres":false}},
           {"part":"merge-window-deep-cap-respected-idb35c85ad","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"service":{"postgres":false}},
           {"part":"merge-window-deep-cap-respected-fault-no-cap-id48e263ac","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"service":{"postgres":false}},
+          {"part":"merge-window-deep-cap-applicability-id43f893a1","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"service":{"postgres":false}},
+          {"part":"merge-window-deep-cap-applicability-fault-cap-while-optional-id8ab027cf","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"service":{"postgres":false}},
           {"part":"merge-window-deep-cap-by-rank-ide3a61923","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"service":{"postgres":false}},
           {"part":"merge-window-deep-cap-by-rank-fault-cap-lowest-first-id1894665d","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"service":{"postgres":false}},
           {"part":"merge-window-deep-give-way-only-past-read-gap-idaea72cb2","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"service":{"postgres":false}},

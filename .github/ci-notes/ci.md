@@ -3791,14 +3791,13 @@ checkout, the restores of the corpus and the elan home, and the Go builds.
 
 ## What model-merge-window runs
 
-The one `model-merge-window` caller of ci-job-models.yaml runs 43 independent matrix legs, one for
-each fast part of .github/ci/model-checks.yaml.
+The one `model-merge-window` caller of ci-job-models.yaml runs one independent matrix leg for each fast part of .github/ci/model-checks.yaml.
 The job's `name:` is `model-merge-window (${{ matrix.part }})`, so each leg's check run is
 `model-merge-window / model-merge-window (<part>)`, its part alone, and its checks' test.job is
 `model-merge-window / model-merge-window`.
 Each leg has a five-minute job deadline, including setup, cache restore and compilation.
 The legs retain the fixed seed 6540, 2,000 samples, 15 simulator steps, all witnesses,
-all 23 fast model-fault registrations, seven Go comparisons and twelve registered Go faults.
+all fast model-fault registrations, seven Go comparisons and all registered Go faults.
 No fast passing measurement is claimed.
 
 Each leg runs its part's steps through .github/scripts/model-jobs.py, the native step executor.
@@ -3871,23 +3870,13 @@ committed seeds of testdata/fuzz/FuzzAirlock and the corpus that part keeps, and
 
 ## What formal-models-deep runs
 
-formal-models-deep runs every model's deep parts, each a leg of the matrix of the job of the same
-id in .github/workflows/ci-job-models.yaml. The legs are the fixture's `fixture-simulate` and
-`fixture-tlc` (tests/models/fixture/README.md), the airlock's `airlock-fuzz`
-(packages/envoy/internal/cipher/proxyrules/lean/README.md), and the merge-window model's 46 hosted
-deep parts, the `route: github` rows of .github/ci/model-checks.yaml
-(tests/models/merge-window/native-checks.md). Each model's README names its parts and gives each
-check step's commands line for line, at the deep bounds. The job carries no `name:`, so a fixture
-or airlock leg's check run is `formal-models-deep / formal-models-deep (<part>)`, and a merge-window
-leg's names its part and the matrix values that the row adds beside it. ci.yaml runs it on the
-daily schedule, on main's tip (#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip), and on
-a deep dispatch of a branch, where `formal-models-models` names the models whose parts run
-(#a-dispatch-can-run-the-formal-models-at-deep-depth): the called file's `models` input excludes
-the fixture and airlock legs of a model it does not name, and adds the merge-window rows to the
-matrix's `include` only where it is empty or names merge-window, because GitHub applies `include`
-after `exclude` and an exclude would not remove them. An ID that is no model's runs no part. No
-pull request or merge group runs it, and no verdict, gate or merge waits for it
-(#the-jobs-outside-ci-oks-accounting).
+formal-models-deep runs every model's deep parts, each a leg of the matrix of the job of the same id in .github/workflows/ci-job-models.yaml.
+The legs are the fixture's `fixture-simulate` and `fixture-tlc` (tests/models/fixture/README.md), the airlock's `airlock-fuzz` (packages/envoy/internal/cipher/proxyrules/lean/README.md), and the merge-window model's hosted deep parts, the `route: github` rows of .github/ci/model-checks.yaml (tests/models/merge-window/native-checks.md).
+Each model's README names its parts and gives each check step's commands line for line, at the deep bounds.
+The job carries no `name:`, so a fixture or airlock leg's check run is `formal-models-deep / formal-models-deep (<part>)`, and a merge-window leg's names its part and the matrix values that the row adds beside it.
+ci.yaml runs it on the daily schedule, on main's tip (#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip), and on a deep dispatch of a branch, where `formal-models-models` names the models whose parts run (#a-dispatch-can-run-the-formal-models-at-deep-depth): the called file's `models` input excludes the fixture and airlock legs of a model it does not name, and adds the merge-window rows to the matrix's `include` only where it is empty or names merge-window, because GitHub applies `include` after `exclude` and an exclude would not remove them.
+An ID that is no model's runs no part.
+No pull request or merge group runs it, and no verdict, gate or merge waits for it (#the-jobs-outside-ci-oks-accounting).
 
 A merge-window leg runs its part's steps through .github/scripts/model-jobs.py, as a
 model-merge-window leg does (#what-model-merge-window-runs); a fixture or airlock leg skips that

@@ -704,6 +704,8 @@ sys.exit({'passes': 0, 'build-failure': 1}.get(mode, 3))
                 self.assertEqual(self.go_comparison('unavailable', STANDIN_MESSAGE=message), (1, 'none', 'unavailable_comparison'))
 
     def test_placement_refuses_each_missing_registration_of_the_real_model(self):
+        from ci_router_outputs import Evaluator, interpolate
+
         repository = here.parent.parent
         trees = iter(range(100))
         def tree():
@@ -714,7 +716,8 @@ sys.exit({'passes': 0, 'build-failure': 1}.get(mode, 3))
             for relative in ('.dispatch/spec', 'tests/models/merge-window'):
                 shutil.copytree(repository/relative, root/relative)
             (root/'.github'/'scripts').mkdir()
-            for name in ('model-jobs.py', 'model-results.py', 'model-process.py', 'model_job_records.py'):
+            for name in ('model-jobs.py', 'model-results.py', 'model-process.py', 'model_job_records.py',
+                         'ci_router_outputs.py', 'ci_ok_classes.py'):
                 shutil.copyfile(here/name, root/'.github'/'scripts'/name)
             return root
         def placement(root):
@@ -729,6 +732,10 @@ sys.exit({'passes': 0, 'build-failure': 1}.get(mode, 3))
             value = yaml.safe_load(path.read_text())
             change(value)
             path.write_text(yaml.safe_dump(value, sort_keys=False))
+        def caller_rows(workflow, job):
+            matrix = workflow['jobs'][job]['strategy']['matrix']
+            matrix['include'] = interpolate(matrix['include'], Evaluator({'inputs': {'models': 'merge-window'}}))
+            return matrix['include']
         fast = lambda native: native['jobs']['model-merge-window']['steps']
         holds = 'check-merge-window-ci-stale-becomes-current-id6a8ac7d1-stale-becomes-current'
         self.assertEqual(placement(tree())[:2], (0, 'pass'))
@@ -740,6 +747,22 @@ sys.exit({'passes': 0, 'build-failure': 1}.get(mode, 3))
         root = tree()
         (root/'tests/models/merge-window/README.md').unlink()
         refusals.append((root, ('README', 'tests/models/merge-window/README.md')))
+        for job, part in (
+                ('model-merge-window', 'merge-window-ci-cap-applicability-at-ci-id957d10ab'),
+                ('formal-models-deep', 'merge-window-deep-cap-applicability-id43f893a1')):
+            root = tree()
+            def caller_removed(workflow):
+                rows = caller_rows(workflow, job)
+                rows.remove(next(row for row in rows if row['part'] == part))
+            edit(root, '.github/workflows/ci-job-models.yaml', caller_removed)
+            refusals.append((root, ('.github/workflows/ci-job-models.yaml', job, part)))
+        root = tree()
+        part = 'merge-window-ci-undeclared'
+        def undeclared_caller(workflow):
+            rows = caller_rows(workflow, 'model-merge-window')
+            rows.append(dict(rows[0], part=part))
+        edit(root, '.github/workflows/ci-job-models.yaml', undeclared_caller)
+        refusals.append((root, ('.github/workflows/ci-job-models.yaml', 'model-merge-window', part)))
         # Caller env still names unrelated code. Only the steps target's real inputs place the model.
         for label in ('//packages/envoy/internal/dispatch/delivery:window_reconcile.go',
                       '//packages/envoy/internal/dispatch/mergewindow:tree'):
