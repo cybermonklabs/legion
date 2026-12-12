@@ -71,8 +71,9 @@ const (
 	// of a GitHub Actions check suite that has not completed and whose runs on the head all have
 	// (judgeSuites). It covers the moment between one job's end and GitHub's creation of the jobs
 	// that depend on it: such creations were measured at most 11 seconds after the latest earlier
-	// job's end, and 2 minutes is ten times that. GitHub can leave such a suite in_progress after
-	// its last run completed, so a suite whose runs stay quiet this long is answered past.
+	// job's end, and 2 minutes is more than ten times that. GitHub can leave such a suite
+	// in_progress after its last run completed, so a suite whose runs stay quiet this long is
+	// answered past.
 	actionsSuiteQuiet = 2 * time.Minute
 
 	// githubActionsSlug is the GitHub Actions App's slug, as a check suite's app names it.
@@ -543,7 +544,7 @@ type passedSuite struct {
 // one of this read's: GitHub added a run since. Otherwise the answer goes past it (passed). Every
 // suite is judged, so runs holds the run ids of every such suite, whichever suite holds. Two rare
 // cases hold too: a GitHub Actions suite whose updated_at, or the completed_at of one of whose
-// runs, does not parse, and a suite GitHub lists with no id, which holds as before.
+// runs, does not parse, and a suite GitHub lists with no id.
 //
 // A held head is read again at the latest end of its holds, a quiet hold's end or verifyRetry
 // after now for any other, and never later than verifyRetry after now. Suite and run ids are

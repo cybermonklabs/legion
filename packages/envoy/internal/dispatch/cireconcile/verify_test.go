@@ -314,12 +314,12 @@ const verifyGaveUp = "ci verify gave up an episode: no later read of the head me
 // verifyHeld is the verify loop's INFO line when it holds its answer on a check suite (judgeSuites).
 const verifyHeld = "ci verify held its answer: GitHub still runs a check suite of the head"
 
-// A GitHub that fails every read of a head for longer than ten minutes, the point at which the
-// verify loop once gave the episode up, does not end it: each failed answer is read again after a
-// wait that doubles from verifyRetry up to verifyRetryMax, so the head is read 0, 1, 3, 7, 15 and
-// 23 minutes after the first read (the pass's clock moves 30 seconds at each pass here, and the
-// listener's request stays), with no ERROR and no answer; and the first read after GitHub answers
-// again, at 31 minutes, writes the answer, and the head is published.
+// A GitHub that fails every read of a head for longer than ten minutes does not end it: each
+// failed answer is read again after a wait that doubles from verifyRetry up to verifyRetryMax, so
+// the head is read 0, 1, 3, 7, 15 and 23 minutes after the first read (the pass's clock moves 30
+// seconds at each pass here, and the listener's request stays), with no ERROR and no answer; and
+// the first read after GitHub answers again, at 31 minutes, writes the answer, and the head is
+// published.
 func TestAVerifyReadFailingPastTenMinutesBacksOffDoublingAndAnswersOnceGitHubDoes(t *testing.T) {
 	t.Parallel()
 	h := newVerifyHarness(t, verdictAppID)
@@ -513,11 +513,11 @@ func TestPermanentVerifyFailuresAreTheOnesNoLaterReadMends(t *testing.T) {
 	}
 }
 
-// While GitHub still runs a check suite of the head with runs in it, the verify read writes what it
-// read and no answer, so the head is not announced on runs GitHub is about to add; once the suite
-// completes, the read answers (the completed suite re-arms the record, so the listener claims and
-// asks once more) and the head is published.
-func TestAVerifyReadHoldsItsAnswerWhileGitHubStillRunsASuiteOfTheHead(t *testing.T) {
+// While another App's check suite of the head has not completed and has runs in it, the verify
+// read writes what it read and no answer, since no read shows that such an App has finished
+// creating its checks; once the suite completes, the next read answers the request and the head is
+// published.
+func TestAVerifyReadHoldsItsAnswerWhileAnotherAppsSuiteOfTheHeadHasNotCompleted(t *testing.T) {
 	t.Parallel()
 	h := newVerifyHarness(t, verdictAppID)
 	h.listHead()
@@ -526,7 +526,7 @@ func TestAVerifyReadHoldsItsAnswerWhileGitHubStillRunsASuiteOfTheHead(t *testing
 	h.reconciler.now = func() time.Time { return clock }
 	run := checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-22T00:05:00Z")
 	h.github.setCheckRuns(gitHubRepository, headSHA, run)
-	running := checkSuite(901, "in_progress", "", actionsApp, "2026-11-22T00:05:01Z")
+	running := checkSuite(901, "in_progress", "", otherApp, "2026-11-22T00:05:01Z")
 	running["latest_check_runs_count"] = 1
 	h.github.setCheckSuites(gitHubRepository, headSHA, running)
 	h.post("check_run", webhookBody("check_run", run), "d1")
@@ -534,24 +534,26 @@ func TestAVerifyReadHoldsItsAnswerWhileGitHubStillRunsASuiteOfTheHead(t *testing
 
 	h.verifyPass()
 
-	h.noSettlement(settlements, "while GitHub runs a suite of the head")
+	h.noSettlement(settlements, "while another App's suite of the head has not completed")
 	if state, _, _ := h.record(); state.VerifiedRev != 0 {
-		t.Fatalf("the record's VerifiedRev is %d while GitHub runs a suite of the head, want 0", state.VerifiedRev)
+		t.Fatalf("the record's VerifiedRev is %d while another App's suite of the head has not completed, want 0", state.VerifiedRev)
 	}
-	if !h.logged(verifyHeld) {
+	held := h.lines(verifyHeld)
+	if len(held) == 0 {
 		t.Fatal("the verify read logged no held answer")
 	}
+	if line := held[len(held)-1]; line["suite"] != "901" || line["reason"] != "another App's suite has not completed" {
+		t.Fatalf("the last held line names suite %v for %q, want suite 901 for %q", line["suite"], line["reason"], "another App's suite has not completed")
+	}
 
-	h.github.setCheckSuites(gitHubRepository, headSHA, checkSuite(901, "completed", "success", actionsApp, "2026-11-22T00:06:00Z"))
+	h.github.setCheckSuites(gitHubRepository, headSHA, checkSuite(901, "completed", "success", otherApp, "2026-11-22T00:06:00Z"))
 	clock = clock.Add(verifyRetry + time.Second)
-	h.verifyPass()
-	renewed := h.waitForRequest(request.Revision)
 	h.verifyPass()
 	if settled := h.settlement(settlements, "once the suite completed"); settled.Passed.Count != 1 {
 		t.Fatalf("settlement = %+v, want ci-ok passed", settled)
 	}
-	if state, _, _ := h.record(); state.VerifiedRev < renewed.Revision {
-		t.Fatalf("the record's VerifiedRev is %d, want the renewed request's %d", state.VerifiedRev, renewed.Revision)
+	if state, _, _ := h.record(); state.VerifiedRev < request.Revision {
+		t.Fatalf("the record's VerifiedRev is %d, want at least the request's %d", state.VerifiedRev, request.Revision)
 	}
 }
 
@@ -561,8 +563,8 @@ func TestAVerifyReadHoldsItsAnswerWhileGitHubStillRunsASuiteOfTheHead(t *testing
 // runs' completed_at -- a read that finds no run of it unfinished and none added since the read
 // before answers, and logs the suite and its newest change on one INFO line. A run completed, or
 // the suite updated, within the quiet time holds the answer until a read after the quiet end; so
-// does a run GitHub still runs, a run GitHub added since the last read, and, as before, another
-// App's suite that has not completed.
+// does a run GitHub still runs, a run GitHub added since the last read, and another App's suite
+// that has not completed.
 func TestTheVerifyLoopAnswersPastAGitHubActionsSuiteLeftOpenOnlyOnceItsRunsAreQuiet(t *testing.T) {
 	t.Parallel()
 	const (
@@ -705,7 +707,7 @@ func TestTheVerifyLoopAnswersPastAGitHubActionsSuiteLeftOpenOnlyOnceItsRunsAreQu
 		heldBy(t, h, stuckID, "a run of the suite has not completed")
 	})
 
-	t.Run("another App's suite that has not completed holds the answer as before", func(t *testing.T) {
+	t.Run("another App's suite that has not completed holds the answer", func(t *testing.T) {
 		t.Parallel()
 		const acme = 129499110400
 		lint := run(1, "lint", "completed", otherApp, acme, at(-5*time.Minute))
