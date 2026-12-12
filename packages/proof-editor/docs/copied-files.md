@@ -102,6 +102,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     The live editor writes through that writer (85), so its writes take the pass too.
     The pass also drops a strong, emphasis or strikethrough that holds nothing once its empty texts are gone, so a mark over no words is written as nothing, and, through legion's own `./undelimitable-marks`, it writes a strong, emphasis or strikethrough as no mark where U+000B or U+0085 stands right inside its delimiter run, or where U+0085 right outside the run keeps the browser's engine from opening or closing it and the mark overlaps another whose run it could pair with; it writes the other marks of such a paragraph with one marker for touching marks of one type and nested so that no junction of their runs stands beside either character, since neither character can be written as a reference that the reader decodes as itself.
     A mark that the engine loses beside U+0085, with no overlapping mark, keeps its delimiters (83).
+    For its U+0085 spelling trials, the pass reads through the same engine syntax reader as the hard-break handlers, including the reader's mark-span transforms.
 
 33. The order of each file's `import` and `export … from` declarations, of the names each one lists, and the blank lines between them, as Biome's assist (`organizeImports`) sets it.
 

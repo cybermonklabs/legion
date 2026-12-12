@@ -1720,3 +1720,20 @@ func codePoints(text string) string {
 	}
 	return strings.Join(points, " ")
 }
+
+// The live editor writes an authored span over two leading spaces and a word with its first space
+// as a reference. Go's reader keeps both spaces under the span.
+func TestTheLiveWritingOfALeadingSpaceSpanReadsBackWithItsRange(t *testing.T) {
+	t.Parallel()
+	const live = "Alpha\n\n<span data-proof=\"authored\" data-by=\"human:alice\">&#x20; Zed</span>\n"
+	doc, err := Parse(live)
+	if err != nil {
+		t.Fatalf("Parse(%q) = %v", live, err)
+	}
+	authored := Mark{Type: "proofAuthored", Attrs: MarkAttrs{Core: RecordMarkAttrs{By: Some("human:alice")}}}
+	want := &Node{Type: "text", Text: "  Zed", Marks: []Mark{authored}}
+	if len(doc.Children) != 2 || len(doc.Children[1].Children) != 1 || !doc.Children[1].Children[0].Equal(want) {
+		got, _ := doc.JSON()
+		t.Errorf("Parse(%q) = %s, want its second paragraph to be %q under proofAuthored(by=human:alice)", live, got, want.Text)
+	}
+}

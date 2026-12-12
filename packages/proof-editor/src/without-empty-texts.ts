@@ -34,8 +34,7 @@
  */
 
 import type { MarkdownNode } from "@milkdown/kit/transformer";
-import remarkParse from "remark-parse";
-import { type Processor, unified } from "unified";
+import type { Processor } from "unified";
 import { mergeWordMarks } from "./inline-attention.js";
 import { DELIMITER_MARKS, withoutUndelimitableMarks } from "./undelimitable-marks.js";
 
@@ -206,14 +205,17 @@ function withReplaced(
  * character the node before it wrote. An empty text writes none, so the reference would be that of
  * no character, `&#xNAN;`, which reads back as those seven characters.
  *
- * A textblock that holds U+0085 is then read back, by the syntax extensions this serializer
- * writes, and where it does not read as the textblock the editor holds, with every mark, the
- * writer tries it written with its marks as they are held, and with a `~` or `_` right after a
+ * A textblock that holds U+0085 is then read back by `readSyntax`, the engine's own reader with
+ * its transforms, and where it does not read as the textblock the editor holds, with every mark,
+ * the writer tries it written with its marks as they are held, and with a `~` or `_` right after a
  * run that opens after U+0085 written as it is (`withMarkersAfterNextLine`), each alone and then
  * in the document. The first that reads back as the textblock is written; where none does, the
  * textblock is written as before. A document without U+0085 is written once and read never.
  */
-export function remarkWithoutEmptyTexts(this: Processor): void {
+export function remarkWithoutEmptyTexts(
+  this: Processor,
+  readSyntax: (markdown: string) => unknown
+): void {
   const compile = this.compiler;
   if (compile === undefined) {
     throw new Error("remarkWithoutEmptyTexts wraps the compiler remark-stringify sets");
@@ -223,16 +225,7 @@ export function remarkWithoutEmptyTexts(this: Processor): void {
   const marker = (node: { value?: unknown }): string => String(node.value ?? "");
   marker.peek = marker;
   data.toMarkdownExtensions.push({ handlers: { [ATTENTION_MARKER]: marker } } as never);
-  let reader: Processor | undefined;
-  const read = (markdown: string): MarkdownNode => {
-    reader ??= unified()
-      .use(remarkParse)
-      .data({
-        micromarkExtensions: data.micromarkExtensions ?? [],
-        fromMarkdownExtensions: data.fromMarkdownExtensions ?? [],
-      }) as unknown as Processor;
-    return reader.parse(markdown) as unknown as MarkdownNode;
-  };
+  const read = (markdown: string): MarkdownNode => readSyntax(markdown) as MarkdownNode;
   // unified types the tree as a node of any kind; it is the one Milkdown's serializer built.
   this.compiler = (tree, file) => {
     const written = withoutEmptyTexts(tree as MarkdownNode, true);

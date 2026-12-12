@@ -313,3 +313,20 @@ test("a bare dispatch address keeps its @ as written", () => {
     "Ask dispatch://person/john.doe@example.com now.\n"
   );
 });
+
+test("U+0085 marker repairs use the engine's proof-span reading", () => {
+  for (const [marker, type] of [
+    ["*", "emphasis"],
+    ["**", "strong"],
+  ]) {
+    for (const first of ["_", "~"]) {
+      const tree = roundTrip(
+        `a\u0085${marker}${first}b${marker} c<span data-proof="authored" data-by="human:alice">d</span>\n`
+      );
+      expect(readingOf(tree.content?.[0]?.content ?? [])).toEqual([
+        `a\u0085${first}b cd`,
+        [`${type} 2 4`, "proofAuthored 6 7"],
+      ]);
+    }
+  }
+});
