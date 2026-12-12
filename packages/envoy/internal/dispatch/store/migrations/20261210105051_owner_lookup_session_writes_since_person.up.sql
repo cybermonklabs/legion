@@ -35,15 +35,15 @@
 -- login cannot read itself, and the read login reads every row of events through each policy's
 -- first arm. dispatch_project_rank_order (20261207104630) loses it because that migration chose to
 -- have it reviewed in reviewedFunctionSecurity rather than admitted on reviewedPublicCalls, not by
--- a rule this lookup breaks. The final role migration grants dispatch_app EXECUTE on it.
+-- a rule this lookup breaks. The role migration grants dispatch_app EXECUTE on it.
 -- store.TestEveryTriggerAndFunctionDeclaresHowItRunsUnderTheRequestRole and
--- store.TestEveryOwnerRunFunctionThatPublicMayCallWritesNoTable hold how it runs, and
+-- store.TestTheRequestRoleHoldsExactlyTheGrantsOfEachClass hold how it runs, and
 -- api.TestEveryIndexSensitiveReadKeepsItsIndexUnderTheRequestRole and
 -- api.TestSessionWritesSinceHumanReadsThroughItsIndexes hold it to its indexes.
 --
 -- This adds a function and reads or rewrites no existing row. It takes no
 -- lock above ACCESS SHARE on a table that exists. It sorts after 20261210003352 and before
--- 20261211150005_dispatch_app_role, which stays last. The release before this one names no such
+-- 20261211150005_dispatch_app_role. The catalog check holds its grants. The release before this one names no such
 -- function, so rollback is an image rollback alone.
 
 create function public.dispatch_session_writes_since_person(issue text, session text)

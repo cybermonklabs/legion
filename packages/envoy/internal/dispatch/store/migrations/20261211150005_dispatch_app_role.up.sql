@@ -44,7 +44,7 @@
 -- api's priorityMembersFieldsFilled and priorityMembersOrderFilled.
 -- Nor on writing_check_events, word_records_cursor or the cancellation worker's
 -- merge_group_cancel_events and merge_group_cancel_calls: only owner work touches them.
--- Their identity sequences are revoked too. This final role migration sorts after main's
+-- Their identity sequences are revoked too. This role migration sorts after main's
 -- 20261207134734_event_write_ids, 20261209083726_primary_version_issue_lock_order,
 -- 20261210003351_events_issue_person_events, 20261210003352_events_issue_session_writes,
 -- 20261210232943_check_results_id_text, 20261211023000_refs_result_forms_owed and
@@ -54,6 +54,7 @@
 -- 20261210105051_owner_lookup_session_writes_since_person,
 -- 20261210180438_owner_lookup_document_anchor_target_asks,
 -- 20261211150000_write_recipient_post_event, and every policy and source-metadata migration.
+-- The catalog check holds the grants after every migration, including later forward migrations.
 --
 -- Postgres gives PUBLIC EXECUTE on each function it makes, so every role may call one. Ten
 -- functions run as their owner (security definer) and write a table: user_threads_record,
@@ -74,7 +75,7 @@
 -- functions that run as their owner call recompute_issue_session, issue_resolved_recompute and the
 -- three other bumps (the nine *_question_revisions functions, 20261206023403), so dispatch_app gets
 -- no grant on them. The owner keeps EXECUTE on all ten, so the system pool, the fills and those
--- triggers run as before. store's TestEveryOwnerRunFunctionThatPublicMayCallWritesNoTable refuses
+-- triggers run as before. store's TestTheRequestRoleHoldsExactlyTheGrantsOfEachClass refuses
 -- any other function that runs as its owner, is no trigger function and that PUBLIC may call,
 -- unless its review there says it writes no table and answers nothing the read login cannot read
 -- itself.
@@ -82,7 +83,7 @@
 -- policy when it reads tables with policies, so those functions must remain callable by it.
 --
 -- dispatch_project_rank_order (20261207104630) is a read-only owner lookup. PUBLIC loses its
--- EXECUTE here, after every catalog-only migration. The past-time rank shadow calls it directly
+-- EXECUTE here. The past-time rank shadow calls it directly
 -- as dispatch_app, so the role gets that one grant after its creation.
 --
 -- dispatch_session_writes_since_person (20261210105051) is the read-only owner lookup a session
@@ -91,7 +92,7 @@
 -- 20261129182417_owner_lookups do, by the rule of store's reviewedPublicCalls, which lists it and
 -- them as readsOnly: a function that runs as its owner keeps that grant when it writes no table (it
 -- is stable, so Postgres runs its statements read-only, which
--- TestEveryOwnerRunFunctionThatPublicMayCallWritesNoTable holds) and answers nothing the read login
+-- TestTheRequestRoleHoldsExactlyTheGrantsOfEachClass holds) and answers nothing the read login
 -- cannot read itself, and the read login reads every row of events through each policy's first
 -- arm. dispatch_project_rank_order loses the grant above because its own migration chose to have
 -- it reviewed in reviewedFunctionSecurity rather than admitted on reviewedPublicCalls, not by a
@@ -109,12 +110,12 @@
 -- refs_result_forms_owed (20261211023000), class N as the other reference queues are, take it
 -- too: a request's index of a text settles each one's row (refs.queueSettleSourceOwed), and the
 -- relays of 20261206140100 and 20261211023100, which run as their invoker, write them.
--- pg_textsearch (20261208053027) likewise precedes these final grants. Its pinned extension
+-- pg_textsearch (20261208053027) likewise precedes these grants. Its pinned extension
 -- script creates no table or sequence and no security-definer function. The function guards
 -- treat its pg_depend extension members as they treat vector and btree_gin; this migration
 -- changes none of the extension's own EXECUTE revokes and grants no blanket EXECUTE.
 --
--- Every row-security migration of this release comes before it. It touches no table's rows.
+-- The catalog check holds every table's and sequence's grants to its class. This touches no table's rows.
 -- The release before this one never takes the
 -- role, so rollback is an image rollback, which leaves the role and its grants in place.
 

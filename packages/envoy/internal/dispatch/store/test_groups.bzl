@@ -308,7 +308,7 @@ GROUPS = [
         "TestTheRefsGrammarSeedOwesTextStoredBeforeIt",
         "TestTheRenamePassKeepsPullRequestCloseAttemptsByEntry",
         "TestTheRenamePassWritesNothingOnceRepoProjectsIsDropped",
-        "TestTheRequestRoleMigrationRunsLast",
+        "TestTheRequestRoleHoldsExactlyTheGrantsOfEachClass",
         "TestTheRoleHolderMarksMigrationMarksEachProjectThatHasARoleHolder",
         "TestTheTextsTriggerReadsTheKeysFromTheTexts",
         "TestTheTriggerMigrationsTouchOnlyWhatTheyMustLock",

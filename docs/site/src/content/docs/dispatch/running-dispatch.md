@@ -1221,8 +1221,10 @@ The migrating login needs `CREATEROLE`.
 The GCP component creates `dispatch` as a Cloud SQL built-in user with `sql.NewUser` and no user type (`packages/envoy/infra/gcp/dispatch_cloud.go`).
 Cloud SQL creates that login with the `CREATEROLE` attribute, as a member of `cloudsqlsuperuser`.
 On PostgreSQL 16 and later, a role's creator holds `ADMIN` on it and can grant it to itself.
-Migration `20261211150005_dispatch_app_role` remains last, so its grants and revokes cover the complete schema.
-`TestTheRequestRoleMigrationRunsLast` refuses a forward migration that sorts after it.
+Migration `20261211150005_dispatch_app_role` grants the request role its table, sequence and reviewed function privileges.
+Its `alter default privileges` grants SELECT, INSERT, UPDATE and DELETE on later tables, and USAGE, SELECT and UPDATE on later sequences.
+Each later migration revokes those grants where its table's class requires none, including the table's owned sequences.
+`TestTheRequestRoleHoldsExactlyTheGrantsOfEachClass` checks the fully migrated catalog against `RowSecurityClasses` and the reviewed function inventories, including PUBLIC's EXECUTE and a later table's default grants.
 The role and policy migration headers describe their grants, locks and rollback behavior.
 
 **Requests run as `dispatch_app`, under Postgres row security.**

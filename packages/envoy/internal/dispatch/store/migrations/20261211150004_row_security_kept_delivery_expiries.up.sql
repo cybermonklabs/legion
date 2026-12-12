@@ -16,8 +16,9 @@
 -- reads a row under the sender's viewer in the transaction that settles the post's attempt (api's
 -- keptDeliveryExpired), and that sender sees the post it sends. The first two arms each read only
 -- the settings and are read once per statement. A policy names no role, so it is made before
--- dispatch_app exists (the last migration of this release makes it, and grants the role every
--- table as it grants every other). store.RowSecurityClasses names the table's class and reason,
+-- dispatch_app exists (the role migration makes it, and grants the role every
+-- table as it grants every other). The catalog check holds its grants.
+-- store.RowSecurityClasses names the table's class and reason,
 -- and store.TestEveryTableIsClassedForRowSecurity holds it to the catalog.
 --
 -- ENABLE ROW LEVEL SECURITY and CREATE POLICY change the catalog alone: each takes ACCESS

@@ -14,7 +14,8 @@
 -- bypasses row security, which is not forced, so the migrations, the system pool and the release
 -- before this one, which run as the owner, read and write every row as before, and every other
 -- role (the read login) passes the first arm. The policy names no role, so it is made before
--- dispatch_app exists (the last migration of this release makes it). store.RowSecurityClasses
+-- dispatch_app exists (the role migration makes it). The catalog check holds its grants.
+-- store.RowSecurityClasses
 -- names the table's class and reason, and store.TestEveryTableIsClassedForRowSecurity holds it to
 -- the catalog.
 --

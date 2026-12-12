@@ -7,8 +7,9 @@
 -- This is an additive catalog-only migration: no table row is read or rewritten at application,
 -- no existing table lock above ACCESS SHARE is needed, and the preceding build names no such
 -- function. Two builds can serve together; rollback is an image rollback, leaving this function.
--- It sorts before the final role migration (20261211150005_dispatch_app_role), which makes
+-- It sorts before the role migration (20261211150005_dispatch_app_role), which makes
 -- dispatch_app and grants it EXECUTE on this function, as on the other direct owner lookups.
+-- The catalog check holds its grants.
 create function public.dispatch_post_created_event(post text, kind text)
 returns table (id bigint)
 language sql stable parallel safe rows 1 security definer set search_path = pg_catalog, public

@@ -17,12 +17,12 @@
 --
 -- Like the other bounded owner readers, it is SQL, stable, parallel safe and rows 1, with
 -- search_path pinned to pg_catalog, public and its table named by schema. It writes nothing.
--- The final role migration revokes PUBLIC's EXECUTE and grants dispatch_app the shadow's direct
+-- The role migration revokes PUBLIC's EXECUTE and grants dispatch_app the shadow's direct
 -- call. It is reviewed in reviewedFunctionSecurity, not admitted on reviewedPublicCalls.
 --
 -- This adds a function and reads or rewrites no existing row.
 -- It follows the setting's table and carry migrations and precedes
--- 20261211150005_dispatch_app_role, which stays last. No table lock of SHARE or stronger is
+-- 20261211150005_dispatch_app_role. The catalog check holds its grants. No table lock of SHARE or stronger is
 -- needed, and no lock bound changes. The preceding build names no such function, so rollback
 -- is an image rollback alone.
 
