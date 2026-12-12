@@ -226,6 +226,7 @@ go_test(
         "admission_reference_fixture_test.go",
         "admission_reference_inheritance_test.go",
         "admission_reference_order_test.go",
+        "admission_reference_restart_test.go",
         "admission_rollout_test.go",
         "adoption_background_test.go",
         "adoption_builders_test.go",
