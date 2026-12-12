@@ -327,7 +327,7 @@ type htmlFirstLinePopulationGuarded struct {
 }
 
 func htmlFirstLinePopulationGuardedOf(value string) htmlFirstLinePopulationGuarded {
-	tree, err := Parse("[]()" + value + "\n\nAfter\n")
+	tree, err := ParseWithBlockIDs("[]()"+value+"\n\nAfter\n", counterBlockIDs())
 	if err != nil {
 		return htmlFirstLinePopulationGuarded{Refused: err.Error()}
 	}
