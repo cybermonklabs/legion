@@ -797,7 +797,8 @@ func (z *summarizer) ask(logger *logging.Logger, key string, head contracts.CIHe
 				z.giveUp(logger, key, cachedOf(state, 0), wait, now, errPublicationHistory.Error())
 				return
 			}
-			revision, wait.stream, wait.bound = receipt.Request, receipt.Stream, true
+			revision, err = z.store.requestVerify(ctx, head, wait.generation, wait.claimID)
+			wait.bound = true
 		}
 	} else if err == nil {
 		wait.stream = stream
