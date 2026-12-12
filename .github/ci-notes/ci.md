@@ -2073,9 +2073,9 @@ named for a caller begins with `inputs.job == '<that id>'`, and a job that follo
 ci-job-envoy-go-checks.yaml's readme-guard and unit-openapi follow envoy-go-build and
 ci-job-envoy-infra-go.yaml's unit-component-inputs follows envoy-infra-build, tests the same id
 beside terms of its own. envoy-go-build's `if:` also holds the caller-qualified pull-request term
-that `.github/scripts/ci_ok_classes.py` reads for a shared file. A caller's jobs report ci-ok under
-the caller's id from their last step. A call runs only the jobs that serve its caller, and the
-other caller's jobs read `skipped` under it.
+that `.github/scripts/ci_ok_classes.py` reads for a shared file. The job named for a caller, and
+readme-guard beside envoy-go-build, end with the ci-ok-report step under the caller's id. A call
+runs only the jobs that serve its caller, and the other caller's jobs read `skipped` under it.
 
 `.github/scripts/ci-bazel-jobs.test.sh` and rule 16 of `.github/scripts/check-workflow-files.sh`
 hold part of that shape: `.github/ci/configurations.json` maps every configured group to its
