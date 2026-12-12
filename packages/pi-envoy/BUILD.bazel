@@ -140,9 +140,10 @@ genrule(
     cmd = _ORDER_INPUTS_DIGEST,
 )
 
-# The Oh My Pi order targets, which the pi-envoy population runs (.github/ci/configurations.json,
-# configuration pi-envoy, job pi-envoy of .github/workflows/ci-job-pi-envoy.yaml): one shard of the
-# real Pi driver per target. On a run that changes their inputs, the targets together run one
+# The Oh My Pi order targets, which the tooling-checks population runs
+# (.github/ci/configurations.json, configuration tooling-checks, job tooling-checks of
+# .github/workflows/ci-job-test.yaml): one shard of the real Pi driver per target. On a run that
+# changes their inputs, the targets together run one
 # eighth of Oh My Pi's transition cover and the seeded orders of two seeds: 2471, which each
 # target's env passes, and a second seed. The eighth and the second seed come from the digest of
 # the targets' own inputs (attempt_orders_pi_digest above), so a test result is a pure function of

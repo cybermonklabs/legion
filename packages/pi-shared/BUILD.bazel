@@ -47,9 +47,10 @@ bun_test(
 )
 
 # Job pi-shared (unit pi-shared/pi-shared): the test script's second command (`bun run test:jj`:
-# src/jj-attribution.test.ts alone, at --timeout 520000, which the package's `"//"` note sizes).
-# It runs the host's jj (on PATH), refusing on GitHub Actions without one. Its Bazel timeout is
-# above that guard, so a hung row ends at the guard the note sizes.
+# src/jj-attribution.test.ts alone, at --timeout 240000, which the package's `"//"` note sizes).
+# It runs the host's jj (on PATH), refusing on GitHub Actions without one. Its Bazel timeout, 480 s
+# for a "long" test under the pi-shared configuration's --test_timeout=60,300,480,3600, is above
+# that guard, so a hung row ends at the guard the note sizes.
 bun_test(
     name = "bun_test_jj_attribution",
     timeout = "long",

@@ -62,7 +62,7 @@ jobs:
       # Beside them, each host's attempt-order model rows (bun_test_models_<host>) and the Claude
       # Code and Codex order targets of packages/claude-envoy, each a "long" test, which the
       # configuration's --test_timeout=60,300,480,3600 bounds at 480 s.
-      # why: .github/ci-notes/ci.md#the-attempt-order-targets-in-the-pi-shared-and-pi-envoy-jobs
+      # why: .github/ci-notes/ci.md#the-attempt-order-targets-in-the-pi-shared-and-tooling-checks-jobs
       - name: Run the reached pi-shared targets with Bazel
         uses: ./.github/actions/bazel-test
         with:
