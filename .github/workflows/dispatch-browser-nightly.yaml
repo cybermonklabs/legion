@@ -200,7 +200,7 @@ jobs:
         # recordings.ts), and the comparison step below refuses the committed directory.
         run: |
           # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
-          export DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215
+          export DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:769c2693efe456e6c27ad4f1a587a09b0bb921263051fbab0bfacced217425e7
           export DISPATCH_E2E_STUB_RECORDINGS="$RUNNER_TEMP/fresh"
           DISPATCH_E2E_STUB_RECORD=1 bunx playwright test \
             --config e2e/playwright.config.ts --project=stub --project=stub-phone --project=stub-layout
@@ -230,7 +230,7 @@ jobs:
     # why: .github/ci-notes/dispatch-browser.md#the-large-document-cost-job-and-its-budget
     timeout-minutes: 63
     container:
-      image: ghcr.io/cybermonklabs/legion/ci@sha256:07fa0af15ce30a7a27920cc57e375b40c610038821083c51aab244a429a3f57a
+      image: ghcr.io/cybermonklabs/legion/ci@sha256:06d9a460628aa0c9d86f42a2cfc3e12c8198a11d7ad68862e932d0ab0b630073
       options: --user 1001 --ipc=host --init
     env:
       GOPROXY: https://proxy.golang.org|direct

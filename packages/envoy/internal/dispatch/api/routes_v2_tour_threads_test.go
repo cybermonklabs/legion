@@ -84,6 +84,10 @@ func threadsTourSteps() []tourStep {
 			Setup: on("id", comment, nil, nil, alice), Missing: commentMissing,
 		},
 		{
+			Method: http.MethodGet, Pattern: "/comments/{id}/followers", Status: http.StatusOK,
+			Setup: on("id", comment, nil, nil, alice), Missing: commentMissing,
+		},
+		{
 			Method: http.MethodPut, Pattern: "/comments/{id}/body", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				id := comment(t, tour)
