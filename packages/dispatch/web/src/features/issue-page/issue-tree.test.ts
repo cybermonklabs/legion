@@ -118,6 +118,7 @@ function issueDetails(artifacts: readonly Artifact[]): IssueDetails {
     artifacts: [...artifacts],
     assignee: null,
     blocked_by: [],
+    needs: [],
     children: [],
     claim: null,
     closed_at: null,
