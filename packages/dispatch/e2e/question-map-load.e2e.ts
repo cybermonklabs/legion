@@ -22,8 +22,9 @@
  * `e2e/run-server.sh`). Then a comment by bob on A that writes no `#` candidate, which reads no
  * question map on either build, and its frame. The clock runs `SETTLE_MS`, by which every refresh
  * those events asked for has asked for its start, and on, a turn at a time, until no such read
- * still waits for the shared background budget (`settleReads`), and flows again; the comment is
- * drawn, and every question-map request the page sent has its answer.
+ * still waits for the shared background budget (`settleReads`), and on again, a turn at a time,
+ * until the comment is drawn. Then the clock flows again, and every question-map request the page
+ * sent has its answer.
  *
  * Each question-map request counts against one document: a `kind=artifact` read against its
  * `id`, and a read of a source against the `document` its answer names (`documentOf`). A request
@@ -471,11 +472,17 @@ test("question-map requests for each event, by event class, and the entry chunk 
       // still waits for the shared background budget (`settleReads`): a read admission holds is
       // one the window owes, and the count must see it.
       expect(await settleReads(page, [], requests, when), `${when}'s reads settle`).toBe(true);
+      // The closing comment draws under the held clock too, a turn at a time, before the clock
+      // runs again. On a running clock, Playwright's clock runs the page's due timers one real
+      // task each and holds every newer timer until that batch ends, so a batch of query stale
+      // timeouts that come due together can hold the refresh that draws the comment past the
+      // wait below. Stepped, the timers run in the order they fall due.
+      const closingTurn = page.locator(`[data-turn="comment:${closing.id}"]`);
+      for (let turn = 0; turn < SETTLE_TURNS && !(await closingTurn.isVisible()); turn += 1) {
+        await page.clock.runFor(ADMISSION_TURN_MS);
+      }
       await page.clock.resume();
-      await expect(
-        page.locator(`[data-turn="comment:${closing.id}"]`),
-        `${when}'s closing comment`
-      ).toBeVisible();
+      await expect(closingTurn, `${when}'s closing comment`).toBeVisible();
       await everyMapAnswered(requests, when);
     };
 
