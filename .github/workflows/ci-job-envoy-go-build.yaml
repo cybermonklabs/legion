@@ -98,13 +98,14 @@ jobs:
     # The paired checks and release builds below share go-envoy's module and build stores.
     # ci-caches.yaml fills their build inputs on main. Restore once before the paired build:
     # restoring later would overwrite its work and unpack over read-only module sources.
-    # Measured as main runs the job (not on pull requests, its configured Bazel groups): the
-    # longest of its finished runs on main, workflow_dispatch run 48918351489 at 87c8a10f, took
-    # 14m41s, with Bazel tests 152 s and darwin vet 596 s. Half again 14m41s rounds up to 23
-    # minutes, leaving room for the pmdoc differential's 3-minute limit.
-    timeout-minutes: 23
+    # Measured on the job as main defines it (not on pull requests, its configured Bazel groups);
+    # a run on a branch whose copy of this file is main's counts, since a merge group carries a
+    # branch's changes the same way. The longest finished run, workflow_dispatch run 48921424717
+    # on such a branch, took 21m53s, with Bazel tests 187 s and darwin vet 936 s. Half again 21m53s
+    # rounds up to 33 minutes, leaving room for the pmdoc differential's 3-minute limit.
+    timeout-minutes: 33
     env:
-      JOB_TIMEOUT_MINUTES: 23 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 33 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       # openapi_check and guard_repository repeat the OpenAPI and spec-file guard steps below;
       # packing and Go formatting run only in the harness pool.
       CONFIGURED_GROUP: envoy-go-build/envoy-go-build
