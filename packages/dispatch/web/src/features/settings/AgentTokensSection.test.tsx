@@ -501,16 +501,97 @@ function answerWhoami(
   return { asked: () => asked, release: () => gate.resolve() };
 }
 
-// Every state/event row uses the real mint controls. Resources toggle independently, Approve
-// needs no resource, and Read only excludes Approve and Set P0 without clearing any resource.
-// The initial row has no press; the compound row really clears each resource box.
-const STATE_TABLE: readonly {
+/** A word a stored token's row reads: one its boxes draw, or the reader-only issue-create grant,
+ *  which Dispatch stores and lists but which no box draws and no mint or PATCH of this page sends
+ *  until INFRA-4117's client stage accepts it as an input. */
+type StoredWord = WritingTokenScope | "issue-create";
+
+/** Every resource but messages, and approve: the default grant with Messages cleared. */
+const DEFAULT_WITHOUT_MESSAGES: readonly WritingTokenScope[] = DEFAULT_SCOPES.filter(
+  (scope) => scope !== "messages"
+);
+
+/** How a token's row may name the issue-create grant it holds and draws no box for: the word
+ *  itself, or the sentence the consent page gives issue creation. No other text of a row
+ *  matches. */
+const ISSUE_CREATE_NAMED = /issue-create|create issues/i;
+
+/** The words a writing token's row draws a box for, in the row's order. */
+const WRITING_WORDS = [
+  ...RESOURCE_SCOPES,
+  "approve",
+  "p0",
+] as const satisfies readonly WritingTokenScope[];
+
+/** The row of the live token labelled `subject`: the one that draws its Revoke, which a revoked
+ *  token of the same label does not. */
+function liveRow(subject: string): HTMLElement {
+  const row = screen.getByRole("button", { name: `Revoke ${subject}` }).closest("tr");
+  if (row === null) throw new Error(`The section drew Revoke ${subject} in no row`);
+  return row;
+}
+
+/** The words whose boxes the live token `subject`'s row draws ticked, in the row's order. */
+function rowTicks(subject: string): WritingTokenScope[] {
+  const row = within(liveRow(subject));
+  return WRITING_WORDS.filter((word) => {
+    const drawn = row.queryByRole("checkbox", { name: `${LABELS[word]} (${subject})` });
+    return (drawn as HTMLInputElement | null)?.checked === true;
+  });
+}
+
+/** What the live token `subject`'s row shows it holds: the words of its ticked boxes, then
+ *  issue-create where the row names that grant beside them. */
+function rowHolds(subject: string): StoredWord[] {
+  const named = within(liveRow(subject)).queryAllByText(ISSUE_CREATE_NAMED).length > 0;
+  return named ? [...rowTicks(subject), "issue-create"] : rowTicks(subject);
+}
+
+/** Each PATCH, answered as Dispatch answers one while issue-create is a reader-only word: the set
+ *  it names, with the issue-create grant the token held before the change kept, and none given to
+ *  a token that did not hold it. */
+function answerScopeChanges(stored: AgentToken): Mock<typeof api.setAgentTokenScopes> {
+  let held: readonly string[] = stored.scopes ?? [];
+  return spyOn(api, "setAgentTokenScopes").mockImplementation(
+    async (id: string, scopes: WritingTokenScope[]) => {
+      held = held.includes("issue-create") ? [...scopes, "issue-create"] : [...scopes];
+      return { ...stored, id, scopes: [...held] };
+    }
+  );
+}
+
+/** A row of the mint form: the set its boxes hold (`holds`), the boxes then pressed in turn, and
+ *  the set they hold after. */
+interface MintFormRow {
   state: string;
   event: string;
   holds: readonly DispatchTokenScope[];
   presses: readonly DispatchTokenScope[];
   result: readonly DispatchTokenScope[];
-}[] = [
+}
+
+/** A row of a token Dispatch stores with `stored`, while issue-create is a reader-only word.
+ *  `presses` are the boxes of its row pressed in turn, each once the change before it has
+ *  answered, or `"replace"`: the token is a lost mint's one candidate, and the reader replaces it,
+ *  confirmed. `sent` is each set written, in turn: each PATCH, or the replacement's mint. `result`
+ *  is what the token's row, or its replacement's, then shows it holds. */
+interface StoredTokenRow {
+  state: string;
+  event: string;
+  stored: readonly StoredWord[];
+  presses: readonly WritingTokenScope[] | "replace";
+  sent: readonly (readonly WritingTokenScope[])[];
+  result: readonly StoredWord[];
+}
+
+// Every state/event row uses the real controls. A mint form row presses the mint form's boxes:
+// resources toggle independently, Approve needs no resource, and Read only excludes Approve and
+// Set P0 without clearing any resource. The initial row has no press; the compound row really
+// clears each resource box. A stored token's row (`stored`) presses that token's own row, or
+// replaces it through a lost mint's offer. Dispatch keeps a held issue-create grant through a
+// change and gives it to no token without it (`answerScopeChanges`); the row shows a held grant
+// and draws no box for it, and no request names it.
+const STATE_TABLE: readonly (MintFormRow | StoredTokenRow)[] = [
   {
     state: "at its start",
     event: "no press",
@@ -624,9 +705,53 @@ const STATE_TABLE: readonly {
     presses: ["p0"],
     result: [],
   },
+  {
+    state: "a stored token holding every resource, approve and the reader-only issue-create",
+    event: "rendering",
+    stored: [...DEFAULT_SCOPES, "issue-create"],
+    presses: [],
+    sent: [],
+    result: [...DEFAULT_SCOPES, "issue-create"],
+  },
+  {
+    state: "a stored token holding every resource, approve and the reader-only issue-create",
+    event: "clearing Messages",
+    stored: [...DEFAULT_SCOPES, "issue-create"],
+    presses: ["messages"],
+    sent: [DEFAULT_WITHOUT_MESSAGES],
+    result: [...DEFAULT_WITHOUT_MESSAGES, "issue-create"],
+  },
+  {
+    state: "a stored token holding every resource and approve, without issue-create",
+    event: "clearing and ticking Approve again",
+    stored: DEFAULT_SCOPES,
+    presses: ["approve", "approve"],
+    sent: [RESOURCE_SCOPES, DEFAULT_SCOPES],
+    result: DEFAULT_SCOPES,
+  },
+  {
+    state: "a lost mint's candidate holding every resource, approve and the reader-only issue-create",
+    event: "a confirmed Replace",
+    stored: [...DEFAULT_SCOPES, "issue-create"],
+    presses: "replace",
+    sent: [DEFAULT_SCOPES],
+    result: DEFAULT_SCOPES,
+  },
 ];
 
 for (const row of STATE_TABLE) {
+  if ("stored" in row) {
+    const sent = row.sent.map((scopes) => scopes.join(" and ")).join(", then ") || "nothing";
+    const holds = row.result.join(" and ");
+    test(
+      row.presses === "replace"
+        ? `${row.state}: ${row.event} revokes it and mints ${sent}, and the new token's row holds ${holds}`
+        : `${row.state}: ${row.event} sends ${sent}, and its row holds ${holds}`,
+      () =>
+        row.presses === "replace" ? replaceStoredToken(row) : changeStoredToken(row, row.presses)
+    );
+    continue;
+  }
   const result = row.result.length === 0 ? "nothing" : row.result.join(" and ");
   test(`the mint form ${row.state}: ${row.event} leaves ${result} on`, async () => {
     const user = userEvent.setup();
@@ -654,6 +779,86 @@ for (const row of STATE_TABLE) {
       restore();
     }
   });
+}
+
+/** Runs a stored token's row of `STATE_TABLE` that presses `presses`, the boxes of its row: its
+ *  starting boxes, each PATCH the presses send, and what the row then shows it holds. */
+async function changeStoredToken(
+  row: StoredTokenRow,
+  presses: readonly WritingTokenScope[]
+): Promise<void> {
+  const user = userEvent.setup();
+  answerWhoami(NAMES_P0);
+  const stored: AgentToken = { ...token, scopes: [...row.stored] };
+  const setAgentTokenScopes = answerScopeChanges(stored);
+  const restore = renderMintForm([stored]);
+  try {
+    // The row once whoami has answered, Set P0 drawn: its boxes hold the stored words they draw.
+    expect((await drawnSetP0Box("architect")).checked).toBe(false);
+    expect(rowTicks("architect")).toEqual(row.stored.filter((word) => word !== "issue-create"));
+    for (const [index, scope] of presses.entries()) {
+      await user.click(box(LABELS[scope], "architect"));
+      // The row takes its next press only once this change has answered (`held`).
+      await waitFor(() => {
+        expect(rowTicks("architect")).toEqual([...(row.sent[index] ?? [])]);
+        expect(box(LABELS[scope], "architect")).not.toHaveAttribute("aria-disabled");
+      });
+    }
+    expect(setAgentTokenScopes).toHaveBeenCalledTimes(row.sent.length);
+    for (const [index, scopes] of row.sent.entries()) {
+      expect(setAgentTokenScopes).toHaveBeenNthCalledWith(
+        index + 1,
+        stored.id,
+        [...scopes],
+        keyedAttempt
+      );
+    }
+    expect(rowHolds("architect")).toEqual([...row.result]);
+    expect(screen.queryByRole("checkbox", { name: ISSUE_CREATE_NAMED })).toBeNull();
+  } finally {
+    restore();
+    setAgentTokenScopes.mockRestore();
+  }
+}
+
+/** Runs the stored token's row of `STATE_TABLE` whose token is a lost mint's one candidate,
+ *  replaced through the offer, confirmed: the revoke, the replacement's mint, and what the
+ *  replacement's row then shows it holds. */
+async function replaceStoredToken(row: StoredTokenRow): Promise<void> {
+  const lost: AgentToken = { ...madeAt("lost", "reviewer", 60_000), scopes: [...row.stored] };
+  const page = await mintLostWith(userEvent.setup(), [lost, token], [true]);
+  // Dispatch answers the replacement's mint as it answers any: a token holding the set it named.
+  page.createAgentToken.mockImplementation(async (input) => ({
+    ...token,
+    id: "replacement",
+    name: input.name,
+    scopes: input.scopes ?? null,
+    token: "dsp_replacement",
+  }));
+  try {
+    await page.user.click(
+      await screen.findByRole("button", { name: "Revoke it and mint another" })
+    );
+    expect(page.asked).toEqual([confirmFor(lost)]);
+    await waitFor(() => expect(page.revokeAgentToken).toHaveBeenCalledWith(lost.id, keyedAttempt));
+    await waitFor(() => expect(page.createAgentToken).toHaveBeenCalledTimes(1 + row.sent.length));
+    for (const [index, scopes] of row.sent.entries()) {
+      expect(page.createAgentToken).toHaveBeenNthCalledWith(
+        index + 2,
+        { name: "reviewer", scopes: [...scopes] },
+        keyedAttempt
+      );
+    }
+    expect(await screen.findByText("dsp_replacement")).toBeInTheDocument();
+    expect(page.revokeAgentToken).toHaveBeenCalledTimes(1);
+    // The candidate's row reads revoked; the replacement's row is the live one of that label.
+    const revoked = screen.getByText("Revoked").closest("tr") as HTMLElement;
+    expect(within(revoked).getByRole("cell", { name: "reviewer" })).toBeInTheDocument();
+    expect(rowHolds("reviewer")).toEqual([...row.result]);
+    expect(screen.queryByRole("checkbox", { name: ISSUE_CREATE_NAMED })).toBeNull();
+  } finally {
+    page.restore();
+  }
 }
 
 // A read-only token's mint sends the set its boxes hold, read among them.
@@ -1497,6 +1702,49 @@ test("a list read asked before a scope change answered does not put back the sco
     });
     expect(box(LABELS.approve, "architect").checked).toBe(true);
     expect(box(LABELS.messages, "architect").checked).toBe(true);
+    expect(page.listAgentTokens).toHaveBeenCalledTimes(3);
+  } finally {
+    page.restore();
+    setAgentTokenScopes.mockRestore();
+  }
+});
+
+// A list read still out when a scope change's answer lands, on a token holding the reader-only
+// issue-create grant: the answer holds the grant Dispatch kept beside the new set, and the read
+// asked before the change, landing after it, neither puts back the old set nor hides the grant.
+test("a list read asked before a scope change answered keeps the issue-create grant the server kept", async () => {
+  const user = userEvent.setup();
+  const expanded: AgentToken = { ...token, scopes: [...DEFAULT_SCOPES, "issue-create"] };
+  const kept: AgentToken = { ...expanded, scopes: [...DEFAULT_WITHOUT_MESSAGES, "issue-create"] };
+  const page = await renderWithListReadOut([expanded]);
+  const changed = Promise.withResolvers<AgentToken>();
+  const setAgentTokenScopes = spyOn(api, "setAgentTokenScopes").mockReturnValue(changed.promise);
+
+  try {
+    await user.click(box(LABELS.messages, "architect"));
+    await waitFor(() =>
+      expect(setAgentTokenScopes).toHaveBeenCalledWith(
+        expanded.id,
+        [...DEFAULT_WITHOUT_MESSAGES],
+        keyedAttempt
+      )
+    );
+    // The answer gives up the read still out and asks for the list again, after the change:
+    // Dispatch lists the token without messages, and with the grant it kept, then.
+    page.listAgentTokens.mockResolvedValueOnce([kept]);
+    await act(async () => {
+      changed.resolve(kept);
+    });
+    await waitFor(() => expect(box(LABELS.messages, "architect").checked).toBe(false));
+
+    // The read asked before the change answers the token with every resource.
+    await act(async () => {
+      page.staleRead.resolve([expanded]);
+      await settle();
+    });
+    expect(rowHolds("architect")).toEqual([...DEFAULT_WITHOUT_MESSAGES, "issue-create"]);
+    expect(screen.queryByRole("checkbox", { name: ISSUE_CREATE_NAMED })).toBeNull();
+    expect(setAgentTokenScopes).toHaveBeenCalledTimes(1);
     expect(page.listAgentTokens).toHaveBeenCalledTimes(3);
   } finally {
     page.restore();
