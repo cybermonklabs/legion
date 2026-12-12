@@ -28,9 +28,10 @@
 #      begins no email, the rest of a host after a URL's host that ends at a backtick, a `]` or
 #      an escaped period (`\.`), and an email kept whole in a URL's query key, whose scrubbed
 #      `example.invalid` an `=` follows, each refused by the generator's scan, as is a bare host
-#      under any public suffix outside a URL, an email or a git address (`mycompany.de`, `notes.md`),
-#      also one written in Unicode (`evil.рф`, `пример.рф`, `evil.中国`, and `evil。de` and
-#      `evil．de`, whose labels an ideographic or a fullwidth full stop parts), named as the text
+#      under any public suffix outside a URL's scheme and authority, an email or a git address
+#      (`mycompany.de`, and `notes.md` in a text and in a URL's path), also one written in Unicode
+#      (`evil.рф`, `пример.рф`, `evil.中国`, and `evil。de` and `evil．de`, whose labels an
+#      ideographic or a fullwidth full stop parts), named as the text
 #      writes it, a URL that carries userinfo (whose password the refusal does not print), also
 #      with an upper-case scheme or with punctuation in its password, a URL whose
 #      user is an email or whose password holds an `@` (no part of either printed), a URL glued to
@@ -39,9 +40,9 @@
 #      host is an IP address, an IP address, a git address of another user than git, and the
 #      recorded body of 1 with one field changed to hold a bare host; while a URL in a code span,
 #      in brackets or before a sentence's full stop, `README.md`, the file name the scan's
-#      exemption list holds, and prose in Chinese whose sentences an ideographic full stop parts,
-#      its last label no top-level domain, are scrubbed, not refused; and a scan that cannot run
-#      refuses the body, writing nothing;
+#      exemption list holds, in a text and in a URL's path, and prose in Chinese whose sentences
+#      an ideographic full stop parts, its last label no top-level domain, are scrubbed, not
+#      refused; and a scan that cannot run refuses the body, writing nothing;
 #   5. an input that is not one JSON object fails with exit 1, and a usage error with exit 2;
 #   6. git addresses: an `ssh://git@<host>` URL, with a port and without, keeps its `git@` and
 #      takes `example.invalid` for its host; GitHub's SSH address for an organization,
@@ -500,6 +501,23 @@ scrub readme
 judge "$([ "$(cat "$WORK/readme.exit")" = 0 ] && cmp -s "$WORK/readme.out" "$WORK/readme.expected" && echo 0 || echo 1)" \
   "4: README.md in a text, the file name the scan's exemption list holds, is written, not refused" \
   "$(seen readme); diff: $(diff "$WORK/readme.expected" "$WORK/readme.out" | tr '\n' '|')"
+# The scan reads a URL's path, query and fragment as it reads any other text: a file name under a
+# public suffix in a URL's path is refused, and README.md there, which the exemption list holds,
+# is written with the URL's host scrubbed.
+printf '%s\n' '{"body":"see https://github.com/o/r/blob/main/notes.md"}' >"$WORK/path-file.in"
+scrub path-file
+judge "$(refused path-file '.body: a host other than example.invalid (notes.md)')" \
+  "4: a file name under a public suffix in a URL's path is refused, naming its field and the file name" "$(seen path-file)"
+printf '%s\n' '{"body":"see https://github.com/o/r/blob/main/README.md"}' >"$WORK/path-readme.in"
+cat >"$WORK/path-readme.expected" <<'EOF'
+{
+  "body": "see https://example.invalid/o/r/blob/main/README.md"
+}
+EOF
+scrub path-readme
+judge "$([ "$(cat "$WORK/path-readme.exit")" = 0 ] && cmp -s "$WORK/path-readme.out" "$WORK/path-readme.expected" && echo 0 || echo 1)" \
+  "4: README.md in a URL's path, the file name the scan's exemption list holds, is written with the URL's host scrubbed, not refused" \
+  "$(seen path-readme); diff: $(diff "$WORK/path-readme.expected" "$WORK/path-readme.out" | tr '\n' '|')"
 # Prose in Chinese whose sentences an ideographic full stop parts holds a dotted name whose last
 # label is no top-level domain, so it names no host: the body is written.
 printf '%s\n' '{"body":"这是测试。这是第二句。"}' >"$WORK/chinese-prose.in"

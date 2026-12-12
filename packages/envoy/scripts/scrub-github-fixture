@@ -76,22 +76,28 @@
 #     body to its work directory, runs the generator's `scan` command on it, and refuses each
 #     finding, named by its field as the scan names it: a host other than `example.invalid` by the
 #     scan's rule, a string shaped as a credential, or a login it did not write. The scan's host
-#     rule reads a dotted name left outside a URL, an email or a git address as a host when its
-#     last label is a top-level domain in the public suffix list's ICANN section, or .internal or
-#     .local, so `github.com/octocat`, `mycompany.de` and `notes.md` in a text are refused, as is
-#     the `github.com` of `<name>@github.com`, after an `@` that begins no email. Such a name is
-#     found wherever it starts, after a `.`, a backtick or a `]` too, and its labels may be parted
-#     by `\.` (a backslash, then a period) as well as by `.`, so the rest of a host that a URL's
-#     rewritten host leaves (``https://example.invalid`.corp.mycompany.com``,
+#     rule reads a dotted name left outside a URL's scheme and authority, an email or a git address
+#     as a host when its last label is a top-level domain in the public suffix list's ICANN section,
+#     or .internal or .local, so `github.com/octocat`, `mycompany.de` and `notes.md` in a text are
+#     refused, as is the `github.com` of `<name>@github.com`, after an `@` that begins no email.
+#     Such a name is found wherever it starts, after a `.`, a backtick or a `]` too, and its labels
+#     may be parted by `\.` (a backslash, then a period) as well as by `.`, so the rest of a host
+#     that a URL's rewritten host leaves (``https://example.invalid`.corp.mycompany.com``,
 #     `https://example.invalid\.corp-internal\.mycompany\.com`) is refused. A label may hold
 #     letters of any script, and `。` (U+3002), `．` (U+FF0E) and `｡` (U+FF61) part labels as `.`
 #     does. The scan converts the name with golang.org/x/net/idna before the public-suffix
 #     lookup, so `evil.рф` is looked up as `evil.xn--p1ai` and refused as `evil.рф`, as are
 #     `evil.中国` and `evil。de`, and it refuses a name that cannot be converted, such as
-#     `ab--cd.zz`, whose label has `--` in its third and fourth places. A name that equals a
-#     file-name token of the scan's exemption list, whole and as written (`README.md`), is no
-#     host. The rule and the list live in packages/envoy/loadtest/cmd/webhook-corpus/scan.go, so
-#     one rule refuses a host in the scrub and in the generator. The scan reads only a body that
+#     `ab--cd.zz`, whose label has `--` in its third and fourth places. The host rule reads a
+#     URL's path, query and fragment as it reads any other text, so the `notes.md` of
+#     `https://github.com/o/r/blob/main/notes.md` is refused. The scrub rewrites a host only
+#     where it stands as a URL's authority, an email's host or a git address's host, so the scan
+#     is the only guard against a host written inside a path, as in
+#     `https://example.invalid/redirect/evil.de/x`. A name that equals a file-name token of the
+#     scan's exemption list, whole and as written (`README.md`), is no host, and a file name that
+#     a recorded body needs, in a URL's path as in any other text, passes only as such a token.
+#     The rule and the list live in packages/envoy/loadtest/cmd/webhook-corpus/scan.go, so one
+#     rule refuses a host in the scrub and in the generator. The scan reads only a body that
 #     passes every other rule here;
 #   - a login made only of digits (a `login` or `username` value, less a `[bot]` suffix), or an
 #     email in a text whose user, as the email rewrite reads it (less a `<digits>+` prefix and a
