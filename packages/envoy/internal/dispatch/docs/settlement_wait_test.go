@@ -156,69 +156,71 @@ func TestShutdownsDrainWakesOnceWhenARoomsHeldAppendLands(t *testing.T) {
 // docstest.Shutdown's give-up or through Shutdown's error.
 func TestShutdownsSettlementTriesTheHeldLockWithoutWaiting(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	database := storetest.Open(t)
-	observer := storetest.SecondProcess(t, database)
-	artifactID := createDocument(t, database, "before")
-	service := newShutdownTestServiceOn(t, database, nil, clocktest.Held(), nil)
-	seedServiceText(t, service, artifactID, "before")
-	settleCurrentGeneration(t, service, artifactID)
-	editLiveTree(t, service, artifactID, replaceRun("before", "after"))
-	waitForSettlementOwed(t, service, artifactID)
-	waitForLandedAppends(t, service, artifactID)
-	versioned, _, _ := latestDocumentVersion(t, observer, artifactID)
-	var settled atomic.Int32
-	service.afterSettleTransaction = func(room string) {
-		if room == artifactID {
-			settled.Add(1)
+	requireSampled(t, storetest.HeldWaitSpan, func() documentLockSamples {
+		ctx := context.Background()
+		database := storetest.Open(t)
+		observer := storetest.SecondProcess(t, database)
+		artifactID := createDocument(t, database, "before")
+		service := newShutdownTestServiceOn(t, database, nil, clocktest.Held(), nil)
+		seedServiceText(t, service, artifactID, "before")
+		settleCurrentGeneration(t, service, artifactID)
+		editLiveTree(t, service, artifactID, replaceRun("before", "after"))
+		waitForSettlementOwed(t, service, artifactID)
+		waitForLandedAppends(t, service, artifactID)
+		versioned, _, _ := latestDocumentVersion(t, observer, artifactID)
+		var settled atomic.Int32
+		service.afterSettleTransaction = func(room string) {
+			if room == artifactID {
+				settled.Add(1)
+			}
 		}
-	}
 
-	stop := sampleDocumentLockWaits(t, database, artifactID)
-	unlock := holdDocumentLock(t, observer, artifactID)
-	held := time.NewTimer(storetest.HeldWaitSpan)
-	defer held.Stop()
-	if err := docstest.Shutdown(t, testwait.Context(t), service); err != nil {
-		t.Errorf("Shutdown with the document's lock held elsewhere: %v", err)
-	}
-	if settled.Load() == 0 {
-		t.Errorf("Shutdown's settlement ran no transaction, so it never met the held lock")
-	}
-	if owed, err := settlementPending(ctx, observer.Pool, artifactID); err != nil || !owed {
-		t.Errorf("the document owes no settlement (%v) after a shutdown whose settlement could not lock it, want it left to resume", err)
-	}
-	if number, _, _ := latestDocumentVersion(t, observer, artifactID); number != versioned {
-		t.Errorf("the document's latest version is %d, want %d: the settlement left it", number, versioned)
-	}
-	<-held.C
-	unlock()
+		stop := sampleDocumentLockWaits(t, database, artifactID)
+		unlock := holdDocumentLock(t, observer, artifactID)
+		held := time.NewTimer(storetest.HeldWaitSpan)
+		defer held.Stop()
+		if err := docstest.Shutdown(t, testwait.Context(t), service); err != nil {
+			t.Errorf("Shutdown with the document's lock held elsewhere: %v", err)
+		}
+		if settled.Load() == 0 {
+			t.Errorf("Shutdown's settlement ran no transaction, so it never met the held lock")
+		}
+		if owed, err := settlementPending(ctx, observer.Pool, artifactID); err != nil || !owed {
+			t.Errorf("the document owes no settlement (%v) after a shutdown whose settlement could not lock it, want it left to resume", err)
+		}
+		if number, _, _ := latestDocumentVersion(t, observer, artifactID); number != versioned {
+			t.Errorf("the document's latest version is %d, want %d: the settlement left it", number, versioned)
+		}
+		<-held.C
+		unlock()
 
-	restarted := newTestServiceOn(t, database)
-	if err := restarted.resumeOwedSettlements(ctx, 0); err != nil {
-		t.Fatalf("resume the document's owed settlement on a fresh service: %v", err)
-	}
-	waitFor(t, roomWait(t), "the document the shutdown left to resume to settle on a fresh service", func() bool {
-		owed, err := settlementPending(ctx, observer.Pool, artifactID)
-		return err == nil && !owed
+		restarted := newTestServiceOn(t, database)
+		if err := restarted.resumeOwedSettlements(ctx, 0); err != nil {
+			t.Fatalf("resume the document's owed settlement on a fresh service: %v", err)
+		}
+		waitFor(t, roomWait(t), "the document the shutdown left to resume to settle on a fresh service", func() bool {
+			owed, err := settlementPending(ctx, observer.Pool, artifactID)
+			return err == nil && !owed
+		})
+		samples := stop()
+		resumed, markdown, _ := latestDocumentVersion(t, observer, artifactID)
+		if resumed <= versioned || markdown != "after\n" {
+			t.Fatalf("the resumed settlement left version %d reading %q, want the edit after version %d", resumed, markdown, versioned)
+		}
+		written := versionWrittenAt(t, observer, artifactID, resumed)
+
+		settleCurrentGeneration(t, restarted, artifactID)
+		if number, _, _ := latestDocumentVersion(t, observer, artifactID); number != resumed {
+			t.Errorf("a further settlement with no new input left version %d, want %d: it wrote the deferred version again", number, resumed)
+		}
+		if again := versionWrittenAt(t, observer, artifactID, resumed); !again.Equal(written) {
+			t.Errorf("version %d's recorded time moved from %v to %v across a further settlement with no new input", resumed, written, again)
+		}
+		if owed, err := settlementPending(ctx, observer.Pool, artifactID); err != nil || owed {
+			t.Errorf("the document owes a settlement (%t, %v) after a further settlement with no new input, want none", owed, err)
+		}
+		return samples
 	})
-	samples := stop()
-	samples.require(t, storetest.HeldWaitSpan)
-	resumed, markdown, _ := latestDocumentVersion(t, observer, artifactID)
-	if resumed <= versioned || markdown != "after\n" {
-		t.Fatalf("the resumed settlement left version %d reading %q, want the edit after version %d", resumed, markdown, versioned)
-	}
-	written := versionWrittenAt(t, observer, artifactID, resumed)
-
-	settleCurrentGeneration(t, restarted, artifactID)
-	if number, _, _ := latestDocumentVersion(t, observer, artifactID); number != resumed {
-		t.Errorf("a further settlement with no new input left version %d, want %d: it wrote the deferred version again", number, resumed)
-	}
-	if again := versionWrittenAt(t, observer, artifactID, resumed); !again.Equal(written) {
-		t.Errorf("version %d's recorded time moved from %v to %v across a further settlement with no new input", resumed, written, again)
-	}
-	if owed, err := settlementPending(ctx, observer.Pool, artifactID); err != nil || owed {
-		t.Errorf("the document owes a settlement (%t, %v) after a further settlement with no new input, want none", owed, err)
-	}
 }
 
 // versionWrittenAt is when version number of artifactID was written, as its row records it.
@@ -255,6 +257,31 @@ func (s documentLockSamples) require(t *testing.T, span time.Duration) {
 		t.Errorf("two readings of pg_locks were %v apart, want at most 100ms", s.widest)
 	case s.waiting != 0:
 		t.Errorf("%d readings of pg_locks saw a request of the document's lock wait, want none: a settlement waited behind the lock's holder", s.waiting)
+	}
+}
+
+// sampledAttempts is how many times a test of the document's lock runs its scenario while its
+// sampler leaves two readings of pg_locks more than 100 ms apart. Such a run proves nothing, since
+// a wait could fall in the gap, so it runs again, as a drive whose sampling window holds a node
+// pause does; under -race beside the package's other tests, the test process's scheduler alone
+// can leave a gap of that size. The test fails where every attempt leaves one.
+const sampledAttempts = 3
+
+// requireSampled runs scenario, which answers what its sampler saw, until a run's readings are no
+// more than 100 ms apart, at most sampledAttempts times, and requires the last run's readings
+// (documentLockSamples.require). A run that fails the readings for any other reason, a waiting
+// request among them, ends the attempts there.
+func requireSampled(t *testing.T, span time.Duration, scenario func() documentLockSamples) {
+	t.Helper()
+	for attempt := 1; ; attempt++ {
+		samples := scenario()
+		if attempt == sampledAttempts || samples.err != nil || samples.span < span || samples.waiting != 0 ||
+			samples.widest <= 100*time.Millisecond {
+			samples.require(t, span)
+			return
+		}
+		t.Logf("attempt %d of %d: two readings of pg_locks were %v apart, more than 100 ms, so the run proves nothing and runs again",
+			attempt, sampledAttempts, samples.widest)
 	}
 }
 
@@ -360,57 +387,59 @@ func appendWaiters(service *Service, room string) int {
 // wrote nothing, leaving the document owed.
 func TestASettlementWaitingForItsOwnerWhenShutdownBeginsTriesTheRoomWithoutWaiting(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
-	observer := storetest.SecondProcess(t, database)
-	artifactID := createDocument(t, database, "before")
-	service := newShutdownTestServiceOn(t, database, nil, clock.Real(), nil)
-	seedServiceText(t, service, artifactID, "before")
-	settleCurrentGeneration(t, service, artifactID)
-	editLiveTree(t, service, artifactID, replaceRun("before", "after"))
-	waitForSettlementOwed(t, service, artifactID)
-	waitForLandedAppends(t, service, artifactID)
-	var settled atomic.Int32
-	service.afterSettleTransaction = func(room string) {
-		if room == artifactID {
-			settled.Add(1)
+	requireSampled(t, 0, func() documentLockSamples {
+		database := storetest.Open(t)
+		observer := storetest.SecondProcess(t, database)
+		artifactID := createDocument(t, database, "before")
+		service := newShutdownTestServiceOn(t, database, nil, clock.Real(), nil)
+		seedServiceText(t, service, artifactID, "before")
+		settleCurrentGeneration(t, service, artifactID)
+		editLiveTree(t, service, artifactID, replaceRun("before", "after"))
+		waitForSettlementOwed(t, service, artifactID)
+		waitForLandedAppends(t, service, artifactID)
+		var settled atomic.Int32
+		service.afterSettleTransaction = func(room string) {
+			if room == artifactID {
+				settled.Add(1)
+			}
 		}
-	}
 
-	ctx := context.Background()
-	owner, err := observer.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the owner's holder: %v", err)
-	}
-	defer owner.Rollback(ctx)
-	if err := store.LockOwner(ctx, owner, store.IssueOwner("DOC-1")); err != nil {
-		t.Fatalf("hold the document's owner: %v", err)
-	}
-	unlock := holdDocumentLock(t, observer, artifactID)
-	service.SettleNow(artifactID)
-	storetest.WaitForLockWaiters(t, owner, 1)
+		ctx := context.Background()
+		owner, err := observer.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin the owner's holder: %v", err)
+		}
+		defer owner.Rollback(ctx)
+		if err := store.LockOwner(ctx, owner, store.IssueOwner("DOC-1")); err != nil {
+			t.Fatalf("hold the document's owner: %v", err)
+		}
+		unlock := holdDocumentLock(t, observer, artifactID)
+		service.SettleNow(artifactID)
+		storetest.WaitForLockWaiters(t, owner, 1)
 
-	stopping, cancel := context.WithTimeout(testwait.Context(t), 30*time.Second)
-	defer cancel()
-	shutdown := make(chan error, 1)
-	go func() { shutdown <- service.Shutdown(stopping) }()
-	testwait.Until(t, "Shutdown to begin on the document's room", func() (bool, bool) {
-		begun := service.shuttingDown(artifactID)
-		return begun, begun
+		stopping, cancel := context.WithTimeout(testwait.Context(t), 30*time.Second)
+		defer cancel()
+		shutdown := make(chan error, 1)
+		go func() { shutdown <- service.Shutdown(stopping) }()
+		testwait.Until(t, "Shutdown to begin on the document's room", func() (bool, bool) {
+			begun := service.shuttingDown(artifactID)
+			return begun, begun
+		})
+		stop := sampleDocumentLockWaits(t, database, artifactID)
+		if err := owner.Rollback(ctx); err != nil {
+			t.Fatalf("let the document's owner go: %v", err)
+		}
+		if err := testwait.Receive(t, "Shutdown to return while the room is held elsewhere", shutdown); err != nil {
+			t.Errorf("Shutdown with the document's room held elsewhere: %v", err)
+		}
+		samples := stop()
+		unlock()
+		if settled.Load() == 0 {
+			t.Errorf("no settlement ran a transaction once the owner was let go, so none met the held room")
+		}
+		if owed, err := settlementPending(context.Background(), observer.Pool, artifactID); err != nil || !owed {
+			t.Errorf("the document owes no settlement (%v) after settlements that could not take its room, want it left to resume", err)
+		}
+		return samples
 	})
-	stop := sampleDocumentLockWaits(t, database, artifactID)
-	if err := owner.Rollback(ctx); err != nil {
-		t.Fatalf("let the document's owner go: %v", err)
-	}
-	if err := testwait.Receive(t, "Shutdown to return while the room is held elsewhere", shutdown); err != nil {
-		t.Errorf("Shutdown with the document's room held elsewhere: %v", err)
-	}
-	samples := stop()
-	unlock()
-	samples.require(t, 0)
-	if settled.Load() == 0 {
-		t.Errorf("no settlement ran a transaction once the owner was let go, so none met the held room")
-	}
-	if owed, err := settlementPending(context.Background(), observer.Pool, artifactID); err != nil || !owed {
-		t.Errorf("the document owes no settlement (%v) after settlements that could not take its room, want it left to resume", err)
-	}
 }
