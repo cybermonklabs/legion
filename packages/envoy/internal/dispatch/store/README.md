@@ -110,6 +110,11 @@ Use `diff --texts <dir> --tsv internal/dispatch/store/testdata/classof_sent.tsv.
 Both commands read every `*.txt` file in the tree under `--texts`, subdirectories included, print how many texts and files they read, and refuse a tree that holds no text.
 An unmatched text that libpg_query parses as a utility statement passes only if `ClassOf` gives it Write.
 
+**Copied approvals retain the review's carried version.**
+Migration `20261210180602_asks_fill_approved_carries_version` fills a missing `approval.approved.carries_version` from the one matching approved review.
+It backfills existing requests and fills older builds' later writes, without overwriting an explicit member or rewriting events.
+The Database migrations section of `../../../cmd/dispatch/README.md` describes the match, refusals, locks and rollback.
+
 **A read at a past time binds each statement to the cut.**
 Package `internal/dispatch/asof` reads Dispatch as it stood at a past time, the cut.
 A route that answers `as_of` runs its present statements under a context that carries the cut (`asof.WithCut`).
