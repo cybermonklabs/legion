@@ -97,18 +97,6 @@ exports_files(
     visibility = ["//:__pkg__"],
 )
 
-# Files the tests of //packages/daemon/internal/textcheck read, each named in the data of that test.
-exports_files(
-    [
-        "src/content/docs/legion/concepts.md",
-        "src/content/docs/legion/running-legion.md",
-        "src/content/docs/legion/troubleshooting.md",
-    ],
-    visibility = [
-        "//packages/daemon/internal/textcheck:__pkg__",
-    ],
-)
-
 # The dispatch-ui job's step targets read this page: the census of the Dispatch web package's
 # guides holds its citations of packages/dispatch/README.md (//.github/ci/jobs:dispatch-ui_steps).
 exports_files(

@@ -35,10 +35,9 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   A loop that is not a wait-for keeps its body:
   one that runs its check for a whole span rather than stopping at the first success, one that sends or serves on a tick, one that drives a stand-in process's own main loop, and one that retries a compare-and-set.
 
-- A test that holds a guide to the facts it must state reads it through `packages/daemon/internal/testdoc`, out of its package's committed extract: a copy of the regions it checks, in the guide's own bytes, beside the test.
+- A test that checks facts from a guide's committed extract reads it through `packages/daemon/internal/testdoc`, out of its own package directory.
   `Region` reads the region the extract names by two markers, from the test's own package directory, and fails naming what it cannot find once; `RequireDocFacts` fails naming each fact whose phrase that region does not carry; `RegionBullets` and `BulletNaming` read its list items.
-  Keep each copied region in step with the guide's lines between the same two markers.
-  The facts a region must state stay each test's own, as does a list whose shape is its own, such as the reclaim paragraph's two lists under their headings, which `packages/daemon/internal/textcheck/reclaim_doc_test.go` reads itself.
+  It does not decide which facts a region must state, which stays each test's own, and it does not read a list whose shape is its own.
 
 - A fifo that the code under test must replace without opening it for writing is planted with the daemon module's `internal/testfifo`.
   `Plant(t, path, perm)` makes the fifo and holds a reader on it until the test ends, so an open of it for writing returns at once rather than waiting for a reader, and `OpenedForWriting` answers what that reader was shown: POLLHUP once a writer opened and closed the fifo, POLLIN for bytes it wrote, a writer that holds it open, and nothing otherwise, with no clock.

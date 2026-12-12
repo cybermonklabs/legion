@@ -986,7 +986,7 @@ func TestMigrateResetsSessionSettingsAMigrationLeftOnThePooledConnection(t *test
 // so the next parameterized query on that connection prepares again rather than naming a statement
 // the server dropped. The runner still sends some statements in pgx's cache mode on a pooled
 // connection that holds its key: Pin's set_config, its prepare's read of the version table's
-// columns, and the unlock (migrationUnlock), which runs last before the reset, so every connection
+// columns, and the unlock (keyUnlock), which runs last before the reset, so every connection
 // the runner used held the unlock in its cache when the reset ran. The try for the key, the
 // recheck's reads of the version table and the record go with pgx.QueryExecModeExec and are cached
 // nowhere. After migrate the unlock's own text succeeds on every connection the pool can give.
@@ -1011,7 +1011,7 @@ func TestMigrateClearsThePgxStatementCacheItReset(t *testing.T) {
 	if err := store.migrate(ctx, set); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	// The runner sent migrationUnlock in pgx's cache mode on each connection it held the key on,
+	// The runner sent keyUnlock in pgx's cache mode on each connection it held the key on,
 	// last before that connection's reset, so pgx held it in that connection's statement cache
 	// until the reset cleared it.
 	var held []*pgxpool.Conn
@@ -1025,7 +1025,7 @@ func TestMigrateClearsThePgxStatementCacheItReset(t *testing.T) {
 	for _, conn := range held {
 		// No connection holds the key now, so the unlock answers false, which says nothing here.
 		var freed bool
-		if err := conn.QueryRow(ctx, migrationUnlock, migrationLockKey).Scan(&freed); err != nil {
+		if err := conn.QueryRow(ctx, keyUnlock, migrationLockKey).Scan(&freed); err != nil {
 			t.Errorf("the unlock the runner sent in pgx's cache mode failed on a connection it reset: %v", err)
 		}
 	}
@@ -1312,6 +1312,12 @@ type templateLadder struct {
 	// applying, when it is not nil, runs on the building test's goroutine just before a build
 	// applies each migration: a test's hook to hold a build open. The package's ladder has none.
 	applying func(t *testing.T, migration pgmigrate.Migration)
+	// atHead, when it is not nil, runs on the template of latestVersion once its migrations are
+	// applied, before it is published: the package's ladder builds the search indexes there, as a
+	// boot does after its migrations on a table this small (Store.BuildSearchIndexes), so a test
+	// at the head reads a database as a booted server left it. A template of an earlier version
+	// holds none, as that release's boot left it.
+	atHead func(t *testing.T, database *Store)
 
 	// mu guards the fields below and nothing else.
 	mu sync.Mutex
@@ -1341,10 +1347,19 @@ func newTemplateLadder(migrations func(t *testing.T) []pgmigrate.Migration) *tem
 	}
 }
 
-// migratedTemplates is the package's ladder, over the shipped set. openMigratedTestStore clones
-// one of its templates for each test that starts from a migrated schema. TestMain drops its
-// templates (dropAll).
-var migratedTemplates = newTemplateLadder(shippedMigrations)
+// migratedTemplates is the package's ladder, over the shipped set, whose head template holds the
+// search indexes (atHead). openMigratedTestStore clones one of its templates for each test that
+// starts from a migrated schema. TestMain drops its templates (dropAll).
+var migratedTemplates = func() *templateLadder {
+	ladder := newTemplateLadder(shippedMigrations)
+	ladder.atHead = func(t *testing.T, database *Store) {
+		t.Helper()
+		if _, err := database.BuildSearchIndexes(context.Background()); err != nil {
+			t.Fatalf("build the search indexes on the head template: %v", err)
+		}
+	}
+	return ladder
+}()
 
 // openMigratedTestStore returns a store on a database of the test's own, dropped when the test
 // ends, carrying exactly the shipped migrations numbered up to version: what an empty database
@@ -1439,6 +1454,9 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 			l.applying(t, migration)
 		}
 	})
+	if l.atHead != nil && rung.version == latestVersion {
+		l.atHead(t, database)
+	}
 	// Postgres refuses to copy a database a session is connected to, so the template is left
 	// with none, and refuses connections from here on so a stray one cannot make a copy fail.
 	database.Pool.Close()

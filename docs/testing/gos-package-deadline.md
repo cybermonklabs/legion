@@ -8,7 +8,7 @@ cd packages/envoy
 go test -timeout 20m ./internal/dispatch/api
 ```
 
-A Legion issue pod does not run that whole package: `skills/legion-worker/references/tools.md` says what the pod runs and where the rest goes.
+A Legion issue pod does not run that whole package: the shared issue prompt (`packages/daemon/internal/prompts/roles/pod.md`) says what the pod runs and where the rest goes.
 
 CI runs that package under `-race` in `envoy-go-race-api`, the job that runs it by itself, which gives it 70 minutes (`.github/workflows/ci-job-envoy-go-race-api.yaml`, which holds that job's steps);
 `envoy-go` leaves it out of its unit legs, and `text-checks` runs its nineteen source-guard tests by name.
@@ -83,13 +83,13 @@ cd packages/envoy
 go test -timeout 20m ./internal/dispatch/legion/
 ```
 
-A Legion issue pod does not run that whole package either: `skills/legion-worker/references/tools.md` says what the pod runs and where the rest goes.
+A Legion issue pod does not run that whole package either: the shared issue prompt says what the pod runs and where the rest goes.
 
 When you add, remove, rename or move a package of `packages/daemon` or `packages/envoy`, run `bazel run //:gazelle` in the same change to update its `BUILD.bazel`.
 
-Daemon packages run in CI as the `go_test` targets Gazelle writes, in each unit whose `BAZEL_TARGETS` patterns hold them (`.github/ci-notes/ci.md`, "How the changes job selects jobs and targets with Bazel").
+Daemon packages run in CI as the `go_test` targets Gazelle writes, in the configurations whose patterns hold them in `.github/ci/configurations.json`.
 A new daemon package needs no native partition edit:
-`daemon-go/legs` holds `//packages/daemon/...`, less what it subtracts with a `-` pattern, and `bazel/bazel-select.sh` spreads the unit's reached targets over its legs.
+`daemon-go/legs` holds `//packages/daemon/...`, less its ordered subtractions, and `bazel-shards plan` assigns the full sorted population to contiguous source legs before graph reach or PR placement.
 A daemon package you rename or move changes each pattern that names it by its label in the same change.
 `.github/ci-notes/ci-job-daemon-go.md` says why the daemon units have their legs.
 
@@ -102,10 +102,10 @@ The document-service race job also uses native assignments: its three groups are
 Update the group file's path and manifest assignment if you move or rename the split package.
 `.github/ci-notes/ci-job-envoy-go.md`, "How the native package assignments are validated", and `.github/ci-notes/ci-job-envoy-go-race-docs.md`, "How the native test groups are validated", give the native errors and warnings.
 
-For Envoy's modelled jobs, keep each moved package in the appropriate `BAZEL_TARGETS` patterns as well.
+For Envoy's modelled jobs, keep each moved package in the appropriate patterns of `.github/ci/configurations.json` as well.
 A package under `internal/dispatch/delivery` or `internal/dispatch/store` runs under the race detector alone: `envoy-go-race/packages` holds both trees with `/...`, and the native plain partition leaves them out.
 `internal/cipher/natscallout` runs in a native plain leg and in `envoy-go-race/packages` under the detector.
-The `lint` job's `.github/scripts/ci-bazel-jobs.test.sh` (its case `every-test-target-in-a-unit`) checks test-target coverage, and `bazel/bazel-select.sh units` prints the Bazel units with their patterns and sub-jobs, not the native assignments.
+The `lint` job's `.github/scripts/ci-bazel-jobs.test.sh` (its case `every-test-target-in-a-unit`) checks test-target coverage, and `python3 bazel/bazel_patterns.py inventory` prints the configured patterns and executors, not the native assignments.
 `.github/ci-notes/ci.md`, "Why envoy's Go tests run in legs", describes the Envoy runner shapes.
 
 `packages/daemon/internal/daemon` is the daemon's slow, Postgres-backed package.
@@ -127,4 +127,4 @@ cd packages/daemon
 go test -race -timeout 30m ./internal/daemon/
 ```
 
-A Legion issue pod does not run that whole package either: `skills/legion-worker/references/tools.md` says what the pod runs and where the rest goes.
+A Legion issue pod does not run that whole package either: the shared issue prompt says what the pod runs and where the rest goes.

@@ -23,15 +23,17 @@ _WORKFLOW_CHECK_MODULES = [
     "bun_test_steps.py",
     "ci-ok-classes.jq",
     "ci_ok_classes.py",
-    "ci_router_outputs.py",
+    "workflow_conditions.py",
+    "workflow_expressions.py",
     "ci_workflow_rules.py",
     "postgres-service-settings.sh",
     "postgres_service_steps.py",
     "workflow_paths.py",
     "//:github_workflows",
     "//bazel:cache-fill.sh",
-    "//bazel:bazel-select.sh",
     "//bazel:bazel_patterns.py",
+    "//:.github/ci/configurations.json",
+    "//:.github/ci/pull-request-held-back.json",
 ]
 
 # Job test: the wait for a spent API budget and the retry ladder (a stand-in GitHub). It judges
@@ -449,6 +451,18 @@ harness_test(
     ],
 )
 
+# Job test: declared stable proofs and generic unit aggregates over fixture plans and native reports.
+harness_test(
+    name = "ci_unit_results_test",
+    src = "ci-unit-results.test.sh",
+    data = [
+        "ci_unit_results.py",
+        "test-lib.sh",
+        "//:.github/ci/stable-proofs.json",
+        "//bazel:bazel_patterns.py",
+    ],
+)
+
 # Job test: ci-ok's report and the check-run post (a stand-in gh). One case reads ci.yaml's
 # classes through the report.
 harness_test(
@@ -659,7 +673,8 @@ harness_test(
 
 # Job test: e2e.yaml's head-worker-image job, which dispatches the worker image's build of the
 # run's commit or waits on one that runs (a stand-in gh). The stand-in answers with GitHub's
-# captured answers under testdata/dispatch-worker-image, and the script sources gh-read.sh.
+# captured answers under testdata/dispatch-worker-image.
+# The script sources gh-read.sh and includes workflow-run-pages.jq.
 harness_test(
     name = "dispatch_worker_image_test",
     src = "dispatch-worker-image.test.sh",
@@ -667,6 +682,7 @@ harness_test(
         "dispatch-worker-image.sh",
         "gh-read.sh",
         "test-lib.sh",
+        "workflow-run-pages.jq",
         "testdata/gh-read/api-401.stderr",
         "testdata/gh-read/api-403.stderr",
         "testdata/gh-read/api-404.stderr",
@@ -676,7 +692,8 @@ harness_test(
 )
 
 # Job test: cache-superseded.sh's commit-batch mode over shared per-platform repository caches and
-# per-job disk caches, using a stand-in gh on PATH.
+# per-job disk caches, and its build mode over the Dispatch builds' keys, using a stand-in gh on
+# PATH.
 harness_test(
     name = "cache_superseded_test",
     src = "cache-superseded.test.sh",
@@ -727,13 +744,23 @@ harness_test(
     tags = ["no-sandbox"],
 )
 
-# Job test: GitHub expression interpolation and format() semantics.
+# Retained expression/matrix reader regressions and real ci.yaml concurrency, scope, and
+# comparison/MIGRATION_BASE handoff checks (running edited-migrations-base.sh over a fixture git remote),
+# and the step gates and fail-open sub-jobs of the called workflows it reads.
 harness_test(
-    name = "ci_router_outputs_test",
-    src = "ci-router-outputs.test.sh",
+    name = "workflow_expressions_test",
+    src = "workflow-expressions.test.sh",
     data = [
-        "ci_router_outputs.py",
-        "test-lib.sh",
+        "edited-migrations-base.sh",
+        "fetch-depth-if-shallow.sh",
+        "workflow_expressions.py",
+        "//:.github/workflows/ci.yaml",
+        "//:.github/workflows/ci-job-daemon-go.yaml",
+        "//:.github/workflows/ci-job-dispatch-two-builds.yaml",
+        "//:.github/workflows/ci-job-lint.yaml",
+        "//:.github/workflows/ci-job-text-checks.yaml",
+        "//:.github/workflows/dispatch-browser.yaml",
+        "//.github/actions/bazel-test:all_files",
     ],
 )
 
@@ -916,7 +943,8 @@ exports_files(
         "ci-tools.sh",
         "ci_images.py",
         "ci_ok_classes.py",
-        "ci_router_outputs.py",
+        "workflow_conditions.py",
+        "workflow_expressions.py",
         "ci_unit_results.py",
         "disk_watch.py",
         "dispatch-browser-alone-record.sh",
@@ -962,6 +990,7 @@ exports_files(
         "release-build-legion.sh",
         "release-push.sh",
         "repo-paths.sh",
+        "require-go-test-pass.sh",
         "runner-shutdown.sh",
         "testcontainers_links.py",
         "tool-fallback-final-state.sh",

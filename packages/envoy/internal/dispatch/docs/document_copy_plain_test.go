@@ -14,11 +14,11 @@ package docs
 import (
 	"context"
 	"testing"
-	"time"
 
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A settlement stamps a block id on every block that lacks one, in one update it broadcasts to the
@@ -33,7 +33,8 @@ import (
 func TestASettlementStampsMoreBlocksThanYgosDefaultQueue(t *testing.T) {
 	service, artifactID := newTestService(t)
 	// The settlement runs below, once, on the test's own goroutine.
-	service.settle = time.Hour
+	service.settle = stagedAhead
+	holdRoomsResident(t, service)
 	seedServiceText(t, service, artifactID, "before")
 	ctx := context.Background()
 	const blocks = 150_000
@@ -63,18 +64,29 @@ func TestASettlementStampsMoreBlocksThanYgosDefaultQueue(t *testing.T) {
 	if after := versions(); after != before+1 {
 		t.Fatalf("the settlement wrote %d versions, want 1", after-before)
 	}
+	if service.srv.GetDoc(artifactID) == nil {
+		t.Fatal("the settled room is not resident, so its blocks would be read from the store")
+	}
 	if stamped, err := service.Blocks(ctx, artifactID); err != nil || len(stamped) != blocks+1 {
 		t.Fatalf("the settled document has %d blocks with ids (%v), want %d", len(stamped), err, blocks+1)
 	}
-	stored, err := NewPgVersioned(service.store).Load(ctx, artifactID)
+	persist := NewPgVersioned(service.store)
+	head, err := persist.Head(ctx, artifactID)
+	if err != nil {
+		t.Fatalf("read the settled document's head: %v", err)
+	}
+	// Eviction must not supply a stamp the settlement failed to persist.
+	if err := service.Evict(testwait.Context(t), artifactID); err != nil {
+		t.Fatalf("evict the settled room: %v", err)
+	}
+	stored, err := persist.LoadDocument(ctx, artifactID)
 	if err != nil {
 		t.Fatalf("load the stored history: %v", err)
 	}
-	durable := newDocumentCopy()
-	if err := crdt.ApplyUpdateV1(durable, stored.Update, nil); err != nil {
-		t.Fatalf("decode the stored history: %v", err)
+	if got := stored.Stamp.Version; got != int64(head) {
+		t.Fatalf("eviction moved the stored head from %d to %d", head, got)
 	}
-	tree, err := treeOf(durable)
+	tree, err := treeOf(stored.Doc)
 	if err != nil {
 		t.Fatalf("read the stored document: %v", err)
 	}

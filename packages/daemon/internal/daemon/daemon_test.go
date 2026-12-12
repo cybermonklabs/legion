@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -56,6 +55,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 const testOperatorToken = "operator-bearer-for-daemon-tests"
@@ -144,27 +144,6 @@ func testConfig(t *testing.T) config.Config {
 		OperatorTokenFile:                       tokenFile,
 		EnvoyURL:                                "http://127.0.0.1:9020",
 		ControllerLaunch:                        config.ControllerLaunchOperator,
-	}
-}
-
-// copyDir copies the tree under source to destination.
-func copyDir(t *testing.T, source, destination string) {
-	t.Helper()
-	if err := fs.WalkDir(os.DirFS(source), ".", func(path string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		target := filepath.Join(destination, path)
-		if entry.IsDir() {
-			return os.MkdirAll(target, 0o700)
-		}
-		body, err := os.ReadFile(filepath.Join(source, path))
-		if err != nil {
-			return err
-		}
-		return os.WriteFile(target, body, 0o600)
-	}); err != nil {
-		t.Fatalf("copy %s: %v", source, err)
 	}
 }
 
@@ -558,8 +537,14 @@ func refusingPostgres(t *testing.T, code, message string) (string, *atomic.Int32
 // storeOpenWaits is each wait the daemon logged between two attempts to open its store.
 func storeOpenWaits(t *testing.T, logs string) []map[string]any {
 	t.Helper()
+	return bootProbeWaits(t, logs, "Postgres store")
+}
+
+// bootProbeWaits is each transient retry the daemon logged for probe.
+func bootProbeWaits(t *testing.T, logs, probe string) []map[string]any {
+	t.Helper()
 	return slices.DeleteFunc(loggedMessages(t, logs, "boot probe failed transiently; waiting to run it again"), func(line map[string]any) bool {
-		return line["probe"] != "Postgres store"
+		return line["probe"] != probe
 	})
 }
 
@@ -1382,6 +1367,12 @@ type daemon struct {
 	stopped atomic.Bool
 }
 
+// testOwedPassRest is the floor of the rest the owed admission pass keeps in a test's daemon
+// (overrides.owedRest), in place of owedPassRest's two seconds: the rest stays at least twice the
+// summed duration of the passes of its cycle, so the owed passes still hold the fact lock at most a
+// third of the time.
+const testOwedPassRest = 10 * time.Millisecond
+
 // startDaemon runs the daemon until the test stops it, and returns once it answers /healthz.
 func startDaemon(t *testing.T, cfg config.Config, o overrides) *daemon {
 	t.Helper()
@@ -1401,7 +1392,9 @@ func startDaemonLogging(t *testing.T, cfg config.Config, o overrides, log *slog.
 // that fails ends that subtest alone: a FailNow of the top-level test from inside a subtest ends
 // the whole run. A test that points its workflow at no GitHub of its own gets repositoriesGitHub,
 // so every launch on a repository reads its default branch from a stand-in rather than from
-// github.com.
+// github.com, and a test that sets no rest of its own for the owed admission pass gets
+// testOwedPassRest (overrides.owedRest), so a fact's owed pass runs within milliseconds of the
+// last pass rather than two seconds of the wall clock after it.
 //
 // It waits for the daemon's own signal that it serves HTTP, not for a poll of /healthz to pass
 // within a fixed time: the boot takes what the machine's load makes it take, and a bound of the
@@ -1421,6 +1414,9 @@ func startDaemonLoggingFor(t, fail *testing.T, cfg config.Config, o overrides, l
 	fail.Helper()
 	if o.githubAPI == "" {
 		o.githubAPI = repositoriesGitHub(t)
+	}
+	if o.owedRest == 0 {
+		o.owedRest = testOwedPassRest
 	}
 	kept := &syncBuffer{}
 	log = slog.New(slog.NewMultiHandler(log.Handler(), slog.NewJSONHandler(kept, nil)))
@@ -1494,21 +1490,36 @@ func bootStages(log string, started time.Time) string {
 	return strings.Join(stages, ", ")
 }
 
+// repositoriesGitHubHead is the commit repositoriesGitHub names every repository's main at.
+const repositoriesGitHubHead = "5ab1e0f000000000000000000000000000000000"
+
 // repositoriesGitHub is GitHub's REST API answering a read of any repository,
-// /repos/<owner>/<name>, with default branch main, and every other request with 404: a test
-// daemon's launches read their repository's default branch here, and nothing a test leaves
-// unanswered reaches github.com.
+// /repos/<owner>/<name>, with default branch main; the read of its main
+// (/git/ref/heads/main) with repositoriesGitHubHead; the tree of that commit
+// (/git/trees/<repositoriesGitHubHead>) as an empty tree; and every other request with 404. A
+// test daemon's launches read their repository's default branch here, and their repository's role
+// file at that commit (repositoryRoles.fetch), which the 404 of /contents/... answers as no file,
+// and the controller's its repository's skills, of which the empty tree holds none. Nothing a test
+// leaves unanswered reaches github.com.
 func repositoriesGitHub(t *testing.T) string {
 	t.Helper()
 	return githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		rest, isRepository := strings.CutPrefix(r.URL.Path, "/repos/")
 		parts := strings.Split(rest, "/")
-		if r.Method != http.MethodGet || !isRepository || len(parts) != 2 {
-			w.WriteHeader(http.StatusNotFound)
-			_, _ = io.WriteString(w, `{"message":"Not Found"}`)
+		switch {
+		case r.Method != http.MethodGet || !isRepository || len(parts) < 2:
+		case len(parts) == 2:
+			_, _ = io.WriteString(w, `{"full_name":"`+parts[0]+"/"+parts[1]+`","default_branch":"main"}`)
+			return
+		case strings.Join(parts[2:], "/") == "git/ref/heads/main":
+			_, _ = io.WriteString(w, `{"ref":"refs/heads/main","object":{"sha":"`+repositoriesGitHubHead+`","type":"commit"}}`)
+			return
+		case strings.Join(parts[2:], "/") == "git/trees/"+repositoriesGitHubHead:
+			_, _ = io.WriteString(w, `{"sha":"`+repositoriesGitHubHead+`","tree":[],"truncated":false}`)
 			return
 		}
-		_, _ = io.WriteString(w, `{"full_name":"`+parts[0]+"/"+parts[1]+`","default_branch":"main"}`)
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = io.WriteString(w, `{"message":"Not Found"}`)
 	}})
 }
 
@@ -1589,8 +1600,8 @@ func (d *daemon) request(method, path string, body any, operator bool) (int, []b
 
 // reportActivity posts the activity a worker's plugin reports at the end of each turn. It
 // returns an error if encoding or transport fails or if the daemon answers with anything but
-// 204. Posting before agent_end lets the daemon use the report without holding a task that
-// adopts the shared working copy while it waits for the finished turn's report.
+// 204 or the retired-claim refusal the real client accepts. Posting before agent_end lets the
+// daemon use the report without holding a task that adopts the shared working copy.
 func (d *daemon) reportActivity(token claim.Token, session, secret string, background claim.BackgroundWork) error {
 	encoded, err := json.Marshal(claim.ActivityRequest{
 		ClaimToken: token,
@@ -1608,9 +1619,45 @@ func (d *daemon) reportActivity(token claim.Token, session, secret string, backg
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusNoContent {
 		body, _ := io.ReadAll(response.Body)
-		return fmt.Errorf("the turn's report of %s = %d %s, want 204", token, response.StatusCode, body)
+		var refusal api.Failure
+		if response.StatusCode == http.StatusConflict && json.Unmarshal(body, &refusal) == nil &&
+			refusal.Code == "CLAIM_RETIRED" && refusal.Error != "" {
+			return nil
+		}
+		return fmt.Errorf("the turn's report of %s = %d %s, want 204 or CLAIM_RETIRED", token, response.StatusCode, body)
 	}
 	return nil
+}
+
+func TestRigActivityRefusalMatchesTheWorkerClient(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		ok     bool
+	}{
+		{"accepted", 204, "", true},
+		{"retired", 409, `{"code":"CLAIM_RETIRED","error":"the claim is retired"}`, true},
+		{"missing sentence", 409, `{"code":"CLAIM_RETIRED"}`, false},
+		{"empty sentence", 409, `{"code":"CLAIM_RETIRED","error":""}`, false},
+		{"wrong code", 409, `{"code":"OTHER","error":"the claim is retired"}`, false},
+		{"wrong status", 403, `{"code":"CLAIM_RETIRED","error":"the claim is retired"}`, false},
+		{"malformed", 409, `{`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer server.Close()
+			d := &daemon{client: server.Client(), base: server.URL}
+			err := d.reportActivity("token", "session", "secret", claim.BackgroundWork{})
+			if (err == nil) != tc.ok {
+				t.Fatalf("reportActivity error = %v, want success %t", err, tc.ok)
+			}
+		})
+	}
 }
 
 func (d *daemon) state() api.State {
@@ -2171,6 +2218,7 @@ func TestWorkflowBootLogsItsDependencyOrder(t *testing.T) {
 			clock:          stillClock{},
 			workflowTokens: tokens,
 			githubAPI:      repositoriesGitHub(t),
+			owedRest:       testOwedPassRest,
 		})
 	}()
 	t.Cleanup(func() {
@@ -2319,7 +2367,7 @@ func TestAnIssueMovedWhileBootListsIsStillAdmitted(t *testing.T) {
 		done <- run(ctx, cfg, quietLogger(), overrides{
 			listen:  heldListen,
 			runtime: fakeRuntime(fake.NewRuntime(), &built{}).runtime, clock: stillClock{}, workflowTokens: &workflowTokenRecorder{},
-			githubAPI: github.url,
+			githubAPI: github.url, owedRest: testOwedPassRest,
 		})
 	}()
 	t.Cleanup(func() {
@@ -2400,7 +2448,7 @@ func TestRunRefusesToBootWithoutTheNotificationStream(t *testing.T) {
 		done <- run(ctx, cfg, quietLogger(), overrides{
 			listen:  heldListen,
 			runtime: fakeRuntime(fake.NewRuntime(), &built{}).runtime, clock: stillClock{}, workflowTokens: &workflowTokenRecorder{},
-			githubAPI: repositoriesGitHub(t),
+			githubAPI: repositoriesGitHub(t), owedRest: testOwedPassRest,
 		})
 	}()
 	select {
@@ -2426,7 +2474,7 @@ func TestRunStopsWithTheErrorWhenItsIntakeEnds(t *testing.T) {
 		done <- run(ctx, cfg, quietLogger(), overrides{
 			listen:  heldListen,
 			runtime: fakeRuntime(fake.NewRuntime(), &built{}).runtime, clock: stillClock{}, workflowTokens: &workflowTokenRecorder{},
-			githubAPI: repositoriesGitHub(t),
+			githubAPI: repositoriesGitHub(t), owedRest: testOwedPassRest,
 		})
 	}()
 	stream, err := workflowJetStream(t, natsURL).Stream(context.Background(), "ENVOY_NOTIFICATIONS")
@@ -2623,9 +2671,12 @@ func (r *workflowTokenRecorder) InstalledOwners(context.Context, appauth.AppRole
 // boot queues for every recorded issue Dispatch has not closed (daemon.queueRecordedGatesPublish)
 // and that same sweep sends; the publish of an issue's role sessions, which the boot queues for
 // every issue with a recent claim (daemon.queueRoleHoldersPublish) and each boot ready and each
-// change of a claim's role holder queues again (roleHoldersChanged, the store's putClaim); and the
+// change of a claim's role holder queues again (roleHoldersChanged, the store's putClaim); the
 // read of a gate's own document, which the boot's catch-up makes for every root it reads
-// (bindGateRequest through dispatch.Client.Approval). It reports whether it answered r. A board
+// (bindGateRequest through dispatch.Client.Approval); and the list of projects, which a launch of
+// the controller reads for its project's default repository (repositoryRoles.projectRepository),
+// answered with the project alone and no `default_repo`, so the controller reads no role file or
+// skill of GitHub. It reports whether it answered r. A board
 // that leaves one of these to its own default arm fails the test with an unexpected request,
 // which is what this helper exists to stop: none of them belongs to a test here. A gate's
 // document is read too before each start the design gate holds and by the boot's gate seed of each
@@ -2672,6 +2723,8 @@ func servedBootCall(t *testing.T, w http.ResponseWriter, r *http.Request, projec
 		// slug or the role — register_gate's document check — meets the zero value and fails,
 		// which is the board telling it to model the document rather than guess at one.
 		body = map[string]any{"approval": map[string]any{"state": "draft", "latest_version": 1}}
+	case r.URL.Path == "/api/v1/projects":
+		body = []map[string]string{{"key": project}}
 	default:
 		return false
 	}
@@ -2724,19 +2777,24 @@ func TestTheTmuxOptionsCarryTheTakeOver(t *testing.T) {
 
 // Every launch secret's pointer is a pane variable the operator may not set
 // (runtime.PaneVariableRefusal), refused at load and at boot rather than at every launch: the
-// Envoy bearer's, the deployment's private-name rule file's and the pane NATS seed's. The names
-// are known from the configuration alone, so none of the three files is read to name them.
+// Envoy bearer's, the git origin's CA bundle's, the deployment's private-name rule file's and the
+// pane NATS seed's. The names are known from the configuration alone, so none of the four files is
+// read to name them. The git base URL every launch is told is such a variable too.
 func TestEveryLaunchSecretsPointerIsRefusedAsAPaneVariable(t *testing.T) {
 	t.Parallel()
 	cfg := config.Config{EnvoyTokenFile: "/var/run/legion/ENVOY_TOKEN", NatsNkeySeedFile: "/var/run/legion/NATS_NKEY_SEED",
-		PrivateNameRulesFile: "/etc/legion/private-names.toml", PrivateNameRulesNamedBy: "private_name_rules_file"}
+		PrivateNameRulesFile: "/etc/legion/private-names.toml", PrivateNameRulesNamedBy: "private_name_rules_file",
+		GitOrigin: workspace.GitOrigin{Base: "https://git.example.test", CAFile: "/etc/legion/git-ca.pem"}}
 	names := launchSecretNames(cfg, lookup(nil))
-	if want := []string{"ENVOY_TOKEN", leakguard.RulesSecret, "NATS_NKEY_SEED"}; !slices.Equal(names, want) {
+	if want := []string{"ENVOY_TOKEN", workspace.GitOriginCASecret, leakguard.RulesSecret, "NATS_NKEY_SEED"}; !slices.Equal(names, want) {
 		t.Fatalf("launchSecretNames = %v, want %v, every launch secret of a daemon configured with each, in name order", names, want)
 	}
 	for _, name := range names {
 		if runtime.PaneVariableRefusal(name+"_FILE", "/etc/acme/secret") == "" {
 			t.Errorf("runtime.tmux.pane_env may set %s_FILE, the pointer every launch sets to the launch secret %s", name, name)
 		}
+	}
+	if runtime.PaneVariableRefusal(workspace.GitBaseURLVariable, "https://git.example.test") == "" {
+		t.Errorf("runtime.tmux.pane_env may set %s, the git base URL every launch of a daemon with git_base_url is told", workspace.GitBaseURLVariable)
 	}
 }

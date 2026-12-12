@@ -70,13 +70,42 @@ go_test(
         "//tools/quality/internal/run",
         "//tools/quality/internal/testgit",
     ] + select({
+        "@rules_go//go/platform:aix": [
+            "//packages/envoy/testexec",
+        ],
         "@rules_go//go/platform:android": [
+            "//packages/envoy/testexec",
             "//tools/quality/internal/process",
             "//tools/quality/internal/processtest",
         ],
+        "@rules_go//go/platform:darwin": [
+            "//packages/envoy/testexec",
+        ],
+        "@rules_go//go/platform:dragonfly": [
+            "//packages/envoy/testexec",
+        ],
+        "@rules_go//go/platform:freebsd": [
+            "//packages/envoy/testexec",
+        ],
+        "@rules_go//go/platform:illumos": [
+            "//packages/envoy/testexec",
+        ],
+        "@rules_go//go/platform:ios": [
+            "//packages/envoy/testexec",
+        ],
         "@rules_go//go/platform:linux": [
+            "//packages/envoy/testexec",
             "//tools/quality/internal/process",
             "//tools/quality/internal/processtest",
+        ],
+        "@rules_go//go/platform:netbsd": [
+            "//packages/envoy/testexec",
+        ],
+        "@rules_go//go/platform:openbsd": [
+            "//packages/envoy/testexec",
+        ],
+        "@rules_go//go/platform:solaris": [
+            "//packages/envoy/testexec",
         ],
         "//conditions:default": [],
     }),

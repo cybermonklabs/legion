@@ -295,9 +295,9 @@ func TestTypeSecretWithoutAMinterDoesNotReleaseItsStoredValue(t *testing.T) {
 // (policy.Types), an approved grant of a secret of that type releases what the type's minter
 // mints, and the value the store holds appears nowhere in the release; with no minter for the
 // type, it releases nothing at all. A type secret is served as its type and never as the stored
-// secret it also is. Each is human-tier and asked for an hour, the grant every type allows: an
-// Azure login is released only on a person's approval, and a Google service account's grant is
-// an hour at most.
+// secret it also is. Each is human-tier and asked for an hour, the grant every type allows: the
+// Azure login secret BROKER_AZURE_LOGIN_SECRET names is released only on a person's approval, and
+// a Google service account's grant is an hour at most.
 func TestEveryTypeSecretReleasesItsMintedValueAndNeverItsStoredOne(t *testing.T) {
 	t.Parallel()
 	for _, secretType := range policy.Types {

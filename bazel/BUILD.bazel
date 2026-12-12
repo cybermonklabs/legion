@@ -1,20 +1,14 @@
-# The scripts of ci.yaml's first job and the shared target-pattern / `bazel query` module:
-# affected.sh asks bazel-diff which test targets a change
-# reaches, bazel-select.sh writes the job's answer, and .github/actions/bazel-test runs
-# bazel-select.sh's leg verb; bazel_patterns.py is imported by bazel-select.sh, the CI checks,
-# .github/scripts/ci_unit_results.py and packages/envoy/scripts/database-skips-targets.py.
+# Shared configured-population and native Bazel-query readers. They remain independent of
+# the work planner for graph, evidence, cache and database-skip inventories.
 exports_files(
     [
-        "affected.sh",
-        "bazel-select.sh",
         "bazel_patterns.py",
         "cache-fill.sh",
     ],
     visibility = ["//visibility:public"],
 )
 
-# The script whose CONTEXT_TREES .github/scripts/check-image-trigger-paths.sh reads, which that
-# check's test links into its fixtures.
+# The image-input check reads the context trees declared by this script.
 exports_files(
     ["tree-aggregates.sh"],
     visibility = ["//.github/scripts:__pkg__"],

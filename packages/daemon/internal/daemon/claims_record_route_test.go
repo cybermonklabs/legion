@@ -1,8 +1,12 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -11,8 +15,88 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testlog"
 )
+
+// TestTheRecordRouteAnswersAtTheObservedProjectSize uses the observed issue count, one synthetic
+// pull request per added issue, and the three-second readOwnerAccepting deadline.
+//
+//nolint:paralleltest // the record read has a three-second deadline that load from other tests could use up.
+func TestTheRecordRouteAnswersAtTheObservedProjectSize(t *testing.T) {
+	r := newObservedRig(t)
+	ctx := t.Context()
+	const issueCount = 5978
+	var existing int
+	if err := r.pool.QueryRow(ctx, `select count(*) from issues where project = 'LEGION'`).Scan(&existing); err != nil {
+		t.Fatal(err)
+	}
+	if existing <= 0 || existing >= issueCount {
+		t.Fatalf("fixture has %d issues before the history, want between 1 and %d", existing, issueCount)
+	}
+	n := issueCount - existing
+	if _, err := r.pool.Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+		select 'LEGION-' || (10000 + n), 'LEGION-' || (10000 + n), 'LEGION', 'history', 'done', 1, 'done', '', 0
+		from generate_series(1, $1::int) n`, n); err != nil {
+		t.Fatal(err)
+	}
+	tag, err := r.pool.Exec(ctx, `insert into pull_requests
+		select (jsonb_populate_record(p, jsonb_build_object('issue', 'LEGION-' || (10000 + n),
+			'number', 10000 + n, 'branch', 'legion/LEGION-' || (10000 + n)))).*
+		from pull_requests p cross join generate_series(1, $1::int) n
+		where p.repo = 'acme/widgets' and p.number = 303`, n)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tag.RowsAffected() != int64(n) {
+		t.Fatalf("inserted %d historical pull requests, want %d", tag.RowsAffected(), n)
+	}
+	var total int
+	if err := r.pool.QueryRow(ctx, `select count(*) from issues where project = 'LEGION'`).Scan(&total); err != nil || total != issueCount {
+		t.Fatalf("fixture has %d issues, want %d: %v", total, issueCount, err)
+	}
+	var log testlog.Buffer
+	server := api.NewServer("127.0.0.1", 0, api.Options{
+		State: r.src, StateTransactions: r.claims.Pool(), Log: slog.New(slog.NewJSONHandler(&log, nil)),
+	})
+	requestCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	req := httptest.NewRequest(http.MethodGet, "/legion/v1/issues/LEGION-174/record", nil).WithContext(requestCtx)
+	answer := httptest.NewRecorder()
+	started := time.Now()
+	server.Handler.ServeHTTP(answer, req)
+	elapsed := time.Since(started)
+	if answer.Code != http.StatusOK {
+		t.Fatalf("record route with %d issues: HTTP %d, body %s, log %s", issueCount, answer.Code, answer.Body, log.String())
+	}
+	t.Logf("record route: HTTP %d in %s with %d issues and %d added pull requests; no record-source failure", answer.Code, elapsed, issueCount, n)
+	missingRequest := httptest.NewRequest(http.MethodGet, "/legion/v1/issues/LEGION-999999/record", nil).WithContext(ctx)
+	missing := httptest.NewRecorder()
+	server.Handler.ServeHTTP(missing, missingRequest)
+	if missing.Code != http.StatusNotFound {
+		t.Fatalf("missing record = HTTP %d, want 404: %s", missing.Code, missing.Body)
+	}
+	wholeRequest := httptest.NewRequest(http.MethodGet, "/legion/v1/state", nil).WithContext(ctx)
+	whole := httptest.NewRecorder()
+	server.Handler.ServeHTTP(whole, wholeRequest)
+	if whole.Code != http.StatusOK {
+		t.Fatalf("whole state with %d issues: HTTP %d, body %s", issueCount, whole.Code, whole.Body)
+	}
+	var state struct {
+		Issues map[string]json.RawMessage `json:"issues"`
+	}
+	if err := json.Unmarshal(whole.Body.Bytes(), &state); err != nil {
+		t.Fatal(err)
+	}
+	if len(state.Issues) < issueCount {
+		t.Fatalf("whole state lists %d issues, want at least %d", len(state.Issues), issueCount)
+	}
+	want, found := state.Issues["LEGION-174"]
+	if !found || !bytes.Equal(bytes.TrimSpace(answer.Body.Bytes()), bytes.TrimSpace(want)) {
+		t.Fatalf("record route body differs from its full-state entry: record %s, full %s", answer.Body, want)
+	}
+}
 
 // The record route's production reader (source.Record) builds each issue's entry from the live
 // claims, its issue's claims and its live tree's members' claims, and no read of every claim of
@@ -23,6 +107,8 @@ import (
 // record sends is a line of the inventory, none reads every claim of the project or a page of
 // them, and none names an issue of the history. One issue holds an observation of a pod that no
 // path could read and a person's confirmation of it, which its record carries as its entry does.
+// It also checks scoped pull-request and hold reads, unrecorded and missing issues, and a control
+// that removes a related root.
 func TestTheRecordRouteReadsOnlyItsTreesAndTheLiveClaims(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -31,6 +117,20 @@ func TestTheRecordRouteReadsOnlyItsTreesAndTheLiveClaims(t *testing.T) {
 	// The records of a pod of LEGION-174 that no path could read, keyed on the claim token's
 	// spelling of the project, as the idle rule writes them.
 	const withRecords = "LEGION-174"
+	if err := r.claims.RecordPodHold(ctx, store.PodHold{
+		Project: "legion", Issue: withRecords, Reason: "background_work", Detail: "record fixture", At: observedAt,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Older migrations could leave multiple standing reasons at the same timestamp.
+	if _, err := r.pool.Exec(ctx, `insert into pod_holds (project, issue, reason, detail, first_at, at, passes)
+		values ('legion', $1, 'unpushed_work', 'newest id', $2, $2, 1)`, withRecords, observedAt); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.pool.Exec(ctx, `insert into pod_holds (project, issue, reason, detail, first_at, at, passes, ended)
+		values ('legion', $1, 'ended', 'later ended hold', $2, $2, 1, true)`, withRecords, observedAt.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := r.pool.Exec(ctx, `insert into workspace_no_reader_observations
 		(project, issue, pod_uid, operation, evidence, observed_at, architect_outbox_id, controller_outbox_id)
 		values ('legion', $1, 'pod-unread', 'idle_release', '{"architect: the shim refused workspace-work"}', $2, 900001, 900002)`,
@@ -70,16 +170,23 @@ func TestTheRecordRouteReadsOnlyItsTreesAndTheLiveClaims(t *testing.T) {
 	if view := whole.Issues[withRecords].PodReleaseRecords; view == nil || len(view.Observations) != 1 || len(view.Confirmations) != 1 {
 		t.Fatalf("the whole state's %s carries the release records %+v, want one observation and one confirmation: this proves nothing", withRecords, view)
 	}
-	for _, key := range r.keys {
+	if hold := whole.Issues[withRecords].PodHold; hold == nil || hold.Reason != "unpushed_work" {
+		t.Fatalf("the whole state's standing hold = %+v, want the newest id at the tied time", hold)
+	}
+	unrecorded := []string{"LEGION-7", "LEGION-8"} // The rig's claims on issues with no record.
+	for _, key := range append(slices.Clone(r.keys), unrecorded...) {
 		inState, recorded := whole.Issues[key]
 		if !recorded {
-			continue
+			t.Fatalf("the whole state does not list fixture issue %s", key)
 		}
 		mark := trace.mark()
 		record := snapshot(func(ctx context.Context, tx pgx.Tx) (api.State, error) {
 			state, _, err := src.Record(ctx, tx, key, nil)
 			return state, err
 		})
+		if len(record.Issues) != 1 {
+			t.Errorf("the record of %s projects %d issues, want one", key, len(record.Issues))
+		}
 		got, err := json.Marshal(record.Issues[key])
 		if err != nil {
 			t.Fatal(err)
@@ -91,7 +198,51 @@ func TestTheRecordRouteReadsOnlyItsTreesAndTheLiveClaims(t *testing.T) {
 		if string(got) != string(want) {
 			t.Errorf("the record of %s = %s,\nwant its entry in the whole state %s", key, got, want)
 		}
-		reads := claimsReads(t, trace.since(mark))
+		sent := trace.since(mark)
+		var pullReads int
+		for _, statement := range sent {
+			if !strings.Contains(statement.SQL, "from pull_requests") {
+				continue
+			}
+			if !strings.Contains(statement.SQL, "from pull_requests where issue = any($1)") {
+				t.Errorf("record of %s sent an unexpected pull request read: %s", key, statement.SQL)
+				continue
+			}
+			pullReads++
+			if len(statement.Args) != 1 {
+				t.Fatalf("record of %s: pull request read has %d arguments, want one", key, len(statement.Args))
+			}
+			issues, ok := statement.Args[0].([]string)
+			if !ok || !slices.Equal(issues, []string{key}) {
+				t.Errorf("record of %s reads pull requests for %v, want only %s", key, statement.Args[0], key)
+			}
+		}
+		wantPullReads := 1
+		if inState.Status == string(api.Unrecorded) {
+			wantPullReads = 0
+		}
+		if pullReads != wantPullReads {
+			t.Errorf("record of %s sent %d batched pull request reads, want %d", key, pullReads, wantPullReads)
+		}
+		var holdReads int
+		for _, statement := range sent {
+			if !strings.Contains(statement.SQL, "from pod_holds") {
+				continue
+			}
+			if !strings.Contains(statement.SQL, "from pod_holds where project = $1") || !strings.Contains(statement.SQL, "first_at, at, passes") {
+				t.Errorf("record of %s sent an unexpected pod hold read: %s", key, statement.SQL)
+				continue
+			}
+			holdReads++
+			if !strings.Contains(statement.SQL, "issue = $2") || len(statement.Args) != 2 ||
+				statement.Args[0] != "legion" || statement.Args[1] != key {
+				t.Errorf("record of %s read pod holds without the issue key: %s %v", key, statement.SQL, statement.Args)
+			}
+		}
+		if holdReads != 1 {
+			t.Errorf("record of %s sent %d standing hold reads, want one", key, holdReads)
+		}
+		reads := claimsReads(t, sent)
 		if every := projectReads(reads); len(every) != 0 {
 			t.Errorf("the record of %s read every claim of the project: %v", key, every)
 		}
@@ -101,6 +252,48 @@ func TestTheRecordRouteReadsOnlyItsTreesAndTheLiveClaims(t *testing.T) {
 			}
 		}
 	}
+	mark := trace.mark()
+	missing := snapshot(func(ctx context.Context, tx pgx.Tx) (api.State, error) {
+		state, _, err := src.Record(ctx, tx, "LEGION-999999", nil)
+		return state, err
+	})
+	if len(missing.Issues) != 0 {
+		t.Errorf("the missing issue projected %d entries, want none", len(missing.Issues))
+	}
+	for _, statement := range trace.since(mark) {
+		if strings.Contains(statement.SQL, "from pull_requests") || strings.Contains(statement.SQL, "from pod_holds") {
+			t.Errorf("missing issue sent an unnecessary read: %s", statement.SQL)
+		}
+	}
+	const root = "LEGION-170"
+	if got := whole.Issues[withRecords].RootRank; got != root {
+		t.Fatalf("control needs root rank %s on %s, got %q", root, withRecords, got)
+	}
+	withoutRoot := *src
+	withoutRoot.records = omitRecordIssue{Store: src.records, key: root}
+	control := snapshot(func(ctx context.Context, tx pgx.Tx) (api.State, error) {
+		state, _, err := withoutRoot.Record(ctx, tx, withRecords, nil)
+		return state, err
+	})
+	if got := control.Issues[withRecords].RootRank; got == whole.Issues[withRecords].RootRank {
+		t.Fatalf("control omitted root %s but the record still has its rank %q", root, got)
+	}
+	t.Logf("control: omitting root %s changes %s's root rank from %q to %q",
+		root, withRecords, whole.Issues[withRecords].RootRank, control.Issues[withRecords].RootRank)
+}
+
+// omitRecordIssue removes a related issue from the projection's input as a negative control.
+type omitRecordIssue struct {
+	record.Store
+	key string
+}
+
+func (s omitRecordIssue) Issues(ctx context.Context, tx pgx.Tx) ([]record.Issue, error) {
+	issues, err := s.Store.Issues(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(issues, func(issue record.Issue) bool { return issue.Key == s.key }), nil
 }
 
 // historyKey is whether arg is an issue key of the history pgplan.HistoryFixture writes, LEGION-1000

@@ -16,7 +16,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 	"weak"
 
 	"github.com/reearth/ygo/crdt"
@@ -69,7 +68,7 @@ func TestAnEditedRoomHoldsOneCopyOfItsDocument(t *testing.T) {
 
 	database := storetest.Open(t)
 	service := newTestServiceOn(t, database)
-	service.srv.RoomIdleTimeout = time.Hour
+	holdRoomsResident(t, service)
 	httpServer := newTestServer(t, service)
 
 	proseMD := heapFixtureMarkdown(t)
@@ -167,7 +166,7 @@ func TestABlocksReadInstallsAndReusesTheResidentEntry(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	service := newTestServiceOn(t, database)
-	service.srv.RoomIdleTimeout = time.Hour
+	holdRoomsResident(t, service)
 	httpServer := newTestServer(t, service)
 	markdown := heapFixtureMarkdown(t)
 	fixture, docID, _ := prepareHeapFixture(t, service, 1, markdown)
@@ -206,19 +205,23 @@ func TestABlocksReadInstallsAndReusesTheResidentEntry(t *testing.T) {
 func prepareHeapFixture(t *testing.T, service *Service, issueNumber int, markdown string) (preparedHeapFixture, string, weak.Pointer[crdt.Doc]) {
 	t.Helper()
 	ctx := context.Background()
-	docID := createIssueDocument(t, service.store, issueNumber, markdown)
-	seedServiceText(t, service, docID, markdown)
-	settleCurrentGeneration(t, service, docID)
+	// Templates supply only text and encoded state to the measured trials. Seed them unowed,
+	// without an edit or settlement, and read their canonical text through a real room.
+	rendered, _, err := seedRendering(markdown)
+	if err != nil {
+		t.Fatalf("render fixture template: %v", err)
+	}
+	state, err := encodeDocumentTree(rendered.tree)
+	if err != nil {
+		t.Fatalf("encode fixture template: %v", err)
+	}
+	docID := seedHeapTrialDocument(t, service, issueNumber, rendered.markdown, state)
+	if err := service.warmLiveDocument(ctx, docID); err != nil {
+		t.Fatalf("load fixture template room %s: %v", docID, err)
+	}
 	canonical, err := service.Text(ctx, docID)
 	if err != nil {
 		t.Fatalf("read canonical text of fixture template %s: %v", docID, err)
-	}
-	loaded, err := service.persistence.Load(ctx, docID)
-	if err != nil {
-		t.Fatalf("load encoded state of fixture template %s: %v", docID, err)
-	}
-	if len(loaded.Update) == 0 {
-		t.Fatalf("fixture template %s loaded empty state", docID)
 	}
 	var weakDoc weak.Pointer[crdt.Doc]
 	if live := service.srv.GetDoc(docID); live != nil {
@@ -229,7 +232,7 @@ func prepareHeapFixture(t *testing.T, service *Service, issueNumber int, markdow
 	}
 	waitForNoLiveDocument(t, service, docID)
 	return preparedHeapFixture{
-		state:     loaded.Update,
+		state:     state,
 		canonical: canonical,
 		sha256:    writeCorpusSha256(canonical),
 	}, docID, weakDoc
@@ -385,7 +388,14 @@ func measureEditedArm(t *testing.T, service *Service, serverURL, issueKey, docID
 		nextWeak = weak.Make(live)
 	}
 
+	// Connecting writes nothing, so the browser is the only writer until the agent edit.
+	// Wait for its keystroke to be durable before the agent reads and changes the document.
+	headBeforeBrowserEdit := storedHead(t, service.store, docID)
 	peer.typeOver(t, heapBrowserOld, heapBrowserNew)
+	testwait.Until(t, fmt.Sprintf("browser edit on %s to become durable", docID), func() (int64, bool) {
+		head := storedHead(t, service.store, docID)
+		return head, head > headBeforeBrowserEdit
+	})
 
 	outcome, err := joinedApplyOps(service, docID, []model.EditOp{
 		{Op: "replace", Find: heapAgentOld, With: heapAgentNew},

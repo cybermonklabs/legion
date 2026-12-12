@@ -35,14 +35,14 @@ func repositoryRoot(t testing.TB) string {
 	return testcheckout.In(t, *dispatchRoot)
 }
 
-// outsidePaths are the 19 paths outside internal/dispatch, under packages/envoy: each is held by a
+// outsidePaths are the 20 paths outside internal/dispatch, under packages/envoy: each is held by a
 // module or is listed in shared-packages.txt, and not both.
 var outsidePaths = []string{
 	"going", "dispatchblocks", "dispatchbody", "steprecord",
 	"cmd/dispatch-seed", "cmd/dispatch-route-adopt", "cmd/spec-check", "cmd/architecture-check",
 	"internal/runnerlog", "loadtest", "loadtest/browsertype", "loadtest/listenerclient",
 	"loadtest/cluster", "loadtest/vm", "internal/weborigin", "internal/principal", "internal/pglisten",
-	"internal/tests3", "internal/explaintest",
+	"internal/tests3", "internal/explaintest", "cievidence",
 }
 
 // sharedFiles are the Go files of internal/cistore and internal/contracts, under packages/envoy,
@@ -73,6 +73,7 @@ var sharedFiles = []string{
 	"internal/contracts/listenerwire.go", "internal/contracts/message_envelope.go",
 	"internal/contracts/normalize.go", "internal/contracts/plan_rating.go", "internal/contracts/step_answers.go",
 	"internal/contracts/step_place.go", "internal/contracts/subject_project.go",
+	"internal/contracts/approval_frame_test.go",
 	"internal/contracts/ci_observations_test.go", "internal/contracts/dedupe_test.go",
 	"internal/contracts/dispatch_frame_test.go", "internal/contracts/envelope_size_test.go",
 	"internal/contracts/export_test.go", "internal/contracts/generated_test.go",

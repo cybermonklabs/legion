@@ -100,25 +100,45 @@ func TestReviewRangeLive(t *testing.T) {
 // pull requests, and boots the daemon at Dispatch with reviewRangeGitHub as GitHub.
 func newReviewRangeLive(t *testing.T) *reviewRangeLive {
 	t.Helper()
-	r := &reviewRangeLive{handoffRecordsLive: startOnDispatch(t, "scripts/e2e/review-range.sh", "RR", "Review range live proof")}
+	// Dispatch refuses a second issue whose title shares most of a first one's words as a possible
+	// duplicate, so the three are titled apart.
+	r, issues := startReviewRange(t, "scripts/e2e/review-range.sh", "RR", "Review range live proof",
+		reviewRangeTitled{"walked", "a later review round names the commit the round before it read"},
+		reviewRangeTitled{"control", "the control whose record loses that commit between its rounds"},
+		reviewRangeTitled{"other", "another session's verdict leaves no reviewed head behind"})
+	r.walked, r.control, r.other = issues[0], issues[1], issues[2]
+	return r
+}
+
+// reviewRangeTitled is an issue a review range rig creates: the name its sessions carry and its
+// title on Dispatch.
+type reviewRangeTitled struct {
+	name, title string
+}
+
+// startReviewRange starts the run's Dispatch for script (startOnDispatch, with its project's
+// prefix and name), creates an issue on it for each of titled, its pull request numbered in turn
+// from a number of the run's own, seeds each in testing on that open pull request at its first
+// head, with its tester's launch for the boot to relaunch, and boots the daemon at Dispatch with
+// reviewRangeGitHub as GitHub. It answers the rig and its issues, in titled's order.
+func startReviewRange(t *testing.T, script, prefix, name string, titled ...reviewRangeTitled) (*reviewRangeLive, []*reviewRangeIssue) {
+	t.Helper()
+	r := &reviewRangeLive{handoffRecordsLive: startOnDispatch(t, script, prefix, name)}
 	number, err := strconv.ParseInt(randomSuffix(t)[:6], 16, 64)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Dispatch refuses a second issue whose title shares most of a first one's words as a possible
-	// duplicate, so the three are titled apart.
-	r.walked = r.newIssue("walked", "a later review round names the commit the round before it read", int(number)+1)
-	r.control = r.newIssue("control", "the control whose record loses that commit between its rounds", int(number)+2)
-	r.other = r.newIssue("other", "another session's verdict leaves no reviewed head behind", int(number)+3)
-	r.pulls = newReviewRangeGitHub(t, r.walked, r.control, r.other)
+	issues := make([]*reviewRangeIssue, len(titled))
+	seeds := make([]dispatchSeed, len(titled))
+	for i, issue := range titled {
+		issues[i] = r.newIssue(issue.name, issue.title, int(number)+i+1)
+		seeds[i] = dispatchSeed{key: issues[i].key, phase: phase.Testing, role: claim.RoleTester, pr: issues[i].number, head: issues[i].first}
+	}
+	r.pulls = newReviewRangeGitHub(t, issues...)
 	r.github = r.pulls.url
-	r.seedIssues([]dispatchSeed{
-		{key: r.walked.key, phase: phase.Testing, role: claim.RoleTester, pr: r.walked.number, head: r.walked.first},
-		{key: r.control.key, phase: phase.Testing, role: claim.RoleTester, pr: r.control.number, head: r.control.first},
-		{key: r.other.key, phase: phase.Testing, role: claim.RoleTester, pr: r.other.number, head: r.other.first},
-	})
+	r.seedIssues(seeds)
 	r.boot()
-	return r
+	return r, issues
 }
 
 // newIssue creates an issue titled title on Dispatch, in progress with the legion label, as a
@@ -155,7 +175,7 @@ func (r *reviewRangeLive) namesNoCommit(what, task string) {
 func (r *reviewRangeLive) roundTwoNamesTheCommitOfRoundOne() {
 	issue := r.walked
 	r.requestChanges(issue)
-	task := r.roundTwo(issue)
+	task := r.roundTwo(issue, issue.second)
 	want := " " + reviewround.CommitLabel + ": " + issue.first + "."
 	if !strings.Contains(task, want) {
 		r.t.Fatalf("the reviewer's task of round 2 = %q, want it to hold %q, the head its review of round 1 read", task, want)
@@ -186,7 +206,7 @@ func (r *reviewRangeLive) controlNoRecordNoCommit() {
 		r.t.Fatalf("phases.reviewed_head of %s's reviewer after the clear = %q, want \"\"", issue.key, got)
 	}
 	r.note("cleared phases.reviewed_head of %s's reviewer; it now reads \"\"", issue.key)
-	task = r.roundTwo(issue)
+	task = r.roundTwo(issue, issue.second)
 	r.namesNoCommit("the control's reviewer task of round 2", task)
 	r.note("the task names ` %s: none.` just before its entry", reviewround.CommitLabel)
 }
@@ -272,35 +292,47 @@ func (r *reviewRangeLive) entryNamedIn(task string) int64 {
 	return 0
 }
 
-// roundTwo walks the issue's second round from implementing. The implementer pushes the new head
-// and completes there, and the tester passes. The daemon starts the reviewer again at the new head
-// before it sends the round-2 task. The proof registers the relaunched reviewer on the same session
-// and returns its reviewing task, which must name the tester's handoff of round 2.
-func (r *reviewRangeLive) roundTwo(issue *reviewRangeIssue) string {
+// roundTwo walks the issue's second round from implementing at head: the implementer is prompted,
+// completes at head and ends its turn, and the tester passes; it returns the reviewer's task of
+// round 2, which must name the tester's handoff of that round. Where head is not the first head,
+// the implementer pushes it before it completes, GitHub's synchronize moves the record there, and
+// the daemon starts the reviewer again at it before it sends the round-2 task, so the proof
+// registers the relaunched reviewer on the same session and reads the task there. At the first
+// head nothing is pushed, and the task goes to the reviewer of round 1: the same round, with the
+// push left out.
+func (r *reviewRangeLive) roundTwo(issue *reviewRangeIssue, head string) string {
 	t := r.t
+	moved := head != issue.first
 	implementer := r.claimant(claim.RoleImplementer, issue.key, "ses_"+issue.name+"_implementer")
 	implementer.awaitPrompt("Phase: implementing.")
-	r.pulls.head(issue.key, issue.second)
-	r.publishPushOf(issue.key, issue.first, issue.second)
-	r.publishSynchronizeOf(issue.number, issue.key, issue.second, "main", "the pull request of "+issue.key, time.Now())
-	if got := r.pullRequestHead(issue.key); got != issue.second {
-		t.Fatalf("the head the record holds for %s after the push = %q, want %s", issue.key, got, issue.second)
+	if moved {
+		r.pulls.head(issue.key, head)
+		r.publishPushOf(issue.key, issue.first, head)
+		r.publishSynchronizeOf(issue.number, issue.key, head, "main", "the pull request of "+issue.key, time.Now())
+		if got := r.pullRequestHead(issue.key); got != head {
+			t.Fatalf("the head the record holds for %s after the push = %q, want %s", issue.key, got, head)
+		}
+		r.note("published the implementer's push of %s onto %s and GitHub's synchronize; the record holds the pull request at %s", head, issue.first, head)
 	}
-	r.note("published the implementer's push of %s onto %s and GitHub's synchronize; the record holds the pull request at %s", issue.second, issue.first, issue.second)
 	implement := r.write(implementer.session, issue.key, "implement", r.smallBody(issue.key, "implement", "round 2"))
-	status, failure := implementer.complete(api.HandoffCompleteRequest{Summary: "implemented round 2", Commit: issue.second, HandoffID: implement.id, HandoffVersion: implement.version})
+	status, failure := implementer.complete(api.HandoffCompleteRequest{Summary: "implemented round 2", Commit: head, HandoffID: implement.id, HandoffVersion: implement.version})
 	if status != http.StatusOK {
-		t.Fatalf("the implementer's completion of round 2 = %d %+v, want 200", status, failure)
+		t.Fatalf("the implementer's completion of round 2 at %s = %d %+v, want 200", head, status, failure)
 	}
 	implementer.endTurn()
 	r.waitPhase(issue.key, phase.Testing)
-	r.note("the implementer completed at %s naming %s; read back: %s is in testing", issue.second, implement.line, issue.key)
+	if got := r.pullRequestHead(issue.key); got != head {
+		t.Fatalf("the head the record holds for %s in round 2 = %q, want %s", issue.key, got, head)
+	}
+	r.note("the implementer completed at %s naming %s; read back: %s is in testing, its pull request at %s", head, implement.line, issue.key, head)
 	issue.tester.awaitPrompt("Phase: testing.", handoffLine(issue.key, "implement", implement.version))
 	test := r.pass(issue, 2)
-	issue.reviewer = r.relaunchClaimant(issue.reviewer)
-	r.note("round 2: %s's reviewer is ready after relaunch at generation %d", issue.key, issue.reviewer.generation)
+	if moved {
+		issue.reviewer = r.relaunchClaimant(issue.reviewer)
+		r.note("round 2: %s's reviewer is ready after relaunch at generation %d", issue.key, issue.reviewer.generation)
+	}
 	issue.task = issue.reviewer.awaitPrompt("Phase: reviewing.", handoffLine(issue.key, "test", test.version)).Message
-	r.note("round 2: the reviewer's shim was prompted: %q", issue.task)
+	r.note("round 2: the reviewer's shim of generation %d was prompted: %q", issue.reviewer.generation, issue.task)
 	return issue.task
 }
 
@@ -344,26 +376,29 @@ func (r *reviewRangeLive) pullRequestHead(key string) string {
 // reviewRangeGitHub is GitHub's REST API as the daemon reads it through this proof: every
 // repository has default branch main, and the open pull requests of an issue's branch are that
 // issue's one, at the head the step last set. The implementer's completion reads that list before
-// it moves its issue on. Every other route is a 404, as in handoffRecordsDaemonGitHub, so the
-// daemon's own read of a pull request (readIssuePullRequest) fails and the record stands as the
-// envelopes left it.
+// it moves its issue on. The pull request itself (GET /pulls/{number}) answers at that head too,
+// on a base tip of its own, mergeable and clean: a reviewer's launch reads its base from it, at
+// the head the record holds (readReviewBase), and the daemon's own read of the pull request
+// (readIssuePullRequest) finds the head the envelopes left. Every other route is a 404, as in
+// handoffRecordsDaemonGitHub, so that read's read of the reviews fails and is logged.
 type reviewRangeGitHub struct {
 	url   string
 	mu    sync.Mutex
 	pulls map[string]*reviewRangePull
 }
 
-// reviewRangePull is one issue's open pull request, by the issue's branch.
+// reviewRangePull is one issue's open pull request, by the issue's branch, and the base tip it is
+// on.
 type reviewRangePull struct {
-	number int
-	head   string
+	number     int
+	head, base string
 }
 
 func newReviewRangeGitHub(t *testing.T, issues ...*reviewRangeIssue) *reviewRangeGitHub {
 	t.Helper()
 	g := &reviewRangeGitHub{pulls: map[string]*reviewRangePull{}}
 	for _, issue := range issues {
-		g.pulls[claim.IssueBranch(issue.key)] = &reviewRangePull{number: issue.number, head: issue.first}
+		g.pulls[claim.IssueBranch(issue.key)] = &reviewRangePull{number: issue.number, head: issue.first, base: headCommit(issue.key, "review base")}
 	}
 	g.url = githubtest.Server(t, githubtest.Spec{Handle: g.ServeHTTP})
 	return g
@@ -374,6 +409,13 @@ func (g *reviewRangeGitHub) head(key, sha string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.pulls[claim.IssueBranch(key)].head = sha
+}
+
+// base is the base tip GitHub answers key's pull request on.
+func (g *reviewRangeGitHub) base(key string) string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.pulls[claim.IssueBranch(key)].base
 }
 
 func (g *reviewRangeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -394,6 +436,15 @@ func (g *reviewRangeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		repo := parts[0] + "/" + parts[1]
 		_, _ = fmt.Fprintf(w, `[{"number":%d,"state":"open","head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}},"updated_at":"2026-10-28T00:00:00Z"}]`,
 			pull.number, branch, pull.head, repo, repo)
+	case r.Method == http.MethodGet && isRepository && len(parts) == 4 && parts[2] == "pulls":
+		for branch, pull := range g.pulls {
+			if strconv.Itoa(pull.number) == parts[3] {
+				writeOpenPull(w, parts[0]+"/"+parts[1], pull.number, branch, pull.head, pull.base)
+				return
+			}
+		}
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = io.WriteString(w, `{"message":"Not Found"}`)
 	default:
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = io.WriteString(w, `{"message":"Not Found"}`)

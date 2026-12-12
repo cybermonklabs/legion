@@ -143,7 +143,7 @@ func TestTwoIssuePodsStartLive(t *testing.T) {
 	if err := os.WriteFile(env["LEGION_E2E_FIRST_ENDED"], []byte(first.Namespace+"/"+first.Name+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	tip := awaitLiveFile(ctx, t, env["LEGION_E2E_TIP_BEFORE"], issuePodStartLiveTipWait)
+	tip := awaitLiveFile(ctx, t, env["LEGION_E2E_TIP_BEFORE"], issuePodStartLiveTipWait, "GitHub tip read before the second launch")
 	fmt.Printf("   GitHub's tip of %s before the second launch: %s\n", branch, tip)
 
 	second := awaitRolesRunning(roots, launched(secondIssue), 2*time.Minute)
@@ -302,8 +302,9 @@ func outOfMemoryText(killed []string) string {
 }
 
 // awaitLiveFile answers the trimmed content of the file at path once it holds any, within limit.
-// The script writes the file whole and renames it into place, so a read never sees part of it.
-func awaitLiveFile(ctx context.Context, t *testing.T, path string, limit time.Duration) string {
+// The script writes the file whole and renames it into place, so a read never sees part of it;
+// what names what the file is to hold.
+func awaitLiveFile(ctx context.Context, t *testing.T, path string, limit time.Duration, what string) string {
 	t.Helper()
 	deadline := time.Now().Add(limit)
 	for {
@@ -315,11 +316,11 @@ func awaitLiveFile(ctx context.Context, t *testing.T, path string, limit time.Du
 			t.Fatalf("read %s: %v", path, err)
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("%s holds nothing after %s: the script read no GitHub tip before the second launch", path, limit)
+			t.Fatalf("%s holds nothing after %s: the script wrote no %s", path, limit, what)
 		}
 		select {
 		case <-ctx.Done():
-			t.Fatalf("waiting for %s: %v", path, ctx.Err())
+			t.Fatalf("waiting for %s, %s: %v", path, what, ctx.Err())
 		case <-time.After(time.Second):
 		}
 	}

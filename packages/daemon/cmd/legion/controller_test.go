@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -174,7 +175,6 @@ func newControllerDaemonWithTokens(t *testing.T, tokens appauth.Source) *control
 // directories its bundle holds beside the ones of the owners the fake says the App is installed on.
 type controllerDaemonOptions struct {
 	steps        []record.DesignStep
-	watched      []config.WatchedWorkflow
 	tokens       appauth.Source
 	repos        []ghrepo.Repository
 	renames      ghrepo.Renames
@@ -186,6 +186,8 @@ type controllerDaemonOptions struct {
 	// stateStatus, set, replaces GET /legion/v1/state's HTTP status (for a transient failure, e.g.
 	// 503), leaving rawStateBody (or the real handler's own body) as the body.
 	stateStatus int
+	// controllerRepository reads the controller's repository role file and skills.
+	controllerRepository func(ctx context.Context) (api.ControllerRepository, error)
 }
 
 // servesOneOf is the `served` predicate of a daemon serving repos (api.Options.Served): whether
@@ -283,8 +285,9 @@ func newControllerDaemonWithOptions(t *testing.T, opts controllerDaemonOptions) 
 	d := &controllerDaemon{t: t, controller: &memoryController{}, dispatch: &statusWrites{t: t}}
 	handler := api.NewServer("127.0.0.1", 0, api.Options{
 		Project: controllerProject, OperatorToken: controllerOperatorToken, Controller: d.controller,
-		Steps: opts.steps, WatchedWorkflows: opts.watched, Dispatch: d.dispatch, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
-		Tokens: opts.tokens, Served: servesOneOf(opts.repos), RepositoryRenames: opts.renames,
+		Steps: opts.steps, Dispatch: d.dispatch, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		ControllerRepository: opts.controllerRepository,
+		Tokens:               opts.tokens, Served: servesOneOf(opts.repos), RepositoryRenames: opts.renames,
 		State: fixedStateSource{repositories: opts.repositories}, StateTransactions: fixedStateTransactions{},
 	}).Handler
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -766,14 +769,9 @@ func TestControllerStartWritesTheSecretAndTheControllersFilesUnderTheStateDirect
 	}
 }
 
-// Oh My Pi runs through the launch prefix, interactive (no --mode rpc, no --resume), with one
-// --append-system-prompt naming the file that holds the controller prompt, the daemon's design
-// gate steps, the reach of the controller's gh, and the deployment instructions, then the one
-// word daemon.ControllerStartCommand; under the operator's own environment plus exactly the
-// shared controller environment — the secrets as file pointers, never values — including
-// LEGION_CONTROLLER_START_MESSAGE, which that pi-legion command sends as the session's first
-// turn. This default daemon has no GitHub App, so the controller's gh acts as nobody and its
-// prompt says its App is installed on no owner, whatever repositories the live records name.
+// The interactive launch gives Oh My Pi its temporary system prompt file and the
+// start command. The start message travels in the environment. Credential values
+// stay in their files, and the prompt file is private and removed after launch.
 func TestControllerStartLaunchesOhMyPiWithTheSharedControllerEnvironment(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 	d := newControllerDaemon(t)
@@ -788,20 +786,6 @@ func TestControllerStartLaunchesOhMyPiWithTheSharedControllerEnvironment(t *test
 	if code != 0 {
 		t.Fatalf("legion controller start = %d, stderr %q", code, errb)
 	}
-
-	// The controller's role part, then the daemon's part for a controller the operator started.
-	var controllerPrompt []byte
-	for _, part := range []string{filepath.Join("shared", "controller-root.md"), filepath.Join("go", "controller-interactive.md")} {
-		body, err := os.ReadFile(filepath.Join(c.defaultDir, "prompts", part))
-		if err != nil {
-			t.Fatalf("read the controller prompt snapshot: %v", err)
-		}
-		controllerPrompt = append(controllerPrompt, body...)
-	}
-	instructions, err := os.ReadFile(filepath.Join(c.defaultDir, "deployment-instructions.md"))
-	if err != nil {
-		t.Fatalf("read the deployment instructions: %v", err)
-	}
 	// The one value of --append-system-prompt is this run's own prompt file under the secrets
 	// directory, never the text. The start message travels as LEGION_CONTROLLER_START_MESSAGE;
 	// argv ends with the command that sends it.
@@ -810,16 +794,8 @@ func TestControllerStartLaunchesOhMyPiWithTheSharedControllerEnvironment(t *test
 		t.Fatalf("Oh My Pi's argv = %q, want --append-system-prompt <file> /legion-controller-start", argv)
 	}
 	promptFile := argv[1]
-	if dir, name := filepath.Split(promptFile); dir != filepath.Join(c.defaultDir, "secrets")+"/" ||
-		!strings.HasPrefix(name, "legion-demo-controller-") || !strings.HasSuffix(name, "-system-prompt.md") {
-		t.Fatalf("the prompt file is %s, want legion-demo-controller-<run>-system-prompt.md under %s", promptFile, filepath.Join(c.defaultDir, "secrets"))
-	}
-	// Each file's trailing newlines are dropped where the parts join.
-	wantPrompt := strings.TrimRight(string(controllerPrompt), "\n") + "\n\nDesign gate steps: `spec`. A root that registers its Verification document as `criteria` " +
-		"is held on that step too. Your role's GitHub App is installed on no owner, so you have no GitHub owner and its token reaches no repository.\n\n" +
-		strings.TrimRight(string(instructions), "\n")
-	if got := c.systemPrompt(); got != wantPrompt {
-		t.Fatalf("the controller's prompt file held %q\nwant %q", got, wantPrompt)
+	if filepath.Dir(promptFile) != filepath.Join(c.defaultDir, "secrets") {
+		t.Fatalf("the prompt file is outside the private directory: %s", promptFile)
 	}
 	if mode, err := os.ReadFile(filepath.Join(c.record, "system-prompt-mode")); err != nil || strings.TrimSpace(string(mode)) != "600" {
 		t.Errorf("the controller's prompt file had mode %q (%v) while Oh My Pi ran, want 600", mode, err)
@@ -850,6 +826,7 @@ func TestControllerStartLaunchesOhMyPiWithTheSharedControllerEnvironment(t *test
 		"LEGION_TEST_PREFIX_RAN":          "1",
 		"LEGION_CONTROLLER":               "1",
 		"LEGION_ROLE":                     "controller",
+		"LEGION_ROLE_PROFILE":             "rebuilt",
 		"LEGION_DAEMON_URL":               d.url,
 		"LEGION_PROJECT":                  "demo",
 		"LEGION_STATE_DIR":                c.defaultDir,
@@ -1007,7 +984,7 @@ func TestOverlappingControllerStartsEachKeepTheirOwnPromptFile(t *testing.T) {
 
 // The controller is told the design-gate steps the daemon really gates, so under a deployment
 // that gates none its take comment promises no design approval that cannot happen, and under
-// one that gates several it names each (skill://legion-controller). `legion controller start`
+// one that gates several it names each. `legion controller start`
 // accepts every answer the route gives, so each deployment launches. The sentence after the
 // steps is the reach of the controller's gh, which this daemon, having no GitHub App, gives none.
 //
@@ -1035,6 +1012,98 @@ func TestControllerStartTellsTheControllerTheDaemonsGatedSteps(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The operator's controller composes the daemon's repository role file after the role text
+// its mode keeps, before the addressing: Legion's whole text where the
+// file's mode is overlay, and only its Working with Legion section where it is replace. The skills
+// the daemon answers are written into the controller's working directory where its Oh My Pi finds
+// a repository's, each reference file beside its SKILL.md and a script git holds executable left
+// executable, and a skill an earlier start wrote that the repository no longer holds is gone. An
+// answer that carries none, including one from before the field, adds no repository part.
+func TestControllerStartComposesTheRepositoryRoleFileTheDaemonAnswers(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
+	steps := config.DesignGateRootIssues.Steps()
+	composer, err := prompts.New(t.TempDir())
+	if err != nil {
+		t.Fatalf("compose the rebuilt prompts: %v", err)
+	}
+	skills := []api.RepositorySkillFile{
+		{Path: ".omp/skills/filing/SKILL.md", Content: []byte("# Filing\n\nFollow references/procedure.md.\n")},
+		{Path: ".omp/skills/filing/references/procedure.md", Content: []byte("The procedure.\n")},
+		{Path: ".claude/skills/review/scripts/check.sh", Content: []byte("#!/bin/sh\n"), Executable: true},
+	}
+	for _, tc := range []struct {
+		mode string
+		role func(headless bool) ([]string, error)
+	}{
+		{"overlay", composer.ControllerPromptPaths},
+		{"replace", composer.ControllerWorkingWithLegion},
+	} {
+		t.Run("a daemon that answers a file whose mode is "+tc.mode, func(t *testing.T) {
+			file := "---\nmode: " + tc.mode + "\n---\nthe controller's repository file\n"
+			d := newControllerDaemonWithOptions(t, controllerDaemonOptions{steps: steps,
+				controllerRepository: func(context.Context) (api.ControllerRepository, error) {
+					return api.ControllerRepository{Role: file, Skills: skills}, nil
+				}})
+			c := newControllerStart(t, d, controllerOptions{})
+			workDir := filepath.Join(c.defaultDir, "controller")
+			stale := filepath.Join(workDir, ".omp", "skills", "gone", "SKILL.md")
+			if err := os.MkdirAll(filepath.Dir(stale), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(stale, []byte("# Gone\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if code, _, errb := c.run(); code != 0 {
+				t.Fatalf("legion controller start = %d, stderr %q", code, errb)
+			}
+			prompt := c.systemPrompt()
+			paths, err := tc.role(false)
+			if err != nil || len(paths) != 1 {
+				t.Fatalf("the controller's role text under %s = %q, %v", tc.mode, paths, err)
+			}
+			role, err := os.ReadFile(paths[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.HasPrefix(prompt, strings.TrimRight(string(role), "\n")+"\n\n") {
+				t.Fatalf("Oh My Pi's system prompt = %q; want it to open with the controller's role text the mode %s keeps, %q", prompt, tc.mode, role)
+			}
+			if strings.Contains(prompt, "mode: "+tc.mode) {
+				t.Fatalf("Oh My Pi's system prompt = %q; want no front matter in it", prompt)
+			}
+			preamble, at := strings.Index(prompt, runtime.RepositoryRolePreamble), strings.Index(prompt, "the controller's repository file")
+			addressing := strings.LastIndex(prompt, daemon.DesignGateFragment(steps))
+			if preamble <= 0 || at <= preamble || addressing <= at {
+				t.Fatalf("Oh My Pi's system prompt holds the repository part at %d, the file at %d and the addressing at %d; want the part after the role text, then the file, then the addressing",
+					preamble, at, addressing)
+			}
+			for _, skill := range skills {
+				written := filepath.Join(workDir, filepath.FromSlash(skill.Path))
+				content, err := os.ReadFile(written)
+				if err != nil || !bytes.Equal(content, skill.Content) {
+					t.Errorf("the controller's directory holds %s as %q, %v; want %q", skill.Path, content, err, skill.Content)
+					continue
+				}
+				if info, err := os.Stat(written); err != nil || (info.Mode()&0o100 != 0) != skill.Executable {
+					t.Errorf("%s is written %v, %v; want it executable %t, as git holds it", skill.Path, info.Mode(), err, skill.Executable)
+				}
+			}
+			if _, err := os.Stat(stale); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("the skill an earlier start wrote stands (%v), want it gone", err)
+			}
+		})
+	}
+	t.Run("a daemon that answers none", func(t *testing.T) {
+		c := newControllerStart(t, newControllerDaemonGated(t, steps), controllerOptions{})
+		if code, _, errb := c.run(); code != 0 {
+			t.Fatalf("legion controller start = %d, stderr %q", code, errb)
+		}
+		if strings.Contains(c.systemPrompt(), runtime.RepositoryRolePreamble) {
+			t.Fatal("Oh My Pi's system prompt carries a repository part, want none")
+		}
+	})
 }
 
 // The operator-launched controller's addressing gains the reach its GitHub App gives it after
@@ -1281,59 +1350,6 @@ func TestControllerSecretWithoutTheConfiguredStepsIsRefused(t *testing.T) {
 	if err != nil || answer.Secret != "s" || answer.DesignGateSteps == nil || len(answer.DesignGateSteps) != 0 {
 		t.Fatalf("fetchControllerSecret of the empty list = %+v, %v; want the secret and a list that gates nothing", answer, err)
 	}
-}
-
-// `legion controller start` tells its controller the project's watched workflows in the prompt it
-// composes, after the reach of its App, in the line the daemon tells its own controller: each
-// entry as `<owner>/<repo>/<file>` with its events, from the controller secret's answer. A
-// project that watches none gets no line. A daemon whose secret answers no `watchedWorkflows` at
-// all is one from before the list, and is refused before anything starts, never read as a
-// project that watches none: the controller would then hear nothing the project names.
-//
-//nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
-func TestControllerStartNamesTheWatchedWorkflows(t *testing.T) {
-	const reach = "Design gate steps: none. Your role's GitHub App is installed on no owner, so you have no GitHub owner and its token reaches no repository."
-	const line = "Watched workflows: `acme/widgets/x.yaml` (`schedule`, `push`), `acme/widgets/y.yml` (`schedule`): " +
-		"your session hears each one's completed runs on its repository's default branch, of the events named, " +
-		"while it holds the controller role. Read skill://legion-controller/references/watched-workflows.md at every start and on each delivered run."
-	for _, tc := range []struct {
-		name    string
-		watched []config.WatchedWorkflow
-		want    string
-	}{
-		{"two workflows", []config.WatchedWorkflow{
-			{Repository: ghrepo.MustParse("acme/widgets"), File: "x.yaml", Events: []string{"schedule", "push"}},
-			{Repository: ghrepo.MustParse("acme/widgets"), File: "y.yml", Events: []string{"schedule"}},
-		}, "\n\n" + reach + " " + line + "\n\n"},
-		{"no workflow", nil, "\n\n" + reach + "\n\n"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			d := newControllerDaemonWithOptions(t, controllerDaemonOptions{steps: config.DesignGateOff.Steps(), watched: tc.watched})
-			c := newControllerStart(t, d, controllerOptions{})
-			if code, _, errb := c.run(); code != 0 {
-				t.Fatalf("legion controller start = %d, stderr %q", code, errb)
-			}
-			if prompt := c.systemPrompt(); !strings.Contains(prompt, tc.want) {
-				t.Fatalf("Oh My Pi's system prompt = %q; want it to contain %q", prompt, tc.want)
-			}
-		})
-	}
-	t.Run("an answer without the list", func(t *testing.T) {
-		for _, body := range []string{
-			`{"secret":"s","designGateSteps":[]}`,
-			`{"secret":"s","designGateSteps":[],"watchedWorkflows":null}`,
-		} {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				w.Header().Set("Content-Type", "application/json")
-				_, _ = w.Write([]byte(body))
-			}))
-			_, err := fetchControllerSecret(context.Background(), server.URL, controllerOperatorToken, api.DaemonAPIVersion())
-			server.Close()
-			if want := "answered no watched workflows (watchedWorkflows); upgrade the daemon"; err == nil || !strings.Contains(err.Error(), want) {
-				t.Errorf("fetchControllerSecret(%s) error = %v; want it to name %q", body, err, want)
-			}
-		}
-	})
 }
 
 //nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).

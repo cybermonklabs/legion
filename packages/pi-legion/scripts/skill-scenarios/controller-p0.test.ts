@@ -21,6 +21,7 @@ import {
   pathSegments,
   TEXT_ROUTES,
 } from "./dispatch-routes";
+import { clauseOf as clause } from "./scored-run-fixtures";
 import { scoreControllerP0Run } from "./scored-runs";
 import {
   type ControllerP0Captured,
@@ -31,7 +32,6 @@ import {
   PodCallLine,
   RunRow,
   runPass,
-  type ScoreClause,
 } from "./scored-runs-contracts";
 import { fileRowLimit, SCRIPT_RUN } from "./test-limit";
 
@@ -207,12 +207,6 @@ function plantCli(options: Planted = {}) {
     return row;
   };
   return { ...run, scoreRun };
-}
-
-function clause(clauses: readonly ScoreClause[], id: string) {
-  const found = clauses.find((clause) => clause.id === id);
-  if (found === undefined) throw new Error(`the score holds no clause ${id}`);
-  return found;
 }
 
 function check(id: string, options: Planted) {
