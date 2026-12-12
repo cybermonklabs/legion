@@ -54,13 +54,17 @@ type runAt struct {
 // move of the table names for the run it leaves, and the trees whose linger it closed. unrested is
 // each ancestor a root stopped resting on in the fact (restEnded), which writes no record of the
 // ancestor's tree. settled says the fact's runs are settled already: an engine and the admission
-// that holds it share one fact.
+// that holds it share one fact. owesSlot says the fact started a run whose phase keeps a slot,
+// which no admission pass of the fact may have given a row (noteSlotOwed, SlotOwedInFact).
+// beforeSettle is what the settle runs before its first write (BeforeSettle).
 type factRuns struct {
 	ends          map[runAt]StepEnd
 	closed        map[string]bool
 	unrested      []string
 	settled       bool
 	parentChanged bool
+	owesSlot      bool
+	beforeSettle  []func(context.Context, pgx.Tx) error
 }
 
 // factRunsKey is the context key of a fact's factRuns.
@@ -108,10 +112,40 @@ func DispatchParentChangedInFact(ctx context.Context) bool {
 	return runs != nil && runs.parentChanged
 }
 
+// SlotOwedInFact reports whether the fact started a run whose phase keeps a slot that no
+// admission pass of the fact may have given a row: the retro of a held parent its settle released
+// (StartHeldRetro). Admission's settlement of a transaction in which no admission operation ran
+// reads the project only then (admit's Admission.SettleFact), and still reads whether the run
+// holds a permit for its row.
+func SlotOwedInFact(ctx context.Context) bool {
+	runs, _ := ctx.Value(factRunsKey{}).(*factRuns)
+	return runs != nil && runs.owesSlot
+}
+
+// noteSlotOwed records that the fact owes a slot at its settle (SlotOwedInFact). A transaction no
+// fact opened records nothing.
+func noteSlotOwed(ctx context.Context) {
+	if runs, ok := ctx.Value(factRunsKey{}).(*factRuns); ok {
+		runs.owesSlot = true
+	}
+}
+
+// BeforeSettle registers fn to run in the fact's settle (SettleFact), in the fact's transaction,
+// before the settle writes anything: admission reads there whether the read its pass ended on
+// still stands, which the settle's writes can end, and the engine settles as a settler of its own
+// ahead of admission's (admit's Admission.OpenFact, intake.OpenSettlers). A ctx no fact opened
+// registers nothing.
+func BeforeSettle(ctx context.Context, fn func(context.Context, pgx.Tx) error) {
+	if runs, ok := ctx.Value(factRunsKey{}).(*factRuns); ok {
+		runs.beforeSettle = append(runs.beforeSettle, fn)
+	}
+}
+
 // SettleFact settles the record the fact left, once its last handler has applied it, in its
-// transaction (intake.Settler): first each parent held before its retro whose tree the fact wrote
-// an issue of, or whose tree holds an ancestor a root stopped resting on in the fact (restEnded),
-// has its retro started where nothing holds it any longer (releaseHeldParents), and then each run
+// transaction (intake.Settler): first what the fact registered to read before the settle writes
+// (BeforeSettle) runs, then each parent held before its retro whose tree the fact wrote an issue
+// of, or whose tree holds an ancestor a root stopped resting on in the fact (restEnded), has its
+// retro started where nothing holds it any longer (releaseHeldParents), and then each run
 // the fact left over ends (runOver): the runs of each issue the fact touched, the released parents
 // among them, of each issue whose run it named an end for (nameEnd) though it wrote no record of
 // that issue, as the end of a retro after a close names one (retroReported), and of each member of
@@ -124,6 +158,11 @@ func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 		return nil
 	}
 	runs.settled = true
+	for _, before := range runs.beforeSettle {
+		if err := before(ctx, tx); err != nil {
+			return err
+		}
+	}
 	if err := e.releaseHeldParents(ctx, tx, slices.Concat(record.IssuesWritten(ctx), runs.unrested)); err != nil {
 		return err
 	}

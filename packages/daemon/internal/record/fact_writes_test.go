@@ -165,6 +165,13 @@ func TestEachWriterOfAnIssueRecordNamesTheIssuesItWrote(t *testing.T) {
 			_, _, err := records.CompleteMergeSnapshot(ctx, tx, key, merge)
 			must(t, err)
 		}, named: []string{key}},
+		{name: "ClearEarlierRunPullRequest", seed: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: key, Repo: merge.Repo, Number: merge.Number, Branch: "legion/" + key,
+				HeadSHA: merge.Head, MergeSHA: merge.SHA, Base: merge.Base, MergedAt: at, HeadUpdatedAt: at, State: PullRequestMerged,
+				Failing: []string{}, Cancelled: []string{}}))
+		}, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			must(t, records.ClearEarlierRunPullRequest(ctx, tx, key, merge.Repo, merge.Number))
+		}, named: []string{key}},
 		{name: "PutNextChangeStart", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
 			must(t, records.PutNextChangeStart(ctx, tx, key, Merge{Number: 1340, Base: "main", Head: "h1"}))
 		}, named: []string{key}},
