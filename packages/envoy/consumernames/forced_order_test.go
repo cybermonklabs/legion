@@ -190,7 +190,7 @@ func (r *protocolRig) sameNameControl(t *testing.T) {
 		t.Fatal(err)
 	}
 	held := r.heldConsumer(t, name, seqs)
-	mark := r.Hooks.Mark()
+	r.ReleaseAndLand(t, held)
 	if err := r.live.js.DeleteConsumer(ctx, testStream, name); err != nil {
 		t.Fatal(err)
 	}
@@ -199,7 +199,8 @@ func (r *protocolRig) sameNameControl(t *testing.T) {
 	if _, err := r.live.js.CreateConsumer(ctx, testStream, config); err != nil {
 		t.Fatal(err)
 	}
-	r.releaseAndRestart(t, mark, held)
+	r.Restart(t, testStream)
+	r.live = reconnectLiveStore(t, r.URL)
 	info, err := r.live.js.Consumer(ctx, testStream, name)
 	if err != nil {
 		t.Fatal(err)
