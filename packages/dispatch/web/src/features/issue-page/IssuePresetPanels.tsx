@@ -56,7 +56,7 @@ export function useOutlineEditing(issue: PageIssue): {
     panels:
       editing !== undefined && standsFailed(edited) ? (
         <DocumentStage artifactId={editing.artifactId}>
-          <EditorBox>
+          <EditorBox takesTyping={false}>
             <EditingReadFailure read={edited} />
           </EditorBox>
         </DocumentStage>
