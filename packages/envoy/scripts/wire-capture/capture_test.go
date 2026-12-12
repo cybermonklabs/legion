@@ -394,6 +394,9 @@ func (st *stack) startListener(t *testing.T) {
 		"NATS_NKEY_SEED="+st.store.listenerSeed,
 		"ENVOY_WEBHOOKS=github",
 		"ENVOY_GITHUB_WEBHOOK_SECRET="+st.fixture.WebhookSecret,
+		// The listener refuses to take GitHub webhooks without a verdict App; 2 is an App no
+		// fixture names, as scripts/e2e-local.sh gives it.
+		"ENVOY_VERDICT_APP_ID=2",
 	)
 	listener := st.start(t, listenerProgram, cmd)
 	var addr string
