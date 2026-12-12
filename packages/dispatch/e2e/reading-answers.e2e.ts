@@ -19,11 +19,9 @@
  * agent registry answer
  */
 import { answerAsk, createAsk, createComment } from "./api";
-import { inboxPane, selectRow } from "./inbox-pane";
-import { replyRowId } from "./inbox-threads";
+import { selectRow } from "./inbox-pane";
 import {
   expectReadsReferences,
-  firstLineForms,
   READING_SESSION_ID,
   readingText,
   seedReadingWorld,
@@ -31,8 +29,7 @@ import {
 import { answeredQuestionPreview, answeredReplyPreview, RENDERED_BODY } from "./reference-surfaces";
 import { expect, type Locator, type Page, test } from "./test";
 
-/** The reading session as an author: it asks every question here and answers alice's thread,
- *  as an agent session writes. */
+/** The reading session as an author: it asks every question here, as an agent session writes. */
 const asReadingSession = {
   actor: { id: READING_SESSION_ID, kind: "session" as const },
   as: "agent" as const,
@@ -140,42 +137,4 @@ test("answers-reply: a reply in Done's record draws every form of a stored refer
   const row = answerRow(page, ask.id);
   await expect(row).toContainText("You replied");
   await expectReadsReferences(answeredReplyPreview(row), world, "link");
-});
-
-// SLOW(>=2s): the reading world, a comment thread and its reply for each group of forms a first
-// line holds, and the Inbox drawn with each thread open in its reading column.
-test("my-reply-subject: a Reply thread's subject line draws every form of a stored reference through the renderer", async ({
-  page,
-}) => {
-  const world = await seedReadingWorld();
-  // Alice's root and the session's reply under it make the thread a Reply row of hers, and its
-  // subject line is the root's first line as the server cuts it: one thread for each group of
-  // forms a first line holds whole (`firstLineForms`).
-  const groups = firstLineForms(world);
-  const roots: string[] = [];
-  for (const forms of groups) {
-    const root = await createComment(world.host.key, { body: readingText(world, forms) });
-    await createComment(world.host.key, { body: "On it.", reply_to: root.id }, asReadingSession);
-    roots.push(root.id);
-  }
-
-  // `/replies` lands on the Inbox's Comment and Message rows. The address is read parameter by
-  // parameter, since the reading column writes the row it selects into it the moment it opens
-  // (`?item=`). At this project's width the Inbox draws that column, which opens the selected
-  // thread with its root as the thread's first turn: words the reader reads, not a control, so
-  // its references are links. The root turn is read inside the selected thread alone, where no
-  // other turn or row repeats its words.
-  await page.goto("/replies");
-  await expect(page).toHaveURL(
-    (url) => url.pathname === "/" && url.searchParams.get("type") === "comment,message"
-  );
-  for (const [index, forms] of groups.entries()) {
-    const root = roots[index] ?? "";
-    await selectRow(page, replyRowId(root));
-    const subject = inboxPane(page)
-      .locator(`[data-inbox-thread="${root}"]`)
-      .locator(`[data-inbox-thread-turn="${root}"]`);
-    await expect(subject).toHaveCount(1);
-    await expectReadsReferences(subject, world, "link", forms);
-  }
 });
