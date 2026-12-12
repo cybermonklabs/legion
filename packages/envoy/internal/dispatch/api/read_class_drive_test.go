@@ -146,6 +146,10 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/projects/{key}/legion/daemon": {target: "/api/v1/projects/$project/legion/daemon", statement: statementOf(`\bfrom\s+legion_settings\s+where\s+project\b`)},
 	"GET /api/v1/projects/{key}/legion/board": {target: "/api/v1/projects/$project/legion/board", statement: statementOf(`\bfrom\s+legion_reads\b`),
 		volatile: []volatileMember{{"computed_at", readTime}}},
+	"GET /api/v1/projects/{key}/legion/observations": {
+		target:    "/api/v1/projects/$project/legion/observations?from=2026-01-01T00:00:00Z&to=2027-01-01T00:00:00Z",
+		statement: statementOf(`\bfrom\s+legion_observations\s+where\s+project\b`),
+	},
 	"GET /api/v1/delivery/runs/{id}": {target: "/api/v1/delivery/runs/$pipelineRun",
 		statement: statementOf(`\bfrom\s+delivery_run_jobs\s+where\s+repo\s*=\s*\$1\s+and\s+run_id\s*=\s*\$2\b`)},
 	// The plan of the merge window's repository at its cap, from the queue the seed recorded.
@@ -222,9 +226,9 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/me/replies": {target: "/api/v1/me/replies?state=inbox", statement: statementOf(`\bfrom\s+user_threads\s+u\b`),
 		alsoStatement: gateVersionProbe,
 		volatile:      []volatileMember{{"as_of", readTime}}},
-	"GET /api/v1/search": {target: "/api/v1/search?q=drive", statement: statementOf(`\bselect\s+numnode\(websearch_to_tsquery\b`),
+	"GET /api/v1/search": {target: "/api/v1/search?q=drive", statement: statementOf(`\bfrom\s+\(select\s+websearch_to_tsquery\('english',\s*\$1\)\s+as\s+full\)`),
 		volatile: []volatileMember{{"took_ms", searchTook}, {"search_id", searchRecorded}}},
-	"GET /api/v1/search/results": {target: "/api/v1/search/results?q=drive", statement: statementOf(`\bselect\s+numnode\(websearch_to_tsquery\b`),
+	"GET /api/v1/search/results": {target: "/api/v1/search/results?q=drive", statement: statementOf(`\bfrom\s+\(select\s+websearch_to_tsquery\('english',\s*\$1\)\s+as\s+full\)`),
 		volatile: []volatileMember{{"took_ms", searchTook}, {"search_id", searchRecorded}}},
 	"GET /api/v1/search-records": {target: "/api/v1/search-records?real_callers=true&from=2026-01-01T00:00:00Z&to=2026-01-02T00:00:00Z",
 		statement: statementOf(`\bfrom\s+search_records\s+r\s+where\b`)},
@@ -267,6 +271,9 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/issues/{key}/comments": {target: "/api/v1/issues/$issue/comments", statement: statementOf(`\bfrom\s+comment_watermarks\b`)},
 	"GET /api/v1/comments/{id}":         {target: "/api/v1/comments/$comment", statement: statementOf(`\bfrom\s+comment_mentions\s+where\s+comment_id\b`)},
 	"GET /api/v1/comments/{id}/blocks":  {target: "/api/v1/comments/$comment/blocks", statement: statementOf(`\bleft\s+join\s+comment_block_state\b`)},
+	// The thread's explicit follows, in the outbox's recipient read (threadreach.RecipientsQuery).
+	"GET /api/v1/comments/{id}/followers": {target: "/api/v1/comments/$comment/followers",
+		statement: statementOf(`\bjoin\s+comment_thread_follows\s+f\s+on\s+f\.comment_id\s*=\s*r\.id\s+and\s+f\.follows\b`)},
 	"GET /api/v1/comments/{id}/history": {target: "/api/v1/comments/$correctedComment/history", statement: statementOf(postHistoryStatement)},
 	// A document's own asks, comments and events are an unlinked project document's: the
 	// guide (an issue's document answers ARTIFACT_LINKED, naming its issue's routes).

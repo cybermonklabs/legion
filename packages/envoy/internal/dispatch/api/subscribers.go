@@ -104,6 +104,9 @@ func exactTopics(topics []string, base string) []string {
 	return exact
 }
 
+// listIssueSubscribers answers GET /api/v1/issues/{key}/subscribers: any credential that reads the
+// issue's project, an agent's that holds no person scope among them; an issue of a project the
+// caller does not read answers 404 ISSUE_NOT_FOUND, as one that does not exist (requireSeenIssue).
 func (s *server) listIssueSubscribers(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
 	if !s.requireSeenIssue(w, r, key) {
