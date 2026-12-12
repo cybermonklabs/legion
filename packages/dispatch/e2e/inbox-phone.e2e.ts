@@ -1,9 +1,9 @@
 /** @stack real
  * The Inbox page on a phone (`PhoneInboxBar`, `PhoneReadingView`): how much of the screen the
  * list and an opened item give to their words, what holds still, and how the page's one bar and
- * an item's one strip reach every control by touch and by key. Each row but the last runs at a
- * phone's whole screen in `iphone` and `webkit-iphone`, not at desktop width (`@phone-only`); the
- * last is a `@firefox` row that sets a short phone's screen itself.
+ * an item's one strip reach every control by touch and by key. Each row but the `@firefox` row
+ * runs at a phone's whole screen in `iphone` and `webkit-iphone`, not at desktop width
+ * (`@phone-only`); the `@firefox` row sets a short phone's screen itself.
  */
 import { CONTROL } from "../web/src/components/control-names";
 import {

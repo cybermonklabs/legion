@@ -3568,7 +3568,7 @@ The bound after `D` holds while the watch can read: where its dial or its query 
 The race: Postgres can grant the lock between the watch's read of `pg_locks` and the moment the cancel takes effect, in which case the cancel interrupts the statement's own work; a transactional attempt rolls back and the next start runs the migration again.
 So the guarantee is that every wait that holds readers, which the watch sees from `D` on, is cancelled, and no such wait outlasts `D` by more than `deadlineInterval` (100 ms) plus the cleanup — not a promise that no work is ever interrupted.
 The cleanup bound after `D` is the sum of `pgmigrate`'s own constants on that path: the cancel query's timeout (`deadlineCancelTimeout`, 1 s, covering the watch's dial too where it has none yet) + the close of the watch's connection (`watchCloseTimeout`, 1 s) + the deferred diagnosis ([`pgmigrate.LockTimeout`](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) plus `diagnosisCleanupTimeout`, 1 s) = `deadlineCleanup`, plus the rollback of the attempt's already-aborted transaction (one round trip on the attempt's open connection, which no constant bounds) and, in Dispatch, the release of the migration advisory key (`duty.FreeSessionLockThenReset`, each call under `duty`'s `LeaseCall` timeout).
-For a concurrent build or drop, `ExecNonTransactional` also restores session settings under `diagnosisCleanupTimeout` (1 s), and Dispatch's `closeBounded` closes its connection under `pgmigrate.LockTimeout`.
+For a concurrent build or drop, `ExecNonTransactional` also restores session settings under `diagnosisCleanupTimeout` (1 s), and Dispatch's `closeAndDrop` closes its connection under `s.lockTimeout()` (`pgmigrate.LockTimeout` in every deployment).
 A start that a cancel fails therefore fails by `D` + `deadlineInterval` + `deadlineCleanup` (the cut, the interval and the cleanup), plus `diagnosisCleanupTimeout` and the close of its connection for a build or a drop, plus the rollback (and, in Dispatch, the key's release): `TestARunsBudgetCutCancelsALockWait` asserts that bound for an attempt begun with none of the budget spent, the budget + `deadlineInterval` + `deadlineCleanup`.
 
 So the budget bounds the time a start spends in attempts that time out and in the pauses between them, not the start.
@@ -3645,7 +3645,8 @@ The reset runs `discard all`, which gives every setting its `reset` value, ends 
 It then runs pgx's `DeallocateAll`, because the pool runs in cache-statement mode, and pgx would otherwise name prepared statements that the server dropped (SQLSTATE `26000`).
 The reset runs after the unlock, because `discard all` also releases the session's advisory locks.
 A connection whose reset fails is closed, not given back.
-The non-transactional path closes its connection, so it needs no reset.
+A non-transactional migration actually applied closes its connection, so that path needs no reset.
+When that path finds a version recorded after prepare, it instead unlocks, resets the pinned session and returns the connection to the pool (`unlockMigrations`).
 The secrets broker's runner resets its connection the same way, after the one transaction in which it applies its whole set.
 Without the reset, a migration's `set statement_timeout = 0` without `local` stayed on the pooled connection for the service's next queries.
 
@@ -7234,9 +7235,9 @@ Each item below names a field of the line, then what it holds.
   The five `inbox_` fields come after every field above, in the order listed here; a failed, refused, aborted or client-closed (`499`) request names none of them.
   `POST /api/v1/me/inbox/dismiss` and `POST /api/v1/me/inbox/dismiss-by-type` carry it, and so do `PATCH /api/v2/me/marks` (its named items and its filter form) and `PATCH /api/v2/me/marks/{kind}/{id}` where the request dismisses or restores a thread.
   So does a write that dismisses its writer's own ask thread: an answer, an approval review that answers an approval request, or a decline.
-  A person's own comment reply, issue message reply or reply under an Agent row dismisses nothing and names no field.
   One of those own closes that dismissed none names `0`: its thread was not in the Inbox, the writer had already dismissed it (as an answer sent from the Dismissed view has), or somebody else wrote in the thread later than both the write's own time and the writer's read mark, which keeps the thread in the Inbox.
   An own write that waited for a restore of its thread to commit, and then dismissed the thread that restore put back, names `1`.
+  A person's own comment reply, issue message reply or reply under an Agent row dismisses nothing and names no field.
   A dismissal or a marks request that dismissed none names `0`, and so does a restore, which dismisses none whatever it put back; a marks request that only moves read marks or snoozes names none.
   A dismissal or a marks request that only moved the mark of a thread already dismissed, for example by another dismissal of it that committed first, names `0`, though its answer counts that thread as changed.
   A keyed replay names none: it runs no handler.

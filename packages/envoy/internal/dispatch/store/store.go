@@ -530,8 +530,9 @@ func (s *Store) migrateSet(ctx context.Context, load func() ([]pgmigrate.Migrati
 // migrationLockKey is the advisory key every Dispatch runner takes, session-level, on a
 // connection that serves nothing else while it is held: prepareVersionTable and
 // applyMigrationOnce through inMigrationLockTx, applyNonTransactionalMigration on a connection of
-// the shared pool. A recorded migration gives its connection back after unlocking and resetting
-// its session (unlockMigrations); every other path closes and drops it (closeAndDrop). The
+// the shared pool. inMigrationLockTx unlocks and resets its session before returning the connection
+// (unlockMigrations). On the nontransactional branch, a recorded migration gives its connection back
+// the same way; every other path closes and drops it (closeAndDrop). The
 // auto-deployer (deploy/scripts/autodeploy.sh, schema_applied) polls the same key before reading
 // schema_migrations and reads only once a try of its own is granted, so a migration in flight when
 // it starts is waited out only if it ends inside the deployer's 60-second deadline. That read ends
