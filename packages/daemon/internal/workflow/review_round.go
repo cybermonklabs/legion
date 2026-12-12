@@ -1,8 +1,6 @@
 package workflow
 
 import (
-	"slices"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -47,21 +45,23 @@ import (
 // the record holds exactly what the worker is sent.
 //
 // A role the deployment or the issue's plan defines whose step at step is of the type review gets
-// one sentence (reviewround.CommitSentence), the commit its own agent's newest review on the same
-// task and role read, ` Last reviewed commit: <sha>.`, which its row holds
-// (record.PhaseRow.ReviewedHead, written by the workflow's recordStepReview for a review step
-// alone, into the review history of the row's agent), only where that commit is spelled as a head
-// (reviewround.IsHead), and none where its row holds no head, as in the step's first run of a
-// generation. Where its row holds no commit, other is the newest head another agent reviewed on
-// that task and role (record.AnotherAgentsReview), the same place included, named where it is
-// spelled as a head in a sentence of its own, ` Commit another agent's review read: <sha>.`
-// (reviewround.AnotherAgentsSentence); an agent with no review of its own reads the whole change.
-// Such a step reports with its verdict and submits no review of GitHub's, so it gets no entry's
-// sentence. That sentence is the task's last, as the reviewer's two are, and the daemon's render
-// of a task that carries news of the approved design reads it back (reviewround.Split) to put that
-// news before it. A step of any other type gets neither sentence, though its row keeps the history
-// earlier review steps wrote: changing back to review restores that agent's history, and only a
-// new generation clears it. The type is the one stored, the plan in force, gives the row's step
+// one sentence (reviewround.CommitSentence), ` Last reviewed commit: <sha>.`, naming the commit
+// its row holds (record.PhaseRow.ReviewedHead, written by the workflow's recordStepReview for a
+// review step alone): a deployment role's row holds the commit its step's newest run read
+// (keepsOneCommit), and a plan role's row holds its own agent's newest review on the same task
+// and role, kept in the review history of the row's agent (recordReview). It gets that sentence
+// only where the commit is spelled as a head (reviewround.IsHead), and none where its row holds no
+// head, as in the step's first run of a generation. Where its row holds no commit, other is the
+// newest head another agent reviewed on that task and role (record.AnotherAgentsReview), the same
+// place included, named where it is spelled as a head in a sentence of its own, ` Commit another
+// agent's review read: <sha>.` (reviewround.AnotherAgentsSentence); an agent with no review of its
+// own reads the whole change. Such a step reports with its verdict and submits no review of
+// GitHub's, so it gets no entry's sentence. The commit sentence is the task's last, as the
+// reviewer's two are, and the daemon's render of a task that carries news of the approved design
+// reads it back (reviewround.Split) to put that news before it. A step of any other type gets
+// neither sentence, though its row keeps what earlier review steps wrote: changing back to review
+// restores a deployment role's one commit, or a plan role's agent its own history, and only a new
+// generation clears it. The type is the one stored, the plan in force, gives the row's step
 // (stepTypeOf), never a type the row was written under; a row the plan gives no step, the row of
 // no step that stands for a step's row until its entry moves it there, is named by its head alone.
 func namingTheReviewRound(task string, role claim.Role, at phase.Phase, stored *record.StoredPlan, row record.PhaseRow, other string) string {
@@ -119,17 +119,18 @@ func recordReview(issue record.Issue, row *record.PhaseRow, head string) error {
 }
 
 // keepsOneCommit says whether role keeps the one commit its row holds rather than a review history
-// for each agent: a role whose definition for the issue is the deployment's (plan.SourceOf over
-// the roles of w's plan and the engine's deployment), whose row holds the commit its review step's
-// newest run read (recordStepReview) and is raised with it as it stands (stepRunRow). Legion's
-// reviewer and a role of the issue's plan keep each agent's history instead (recordReview,
-// record.LatestReview), so an agent that enters a step reads its own newest review on the task,
-// and another agent's only as another agent's (otherReviewForRound). A role the plan defines keeps
-// its history even where the deployment later takes its name, as the plan's role is read first.
+// for each agent: a role whose definition for the issue is the deployment's (plan.RoleOf over the
+// role of w's plan of its name, Walk.planRole, and the engine's deployment), whose row holds the
+// commit its review step's newest run read (recordStepReview) and is raised with it as it stands
+// (stepRunRow). Legion's reviewer and a role of the issue's plan keep each agent's history instead
+// (recordReview, record.LatestReview), so an agent that enters a step reads its own newest review
+// on the task, and another agent's only as another agent's (otherReviewForRound). A role the plan
+// defines keeps its history even where the deployment later takes its name, as the plan's role is
+// read first.
 func (e *Engine) keepsOneCommit(w Walk, role claim.Role) bool {
 	name := string(role)
-	planned := slices.ContainsFunc(w.Roles, func(r record.PlanRole) bool { return r.Role == name })
-	return plan.SourceOf(name, planned, e.cfg.Deployment.Defines(name)) == plan.SourceDeployment
+	_, source := plan.RoleOf(name, w.planRole(name), e.cfg.Deployment)
+	return source == plan.SourceDeployment
 }
 
 // stepTypeNamesTheRound says whether the type of the step a task of role runs decides the sentences

@@ -209,7 +209,7 @@ func ResolveSlot(project, issue string, role Role, named Token) (Token, Agent, e
 		return token, Agent(role), nil
 	}
 	prefix, slot, ok := named.Cut()
-	if !ok || projectOfClaimPrefix(prefix) != project {
+	if claimProject, _ := splitClaimPrefix(prefix); !ok || claimProject != project {
 		return "", "", fmt.Errorf("the claim %s a supervise row names is not of the daemon's project %s", named, project)
 	}
 	return named, slot, nil
@@ -257,7 +257,7 @@ func (t Token) IssueKey() (string, bool) {
 	if !ok {
 		return "", false
 	}
-	_, key, _ := strings.Cut(strings.TrimPrefix(issue, "legion-"), "-")
+	_, key := splitClaimPrefix(issue)
 	return strings.ToUpper(key), true
 }
 
@@ -276,12 +276,18 @@ func (t Token) Project() (project string, ok bool) {
 	if !ok {
 		return "", false
 	}
-	return projectOfClaimPrefix(issue), true
+	project, _ = splitClaimPrefix(issue)
+	return project, true
 }
 
-func projectOfClaimPrefix(prefix string) string {
-	project, _, _ := strings.Cut(strings.TrimPrefix(prefix, "legion-"), "-")
-	return project
+// splitClaimPrefix cuts prefix, the issue's part of a claim's token (Cut),
+// `legion-<project>-<issue project, lowercased>-<number>`, into the project token it was built
+// from, its part after `legion-` up to the next "-", and the issue's key as AgentToken lowercased
+// it, everything after that "-". It is the one split of that part: Project, IssueKey and
+// ResolveSlot read it.
+func splitClaimPrefix(prefix string) (project, key string) {
+	project, key, _ = strings.Cut(strings.TrimPrefix(prefix, "legion-"), "-")
+	return project, key
 }
 
 // Slot is the slot of its pod that the process of t's claim runs in: the name of the agent a claim

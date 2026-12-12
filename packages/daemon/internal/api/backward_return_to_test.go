@@ -80,7 +80,8 @@ func TestTheBackwardRouteTakesADeploymentRoleAndReturnTo(t *testing.T) {
 		answer := h.request(http.MethodPost, "/legion/v1/phase/backward", PhaseBackwardRequest{GrantID: checker.grant(t), To: phase.Implementing,
 			Reason: "the build is broken", ReturnTo: &zero}, nil)
 
-		refused(t, answer, http.StatusBadRequest, "INVALID_RETURN_TO")
+		assertFailureText(t, answer, http.StatusBadRequest, "INVALID_RETURN_TO",
+			"returnTo is 0, and it names a step of the task by its place, 1 for its first; nothing was recorded")
 		if got := facts.recorded(); len(got) != 0 {
 			t.Fatalf("a refused move recorded %#v, want nothing", got)
 		}

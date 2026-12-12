@@ -2,7 +2,9 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -50,6 +52,21 @@ func seedCheckerStep(t *testing.T, h *harness, key string) {
 	}
 }
 
+// assertFailureText holds recorder to one refusal of status, code and sentence.
+func assertFailureText(t *testing.T, recorder *httptest.ResponseRecorder, status int, code, text string) {
+	t.Helper()
+	if recorder.Code != status {
+		t.Fatalf("status = %d, want %d; body %s", recorder.Code, status, recorder.Body)
+	}
+	var failure Failure
+	if err := json.Unmarshal(recorder.Body.Bytes(), &failure); err != nil {
+		t.Fatalf("decode %s: %v", recorder.Body, err)
+	}
+	if failure.Code != code || failure.Error != text {
+		t.Fatalf("refusal = %s %q, want %s %q", failure.Code, failure.Error, code, text)
+	}
+}
+
 // A role the deployment defines reports its step with the verdict pass or fail and a commit, and
 // names no handoff record: the checker at step with pass and a commit is taken, as one
 // HandoffComplete; with no verdict it is refused STEP_VERDICT_REQUIRED, with no commit
@@ -64,17 +81,19 @@ func TestADeploymentRoleReportsWithAVerdictAndACommit(t *testing.T) {
 		req    HandoffCompleteRequest
 		status int
 		code   string
+		text   string
 	}{
 		{name: "pass with a commit", role: "checker", req: HandoffCompleteRequest{Summary: "checked", Verdict: "pass", Commit: headSHA}, status: http.StatusOK},
 		{name: "no verdict", role: "checker", req: HandoffCompleteRequest{Summary: "checked", Commit: headSHA}, status: http.StatusBadRequest,
-			code: "STEP_VERDICT_REQUIRED"},
+			code: "STEP_VERDICT_REQUIRED", text: "a step of the role checker reports the verdict pass or fail; nothing was recorded"},
 		{name: "no commit", role: "checker", req: HandoffCompleteRequest{Summary: "checked", Verdict: "pass"}, status: http.StatusBadRequest,
-			code: "MISSING_FIELD"},
+			code: "MISSING_FIELD", text: "commit is required"},
 		{name: "a handoff record", role: "checker", req: HandoffCompleteRequest{Summary: "checked", Verdict: "pass", Commit: headSHA, HandoffID: "record-1", HandoffVersion: 1},
-			status: http.StatusConflict, code: "HANDOFF_RECORD_MISMATCH"},
+			status: http.StatusConflict, code: "HANDOFF_RECORD_MISMATCH",
+			text: "phase step of LEGION-208 ends with no handoff record, and this completion names one: complete without handoffId and handoffVersion; this completion changed nothing"},
 		{name: "fail naming returnTo 1", role: "checker", req: HandoffCompleteRequest{Summary: "a gap", Verdict: "fail", Commit: headSHA, ReturnTo: &one}, status: http.StatusOK},
 		{name: "a reviewer's verdict", role: claim.RoleReviewer, req: HandoffCompleteRequest{Summary: "looked", Verdict: "pass", Commit: headSHA},
-			status: http.StatusBadRequest, code: "VERDICT_ROLE_FORBIDDEN"},
+			status: http.StatusBadRequest, code: "VERDICT_ROLE_FORBIDDEN", text: "only a tester, a role of the deployment or a role of the issue's plan reports a verdict"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, _, facts := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
@@ -91,7 +110,7 @@ func TestADeploymentRoleReportsWithAVerdictAndACommit(t *testing.T) {
 			answer := h.complete(req)
 
 			if tc.status != http.StatusOK {
-				refused(t, answer, tc.status, tc.code)
+				assertFailureText(t, answer, tc.status, tc.code, tc.text)
 				if got := facts.recorded(); len(got) != 0 {
 					t.Fatalf("a refused completion recorded %#v, want nothing", got)
 				}
