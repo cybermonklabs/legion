@@ -528,7 +528,6 @@ func TestDispatchScopeAndNativeDeepPlan(t *testing.T) {
 		{"not deep", "workflow_dispatch", `{"inputs":{"formal-models-deep":false}}`, "", false, false},
 		{"mutually exclusive", "workflow_dispatch", `{"inputs":{"formal-models-deep":true,"two-builds-previous":"v1"}}`, "", false, true},
 		{"invalid deep", "workflow_dispatch", `{"inputs":{"formal-models-deep":"yes"}}`, "", false, true},
-		{"retired label mode", "workflow_dispatch", `{"inputs":{"as-pull-request-labels":"[]"}}`, "", false, true},
 		{"malformed payload", "workflow_dispatch", `{`, "", false, true},
 		{"schedule has no dispatch scope", "schedule", `{`, "", false, false},
 	} {

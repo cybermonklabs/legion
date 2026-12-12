@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+    The Legion plugin's worker, architect and retro skills use merge-queue proof for jobs that
+    a repository keeps off pull requests. A CI check naming such a job still needs a run at
+    each required head; the implementer starts only that job when its result is needed before
+    the queue.
+time: 2026-12-11T04:39:31Z
+custom:
+    Issue: merge-queue-ci-proof

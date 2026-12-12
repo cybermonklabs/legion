@@ -8,13 +8,12 @@ A path in a manifest is relative to the label's tree; a patch or a text file is 
 ## Forward control labels
 
 A control manifest removes a rule that the label's instruction set actually contains.
-This checkout supplies three complete controls:
+This checkout supplies two complete controls:
 
 | Label | Manifest in `controls/` | Removed rule |
 | --- | --- | --- |
 | `ctl-accept-return` | `forward-accept-return.txt` | Return work from acceptance instead of signing it off. |
 | `ctl-take-back` | `forward-take-back.txt` | Ask the merger to take an accepted ancestor back. |
-| `ctl-lane` | `forward-lane.txt` | Add the labels that the repository requires for held-back jobs. |
 
 The other fixed-path forward labels have no committed manifest in this checkout.
 Their complete arms require a different instruction set.
@@ -59,9 +58,6 @@ The label directory records the manifest, its checksum, the label commit and `di
 | | `forward-accept-tool-move.txt` | The backward-move tool's acceptance and review-count description. |
 | | `forward-accept-last-round.txt` | Return a parent for its last integration round. |
 | `forward-take-back.txt` | `forward-take-back-release.txt`, `forward-take-back-notice.txt` | The child-release and child-status instructions to ask the merger for the move. |
-| `forward-lane.txt` | `forward-lane-implementer.txt` | Follow the repository's instructions for held-back jobs and their labels. |
-| | `forward-lane-ci-checks-rule.txt`, `forward-lane-ci-checks-name.txt` | Add the required job label and start its run as the repository directs. |
-| | `forward-lane-acceptance.txt` | A held-back job without its label has no pass standing. |
 
 ## `owner-walk-D.patch` (`controls/owner-walk-D.txt`)
 

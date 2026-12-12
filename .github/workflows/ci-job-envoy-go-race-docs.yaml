@@ -1,7 +1,7 @@
 name: CI job envoy-go-race-docs
 
 # The steps of `.github/workflows/ci.yaml#envoy-go-race-docs` job, in a file of its own.
-# The caller retains the non-path event, label and draft rules. Every admitted call runs all
+# The caller retains the non-path event and draft rules. Every admitted call runs all
 # three native legs, independently of Bazel's answer.
 # Keeping the steps here keeps ci.yaml within its size cap.
 #

@@ -11,8 +11,8 @@
  *  It checks that the guard stops and records both. The server does not answer the planted
  *  frame or revoke the session.
  *
- *  These rows run on the full lane: in the merge queue, and on pull requests that select it
- *  under `lane:dispatch_browser`.
+ *  These rows run in the full lane's fast visual job wherever the change selects it,
+ *  on pull requests and in the merge queue.
  *  They carry no `@pr` tag because the pull-request lane's real-stack budget is already full
  *  (`e2e/__tests__/pull-request-lane.test.ts`).
  *
