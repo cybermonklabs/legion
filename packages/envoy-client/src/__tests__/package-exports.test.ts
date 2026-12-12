@@ -58,7 +58,7 @@ test("each kind of private file resolves by path and never through the package",
     ["nats-auth", "../nats-auth.ts"],
     [`__tests__/${basename(import.meta.file, ".ts")}`, `./${import.meta.file}`],
     ["dispatch-commands/read", "../dispatch-commands/read.ts"],
-    ["test/dispatch-stack", "../../test/dispatch-stack.ts"],
+    ["test/stub-proxy", "../../test/stub-proxy.ts"],
   ];
   for (const [name, path] of privateFiles) {
     expect(basename(resolved(path))).toBe(basename(path));
@@ -67,10 +67,10 @@ test("each kind of private file resolves by path and never through the package",
 });
 
 // Catches: an exact `./test/<name>` export dropped, or outranked by the `./test/*` null, which
-// leaves the tests of claude-envoy, pi-envoy, pi-legion and pi-shared that import these two with
+// leaves the tests of claude-envoy, pi-envoy, pi-legion and pi-shared that import these three with
 // nothing to import.
 test("an exact ./test/<name> export resolves through the package despite the ./test/* null", () => {
-  for (const name of ["envoy-stack", "subscribe-answer"]) {
+  for (const name of ["dispatch-stack", "envoy-stack", "subscribe-answer"]) {
     expect(throughPackage(`test/${name}`)).toBe(resolved(`../../test/${name}`));
   }
 });
