@@ -1,9 +1,6 @@
+import type { UpdateIssueInput } from "@legion/contracts";
 import { commandName } from "../dispatch-command";
-import {
-  DispatchWriteLandedError,
-  type IssueNeedsInput,
-  type IssueNeedsMember,
-} from "../dispatch-http";
+import { DispatchWriteLandedError, type IssueNeedsMember } from "../dispatch-http";
 import { issueTopic } from "../dispatch-owner";
 import { renderAdvice } from "./advice";
 import { type CommandContext, type DispatchToolResult, optionalStringArray } from "./context";
@@ -47,7 +44,7 @@ function blockerCommand(change: BlockerChange) {
   return async (context: CommandContext): Promise<DispatchToolResult> => {
     const { args, client, actor, input, issue } = context;
     const named = [...new Set(optionalStringArray(args, "blocked_by") ?? [])];
-    const keys: IssueNeedsInput = { [change.member]: named };
+    const keys: Pick<UpdateIssueInput, IssueNeedsMember> = { [change.member]: named };
     const after = await client.updateIssue(issue(), { ...keys, actor }).catch((error: unknown) => {
       // The PATCH is the call's one write: one that landed without its answer is the call's
       // landing, which the caller reports as done.

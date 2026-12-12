@@ -1975,9 +1975,6 @@ export interface DispatchClientOptions {
  *  ignores both, and its answer then carries no `needs_change` (`WRITE_ROWS.updateIssue`). */
 export type IssueNeedsMember = "needs_add" | "needs_remove";
 
-/** An issue update's body that names `IssueNeedsMember`s. */
-export type IssueNeedsInput = Readonly<Partial<Record<IssueNeedsMember, readonly string[]>>>;
-
 /**
  * JSON HTTP client for Dispatch's native-tool API. Reads, PUTs, DELETEs and `sendRoute`'s write
  * go through `#send` with no key, and one is sent again only after an answer Dispatch asks the
@@ -2337,7 +2334,7 @@ export class DispatchClient {
    *  `components` reads them back, so its answer is held to the row that requires them. */
   async updateIssue(
     issue: string,
-    input: UpdateIssueInput & IssueNeedsInput
+    input: UpdateIssueInput
   ): Promise<Advised<Issue> & IssueNeedsAnswer> {
     return this.#write(
       "PATCH",

@@ -259,6 +259,10 @@ bun_test(
         # that it is retired, while the issue's lists leave it out and a write to it is refused.
         ("retired_document_read", "src/__tests__/retired-document-read.live.test.ts", "//packages/envoy:dispatch_stack_go_srcs"),
         ("result_role", "src/__tests__/result-role.live.test.ts", "//packages/envoy:dispatch_stack_go_srcs"),
+        # The blocker commands over the same real CLI and real Dispatch: `dispatch issue blocker
+        # add` and `remove` change only the named links, and three of them on one issue, queued
+        # behind the dependency lock of its project, each keep their change.
+        ("issue_blocker", "src/__tests__/issue-blocker.live.test.ts", "//packages/envoy:dispatch_stack_go_srcs"),
     ]
 ]
 

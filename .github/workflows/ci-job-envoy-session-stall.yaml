@@ -89,6 +89,7 @@ jobs:
         //packages/envoy-client:bun_test_typed_block_insert
         //packages/envoy-client:bun_test_retired_document_read
         //packages/envoy-client:bun_test_result_role
+        //packages/envoy-client:bun_test_issue_blocker
         //.github/ci/jobs:envoy-session-stall_steps
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
