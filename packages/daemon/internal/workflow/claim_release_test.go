@@ -19,10 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-func countedFixturePool(pool store.TxPool) store.TxPool {
-	return testpg.Counted(pool)
-}
-
 // Dispatch releases an issue's claim when the issue closes and at no other departure, so a park —
 // a root's tree lingering for backlog, icebox or triage, a root released for want of a slot, a
 // child parked alone — leaves the claim of the session the daemon just stopped standing on the

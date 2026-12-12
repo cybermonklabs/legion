@@ -72,7 +72,7 @@ func newStateRig(t *testing.T) *stateRig {
 // is published is what the writes after it change.
 func (r *stateRig) seed(t *testing.T, write func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error) {
 	t.Helper()
-	if err := store.Transact(context.Background(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		return write(ctx, tx, record.NewStore())
 	}); err != nil {
 		t.Fatalf("seed the records: %v", err)

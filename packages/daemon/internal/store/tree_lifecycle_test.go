@@ -189,7 +189,7 @@ func TestAReservationThatCommitsFirstRefusesAWaitingStart(t *testing.T) {
 	if _, err := store.OpenTreeLifecycle(ctx, "legion", rootIssue, treelifecycle.AuthorityWorkflow); err != nil {
 		t.Fatal(err)
 	}
-	tx, err := store.pool.BeginTx(ctx, pgx.TxOptions{})
+	tx, err := store.pool.BeginTx(pg.InClass(ctx, pg.ClassFacts), pgx.TxOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}

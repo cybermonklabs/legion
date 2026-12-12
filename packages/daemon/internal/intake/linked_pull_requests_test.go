@@ -416,7 +416,7 @@ func TestThePullRequestsOfAnIssueAreItsTasksAndItsLinks(t *testing.T) {
 		// A hang guard, not the subject, as in TestAnEventTheDaemonCannotActOnIsAcknowledgedWithNoTransaction:
 		// the row counts the fact lock's statements exactly, so no delivery may fall due again.
 		spec.AckWait = testwait.Remaining(t)
-		consumers, err := OpenConsumers(context.Background(), js, counted, spec)
+		consumers, err := OpenConsumers(context.Background(), js, countedFixturePool(counted), spec)
 		if err != nil {
 			t.Fatalf("OpenConsumers: %v", err)
 		}

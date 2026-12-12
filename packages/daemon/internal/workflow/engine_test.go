@@ -941,7 +941,7 @@ func testJetStream(t *testing.T) jetstream.JetStream {
 // events (capturedDispatchEvent).
 func startConsume(t *testing.T, js jetstream.JetStream, pool *pgxpool.Pool, engine *Engine, permission func(context.Context, intake.PullRequestReview) (bool, error)) func() {
 	t.Helper()
-	consumers, err := intake.OpenConsumers(t.Context(), js, pool, intake.ConsumerSpec{
+	consumers, err := intake.OpenConsumers(t.Context(), js, countedFixturePool(pool), intake.ConsumerSpec{
 		Project: "CAPTURE", Repositories: []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion")}, AckWait: time.Second, NakDelay: time.Millisecond,
 		Logger: slog.Default(), ReviewPermission: permission, ReadDispatchEvent: capturedDispatchEvent,
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the workflow's consumers"),

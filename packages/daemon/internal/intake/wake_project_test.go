@@ -92,7 +92,7 @@ func wakeSpec(logs *lockedBuffer) ConsumerSpec {
 
 // consumeWake runs consumeMessage on delivery as consumeConsumer does for the wake durable of
 // spec: spec normalized as OpenConsumers normalizes it, the delivery's metadata parsed once and
-// handed on with it, over pool, with handlers.
+// handed on with it, over pool counted as the daemon's own pool is, with handlers.
 func consumeWake(t *testing.T, delivery *wakeDelivery, spec ConsumerSpec, pool store.TxPool, handlers ...Handler) bool {
 	t.Helper()
 	spec, err := normalizedSpec(spec)
@@ -100,7 +100,7 @@ func consumeWake(t *testing.T, delivery *wakeDelivery, spec ConsumerSpec, pool s
 		t.Fatal(err)
 	}
 	metadata, _ := delivery.Metadata()
-	run := consumerRun{spec: spec, pool: pool, names: &issueNames{}, remade: &remadeFailures{}, dropped: newDroppedSettlements()}
+	run := consumerRun{spec: spec, pool: countedFixturePool(pool), names: &issueNames{}, remade: &remadeFailures{}, dropped: newDroppedSettlements()}
 	return consumeMessage(context.Background(), delivery, metadata, run, handlers)
 }
 

@@ -81,7 +81,7 @@ func TestABlockedByOnlyEditIsMirroredAheadOfTheEngineThatSkipsIt(t *testing.T) {
 		Phase: phase.Admitted, Generation: 1, Status: "todo", DispatchStatus: "todo", Rank: "U",
 		HandedOver: true, LastDispatchSeq: 5,
 	})
-	if _, err := intake.ApplyFact(context.Background(), alone, "dispatch", "blocked-by-only-edit",
+	if _, err := intake.ApplyFact(context.Background(), store.NewPool(alone), "dispatch", "blocked-by-only-edit",
 		edit, workflow.New(records, workflow.Config{Project: orderProject, Steps: config.DesignGateRootIssues.Steps()}, slog.New(slog.NewTextHandler(io.Discard, nil)))); err != nil {
 		t.Fatalf("apply the blocked-by-only edit to the engine alone: %v", err)
 	}
@@ -127,7 +127,7 @@ func TestAClaimEventIsMirroredAheadOfTheEngine(t *testing.T) {
 	alone := orderedPool(t)
 	seed(alone, records)
 	aloneReader := &claimReader{records: records}
-	if _, err := intake.ApplyFact(context.Background(), alone, "dispatch", "claimed", claimEvent,
+	if _, err := intake.ApplyFact(context.Background(), store.NewPool(alone), "dispatch", "claimed", claimEvent,
 		workflow.New(records, workflow.Config{Project: orderProject, Steps: config.DesignGateRootIssues.Steps()}, slog.New(slog.NewTextHandler(io.Discard, nil))), aloneReader); err != nil {
 		t.Fatalf("apply the claim event to the engine alone: %v", err)
 	}

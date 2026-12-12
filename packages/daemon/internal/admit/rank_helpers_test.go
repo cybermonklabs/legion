@@ -17,6 +17,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testrank"
 )
 
+// countedFixturePool is pool through the daemon's counted hand-out (testpg.Counted), so a fact this
+// package's tests apply takes the fact lock on a connection counted in facts.
 func countedFixturePool(pool store.TxPool) store.TxPool {
 	return testpg.Counted(pool)
 }

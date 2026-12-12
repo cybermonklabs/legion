@@ -896,7 +896,7 @@ func TestANewerLabeledEventInTheWindowBetweenReleasesCommitAndItsCommitHookIsRec
 	// right at commit — but its commit hook, which clears pending, has not run yet: the exact
 	// window a concurrent event can land in. The hook registered first runs first, so the newer
 	// labeled todo event lands in that window: LEGION-RACE is still in pending.
-	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
 		pg.OnCommit(ctx, func() {
 			if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", "label-added-in-race-window", intake.DispatchIssue{
 				Key: "LEGION-RACE", ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated", Status: "todo", Title: "race", Rank: "A", HandedOver: true,
@@ -979,7 +979,7 @@ func TestPollHoldReleaseRetriesAFailedClosingPass(t *testing.T) {
 	// The exact window between the commit and its hook leaves LEGION-RACE recorded but unpromoted once
 	// pending clears: the hook registered first, which applies the racing event, runs before the
 	// release's own.
-	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
 		pg.OnCommit(ctx, func() {
 			if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", "label-added-in-race-window", intake.DispatchIssue{
 				Key: "LEGION-RACE", ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated", Status: "todo", Title: "race", Rank: "A", HandedOver: true,
@@ -1029,7 +1029,7 @@ func reconcileAdmission(t *testing.T, pool *store.Pool, admission *admit.Admissi
 	for i, summary := range summaries {
 		listed[i] = intake.ListedIssue(summary)
 	}
-	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
 		ctx, settle := intake.OpenSettlers(ctx, admission)
 		if _, err := admission.Reconcile(ctx, tx, listed, target, position); err != nil {
 			return err

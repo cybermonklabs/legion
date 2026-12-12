@@ -482,7 +482,7 @@ func TestRankBootPublishesEvenAnEmptyAskOnlyOnCommit(t *testing.T) {
 	wakes := 0
 	a.UseRankReads(func() { wakes++ })
 	rollback := errors.New("roll back the listing")
-	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), countedFixturePool(pool), func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := a.Reconcile(ctx, tx, nil, 0, intake.DispatchConsumerPosition{}); err != nil {
 			return err
 		}

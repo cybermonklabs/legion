@@ -327,7 +327,7 @@ func TestTheGitHubConsumerFiltersAWatchedSubjectOnlyWhereItHearsNoOtherSubjectOf
 		{Repository: ghrepo.MustParse("acme/x.y"), File: "a.yml", Events: []string{"schedule"}},
 		{Repository: ghrepo.MustParse("acme/x_y"), File: "a.yml", Events: []string{"schedule"}},
 	}
-	consumers, err := OpenConsumers(context.Background(), js, migratedPool(t), spec)
+	consumers, err := OpenConsumers(context.Background(), js, countedFixturePool(migratedPool(t)), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}

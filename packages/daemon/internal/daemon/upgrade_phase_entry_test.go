@@ -363,7 +363,7 @@ func TestTheUpgradeToThePhaseEntrySendsEachRoleBehindItTheWorkItsEntryNames(t *t
 	// issues.priority (20261124060500), and the close wait's columns and tree_generation
 	// (20261201223437_done_by_checks) — which the fixture withholds with the phase entry, so the
 	// upgrade under test adds them.
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := putPreEntryIssue(ctx, tx, root); err != nil {
 			return err
 		}

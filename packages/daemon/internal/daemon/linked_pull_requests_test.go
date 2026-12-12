@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -1242,7 +1243,7 @@ func (r *linkedRig) seedWebhookIssue(t *testing.T, numbers ...int) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := r.w.records.OpenTreeLifecycle(ctx, tx, project, "CAPTURE-1", treelifecycle.AuthorityWorkflow); err != nil {
 			return err
 		}

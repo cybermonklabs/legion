@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -63,7 +64,7 @@ func TestTheMembersOwedMarkComesOnlyOnRootsWhoseReadmissionHasStillToRun(t *test
 		{Key: "LEGION-9", Tree: "LEGION-1", Project: "LEGION", Title: "child", Parent: &parent, Phase: phase.Admitted, Generation: 1,
 			Status: "todo", DispatchStatus: "todo", Rank: "B", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"},
 	}
-	if err := Transact(ctx, store.pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := Transact(pg.InClass(ctx, pg.ClassFacts), store.pool, func(ctx context.Context, tx pgx.Tx) error {
 		for _, issue := range seed {
 			if _, err := tx.Exec(ctx, `insert into issues (key, tree, project, title, parent, phase, generation, status, dispatch_status,
 				rank, handed_over, linger_until, last_dispatch_seq, repo, default_branch, github_repo)

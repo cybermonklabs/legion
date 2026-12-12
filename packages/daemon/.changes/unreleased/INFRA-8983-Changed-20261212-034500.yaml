@@ -8,7 +8,8 @@ body: |-
     and the time each acquire waited, in buckets with a bound at 0.05 s. Each transaction counts
     in the class its caller names (facts, outbox, api, supervise or boot), a transaction that
     names none counts as unmarked, and each transaction that takes the fact lock counts in facts,
-    a boot step that takes it among them. No class limits another: nothing waits for a budget.
+    a boot step that takes it among them: the fact lock refuses a connection that is not counted in
+    facts. No class limits another: nothing waits for a budget.
 time: 2026-12-12T03:45:00Z
 custom:
     Issue: INFRA-8983

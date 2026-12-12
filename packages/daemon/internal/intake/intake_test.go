@@ -986,7 +986,7 @@ func TestAFailedSetRepositoriesChangesNothing(t *testing.T) {
 	t.Parallel()
 	js, stream := testJetStream(t)
 	spec := consumerSpec(&lockedBuffer{})
-	consumers, err := OpenConsumers(context.Background(), js, migratedPool(t), spec)
+	consumers, err := OpenConsumers(context.Background(), js, countedFixturePool(migratedPool(t)), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
@@ -1998,6 +1998,8 @@ func migratedPool(t *testing.T) *pgxpool.Pool {
 	return testpg.ClonePool(t, "legion_intake_test")
 }
 
+// countedFixturePool is pool through the daemon's counted hand-out (testpg.Counted), so a fact this
+// package's tests apply takes the fact lock on a connection counted in facts.
 func countedFixturePool(pool store.TxPool) store.TxPool {
 	return testpg.Counted(pool)
 }

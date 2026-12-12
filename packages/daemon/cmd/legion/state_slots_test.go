@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -158,7 +159,7 @@ func TestTheSlotsLineTheJSONAndTheTickAgree(t *testing.T) {
 	slotIndex := 0
 	seed := func(what string, fn func(tx pgx.Tx) error) {
 		t.Helper()
-		if err := store.Transact(ctx, st.Pool(), func(_ context.Context, tx pgx.Tx) error { return fn(tx) }); err != nil {
+		if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), st.Pool(), func(_ context.Context, tx pgx.Tx) error { return fn(tx) }); err != nil {
 			t.Fatalf("seed %s: %v", what, err)
 		}
 	}
