@@ -69,6 +69,9 @@ type Statement struct {
 	send sender
 	// err is a refusal the constructor found, which the transaction returns before it sends anything.
 	err error
+	// fact is whether the statement takes the fact lock (Lock(KeyApplyFact)), which a transaction
+	// sends only when its connection counts in facts, as TakeLock does (errFactLockClass).
+	fact bool
 }
 
 // sender sends a statement's text with its arguments: on q, as Exec, Query or QueryRow, or onto b,
@@ -167,7 +170,7 @@ func Lock(key Key, params ...any) Statement {
 	if err != nil {
 		return Statement{kind: KindLock, err: err}
 	}
-	return Statement{kind: KindLock, send: textSender(sql, params)}
+	return Statement{kind: KindLock, send: textSender(sql, params), fact: key == KeyApplyFact}
 }
 
 // LockEach takes the registry's per-row lock for key, with args bound in its statement.
@@ -247,13 +250,15 @@ func placeholders(sql string) int {
 }
 
 // Batch is a list of statements a transaction sends in one round trip (Tx.SendBatch). It is a
-// Write when it holds a Write (Kind), and a read-only transaction then refuses it whole. A
-// statement its constructor refused (Lock) is not queued, and the transaction refuses the batch
-// whole with that refusal, before it sends anything. Queue queues each statement's text on a pgx
-// batch at once, through the statement's sender, as a pgx batch's caller queues its text.
+// Write when it holds a Write (Kind), and a read-only transaction then refuses it whole. A batch
+// that holds the fact lock is refused whole by a transaction whose connection does not count in
+// facts. A statement its constructor refused (Lock) is not queued, and the transaction refuses the
+// batch whole with that refusal, before it sends anything. Queue queues each statement's text on a
+// pgx batch at once, through the statement's sender, as a pgx batch's caller queues its text.
 type Batch struct {
 	queued pgx.Batch
 	write  bool
+	fact   bool
 	err    error
 }
 
@@ -270,6 +275,7 @@ func (b *Batch) Queue(s Statement) {
 		return
 	}
 	b.write = b.write || s.kind == KindWrite
+	b.fact = b.fact || s.fact
 	s.send(context.Background(), opQueue, nil, &b.queued)
 }
 
