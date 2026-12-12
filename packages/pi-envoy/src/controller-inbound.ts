@@ -1,4 +1,5 @@
 import {
+  AskEventPayloadSchema,
   CommentEventPayloadSchema,
   canonicalRole,
   LEGION_NOTICE_TOPIC_PREFIX,
@@ -8,6 +9,7 @@ import {
   topicForms,
 } from "@legion/contracts";
 import type { RenderInboundResult } from "@legion/envoy-client/delivery";
+import { parseFrameJSON } from "@legion/envoy-client/frame-json";
 
 /**
  * Classify an inbound event delivered to a Legion controller. The controller is told daemon
@@ -103,11 +105,12 @@ function addressedTarget(target: string, address: ControllerAddress): boolean {
 
 /**
  * Whether a Dispatch frame, `payload` being the envelope's payload text, targets or mentions the
- * controller: a targeted delivery, a message aimed at it or a reply in a thread aimed at it, or a
- * comment that mentions its role or its session. Dispatch relays a targeted frame only to the
- * session it targets or its role's holder, so a targeted delivery is addressed to the controller,
- * and so is one the renderer could not read (`rejectedDelivery`), which the Envoy entry then
- * refuses by name as every session does.
+ * controller: a targeted delivery, a message aimed at it or a reply in a thread aimed at it, a
+ * comment that mentions its role or its session, or an answer whose text names it
+ * (`named_targets`, the parties Dispatch's outbox sends the answer to). Dispatch relays a targeted
+ * frame only to the session it targets or its role's holder, so a targeted delivery is addressed
+ * to the controller, and so is one the renderer could not read (`rejectedDelivery`), which the
+ * Envoy entry then refuses by name as every session does.
  */
 function mentionsController(
   rendered: RenderInboundResult,
@@ -130,6 +133,9 @@ function mentionsController(
       if (mention.session_id === address.session) return true;
       targets.push(mention.target);
     }
+  } else if (event.type === "ask.answered") {
+    const answer = AskEventPayloadSchema.safeParse(event.payload);
+    if (answer.success) targets.push(...(answer.data.named_targets ?? []));
   }
   return targets.some((target) => target != null && addressedTarget(target, address));
 }
@@ -152,7 +158,7 @@ const PERSON_SLACK_SUBTYPES: Readonly<Record<string, true>> = {
 function parsed(text: string | undefined): Record<string, unknown> | undefined {
   if (text === undefined) return undefined;
   try {
-    const value: unknown = JSON.parse(text);
+    const value: unknown = parseFrameJSON(text);
     return typeof value === "object" && value !== null && !Array.isArray(value)
       ? (value as Record<string, unknown>)
       : undefined;

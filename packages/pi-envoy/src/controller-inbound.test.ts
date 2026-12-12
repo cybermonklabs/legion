@@ -302,6 +302,32 @@ describe("what reaches a Legion controller", () => {
     }
   });
 
+  // Dispatch's outbox sends an answer to each party its text names (`named_targets`), so an
+  // answer an agent wrote that names the controller is a request addressed to it.
+  test("an agent's answer whose text names the controller's role or session reaches it; one naming another role does not", () => {
+    const acting = {
+      kind: "user",
+      id: "alice",
+      act: { session: "ses_architect", token_id: "tok" },
+    };
+    const answer = (named: string[], actor: Record<string, unknown>): Envelope =>
+      dispatchEvent(
+        "ask.answered",
+        {
+          id: "ask-2",
+          answer: { id: "answer-2", text: "Option one; the controller orders ACME-7 first." },
+          named_targets: named,
+        },
+        actor
+      );
+    for (const actor of [agent, acting]) {
+      expect(classify(answer([`role:${ROLE}`], actor))).toEqual({ kind: "agent" });
+      expect(classify(answer([`session:${SESSION}`], actor))).toEqual({ kind: "agent" });
+      expect(classify(answer(["role:legion-bet-controller"], actor)).kind).toBe("drop");
+      expect(classify(answer([], actor)).kind).toBe("drop");
+    }
+  });
+
   test("an agent's targeted Dispatch delivery to the controller reaches it", () => {
     expect(classify(targetedAgentComment())).toEqual({ kind: "agent" });
   });

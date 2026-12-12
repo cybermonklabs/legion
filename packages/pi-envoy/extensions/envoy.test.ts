@@ -10838,8 +10838,10 @@ console.log(JSON.stringify(args));
   // read it back. An agent's message on its role topic is the next card. An agent's comment that
   // mentions the controller is shown and refused to nobody, and a person's Dispatch message is
   // shown too. A targeted frame the session cannot read is refused by name, as every session
-  // refuses it. The control is the same frames to a session whose process is no controller: it
-  // is shown the GitHub event and the message addressed elsewhere, and reads no notice back.
+  // refuses it. The control is the first five frames (the peer's message, the GitHub event, the
+  // marked hint, the wake and the message addressed elsewhere) to a session whose process is no
+  // controller: it is shown the GitHub event and the message addressed elsewhere, and reads no
+  // notice back.
   const controllerFrames = {
     peer: JSON.stringify({
       event_id: "evt-peer",
