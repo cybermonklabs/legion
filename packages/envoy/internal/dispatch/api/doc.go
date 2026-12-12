@@ -64,7 +64,8 @@
 // # Rules for API v2
 //
 // The shared delivery and Legion rows do not list operation refusal codes. They do not refuse
-// unknown query keys or require an Idempotency-Key for PUT or DELETE.
+// unknown query keys named once or require an Idempotency-Key for PUT or DELETE.
+// A repeated undeclared query key is 400 INVALID_QUERY unless the as_of gate refuses it first.
 //
 // The v2 route rules apply to decoded routes. The shared delivery and Legion rows and the test
 // hooks keep their v1 shape.
@@ -87,7 +88,8 @@
 //
 // The decoder reads the query and body using the Go types declared by the route row.
 //
-// Dispatch refuses an unknown query key before the route looks up or writes data.
+// Dispatch refuses an unknown query key before the route looks up or writes data: 400
+// QUERY_KEY_UNKNOWN when named once, or 400 INVALID_QUERY when named more than once.
 //
 // # Conditional reads
 //
@@ -340,8 +342,9 @@
 //
 // # Test hooks
 //
-// Test hooks keep the v1 query rules in both versions. They do not refuse unknown query keys or
-// require an Idempotency-Key for PUT or DELETE.
+// Test hooks keep the v1 query rules in both versions. They do not refuse unknown query keys named
+// once or require an Idempotency-Key for PUT or DELETE.
+// A repeated undeclared query key is 400 INVALID_QUERY unless the as_of gate refuses it first.
 //
 // Dispatch mounts the test hooks only with DISPATCH_TEST_HOOKS=1. A test hook accepts browser
 // identity, a trusted harness header or a bearer credential. Some hooks require a scope.

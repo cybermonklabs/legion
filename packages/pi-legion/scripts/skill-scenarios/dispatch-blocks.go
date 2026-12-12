@@ -12,23 +12,10 @@
 // declarations of setAskServerAttributes, keptAskState and servedAskTree choose,
 // dispatch-blocks-docs-with-ask-attributes.go or dispatch-blocks-docs-with-node-asks.go, and the
 // declared docs glues listed in CHOSEN_GLUES in dispatch-blocks-glue.ts;
-// dispatch-blocks-api.go, the form of the glue that calls writeHandlerError as the checkout
-// declares it, dispatch-blocks-api-with-request.go or dispatch-blocks-api-without-request.go, the
-// form of the role-name glue the checkout's declaration of fileUnderRoleNameRefusal chooses,
-// dispatch-blocks-api-with-role-name.go or dispatch-blocks-api-without-role-name.go, the form of
-// the upload-precondition glue its declaration of artifactUploadInput's precondition chooses,
-// dispatch-blocks-api-with-upload-precondition.go or
-// dispatch-blocks-api-without-upload-precondition.go, the form of the input glue its
-// declarations of the write routes' input types choose,
-// dispatch-blocks-api-with-input-types.go or dispatch-blocks-api-without-input-types.go, the form
-// of the JSON-body glue its declarations of decodeJSONBody and replaceFieldsRefusal choose,
-// dispatch-blocks-api-with-json-body.go or dispatch-blocks-api-without-json-body.go, the form of
-// the blank-upload glue its declarations of createRoleNameRefusal and
-// blankWriteToADocumentThatExists choose, dispatch-blocks-api-with-blank-refusals.go or
-// dispatch-blocks-api-without-blank-refusals.go, and the form of the document-text glue its
-// declaration of documentTextRefusal chooses, dispatch-blocks-api-with-document-text.go or
-// dispatch-blocks-api-without-document-text.go; and the form of the schema glue the checkout's
-// pmdoc declaration of Install chooses, dispatch-blocks-pmdoc-with-install.go or
+// dispatch-blocks-api.go and the form of each api glue the checkout's declarations choose
+// (dispatch-blocks-glue.ts selectParserBuild; CHOSEN_GLUES holds those its chooser reads); and
+// the form of the schema glue the checkout's pmdoc declaration of Install chooses,
+// dispatch-blocks-pmdoc-with-install.go or
 // dispatch-blocks-pmdoc-without-install.go, and the form of the block-id glue its declarations of
 // Attrs and of Node's ID and SetID choose, dispatch-blocks-pmdoc-with-attribute-map.go or
 // dispatch-blocks-pmdoc-with-attribute-struct.go, through which every read and write of a node's
@@ -104,6 +91,9 @@
 //	         (api.SkillScenariosEventQuery): `{}`, or `{refusal}`
 //	ask-state {schema, query}: GET /api/v1/issues/{key}/asks' read of the state it lists by from
 //	         query, its raw query (api.SkillScenariosAskState): `{state}`, or `{refusal}`
+//	repeated-query {schema, method, route}: the mounted route's repeated-key policy for route,
+//	         its concrete path and raw query (api.SkillScenariosRepeatedQuery): `{}` where no
+//	         route or policy refuses it, otherwise `{refusal}` with the middleware's answer
 //	kind-mismatch {schema, name, artifact, kind}: the upload's artifactKindMismatch refusal
 //	file-precondition {schema}: uploadArtifactFor's ErrInvalidPrecondition of an upload stored as
 //	         a file or image that names a precondition, answered through writeHandlerError
@@ -146,7 +136,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 )
 
-const usage = "usage: dispatch-blocks blocks | seed | replace | body | upload | ops | edit | anchor | position | round-trip | version-blocks | event-query | ask-state | kind-mismatch | file-precondition | create-role-name | blank-write | document-role | role-name | check-rule < request.json | schema | built"
+const usage = "usage: dispatch-blocks blocks | seed | replace | body | upload | ops | edit | anchor | position | round-trip | version-blocks | event-query | ask-state | repeated-query | kind-mismatch | file-precondition | create-role-name | blank-write | document-role | role-name | check-rule < request.json | schema | built"
 
 // builtFrom is the commit of the checkout the program was built in, which dispatch-blocks.ts
 // stamps with -ldflags -X.
@@ -176,6 +166,7 @@ type request struct {
 	Body        string                    `json:"body"`
 	BodyBytes   []byte                    `json:"bodyBytes"`
 	ContentType string                    `json:"contentType"`
+	Method      string                    `json:"method"`
 	Route       string                    `json:"route"`
 	Tokens      docs.SkillScenariosTokens `json:"tokens"`
 	Quote       string                    `json:"quote"`
@@ -351,7 +342,8 @@ func main() {
 		"blocks": blocks, "seed": seed, "replace": replace, "body": readBody, "ops": ops, "edit": edit,
 		"anchor": anchor, "position": position, "round-trip": roundTrip,
 		"version-blocks": versionBlocks, "event-query": eventQuery, "ask-state": askState,
-		"kind-mismatch": kindMismatch, "create-role-name": createRoleName, "blank-write": blankWrite,
+		"repeated-query": repeatedQuery,
+		"kind-mismatch":  kindMismatch, "create-role-name": createRoleName, "blank-write": blankWrite,
 		"document-role": documentRole, "role-name": roleName, "file-precondition": filePrecondition,
 		"check-rule": checkRule, "upload": readUpload,
 	}
@@ -775,6 +767,14 @@ func askState(req request) (answer, error) {
 		return refused(err), nil
 	}
 	return answer{State: &state}, nil
+}
+
+func repeatedQuery(req request) (answer, error) {
+	status, body := api.SkillScenariosRepeatedQuery(req.Method, req.Route)
+	if status != 0 {
+		return answer{Refusal: &refusal{Status: status, Body: body}}, nil
+	}
+	return answer{}, nil
 }
 
 func readBody(req request) (answer, error) {

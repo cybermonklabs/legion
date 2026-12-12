@@ -233,7 +233,7 @@ A service whose verifier does not set the switch answers such a token `401`, and
 
 A caller-introspection route tells a caller what its own credential may do, so every credential class reaches it: its row states `CallerIntrospection` (`routeRow.CallerIntrospection`, in its file under `internal/dispatch/api`).
 `refuseLimitedToken` resolves a personal token as on every route and then runs the route for every caller, so a results token, an approve-only token, a read-only token and one that carries a cut each reach its handler, which applies the credential's own limits inside its answer.
-Such a route answers a token that carries a cut with no cut, and refuses an `as_of` key `400 QUERY_KEY_UNKNOWN`, as every `/api/v2` route that declares none does.
+Such a route answers a token that carries a cut with no cut, and refuses an `as_of` key `400 QUERY_KEY_UNKNOWN` when named once and `400 INVALID_QUERY` when named more than once, as every `/api/v2` route that declares none does.
 The mark changes neither the route's `auth` nor its resource kind, so such a route that is not public still answers a request with no credential `401`.
 Only `GET /api/v2/openapi`, `POST /api/v2/me/capability-checks` and `GET /api/v2/me/invocations/{id}` may state it (`callerIntrospectionRoutes`), and none of them beside `CreatesCredential`: `register` refuses to mount any other table (`readClassRefusals`).
 `GET /api/v2/openapi` is the one the table mounts.
@@ -7244,17 +7244,17 @@ It also refuses `asOfCaller` on each row but `GET /api/v1/whoami` and `GET /api/
 
 - *No history* (`asOfNoHistory`): each other GET row but whoami and `GET /api/v2/me`, every `/api/v2` row among them: `/api/v2` stands at main's freeze (R2 of dispatch://INFRA-4071/spec).
   Such a route answers the present only, and refuses `as_of` with `400 AS_OF_NOT_SERVED` before its handler runs.
-  A `/api/v2` row whose query the decoder reads declares no `as_of`, and refuses it with `400 QUERY_KEY_UNKNOWN` instead, as it refuses every key it does not declare.
+  A `/api/v2` row whose query the decoder reads declares no `as_of`, and refuses it instead with `400 QUERY_KEY_UNKNOWN` when named once and `400 INVALID_QUERY` when named more than once, as it refuses every key it does not declare.
   A read of this kind (`readWritesNothing`) refuses a read-only token that carries a cut with `403 AS_OF_TOKEN_NOT_SERVED`, except for a caller-introspection route, which answers with no cut.
   A GET that writes refuses each read-only token with `403 READ_ONLY_TOKEN`, a token that carries a cut too, unless it is a caller-introspection route.
   The reference graph (`GET /api/v1/references`, `GET /api/v1/issues/{key}/references`), an issue's coverage, the live sessions (`GET /api/v1/agents`), the credential requests, the read marks (`GET /api/v1/me/replies`) and the search coverage are of this kind, because no record keeps their past.
 
 - *Caller* (`asOfCaller`): `GET /api/v1/whoami` and its `/api/v2` successor `GET /api/v2/me`.
   Each describes the caller now.
-  Whoami refuses `as_of` with `400 AS_OF_NOT_SERVED`, except from a read-only token that carries a cut, whose `as_of` Dispatch does not read; `GET /api/v2/me` refuses it with `400 QUERY_KEY_UNKNOWN`.
+  Whoami refuses `as_of` with `400 AS_OF_NOT_SERVED`, except from a read-only token that carries a cut, whose `as_of` Dispatch does not read; `GET /api/v2/me` refuses it with `400 QUERY_KEY_UNKNOWN` when named once and `400 INVALID_QUERY` when named more than once.
   Each answers a read-only token that carries a cut, and its `cut` member names that cut.
 
-A route of the route table that is not a GET row refuses `as_of` with `400 AS_OF_NOT_SERVED` too, or with `400 QUERY_KEY_UNKNOWN` where the decoder reads its query.
+A route of the route table that is not a GET row refuses `as_of` with `400 AS_OF_NOT_SERVED` too, or, where the decoder reads its query, with `400 QUERY_KEY_UNKNOWN` when named once and `400 INVALID_QUERY` when named more than once.
 `GET /ws/live` and `/ws/doc/{room}` are not rows of the table, and `asOfGate` does not read their `as_of`.
 A token that may read a route may send `as_of` to it, a read-only token with no cut included.
 
@@ -7619,14 +7619,14 @@ Each item below names a status and code, then its meaning.
 
 - `400 QUERY_KEY_UNKNOWN`
 
-  On `/api/v2` but the rows of the INFRA-979 tree and the test hooks (`/api/v2/_test/…`), and on the `/api/v1` path of a decoded row served in both versions: the query names a key the route does not declare, a misspelt filter among them.
+  On `/api/v2` but the rows of the INFRA-979 tree and the test hooks (`/api/v2/_test/…`), and on the `/api/v1` path of a decoded row served in both versions: the query names once a key the route does not declare, a misspelt filter among them.
   The body is `{code, error, key, declared}`, `key` the key and `declared` every key the route declares, sorted, `session` among them; nothing is read or written.
 
 - `400 INVALID_QUERY`, `400 INVALID_LIMIT`, `400 INVALID_OFFSET`
 
   On `/api/v2` but the rows of the INFRA-979 tree and the test hooks, and on the `/api/v1` path of a decoded row served in both versions, a query value outside what its key takes, named with the key and what it takes: a value no `enum` lists, a boolean that is not `true` or `false`, a time that is not RFC 3339, an integer outside its bounds, a `sort` field the route does not sort by, a key given twice that takes one value;
   a `limit` outside the route's bounds (`INVALID_LIMIT`, naming the bound), or an `offset` that is no integer of 0 or more (`INVALID_OFFSET`).
-  A delivery read of the INFRA-979 tree answers `400 INVALID_QUERY` at both versions only for a time its own handler cannot take: a `from`, `to` or `at` that is not RFC 3339, or a window that is empty or longer than 84 days.
+  A delivery read of the INFRA-979 tree answers `400 INVALID_QUERY` at both versions for a query key named more than once that it does not declare a list, and for a time its own handler cannot take: a `from`, `to` or `at` that is not RFC 3339, or a window that is empty or longer than 84 days.
 
 - `400 POSITION_INVALID`
 

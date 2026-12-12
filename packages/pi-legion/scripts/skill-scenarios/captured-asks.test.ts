@@ -241,6 +241,29 @@ function read(writes: ReplayWrites, route: string) {
   return JSON.parse(String(result.body));
 }
 
+/** The replay stand-in of `fixture(build)` on loopback, which answers its reads from the capture
+ *  and from `writes`, the answered writes it holds, and a GET of it that gives the status and the
+ *  JSON body. The caller stops `server`. */
+async function fixtureStandIn(build: DispatchBlocks) {
+  const { writes, reads } = fixture(build);
+  const server = await dispatchReplayStandIn(fresh(), {
+    issueReadCounts: true,
+    at,
+    reads,
+    withheld: [],
+    writes,
+    session: "ses-owner",
+    onFault: (fault) => {
+      throw new Error(fault.fault);
+    },
+  });
+  const get = async (route: string) => {
+    const response = await fetch(new URL(route, server.url));
+    return { status: response.status, body: (await response.json()) as unknown };
+  };
+  return { writes, server, get };
+}
+
 // Catches a captured answer omitted before the first render or lost by an edit's tree rebuild.
 test(
   "a captured answered ask survives edits with the served commit's own rendering",
@@ -645,6 +668,86 @@ test(
         const text = (await response.json()) as { markdown: string };
         expect(text.markdown).toBe(initial);
       }
+    } finally {
+      await server.stop(true);
+    }
+  }, PARSER_BUILD)
+);
+
+// Catches the stand-in answering a document read that names its one-value `blocks` member twice
+// with the first value, where the served Dispatch's route layer refuses the repeat before any
+// handler reads it, 400 INVALID_QUERY (api/server.go refuseRepeatedQueryKeys): the read as a run's
+// `dispatch api --path` or curl sends it, of captured text before any write and of held text and
+// a held version after one. The row below is its control.
+test(
+  "[repeat-query] where the served Dispatch refuses a repeated query key, the stand-in refuses a document read that repeats blocks 400 INVALID_QUERY",
+  ...rowWithLimit(async () => {
+    const { writes, server, get } = await fixtureStandIn(repository);
+    try {
+      const refusesRepeat = async (route: string) => {
+        const once = await get(`${route}?blocks=true`);
+        expect({ route, ...once }).toEqual({
+          route,
+          status: 200,
+          body: read(writes, `${route}?blocks=true`),
+        });
+        const twice = await get(`${route}?blocks=true&blocks=false`);
+        expect({ route, ...twice }).toMatchObject({
+          route,
+          status: 400,
+          body: { code: "INVALID_QUERY" },
+        });
+      };
+      await refusesRepeat("/api/v1/artifacts/art-21/text");
+      const edited = await send(writes, "POST", "/api/v1/artifacts/art-21/edits", {
+        ops: [{ op: "replace", find: "Context after.", with: "Edited." }],
+        actor,
+      });
+      expect(edited.status).toBe(200);
+      await refusesRepeat("/api/v1/artifacts/art-21/text");
+      await refusesRepeat("/api/v1/artifacts/art-21/versions/2");
+    } finally {
+      await server.stop(true);
+    }
+  }, PARSER_BUILD)
+);
+
+// Catches the stand-in refusing a repeated query member, or answering it with its last value,
+// where the served Dispatch is older than the route layer's repeated-key refusal and its handlers
+// read each member's first value (api/artifacts.go reads `blocks` with url.Values.Get), on the
+// reads of the row above, which is its control.
+test(
+  "[repeat-query] where the served Dispatch reads a repeated query key's first value, the stand-in answers a document read that repeats blocks with the first value",
+  ...rowWithLimit(async () => {
+    const { writes, server, get } = await fixtureStandIn(servedBuild().build);
+    try {
+      const text = "/api/v1/artifacts/art-21/text";
+      const listed = read(writes, `${text}?blocks=true`).blocks;
+      expect(listed.find((block: { id: string }) => block.id === blockID)).toMatchObject({
+        type: "ask",
+      });
+      expect(read(writes, `${text}?blocks=false`)).not.toHaveProperty("blocks");
+      const answersFirst = async (route: string) => {
+        for (const [first, second] of [
+          ["true", "false"],
+          ["false", "true"],
+        ]) {
+          const twice = await get(`${route}?blocks=${first}&blocks=${second}`);
+          expect({ route, ...twice }).toEqual({
+            route,
+            status: 200,
+            body: read(writes, `${route}?blocks=${first}`),
+          });
+        }
+      };
+      await answersFirst(text);
+      const edited = await send(writes, "POST", "/api/v1/artifacts/art-21/edits", {
+        ops: [{ op: "replace", find: "Context after.", with: "Edited." }],
+        actor,
+      });
+      expect(edited.status).toBe(200);
+      await answersFirst(text);
+      await answersFirst("/api/v1/artifacts/art-21/versions/2");
     } finally {
       await server.stop(true);
     }

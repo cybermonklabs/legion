@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  Dispatch refuses repeated non-list query parameters with 400 INVALID_QUERY instead of selecting
+  the first value or using a route-specific repeat code. Existing INVALID_AS_OF refusals and
+  accepted lists, including legacy search's kind list, remain. Delivery timeline and measures
+  requests may name multiple sessions.
+time: 2026-12-08T22:12:55Z
+custom:
+    Issue: pr8223

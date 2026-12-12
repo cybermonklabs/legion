@@ -37,13 +37,8 @@
  * exits nonzero or that a signal kills (ParserFailed), is answered nothing: the stand-in keeps a
  * line naming the call and the error and stops the run, a rig error, which no score takes
  * (dispatch-replay.ts, rebuild.ts runStagedCase, owner-cases-score.ts ownerCases). The program
- * starts in about 30 ms: a write that leaves a text pays it once for that text, an edit once more
- * for its body (`ops`), and a captured document once more, at its first read by a write over it,
- * by a read of its blocks, by a text read of it that holds asks or by the pointer check
- * (replay-document-reads.ts `capturedParsed`); a read of a run-written version's blocks pays it
- * once, a read of a filed issue's events that names a query once per distinct query, and a read
- * of the asks of an issue the run wrote to once per distinct query (replay-memory.ts `read`,
- * DispatchParser `eventQuery` and `askState`).
+ * starts in about 30 ms, which each call pays. A DispatchParser method that keeps its answers, so
+ * that a repeated question pays it once, says so in the doc of its `#` cache field.
  */
 
 import { createHash, randomUUID } from "node:crypto";
@@ -710,6 +705,9 @@ export class DispatchParser {
   /** Each state, or refusal, `askState` answered, by its raw query: Dispatch's parseAskListState
    *  reads the raw query alone. A call that fails throws, and keeps nothing. */
   readonly #askStates = new Map<string, string | ParserRefusal>();
+  /** Each mounted route's repeated-key refusal, by method and concrete path with raw query.
+   *  Undefined means the served policy refused nothing. Failed calls are never cached. */
+  readonly #repeatedQueries = new Map<string, ParserRefusal | undefined>();
   /** What `refusesBlankUploads` answered, once asked. */
   #refusesBlankUploads: boolean | undefined;
   /** What `holdsCheckBlockRule` answered, once asked. */
@@ -954,6 +952,20 @@ export class DispatchParser {
       this.#askStates.set(query, state);
     }
     return state;
+  }
+
+  /** The served route layer's refusal of repeated scalar or undeclared query keys, with list
+   *  cardinality read by its own middleware, not by the replay. Older builds refuse nothing.
+   *  A raw query with no ampersand cannot repeat a key, as the middleware itself checks. */
+  repeatedQuery(method: string, route: string): ParserRefusal | undefined {
+    if (!route.includes("&")) return undefined;
+    const asked = `${method} ${route}`;
+    if (!this.#repeatedQueries.has(asked))
+      this.#repeatedQueries.set(
+        asked,
+        this.#refusalOrRead(this.#call("repeated-query", { method, route }))
+      );
+    return this.#repeatedQueries.get(asked);
   }
 
   /** The refusal `answer` holds, or undefined where it is the program's answer of a read that

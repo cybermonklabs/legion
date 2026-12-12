@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  Both Dispatch OpenAPI documents declare the delivery timeline and measures session facet as an
+  array of strings. Repeated non-list query keys now receive 400 INVALID_QUERY naming the key rather
+  than a route-specific repeat code; the legacy search route retains its accepted kind list without
+  widening its four-parameter published query.
+time: 2026-12-08T22:12:55Z
+custom:
+    Issue: pr8223

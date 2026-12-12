@@ -45,6 +45,16 @@
         }
       },
       {
+        "name": "session",
+        "in": "query",
+        "schema": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      {
         "name": "issue",
         "in": "query",
         "schema": {
@@ -102,14 +112,6 @@
             "type": "string"
           },
           "type": "array"
-        }
-      },
-      {
-        "name": "session",
-        "in": "query",
-        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
-        "schema": {
-          "type": "string"
         }
       }
     ],

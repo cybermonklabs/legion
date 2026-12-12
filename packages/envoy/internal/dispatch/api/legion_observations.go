@@ -115,9 +115,10 @@ func (s *server) listLegionObservations(w http.ResponseWriter, r *http.Request) 
 }
 
 // readLegionObservationsQuery reads the query as the /api/v2 decoder reads it: a query string
-// that does not parse is 400 INVALID_QUERY, a single-valued key given twice is refused under its
-// own code. A key the row does not declare is ignored, as on the other both-version Legion
-// rows. The windows are required; issue and field are exact when present, an empty value included.
+// that does not parse is 400 INVALID_QUERY. A repeated key never reaches it: the route layer
+// (refuseRepeatedQueryKeys) refuses it 400 INVALID_QUERY first. A key the row does not declare
+// and the query names once is ignored, as on the other both-version Legion rows. The windows are
+// required; issue and field are exact when present, an empty value included.
 func readLegionObservationsQuery(r *http.Request) (legionObservationsQuery, error) {
 	query := legionObservationsQuery{Limit: legionObservationsMaxLimit}
 	given, err := url.ParseQuery(r.URL.RawQuery)

@@ -57,9 +57,10 @@ const (
 	// plan's table "Routes and their kinds" (INFRA-4620).
 	asOfAnswers
 	// asOfNoHistory is a row that holds no history: it answers the present only, refuses every
-	// as_of 400 AS_OF_NOT_SERVED (asOfGate), or 400 QUERY_KEY_UNKNOWN on a row whose query the
-	// decoder reads, which declares no as_of (asOfGate, apiRoute.decoded). On a read of this
-	// kind, refuseLimitedToken refuses a read-only token that carries a cut with 403
+	// as_of 400 AS_OF_NOT_SERVED (asOfGate) or, on a row whose query the decoder reads, which
+	// declares no as_of (asOfGate, apiRoute.decoded), an as_of named once 400 QUERY_KEY_UNKNOWN
+	// (the decoder) and one named more than once 400 INVALID_QUERY (refuseRepeatedQueryKeys). On a
+	// read of this kind, refuseLimitedToken refuses a read-only token that carries a cut with 403
 	// AS_OF_TOKEN_NOT_SERVED, unless the route is marked for caller introspection.
 	asOfNoHistory
 	// asOfCaller is GET /api/v1/whoami and its /api/v2 successor GET /api/v2/me alone
@@ -311,8 +312,9 @@ func declaredRead(name string) readEntry {
 // /api/v2 answer's shape: a /api/v2 row that answered a cut would name members its answer does not
 // hold. A /api/v2 read of kind asOfNoHistory refuses a read-only token that carries a cut with
 // 403 AS_OF_TOKEN_NOT_SERVED unless marked for caller introspection, in which case it answers
-// with no cut (refuseLimitedToken). The decoder still refuses as_of with 400 QUERY_KEY_UNKNOWN on
-// a route whose query it reads (asOfGate). Neither refusal answers with the present.
+// with no cut (refuseLimitedToken). On a route whose query the decoder reads, it refuses an as_of
+// named once with 400 QUERY_KEY_UNKNOWN (asOfGate) and one named more than once with 400
+// INVALID_QUERY (refuseRepeatedQueryKeys). None of these refusals answers with the present.
 func v2AsOf(entry readEntry) readEntry {
 	if entry.AsOf != asOfCaller {
 		entry.AsOf, entry.AtACut = asOfNoHistory, ""
