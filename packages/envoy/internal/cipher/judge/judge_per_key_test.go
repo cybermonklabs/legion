@@ -23,6 +23,7 @@ func TestEachJudgeKeyIsDecidedInACallOfItsOwn(t *testing.T) {
 	dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "the reason names the run")), newRequests()
 	opts := testOptions(t, dispatch, model, machine)
 	opts.Policy = judgedPolicy(t, steeringGuidance)
+	machine.policy = opts.Policy
 	request := citedPending()
 	request.Secrets, request.Decided, request.LifetimeSeconds = []string{testSecret, shortJudgeSecret}, []string{testSecret, shortJudgeSecret}, new(300)
 	New(t.Context(), opts).consider(t.Context(), request)
@@ -228,6 +229,7 @@ func TestOneKeysGuidanceCannotGrantAnotherKey(t *testing.T) {
 		model.obey = true
 		opts := testOptions(t, dispatch, model, machine)
 		opts.Policy = guidedPolicy(t, steering, conditional)
+		machine.policy = opts.Policy
 		request := pending()
 		request.Reason = reason
 		request.Secrets, request.Decided, request.LifetimeSeconds = []string{testSecret, shortJudgeSecret}, []string{testSecret, shortJudgeSecret}, new(300)

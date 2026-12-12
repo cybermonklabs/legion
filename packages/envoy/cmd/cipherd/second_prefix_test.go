@@ -64,7 +64,9 @@ const (
 // two grants released through it - MOVE_TOKEN's, a stored agent-tier secret, and MOVE_APP_READ's,
 // a human-tier github-app profile behind the airlock that ada approves on the approval page - and
 // then starts a second broker on the same database and the same public URL, whose own store holds
-// those secrets under its prefix and nothing of them under the first's.
+// those secrets under its prefix and nothing of them under the first's. Its prefixes are policy
+// settings, so it serves the same profiles at the next profile generation, as a deployment that
+// moves its store must.
 //
 //  1. From the old prefix to the new one, with BROKER_SECRETS_SECOND_PREFIX the old prefix: the
 //     second broker releases both grants again, each value read from its own store; the proxy it
@@ -115,8 +117,8 @@ func TestSecondPrefixCarriesGrantsAcrossAStoreMove(t *testing.T) {
 
 // storeMove is one step's rig: a local issuer standing in for the cluster's token issuer and for
 // the person's sign-in provider, a GitHub stand-in the github-app profile mints at, one airlock
-// authority and one profiles file every broker of the step shares, a database of its own, and
-// one public URL in front of whichever broker the step routes it to.
+// authority and the profiles every broker of the step serves (each at its own generation), a
+// database of its own, and one public URL in front of whichever broker the step routes it to.
 type storeMove struct {
 	t                   *testing.T
 	binary, databaseURL string
@@ -145,9 +147,9 @@ func newStoreMove(t *testing.T, binary, databaseURL string) *storeMove {
 	m := &storeMove{
 		t: t, binary: binary, databaseURL: databaseURL, issuer: issuer,
 		clientFile: signInClientSecretFile(t), certFile: certFile, keyFile: keyFile, github: github,
-		profiles: profilesFile(t, `{"profiles": [{"name": "`+moveAppRead+`", "source": "`+moveApp+`",
+		profiles: `{"profiles": [{"name": "` + moveAppRead + `", "source": "` + moveApp + `",
 			"github": {"accounts": ["acme-org"], "permissions": {"contents": "read", "metadata": "read"}, "value": "token"},
-			"proxy": {"hosts": ["`+moveHost+`"], "headers": ["authorization"], "allow": []}}]}`),
+			"proxy": {"hosts": ["` + moveHost + `"], "headers": ["authorization"], "allow": []}}]}`,
 		front: newFront(t),
 		db:    connectToBroker(t, databaseURL),
 	}
@@ -187,8 +189,8 @@ func moveStored(prefix, slug, value string) string {
 
 // start starts a broker of the step's on its database and public URL, on the memory store under
 // prefix with second as BROKER_SECRETS_SECOND_PREFIX ("" for none), reading the memory secrets
-// file secretsFile.
-func (m *storeMove) start(prefix, second, secretsFile string) *brokerProcess {
+// file secretsFile, and serving the step's profiles at generation.
+func (m *storeMove) start(prefix, second, secretsFile string, generation int64) *brokerProcess {
 	m.t.Helper()
 	broker := startBroker(m.t, brokerOptions{Binary: m.binary, Env: []string{
 		"BROKER_DATABASE_URL=" + m.databaseURL,
@@ -206,7 +208,7 @@ func (m *storeMove) start(prefix, second, secretsFile string) *brokerProcess {
 		"BROKER_SIGNIN_CLIENT_ID=" + ciphertest.SignInClientID,
 		"BROKER_SIGNIN_CLIENT_SECRET_FILE=" + m.clientFile,
 		"BROKER_SIGNIN_DOMAIN=" + ciphertest.SignInDomain,
-		"BROKER_PROFILES_FILE=" + m.profiles,
+		"BROKER_PROFILES_FILE=" + profilesFile(m.t, atGeneration(m.t, m.profiles, generation)),
 		"BROKER_AIRLOCK_PROXY_URL=http://127.0.0.1:13381",
 		"BROKER_AIRLOCK_CA_CERT_FILE=" + m.certFile,
 		"BROKER_AIRLOCK_CA_KEY_FILE=" + m.keyFile,
@@ -222,7 +224,7 @@ func (m *storeMove) start(prefix, second, secretsFile string) *brokerProcess {
 // through a broker on to whose second prefix is second; carries says whether they go on there.
 func (m *storeMove) move(from, to, second string, carries bool) {
 	t := m.t
-	first := m.start(from, "", m.moveSecrets(from))
+	first := m.start(from, "", m.moveSecrets(from), 0)
 	m.front.route(t, first)
 
 	launch := m.pods.LogIn(moveService, moveLoginAccount)
@@ -265,7 +267,7 @@ func (m *storeMove) move(from, to, second string, carries bool) {
 	t.Logf("--- a broker on %s with BROKER_SECRETS_SECOND_PREFIX=%q, on the same database and public URL", to, second)
 	next := m.start(to, second, m.moveSecrets(to,
 		moveStored(from, "move-only-old", "held-under-the-old-prefix-alone"),
-		moveStored(to, "move-fresh", "move-fresh-value")))
+		moveStored(to, "move-fresh", "move-fresh-value")), 1)
 	m.front.route(t, next)
 
 	if carries {

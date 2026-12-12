@@ -253,10 +253,11 @@ const versionTable = "broker_schema_migrations"
 // gives a broker_schema_migrations an earlier runner created the identity columns
 // (pgmigrate.EnsureIdentityColumns) and commits: its ALTER TABLE takes ACCESS EXCLUSIVE on the
 // table, Pin's lock_timeout bounds its wait at the Locking's Timeout (pgmigrate.LockTimeout, 5 s,
-// in production), and the lock is held to that short transaction's commit, so a request that
-// reads the table (requests.writtenBeforeMigration13) waits for the catalog change alone. The
-// catalog change commits whether or not the second transaction then refuses the rows: the columns
-// are nullable, and the release before ignores them. Every statement an earlier runner sends on
+// in production), and the lock is held to that short transaction's commit, so a read of the table
+// waits for the catalog change alone: a request of an earlier release read it on each ask beside
+// a live grant (its rollout bridge for migration 0013). The catalog change commits whether or not
+// the second transaction then refuses the rows: the columns are nullable, and the release before
+// ignores them. Every statement an earlier runner sends on
 // the table names its columns, so a pod of the release before this one serves beside it while the
 // Deployment rolls, and its rows record no name. A lock wait that outlasts its bound rolls that
 // transaction back and tries it again after a pause on the Locking's Clock, as a migration is
@@ -271,9 +272,9 @@ const versionTable = "broker_schema_migrations"
 // (Locking.Exec). It adds the columns again where they are missing, for one case alone: on a fresh
 // database, a pod of the release before can create the table without them between the two
 // transactions, and the ALTER then holds ACCESS EXCLUSIVE until this transaction commits, after
-// the pending migrations. That pod serves at once, so its request's read of the table
-// (requests.writtenBeforeMigration13) waits behind the ALTER until this transaction commits, a
-// wait the pending migrations bound. Each fill is logged once the transaction has committed
+// the pending migrations. That pod serves at once, and its request's read of the table (that
+// rollout bridge) waits behind the ALTER until this transaction commits, a wait the pending
+// migrations bound. Each fill is logged once the transaction has committed
 // (pgmigrate.LogFixes). A fresh database commits nothing, its table included, until every
 // migration has applied. The run's Locking (ForRun) gives the second transaction a cut too, which
 // BeforeStep sets as the transaction begins: when it began plus what is left of the run's retry

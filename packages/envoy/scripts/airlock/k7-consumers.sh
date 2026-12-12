@@ -44,8 +44,11 @@ k7_consumer_require_inputs() {
 # profiles, and a fake value for each, tagged with its kind (policy.TagProxy), so each consumer's
 # name is behind the proxy by its own tag and needs no profile. A stored token takes the way swap
 # and a Google login, which the broker mints, the way mint. A kind's name is one lowercase word,
-# so each is named for its service. Its caller supplies add_fake_secret, AIRLOCK_PROFILES_FILE,
-# STACK_SECRETS_PREFIX and K7_CONSUMER_WORK_DIR.
+# so each is named for its service. The file is at the generation after the stack's, as a changed
+# profiles file must be: k7's broker runs on the stack's database, whose head the stack's brokers
+# committed at the stack's generation, and refuses to start on another file at that generation.
+# Its caller supplies add_fake_secret, AIRLOCK_PROFILES_FILE, STACK_SECRETS_PREFIX and
+# K7_CONSUMER_WORK_DIR.
 k7_consumer_add_fixtures() {
 	local d="${K7_CONSUMER_WORK_DIR:?}"
 	mkdir -p "$d"
@@ -56,7 +59,7 @@ k7_consumer_add_fixtures() {
 	     {"name": "gcloud", "hosts": ["cloudresourcemanager.googleapis.com", "oauth2.googleapis.com", "www.googleapis.com", "cloudkms.googleapis.com"], "ways": ["mint"]},
 	     {"name": "gwsread", "hosts": ["www.googleapis.com", "oauth2.googleapis.com"], "ways": ["mint"]},
 	     {"name": "gwsadmin", "hosts": ["admin.googleapis.com"], "ways": ["mint"]}
-	   ])' "$AIRLOCK_PROFILES_FILE" >"$d/profiles.json"
+	   ]) | .generation = ((.generation // 0) + 1)' "$AIRLOCK_PROFILES_FILE" >"$d/profiles.json"
 	K7_SLACK="$(printf '%s%s' xox "b-the-fake-slack-token-$RANDOM$RANDOM")"
 	K7_GITHUB="$(printf '%s%s' gh "p_thefakegithubadminpat$RANDOM$RANDOM")"
 	K7_TAILSCALE="$(printf '%s%s' tskey "-api-the-fake-tailscale-key-$RANDOM$RANDOM")"
@@ -76,6 +79,19 @@ k7_consumer_add_fixtures() {
 		add_fake_secret "${STACK_SECRETS_PREFIX}$(k7_consumer_broker_slug "${!input}")" \
 			"{\"owner\":\"legion-daemon\",\"tier\":\"agent\",\"type\":\"google-login\",\"proxy\":\"$kind\"}" "$login"
 	done
+}
+
+# k7_consumer_ca_policy gives the ca stand at PROXY_CA_URL the policy of k7's profiles file, the
+# names of its bound hosts (lib/ca-policy.jq), as a deploy applies the pool's issuance policy before
+# it rolls the brokers. The stand signs an intermediate that permits exactly its policy's names, and
+# a broker takes only one that permits exactly its own bound hosts, so without it k7's broker, whose
+# hosts are the stack's and the consumers', holds no intermediate and its proxy completes no TLS
+# handshake. The stack's brokers keep the intermediates they hold: k7 moves no clock to their
+# renewal. Its caller supplies PROXY_CA_URL and K7_CONSUMER_WORK_DIR.
+k7_consumer_ca_policy() {
+	local policy
+	policy="$(jq -c -f "$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)/ca-policy.jq" "${K7_CONSUMER_WORK_DIR:?}/profiles.json")" || return 1
+	curl -sS -f -o /dev/null -X POST -H 'Content-Type: application/json' --data "$policy" "${PROXY_CA_URL:?}/policy"
 }
 
 # k7_consumer_write_pulumi writes the Pulumi program whose Tailscale provider calls getDevices.

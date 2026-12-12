@@ -49,6 +49,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/netaddr"
+	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
@@ -673,6 +674,12 @@ func (s *Server) grantReads(ctx context.Context) (context.Context, context.Cance
 // failure says the grant has ended.
 const grantUnreadable = "the broker could not read this grant just now; make the call again"
 
+// policyStale is what a command is told when the broker process that read its grant could not
+// use the committed policy revision (policy.ErrPolicyStale): nothing of the grant was decided or
+// released, and the call can be made again. It names no revision or digest, which the WARN line
+// holds.
+const policyStale = "the broker's policy is behind the committed policy revision, so nothing was released; make the call again shortly"
+
 // The codes of a grant read's answers (grantRefusal): the API port's own code where it answers
 // the same refusal of a grant's release (api's grantValues), and one of this port's own for a
 // refusal the API port names no code for and for a read that did not happen.
@@ -689,6 +696,7 @@ const (
 	codeMintedOnly         = "MINTED_ONLY"
 	codeGrantRefused       = "GRANT_REFUSED"
 	codeGrantUnreadable    = "GRANT_UNREADABLE"
+	codePolicyStale        = "POLICY_STALE"
 )
 
 // grantRefusal is the status, the code and the words one failed grant read is answered with,
@@ -719,6 +727,12 @@ const (
 //     session's person a restricted member (*projectaccess.MemberKindUncheckable) is 503 in its
 //     own fixed words under the code the API port answers it with: nothing is released while
 //     that cannot be told, and the call can be made again.
+//   - A read of a broker process that could not use the committed policy revision, after the one
+//     catch-up load it may take (policy.ErrPolicyStale), is 503 POLICY_STALE, the API port's
+//     code, in fixed words, with the error in a WARN line: nothing about the grant was decided or
+//     released, and the call can be made again, on this process once it has the revision or on
+//     another. It is no refusal of the grant (requests.IsRefusal leaves it out), so it is never
+//     the 403 a refusal is.
 //   - Everything left is a read that did not happen - a database that did not answer, most of
 //     them - and is 503 and grantUnreadable, with the error itself in the log, where it is
 //     wanted: a failed read is no proof that a grant ended, and a database failover must not
@@ -741,6 +755,9 @@ func (s *Server) grantRefusal(ctx context.Context, read string, err error) (int,
 				"read", read, "person", uncheckable.Person, "error", uncheckable.Err)
 		}
 		return http.StatusServiceUnavailable, projectaccess.UncheckableCode, uncheckable.Error()
+	case errors.Is(err, policy.ErrPolicyStale):
+		s.log.Warn("airlock proxy: the broker's policy is behind the committed revision, so the grant was not read", "read", read, "error", err)
+		return http.StatusServiceUnavailable, codePolicyStale, policyStale
 	case errors.Is(err, requests.ErrGrantNotLive):
 		return http.StatusProxyAuthRequired, codeGrantNotLive, err.Error()
 	case errors.Is(err, requests.ErrAirlockNoNames):

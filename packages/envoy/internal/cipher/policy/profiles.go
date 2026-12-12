@@ -59,9 +59,12 @@ type Profiles struct {
 	// file that declares none. A dotted name's namespace the file does not declare is a person's
 	// (namespaceFault).
 	namespaces []string
-	// fileDigest is the SHA-256, in hex, of the file's bytes as ParseProfiles read them, and ""
-	// for the zero Profiles and for DecodeProfiles' answer. ProfilesAppliedMessage writes it.
+	// fileDigest is FileDigest: the SHA-256, in hex, of the exact bytes either reader read, and ""
+	// for the zero Profiles alone, a deployment with no file. ProfilesAppliedMessage writes it.
 	fileDigest string
+	// generation is Generation: the file's generation, zero for a file that writes none and for
+	// the zero Profiles.
+	generation int64
 }
 
 // Profile is one entry of the profiles file. A field the file leaves out is the source's: Source
@@ -209,10 +212,11 @@ type profileEntry struct {
 // with no proxy string is its source's tag. Nor does it read the deployment's services:
 // CheckRequesters does, at the boot.
 func ParseProfiles(data []byte) (Profiles, error) {
-	kinds, entries, namespaces, err := decodeProfiles(data)
+	file, err := decodeProfiles(data)
 	if err != nil {
 		return Profiles{}, err
 	}
+	kinds, entries, namespaces := file.Kinds, *file.Profiles, file.Namespaces
 	if err := checkKinds(kinds); err != nil {
 		return Profiles{}, err
 	}
@@ -230,8 +234,7 @@ func ParseProfiles(data []byte) (Profiles, error) {
 	if err != nil {
 		return Profiles{}, err
 	}
-	sum := sha256.Sum256(data)
-	profiles.fileDigest = hex.EncodeToString(sum[:])
+	profiles.fileRead(data, file)
 	return profiles, nil
 }
 
@@ -243,14 +246,36 @@ func ParseProfiles(data []byte) (Profiles, error) {
 // proxy block's judge and guidance, which a file written before they became the source key's tags
 // still sets, and drops them; and it reads each namespace as written, a label or not. It still
 // refuses a file that is not JSON or holds a field the broker does not know, and a maxGrant that is
-// no duration, since such a file has no profiles to compare.
+// no duration, since such a file has no profiles to compare. It keeps the file's generation and
+// digest as ParseProfiles does, which profiles check orders the change by.
 func DecodeProfiles(data []byte) (Profiles, error) {
-	kinds, entries, namespaces, err := decodeProfiles(data)
+	file, err := decodeProfiles(data)
 	if err != nil {
 		return Profiles{}, err
 	}
-	return readProfiles(kinds, entries, namespaces)
+	profiles, err := readProfiles(file.Kinds, *file.Profiles, file.Namespaces)
+	if err != nil {
+		return Profiles{}, err
+	}
+	profiles.fileRead(data, file)
+	return profiles, nil
 }
+
+// fileRead keeps what both readers keep of the file as a whole: the SHA-256 of its exact bytes and
+// its generation.
+func (p *Profiles) fileRead(data []byte, file *profilesFile) {
+	sum := sha256.Sum256(data)
+	p.fileDigest = hex.EncodeToString(sum[:])
+	p.generation = file.generation
+}
+
+// Generation is the file's activation generation, which orders the profiles files a deployment
+// activates: zero for a file that writes none, the legacy baseline, and for no file. It activates
+// nothing by itself; profiles check holds a changed file to a greater one.
+func (p Profiles) Generation() int64 { return p.generation }
+
+// FileDigest is the SHA-256, in bare hex, of the exact bytes of the file, and "" with no file.
+func (p Profiles) FileDigest() string { return p.fileDigest }
 
 // checkNamespaces holds the file's namespaces list to the form a namespace has, the second label
 // of a dotted name (labelPattern), and to each namespace once, each refusal naming the namespace

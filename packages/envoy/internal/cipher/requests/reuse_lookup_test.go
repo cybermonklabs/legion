@@ -1,9 +1,10 @@
 // reuse_lookup_test.go holds the two checks for reuseLiveGrant's candidate lookup
-// (reuseLookupQuery): that it answers the same rows in the same order as main's pre-index
-// statement on every state a broker writer produces, with the one named difference when a grant's
-// own enrollment_id is edited away from its request's, and that its generic, custom and
-// planner-default plans read only the caller's live grants through grants_enrollment_live_expiry,
-// their requests and those requests' names.
+// (reuseLookupQuery): that it answers the same rows in the same order as the pre-index statement
+// mainReuseLookupQuery freezes, under the lifetime test that covers the asked lifetime, on every
+// state a broker writer produces, with the one named difference when a grant's own enrollment_id
+// is edited away from its request's, and that its generic, custom and planner-default plans read
+// only the caller's live grants through grants_enrollment_live_expiry, their requests and those
+// requests' names.
 package requests
 
 import (
@@ -26,16 +27,29 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// mainReuseLookupQuery is the statement reuseLiveGrant ran on main, frozen as a literal with
-// writtenBeforeMigration13("r") and its expiry test written out so a later edit of a helper cannot
-// move the oracle.
+// mainReuseLookupQuery is the statement reuseLiveGrant ran on main before its index, frozen as a
+// literal with its expiry test written out so a later edit of a helper cannot move the oracle.
+// Its lifetime test is reuseLookupQuery's own: the request asked for the asked
+// lifetime $2, or, where the signed request names no lifetime ($3 false), the grant has no expiry
+// or $2 is a lifetime the grant lasts at least that long from now. That is the intended change of
+// the rows; the comparison holds the index's rewrite of the statement to them.
 const mainReuseLookupQuery = `select r.id, g.id::text, array_agg(s.name) from requests r
 		join request_secrets s on s.request_id=r.id
 		join grants g on g.request_id=r.id
 		where r.enrollment_id=$1 and (
-			r.lifetime_seconds is not distinct from $2 or ($2::int is null and (r.lifetime_seconds = 43200 and r.created_at < (select applied_at from broker_schema_migrations where version = 13)))
+			r.lifetime_seconds is not distinct from $2 or (not $3 and (g.expires_at is null or ($2::int is not null and g.expires_at >= now() + make_interval(secs => $2))))
 		) and r.state='granted' and g.revoked_at is null and (g.expires_at is null or g.expires_at > now())
 		group by r.id, g.id order by g.created_at desc`
+
+// coveringLifetimes is the term of the lifetime test of both statements that lets a grant cover
+// the asked lifetime of an ask that names none rather than equal it; replaced by false, the test
+// is the equality alone, and $3 is still a parameter of the statement. coveringOnlyUnnamed is the
+// term that keeps an ask naming a lifetime to the equality; replaced by a term true of every ask
+// ($3::boolean is not null), the cover reaches a named lifetime too.
+const (
+	coveringLifetimes   = `(g.expires_at is null or ($2::int is not null and g.expires_at >= now() + make_interval(secs => $2)))`
+	coveringOnlyUnnamed = `not $3 and `
+)
 
 // reuseQueryCapture records every SQL statement run over a traced pool so these tests judge the
 // exact statement Machine.reuseLiveGrant actually executes rather than only a package variable it
@@ -69,7 +83,7 @@ func captureReuseLookupQuery(t *testing.T, st *store.Store, emptyEnrollmentID st
 	defer traced.Close()
 
 	probe := &Machine{Store: &store.Store{Pool: traced}}
-	_, ok, err := probe.reuseLiveGrant(ctx, enrollmentRow{ID: emptyEnrollmentID}, []string{"NO_SUCH_SECRET"}, nil, nil, record.Target{}, projectFacts{}, nil)
+	_, ok, err := probe.reuseLiveGrant(ctx, enrollmentRow{ID: emptyEnrollmentID}, []string{"NO_SUCH_SECRET"}, nil, false, nil, record.Target{}, projectFacts{}, nil)
 	if err != nil {
 		t.Fatalf("probe reuseLiveGrant: %v", err)
 	}
@@ -100,17 +114,47 @@ func (r reuseCandidateRow) String() string {
 	return fmt.Sprintf("(%s, %s, %q)", r.requestID, r.grantID, r.names)
 }
 
-func runReuseLookup(t *testing.T, ctx context.Context, pool *pgxpool.Pool, query, enrollmentID string, lifetime *int) []reuseCandidateRow {
+// askedLifetime is one ask a lookup is run for: the asked lifetime ($2), the seconds Create would
+// write, nil for until the session ends, and whether the signed request names it ($3).
+type askedLifetime struct {
+	seconds *int
+	named   bool
+}
+
+// defaultAsk is an ask whose signed request names no lifetime, so Create's default is seconds.
+func defaultAsk(seconds int) askedLifetime { return askedLifetime{seconds: &seconds} }
+
+// namedAsk is an ask whose signed request names seconds (agent-secrets --ttl).
+func namedAsk(seconds int) askedLifetime { return askedLifetime{seconds: &seconds, named: true} }
+
+func (a askedLifetime) String() string {
+	if a.seconds == nil {
+		return "nil"
+	}
+	if a.named {
+		return fmt.Sprintf("%d named", *a.seconds)
+	}
+	return fmt.Sprintf("%d by default", *a.seconds)
+}
+
+// runReuseLookup answers query's rows for one ask: each row's request, grant and sorted names. A
+// column past those three, reuseLookupQuery's names' target and GitHub-field columns, which
+// mainReuseLookupQuery does not read, is scanned and not compared.
+func runReuseLookup(t *testing.T, ctx context.Context, pool *pgxpool.Pool, query, enrollmentID string, ask askedLifetime) []reuseCandidateRow {
 	t.Helper()
-	rows, err := pool.Query(ctx, query, enrollmentID, lifetime)
+	rows, err := pool.Query(ctx, query, enrollmentID, ask.seconds, ask.named)
 	if err != nil {
-		t.Fatalf("run reuse lookup (enrollment=%s, lifetime=%v): %v\nquery:\n%s", enrollmentID, formatLifetime(lifetime), err, query)
+		t.Fatalf("run reuse lookup (enrollment=%s, lifetime=%s): %v\nquery:\n%s", enrollmentID, ask, err, query)
 	}
 	defer rows.Close()
 	var out []reuseCandidateRow
 	for rows.Next() {
 		var row reuseCandidateRow
-		if err := rows.Scan(&row.requestID, &row.grantID, &row.names); err != nil {
+		dest := []any{&row.requestID, &row.grantID, &row.names}
+		for range len(rows.FieldDescriptions()) - len(dest) {
+			dest = append(dest, new(any))
+		}
+		if err := rows.Scan(dest...); err != nil {
 			t.Fatalf("scan reuse lookup row: %v", err)
 		}
 		sort.Strings(row.names)
@@ -122,21 +166,14 @@ func runReuseLookup(t *testing.T, ctx context.Context, pool *pgxpool.Pool, query
 	return out
 }
 
-func formatLifetime(lifetime *int) string {
-	if lifetime == nil {
-		return "nil"
-	}
-	return fmt.Sprintf("%d", *lifetime)
-}
-
 // namedEnrollment pairs an enrollment id with a short label for failure messages.
 type namedEnrollment struct {
 	label string
 	id    string
 }
 
-// reuseLookupDifferences runs oracle and candidate for every (enrollment, lifetime) pair and
-// returns one line for each pair whose answers differ in length, row content or row order. It also
+// reuseLookupDifferences runs oracle and candidate for every (enrollment, ask) pair and returns
+// one line for each pair whose answers differ in length, row content or row order. It also
 // returns the total rows oracle answered so a caller can hold the fixture to being non-empty.
 func reuseLookupDifferences(
 	t *testing.T,
@@ -144,23 +181,23 @@ func reuseLookupDifferences(
 	pool *pgxpool.Pool,
 	oracle, candidate string,
 	enrollments []namedEnrollment,
-	lifetimes []*int,
+	asks []askedLifetime,
 ) (diffs []string, oracleRows int) {
 	t.Helper()
 	for _, enr := range enrollments {
-		for _, lt := range lifetimes {
-			want := runReuseLookup(t, ctx, pool, oracle, enr.id, lt)
-			got := runReuseLookup(t, ctx, pool, candidate, enr.id, lt)
+		for _, ask := range asks {
+			want := runReuseLookup(t, ctx, pool, oracle, enr.id, ask)
+			got := runReuseLookup(t, ctx, pool, candidate, enr.id, ask)
 			oracleRows += len(want)
 			if len(want) != len(got) {
 				diffs = append(diffs, fmt.Sprintf("%s lifetime=%s: got %d rows, want %d (first got=%v, first want=%v)",
-					enr.label, formatLifetime(lt), len(got), len(want), firstReuseRow(got), firstReuseRow(want)))
+					enr.label, ask, len(got), len(want), firstReuseRow(got), firstReuseRow(want)))
 				continue
 			}
 			for i := range want {
 				if !want[i].equal(got[i]) {
 					diffs = append(diffs, fmt.Sprintf("%s lifetime=%s row %d: got %s, want %s",
-						enr.label, formatLifetime(lt), i, got[i], want[i]))
+						enr.label, ask, i, got[i], want[i]))
 					break
 				}
 			}
@@ -182,7 +219,7 @@ func firstReuseRow(rows []reuseCandidateRow) string {
 type reuseSeedGroup struct {
 	copies     int
 	states     []string // requests.state values
-	lifetimes  []string // "null", "900", "43200", or "pre13" (43200 with created_at before migration 13)
+	lifetimes  []string // requests.lifetime_seconds values: "null", or a number of seconds
 	nameSets   []string // comma-separated secret names; "" inserts no request_secrets row
 	grantKinds []string // comma-separated grant kinds per request: "live", "live_session", "revoked", "revoked_session", "revoked_expired", "expired", or "" for no grant
 }
@@ -200,22 +237,11 @@ func initReuseSeedSequence(t *testing.T, ctx context.Context, pool *pgxpool.Pool
 func seedReuseGroup(t *testing.T, ctx context.Context, pool *pgxpool.Pool, enrollmentID string, origin time.Time, g reuseSeedGroup) {
 	t.Helper()
 	if _, err := pool.Exec(ctx, `
-		with m13 as (
-			select applied_at from broker_schema_migrations where version = 13
-		),
-		shapes as (
+		with shapes as (
 			select
 				gen_random_uuid() as request_id,
 				st.state,
-				case lt.kind
-					when 'null' then null::int
-					when 'pre13' then 43200
-					else lt.kind::int
-				end as lifetime_seconds,
-				case lt.kind
-					when 'pre13' then (select applied_at from m13) - interval '1 hour'
-					else (select applied_at from m13) + interval '1 hour'
-				end as request_created_at,
+				case lt.kind when 'null' then null::int else lt.kind::int end as lifetime_seconds,
 				ns.names,
 				gk.grants
 			from generate_series(1, $2::int) as n(i)
@@ -225,8 +251,8 @@ func seedReuseGroup(t *testing.T, ctx context.Context, pool *pgxpool.Pool, enrol
 			cross join unnest($6::text[]) as gk(grants)
 		),
 		ins_req as (
-			insert into requests (id, enrollment_id, reason, state, rules_version, lifetime_seconds, created_at)
-			select request_id, $1::uuid, 'reuse-lookup-seed', state, 'v1', lifetime_seconds, request_created_at
+			insert into requests (id, enrollment_id, reason, state, rules_version, lifetime_seconds)
+			select request_id, $1::uuid, 'reuse-lookup-seed', state, 'v1', lifetime_seconds
 			from shapes
 		),
 		ins_sec as (
@@ -271,13 +297,15 @@ func replaceOnce(t *testing.T, label, sql, old, replacement string) string {
 }
 
 // TestReuseLiveGrantLookupMatchesMainsAnswer is the oracle for reuseLiveGrant's lookup: over a
-// fixture covering every request state, lifetime (including the pre-migration-13 43200s bridge
-// and session-long grants with null expiry), grant state, secret name set (including requests
-// with no request_secrets row), another enrollment and a moved session, reuseLiveGrant's
-// statement answers the same rows in the same order as main's frozen statement. Its second
+// fixture covering every request state, lifetime (session-long grants with null expiry among
+// them), grant state, secret name set (including requests with no request_secrets row), another
+// enrollment and a moved session, and asked lifetimes each grant equals, covers or does not cover,
+// each asked by default and named, reuseLiveGrant's statement answers the same rows in the same
+// order as the frozen mainReuseLookupQuery under reuseLookupQuery's lifetime test. Its second
 // subtest pins the one named difference (a grant whose enrollment_id was updated away from its
-// request's), and its third holds the comparison itself to failing when a statement drops, adds
-// or reorders candidates.
+// request's), and its third holds the comparison itself to failing when a statement drops, adds or
+// reorders candidates: the covering grants the equality alone drops, and those covering applied
+// to a named lifetime adds, among them.
 func TestReuseLiveGrantLookupMatchesMainsAnswer(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -295,7 +323,7 @@ func TestReuseLiveGrantLookupMatchesMainsAnswer(t *testing.T) {
 	fullMatrix := reuseSeedGroup{
 		copies:    1,
 		states:    []string{"granted", "denied", "pending", "cancelled", "expired"},
-		lifetimes: []string{"null", "900", "43200", "pre13"},
+		lifetimes: []string{"null", "900", "43200"},
 		nameSets:  []string{"", "ALPHA", "ALPHA,BETA", "GAMMA"},
 		grantKinds: []string{
 			"",
@@ -314,14 +342,14 @@ func TestReuseLiveGrantLookupMatchesMainsAnswer(t *testing.T) {
 	seedReuseGroup(t, ctx, m.Store.Pool, other, origin, reuseSeedGroup{
 		copies:     1,
 		states:     []string{"granted", "pending"},
-		lifetimes:  []string{"null", "900", "43200", "pre13"},
+		lifetimes:  []string{"null", "900", "43200"},
 		nameSets:   []string{"ALPHA", "ALPHA,BETA"},
 		grantKinds: []string{"live", "live_session", "revoked", "expired"},
 	})
 	seedReuseGroup(t, ctx, m.Store.Pool, movedFrom, origin, reuseSeedGroup{
 		copies:     1,
 		states:     []string{"granted", "pending", "denied"},
-		lifetimes:  []string{"null", "900", "43200", "pre13"},
+		lifetimes:  []string{"null", "900", "43200"},
 		nameSets:   []string{"ALPHA", "ALPHA,BETA"},
 		grantKinds: []string{"live", "live_session", "revoked", "expired"},
 	})
@@ -342,10 +370,10 @@ func TestReuseLiveGrantLookupMatchesMainsAnswer(t *testing.T) {
 		{"moved-to", movedTo},
 		{"empty", empty},
 	}
-	lifetimes := []*int{nil, new(900), new(43200), new(600)}
+	asks := []askedLifetime{{}, defaultAsk(900), namedAsk(900), defaultAsk(43200), namedAsk(43200), defaultAsk(600), namedAsk(600)}
 
 	t.Run("matches_main_on_every_enrollment_and_lifetime", func(t *testing.T) {
-		diffs, oracleRows := reuseLookupDifferences(t, ctx, m.Store.Pool, mainReuseLookupQuery, statement, enrollments, lifetimes)
+		diffs, oracleRows := reuseLookupDifferences(t, ctx, m.Store.Pool, mainReuseLookupQuery, statement, enrollments, asks)
 		if oracleRows == 0 {
 			t.Fatalf("oracle answered 0 rows across every enrollment and lifetime; the fixture must exercise live candidates")
 		}
@@ -353,10 +381,10 @@ func TestReuseLiveGrantLookupMatchesMainsAnswer(t *testing.T) {
 			t.Fatalf("reuseLiveGrant lookup disagrees with main's statement:\n  %s", strings.Join(diffs, "\n  "))
 		}
 		// Spot-check that the moved session carries its live grants onto movedTo and leaves none on movedFrom.
-		if got := runReuseLookup(t, ctx, m.Store.Pool, statement, movedFrom, new(900)); len(got) != 0 {
+		if got := runReuseLookup(t, ctx, m.Store.Pool, statement, movedFrom, namedAsk(900)); len(got) != 0 {
 			t.Fatalf("movedFrom still answers %d rows after moveSession, want 0", len(got))
 		}
-		if got := runReuseLookup(t, ctx, m.Store.Pool, statement, movedTo, new(900)); len(got) == 0 {
+		if got := runReuseLookup(t, ctx, m.Store.Pool, statement, movedTo, namedAsk(900)); len(got) == 0 {
 			t.Fatalf("movedTo answers 0 rows after moveSession, want its moved live grants")
 		}
 	})
@@ -375,8 +403,8 @@ func TestReuseLiveGrantLookupMatchesMainsAnswer(t *testing.T) {
 			t.Fatalf("repoint grant to another enrollment: %v", err)
 		}
 
-		mainForReq := runReuseLookup(t, ctx, m.Store.Pool, mainReuseLookupQuery, reqEnr, new(900))
-		newForReq := runReuseLookup(t, ctx, m.Store.Pool, statement, reqEnr, new(900))
+		mainForReq := runReuseLookup(t, ctx, m.Store.Pool, mainReuseLookupQuery, reqEnr, namedAsk(900))
+		newForReq := runReuseLookup(t, ctx, m.Store.Pool, statement, reqEnr, namedAsk(900))
 		if len(mainForReq) != 1 {
 			t.Fatalf("main lookup for request enrollment = %d rows, want 1", len(mainForReq))
 		}
@@ -384,8 +412,8 @@ func TestReuseLiveGrantLookupMatchesMainsAnswer(t *testing.T) {
 			t.Fatalf("new lookup for request enrollment = %d rows (%v), want 0 when grant belongs to another enrollment", len(newForReq), newForReq)
 		}
 
-		mainForGrant := runReuseLookup(t, ctx, m.Store.Pool, mainReuseLookupQuery, grantEnr, new(900))
-		newForGrant := runReuseLookup(t, ctx, m.Store.Pool, statement, grantEnr, new(900))
+		mainForGrant := runReuseLookup(t, ctx, m.Store.Pool, mainReuseLookupQuery, grantEnr, namedAsk(900))
+		newForGrant := runReuseLookup(t, ctx, m.Store.Pool, statement, grantEnr, namedAsk(900))
 		if len(mainForGrant) != 0 || len(newForGrant) != 0 {
 			t.Fatalf("grant enrollment answers: main=%d, new=%d; want 0 for both", len(mainForGrant), len(newForGrant))
 		}
@@ -399,10 +427,12 @@ func TestReuseLiveGrantLookupMatchesMainsAnswer(t *testing.T) {
 			{"without_null_expiry_coalesce_drops_session_grants", grantUnexpiredIndexed("g"), "g.expires_at > now()"},
 			{"ascending_order_reorders_candidates", "order by g.created_at desc", "order by g.created_at asc"},
 			{"without_names_not_null_adds_secretless_request", " and n.names is not null", ""},
+			{"equality_alone_drops_covering_grants", coveringLifetimes, "false"},
+			{"covering_a_named_lifetime_adds_grants", coveringOnlyUnnamed, "$3::boolean is not null and "},
 		}
 		for _, c := range controls {
 			variant := replaceOnce(t, c.name, statement, c.old, c.replacement)
-			diffs, _ := reuseLookupDifferences(t, ctx, m.Store.Pool, mainReuseLookupQuery, variant, enrollments, lifetimes)
+			diffs, _ := reuseLookupDifferences(t, ctx, m.Store.Pool, mainReuseLookupQuery, variant, enrollments, asks)
 			if len(diffs) == 0 {
 				t.Errorf("control %s passed the oracle comparison with 0 differences; the oracle must catch it", c.name)
 			}
@@ -546,7 +576,7 @@ func TestReuseLiveGrantLookupReadsOnlyLiveGrantsThroughItsIndex(t *testing.T) {
 		t.Fatalf("analyze grants, requests, request_secrets: %v", err)
 	}
 
-	if got := runReuseLookup(t, ctx, st.Pool, statement, caller, new(900)); len(got) != liveTotal {
+	if got := runReuseLookup(t, ctx, st.Pool, statement, caller, defaultAsk(900)); len(got) != liveTotal {
 		t.Fatalf("caller lookup returned %d live grants, want %d", len(got), liveTotal)
 	}
 
@@ -556,8 +586,10 @@ func TestReuseLiveGrantLookupReadsOnlyLiveGrantsThroughItsIndex(t *testing.T) {
 	}
 	defer conn.Release()
 
-	params := []string{"uuid", "int"}
-	literals := []string{"'" + caller + "'", "900"}
+	// The ask names no lifetime, so its plan reads the grants that cover 900 seconds as well as
+	// those that equal it: the wider of the two lookups.
+	params := []string{"uuid", "int", "boolean"}
+	literals := []string{"'" + caller + "'", "900", "false"}
 
 	genericPlan := explaintest.GenericPlan(t, ctx, conn, "reuse_lookup_generic", statement, params, literals, seqScanOff)
 	if unkeyed := explaintest.ScansWithoutIndexCond(t, genericPlan); len(unkeyed) > 0 {
@@ -572,7 +604,7 @@ func TestReuseLiveGrantLookupReadsOnlyLiveGrantsThroughItsIndex(t *testing.T) {
 		"requests":        liveTotal,
 		"request_secrets": liveSecretNames,
 	}
-	args := []any{caller, 900}
+	args := []any{caller, 900, false}
 	for _, p := range analyzedPlans(t, ctx, st.Pool, conn, "new statement", "reuse_lookup_analyzed_generic", statement, params, literals, args) {
 		reads := explaintest.ScanReads(t, p.plan)
 		t.Logf("%s reads: %v", p.name, reads)

@@ -14,7 +14,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/store"
@@ -147,9 +146,14 @@ func insertLoginRecord(t *testing.T, m *Machine, approver, loginHint string, det
 }
 
 // machineLogins is the machine-login service over m's store, as the broker wires it for decisions
-// and for the sweep.
-func machineLogins(m *Machine) *machine.Service {
-	return &machine.Service{Store: m.Store, Audience: m.Audience, Skew: m.Skew}
+// and for the sweep: it writes each record through this package's RecordWriter.
+func machineLogins(t testing.TB, m *Machine) *machine.Service {
+	t.Helper()
+	logins, err := machine.New(machine.Service{Store: m.Store, Audience: m.Audience, Skew: m.Skew}, RecordWriter{})
+	if err != nil {
+		t.Fatalf("machine.New: %v", err)
+	}
+	return logins
 }
 
 // linesOf are the lines capture holds whose message is message, each as its attributes and its
@@ -270,7 +274,7 @@ func TestExpiredMachineLoginStaysListedUntilDismissed(t *testing.T) {
 	deadline := time.Now().Add(-time.Hour)
 	expiredID := insertMachineLogin(t, m, approver, "example-host-a", "BCDF-GHJK", deadline)
 	liveID := insertMachineLogin(t, m, approver, "example-host-b", "LMNP-QRST", time.Now().Add(time.Hour))
-	logins := machineLogins(m)
+	logins := machineLogins(t, m)
 
 	want := []string{listing(liveID, "pending"), listing(expiredID, "expired")}
 	if got := listedStates(t, m, approver, bothStates); !slices.Equal(got, want) {
@@ -479,7 +483,7 @@ func TestExpiredRequestWhoseSessionEndedIsListedAndDismissed(t *testing.T) {
 			if _, err := m.Store.Pool.Exec(ctx, `update enrollments set lease_expires_at = now() - interval '1 second' where id=$1`, enrollmentID); err != nil {
 				t.Fatalf("lapse the lease: %v", err)
 			}
-			if ended, err := (&enroll.Service{Store: m.Store}).EndLapsed(ctx); err != nil || len(ended) != 1 {
+			if ended, err := enrollments(t, m.Store).EndLapsed(ctx); err != nil || len(ended) != 1 {
 				t.Fatalf("EndLapsed = %+v, %v; want the one lapsed enrollment ended", ended, err)
 			}
 		},

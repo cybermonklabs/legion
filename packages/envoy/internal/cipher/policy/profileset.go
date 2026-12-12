@@ -54,9 +54,9 @@ func profileKey(name string) string { return profileKeyPrefix + name }
 //     the kind's allow alone;
 //   - a source whose profile is behind no kind while only the proxy scopes its credential is
 //     refused by its own id too (ReasonProfileSourceNotProxied), as that profile is;
-//   - with uppercaseOff, the deployment's uppercase names off (Loader.UppercaseNamesOff), each
-//     profile of an uppercase name is refused (ReasonNameMalformed), as the load refuses each
-//     stored secret of one.
+//   - with uppercaseOff, the deployment's uppercase names off (Configuration.UppercaseNamesOff),
+//     each profile of an uppercase name is refused (ReasonNameMalformed), as the load refuses
+//     each stored secret of one.
 //
 // Each profile is checked against set's stored secrets alone, never against another profile, so
 // a profile is never the source of another. prefix is the namespace, from which a stored secret's
@@ -166,7 +166,9 @@ func (p Profiles) apply(set *Set, prefix string, uppercaseOff bool) *Set {
 			byName[name] = refusal
 		}
 	}
-	next := setOf(derived, served, refused, set.Pending, versions)
+	applied := *set
+	applied.Secrets, applied.Refused, applied.versions = served, refused, versions
+	next := setOf(derived, &applied)
 	next.profiles, next.profileRefused, next.redundantProxy = derived, byName, redundant
 	return next
 }
@@ -341,7 +343,7 @@ func scopedOnlyByProxy(secretType string) bool {
 
 // sourcelessRefusal is the refusal of profile by the two rules of R2 that read no source, which
 // come before every other: a profile of kind dpop is never served (ReasonProfileMinted), and with
-// uppercaseOff (Loader.UppercaseNamesOff) neither is a profile of an uppercase name
+// uppercaseOff (Configuration.UppercaseNamesOff) neither is a profile of an uppercase name
 // (ReasonNameMalformed). It is the zero Refusal for any other profile.
 func sourcelessRefusal(profile *Profile, set *Set, uppercaseOff bool) Refusal {
 	switch {
