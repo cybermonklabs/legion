@@ -10,7 +10,11 @@ body: |-
   controller writes its own project's settings without
   the scope, on a broker credential that proves its session; a controller replaced before the
   write commits is refused. Deployment-wide settings stay refused to a credential named for one
-  project.
+  project. A broker token that acts for its person, which holds `person` alone, or `person` and
+  `approve` for a confirmed box sign-in, cannot hold `settings` in this release and loses every
+  settings write it made before, those that needed only `person` among them: its person writes
+  settings from a browser or with a personal token that has `settings` ticked, and a project's
+  own controller writes them under the controller rule.
 time: 2026-12-11T21:53:17Z
 custom:
   Issue: pr8865
