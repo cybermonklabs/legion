@@ -87,5 +87,4 @@ exec "$bin/postgres" -D "$data" -p "$PORT" \
   -c listen_addresses=127.0.0.1 -c unix_socket_directories= \
   -c fsync=off -c full_page_writes=off -c synchronous_commit=off \
   -c max_connections=1030 -c max_prepared_transactions=10 -c shared_preload_libraries=pg_textsearch \
-  -c pg_textsearch.compress_segments=off \
   "$@" >>"$log" 2>&1
