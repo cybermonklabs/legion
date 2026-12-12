@@ -100,7 +100,7 @@ The browser step's bound is then what the job's ceiling leaves, in whole minutes
 The set-up and data-build maxima are over that job's own legs in that run (six shard legs, four alone legs, one of each other job), read from the jobs API; the browser step's longest is the most over that run, an earlier run of the same jobs, 40 green merge-group runs of main (72 alone legs at most 64 s, 18 embedder runs at most 94 s, 18 visual runs at most 130 s) and the runs its own section reads.
 Each job sum is the sum its own section writes, with the browser step's bound replaced by the one above and the two Bazel steps added at their maxima; each job's head comment writes it out.
 The alone row is chromium-alone's, whose browser step also runs `conversation-large.e2e.ts`: its 224 s in attempt 2 of run 48695701924 ([the alone job's budget](#alone-budget)); the other legs' bound stays 3 minutes, from 141 s.
-The layout job uses the larger of its own first reading and the alone job's cold set-up and data-build maxima: 8 s and 62 s, with a 4-minute browser step and a sum of 1,263 s under its 22-minute ceiling ([its budget](#layout-budget)).
+The layout job is in no row above while its browser step is measured: [its budget](#layout-budget) gives the readings so far and the temporary bound that lets the next ones complete.
 The multiprocess job's browser step runs the two-builds rows, the dashboard rows and the sign-in row in one target (//packages/dispatch:e2e_multiprocess), so its longest is the sum of the three steps' longest in the sections below: 216 s (the two-builds rows' pod figure with the retention rolls), 202 s and 13 s, 431 s.
 The two-builds rows run first (`bun run e2e:multiprocess:run -- two-builds.multiprocess`), with DISPATCH_E2E_WEB_DIST_B the `web/` of the previous build the job built under `$RUNNER_TEMP/dispatch-previous` and the retention step's build on DISPATCH_E2E_RETENTION_BUILD, which the step passes through `--test_env`; then `bun run e2e:multiprocess:run`, then the sign-in (`DISPATCH_E2E_SIGNIN=oidc bunx playwright test`).
 The multiprocess and embedder steps pass HOME too: the Chromium their jobs' install steps put there is under the runner's HOME.
@@ -1370,20 +1370,25 @@ The job carries no `continue-on-error`; only each first artifact download does, 
 
 Every full-lane caller runs it: a merge group, the nightly, an ordinary `workflow_dispatch` and a direct call with no ci-ok-changes.
 On a pull request, the configured plan admits it when Bazel reaches its target, as it admits the alone job: `.github/ci/pull-request-held-back.json` holds it only once its measured pull-request 90th percentile passes 10 minutes.
-Its first pull-request job took 326 s, below that threshold; one run gives no estimate of variation between runs.
+Its first pull-request job took 326 s; its second was cut at 417 s by its browser step's bound, so its full time is not known.
 
 ## Layout budget
 
-The first runner reading is [job 150681838284 of run 48986818911](https://github.com/cybermonklabs/legion/actions/runs/48986818911/job/150681838284), attempt 1 at `2dcdf1acc82f8ace960cc15daa8b93ea6356c780`, on `ubuntu-24.04` in the CI container that the job pins.
-The browser step passed in 192 s; the complete job took 326 s.
-The browser bound follows the rule above: 192 × 1.15 = 220.8 s, rounded up to 4 minutes.
-Both browser steps carry that bound.
+Each reading is the browser step of `dispatch-browser / layout` on `ubuntu-24.04`, in the CI container the job pins, from the jobs API, with Playwright's own start and duration from the leg's blob report:
 
-For the shared steps the sum retains the alone job's cold maxima, including its 355 s image pull, rather than replacing them with this warm reading ([the alone job's budget](#alone-budget)).
-This job's install took 14 s, against 9 s in that census, so its unbudgeted remainder is 408 + 5 = 413 s.
-Its Bazel set-up took 8 s and data build 40 s; the sum uses 8 s and the larger cold data-build maximum of 62 s.
+  run          job           head      browser step                    Playwright           outcome
+  48986818911  150681838284  2dcdf1ac  192 s                           173.6 s, 29 passed   completed
+  48997287007  150711525583  7eb8b222  cut at 238.3 s by its 4 minutes  218.2 s, 29 passed   cut: the Bazel action and the evidence after the rows did not finish
+
+The rule above reads the longest completed run, and the cut reading shows that 192 s is not the longest the step takes, so it is no bound for the step.
+Until completed readings exist, both browser steps carry a temporary bound of 8 minutes, twice the cut reading, so that a run on a slower runner completes and gives a reading.
+The completed readings of CI's runners then set the bound under the rule, and the job's ceiling and its catalog deadline with it.
+
+For the shared steps the sum retains the alone job's cold maxima, including its 355 s image pull, rather than replacing them with these warm readings ([the alone job's budget](#alone-budget)).
+Where a reading above passed one of those maxima, the sum takes the reading: checkout 25 s against 9 s, the binaries' mode 1 s against 0 s, the install 14 s against 9 s and the traces' upload 2 s against 1 s, so the unbudgeted remainder is 408 + 16 + 1 + 5 + 1 = 431 s.
+Bazel's set-up took 8 s and 9 s and its data build 40 s and 46 s; the sum uses 9 s and the larger cold data-build maximum of 62 s.
 The four download attempts retain their two-minute bounds and the remote cache's drain retains its 60 s bound.
-The sum is 240 + 4 × 120 + 413 + 8 + 62 + 60 = 1,263 s, 21 min 3 s, so the job's ceiling is 22 minutes.
+The sum is 480 + 4 × 120 + 431 + 9 + 62 + 60 = 1,522 s, 25 min 22 s, so the job's ceiling is 26 minutes.
 The other jobs' ceilings and the shard browser guard do not change.
 
 ## Multiprocess rows
