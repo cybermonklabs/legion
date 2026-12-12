@@ -3,6 +3,7 @@ package docs
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -115,7 +116,14 @@ func TestCommittedLedgerWritePersistsSettlementCreditWhenCallerContextCancelsAft
 		t.Fatalf("begin edit: %v", err)
 	}
 	defer tx.Rollback(context.Background())
-	joined, ledger := service.Join(ctx, &cancelAfterCommitTx{Tx: tx, cancel: cancel})
+	// The cancel follows the driver's own COMMIT, under the store's transaction, which the ledger
+	// joins and whose commit path still seals its graph transaction first.
+	if err := store.InstrumentTransactionForTest(tx, func(driver pgx.Tx) pgx.Tx {
+		return cancelAfterCommitTx{Tx: driver, cancel: cancel}
+	}); err != nil {
+		t.Fatalf("cancel the edit's context after its commit: %v", err)
+	}
+	joined, ledger := service.Join(ctx, tx)
 	defer ledger.Discard()
 	actor := model.Actor{Kind: "session", ID: "canceled-after-commit-session"}
 	if _, err := service.ApplyOps(joined, artifactID, []model.EditOp{{
@@ -125,6 +133,9 @@ func TestCommittedLedgerWritePersistsSettlementCreditWhenCallerContextCancelsAft
 	}
 	if err := ledger.Commit(ctx); err != nil {
 		t.Fatalf("commit the ask block: %v", err)
+	}
+	if !errors.Is(ctx.Err(), context.Canceled) {
+		t.Fatalf("the successful commit did not reach cancellation: %v", ctx.Err())
 	}
 
 	owed, lastActor, err := readOwedSettlement(context.Background(), service.store.Pool, artifactID)
@@ -1190,6 +1201,9 @@ func appendCreditedTo(t *testing.T, service *Service, artifactID string, credite
 	}
 }
 
+// cancelAfterCommitTx stands between a store transaction and its driver transaction
+// (store.InstrumentTransactionForTest) and cancels the request's context once the driver's COMMIT
+// has succeeded, as a request whose client goes away right after its commit is.
 type cancelAfterCommitTx struct {
 	pgx.Tx
 	cancel context.CancelFunc

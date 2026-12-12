@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"runtime/debug"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1352,16 +1353,45 @@ func (p *Pool) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, erro
 	return p.begin(ctx, options)
 }
 
-// begin is the guarded body both transaction entry points share: guard runs in the exported
-// method, as it does in every exported method that hands out one of this pool's connections,
-// so a refusal records the caller that asked for the transaction rather than one of this
-// pool's own frames. A transaction with nothing to do at either end - no hold mark to clear and no
-// BeforeCommit step to take - is handed on as pgx opened it: a trackedTx around it would only
-// forward its Commit and Rollback. A transaction opened under a cut is read-only, whatever access
-// mode options name, and binds its statements to that cut (cutTx), around whatever begin would
-// hand on without one. A begin query that options name (pgx.TxOptions.BeginQuery) sets its own
-// access mode, so under a cut the pool refuses it.
+// begin is the guarded body both of the pool's transaction entry points share: guard runs in the
+// exported method, as it does in every exported method that hands out one of this pool's
+// connections, so a refusal records the caller that asked for the transaction rather than one of
+// this pool's own frames. It begins on one of the pool's connections and marks ctx as holding it
+// (hold), and hands the transaction on as every transaction entry does (beginTracked).
 func (p *Pool) begin(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
+	return beginTracked(ctx, options, p.pool.BeginTx, hold)
+}
+
+// BeginOn begins a transaction on conn, a connection the caller holds pinned: one Connect opened,
+// or the *pgx.Conn of a connection Pool.Acquire handed out. It hands the transaction back as
+// Pool.BeginTx hands back one of the pool's (beginTracked): inside a trackedTx, which takes the
+// BeforeCommit step ctx carries and whose commit path flushes and seals a graph transaction it
+// opens (EnableGraphTransaction), and, under a cut, read-only and bound to the cut, refusing a
+// begin query of the caller's own. It marks nothing on ctx: the caller already holds conn, so
+// there is no pool hold for the transaction to release. A transaction conn.Begin begins instead
+// is foreign to the protocol, and EnableGraphTransaction refuses it (ErrGraphForeignTransaction).
+// conn must be idle. PostgreSQL ignores a BEGIN sent inside a transaction, so on a connection that
+// already holds one the returned transaction would commit or roll back the caller's own, and a
+// read-only BEGIN under a cut would not make it read-only. BeginOn therefore refuses an active or
+// aborted transaction with an error wrapping ErrGraphForeignTransaction, before it sends any
+// statement, and leaves that transaction for its owner to end.
+func BeginOn(ctx context.Context, conn *pgx.Conn, options pgx.TxOptions) (pgx.Tx, error) {
+	if status := conn.PgConn().TxStatus(); status != 'I' {
+		return nil, fmt.Errorf("%w: BeginOn requires an idle pinned connection and cannot adopt an existing transaction (status %q)", ErrGraphForeignTransaction, status)
+	}
+	return beginTracked(ctx, options, conn.BeginTx, nil)
+}
+
+// beginTracked is the body every transaction entry shares (Pool.begin, BeginOn): begin opens the
+// transaction on the entry's connection, and holder, where the entry has one, marks ctx as
+// holding that connection once the transaction has begun and returns the release that clears the
+// mark. Every transaction is handed on inside a trackedTx, whether or not it has a hold mark to
+// clear or a BeforeCommit step to take: the entry cannot know at begin whether the transaction
+// will open a graph transaction (EnableGraphTransaction), and only a trackedTx seals one at its
+// commit. A transaction opened under a cut is read-only, whatever access mode options name, and
+// binds its statements to that cut (cutTx), around the trackedTx. A begin query that options name
+// (pgx.TxOptions.BeginQuery) sets its own access mode, so under a cut the entry refuses it.
+func beginTracked(ctx context.Context, options pgx.TxOptions, begin func(context.Context, pgx.TxOptions) (pgx.Tx, error), holder func(context.Context) func()) (pgx.Tx, error) {
 	cut, atCut := asof.CutFrom(ctx)
 	if atCut {
 		if options.BeginQuery != "" {
@@ -1369,19 +1399,19 @@ func (p *Pool) begin(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
 		}
 		options.AccessMode = pgx.ReadOnly
 	}
-	tx, err := p.pool.BeginTx(ctx, options)
+	tx, err := begin(ctx, options)
 	if err != nil {
 		return nil, err
 	}
-	release := hold(ctx)
 	beforeCommit, _ := ctx.Value(beforeCommitKey{}).(BeforeCommit)
-	if release != nil || beforeCommit != nil {
-		tx = &trackedTx{Tx: tx, release: release, beforeCommit: beforeCommit}
+	tracked := &trackedTx{Tx: tx, beforeCommit: beforeCommit}
+	if holder != nil {
+		tracked.release = holder(ctx)
 	}
 	if atCut {
-		tx = &cutTx{Tx: tx, cut: cut}
+		return &cutTx{Tx: tracked, cut: cut}, nil
 	}
-	return tx, nil
+	return tracked, nil
 }
 
 // BeforeCommit is a step every transaction a request opens takes just before its COMMIT, inside
@@ -1391,9 +1421,9 @@ type BeforeCommit func(ctx context.Context, tx pgx.Tx) error
 
 type beforeCommitKey struct{}
 
-// WithBeforeCommit returns ctx carrying step, which every transaction this pool opens under ctx,
-// or a context derived from it, takes before it commits (BeforeCommit). A keyed write marks its
-// Idempotency-Key committed this way, in the transaction of the write itself (api/request_keys.go).
+// WithBeforeCommit returns ctx carrying step, which every transaction the pool or BeginOn opens
+// under ctx, or a context derived from it, takes before it commits (BeforeCommit). A keyed write
+// marks its Idempotency-Key committed this way, in the transaction of the write itself (api/request_keys.go).
 // A transaction already failed when its caller commits it skips the step: pgx answers that commit
 // with its own rollback error, as it would without one.
 func WithBeforeCommit(ctx context.Context, step BeforeCommit) context.Context {
@@ -1412,30 +1442,215 @@ func WithoutBeforeCommit(ctx context.Context) context.Context {
 	return context.WithValue(ctx, beforeCommitKey{}, BeforeCommit(nil))
 }
 
-// trackedTx clears the caller's mark however the transaction ends, and takes the caller's
-// BeforeCommit step before it commits. Callers commit and then run a deferred rollback; the
-// release absorbs that second call. Either part may be absent: a context the pool does not track
-// has no mark, and one with no step commits as it is.
+// trackedTx is every transaction this pool or BeginOn begins. It clears the caller's mark however
+// the transaction ends, takes the caller's BeforeCommit step before it commits, and, for a graph
+// transaction that opened (graphState), flushes its deferred constraint groups after that step
+// (flushDeferredGroups) and then seals it as the last statement before COMMIT. Callers commit and
+// then run a deferred rollback; the release absorbs that second call. Each part may be absent: a
+// context the pool does not track, or a transaction BeginOn began on a connection its caller
+// holds, has no mark, one with no step commits with none, and a transaction that never opened is
+// neither flushed nor sealed. A rollback never seals.
 type trackedTx struct {
 	pgx.Tx
 	release      func()
 	beforeCommit BeforeCommit
+	graph        graphState
+	// savepoints numbers the savepoints this transaction opens (trackedTx.savepoint).
+	savepoints int
+	// sent is whether the transaction has sent a statement past its BEGIN, or ended:
+	// InstrumentTransactionForTest instruments only a transaction that has not, so the
+	// instrument sees every statement of it.
+	sent bool
 }
 
+// Commit takes the BeforeCommit step, then flushes the deferred constraint groups of an opened
+// graph transaction and seals it, then commits. A transaction that has already failed takes none
+// of them and is not sealed: pgx answers its commit with its own rollback error. A step, a flush
+// or a seal that fails rolls the transaction back, and Commit returns that failure.
 func (t *trackedTx) Commit(ctx context.Context) error {
 	defer t.end()
-	if t.beforeCommit != nil && t.Tx.Conn().PgConn().TxStatus() == 'T' {
-		if err := t.beforeCommit(ctx, t.Tx); err != nil {
-			_ = t.Tx.Rollback(ctx)
-			return err
-		}
+	t.sent = true
+	if err := t.prepareCommit(ctx); err != nil {
+		return err
 	}
 	return t.Tx.Commit(ctx)
 }
 
+// prepareCommit is the common commit and prepared-transaction path. Its flush and its seal follow
+// every BeforeCommit statement, including a graph batch the step itself sends, which can open the
+// graph transaction, and the seal follows the flush.
+func (t *trackedTx) prepareCommit(ctx context.Context) error {
+	if (t.beforeCommit != nil || t.graph.identity != "") && t.Tx.Conn().PgConn().TxStatus() == 'T' {
+		if t.beforeCommit != nil {
+			if err := t.beforeCommit(ctx, t); err != nil {
+				_ = t.Tx.Rollback(ctx)
+				return err
+			}
+		}
+		if err := t.flushDeferredGroups(ctx); err != nil {
+			_ = t.Tx.Rollback(ctx)
+			return err
+		}
+		if err := t.sealGraphTransaction(ctx); err != nil {
+			_ = t.Tx.Rollback(ctx)
+			return err
+		}
+	}
+	return nil
+}
+
+// deferredGroup is one group of deferrable constraints a SET CONSTRAINTS statement names by its
+// schema and its name: every constraint of that name in that schema.
+type deferredGroup struct {
+	schema, name string
+}
+
+// flushDeferredGroups fires an opened graph transaction's pending deferred work before its seal.
+// deferredGroups reads the groups on this transaction (graphDeferredGroupsStatement), and each
+// name is quoted as an identifier. An empty list sends nothing; ALL would fire the graph close
+// before the seal (ErrGraphClosedEarly), so it is never sent. A flushed trigger can write a
+// relation whose group was not locked yet, so each round discovers and sets only new groups.
+// Each round sets at least one group, and a group once IMMEDIATE fires later events at statement
+// end, so the rounds end within the number of groups. classifyGraphError keeps graph refusals
+// raised by flushed work named as the seal's are. A transaction that never opened reads and
+// flushes nothing.
+func (t *trackedTx) flushDeferredGroups(ctx context.Context) error {
+	if t.graph.identity == "" {
+		return nil
+	}
+	var flushed map[deferredGroup]struct{}
+	for {
+		groups, err := t.deferredGroups(ctx)
+		if err != nil {
+			return classifyGraphError(err)
+		}
+		var statement strings.Builder
+		for _, group := range groups {
+			if _, done := flushed[group]; done {
+				continue
+			}
+			if flushed == nil {
+				flushed = make(map[deferredGroup]struct{}, len(groups))
+			}
+			flushed[group] = struct{}{}
+			if statement.Len() == 0 {
+				statement.WriteString("set constraints ")
+			} else {
+				statement.WriteString(", ")
+			}
+			statement.WriteString(pgx.Identifier{group.schema, group.name}.Sanitize())
+		}
+		if statement.Len() == 0 {
+			return nil
+		}
+		statement.WriteString(" immediate")
+		if _, err := t.Tx.Exec(ctx, statement.String()); err != nil {
+			return classifyGraphError(err)
+		}
+	}
+}
+
+// deferredGroups is the groups flushDeferredGroups sets IMMEDIATE, as the catalog holds them now,
+// read on the transaction itself (graphDeferredGroupsStatement), in schema then name byte order.
+func (t *trackedTx) deferredGroups(ctx context.Context) ([]deferredGroup, error) {
+	rows, err := t.Tx.Query(ctx, graphDeferredGroupsStatement)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (deferredGroup, error) {
+		var group deferredGroup
+		err := row.Scan(&group.schema, &group.name)
+		return group, err
+	})
+}
+
+// sealGraphTransaction sends graph_tx_seal for an opened graph transaction and marks it sealed, so no batch is
+// sent after it (graphPrefix). It is the one sender of the seal, which the commit path calls
+// before COMMIT and PrepareTransaction before PREPARE TRANSACTION.
+func (t *trackedTx) sealGraphTransaction(ctx context.Context) error {
+	if t.graph.identity == "" {
+		return nil
+	}
+	if _, err := t.Tx.Exec(ctx, graphSealStatement); err != nil {
+		return classifyGraphError(err)
+	}
+	t.graph.sealed = true
+	return nil
+}
+
 func (t *trackedTx) Rollback(ctx context.Context) error {
 	defer t.end()
+	t.sent = true
 	return t.Tx.Rollback(ctx)
+}
+
+// Begin opens a savepoint that knows this transaction (savepointTx), so a graph write in it is
+// refused by name and its rollback leaves the transaction at its own level.
+func (t *trackedTx) Begin(ctx context.Context) (pgx.Tx, error) {
+	return t.savepoint(ctx)
+}
+
+// savepoint opens the transaction's next savepoint, named by its own counter so it shares no name
+// with a savepoint of pgx's own nested transactions or of a statement the caller sends itself.
+func (t *trackedTx) savepoint(ctx context.Context) (pgx.Tx, error) {
+	t.savepoints++
+	t.sent = true
+	name := "store_savepoint_" + strconv.Itoa(t.savepoints)
+	if _, err := t.Tx.Exec(ctx, "savepoint "+name); err != nil {
+		return nil, err
+	}
+	return &savepointTx{Tx: t.Tx, top: t, name: name}, nil
+}
+
+// Exec is the transaction's own, with a refusal of an opened graph transaction's protocol named
+// by its Go error (classifyGraphError): a SET CONSTRAINTS that fires the close before the seal
+// answers ErrGraphClosedEarly beside the database's error.
+func (t *trackedTx) Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error) {
+	t.sent = true
+	tag, err := t.Tx.Exec(ctx, sql, arguments...)
+	if err != nil && t.graph.identity != "" {
+		err = classifyGraphError(err)
+	}
+	return tag, err
+}
+
+// Query, QueryRow, SendBatch, CopyFrom, Prepare and LargeObjects are the transaction's own,
+// marking it as one that has sent a statement (sent).
+func (t *trackedTx) Query(ctx context.Context, sql string, arguments ...any) (pgx.Rows, error) {
+	t.sent = true
+	return t.Tx.Query(ctx, sql, arguments...)
+}
+
+func (t *trackedTx) QueryRow(ctx context.Context, sql string, arguments ...any) pgx.Row {
+	t.sent = true
+	return t.Tx.QueryRow(ctx, sql, arguments...)
+}
+
+func (t *trackedTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	t.sent = true
+	return t.Tx.SendBatch(ctx, batch)
+}
+
+func (t *trackedTx) CopyFrom(ctx context.Context, table pgx.Identifier, columns []string, source pgx.CopyFromSource) (int64, error) {
+	t.sent = true
+	return t.Tx.CopyFrom(ctx, table, columns, source)
+}
+
+func (t *trackedTx) Prepare(ctx context.Context, name, sql string) (*pgconn.StatementDescription, error) {
+	t.sent = true
+	return t.Tx.Prepare(ctx, name, sql)
+}
+
+func (t *trackedTx) LargeObjects() pgx.LargeObjects {
+	t.sent = true
+	return t.Tx.LargeObjects()
+}
+
+func (t *trackedTx) Conn() *pgx.Conn {
+	// Once a raw connection has escaped, a later instrument cannot know whether the caller
+	// already sent a statement on it.
+	t.sent = true
+	return t.Tx.Conn()
 }
 
 // end clears the caller's mark, when the pool tracks one.

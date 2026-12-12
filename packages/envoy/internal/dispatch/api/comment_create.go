@@ -974,7 +974,7 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 		})
 	}
 	defer tx.Rollback(r.Context())
-	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
+	documentCtx, ledger := s.joinDocuments(r.Context(), tx, actor)
 	defer ledger.Discard()
 	// The owner lock above decided this comment is written, a closed issue's included, so its
 	// anchor's document writes are comment marks (docs.WithCommentMarks); a suggestion's are not,

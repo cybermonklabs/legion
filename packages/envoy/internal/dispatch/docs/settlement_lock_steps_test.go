@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // TestEverySettlementWriterTakesTheStoreLockOrder drives the settlement's sites of the node and
@@ -25,9 +26,9 @@ import (
 // it takes them, the list is checked against the order written on api/inbox_read.go's
 // markInboxReadThreads (requireTheDocsOrderAdmits), and each step is held in turn while the path's
 // backend is read at the statement it waits at and at the table locks it holds
-// (requireEachDocsStepIsWaitedAtInTurn). Every settlement takes its owner row and then its
-// document's revision fence row before anything it writes (lockSettlementFence), so every write of
-// each path is held to come after that row. The paths are:
+// (requireEachDocsStepIsWaitedAtInTurn). Every settlement takes its owner lock, opens its graph
+// transaction, and then takes its document's revision fence row before its queued writes
+// (lockSettlementFence), so every write of each path is held to come after that row. The paths are:
 //
 //   - a settlement that opens the ask of a block whose `shaped` pointer names a block of the same
 //     document, and writes no version: the ask's node and its asker's, the ask's row, the ties'
@@ -90,7 +91,7 @@ func (r *docsWriterRig) settledAskTies() docsWriter {
 	return docsWriter{
 		name: "the opened ask's ties under its ask.opened",
 		steps: []docsStep{
-			r.ownerStep(), settlementFenceStep(), askNodeStep(), askerNodeStep(), askRowStep(),
+			r.ownerStep(), docsGraphOpenStep(true), settlementFenceStep(), askNodeStep(), askerNodeStep(), askRowStep(),
 			{
 				name: "the ties' rows", order: docsProjectionStep, names: "the ask's node", fenced: true,
 				hold: holdDocsTableWrites("block_refs"), at: "delete from block_refs",
@@ -112,8 +113,9 @@ func (r *docsWriterRig) settledAskTies() docsWriter {
 				"\nWhich store does "+block+" read?\n:::\n")
 			r.awaitDurable(t, document)
 			return docsRun{
-				document: document,
-				made:     graphstore.SessionNode(session, asker, time.Now().UTC(), graphstore.NoEvent),
+				document:  document,
+				graphRows: r.readyGraphOpen(t, ctx, document),
+				made:      graphstore.SessionNode(session, asker, time.Now().UTC(), graphstore.NoEvent),
 				write: func() error {
 					if err := r.settle(ctx, document); err != nil {
 						return err
@@ -158,7 +160,7 @@ func (r *docsWriterRig) settledRetraction() docsWriter {
 	return docsWriter{
 		name: "the settled answer's facts under its event",
 		steps: []docsStep{
-			r.ownerStep(), settlementFenceStep(),
+			r.ownerStep(), docsGraphOpenStep(true), settlementFenceStep(),
 			docsAskRowWriteStep("the retracted ask's row", holdDocsTableWrites("asks")),
 			docsBlockNodesStep(),
 			docsBlockRowsAt("delete from document_blocks"),
@@ -174,6 +176,8 @@ func (r *docsWriterRig) settledRetraction() docsWriter {
 			block := r.fresh("lock-retract")
 			document := r.settledDocument(t, ctx, r.fresh("lock-steps-retract"), "# Retract\n\nContext.\n\n"+askBlockMarkdown(block))
 			ask = blockAskOn(t, r.service, document, block).ID
+			heads := r.blockGraphNodes(t, ctx, document, blockByID(liveTree(t, r.service, document), block))
+			heads = append(heads, store.GraphNode{Kind: graphstore.KindAsk, ID: ask})
 			editLiveTree(t, r.service, document, func(tree *pmdoc.Node) *pmdoc.Node {
 				kept := tree.Children[:0]
 				for _, child := range tree.Children {
@@ -186,7 +190,7 @@ func (r *docsWriterRig) settledRetraction() docsWriter {
 			})
 			r.awaitDurable(t, document)
 			retracted := ask
-			return docsRun{document: document, write: func() error {
+			return docsRun{document: document, graphRows: r.readyGraphOpen(t, ctx, document, heads...), write: func() error {
 				if err := r.settle(ctx, document); err != nil {
 					return err
 				}
@@ -213,7 +217,7 @@ func (r *docsWriterRig) settledCopy(t *testing.T, ctx context.Context) docsWrite
 	return docsWriter{
 		name: "claimCopies",
 		steps: []docsStep{
-			r.ownerStep(), settlementFenceStep(),
+			r.ownerStep(), docsGraphOpenStep(true), settlementFenceStep(),
 			{
 				name: "the copy's claim", order: docsTupleStep, fenced: true,
 				hold: holdDocsTableWrites("graph_tuples"), at: "with graph_claims as (",
@@ -228,7 +232,7 @@ func (r *docsWriterRig) settledCopy(t *testing.T, ctx context.Context) docsWrite
 			}
 			r.editAsVersion(t, ctx, copied, model.Actor{Kind: "session", ID: r.fresh("lock-steps-copier")}, "A paragraph after the copy.\n")
 			r.awaitDurable(t, copied)
-			return docsRun{document: copied, write: func() error {
+			return docsRun{document: copied, graphRows: r.readyGraphOpen(t, ctx, copied), write: func() error {
 				if err := r.settle(ctx, copied); err != nil {
 					return err
 				}
@@ -262,7 +266,7 @@ func (r *docsWriterRig) settledInvalidAsk() docsWriter {
 	return docsWriter{
 		name: "PlanInvalidReasons",
 		steps: []docsStep{
-			r.ownerStep(), settlementFenceStep(), docsBlockNodesStep(),
+			r.ownerStep(), docsGraphOpenStep(true), settlementFenceStep(), docsBlockNodesStep(),
 			docsBlockRowsAt("delete from document_blocks"),
 			docsVersionEventStep(holdDocsTableWrites("events")),
 			docsCausedTuplesStep("the block index's tuple append", docsVersionEvent, holdDocsTableWrites("graph_tuples")),
@@ -275,10 +279,12 @@ func (r *docsWriterRig) settledInvalidAsk() docsWriter {
 			block := r.fresh("lock-invalid")
 			document := r.settledDocument(t, ctx, r.fresh("lock-steps-invalid"), "# Invalid\n\n"+askBlockMarkdown(block))
 			ask = blockAskOn(t, r.service, document, block).ID
+			heads := r.blockGraphNodes(t, ctx, document, blockByID(liveTree(t, r.service, document), block))
+			heads = append(heads, store.GraphNode{Kind: graphstore.KindAsk, ID: ask})
 			editLiveTree(t, r.service, document, withAskQuestion(t, block, ""))
 			r.awaitDurable(t, document)
 			flagged := ask
-			return docsRun{document: document, write: func() error {
+			return docsRun{document: document, graphRows: r.readyGraphOpen(t, ctx, document, heads...), write: func() error {
 				if err := r.settle(ctx, document); err != nil {
 					return err
 				}
@@ -302,7 +308,7 @@ func (r *docsWriterRig) settledDecision() docsWriter {
 	return docsWriter{
 		name: "the typed-node pass in the block index",
 		steps: []docsStep{
-			r.ownerStep(), settlementFenceStep(), docsBlockNodesStep(),
+			r.ownerStep(), docsGraphOpenStep(true), settlementFenceStep(), docsBlockNodesStep(),
 			{
 				name: "the decision's author's node", order: docsNodeStep, fenced: true,
 				hold: holdDocsNewNode, at: docsNodeStatement,
@@ -327,8 +333,9 @@ func (r *docsWriterRig) settledDecision() docsWriter {
 			}
 			r.awaitDurable(t, document)
 			return docsRun{
-				document: document,
-				made:     graphstore.SessionNode(session, decider, time.Now().UTC(), graphstore.NoEvent),
+				document:  document,
+				graphRows: r.readyGraphOpen(t, ctx, document),
+				made:      graphstore.SessionNode(session, decider, time.Now().UTC(), graphstore.NoEvent),
 				write: func() error {
 					if err := r.settle(ctx, document); err != nil {
 						return err
@@ -364,7 +371,7 @@ func (r *docsWriterRig) settledCarry() docsWriter {
 	return docsWriter{
 		name: "answerApprovalAsk",
 		steps: []docsStep{
-			r.ownerStep(), settlementFenceStep(), docsBlockNodesStep(),
+			r.ownerStep(), docsGraphOpenStep(true), settlementFenceStep(), docsBlockNodesStep(),
 			docsBlockRowsAt("insert into document_blocks ("),
 			docsAskRowWriteStep("the request's row moved to the version", holdDocsTableWrites("asks")),
 			{
@@ -408,10 +415,14 @@ func (r *docsWriterRig) settledCarry() docsWriter {
 				t.Fatalf("undo the agent's edit of %s: %v", slug, err)
 			}
 			r.awaitDurable(t, document)
+			// The fixture has one paragraph, whose text the undo changes back; its heading stays.
+			heads := r.blockGraphNodes(t, ctx, document, liveTree(t, r.service, document).Children[1])
+			heads = append(heads, store.GraphNode{Kind: graphstore.KindAsk, ID: request})
 			answered := request
 			return docsRun{
-				document: document,
-				made:     graphstore.PersonNode(approver, alice, time.Now().UTC(), graphstore.NoEvent),
+				document:  document,
+				graphRows: r.readyGraphOpen(t, ctx, document, heads...),
+				made:      graphstore.PersonNode(approver, alice, time.Now().UTC(), graphstore.NoEvent),
 				write: func() error {
 					if err := r.settle(ctx, document); err != nil {
 						return err

@@ -67,6 +67,9 @@ type Ledger struct {
 	// writer's own transaction, or a background pass's (queueFor). It is nil on a ledger whose
 	// writes run at once: the block-id backfill's and the decisions step's restore's (joinAtOnce).
 	writer pgx.Tx
+	// graphWriter is the writer named when this ledger joins its transaction. A background
+	// ledger with none records the document service as its writer.
+	graphWriter store.GraphWriter
 	// ownTx marks a ledger whose operations run inside a transaction of the writer's own, which
 	// no caller joined: a settlement's (settleRoomWithin) and the block-id backfill's
 	// (backfillBlockIDs).
@@ -336,7 +339,8 @@ func writeExec(ctx context.Context, tx pgx.Tx, what, sql string, args ...any) er
 // and its work under the returned context, then runs the ledger's queue (runQueue) and commits.
 // The ledger joins nothing and runs no document operation.
 func queueWrites(ctx context.Context, tx pgx.Tx) (context.Context, *Ledger) {
-	ledger := &Ledger{writer: tx}
+	writer, _ := store.GraphWriterFrom(ctx)
+	ledger := &Ledger{writer: tx, graphWriter: writer}
 	return withLedger(ctx, ledger), ledger
 }
 
@@ -351,6 +355,15 @@ func queueWrites(ctx context.Context, tx pgx.Tx) (context.Context, *Ledger) {
 // errors.As. It seals the queue first.
 func (l *Ledger) runQueue(ctx context.Context, after func(context.Context) error) error {
 	l.sealed = true
+	if l.writer != nil {
+		writer := l.graphWriter
+		if writer == (store.GraphWriter{}) {
+			writer = store.ServiceGraphWriter("docs")
+		}
+		if err := store.EnableGraphTransaction(l.writer, writer); err != nil {
+			return err
+		}
+	}
 	queue := l.queue
 	l.queue = nil
 	// The batch is built for ctx, so the write phase is made for the run of the command bar ctx
@@ -1012,7 +1025,8 @@ var errUnjoined = errors.New("docs: the operation needs a transaction joined wit
 // Join joins the document operations run with the returned context to tx, recording what they
 // produce in the returned ledger and queueing their writes for its Commit.
 func (s *Service) Join(ctx context.Context, tx pgx.Tx) (context.Context, *Ledger) {
-	ledger := &Ledger{service: s, tx: tx, writer: tx}
+	writer, _ := store.GraphWriterFrom(ctx)
+	ledger := &Ledger{service: s, tx: tx, writer: tx, graphWriter: writer}
 	return withLedger(ctx, ledger), ledger
 }
 

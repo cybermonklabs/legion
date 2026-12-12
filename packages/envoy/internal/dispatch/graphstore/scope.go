@@ -35,6 +35,10 @@ type Scope struct {
 // update, read off the rows the update returns, in ascending (kind, id), the order the rows were
 // locked in, so the log reads the facts in that order and no Go code runs between the update and
 // its facts. It answers the count the statement reads off those rows.
+//
+// The batch registers every node of scopes, each the row it may update and the from-end of the
+// fact it may state (store.WriteBatch.RegisterGraphNode), so a graph transaction takes the nodes'
+// gates and heads before the batch's own row lock.
 func FillScopes(ctx context.Context, tx pgx.Tx, scopes []Scope) (int64, error) {
 	if len(scopes) == 0 {
 		return 0, nil
@@ -52,6 +56,9 @@ func FillScopes(ctx context.Context, tx pgx.Tx, scopes []Scope) (int64, error) {
 	}
 	var filled int64
 	err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		for index := range scopes {
+			b.RegisterGraphNode(kinds[index], ids[index])
+		}
 		b.Queue("lock the nodes whose scope the write fills", `
 			select 1 from graph_nodes held
 			join unnest($1::text[], $2::text[]) as named(kind, id) on named.kind = held.kind and named.id = held.id

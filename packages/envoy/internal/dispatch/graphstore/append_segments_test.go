@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
 // An append of more tuples and nodes than one statement binds (appendCut) is several statements
@@ -108,8 +109,13 @@ func TestAnAppendPastOneStatementLandsInTheOrderOfOne(t *testing.T) {
 		t.Run(writer.name, func(t *testing.T) {
 			document := writer.document
 			queue, want := writer.write(document)
+			recorder := new(explaintest.BatchRecorder)
+			recorded := &store.Store{Pool: storetest.Traced(t, database.Pool, recorder, nil)}
+			runInOneTransaction(t, recorded, writer.name, func(ctx context.Context, tx pgx.Tx) error {
+				return store.RunWrite(ctx, tx, queue)
+			})
 			appends := 0
-			for _, statement := range queuedBy(t, queue) {
+			for _, statement := range recorder.Statements() {
 				if strings.Contains(statement.SQL, "insert into graph_tuples") {
 					appends++
 				}
@@ -118,9 +124,6 @@ func TestAnAppendPastOneStatementLandsInTheOrderOfOne(t *testing.T) {
 				t.Fatalf("the append of %d nodes and %d tuples is %d statement(s), want it cut at %d rows", count, count+2, appends, appendCut)
 			}
 			t.Logf("the append of %d nodes and %d tuples is %d statements, cut at %d rows", count, count+2, appends, appendCut)
-			runInOneTransaction(t, database, writer.name, func(ctx context.Context, tx pgx.Tx) error {
-				return store.RunWrite(ctx, tx, queue)
-			})
 
 			rows, err := database.Pool.Query(ctx, `
 				select from_id || ' ' || kind || ' ' || to_id from graph_tuples

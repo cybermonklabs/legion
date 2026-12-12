@@ -217,7 +217,7 @@ func beginCausedPass(t *testing.T, database *store.Store, document parentDocumen
 	if err != nil {
 		t.Fatalf("acquire the pass's connection: %v", err)
 	}
-	tx, err := conn.Begin(ctx)
+	tx, err := store.BeginOn(ctx, conn.Conn(), pgx.TxOptions{})
 	if err != nil {
 		conn.Release()
 		t.Fatalf("begin the pass: %v", err)

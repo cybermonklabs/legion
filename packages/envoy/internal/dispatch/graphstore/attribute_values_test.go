@@ -47,12 +47,14 @@ func TestTheStoreRefusesAStateOrVisibilityOutsideItsValues(t *testing.T) {
 		}
 	}
 	runArms := func(ctx context.Context, tx pgx.Tx, nodes []Node, tuples []Tuple, claims []Claim) error {
-		arms, params, err := WriteArms(1, nodes, tuples, claims)
-		if err != nil {
-			return err
-		}
-		_, err = tx.Exec(ctx, "with "+arms+" select 1", params...)
-		return err
+		return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+			arms, params, err := WriteArms(b, 1, nodes, tuples, claims)
+			if err != nil {
+				return err
+			}
+			b.Queue("", "with "+arms+" select 1", params...)
+			return nil
+		})
 	}
 
 	for index, refused := range []struct {

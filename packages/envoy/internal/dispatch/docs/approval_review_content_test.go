@@ -149,7 +149,7 @@ func TestFillReviewContentHashesFillsOldRowsOnceAsBackfill(t *testing.T) {
 	}
 	// The existing review-sequence constraint trigger is deferred; drain its events
 	// before changing the insert trigger's enabled state in this transaction.
-	if _, err := tx.Exec(ctx, `set constraints all immediate`); err != nil {
+	if _, err := tx.Exec(ctx, `set constraints artifact_reviews_event_seq immediate`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := tx.Exec(ctx, `alter table artifact_reviews enable trigger artifact_reviews_content_sha256_insert`); err != nil {

@@ -442,7 +442,7 @@ func (s *server) sweepClosedIssueAsksTx(ctx context.Context, issueKey string, wi
 		return err
 	}
 	defer tx.Rollback(ctx)
-	documentCtx, ledger := s.deps.Docs.Join(ctx, tx)
+	documentCtx, ledger := s.joinDocuments(ctx, tx, actor)
 	defer ledger.Discard()
 	var closed bool
 	// The issue's owner lock, then its read in a statement of its own (store.LockOwnerAndRead). The

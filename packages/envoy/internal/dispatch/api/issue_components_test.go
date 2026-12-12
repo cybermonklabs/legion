@@ -592,7 +592,7 @@ func TestAComponentsEditThatKeepsItsRowRecomputesNoSubtree(t *testing.T) {
 			_ = tx.Rollback(ctx)
 			t.Fatalf("%s: writeIssueComponents: %v", edit.name, err)
 		}
-		if _, err := tx.Exec(ctx, `set constraints all immediate`); err != nil {
+		if _, err := tx.Exec(ctx, `set constraints issue_components_issue_resolved, issue_components_issue_resolved_moved immediate`); err != nil {
 			_ = tx.Rollback(ctx)
 			t.Fatalf("%s: run the deferred triggers: %v", edit.name, err)
 		}

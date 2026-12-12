@@ -728,7 +728,7 @@ func TestAReviewHashTheBootFillPinnedIsAbsentAtEveryCut(t *testing.T) {
 	write(`insert into artifact_reviews (artifact_id, version, state, actor) values ($1, 1, 'approved', '{"kind":"user","id":"alice"}')`, notes)
 	// The review-sequence constraint trigger is deferred: drain it before the insert trigger is
 	// turned on again in this transaction.
-	write(`set constraints all immediate`)
+	write(`set constraints artifact_reviews_event_seq immediate`)
 	write(`alter table artifact_reviews enable trigger artifact_reviews_content_sha256_insert`)
 	if err := legacy.Commit(ctx); err != nil {
 		t.Fatalf("commit the older build's review: %v", err)

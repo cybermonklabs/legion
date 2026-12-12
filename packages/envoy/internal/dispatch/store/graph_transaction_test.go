@@ -1,0 +1,546 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io/fs"
+	"os"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"testing/fstest"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/internal/pgmigrate"
+)
+
+// TestOnlyTheCommitPathsSealAGraphTransaction is the source census of every graph_tx_seal caller
+// in Go and SQL. It walks packages/envoy and opens no database, so it is one of the module-wide
+// source guards (BUILD.bazel's MODULE_SOURCE_GUARDS) that run with the module's tree; its sibling
+// TestTheCommitPathsSealLastBeforeCommitOrPrepare traces the real driver against a database.
+func TestOnlyTheCommitPathsSealAGraphTransaction(t *testing.T) {
+	t.Parallel()
+	t.Run("Go and SQL callers", func(t *testing.T) {
+		if err := onlyGraphSealCallers(os.DirFS("../../..")); err != nil {
+			t.Fatal(err)
+		}
+		migrations, err := pgmigrate.Load(migrationFiles, "migrations")
+		if err != nil {
+			t.Fatal(err)
+		}
+		historical := graphMigrationHistory(t)
+		for _, migration := range migrations {
+			if migration.Name == graphProtocolFoundationFile || !strings.Contains(strings.ToLower(migration.SQL), "graph_tx_seal") {
+				continue
+			}
+			if refused := pgmigrate.GraphMigrationRefusals(migration, graphProtocolFoundation, false, historical); len(refused) != 0 {
+				t.Errorf("%s: %s", migration.Name, strings.Join(refused, "; "))
+			}
+		}
+		for name, body := range map[string]string{
+			"raw sender":          `package store; func bad(tx any) { tx.Exec(nil, "select graph_tx_seal()") }`,
+			"concatenated sender": `package store; func bad(tx any) { tx.Exec(nil, "select graph_tx_" + "seal()") }`,
+			"statement alias":     `package store; var alias = graphSealStatement`,
+			"seal method alias":   `package store; func bad(t *trackedTx) { alias := t.sealGraphTransaction; _ = alias }`,
+			"commit helper alias": `package store; func bad(t *trackedTx) { alias := t.prepareCommit; _ = alias }`,
+		} {
+			t.Run(name, func(t *testing.T) {
+				fixture := fstest.MapFS{"internal/dispatch/store/new_writer.go": &fstest.MapFile{Data: []byte(body)}}
+				if err := onlyGraphSealCallers(fixture); err == nil || !strings.Contains(err.Error(), "new_writer.go") {
+					t.Fatalf("unapproved seal sender was not refused by name: %v", err)
+				}
+			})
+		}
+		fixture := fstest.MapFS{"new_writer.sql": &fstest.MapFile{Data: []byte("select public.graph_tx_seal();")}}
+		if err := onlyGraphSealCallers(fixture); err == nil || !strings.Contains(err.Error(), "new_writer.sql") {
+			t.Fatalf("unapproved SQL sender was not refused by name: %v", err)
+		}
+		// A tree the walk cannot see, such as a runfiles tree without packages/envoy, holds no
+		// unapproved sender, yet it is no census either.
+		if err := onlyGraphSealCallers(fstest.MapFS{}); err == nil || !strings.Contains(err.Error(), "incomplete tree") {
+			t.Fatalf("an empty tree was not refused as incomplete: %v", err)
+		}
+	})
+}
+
+// TestTheCommitPathsSealLastBeforeCommitOrPrepare traces the real driver: the seal follows every
+// BeforeCommit statement and the commit path's read of the deferred constraint groups, which finds
+// none here and so sends no flush, and comes immediately before COMMIT or PREPARE; a rollback, a
+// failed BeforeCommit and a transaction with no graph open send no group read, no flush and no seal.
+func TestTheCommitPathsSealLastBeforeCommitOrPrepare(t *testing.T) {
+	t.Parallel()
+	for _, operation := range []string{"commit", "begin func", "prepare", "rollback", "failed BeforeCommit", "ordinary batch"} {
+		t.Run(operation, func(t *testing.T) {
+			trace := new(graphCommitTrace)
+			db := openTestStoreWithPool(t, func(config *pgxpool.Config) { config.ConnConfig.Tracer = trace })
+			ctx := context.Background()
+			stepError := errors.New("BeforeCommit refused")
+			ctx = WithBeforeCommit(ctx, func(ctx context.Context, tx pgx.Tx) error {
+				if _, err := tx.Exec(ctx, "select 'before commit'"); err != nil {
+					return err
+				}
+				if operation == "failed BeforeCommit" {
+					return stepError
+				}
+				return nil
+			})
+			write := func(tx pgx.Tx) error {
+				if operation != "ordinary batch" {
+					if err := EnableGraphTransaction(tx, ServiceGraphWriter("commit-path-test")); err != nil {
+						return err
+					}
+				}
+				return sendGraphBatch(ctx, tx, "commit-path")
+			}
+			if operation == "begin func" {
+				if err := pgx.BeginFunc(ctx, db.Pool, write); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				tx, err := db.Pool.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer tx.Rollback(ctx)
+				if err := write(tx); err != nil {
+					t.Fatal(err)
+				}
+				switch operation {
+				case "rollback":
+					if err := tx.Rollback(ctx); err != nil {
+						t.Fatal(err)
+					}
+				case "prepare":
+					gid := fmt.Sprintf("graph-commit-test-%d-%d", os.Getpid(), tx.Conn().PgConn().PID())
+					err := PrepareTransaction(ctx, tx, gid)
+					if err == nil {
+						if _, err := db.Pool.Exec(ctx, "rollback prepared "+QuoteLiteral(gid)); err != nil {
+							t.Fatal(err)
+						}
+					} else {
+						// A server with prepared transactions disabled still runs the real seal and
+						// PREPARE in order. It refuses PREPARE itself, not the graph close.
+						var pgErr *pgconn.PgError
+						if !errors.As(err, &pgErr) || pgErr.Code != "55000" {
+							t.Fatalf("prepare = %v; want success or PostgreSQL's disabled-prepare refusal", err)
+						}
+					}
+				case "failed BeforeCommit":
+					if err := tx.Commit(ctx); err != stepError {
+						t.Fatalf("commit = %v; want original BeforeCommit error", err)
+					}
+				default:
+					if err := tx.Commit(ctx); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			statements := trace.statements()
+			var seals []int
+			for index, statement := range statements {
+				if isGraphSeal(statement) {
+					seals = append(seals, index)
+				}
+			}
+			if operation == "rollback" || operation == "failed BeforeCommit" || operation == "ordinary batch" {
+				for _, statement := range statements {
+					if isGraphSeal(statement) || statement == graphDeferredGroupsStatement || isFlush(statement) {
+						t.Fatalf("%s sent a seal, a group read or a flush: %v", operation, statements)
+					}
+				}
+				return
+			}
+			if len(seals) != 1 {
+				t.Fatalf("%s sent %d seals: %v", operation, len(seals), statements)
+			}
+			at := seals[0]
+			if at < 2 || at+1 >= len(statements) || statements[at-2] != "select 'before commit'" || statements[at-1] != graphDeferredGroupsStatement || (statements[at+1] != "commit" && !strings.HasPrefix(statements[at+1], "prepare transaction ")) {
+				t.Fatalf("seal was not immediately after BeforeCommit and the group read, and before COMMIT/PREPARE: %v", statements)
+			}
+		})
+	}
+}
+
+// Raw seal calls below are protocol fault fixtures, not another production sender, and the c-order
+// driver's one entry reads the seal's text in a statement trace and sends none. Keeping the
+// function names as well as the paths means a new fixture is an explicit census change. A
+// top-level migration-text constant, such as a fixture's closing seal and close firing, is listed
+// under "", the name the walk gives a declaration that is not a function.
+var rawGraphSealFixtures = map[string][]string{
+	"internal/dispatch/graphstore/transaction_schema_test.go": {
+		"TestTheProtocolOpenLocksAndRecordsItsCompletePlan", "TestTheProtocolRefusesAnIncompleteOrSealedPlan",
+		"TestTheInertCloseRefusesEveryEarlyFiring", "TestDeclaredHeadsLockPresentAndAbsentRowsAtTheirSortedPlace", "TestGatesAreCreatedAndTakenInByteOrder",
+	},
+	"internal/dispatch/graphstore/transaction_plan_test.go":              {"TestABatchAfterTheSealIsRefused"},
+	"internal/dispatch/store/graph_migration_refusal_test.go":            {"TestANotedAppendRecordsOnlyItsOwnTupleSequences"},
+	"internal/dispatch/store/graph_migration_accounting_helpers_test.go": {""},
+	"internal/pgmigrate/graph_accounting_test.go":                        {""},
+	"internal/pgmigrate/graph_protocol_test.go": {
+		"TestTheGraphReaderReadsAProtocolCallWithItsBounds", "TestProtocolBoundsArePerArgumentAndPerTable",
+		"TestTheGraphReaderRefusesEveryOperationAboveItsBound", "TestAnUnlistedFileBelowTheFoundationIsReadForEveryWrite",
+		"TestTheGraphReaderDecodesEachStatementsDynamicQueryInBothVersionModes", "TestTheGraphReaderReadsEveryConflictInsertCandidateInBothVersionModes",
+	},
+	"cmd/dispatch/graph_transaction_order_test.go": {"isGraphSealStatement"},
+}
+
+// onlyGraphSealCallers refuses each Go or SQL source of source that names the seal outside the
+// commit path and its named fixtures, and refuses a walk that never met the seal's one Go
+// definition, its one Go sender and its one SQL definition: a tree missing them is no census.
+func onlyGraphSealCallers(source fs.FS) error {
+	definitions, senders, sqlDefinitions := 0, 0, 0
+	err := fs.WalkDir(source, ".", func(path string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if entry.IsDir() {
+			if entry.Name() == "node_modules" || entry.Name() == "vendor" || (path != "." && strings.HasPrefix(entry.Name(), ".")) {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(path, ".go") && !strings.HasSuffix(path, ".sql") {
+			return nil
+		}
+		text, err := fs.ReadFile(source, path)
+		if err != nil {
+			return err
+		}
+		if strings.HasSuffix(path, ".sql") {
+			if !strings.Contains(strings.ToLower(string(text)), "graph_tx_seal") {
+				return nil
+			}
+			migration := strings.HasPrefix(path, "internal/dispatch/store/migrations/") && strings.HasSuffix(path, ".up.sql")
+			if path == "internal/dispatch/store/migrations/"+graphProtocolFoundationFile {
+				sqlDefinitions++
+			}
+			definitionDown := path == "internal/dispatch/store/migrations/20261210183000_graph_transaction_protocol.down.sql" && !strings.Contains(strings.ToLower(string(text)), "select ")
+			if migration || definitionDown || strings.HasPrefix(path, "internal/dispatch/store/testdata/graph_migration/") || strings.HasPrefix(path, "internal/dispatch/store/testdata/graph_migration_census/") {
+				return nil // Shipped up migrations are parsed by the caller; testdata holds its fault fixtures.
+			}
+			return fmt.Errorf("%s names a graph seal outside a migration", path)
+		}
+		if path == "internal/dispatch/store/graph_transaction_test.go" {
+			return nil
+		}
+		file, err := parser.ParseFile(token.NewFileSet(), path, text, 0)
+		if err != nil {
+			return err
+		}
+		for _, declaration := range file.Decls {
+			function := ""
+			if fn, ok := declaration.(*ast.FuncDecl); ok {
+				function = fn.Name.Name
+			}
+			var refused error
+			ast.Inspect(declaration, func(node ast.Node) bool {
+				if node == nil || refused != nil {
+					return false
+				}
+				if expression, ok := node.(ast.Expr); ok {
+					if value, known := migrationSourceString(expression); known && strings.Contains(strings.ToLower(value), "graph_tx_seal") {
+						definition := path == "internal/dispatch/store/graph_transaction.go" && function == "" && value == graphSealStatement
+						fixture := slices.Contains(rawGraphSealFixtures[path], function)
+						classifier := (path == "internal/pgmigrate/graph_protocol.go" || path == "internal/pgmigrate/graph_migrations.go" || path == "internal/pgmigrate/bounded_writes.go") && !strings.Contains(strings.ToLower(value), "select ")
+						// The catalog test names a signature as data, not an execution.
+						catalog := path == "internal/dispatch/graphstore/transaction_schema_test.go" && function == "TestGraphSideObjectsHaveTheRequiredCatalogSemantics" && value == "public.graph_tx_seal()"
+						if definition {
+							definitions++
+						}
+						if !definition && !fixture && !classifier && !catalog {
+							refused = fmt.Errorf("%s#%s names a graph seal outside the commit path or its named fault fixture", path, function)
+						}
+					}
+				}
+				if identifier, ok := node.(*ast.Ident); ok && identifier.Name == "graphSealStatement" {
+					if path == "internal/dispatch/store/pool.go" && function == "sealGraphTransaction" {
+						senders++
+					}
+					if !((path == "internal/dispatch/store/graph_transaction.go" && function == "") || (path == "internal/dispatch/store/pool.go" && function == "sealGraphTransaction")) {
+						refused = fmt.Errorf("%s#%s aliases or sends the seal statement outside trackedTx.sealGraphTransaction", path, function)
+					}
+				}
+				if selector, ok := node.(*ast.SelectorExpr); ok && strings.HasPrefix(path, "internal/dispatch/store/") && !strings.HasSuffix(path, "_test.go") {
+					switch selector.Sel.Name {
+					case "sealGraphTransaction":
+						if path != "internal/dispatch/store/pool.go" || function != "prepareCommit" {
+							refused = fmt.Errorf("%s#%s calls or aliases trackedTx.sealGraphTransaction outside the commit path", path, function)
+						}
+					case "prepareCommit":
+						if !((path == "internal/dispatch/store/pool.go" && function == "Commit") || (path == "internal/dispatch/store/graph_transaction.go" && function == "PrepareTransaction")) {
+							refused = fmt.Errorf("%s#%s calls or aliases prepareCommit outside COMMIT/PREPARE", path, function)
+						}
+					}
+				}
+				return true
+			})
+			if refused != nil {
+				return refused
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if definitions != 1 || senders != 1 || sqlDefinitions != 1 {
+		return fmt.Errorf("the seal census read an incomplete tree: %d Go definitions, %d Go senders and %d SQL definitions of the seal; want one of each", definitions, senders, sqlDefinitions)
+	}
+	return nil
+}
+
+type graphCommitTrace struct {
+	mu      sync.Mutex
+	queries []string
+}
+
+func (t *graphCommitTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	t.mu.Lock()
+	t.queries = append(t.queries, data.SQL)
+	t.mu.Unlock()
+	return ctx
+}
+
+func (*graphCommitTrace) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (t *graphCommitTrace) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	t.mu.Lock()
+	for _, query := range data.Batch.QueuedQueries {
+		t.queries = append(t.queries, query.SQL)
+	}
+	t.mu.Unlock()
+	return ctx
+}
+
+func (*graphCommitTrace) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+func (*graphCommitTrace) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData)     {}
+
+func (t *graphCommitTrace) statements() []string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return slices.Clone(t.queries)
+}
+
+// isGraphSeal reports whether statement is the seal the commit path sends: the one test file the
+// census lets name it, so graph_commit_flush_test.go reads a trace's seal through it.
+func isGraphSeal(statement string) bool { return statement == graphSealStatement }
+
+// The blanket-refusal mutant differs only in putting the savepoint refusal before the enabled
+// check. The same boundary assertion must reject it, not merely accept the corrected prefix.
+func TestTheLegacySavepointBoundaryRejectsABlanketRefusal(t *testing.T) {
+	t.Parallel()
+	check := func(prefix func(pgx.Tx, graphRegistration) (*pgx.QueuedQuery, error)) error {
+		top := new(trackedTx)
+		nested := &savepointTx{top: top}
+		query, err := prefix(nested, graphRegistration{nodes: []GraphNode{{Kind: "person", ID: "legacy"}}})
+		if err != nil {
+			return err
+		}
+		if query != nil {
+			return errors.New("a non-enabled savepoint opened a graph identity")
+		}
+		return nil
+	}
+	if err := check(graphPrefix); err != nil {
+		t.Fatalf("legacy savepoint boundary: %v", err)
+	}
+	blanketRefusal := func(tx pgx.Tx, registration graphRegistration) (*pgx.QueuedQuery, error) {
+		if _, place := graphPlaceOf(tx); place == graphSavepoint && registration.registered() {
+			return nil, ErrGraphWriteInSavepoint
+		}
+		return graphPrefix(tx, registration)
+	}
+	if err := check(blanketRefusal); !errors.Is(err, ErrGraphWriteInSavepoint) {
+		t.Fatalf("blanket savepoint refusal escaped the boundary assertion: %v", err)
+	}
+}
+
+func TestLazyGraphLocksKeepTheirRefusalOrderAndEmptyCall(t *testing.T) {
+	t.Parallel()
+	state := graphState{
+		documents: map[string]bool{"d": true},
+		nodes:     []GraphNode{{Kind: "person", ID: "held"}},
+		lazy:      map[GraphNode]struct{}{{Kind: "block", ID: "d#held"}: {}},
+	}
+	registration := graphRegistration{nodes: []GraphNode{
+		{Kind: "person", ID: "held"}, {Kind: "session", ID: "z"},
+		{Kind: "block", ID: "wrong#z"}, {Kind: "block", ID: "wrong#a"},
+		{Kind: "block", ID: "d#held"}, {Kind: "block", ID: "wrong#a"},
+	}}
+	_, err := state.lock(registration)
+	var refusal *GraphPlanError
+	if !errors.As(err, &refusal) || refusal.Kind != "block" || refusal.ID != "wrong#a" ||
+		refusal.Error() != `store: a later batch writes node block/wrong#a, which its graph transaction neither declared nor holds the document of exclusively` {
+		t.Fatalf("lazy refusal = %v; want the first unheld inadmissible node in byte order", err)
+	}
+	query, err := state.lock(graphRegistration{nodes: []GraphNode{{Kind: "person", ID: "held"}, {Kind: "block", ID: "d#held"}}})
+	if err != nil || query == nil || query.SQL != graphLockStatement {
+		t.Fatalf("held-only batch lost its real empty lazy-lock call: query=%v error=%v", query, err)
+	}
+	for _, argument := range query.Arguments {
+		array, ok := argument.([]string)
+		if !ok || array == nil || len(array) != 0 {
+			t.Fatalf("held-only lazy lock argument = %#v; want a non-nil empty array", argument)
+		}
+	}
+}
+
+func TestTransactionInstrumentationRefusesAnythingButAFreshPoolTransaction(t *testing.T) {
+	t.Parallel()
+	db := openTestStore(t)
+	ctx := context.Background()
+	for _, before := range []string{"savepoint", "foreign", "nil", "cut", "enabled", "exec", "query", "query row", "batch", "copy", "prepare", "large objects", "connection", "commit", "rollback"} {
+		t.Run(before, func(t *testing.T) {
+			tx, err := db.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(ctx)
+			candidate := tx
+			switch before {
+			case "savepoint":
+				candidate, err = tx.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer candidate.Rollback(ctx)
+			case "foreign":
+				candidate = tx.(*trackedTx).Tx
+			case "nil":
+				candidate = nil
+			case "cut":
+				candidate = &cutTx{Tx: tx}
+			case "enabled":
+				err = EnableGraphTransaction(tx, ServiceGraphWriter("instrument-refusal"))
+			case "exec":
+				_, err = tx.Exec(ctx, "select 1")
+			case "query":
+				var rows pgx.Rows
+				rows, err = tx.Query(ctx, "select 1")
+				if err == nil {
+					rows.Close()
+				}
+			case "query row":
+				var one int
+				err = tx.QueryRow(ctx, "select 1").Scan(&one)
+			case "batch":
+				var batch pgx.Batch
+				batch.Queue("select 1")
+				err = tx.SendBatch(ctx, &batch).Close()
+			case "copy":
+				_, err = tx.CopyFrom(ctx, pgx.Identifier{"graph_document_gates"}, []string{"document_id"}, pgx.CopyFromRows([][]any{{"instrument-refusal"}}))
+			case "prepare":
+				_, err = tx.Prepare(ctx, "instrument_refusal", "select 1")
+			case "large objects":
+				_ = tx.LargeObjects()
+			case "connection":
+				_ = tx.Conn()
+			case "commit":
+				err = tx.Commit(ctx)
+			case "rollback":
+				err = tx.Rollback(ctx)
+			}
+			if err != nil {
+				t.Fatalf("prepare the %s control: %v", before, err)
+			}
+			called := false
+			err = InstrumentTransactionForTest(candidate, func(driver pgx.Tx) pgx.Tx {
+				called = true
+				return driver
+			})
+			if !errors.Is(err, ErrNotInstrumentableForTest) || called {
+				t.Fatalf("%s instrumentation = %v (wrapper called %t); want the named refusal without calling it", before, err, called)
+			}
+		})
+	}
+}
+
+type instrumentedCommitTx struct {
+	pgx.Tx
+	atCommit func() error
+	seen     *graphCommitTrace
+}
+
+func (t instrumentedCommitTx) Commit(ctx context.Context) error {
+	if err := t.atCommit(); err != nil {
+		return err
+	}
+	t.seen.TraceQueryStart(ctx, nil, pgx.TraceQueryStartData{SQL: "commit"})
+	return t.Tx.Commit(ctx)
+}
+
+func (t instrumentedCommitTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	t.seen.TraceQueryStart(ctx, nil, pgx.TraceQueryStartData{SQL: sql, Args: args})
+	return t.Tx.Exec(ctx, sql, args...)
+}
+
+func (t instrumentedCommitTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	t.seen.TraceBatchStart(ctx, nil, pgx.TraceBatchStartData{Batch: batch})
+	return t.Tx.SendBatch(ctx, batch)
+}
+
+func TestTransactionInstrumentationRetainsTheTrackedGraphCommitPath(t *testing.T) {
+	t.Parallel()
+	trace := new(graphCommitTrace)
+	db := openTestStoreWithPool(t, func(config *pgxpool.Config) { config.ConnConfig.Tracer = trace })
+	beforeCommit := false
+	ctx := WithBeforeCommit(context.Background(), func(ctx context.Context, tx pgx.Tx) error {
+		beforeCommit = true
+		_, err := tx.Exec(ctx, "select 'instrumented before commit'")
+		return err
+	})
+	tx, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	top := tx.(*trackedTx)
+	committed := false
+	seen := new(graphCommitTrace)
+	if err := InstrumentTransactionForTest(tx, func(driver pgx.Tx) pgx.Tx {
+		return instrumentedCommitTx{Tx: driver, seen: seen, atCommit: func() error {
+			queries := seen.statements()
+			if !beforeCommit || !top.graph.sealed || len(queries) == 0 || queries[len(queries)-1] != graphSealStatement {
+				return fmt.Errorf("driver COMMIT reached without BeforeCommit and the last-statement seal: %v", queries)
+			}
+			committed = true
+			return nil
+		}}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnableGraphTransaction(tx, ServiceGraphWriter("instrumented-commit")); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := sendGraphBatch(ctx, tx, "instrumented"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !committed || tx.(*trackedTx) != top {
+		t.Fatal("instrumentation replaced the pool transaction or did not delegate its commit")
+	}
+	var identities int
+	if err := db.Pool.QueryRow(context.Background(), `select count(*) from graph_transactions where service='instrumented-commit'`).Scan(&identities); err != nil || identities != 1 {
+		t.Fatalf("instrumented commit stored %d graph identities, %v; want one", identities, err)
+	}
+	queries := trace.statements()
+	for _, statement := range []string{graphOpenStatement, graphLockStatement, graphSealStatement, "commit"} {
+		if !slices.Contains(queries, statement) {
+			t.Fatalf("the real driver did not see %q: %v", statement, queries)
+		}
+		if !slices.Contains(seen.statements(), statement) {
+			t.Fatalf("the instrument did not see %q: %v", statement, seen.statements())
+		}
+	}
+}
