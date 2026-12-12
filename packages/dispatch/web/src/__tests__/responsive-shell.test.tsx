@@ -645,7 +645,7 @@ for (const toggles of [2, 1]) {
       let stopScrolls = () => {};
       try {
         await screen.findByText("Loading issue…");
-        expect(reads, "the issue read was not held").toBeGreaterThan(0);
+        await waitFor(() => expect(reads, "the issue read was not held").toBeGreaterThan(0));
         expect(screen.queryByTestId("issue-column")).toBeNull();
         stopScrolls = watchScrolls((scroll) => scrolls.push(scroll));
         for (let press = 0; press < toggles; press += 1) {
