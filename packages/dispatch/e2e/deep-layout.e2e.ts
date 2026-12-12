@@ -40,8 +40,9 @@
  *  The ask row stores four documents as versions, each the corpus's open ask (`ask`): at the top
  *  level, in the deepest item of the first 8 and of all 33 levels of `list-nested-33-deep`, and
  *  inside 60 nested quotes. Each must pass step 0, and its question paragraph must have twenty
- *  zeros of room. The review margin draws the open ask's card on the base's page too, so step 1
- *  holds the head to no breach the base's page does not also show, by its kind and its locator.
+ *  zeros of room. Step 1 permits only an unchanged clipped ask card inside `#review-margin` that
+ *  the base also shows; the editor's page-scroll and every other breach always fail. Taking out
+ *  the nesting gates on the 33-deep list must make step 1 report the editor's page-scroll.
  *  At the top level and in the 8-deep list, where the box that holds the ask's frame has room for
  *  the frame's borders, its padding and twenty characters, the frame keeps the base's geometry: its
  *  content starts where the base's does and its question is as wide. In the 33-deep list and the
@@ -802,12 +803,26 @@ function leftOnlyGateProblems(gated: AskReading): string[] {
   ];
 }
 
-/** `head` with only the breaches whose kind and locator no breach of `base` shares. */
+/** The review margin's ask card has a pre-existing clip, repaired separately. Only that same
+ *  card clipped by that same margin, with unchanged geometry, is outside this row's verdict. */
 function breachesBeyond(head: LayoutReading, base: LayoutReading): LayoutReading {
-  const known = new Set(base.breaches.map(({ kind, locator }) => `${kind} ${locator}`));
+  const knownClips = base.breaches.filter(
+    ({ kind, locator, detail }) =>
+      kind === "clipped" &&
+      /^\[data-testid="ask-[a-f0-9-]+"\]$/.test(locator) &&
+      detail.includes("aside#review-margin")
+  );
   return {
     ...head,
-    breaches: head.breaches.filter(({ kind, locator }) => !known.has(`${kind} ${locator}`)),
+    breaches: head.breaches.filter(
+      (breach) =>
+        !knownClips.some(
+          (known) =>
+            breach.kind === known.kind &&
+            breach.locator === known.locator &&
+            breach.detail === known.detail
+        )
+    ),
   };
 }
 
@@ -893,6 +908,31 @@ async function checkAsk(
           "the frame's geometry",
           head === undefined ? ["no reading of the head's ask"] : frameChanges(head, baseAsk)
         );
+      }
+      if (ask.questionLevel === 34) {
+        const ungated = await deadlineStep(
+          record.steps,
+          "step 1 with nesting gates removed",
+          DEADLINES.layout,
+          () => readBase(browser, { kind: "gates-removed" }, page, ask.seeded, ask.expected)
+        );
+        if (ungated.ok) {
+          fail("the removed nesting gates", ungated.value.problems);
+          const reported = breachesBeyond(ungated.value.layout, baseLayout);
+          record.readings.withoutNestingGates = breachLines(reported);
+          if (
+            !reported.breaches.some(
+              ({ kind, locator }) =>
+                kind === "page-scroll" && locator === '[aria-label="Document editor"]'
+            )
+          ) {
+            fail("step 1 control", [
+              "removing the nesting gates did not report the editor's page-scroll",
+            ]);
+          }
+        } else {
+          fail("step 1 control", [ungated.error]);
+        }
       }
     } else {
       fail("the base", [baseReading.error]);
