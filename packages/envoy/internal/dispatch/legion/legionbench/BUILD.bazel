@@ -24,7 +24,11 @@ go_library(
 
 go_test(
     name = "legionbench_test",
-    srcs = ["load_test.go"],
+    srcs = [
+        "change_lock_holds_farm_test.go",
+        "facts_read_farm_test.go",
+        "load_test.go",
+    ],
     data = [
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
     ],
@@ -33,8 +37,14 @@ go_test(
     # input of the test's action holds that server's state, so no pass of it is reused.
     tags = ["external"],  # keep
     deps = [
+        "//packages/envoy/internal/dispatch/delivery",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/legionfacts",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/explaintest",
+        "//packages/envoy/internal/testcleanup",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )

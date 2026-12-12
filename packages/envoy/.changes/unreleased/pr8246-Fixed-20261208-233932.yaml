@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Core and confirmed NATS requests return an already-queued responder message after an in-place reconnect instead of reporting the request lost.
+time: 2026-12-08T23:39:32Z
+custom:
+    Issue: pr8246
