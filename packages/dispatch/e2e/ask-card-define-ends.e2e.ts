@@ -17,7 +17,8 @@ const cases: readonly (readonly [DefineCase, string])[] = [
 ];
 
 for (const [letter, fault] of cases) {
-  // SLOW(>=2s): real 20/40/45/200-second faults and 30 seconds of sends watched after the answer.
+  // SLOW(>=2s): a real stack's seed and trigger, and in (e) and (h) the server's own bound on a
+  // Define (30 s, DISPATCH_TEST_DEFINE_BOUND in e2e/run-server.sh), which no page clock moves.
   test(`Define ends (${letter}): ${fault}`, async ({ browser }, testInfo) => {
     test.setTimeout(DEFINE_ROW_TIMEOUT_MS);
     await checkDefineEnds(browser, testInfo, letter);

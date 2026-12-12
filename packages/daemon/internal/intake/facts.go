@@ -1140,7 +1140,7 @@ func (ControllerTick) namedIssue() (string, bool) { return "", false }
 // EntrySweep is the daemon's periodic convergence of the phase entries, applied as a synthetic
 // fact every entrySweepInterval by the workflow runtime's own ticker (internal/daemon's
 // tickEntrySweep) and never decoded from an event. Admission sends each role that is behind
-// the entry its phases row names that entry's work (admit.Admission.convergeEntries).
+// the entry its phases row names that entry's work (admit.operation.convergeEntries).
 // Workflow also ends a deferred technical review's wait after its deadline.
 //
 // It carries nothing, because the difference it closes is one the record already holds and the
@@ -1225,7 +1225,7 @@ func (SignalDeadline) namedIssue() (string, bool) { return "", false }
 // made it, in a pause's actor shape, why and when. The routes leave Change.Project empty: admission
 // writes its own project there. Admission is its one handler: it appends the change
 // (store.RecordP0BoundChangeTx) and then runs the admission pass whatever it wrote, in the same
-// transaction, so the bound is in force from that pass on (admit.Admission.applyFact). The workflow
+// transaction, so the bound is in force from that pass on (admit.operation.applyFact). The workflow
 // engine and the blockers mirror do nothing for it.
 type P0BoundChanged struct {
 	Change store.P0BoundChange

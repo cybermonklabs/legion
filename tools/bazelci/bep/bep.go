@@ -5,10 +5,10 @@
 //
 // The reader follows the messages of Bazel 8.9.0's build_event_stream.proto
 // (https://github.com/bazelbuild/bazel/blob/8.9.0/src/main/java/com/google/devtools/build/lib/buildeventstream/proto/build_event_stream.proto)
-// in their proto3 JSON form. It keeps BuildStarted, TargetConfigured, TargetCompleted (or its
-// Aborted payload), each TestResult whole (its full BuildEventId.TestResultId and every
-// testActionOutput reference), TestSummary and BuildFinished, each with the ordinal of its event:
-// the event's line in the stream, from 0.
+// in their proto3 JSON form. It keeps BuildStarted, UnstructuredCommandLine, TargetConfigured,
+// TargetCompleted (or its Aborted payload), each TestResult whole (its full
+// BuildEventId.TestResultId and every testActionOutput reference), TestSummary and
+// BuildFinished, each with the ordinal of its event: the event's line in the stream, from 0.
 package bep
 
 import (
@@ -28,8 +28,16 @@ import (
 // Stream is what a build-event stream holds.
 type Stream struct {
 	// Events is the count of events read.
-	Events        int
-	Started       *Started
+	Events  int
+	Started *Started
+	// CommandLine is UnstructuredCommandLine: Bazel's raw argument list, as its server received
+	// it from the client, in order. Its Args are not the flags that took effect: a flag from an rc
+	// file appears only inside a --default_override=<n>:<command>=<flag> value, and for a
+	// single-valued flag a later occurrence overrides an earlier one. StructuredCommandLine
+	// "canonical", which BuildStarted announces in the same stream, records the flags that took
+	// effect; this reader does not keep it. The reader does not interpret Args. Nil means the
+	// stream holds no such event.
+	CommandLine   *CommandLine
 	Configured    []Configured
 	Completed     []Completed
 	TestResults   []TestResult
@@ -53,6 +61,12 @@ type Started struct {
 	UUID             string
 	Command          string
 	BuildToolVersion string
+}
+
+// CommandLine is UnstructuredCommandLine.
+type CommandLine struct {
+	Event int
+	Args  []string
 }
 
 // Configured is TargetConfigured.
@@ -277,8 +291,9 @@ func (c *configurationJSON) id() string {
 }
 
 type eventIDJSON struct {
-	Started          *struct{} `json:"started"`
-	TargetConfigured *struct {
+	Started                 *struct{} `json:"started"`
+	UnstructuredCommandLine *struct{} `json:"unstructuredCommandLine"`
+	TargetConfigured        *struct {
 		Label  string `json:"label"`
 		Aspect string `json:"aspect"`
 	} `json:"targetConfigured"`
@@ -310,6 +325,9 @@ type eventJSON struct {
 		Command          string `json:"command"`
 		BuildToolVersion string `json:"buildToolVersion"`
 	} `json:"started"`
+	UnstructuredCommandLine *struct {
+		Args []string `json:"args"`
+	} `json:"unstructuredCommandLine"`
 	Configured *struct {
 		TargetKind string   `json:"targetKind"`
 		TestSize   string   `json:"testSize"`
@@ -444,6 +462,14 @@ func (s *Stream) event(line []byte) error {
 			return fmt.Errorf("a second BuildStarted, after event %d", s.Started.Event)
 		}
 		s.Started = &Started{Event: n, UUID: e.Started.UUID, Command: e.Started.Command, BuildToolVersion: e.Started.BuildToolVersion}
+	case id.UnstructuredCommandLine != nil:
+		if e.UnstructuredCommandLine == nil {
+			return errors.New("an UnstructuredCommandLine id with no unstructuredCommandLine payload")
+		}
+		if s.CommandLine != nil {
+			return fmt.Errorf("a second UnstructuredCommandLine, after event %d", s.CommandLine.Event)
+		}
+		s.CommandLine = &CommandLine{Event: n, Args: e.UnstructuredCommandLine.Args}
 	case id.TargetConfigured != nil:
 		c := Configured{Event: n, Label: id.TargetConfigured.Label, Aspect: id.TargetConfigured.Aspect}
 		if e.Configured != nil {
