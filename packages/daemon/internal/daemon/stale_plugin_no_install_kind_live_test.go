@@ -743,14 +743,30 @@ func (m noInstallModel) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 }
 
 // noInstallGitHub is GitHub's REST root as the daemon reads it for this run: the proof's public
-// repository, at its default branch, and a 404 for everything else, as repositoriesGitHub answers
-// with the default branch the repository really has.
+// repository, with the default branch it really has, master; the read of master
+// (/git/ref/heads/master) with repositoriesGitHubHead; the tree of that commit
+// (/git/trees/<repositoriesGitHubHead>) as an empty tree; and every other request with 404, as
+// repositoriesGitHub answers. Each launch reads the default branch's commit and then the
+// repository's role file at that commit (repositoryRoles.fetch), and a 404 for that file is no
+// file; a controller's launch also reads the commit's tree for the repository's skills, of which
+// the empty tree holds none.
 func noInstallGitHub(t *testing.T) string {
 	t.Helper()
+	repository := "/repos/" + burstableLiveRepository.String()
 	return githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
-		if req.Method == http.MethodGet && strings.EqualFold(req.URL.Path, "/repos/"+burstableLiveRepository.String()) {
-			_, _ = io.WriteString(w, `{"full_name":"`+burstableLiveRepository.String()+`","default_branch":"master"}`)
-			return
+		path := req.URL.Path
+		if req.Method == http.MethodGet && len(path) >= len(repository) && strings.EqualFold(path[:len(repository)], repository) {
+			switch path[len(repository):] {
+			case "":
+				_, _ = io.WriteString(w, `{"full_name":"`+burstableLiveRepository.String()+`","default_branch":"master"}`)
+				return
+			case "/git/ref/heads/master":
+				_, _ = io.WriteString(w, `{"ref":"refs/heads/master","object":{"sha":"`+repositoriesGitHubHead+`","type":"commit"}}`)
+				return
+			case "/git/trees/" + repositoriesGitHubHead:
+				_, _ = io.WriteString(w, `{"sha":"`+repositoriesGitHubHead+`","tree":[],"truncated":false}`)
+				return
+			}
 		}
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = io.WriteString(w, `{"message":"Not Found"}`)
