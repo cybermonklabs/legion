@@ -10,13 +10,15 @@ import "testing"
 // It type-checks internal/session, internal/store and cmd/listener from the checkout's source
 // (testcheckout), with every package they import read from its export data (go list -export), as
 // TestCopyLockComesBeforeEveryPendingRowAndEvent reads the Dispatch server. A write is a call of
-// bus.KeyValue's Put, PutString, Create, Update, Delete, Purge, DeleteAtRead or DeleteAt, of
-// kvchunk.Write, Delete or Collect, or of nats.go's key-value Put, PutString, Create, Update,
-// Delete or Purge. Its bucket is decided by the handle it writes through, traced back through the
-// variables, parameters and accessors that carry it to the field that holds it
-// (writerHandleFields); a write through a handle that field table does not hold fails. Each
-// function of internal/session and internal/store is walked with its function literals, and a
-// call into another follows the handle it passes.
+// bus.KeyValue's Put, PutString, Create, Update, Delete, Purge, DeleteAtRead, DeleteAt,
+// CreateWithin, UpdateWithin, PutWithin or DeleteWithin, of kvchunk.Write, Delete or Collect, or
+// of nats.go's key-value Put, PutString, Create, Update, Delete or Purge. Its bucket is decided by
+// the handle it writes through, traced back through the variables, parameters and accessors that
+// carry it to the field that holds it (writerHandleFields); a copy of a handle that counts its
+// sends (bus.KeyValue.CountingSends) is that handle, and a write through the handle parameter of a
+// kvchunk.Write head is that Write call's own. A write through a handle that field table does not
+// hold fails. Each function of internal/session and internal/store is walked with its function
+// literals, and a call into another follows the handle it passes.
 //
 // It fails for a function that reaches a write of the three buckets other than through a member
 // when no member reaches it, and for an exported one that does so at all; for a production call of

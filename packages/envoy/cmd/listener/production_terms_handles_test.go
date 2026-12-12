@@ -52,6 +52,8 @@ func receiverTypeIs(fn *types.Func, path, name string) bool {
 }
 
 // writeHandle is the handle a call writes a bucket through, and whether the call is such a write.
+// bus.KeyValue's writes include the forms that send under a context (CreateWithin, UpdateWithin,
+// PutWithin, DeleteWithin).
 func (p *writerProgram) writeHandle(call *ast.CallExpr) (ast.Expr, bool) {
 	fn, recv := p.callee(call)
 	if fn == nil || fn.Pkg() == nil {
@@ -60,7 +62,8 @@ func (p *writerProgram) writeHandle(call *ast.CallExpr) (ast.Expr, bool) {
 	switch fn.Pkg().Path() {
 	case writerBusPackage:
 		switch fn.Name() {
-		case "Put", "PutString", "Create", "Update", "Delete", "Purge", "DeleteAtRead", "DeleteAt":
+		case "Put", "PutString", "Create", "Update", "Delete", "Purge", "DeleteAtRead", "DeleteAt",
+			"CreateWithin", "UpdateWithin", "PutWithin", "DeleteWithin":
 			return recv, receiverTypeIs(fn, writerBusPackage, "KeyValue")
 		}
 	case writerKVChunkPackage:
@@ -88,7 +91,10 @@ type handleOrigin struct {
 }
 
 // resolveHandle is where expr, a handle or the watcher that holds one in in's body, comes from:
-// result index of it where it answers several.
+// result index of it where it answers several. A handle's copy that counts its sends
+// (bus.KeyValue.CountingSends) is of the handle's bucket. The handle parameter of a kvchunk.Write
+// head is the handle that Write call was handed, whose write the walk reads at the call, so it
+// comes from nowhere of its own.
 func (p *writerProgram) resolveHandle(expr ast.Expr, in *writerFunction, index int, seen map[ast.Expr]bool) []handleOrigin {
 	expr = ast.Unparen(expr)
 	if seen[expr] {
@@ -119,7 +125,12 @@ func (p *writerProgram) resolveHandle(expr ast.Expr, in *writerFunction, index i
 			}
 			return unknown("a parameter of " + param.in.name + ",")
 		}
-		if p.literalParams[variable] {
+		if lit := p.literalParams[variable]; lit != nil {
+			// A head is a function literal of the type of kvchunk.Write's head, and Write calls it
+			// with the handle Write was handed (writeHandle reads it as call.Args[1]).
+			if types.Identical(p.info.TypeOf(lit), p.chunkHead) {
+				return nil
+			}
 			return unknown("a parameter of a function literal,")
 		}
 		values := p.assigned[variable]
@@ -145,7 +156,7 @@ func (p *writerProgram) resolveHandle(expr ast.Expr, in *writerFunction, index i
 		switch {
 		case fn == nil:
 		case receiverTypeIs(fn, writerKVWatchPackage, "Watcher") && (fn.Name() == "Handle" || fn.Name() == "KV"),
-			receiverTypeIs(fn, writerBusPackage, "KeyValue") && (fn.Name() == "Legacy" || fn.Name() == "WatchHandle"):
+			receiverTypeIs(fn, writerBusPackage, "KeyValue") && (fn.Name() == "Legacy" || fn.Name() == "WatchHandle" || fn.Name() == "CountingSends"):
 			return p.resolveHandle(recv, in, 0, seen)
 		case p.functions[fn] != nil:
 			return p.returnOrigins(p.functions[fn], index, e, in, seen)

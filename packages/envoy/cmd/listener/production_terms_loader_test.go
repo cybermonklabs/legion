@@ -32,10 +32,10 @@ type writerProgram struct {
 	// functions are the three packages' declared functions and methods with a body.
 	functions map[*types.Func]*writerFunction
 	byName    map[string]*writerFunction
-	// params maps each parameter of a declared function to it; literalParams holds the parameters
-	// of function literals.
+	// params maps each parameter of a declared function to it; literalParams maps each parameter
+	// of a function literal to the literal.
 	params        map[*types.Var]writerParam
-	literalParams map[*types.Var]bool
+	literalParams map[*types.Var]*ast.FuncLit
 	// assigned is what each local variable is set to, and fieldSets what each struct field is set
 	// to, in a composite literal or an assignment.
 	assigned  map[*types.Var][]writerValue
@@ -46,6 +46,8 @@ type writerProgram struct {
 	sent       types.Type
 	counters   *types.Named
 	sentSeries *types.Func
+	// chunkHead is the type of kvchunk.Write's head, the write of a record's head it is handed.
+	chunkHead types.Type
 }
 
 // writerFunction is one declared function or method of the three packages.
@@ -203,6 +205,7 @@ func loadWriterProgram() (*writerProgram, error) {
 		}),
 		checked: map[string]*types.Package{},
 		info: &types.Info{
+			Types:      map[ast.Expr]types.TypeAndValue{},
 			Defs:       map[*ast.Ident]types.Object{},
 			Uses:       map[*ast.Ident]types.Object{},
 			Selections: map[*ast.SelectorExpr]*types.Selection{},
@@ -220,6 +223,10 @@ func loadWriterProgram() (*writerProgram, error) {
 	if err != nil {
 		return nil, err
 	}
+	chunkPackage, err := modules.Import(writerKVChunkPackage)
+	if err != nil {
+		return nil, err
+	}
 	program := &writerProgram{
 		fset:          fset,
 		info:          modules.info,
@@ -228,7 +235,7 @@ func loadWriterProgram() (*writerProgram, error) {
 		functions:     map[*types.Func]*writerFunction{},
 		byName:        map[string]*writerFunction{},
 		params:        map[*types.Var]writerParam{},
-		literalParams: map[*types.Var]bool{},
+		literalParams: map[*types.Var]*ast.FuncLit{},
 		assigned:      map[*types.Var][]writerValue{},
 		fieldSets:     map[*types.Var][]writerValue{},
 		callers:       map[*types.Func][]writerCall{},
@@ -245,6 +252,18 @@ func loadWriterProgram() (*writerProgram, error) {
 	program.counters, _ = counters.Type().(*types.Named)
 	if program.sentSeries, ok = listener.Scope().Lookup("sentSeries").(*types.Func); !ok {
 		return nil, errors.New("sentSeries, which binds a label to a counter as a series, is gone: point the inventory at its replacement")
+	}
+	write, ok := chunkPackage.Scope().Lookup("Write").(*types.Func)
+	if !ok {
+		return nil, errors.New("kvchunk.Write, which writes a record's head through the head its caller hands it, is gone: point the inventory at its replacement")
+	}
+	for param := range write.Signature().Params().Variables() {
+		if param.Name() == "head" {
+			program.chunkHead = param.Type()
+		}
+	}
+	if program.chunkHead == nil {
+		return nil, errors.New("kvchunk.Write takes no head, the write of a record's head: point the inventory at what replaced it")
 	}
 	program.index()
 	return program, nil
@@ -343,7 +362,7 @@ func (p *writerProgram) indexNode(node ast.Node, in *writerFunction) {
 			for _, field := range x.Type.Params.List {
 				for _, name := range field.Names {
 					if variable, ok := p.info.Defs[name].(*types.Var); ok {
-						p.literalParams[variable] = true
+						p.literalParams[variable] = x
 					}
 				}
 			}
