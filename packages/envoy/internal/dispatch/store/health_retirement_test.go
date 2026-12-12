@@ -75,7 +75,11 @@ func TestHealthRetirementBoundsOverlapAndPreservesHooksAndRetry(t *testing.T) {
 				<-release[index]
 			}
 		})
-		database, link := storetest.LinkedStore(t, base, multitracer.New(gate, destroyed))
+		// destroyed traces only releases, which pgxpool reads from ConnConfig.Tracer, so it joins
+		// that list alone.
+		tracer := multitracer.New(gate)
+		tracer.PoolReleaseTracers = append(tracer.PoolReleaseTracers, destroyed)
+		database, link := storetest.LinkedStore(t, base, tracer)
 		// Registered after the stores, so it runs before their Close, which joins the retirements.
 		t.Cleanup(func() {
 			for _, unblockOne := range unblock {
@@ -685,12 +689,6 @@ type destroyedHealthReleases struct {
 	mu    sync.Mutex
 	conns []*pgx.Conn
 }
-
-func (r *destroyedHealthReleases) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
-	return ctx
-}
-
-func (r *destroyedHealthReleases) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 func (r *destroyedHealthReleases) TraceRelease(_ *pgxpool.Pool, data pgxpool.TraceReleaseData) {
 	pgConn := data.Conn.PgConn()

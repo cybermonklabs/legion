@@ -27,9 +27,10 @@ const searchIndexSyncLimit = 64 << 20
 
 // searchIndexLines are the lines of buildSearchIndexesWhereSmall that each caller words for
 // itself: the INFO lines on the search indexes it found missing, built, and left to the background
-// task past searchIndexSyncLimit, and the ERROR lines of a read of search_items' size and of a
-// build that failed, after which it leaves them to the background task too.
-type searchIndexLines struct{ built, background, sizeFailed, buildFailed string }
+// task past searchIndexSyncLimit, and the ERROR lines of a read of whether they are built, of a
+// read of search_items' size and of a build that failed, after which it leaves them to the
+// background task too.
+type searchIndexLines struct{ built, background, readFailed, sizeFailed, buildFailed string }
 
 // buildSearchIndexesWhereSmall builds the search indexes where search_items is small and answers
 // whether it left them to the background task of a serving process (api.RunSearchIndexBuild). A
@@ -43,14 +44,13 @@ type searchIndexLines struct{ built, background, sizeFailed, buildFailed string 
 // building them at the same time, it tries again after a pause until the key is granted and finds
 // them built, with the pauses of the migration runner's poll for its key (store.KeyPollFirstPause,
 // store.NextKeyPollPause). A read or a build that fails leaves them to the background task, logged
-// at ERROR (searchIndexesReadFailedLine for the read of whether they are built, lines.sizeFailed
-// and lines.buildFailed for the others), rather than stop the boot or fail migrate: everything but
-// a search of the present serves without them, and a search of the present refuses until they are
-// built (api's searchIndexesReady).
+// at ERROR (lines.readFailed, lines.sizeFailed or lines.buildFailed), rather than stop the boot or
+// fail migrate: everything but a search of the present serves without them, and a search of the
+// present refuses until they are built (api's searchIndexesReady).
 func buildSearchIndexesWhereSmall(ctx context.Context, database *store.Store, forceBackground bool, lines searchIndexLines) bool {
 	ready, err := database.SearchIndexesReady(ctx)
 	if err != nil {
-		slog.Error(searchIndexesReadFailedLine, "error", err)
+		slog.Error(lines.readFailed, "error", err)
 		return true
 	}
 	if ready {
@@ -100,6 +100,7 @@ func buildSearchIndexesWhereSmall(ctx context.Context, database *store.Store, fo
 func buildSearchIndexesAtBoot(ctx context.Context, database *store.Store, forceBackground bool) bool {
 	return buildSearchIndexesWhereSmall(ctx, database, forceBackground, searchIndexLines{
 		built: searchIndexesBeforeServingLine, background: searchIndexesBackgroundLine,
+		readFailed: searchIndexesReadFailedLine,
 		sizeFailed: searchIndexesSizeFailedLine, buildFailed: searchIndexesBuildFailedLine,
 	})
 }
@@ -116,17 +117,19 @@ const (
 
 // migrate's lines on the search indexes it found missing: built in the step, or left to the
 // serving processes, which build them in the background once they are ready
-// (startSearchIndexBuildOnceReady); and on a read of search_items' size or a build that failed,
-// after which it leaves them to those processes too.
+// (startSearchIndexBuildOnceReady); and on a read of whether they are built, a read of
+// search_items' size or a build that failed, after which it leaves them to those processes too.
 const (
 	searchIndexesMigrateBuiltLine       = "dispatch: built the search indexes in the migrate step"
 	searchIndexesMigrateBackgroundLine  = "dispatch: search_items is too large to build the search indexes in the migrate step; the serving processes build them in the background once they are ready"
+	searchIndexesMigrateReadFailedLine  = "dispatch: reading whether the search indexes are built failed in the migrate step; the serving processes build them in the background once they are ready"
 	searchIndexesMigrateSizeFailedLine  = "dispatch: reading the size of search_items in the migrate step failed; the serving processes build the search indexes in the background once they are ready"
 	searchIndexesMigrateBuildFailedLine = "dispatch: building the search indexes in the migrate step failed; the serving processes build them in the background once they are ready"
 )
 
-// searchIndexesReadFailedLine is the ERROR line of a read of whether the search indexes are built
-// that failed, after which the background task builds them.
+// searchIndexesReadFailedLine is the ERROR line a step-off boot (buildSearchIndexesAtBoot) and a
+// step-on process once it is ready (startSearchIndexBuildOnceReady) log where a read of whether
+// the search indexes are built failed, after which the background task builds them.
 const searchIndexesReadFailedLine = "dispatch: reading whether the search indexes are built failed; building them in the background"
 
 // searchIndexesOnceReadyLine is the line a step-on process logs where it finds a search index

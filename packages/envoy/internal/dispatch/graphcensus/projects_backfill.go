@@ -314,11 +314,8 @@ func writeObjectKind(ctx context.Context, database *store.Store, kind objectKind
 			left, err := writableRowLeft(ctx, database, kind, after)
 			return report, left, moved, err
 		}
-		var readAt time.Time
 		// kept for one release: decisions-step
-		if logReads {
-			readAt = time.Now()
-		}
+		readAt := time.Now()
 		nodes, err := readObjectNodes(ctx, database, kind.kind, kind.read, after, backfillBatch)
 		// kept for one release: decisions-step
 		if logReads {
