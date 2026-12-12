@@ -427,18 +427,14 @@ type tapMessage struct {
 }
 
 // StartAckTap subscribes conn, a harness connection allowed to subscribe to
-// $JS.ACK.ENVOY_NOTIFICATIONS.> and $JS.EVENT.ADVISORY.CONSUMER.> and to publish its markers
-// there, before it returns; start it with the request tap, before any measured process starts.
-// Each subscription has no pending limit, and a record that may still lack messages (a drop, or a
-// reconnect or close of conn during the tap's life) fails Observe. Flush publishes a marker
-// under each subscription that no stream or consumer answers: a consumer token no consumer is
-// named, and an advisory event no server sends. The caller owns conn and closes it after Close.
+// $JS.ACK.ENVOY_NOTIFICATIONS.> and $JS.EVENT.ADVISORY.CONSUMER.>, before it returns; start it with
+// the request tap, before any measured process starts. Each subscription has no pending limit, and
+// a record that may still lack messages (a drop, or a reconnect or close of conn during the tap's
+// life) fails Observe. The caller owns conn and closes it after Close.
 func StartAckTap(conn *nats.Conn) (*AckTap, error) {
 	t := &AckTap{server: conn.ConnectedServerName()}
-	core, err := startLiveTap(liveAckSource, conn, "_ATAP", []string{ackSubjectPrefix + bus.Stream, consumerAdvisoryRoot}, func(root string, msg *nats.Msg, marker bool) {
-		if !marker {
-			t.record = append(t.record, tapMessage{advisory: root == consumerAdvisoryRoot, subject: msg.Subject, payload: msg.Data, taken: time.Now()})
-		}
+	core, err := startLiveTap(liveAckSource, conn, []string{ackSubjectPrefix + bus.Stream, consumerAdvisoryRoot}, func(root string, msg *nats.Msg) {
+		t.record = append(t.record, tapMessage{advisory: root == consumerAdvisoryRoot, subject: msg.Subject, payload: msg.Data, taken: time.Now()})
 	})
 	if err != nil {
 		return nil, err

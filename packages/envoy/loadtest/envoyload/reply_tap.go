@@ -7,8 +7,8 @@ package envoyload
 // A JSON reply's code is its error.err_code, none without one; a DIRECT.GET reply's code is its
 // Status header alone, none without one, and its body, the stored message, is never parsed, even
 // where it is JSON holding an error object (docs/architecture.md, "JetStream API families and
-// callers"). Each code keeps where it was read. A stream publish's acknowledgement, a
-// CONSUMER.MSG.NEXT delivery or status and the view's own markers are kept apart and never in P.
+// callers"). Each code keeps where it was read. A stream publish's acknowledgement and a
+// CONSUMER.MSG.NEXT delivery or status are kept apart and never in P.
 // Each message keeps the prefix whose subscription took it and when, which the delivery tap
 // (delivery_tap.go) reads, and a live record that may lack messages is refused (ErrTapIncomplete).
 //
@@ -33,6 +33,8 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // ErrReplyWithoutRequest is wrapped by the error of a reply the view joins to no recorded
@@ -60,8 +62,6 @@ const (
 type ReplyExclusion string
 
 const (
-	// ExcludedObserverMarker is the view's own flush marker.
-	ExcludedObserverMarker ReplyExclusion = "observer_marker"
 	// ExcludedNextDelivery is a message a pull delivered (its reply an acknowledgement subject), or
 	// a status message on a subject no recorded request waits on: a pull's status.
 	ExcludedNextDelivery ReplyExclusion = "next_delivery"
@@ -80,7 +80,7 @@ const (
 // all that names the inbox it came to. Taken is the host clock when the live tap took it, or the
 // recorded time a capture's caller gives it, zero where none was recorded. Subject is the subject
 // it came on, Reply its own reply subject, Header its header block (nil for a message with none)
-// and Payload its body. Marker is set on the live tap's own flush markers.
+// and Payload its body.
 type ReplyObservation struct {
 	Source  string
 	Offset  int64
@@ -90,7 +90,6 @@ type ReplyObservation struct {
 	Reply   string
 	Header  *WireHeader
 	Payload []byte
-	Marker  bool
 }
 
 // liveReplySource is the Source of a message the live reply tap took.
@@ -169,15 +168,15 @@ type ReplyView struct {
 }
 
 // JoinReplies joins replies, in the order the view took them, to the generations' requests of
-// requests, read from the core after the view's messages were taken. Each message is, in turn:
-// the view's marker; a pull's delivery, its reply an acknowledgement subject; a publish
-// acknowledgement, a message with no header block that ReadPublishAck reads; a status message
-// with no body that does not answer a direct get waiting on its subject, a no-responders 503
-// answering the JSON request waiting there and any other a pull's status; or a reply to the
-// request waiting longest on its subject. A reply to a direct get takes its code from its Status
-// header; a reply to any other request is JSON and takes its error.err_code. A reply with no
-// request waiting, or that cannot answer the request waiting, is an error wrapping
-// ErrReplyWithoutRequest, and so is a JSON reply that does not read; any failure returns no view.
+// requests, read from the core after the view's messages were taken. Each message is, in turn: a
+// pull's delivery, its reply an acknowledgement subject; a publish acknowledgement, a message with
+// no header block that ReadPublishAck reads; a status message with no body that does not answer a
+// direct get waiting on its subject, a no-responders 503 answering the JSON request waiting there
+// and any other a pull's status; or a reply to the request waiting longest on its subject. A reply
+// to a direct get takes its code from its Status header; a reply to any other request is JSON and
+// takes its error.err_code. A reply with no request waiting, or that cannot answer the request
+// waiting, is an error wrapping ErrReplyWithoutRequest, and so is a JSON reply that does not read;
+// any failure returns no view.
 func JoinReplies(requests RequestTapObservation, replies []ReplyObservation) (ReplyView, error) {
 	waiting := map[string][]int{}
 	for i, r := range requests.Requests {
@@ -201,10 +200,6 @@ func JoinReplies(requests RequestTapObservation, replies []ReplyObservation) (Re
 		status := 0
 		if reply.Header != nil {
 			status = reply.Header.Status
-		}
-		if reply.Marker {
-			view.Excluded = append(view.Excluded, ExcludedReply{Reply: reply, Why: ExcludedObserverMarker})
-			continue
 		}
 		if strings.HasPrefix(reply.Reply, ackSubjectPrefix) {
 			view.Excluded = append(view.Excluded, ExcludedReply{Reply: reply, Why: ExcludedNextDelivery})
@@ -308,38 +303,30 @@ func (h TapHealth) Check(tap string) error {
 
 // liveTap is what the live taps share: one subscription on a harness connection under each of
 // its roots (root.>), with no pending limit, each message taken in turn under the tap's lock; a
-// Flush that publishes a marker under each root and waits until the tap takes each; and the
-// completeness of what it took (TapHealth). Its methods can run concurrently.
+// Flush that publishes nothing; and the completeness of what it took (TapHealth). Its methods can
+// run concurrently.
 type liveTap struct {
 	name       string
 	conn       *nats.Conn
 	reconnects uint64
-	marker     string
-	roots      []string
 	subs       []*nats.Subscription
 	flushing   chan struct{}
 	closed     chan struct{}
 	mu         sync.Mutex
-	waiting    map[string]chan struct{}
-	markers    int
 	isClosed   bool
 	frozen     *TapHealth
 }
 
 // startLiveTap subscribes conn to root.> for each root, and flushes, before it returns, so each
 // subscription is in place at the server; take is given each message, under the tap's lock, with
-// the root of the subscription that took it and whether it is one of the tap's own markers,
-// root.<markerPrefix><unique token>.<n>. Any failure unsubscribes what it subscribed.
-func startLiveTap(name string, conn *nats.Conn, markerPrefix string, roots []string, take func(root string, msg *nats.Msg, marker bool)) (*liveTap, error) {
+// the root of the subscription that took it. Any failure unsubscribes what it subscribed.
+func startLiveTap(name string, conn *nats.Conn, roots []string, take func(root string, msg *nats.Msg)) (*liveTap, error) {
 	t := &liveTap{
 		name:       name,
 		conn:       conn,
 		reconnects: conn.Stats().Reconnects,
-		marker:     markerPrefix + strings.TrimPrefix(nats.NewInbox(), nats.InboxPrefix),
-		roots:      roots,
 		flushing:   make(chan struct{}, 1),
 		closed:     make(chan struct{}),
-		waiting:    map[string]chan struct{}{},
 	}
 	unsubscribe := func() {
 		for _, sub := range t.subs {
@@ -353,11 +340,7 @@ func startLiveTap(name string, conn *nats.Conn, markerPrefix string, roots []str
 			if t.isClosed {
 				return
 			}
-			if done, ok := t.waiting[msg.Subject]; ok {
-				close(done)
-				delete(t.waiting, msg.Subject)
-			}
-			take(root, msg, strings.Contains(msg.Subject, "."+t.marker+"."))
+			take(root, msg)
 		})
 		if err == nil {
 			t.subs = append(t.subs, sub)
@@ -411,11 +394,11 @@ type ReplyTap struct {
 	replies []ReplyObservation
 }
 
-// StartReplyTap subscribes conn, a harness connection allowed to subscribe to every
-// generation's inbox prefix and to publish its markers there, before it returns; start it with
-// the request tap, before any measured process starts. Its subscriptions have no pending limit,
-// and a record that may still lack messages (a drop, or a reconnect or close of conn during the
-// tap's life) fails Replies. The caller owns conn and closes it after Close.
+// StartReplyTap subscribes conn, a harness connection allowed to subscribe to every generation's
+// inbox prefix, before it returns; start it with the request tap, before any measured process
+// starts. Its subscriptions have no pending limit, and a record that may still lack messages (a
+// drop, or a reconnect or close of conn during the tap's life) fails Replies. The caller owns conn
+// and closes it after Close.
 func StartReplyTap(conn *nats.Conn, lifetimes *ProgramLifetimes) (*ReplyTap, error) {
 	var roots []string
 	prefixes := lifetimes.GenerationPrefixes()
@@ -426,10 +409,10 @@ func StartReplyTap(conn *nats.Conn, lifetimes *ProgramLifetimes) (*ReplyTap, err
 		}
 	}
 	t := &ReplyTap{}
-	core, err := startLiveTap(liveReplySource, conn, "_RTAP", roots, func(root string, msg *nats.Msg, marker bool) {
+	core, err := startLiveTap(liveReplySource, conn, roots, func(root string, msg *nats.Msg) {
 		t.replies = append(t.replies, ReplyObservation{
 			Source: liveReplySource, Offset: int64(len(t.replies)), Via: root, Taken: time.Now(),
-			Subject: msg.Subject, Reply: msg.Reply, Header: wireHeaderOf(msg.Header), Payload: msg.Data, Marker: marker,
+			Subject: msg.Subject, Reply: msg.Reply, Header: wireHeaderOf(msg.Header), Payload: msg.Data,
 		})
 	})
 	if err != nil {
@@ -465,9 +448,12 @@ func wireHeaderOf(h nats.Header) *WireHeader {
 	return w
 }
 
-// Flush publishes a marker under each root and waits until the tap takes each: every message its
-// server delivered to the tap before that is then in the record. It orders only this connection's
-// server, as jsapitap's Flush does. Flushes run one at a time.
+// Flush waits until the server has answered a ping on the tap's connection and every
+// asynchronous subscription of that connection, the tap's among them, has handled each message
+// the server sent before that answer (nats.go's FlushWithContext, then Barrier): every message its
+// server delivered to the tap before Flush began is then in the record. It publishes nothing, so
+// the connection's user needs no permission to publish. It orders only this connection's server,
+// as jsapitap's Flush does. Flushes run one at a time.
 func (t *liveTap) Flush(ctx context.Context) error {
 	select {
 	case t.flushing <- struct{}{}:
@@ -477,42 +463,32 @@ func (t *liveTap) Flush(ctx context.Context) error {
 		return nats.ErrBadSubscription
 	}
 	defer func() { <-t.flushing }()
-	t.mu.Lock()
-	if t.isClosed {
-		t.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	select {
+	case <-t.closed:
+		return nats.ErrBadSubscription
+	default:
+	}
+	// nats.go refuses a flush whose context reports no deadline; the view bounds nothing ctx does
+	// not, and arms nothing to release.
+	shown, _ := clock.WithShownDeadline(ctx)
+	if err := t.conn.FlushWithContext(shown); err != nil {
+		return err
+	}
+	handled := make(chan struct{})
+	if err := t.conn.Barrier(func() { close(handled) }); err != nil {
+		return err
+	}
+	select {
+	case <-handled:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.closed:
 		return nats.ErrBadSubscription
 	}
-	t.markers++
-	subjects := make([]string, len(t.roots))
-	done := make([]chan struct{}, len(t.roots))
-	for i, root := range t.roots {
-		subjects[i] = root + "." + t.marker + "." + strconv.Itoa(t.markers)
-		done[i] = make(chan struct{})
-		t.waiting[subjects[i]] = done[i]
-	}
-	t.mu.Unlock()
-	defer func() {
-		t.mu.Lock()
-		for _, subject := range subjects {
-			delete(t.waiting, subject)
-		}
-		t.mu.Unlock()
-	}()
-	for _, subject := range subjects {
-		if err := t.conn.Publish(subject, nil); err != nil {
-			return err
-		}
-	}
-	for _, d := range done {
-		select {
-		case <-d:
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-t.closed:
-			return nats.ErrBadSubscription
-		}
-	}
-	return nil
 }
 
 // Replies is a copy of the record, in the order taken; the payloads are the messages' own and

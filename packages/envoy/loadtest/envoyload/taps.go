@@ -96,9 +96,9 @@ type RequestTap struct {
 }
 
 // StartRequestTap starts the jsapitap core on conn, a harness connection allowed to subscribe to
-// $JS.API.> and to publish the core's flush sentinels, with every generation's and observer's
-// prefix. Call it before any measured process starts (the order this file's comment gives). The
-// caller owns conn and closes it after Close.
+// $JS.API.>, with every generation's and observer's prefix; the core publishes nothing. Call it
+// before any measured process starts (the order this file's comment gives). The caller owns conn
+// and closes it after Close.
 func StartRequestTap(conn *nats.Conn, lifetimes *ProgramLifetimes) (*RequestTap, error) {
 	reconnects := conn.Stats().Reconnects
 	core, err := jsapitap.New(conn, lifetimes.Prefixes()...)

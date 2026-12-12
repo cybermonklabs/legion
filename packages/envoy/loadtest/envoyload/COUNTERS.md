@@ -544,7 +544,8 @@ The compiled catalogue, `internal/bus/testdata/jetstream-api-catalogue.json`, ho
 
 ### Exclusions
 
-These are observed and kept apart, never counted as API requests: stream publishes with their acknowledgements, CONSUMER.MSG.NEXT accepted or denied (counted for the delivery comparisons), the recorder's own flush sentinels and observer markers, and the requests of the harness's observer identities.
+These are observed and kept apart, never counted as API requests: stream publishes with their acknowledgements, CONSUMER.MSG.NEXT accepted or denied (counted for the delivery comparisons), and the requests of the harness's observer identities.
+The taps flush with no publish: a flush waits for the server's answer to a ping on the observer connection (`FlushWithContext`), then for the connection's subscriptions to handle every message that came before that answer (`Barrier`), so the harness sends nothing the servers count or the taps must exclude.
 
 ### One response, one cut
 

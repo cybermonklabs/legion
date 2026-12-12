@@ -231,7 +231,7 @@ func TestTheDeliveryTapGivesEachPulledDeliveryItsListenerAndGeneration(t *testin
 	if err := replyTap.Flush(ctx); err != nil {
 		t.Fatal(err)
 	}
-	// The server sends its advisories apart from the API answers, which the marker flush orders.
+	// The server sends its advisories apart from the API answers, which the taps' flushes order.
 	obs := testwait.Until(t, "the acknowledgement tap to take s-ses_a's two creates and its delete", func() (AckTapObservation, bool) {
 		if err := ackTap.Flush(ctx); err != nil {
 			t.Fatal(err)

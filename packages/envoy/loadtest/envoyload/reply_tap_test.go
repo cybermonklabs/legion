@@ -135,6 +135,76 @@ func rawReply(t *testing.T, dir, file, subject string) ReplyObservation {
 	return reply
 }
 
+// TestALiveTapFlushesOnAConnectionThatMayPublishNothing starts the reply tap on a connection
+// whose user may publish nothing, as a load run's observer may publish nothing under the inboxes
+// it taps, and requires Flush to return with every message the server delivered to the tap before
+// it in the record, in the order the program sent them. The connection's one publish, which the
+// server refuses, is the control that its user may publish nothing.
+func TestALiveTapFlushesOnAConnectionThatMayPublishNothing(t *testing.T) {
+	t.Parallel()
+	seed, user := testnats.User(t)
+	uri := testnats.StartNkeyDenied(t, user, ">")
+	const prefix = "_INBOX.l0g0"
+	lifetimes, err := NewProgramLifetimes([]ProgramLifetime{
+		{ProgramGeneration: ProgramGeneration{Program: ProgramListener}, InstanceID: "l0.g0", NATSUser: "listener-l0", InboxPrefixes: []string{prefix}},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	observer := tapClient(t, uri, seed, "observer", "_OBSERVER")
+	tap, err := StartReplyTap(observer, lifetimes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := tap.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	program, err := nats.Connect(uri, nats.Name("envoy-listener l0.g0"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(program.Close)
+
+	ctx := testnats.Context(t)
+	var want []string
+	for i := range 100 {
+		subject := fmt.Sprintf("%s.answer.%d", prefix, i)
+		want = append(want, subject)
+		if err := program.Publish(subject, []byte(strconv.Itoa(i))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := program.FlushWithContext(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := tap.Flush(ctx); err != nil {
+		t.Fatalf("the tap's flush on a connection that may publish nothing: %v", err)
+	}
+	replies, err := tap.Replies()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, r := range replies {
+		got = append(got, r.Subject)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("once the flush returned the tap held %d messages %v, want the program's %d in order", len(got), got, len(want))
+	}
+
+	if err := observer.Publish(prefix+".control", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := observer.FlushWithContext(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := observer.LastError(); !errors.Is(err, nats.ErrPermissionViolation) {
+		t.Errorf("the observer's own publish left %v, want the server's refusal", err)
+	}
+}
+
 // TestAPIRepliesJoinOnlyTheirRecordedRequests replays each server's $JS.API copies
 // (api-copies.wire) through the one jsapitap core and joins to its record every message a
 // subscriber to the raw requester's prefix took (inbox-copies.wire), as the reply view takes

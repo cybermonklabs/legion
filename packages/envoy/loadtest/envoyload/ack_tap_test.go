@@ -217,7 +217,7 @@ func TestTheAckTapCountsEachAckAndTerminalEndByDurable(t *testing.T) {
 	}
 	terminated := TerminalEndKey{Stream: bus.Stream, Consumer: "delivery-events", Event: AdvisoryMsgTerminated}
 	// The server sends MSG_TERMINATED after it works the +TERM, apart from the client's own
-	// acknowledgements, which the marker flush orders.
+	// acknowledgements, which the tap's flush orders.
 	obs := testwait.Until(t, "the tap to take delivery-events's MSG_TERMINATED", func() (AckTapObservation, bool) {
 		if err := tap.Flush(ctx); err != nil {
 			t.Fatal(err)

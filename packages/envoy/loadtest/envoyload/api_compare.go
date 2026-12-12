@@ -397,7 +397,7 @@ var (
 		{"an accepted NEXT", "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.s-session", RequestNext},
 		{"a denied NEXT", "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.denied", RequestNext},
 	}
-	apiReplyExclusions = []ReplyExclusion{ExcludedObserverMarker, ExcludedNextDelivery, ExcludedPublishAck, ExcludedNoResponders}
+	apiReplyExclusions = []ReplyExclusion{ExcludedNextDelivery, ExcludedPublishAck, ExcludedNoResponders}
 )
 
 // attributionParts judge the denial logs: read whole, every denial attributed to a measured

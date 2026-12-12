@@ -281,8 +281,8 @@ func TestAPIOutsideSamplesBoundTheCutWithoutInventingS(t *testing.T) {
 // pinned catalogue and the contract capture's catalogue hold them and as the comparator rows take
 // them. Every API sample of every /metrics answer of the contract capture is a declared series with
 // exactly its declared labels and declared values, and every declared series is exercised there; a
-// stream publish, an accepted or denied NEXT, a publish acknowledgement, a pull's delivery, the
-// view's own marker and a no-responders status are kept apart from the API counts.
+// stream publish, an accepted or denied NEXT, a publish acknowledgement, a pull's delivery and a
+// no-responders status are kept apart from the API counts.
 func TestEveryAPIFieldHasItsDeclaredSourceAndLabels(t *testing.T) {
 	t.Parallel()
 	type catalogue struct {
@@ -399,7 +399,7 @@ func TestEveryAPIFieldHasItsDeclaredSourceAndLabels(t *testing.T) {
 			t.Errorf("%s (%s) is classed %s (%v), want %s, apart from the API counts", x.name, x.subject, got, err, x.class)
 		}
 	}
-	if got := slices.Sorted(slices.Values(apiReplyExclusions)); !slices.Equal(got, slices.Sorted(slices.Values([]ReplyExclusion{ExcludedObserverMarker, ExcludedNextDelivery, ExcludedPublishAck, ExcludedNoResponders}))) {
+	if got := slices.Sorted(slices.Values(apiReplyExclusions)); !slices.Equal(got, slices.Sorted(slices.Values([]ReplyExclusion{ExcludedNextDelivery, ExcludedPublishAck, ExcludedNoResponders}))) {
 		t.Errorf("the reply view keeps apart %v", got)
 	}
 	if got, _ := ClassifyRequestSubject("$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.x"); got != RequestAPI {

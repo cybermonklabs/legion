@@ -161,13 +161,8 @@ func TestTheTapsGiveEachRequestAndAcknowledgementToItsProgram(t *testing.T) {
 	if !reflect.DeepEqual(view.P, wantP) {
 		t.Errorf("P = %v, want %v", view.P, wantP)
 	}
-	for _, e := range view.Excluded {
-		if e.Why != ExcludedObserverMarker {
-			t.Errorf("the view kept %s on %s apart, want only its own markers apart", e.Why, e.Reply.Subject)
-		}
-	}
-	if len(view.Excluded) != 3 {
-		t.Errorf("the view kept %d messages apart, want its marker on each of the three prefixes", len(view.Excluded))
+	if len(view.Excluded) != 0 {
+		t.Errorf("the view kept %d messages apart, want none: the taps publish nothing, and no program pulled", len(view.Excluded))
 	}
 
 	// A request whose inbox no prefix names and nothing subscribes, and one whose inbox only the

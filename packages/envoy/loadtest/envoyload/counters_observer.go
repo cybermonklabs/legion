@@ -2207,8 +2207,8 @@ type TappedFrame struct {
 func StartFrameTap(conn *nats.Conn) (*FrameTap, error) {
 	t := &FrameTap{}
 	root := strings.TrimSuffix(bus.DeliverSubjectPrefix, ".")
-	core, err := startLiveTap("frame tap", conn, "_FTAP", []string{root}, func(_ string, msg *nats.Msg, marker bool) {
-		if marker || listenerclient.IsConnectionProbe(msg) {
+	core, err := startLiveTap("frame tap", conn, []string{root}, func(_ string, msg *nats.Msg) {
+		if listenerclient.IsConnectionProbe(msg) {
 			return
 		}
 		f := listenerclient.ReadRelayFrame(msg)

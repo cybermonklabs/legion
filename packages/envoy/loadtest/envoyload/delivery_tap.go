@@ -94,7 +94,7 @@ func ObservePulledDeliveries(lifetimes *ProgramLifetimes, replies []ReplyObserva
 	}
 	var deliveries []PulledDelivery
 	for _, r := range replies {
-		if r.Marker || !strings.HasPrefix(r.Reply, ackSubjectPrefix) {
+		if !strings.HasPrefix(r.Reply, ackSubjectPrefix) {
 			continue
 		}
 		ack, err := ParseAckSubject(r.Reply)

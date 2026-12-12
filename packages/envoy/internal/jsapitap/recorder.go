@@ -9,6 +9,8 @@ import (
 	"sync"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // Unattributed is the entry for requests whose reply belongs to none of the named inbox prefixes.
@@ -18,18 +20,16 @@ const Unattributed = "unattributed"
 // inbox prefix. Pull requests are excluded because delivery counters measure them separately.
 // Its methods can run concurrently. The caller owns the connection and closes it after Close.
 // The record grows with the number of requests; the recorder keeps no separate request index.
-// Use a connection in the same account as the programs, with permission to subscribe to $JS.API.>
-// and to publish the private flush sentinels under that subject.
+// Use a connection in the same account as the programs, with permission to subscribe to $JS.API.>.
+// The recorder publishes nothing: its connection's user needs no permission to publish, and a
+// Flush adds no request to the server's API counts.
 type Recorder struct {
 	conn     *nats.Conn
 	sub      *nats.Subscription
 	prefixes []string
-	sentinel string
 	flushing chan struct{}
 	mu       sync.Mutex
 	requests map[string][]Request
-	waiting  string
-	received chan struct{}
 	closed   chan struct{}
 	isClosed bool
 }
@@ -47,7 +47,6 @@ type Request struct {
 func New(conn *nats.Conn, prefixes ...string) (*Recorder, error) {
 	r := &Recorder{
 		conn: conn, prefixes: slices.Clone(prefixes),
-		sentinel: "$JS.API._TAP." + nats.NewInbox() + ".",
 		requests: make(map[string][]Request, len(prefixes)+1),
 		flushing: make(chan struct{}, 1), closed: make(chan struct{}),
 	}
@@ -77,13 +76,6 @@ func (r *Recorder) record(msg *nats.Msg) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.isClosed {
-		return
-	}
-	if strings.HasPrefix(msg.Subject, r.sentinel) {
-		if msg.Subject == r.waiting {
-			close(r.received)
-			r.waiting = ""
-		}
 		return
 	}
 	if strings.HasPrefix(msg.Subject, "$JS.API.CONSUMER.MSG.NEXT.") {
@@ -137,12 +129,17 @@ func (r *Recorder) Requests() map[string][]Request {
 	return requests
 }
 
-// Flush waits until the recorder receives its own sentinel on the API subscription.
-// On one server this records every request the server received before Flush began.
+// Flush waits until the server has answered a ping on the recorder's connection and every
+// asynchronous subscription of that connection, the recorder's among them, has handled each
+// message the server sent before that answer (nats.go's FlushWithContext, then Barrier). It
+// publishes nothing. On one server this records every request the server received before Flush
+// began, since the server sends a connection the messages it routed to it before its answer to a
+// later ping. A handler of another asynchronous subscription of the connection that does not
+// return holds Flush until its context ends.
 // It does not flush other clients' outbound buffers: complete their operations or flush
 // those connections first. In a cluster it orders only this connection's server and proves
 // neither delivery from other members nor cluster-wide quiescence.
-// A caller must allow sentinel publishes and must not reconnect across the observation window.
+// A caller must not reconnect across the observation window.
 // Flushes run one at a time; one queued behind another still ends at its own context or at Close.
 func (r *Recorder) Flush(ctx context.Context) error {
 	select {
@@ -156,27 +153,23 @@ func (r *Recorder) Flush(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	subject := r.sentinel + nats.NewInbox()
-	received := make(chan struct{})
-	r.mu.Lock()
-	if r.isClosed {
-		r.mu.Unlock()
+	select {
+	case <-r.closed:
 		return nats.ErrBadSubscription
+	default:
 	}
-	r.waiting, r.received = subject, received
-	r.mu.Unlock()
-	defer func() {
-		r.mu.Lock()
-		if r.waiting == subject {
-			r.waiting, r.received = "", nil
-		}
-		r.mu.Unlock()
-	}()
-	if err := r.conn.Publish(subject, nil); err != nil {
+	// nats.go refuses a flush whose context reports no deadline; the view bounds nothing ctx does
+	// not, and arms nothing to release.
+	shown, _ := clock.WithShownDeadline(ctx)
+	if err := r.conn.FlushWithContext(shown); err != nil {
+		return err
+	}
+	handled := make(chan struct{})
+	if err := r.conn.Barrier(func() { close(handled) }); err != nil {
 		return err
 	}
 	select {
-	case <-received:
+	case <-handled:
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()
