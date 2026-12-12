@@ -430,7 +430,9 @@ func ExcerptColumns(excerpts map[Target]model.GraphExcerpt) (kinds, ids, blockID
 //
 // It answers for who: a citing document who may not see stores no excerpt here, and nor does a
 // mention whose excerpt is a block who may not see, so its text is never answered and the route
-// shows the document's name as it does for a mention with no excerpt. The citing document is
+// shows the document's name as it does for a mention with no excerpt. A citing document its
+// delete marked stores none either: its mention stays, under the document's name and its deleted
+// mark (loadArtifactNodes), and its text comes back with its restore. The citing document is
 // read by its uuid through artifacts' primary key, since the store keys it by ref_key.
 //
 // The node is compared as values Postgres reads once, before the read, `(select $1::text)` and
@@ -447,6 +449,7 @@ func StoredExcerpts(ctx context.Context, q store.Queryer, who model.Actor, toKin
 		join artifacts a on a.id = r.from_id::uuid
 		where r.to_kind = (select $1::text) and r.to_id = (select $2::text) and r.from_kind = 'artifact'
 		  and r.excerpt_text is not null and r.excerpt_version is not null
+		  and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
 		  and `+citingDocumentNotOwedWhole+`
 		  and `+VisibleKind("artifact", "a.ref_key", "$3")+`
 		  and `+VisibleKind("block", `a.ref_key || '#' || r.excerpt_block_id`, "$3")+`
@@ -494,7 +497,7 @@ type ExcerptDrift struct {
 // before's records leave behind at or below the freshness they wrote, so once the reconciliation
 // has caught up, the index is empty, the owed table holds only those rows, and the query reads
 // nothing else. A document owed whole that holds no mention has nothing to record, and one the
-// release before removed, whose ForgetDocument knows no owed row, holds no mention either, so
+// release before removed, whose removal knows no owed row, holds no mention either, so
 // neither is listed. A document whose backoff row names its latest version and is not yet due by
 // the moment the caller passes ($2, the database's now() where null) is left out, so the limit is
 // spent on documents a batch can still record; a row naming an older version is a failure of a

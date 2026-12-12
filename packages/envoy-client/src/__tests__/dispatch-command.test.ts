@@ -391,6 +391,8 @@ describe("the dispatch command surface", () => {
     expect(commands.sort()).toEqual(
       [
         "artifact",
+        "artifact-delete",
+        "artifact-restore",
         "ask",
         "claim",
         "comment",

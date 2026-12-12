@@ -600,7 +600,8 @@ select l.lexeme, l.tf, quote_literal(l.lexeme),
 //
 // An item on no document (an issue's comment or ask) is never the excluded document's, so the
 // document test applies only when $4 names one: `is distinct from` a null $4 would leave out
-// every such item.
+// every such item. A document its delete marked is no item the check can offer (search's
+// document arms leave it out), so it answers no lexeme.
 //
 // Parameters: $1 project, $2 lexemes, $3 excluded issue key (empty for none), $4 excluded document
 // artifact id (null for none).
@@ -614,6 +615,7 @@ select p.lexeme from probe p
                  from (select v.artifact_id from document_search v where v.search @@ p.tq offset 0) v
                  join artifacts a on a.id = v.artifact_id
                 where a.kind = 'doc' and a.project_key = $1
+                  and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
                   and a.issue_key is distinct from $3 and a.id is distinct from $4::uuid)
     or exists (select 1 from comments c
                  left join issues i on i.key = c.issue_key

@@ -41,6 +41,7 @@ const PAYLOAD_TYPES = [
   "ArtifactHumanEditedEventPayload",
   "ArtifactRemovedEventPayload",
   "ArtifactRenamedEventPayload",
+  "ArtifactRestoredEventPayload",
   "ArtifactReviewEventPayload",
   "ArtifactVersionEventPayload",
   "AskAnsweredEventPayload",

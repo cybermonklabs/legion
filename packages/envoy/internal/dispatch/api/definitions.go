@@ -766,13 +766,29 @@ func collapsedSpace(text string) string {
 	return strings.Join(strings.Fields(text), " ")
 }
 
+// refuseDeletedAskDocument checks the document an ask's record reads: the one it is held in,
+// anchored to or owned by. documentID is reviewer.AskSubject's DocumentID, or refs.AskScopeOf
+// with no issue-spec fallback for an ask already read under its owner's lock.
+// A deleted document answers 410 ARTIFACT_DELETED, naming who deleted it and when.
+func refuseDeletedAskDocument(ctx context.Context, q queryer, documentID string) error {
+	if documentID == "" {
+		return nil
+	}
+	_, err := loadLiveArtifactRowByID(ctx, q, documentID)
+	return err
+}
+
 // defineSubject reads where input's words are: an ask, whose record a rewrite reads too
 // (reviewer.AskSubject), with the original its rewrite left as the ask's read carries it
 // (readAskRewrites) and, for a decision block the page draws at a past version of its document,
 // the block's wording at that version (blockWordingAt); or a document of an issue or a project at
 // input's version, else its latest, whose record is the document and its issue or project. The
 // person reads the definition, so their recorded words are the record's reader's. A version the
-// document does not have is 404 VERSION_NOT_FOUND.
+// document does not have is 404 VERSION_NOT_FOUND. The record reads a document's text: the
+// document's own, or the one the ask is held in, anchored to or owned by (reviewer.Subject's
+// DocumentID). A document its delete marked is 410 ARTIFACT_DELETED (artifactDeletedError), naming
+// who deleted it and when, before any model call, so nothing of it is defined and no definition is
+// stored.
 func (s *server) defineSubject(ctx context.Context, input defineInput, person model.Actor, words []string) (defineSubject, error) {
 	askID, document := strings.TrimSpace(input.AskID), strings.TrimSpace(input.Document)
 	if (askID == "") == (document == "") {
@@ -790,6 +806,9 @@ func (s *server) defineSubject(ctx context.Context, input defineInput, person mo
 			return defineSubject{}, errorf(apicode.NotFound, "no ask has the id %s", askID)
 		}
 		if err != nil {
+			return defineSubject{}, err
+		}
+		if err := refuseDeletedAskDocument(ctx, s.deps.Store.Pool, subject.DocumentID); err != nil {
 			return defineSubject{}, err
 		}
 		subject.Reader = person.ID
@@ -825,18 +844,29 @@ func (s *server) defineSubject(ctx context.Context, input defineInput, person mo
 		kind, project, markdown string
 		agentOwned              bool
 		version                 *int
+		held                    model.Artifact
+		deletedAt               *time.Time
+		deletedBy               []byte
 	)
 	err := s.deps.Store.Pool.QueryRow(ctx, `
 		select a.kind, a.session_id is not null,
 			coalesce((select i.project_key from issues i where i.key = a.issue_key), a.project_key, ''),
-			v.number, coalesce(v.markdown, '')
+			v.number, coalesce(v.markdown, ''), a.slug, a.name, ad.deleted_at, ad.deleted_by
 		from artifacts a
 		left join lateral (
 			select number, markdown from artifact_versions
 			where artifact_id = a.id and ($2::int is null or number = $2)
 			order by number desc limit 1
 		) v on true
-		where a.id = $1::uuid`, document, input.Version).Scan(&kind, &agentOwned, &project, &version, &markdown)
+		left join artifact_deletions ad on ad.artifact_id = a.id
+		where a.id = $1::uuid`, document, input.Version).Scan(&kind, &agentOwned, &project, &version, &markdown,
+		&held.Slug, &held.Name, &deletedAt, &deletedBy)
+	if err == nil {
+		if held.DeletedAt, held.DeletedBy, err = model.DeletedPostMark(deletedAt, deletedBy); err != nil {
+			return defineSubject{}, fmt.Errorf("decode the actor that deleted document %s: %w", document, err)
+		}
+		err = artifactDeletedError(held)
+	}
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return defineSubject{}, errorf(apicode.ArtifactNotFound, "artifact not found")

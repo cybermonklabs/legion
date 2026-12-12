@@ -12,7 +12,9 @@ import type { DispatchEvent, EventType, ReferenceQuestions } from "./types";
  * which the page draws every `#id` bound to that document from. Each event type has one rule
  * (`QUESTION_MAP_RULES`), and `questionMapTargets` applies it: a version reads its document's
  * map, an ask event the map of its document and of each document that holds the ask, a change
- * of project access every question-map read, and any other event none.
+ * of project access every question-map read, a document's delete and its restore the maps of that
+ * document and of its texts (held by `artifact-way-back-refresh.test.ts`), and any other event
+ * none.
  */
 
 /** An event of `type`, with the payload its rule reads; the feed's union is wider than this test

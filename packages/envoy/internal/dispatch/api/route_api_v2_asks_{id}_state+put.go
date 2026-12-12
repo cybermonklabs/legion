@@ -53,10 +53,11 @@ var _ = declareRow(func(s *server) routeRow {
 		Authorities: []authorityRule{askAnsweredAuthority, askDeclinedAuthority},
 		Scope:       scopeProject, ProjectOf: projectPathAsk,
 		IDs: v2AskIDs(),
-		// A block ask's state is written into its block (docs.KeepAskBlockInStep, docs.SettleCopiesOf).
+		// A block ask's state is written into its block (docs.KeepAskBlockInStep, docs.SettleCopiesOf),
+		// and an ask of a deleted document is refused for it (transitionAskTx).
 		Refusals: documentRefusals(
-			undeclaredKeyRefusal, askMissingRefusal, notAuthorRefusal, issueClosedRefusal, valuePastBoundRefusal,
-			askBlockMissingRefusal,
+			undeclaredKeyRefusal, askMissingRefusal, notAuthorRefusal, issueClosedRefusal, documentDeletedRefusal,
+			valuePastBoundRefusal, askBlockMissingRefusal,
 			apicode.Refusal{Condition: apicode.AskAnsweredBefore, Code: apicode.AskAnswered},
 			apicode.Refusal{Condition: apicode.AnsweredFirstByAnother, Code: apicode.AskClosed},
 			apicode.Refusal{Condition: apicode.AskResolvedBefore, Code: apicode.AskResolved},

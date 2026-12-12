@@ -755,9 +755,11 @@ func ExcerptedNodes(ctx context.Context, q store.Queryer, who model.Actor, targe
 // TargetName is what TargetNames answers for one target: Name, the words it is named by, and
 // the marks of a comment or a message its author corrected, which a target naming the post or a
 // block of it carries as the post's graph node does (model.GraphNode): EditedAt, the time of its
-// author's last edit, and DeletedAt and DeletedBy, the mark of its author's delete. All three are
-// nil on a post that stands as first written and on a target of any other kind. Gone is true on
-// the one entry for a target nothing addresses now: a block of a deleted post.
+// author's last edit, and DeletedAt and DeletedBy, the mark of its author's delete. A target
+// naming a document its delete marked carries that delete's DeletedAt and DeletedBy beside its
+// name, which the delete keeps. All three are nil on a post that stands as first written, a live
+// document and a target of any other kind. Gone is true on the one entry for a target nothing
+// addresses now: a block of a deleted post.
 //
 // Author is the first maker the target's graph node carries (model.GraphNode.MadeBy), on an ask,
 // a comment or a message and on a block of one (itemTarget): a comment's or a message's author,
@@ -800,16 +802,18 @@ type TargetName struct {
 // cannot address (resolveNodes) — or one who may not see, which each kind's loader leaves out as
 // it leaves out a node that does not exist (visibility.go), a target reserved for an author who
 // is not who among them, which answers as an address nobody holds does (Node). A caller draws
-// either as a reference whose target is gone. A block of a deleted comment or message resolves to
-// nothing too, since the delete indexes the empty body, which takes every block out of its post
-// (api's planEditedItem, in clearDeletedPostBody), but it has an entry: Gone, with no name and
-// its post's marks, the delete's and, where its author edited the post before deleting it, the
-// last edit's time, as a block read of it is refused naming the deletion (api's
-// itemBlockNotFound). That entry is read for who too, so a block of a post who may not see has
-// none. Each kind is read in one statement whatever the number of targets, so a batch costs a
-// statement per kind, not per target; a block of a comment or a message that resolves to
-// nothing, whose post targets does not name too, costs one statement more per kind of post,
-// which reads whether its post was deleted.
+// either as a reference whose target is gone. A deleted document's block resolves to nothing here
+// (loadBlockNodes); the reference-targets read then checks DeletedDocumentBlockNames, which can
+// also check pinned versions. A block of a deleted comment or message resolves to nothing too,
+// since the delete indexes the empty body, which takes every block out of its post (api's
+// planEditedItem, in clearDeletedPostBody), but it has an entry: Gone, with no name and its
+// post's marks, the delete's and, where its author edited the post before deleting it, the last
+// edit's time, as a block read of it is refused naming the deletion (api's itemBlockNotFound).
+// That entry is read for who too, so a block of a post who may not see has none. Each kind is
+// read in one statement whatever the number of targets, so a batch costs a statement per kind,
+// not per target; a block of a comment or a message that resolves to nothing, whose post targets
+// does not name too, costs one statement more per kind of post, which reads whether its post was
+// deleted.
 func TargetNames(ctx context.Context, q store.Queryer, who model.Actor, targets []Target, origins text.Origins) (map[Target]TargetName, error) {
 	nodes, err := resolveTargets(ctx, q, who, true, targets)
 	if err != nil {
@@ -945,6 +949,67 @@ func deletedPostBlocks(ctx context.Context, q store.Queryer, who model.Actor, ta
 		}
 	}
 	return nil
+}
+
+// DocumentBlockAddress is a block of a document by its ref_key and block id. A zero Pin names
+// the current block; any other pin names the block as an indexed version held it.
+type DocumentBlockAddress struct {
+	Document string
+	Block    string
+	Pin      int
+}
+
+// DeletedDocumentBlockNames answers delete marks, keyed by index in blocks, for recorded blocks
+// of visible deleted documents that the reader may see. The latest index verifies a current
+// block; a pin checks the indexed version and the last record at or before that version. The
+// query returns only the document's mark, never the block's text. It runs once per batch of
+// unresolved blocks and not at all when every block was named by TargetNames.
+func DeletedDocumentBlockNames(ctx context.Context, q store.Queryer, who model.Actor, blocks []DocumentBlockAddress) (map[int]TargetName, error) {
+	if len(blocks) == 0 {
+		return nil, nil
+	}
+	documents, ids, pins := make([]string, len(blocks)), make([]string, len(blocks)), make([]int64, len(blocks))
+	for index, block := range blocks {
+		documents[index], ids[index], pins[index] = block.Document, block.Block, int64(block.Pin)
+	}
+	rows, err := q.Query(ctx, `
+		select b.n, mark.deleted_at, mark.deleted_by
+		from unnest($1::text[], $2::text[], $3::bigint[]) with ordinality as b (document, block_id, pin, n)
+		join artifacts a on a.ref_key = b.document
+		join artifact_deletions mark on mark.artifact_id = a.id and mark.deleted_at is not null
+		where `+VisibleKind("artifact", "a.ref_key", "$4")+` and
+		      `+VisibleKind("block", "a.ref_key || '#' || b.block_id", "$4")+`
+		  and case when b.pin = 0 then exists (
+		      select 1 from document_blocks d where d.artifact_id = a.id and d.block_id = b.block_id
+		  ) else exists (
+		      select 1 from document_indexed_versions i where i.artifact_id = a.id and i.version = b.pin
+		  ) and coalesce((
+		      select t.text is not null from document_block_texts t
+		      where t.artifact_id = a.id and t.block_id = b.block_id and t.version <= b.pin
+		      order by t.version desc limit 1
+		  ), false) end`, documents, ids, pins, VisibilityArg(who))
+	if err != nil {
+		return nil, fmt.Errorf("name blocks of deleted documents: %w", err)
+	}
+	defer rows.Close()
+	var names map[int]TargetName
+	for rows.Next() {
+		var ordinal int
+		var deletedAt *time.Time
+		var deletedBy []byte
+		if err := rows.Scan(&ordinal, &deletedAt, &deletedBy); err != nil {
+			return nil, fmt.Errorf("scan a deleted document block's mark: %w", err)
+		}
+		at, by, err := model.DeletedPostMark(deletedAt, deletedBy)
+		if err != nil {
+			return nil, fmt.Errorf("decode a deleted document block's mark: %w", err)
+		}
+		if names == nil {
+			names = make(map[int]TargetName)
+		}
+		names[ordinal-1] = TargetName{DeletedAt: at, DeletedBy: by}
+	}
+	return names, rows.Err()
 }
 
 // resolvedNode is a graph node with the text an excerpt is cut from: a block's is its stored
@@ -1093,17 +1158,23 @@ func loadIssueNodes(ctx context.Context, q store.Queryer, who model.Actor, _ str
 
 // loadArtifactNodes resolves artifact nodes. An artifact is made by its creator; its last change
 // is its latest version, by that version's authors. It belongs to its issue, else to the session
-// whose conversation owns it, else (a project document) to no node.
+// whose conversation owns it, else (a project document) to no node. A document its delete marked
+// still resolves, as a deleted post does, carrying the row's mark (DeletedAt, DeletedBy): every
+// reference to it and from it stays, and the mark is what tells a reader why its text is not
+// shown. Its name is still the words it is named by, which the delete keeps.
 //
 // The address of a retired document of an issue (artifact_retirements, docs.RetireDocument),
 // `dispatch://KEY/artifact/<slug>` read by its ref_key, resolves to the issue KEY, whose node it
-// answers in the document's place: the document plays no part in
-// its issue any more, and a citation of it stays valid and reaches what took its place, the issue
-// and its reads. The document read by its uuid is the document still, so its versions, its blocks
-// and its own edges stay readable. Whether a document is retired is read through a lateral join
-// that its limit keeps the planner from flattening, so that each document probes
-// artifact_retirements by its primary key, where an exists in the select list, like a flattened
-// join, is hashed over the whole table once the planner expects enough documents.
+// answers in the document's place, while the document is not deleted: the document plays no part
+// in its issue any more, and a citation of it stays valid and reaches what took its place, the
+// issue and its reads. Until its restore, a deleted retired document keeps its own address and
+// its deleted mark.
+// The document read by its uuid is the document still, so its versions, its blocks
+// and its own edges stay readable. Whether a document is retired, and its deleted mark, are each
+// read through a lateral join that its limit keeps the planner from flattening, so that each
+// document probes artifact_retirements and artifact_deletions by their primary keys, where an
+// exists in the select list, like a flattened join, is hashed over the whole table once the
+// planner expects enough documents.
 //
 // One artifact is bound as itself, as one block is (blockNodesAddressed): that is what every read
 // of one node asks for - the document a block's address names, read before the block - and an
@@ -1129,7 +1200,7 @@ func loadArtifactNodes(ctx context.Context, q store.Queryer, who model.Actor, _ 
 	storedJoin, storedColumns := storedNode("artifact", "a.ref_key")
 	rows, err := q.Query(ctx, `
 		select a.id::text, a.ref_key, a.issue_key, coalesce(a.project_key, ''), a.session_id, a.slug, a.name, a.kind, a.is_primary,
-		       a.created_by, a.created_at, latest.authors, latest.created_at, `+storedColumns+`, retirement.retired is not null
+		       a.created_by, a.created_at, latest.authors, latest.created_at, deletion.deleted_at, deletion.deleted_by, `+storedColumns+`, retirement.retired is not null
 		from artifacts a
 		left join lateral (
 			select v.authors, v.created_at from artifact_versions v
@@ -1138,6 +1209,9 @@ func loadArtifactNodes(ctx context.Context, q store.Queryer, who model.Actor, _ 
 		left join lateral (
 			select true as retired from artifact_retirements r where r.artifact_id = a.id limit 1
 		) retirement on true
+		left join lateral (
+			select d.deleted_at, d.deleted_by from artifact_deletions d where d.artifact_id = a.id limit 1
+		) deletion on true
 		`+storedJoin+`
 		where `+predicate+` and `+VisibleKind("artifact", "a.ref_key", "$2"), addressed, VisibilityArg(who))
 	if err != nil {
@@ -1150,18 +1224,18 @@ func loadArtifactNodes(ctx context.Context, q store.Queryer, who model.Actor, _ 
 		var id, refKey, project, slug, name, kind string
 		var issueKey, session *string
 		var primary, retired bool
-		var createdBy, authors []byte
+		var createdBy, authors, deletedBy []byte
 		var createdAt time.Time
-		var versionAt *time.Time
+		var versionAt, deletedAt *time.Time
 		var stored StoredNode
-		if err := rows.Scan(&id, &refKey, &issueKey, &project, &session, &slug, &name, &kind, &primary, &createdBy, &createdAt, &authors, &versionAt, &stored.State, &stored.Visibility, &retired); err != nil {
+		if err := rows.Scan(&id, &refKey, &issueKey, &project, &session, &slug, &name, &kind, &primary, &createdBy, &createdAt, &authors, &versionAt, &deletedAt, &deletedBy, &stored.State, &stored.Visibility, &retired); err != nil {
 			return fmt.Errorf("scan artifact node: %w", err)
 		}
 		lookup := id
 		if byRefKey {
 			lookup = refKey
 		}
-		if byRefKey && retired && issueKey != nil {
+		if byRefKey && retired && deletedAt == nil && issueKey != nil {
 			if retiredIssues == nil {
 				retiredIssues = make(map[string]string)
 			}
@@ -1171,6 +1245,9 @@ func loadArtifactNodes(ctx context.Context, q store.Queryer, who model.Actor, _ 
 		node := model.GraphNode{Kind: "artifact", ID: id, IssueKey: issueKey, Project: project, Ref: ArtifactRef(issueKey, project, session, slug, kind, primary)}
 		if err := setMadeAndChanged(&node, createdBy, createdAt, authors, versionAt, storedActors); err != nil {
 			return err
+		}
+		if node.DeletedAt, node.DeletedBy, err = model.DeletedPostMark(deletedAt, deletedBy); err != nil {
+			return fmt.Errorf("decode the deleted mark of document %s: %w", id, err)
 		}
 		setStored(&node, stored)
 		switch {
@@ -1211,9 +1288,10 @@ func loadArtifactNodes(ctx context.Context, q store.Queryer, who model.Actor, _ 
 // loadBlockNodes resolves block nodes, addressed '<document ref_key>#<block id>', from the
 // current blocks of their documents' latest indexed versions. A block no current version holds
 // has no row and resolves to nothing, so every edge at it is omitted until a version holds its
-// id again. A block is made by the authors of the version that first held it, when Dispatch knows
-// that version (blockFirstVersion); its last change is its changed version, by that version's
-// authors. It belongs to its document at its changed version.
+// id again; so does every block of a document its delete marked, whose block rows stay, so its
+// restore brings each edge at them back as it was. A block is made by the authors of the version
+// that first held it, when Dispatch knows that version (blockFirstVersion); its last change is its
+// changed version, by that version's authors. It belongs to its document at its changed version.
 //
 // Its predicate and its stored state and visibility are read in one probe of its `graph_nodes`
 // row rather than two (visibleStoredKind), since a read of a document's every block, or of the
@@ -1229,7 +1307,9 @@ func loadBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, _ str
 		from document_blocks d
 		cross join lateral (
 			select a.id, a.issue_key, a.project_key, a.session_id, a.slug, a.kind, a.is_primary
-			from artifacts a where a.id = d.artifact_id limit 1
+			from artifacts a where a.id = d.artifact_id
+				and not exists (select 1 from artifact_deletions deletion where deletion.artifact_id = a.id and deletion.deleted_at is not null)
+			limit 1
 		) a
 		left join lateral (
 			select changed.authors from artifact_versions changed

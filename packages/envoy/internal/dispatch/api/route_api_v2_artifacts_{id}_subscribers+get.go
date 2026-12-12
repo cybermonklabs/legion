@@ -19,6 +19,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Shape:       routeShape{Status: http.StatusOK, Response: page[subscriber]{}},
 		OAuthScopes: v2PersonScope,
 		IDs:         v2DocumentIDs(),
-		Refusals:    listRefusals(projectDocumentRefusals(envoyListenerRefusals()...)...),
+		Refusals:    listRefusals(projectDocumentRefusals(envoyListenerRefusals(documentDeletedRefusal)...)...),
 	}
 })

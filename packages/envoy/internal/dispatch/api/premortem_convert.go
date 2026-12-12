@@ -156,15 +156,19 @@ func (e *PremortemMapError) Error() string {
 func (e *PremortemMapError) Unwrap() error { return e.refusal }
 
 // PremortemDocumentError is a document the conversion cannot read as a pre-mortem: no document of
-// the issue at that slug (Missing), a file that holds no markdown, or markdown that lacks a section
-// a pre-mortem holds. The route answers a missing one 404 ARTIFACT_NOT_FOUND and any other 400
-// ARTIFACT_INPUT.
+// the issue at that slug (Missing), a document its delete marked (it wraps the refusal
+// artifactDeletedError answers, which the route answers 410 ARTIFACT_DELETED with the mark), a file
+// that holds no markdown, or markdown that lacks a section a pre-mortem holds. The route answers a
+// missing one 404 ARTIFACT_NOT_FOUND and any other 400 ARTIFACT_INPUT.
 type PremortemDocumentError struct {
 	Missing bool
 	Problem string
+	deleted error
 }
 
 func (e *PremortemDocumentError) Error() string { return e.Problem }
+
+func (e *PremortemDocumentError) Unwrap() error { return e.deleted }
 
 // The sections a pre-mortem holds, by the words of their headings (the capture of the graph
 // pre-mortem of cybermonklabs/legion#3142, packages/dispatch/e2e/fixtures/
@@ -446,25 +450,40 @@ type premortemSource struct {
 	markdown            string
 }
 
-// readPremortemSource reads the newest version of the document slug of the issue key.
+// readPremortemSource reads the newest version of the document slug of the issue key. A document
+// its delete marked is refused as every route keyed by the document refuses it
+// (artifactDeletedError), wrapped in a PremortemDocumentError, before its text is read for
+// anything: the conversion holds the issue's owner lock, which the delete and the restore of the
+// document take too, so the mark is the one that stands as the conversion runs.
 func readPremortemSource(ctx context.Context, tx pgx.Tx, key, slug string) (premortemSource, error) {
 	source := premortemSource{refKey: graphstore.ArtifactRefKey(key, "", "", slug)}
 	var markdown *string
 	var kind string
 	var primary bool
+	var document model.Artifact
+	var deletedAt *time.Time
+	var deletedBy []byte
 	err := tx.QueryRow(ctx, `
-		select a.id::text, a.kind, a.is_primary,
+		select a.id::text, a.kind, a.is_primary, a.slug, a.name, ad.deleted_at, ad.deleted_by,
 		       exists (select 1 from artifact_retirements r where r.artifact_id = a.id),
 		       v.number, v.markdown
 		from artifacts a join artifact_versions v on v.artifact_id = a.id
+		left join artifact_deletions ad on ad.artifact_id = a.id
 		where a.ref_key = $1 and a.issue_key = $2
 		order by v.number desc limit 1
-	`, source.refKey, key).Scan(&source.id, &kind, &primary, &source.retired, &source.version, &markdown)
+	`, source.refKey, key).Scan(&source.id, &kind, &primary, &document.Slug, &document.Name, &deletedAt, &deletedBy,
+		&source.retired, &source.version, &markdown)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return premortemSource{}, &PremortemDocumentError{Missing: true, Problem: fmt.Sprintf("%s holds no document %q", key, slug)}
 	}
 	if err != nil {
 		return premortemSource{}, fmt.Errorf("read the document %s: %w", source.refKey, err)
+	}
+	if document.DeletedAt, document.DeletedBy, err = model.DeletedPostMark(deletedAt, deletedBy); err != nil {
+		return premortemSource{}, fmt.Errorf("decode the actor that deleted the document %s: %w", source.refKey, err)
+	}
+	if deleted := artifactDeletedError(document); deleted != nil {
+		return premortemSource{}, &PremortemDocumentError{Problem: deleted.Error(), deleted: deleted}
 	}
 	source.address = refs.ArtifactRef(&key, "", nil, slug, kind, primary)
 	if markdown == nil {
@@ -675,14 +694,14 @@ func premortemChecks(ctx context.Context, q store.Queryer, who model.Actor, entr
 // so the store's own rules hold the write as they would hold the real one and nothing of it
 // remains, and it answers the report without the addresses nothing holds, and no event.
 //
-// A map the document refuses is a PremortemMapError, and a document that is none, no pre-mortem,
-// or retired by anything but a conversion a PremortemDocumentError; each is refused before
-// anything is written. An entry naming a check of another project than the issue's, a check of a
-// retired document, or a check of the document the conversion retires, is refused by the store's
-// rule as the write runs, in a dry run as in a real one, and answered as the PremortemMapError of
-// that entry, wrapping the store's graphstore.ErrInvalidPointer (refusedPrevention); the write it
-// refused is the savepoint's, rolled back, or tx's, which the caller rolls back on that error, so
-// nothing of it remains and the document stays unretired.
+// A map the document refuses is a PremortemMapError, and a document that is none, deleted, no
+// pre-mortem, or retired by anything but a conversion a PremortemDocumentError; each is refused
+// before anything is written. An entry naming a check of another project than the issue's, a
+// check of a retired document, or a check of the document the conversion retires, is refused by
+// the store's rule as the write runs, in a dry run as in a real one, and answered as the
+// PremortemMapError of that entry, wrapping the store's graphstore.ErrInvalidPointer
+// (refusedPrevention); the write it refused is the savepoint's, rolled back, or tx's, which the
+// caller rolls back on that error, so nothing of it remains and the document stays unretired.
 func ConvertPremortem(ctx context.Context, tx pgx.Tx, proving, recorded model.Actor, key, slug string, entries []PremortemEntry, dryRun bool) (PremortemReport, []model.Event, error) {
 	var checks []string
 	for _, entry := range entries {
@@ -933,13 +952,15 @@ func decodePremortemEntries(raw json.RawMessage) ([]PremortemEntry, string) {
 // 400 ARTIFACT_INPUT naming the entry by its position and its risk, or the risk no entry names; an
 // entry naming a check of another project, of a retired document or of the document {slug} itself,
 // which the conversion retires, is the store's 400 INVALID_POINTER, naming the entry, its risk and
-// the check, in a dry run as in a real one; an entry naming a check of a document whose block
-// index is owed is 409 BLOCK_INDEX_OWED with its Retry-After, naming the entry, its risk, the
-// document and the owed version; no document {slug} of the issue is 404
-// ARTIFACT_NOT_FOUND, and a document that is no pre-mortem, or that something other than a
-// conversion retired, 400 ARTIFACT_INPUT. Each writes nothing, and leaves the document unretired. A
-// document converted already answers 200 naming its lens and writes nothing, and so does a dry
-// run, naming what it would write.
+// the check, in a dry run as in a real one; no document {slug} of the issue is 404
+// ARTIFACT_NOT_FOUND, a document its delete marked is 410 ARTIFACT_DELETED with the mark, as every
+// route keyed by the document answers it (writeHandlerError), in a dry run as in a real one, and a
+// document that is no pre-mortem, or that something other than a conversion retired, 400
+// ARTIFACT_INPUT; an entry naming a check of a document whose block index is owed is 409
+// BLOCK_INDEX_OWED with its Retry-After, naming the entry, its risk, the document and the owed
+// version. Each writes nothing, and leaves the document unretired. A document converted already
+// answers 200 naming its lens and writes nothing, and so does a dry run, naming what it would
+// write.
 func (s *server) convertPremortemRoute(w http.ResponseWriter, r *http.Request) {
 	var input premortemConvertInput
 	if err := decodeJSON(r, &input); err != nil {
@@ -965,6 +986,7 @@ func (s *server) convertPremortemRoute(w http.ResponseWriter, r *http.Request) {
 	report, events, err := ConvertPremortem(ctx, tx, caller.proving, caller.recorded, r.PathValue("key"), r.PathValue("slug"), entries, input.DryRun)
 	var refusedMap *PremortemMapError
 	var refusedDocument *PremortemDocumentError
+	var deleted *artifactDeletedRefusal
 	var owed *apiError
 	switch {
 	case errors.As(err, &refusedMap) && errors.Is(err, graphstore.ErrInvalidPointer):
@@ -975,6 +997,9 @@ func (s *server) convertPremortemRoute(w http.ResponseWriter, r *http.Request) {
 		return
 	case errors.As(err, &refusedMap):
 		writeError(w, r, apicode.ArtifactInput, refusedMap.Error())
+		return
+	case errors.As(err, &deleted):
+		s.writeHandlerError(w, r, deleted)
 		return
 	case errors.As(err, &refusedDocument) && refusedDocument.Missing:
 		writeError(w, r, apicode.ArtifactNotFound, refusedDocument.Error())

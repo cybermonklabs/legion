@@ -340,6 +340,11 @@ const CASES: readonly WriteRowCase[] = [
     call: (client) => client.artifact("ACME-1", content),
   },
   {
+    method: "restoreArtifact",
+    route: "POST /api/v1/artifacts/{id}/restores",
+    call: (client) => client.restoreArtifact("doc-1", actor),
+  },
+  {
     method: "invokeLens",
     route: "POST /api/v1/issues/{key}/lenses",
     call: (client) =>

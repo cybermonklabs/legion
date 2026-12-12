@@ -260,7 +260,7 @@ func TestTheAskWaitsOnPersonMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t 
 
 const (
 	planTaskMetadataMigration = 20261210181500
-	// The newest migration before this one.
+	// The newest migration of the release before this one.
 	releaseBeforePlanTaskMetadata = 20261210003352
 )
 

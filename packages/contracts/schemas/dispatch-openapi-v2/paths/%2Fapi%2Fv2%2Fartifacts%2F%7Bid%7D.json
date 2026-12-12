@@ -80,6 +80,7 @@
     "x-auth": "any",
     "x-refusal-codes": {
       "APPROVE_ONLY_TOKEN": 403,
+      "ARTIFACT_DELETED": 410,
       "ARTIFACT_NOT_FOUND": 404,
       "AS_OF_TOKEN_NOT_SERVED": 403,
       "BROKER_TOKEN_KEY_MISMATCH": 401,
@@ -109,7 +110,7 @@
     }
   },
   "delete": {
-    "description": "Remove a document of an issue that is still untouched: made by typing a title and never written in (the person scope). It answers 204 and appends artifact.removed on the issue, and it leaves no row behind. A document that holds writing or a later version, an edit that has not settled, or a comment, ask, review, approval request, check result, read mark or link from anything in Dispatch is 409 ARTIFACT_NOT_UNTOUCHED, saying which of those it is; the issue's spec, a document that plays a role and an artifact that is no document read the same refusal; a project's document is 400 ARTIFACT_PROJECT_DOCUMENT; a closed issue's 409 ISSUE_CLOSED; 404 ARTIFACT_NOT_FOUND.",
+    "description": "Delete a document of an issue or of a project {actor?}, on an open or a closed issue, written in or not. A session names itself in actor where its credential proves none; a person's own credential - a browser cookie, or a personal token - is that person and names nothing. Dispatch keeps every row of it - its versions, comments, asks, reviews, check results and links - and marks it deleted with who deleted it and when; it answers 204 and no body, and appends artifact.removed to the issue's history, or to a project document's own events. The delete withdraws each open block ask of the document and each open approval request of it, each resolved with resolution kind document_deleted, the reason `Withdrawn by the delete of \u003cname\u003e.` and one ask.resolved; an answered ask stays answered. On a closed issue each ask of the document that the close withdrew becomes document_deleted, with an ask.resolved marked quiet, which notifies no one. While the document is deleted the issue's close writes no block state into it, and neither the issue's reopen nor its ask repair opens a document_deleted ask. Each other document that shows a copy of an open block ask of it owes a settlement, which opens an ask of the copy's own. A second delete of a deleted document answers 204 and appends nothing. Every read and write of a deleted document then answers 410 ARTIFACT_DELETED, naming who deleted it and when, but its events, comments, asks, reviews, check results and references, which answer as for a live document, and an upload under its name or its slug, which the document keeps, answers it too. The lists of documents, the issue read and both arms of search leave it out; an issue's or a project's list asked include_deleted=true lists it. POST /api/v2/artifacts/{id}/restores brings it back, and a restore of a live document answers it and changes nothing. The issue's primary document and a document that plays a role are 409 ARTIFACT_NOT_DELETABLE, saying which; a file, an image and a file of an agent's conversation 400 ARTIFACT_KIND_MISMATCH; a read-only token 403 READ_ONLY_TOKEN; a token that does not cover a private project 403 PROJECT_SCOPE; 404 ARTIFACT_NOT_FOUND.",
     "operationId": "deleteApiV2ArtifactsById",
     "parameters": [
       {
@@ -129,6 +130,15 @@
         }
       }
     ],
+    "requestBody": {
+      "content": {
+        "application/json": {
+          "schema": {
+            "$ref": "#/components/schemas/ActorInput"
+          }
+        }
+      }
+    },
     "responses": {
       "default": {
         "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
@@ -172,16 +182,14 @@
       }
     },
     "x-auth": "any",
-    "x-oauth-scopes": [
-      "person"
-    ],
     "x-refusal-codes": {
+      "ACTOR_KIND": 400,
       "ACTOR_SESSION_MISMATCH": 403,
       "ANSWER_NOT_KEPT": "*",
       "APPROVE_ONLY_TOKEN": 403,
+      "ARTIFACT_KIND_MISMATCH": 400,
+      "ARTIFACT_NOT_DELETABLE": 409,
       "ARTIFACT_NOT_FOUND": 404,
-      "ARTIFACT_NOT_UNTOUCHED": 409,
-      "ARTIFACT_PROJECT_DOCUMENT": 400,
       "BROKER_TOKEN_KEY_MISMATCH": 401,
       "BROKER_TOKEN_NOT_ACTIVE": 401,
       "BROKER_TOKEN_NOT_A_SESSION": 401,
@@ -192,9 +200,10 @@
       "IDENTITY_ERROR": 500,
       "ID_AMBIGUOUS": 409,
       "INTERNAL": 500,
+      "INVALID_JSON": 400,
       "INVALID_QUERY": 400,
       "INVALID_UTF8": 400,
-      "ISSUE_CLOSED": 409,
+      "JSON_CONTENT_TYPE": 415,
       "KEY_COMMITTED": 409,
       "KEY_INVALID": 400,
       "KEY_IN_FLIGHT": 409,
@@ -202,7 +211,6 @@
       "LOGIN_CHANGED": 409,
       "NO_IDENTITY": 401,
       "NUL_CHARACTER": 400,
-      "OAUTH_SCOPE_REQUIRED": 403,
       "OIDC_ISSUER_UNAVAILABLE": 503,
       "OIDC_TOKEN_INVALID": 401,
       "PROJECT_SCOPE": 403,
@@ -296,6 +304,7 @@
       "ACTOR_SESSION_MISMATCH": 403,
       "ANSWER_NOT_KEPT": "*",
       "APPROVE_ONLY_TOKEN": 403,
+      "ARTIFACT_DELETED": 410,
       "ARTIFACT_KIND_MISMATCH": 400,
       "ARTIFACT_NAME_TAKEN": 409,
       "ARTIFACT_NOT_FOUND": 404,

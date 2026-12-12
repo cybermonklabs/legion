@@ -440,7 +440,7 @@ type referenceRowV2 struct {
 // from GET /api/v1/issues/{key}/references (loadArtifactsByRefKey).
 const referenceRowsV2Statement = `
 	select ` + docs.ArtifactColumns + `, latest.number, latest.written_at, latest.size, counted.versions
-	from artifacts
+	from artifacts` + docs.ArtifactDeletionJoin + `
 	join lateral (
 		select v.number, v.created_at as written_at, ` + model.VersionSize + ` as size
 		from artifact_versions v where v.artifact_id = artifacts.id order by v.number desc limit 1
@@ -993,6 +993,8 @@ func (s *server) listIssueDecisionsV2(w http.ResponseWriter, r *http.Request) {
 // that block of one of the issue's documents (issueDecisionOf), once the no-op rule of
 // dispatch://INFRA-4071/spec R8 has found the body is a change: a keep of the same text_sha256 by
 // the person who kept it answers the keep as it stands and writes nothing (putChangesNothing).
+// A document its delete marked is refused 410 ARTIFACT_DELETED (artifactDeletedError), as the
+// /api/v1 keep refuses it by its id.
 func (s *server) putDecisionStateV2(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.actingPerson(w, r)
 	if !ok {
@@ -1010,6 +1012,10 @@ func (s *server) putDecisionStateV2(w http.ResponseWriter, r *http.Request) {
 	document, decision, onNode, err := s.issueDecisionOf(r.Context(), actor, key, blockID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
+		return
+	}
+	if refusal := artifactDeletedError(document); refusal != nil {
+		s.writeHandlerError(w, r, refusal)
 		return
 	}
 	if decision.TextSHA256 != body.TextSHA256 {

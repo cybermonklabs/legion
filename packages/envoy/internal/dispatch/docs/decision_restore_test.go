@@ -1436,6 +1436,48 @@ func TestTheConversionWritesAReadingIntoAPresentAskBlockThatIsNotTheSpecsFirst(t
 	}
 }
 
+// A section of an unconverted decisions.md that restates an answered ask whose block stands in
+// notes.md, a document a person then deleted, is left where it is: the step reads no deleted
+// document (readState), so it writes neither the section's reading nor a version into notes.md,
+// whose restore is to bring it back as it was deleted, and it makes no decision of the section
+// either (planRestating), which stays in decisions.md, unconverted, until that restore, so
+// decisions.md is not retired. notes.md is marked deleted in its row as the delete marks it.
+func TestTheConversionLeavesASectionWhoseAnsweredAskStandsInADeletedDocument(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const title = "The corpus lives in the database"
+	issue := newRestoreIssue(t, "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n")
+	notes := issue.document("notes-md", "notes.md", false, "",
+		"# Notes\n\n:::ask{#q-notes urgency=\"med\" multiple=\"false\"}\nWhich store holds the corpus?\n:::\n")
+	noted := issue.answer(notes, "q-notes", "The seeded database.")
+	settleCurrentGeneration(t, issue.service, notes)
+	decisions := issue.document("decisions-md", "decisions.md", false, "decisions", "# Decisions\n\n## "+title+"\n\n"+
+		"The person ruled it in dispatch://DOC-1/ask/"+noted+", and we read it as the database we back up, which shapes dispatch://DOC-1/spec#b-r1.\n")
+	heading := issue.headingID(decisions, title)
+	if _, err := issue.database.Pool.Exec(ctx, `
+		insert into artifact_deletions (artifact_id, deleted_at, deleted_by, delete_count) values ($1, now(), '{"kind":"user","id":"alice"}', 1)
+		on conflict (artifact_id) do update
+			set deleted_at = excluded.deleted_at, deleted_by = excluded.deleted_by, delete_count = artifact_deletions.delete_count + 1
+	`, notes); err != nil {
+		t.Fatalf("mark notes.md deleted: %v", err)
+	}
+	notesVersion := latestVersionNumber(t, issue.service, notes)
+
+	result := issue.run(true)
+	if version := latestVersionNumber(t, issue.service, notes); version != notesVersion {
+		t.Errorf("the deleted notes.md stands at version %d after the pass, want %d: the pass wrote into it:\n%s", version, notesVersion, issue.latest(notes))
+	}
+	if result.Left != 1 || result.Decisions != 0 || result.Readings != 0 || result.Retired || readRetired(t, issue.database, decisions) {
+		t.Errorf("the pass did %+v, want the section left unconverted and decisions.md standing", result)
+	}
+	if markdown := issue.latest(decisions); !strings.Contains(markdown, "## "+title) || !strings.Contains(markdown, "the database we back up") {
+		t.Errorf("decisions.md's newest version holds no section %q:\n%s", title, markdown)
+	}
+	if got := issue.headingID(decisions, title); got != heading {
+		t.Errorf("decisions.md's section %q opens at block %s after the pass, want %s", title, got, heading)
+	}
+}
+
 // A section the pass converts into a reading of an ask block a document holds already is taken
 // out of the decisions document only where the pass wrote that reading (refuseUnwrittenReadings):
 // a reading no write holds fails the issue's pass, whose transaction then writes nothing, so no

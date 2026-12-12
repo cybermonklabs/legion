@@ -7,9 +7,9 @@ import (
 )
 
 // typedDocument is a document made by typing a title and never written in, the one kind the
-// removal route removes: its id, the ref_key its node is addressed by, and its slug. Its two
-// helpers carry no build tag, so the suites of several builds over one database, the basebuild
-// and twobuild tests among them, share them.
+// removal of a build before the deleted mark removes: its id, the ref_key its node is addressed
+// by, and its slug. Its two helpers carry no build tag, so the suites of several builds over one
+// database, the basebuild and twobuild tests among them, share them.
 type typedDocument struct{ id, ref, slug string }
 
 // makeTypedDocument makes one of issue's documents through p, the build built names, by typing its
@@ -37,8 +37,10 @@ func makeTypedDocument(t *testing.T, p *dispatchProcess, built, issue, title str
 	return typedDocument{id: made.Artifact.ID, ref: made.Artifact.RefKey, slug: made.Artifact.Slug}
 }
 
-// removeTypedDocument removes the document through the DELETE /api/v1/artifacts/{id} of p, the
-// build built names, as the test's login.
+// removeTypedDocument sends the delete of the document through the DELETE /api/v1/artifacts/{id}
+// of p, the build built names, as the test's login, which answers 204: a build before the deleted
+// mark removes the row, and a build of the mark, this one among them, keeps the row and marks it
+// deleted.
 func removeTypedDocument(t *testing.T, p *dispatchProcess, built string, document typedDocument) {
 	t.Helper()
 	answer := p.send(t, http.MethodDelete, "/api/v1/artifacts/"+document.id, "", asUser(dispatchTestLogin))

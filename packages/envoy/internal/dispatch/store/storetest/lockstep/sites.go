@@ -170,19 +170,6 @@ var storeWriteCallSites = map[string]string{
 	"api/messages.go#createStoredMessage":        "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
 	"api/reviews.go#openApprovalAsk":             "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
 	"docs/ask_blocks.go#createAskBlock":          "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
-	// The removal of an untouched document, under the issue's owner lock it holds from the start:
-	// Write of the node the document's create would have written, for a document an earlier build
-	// made with none, then the document's node stated gone in a node write it holds for its cause
-	// (PlanUncaused, QueueNodes), before its row goes, with each changed_by_run of the node
-	// retracted; then the row's delete; then, where a lens stands on the node, the read of the stale
-	// lenses on it (refs.StaleLensesOn) and of what stands beneath each (graphstore.WriteState),
-	// under the owner lock it holds and taking none of its own, and one Write of those nodes in
-	// ascending (kind, id) with their state tuples at the sentinel; then, after the room's
-	// announcement, the artifact.removed event and the gone statement it causes, in one batch
-	// (appendCausingEvent). Its driver removes a document no lens stands on, and a document a lens
-	// with a finding stands on too, holding each step that run takes in turn, the lens's and the
-	// finding's node rows and their state tuples among them.
-	"api/artifact_removal.go#removeArtifact": "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
 	// A document's retirement, in the same order under the document's
 	// owner row: its artifact node stated gone, then the artifact_retirements row that retires it, then
 	// document.retired and the node's facts under it.
@@ -235,8 +222,8 @@ var storeWriteCallSites = map[string]string{
 	"graphcensus/projects_backfill.go#writeObjectBatch": "graphcensus#TestEveryBackfillBatchTakesTheStoreLockOrder",
 	"graphcensus/projects_backfill.go#writeScopeBatch":  "graphcensus#TestEveryBackfillBatchTakesTheStoreLockOrder",
 	// The block-index tick's sweep of the documents a build before this one removed, which states
-	// each orphaned node gone as this build's removal does: the issue's owner lock, then the
-	// node's row, then the state tuple, under the removal's own event.
+	// each orphaned node gone as a release whose removal states the node gone states it: the
+	// issue's owner lock, then the node's row, then the state tuple, under the removal's own event.
 	"graphcensus/orphans.go#StateOrphanedGone": "graphcensus#TestTheOrphanSweepTakesTheStoreLockOrder",
 	// The block-index tick's sweep of every stale lens, after its orphan sweep, in a transaction of
 	// its own: a read of the stale lenses with no lock, then the owner lock of each issue a stale
@@ -272,19 +259,20 @@ var storeWriteCallSites = map[string]string{
 	// node, appended under the event it is given or held for the caller's, and then writes the
 	// row; the catch-up of a follow another build recorded states it on the node. Each site that
 	// appends what a transition held under the event it appends after it, through QueueCaused:
-	// the answer, resolve and decline routes' transition, an issue's close and reopen, the
-	// approval carry's answer, and a settlement's retractions and restorations (appendEvents,
-	// above). The settlement states the copies among a document's ask blocks as claims once its
-	// version is indexed, and beside them the readability of each ask whose block it read, as
-	// that ask node's `invalid` value, through the writer of that value (PlanInvalidReasons), and
-	// the retraction of each removed_by such a node holds (planRemovalRetractions); and the backfill
-	// of the boot step's first phase states
-	// the asks and the followers written before this release, each batch under its owners' locks
-	// first. The decisions step's catch-up drives Settle, under the ask's owner lock and then its
-	// row.
+	// the answer, resolve and decline routes' transition, an issue's close and reopen, a
+	// document's delete and restore, the approval carry's answer, and a settlement's retractions
+	// and restorations (appendEvents, above). The settlement states the copies among a document's
+	// ask blocks as claims once its version is indexed, and beside them the readability of each
+	// ask whose block it read, as that ask node's `invalid` value, through the writer of that
+	// value (PlanInvalidReasons), and the retraction of each removed_by such a node holds
+	// (planRemovalRetractions); and the backfill of the boot step's first phase states the asks
+	// and the followers written before this release, each batch under its owners' locks first.
+	// The decisions step's catch-up drives Settle, under the ask's owner lock and then its row.
 	"api/ask_transitions.go#closeAskTx":                  "api#TestEveryAskTransitionAndKeepTakesTheStoreLockOrder",
+	"api/issue_ask_lifecycle.go#queueRestoredAskEvents":  "api#TestEveryAskTransitionAndKeepTakesTheStoreLockOrder",
 	"api/issue_ask_lifecycle.go#recordWithdrawnAsksTx":   "api#TestEveryAskTransitionAndKeepTakesTheStoreLockOrder",
-	"api/issue_ask_lifecycle.go#recordRestoredAsksTx":    "api#TestEveryAskTransitionAndKeepTakesTheStoreLockOrder",
+	"api/issue_ask_lifecycle.go#restoreDocumentAsks":     "api#TestEveryAskTransitionAndKeepTakesTheStoreLockOrder",
+	"api/issue_ask_lifecycle.go#withdrawDocumentAsks":    "api#TestEveryAskTransitionAndKeepTakesTheStoreLockOrder",
 	"asks/followers.go#CatchUpFollower":                  "docs#TestTheDecisionsStepsWritersTakeTheStoreLockOrder",
 	"asks/invalid.go#PlanInvalidReasons":                 "docs#TestEverySettlementWriterTakesTheStoreLockOrder",
 	"asks/settle.go#Queue":                               "docs#TestTheCatchUpTakesTheAsksOwnerRowBeforeItsRow",
