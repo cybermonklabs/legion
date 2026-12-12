@@ -197,18 +197,15 @@ func conflictRuleAttrs(in conflictRuleInputs) []any {
 }
 
 // enteredEntry is the phase entry the start after a write that changed an issue's phase raised in
-// that write's transaction, kept on the transaction under the issue's enteredKey (store.Keep) for
-// the write's PhaseEntryConflictLine: role is the worker role that works the phase entered, none
-// where no worker does, and entry and raisedAt are the entry that role's start raised (enter), 0
-// while none was.
+// that write's fact, which the fact keeps under the issue's key (keepEntered) for the write's
+// PhaseEntryConflictLine: role is the worker role that works the phase entered, none where no
+// worker does, and entry and raisedAt are the entry that role's start raised (enter), 0 while none
+// was.
 type enteredEntry struct {
 	role     claim.Role
 	entry    int64
 	raisedAt time.Time
 }
-
-// enteredKey is the key an issue's enteredEntry is kept under on its transaction.
-type enteredKey struct{ issue string }
 
 // phaseEntryInputs is what PhaseEntryConflictLine names of one write that changed an issue's
 // phase: the issue as written, the phase the record held it in before (from), the task entered as
@@ -345,15 +342,15 @@ func phaseChanged(prior, written record.Issue) bool {
 // logPhaseEntry writes PhaseEntryConflictLine, once the fact commits and with the moment of its
 // commit (store.OnCommitAt), for a write of written over prior, the issue as the record held it
 // before the write, that changes its phase (phaseChanged): on task, the task entered as its pull
-// request names it, and w, that task's walk. It keeps the write's entry on the transaction
-// (enteredKey), which the start of the role that works the phase entered fills in (enter), and the
-// line reads it when it runs, so it names the entry the record holds for the write once it
-// committed. Where no task of the issue has a pull request it writes no line, and where task has
-// none while another task has one the line names no pull request. The record of a new issue (prior
-// nil) writes none: no pull request row can name an issue the record did not hold, since each
-// names its issue's row. Each read is a row read in tx that nothing decides on, and a failed read
-// fails the transaction. A write outside a transaction's commit scope, a test's seed, has no commit
-// to log, and reads and keeps nothing.
+// request names it, and w, that task's walk. It keeps the write's entry on the fact (keepEntered),
+// which the start of the role that works the phase entered fills in (enter), and the line reads it
+// when it runs, so it names the entry the record holds for the write once it committed. Where no
+// task of the issue has a pull request it writes no line, and where task has none while another
+// task has one the line names no pull request. The record of a new issue (prior nil) writes none:
+// no pull request row can name an issue the record did not hold, since each names its issue's row.
+// Each read is a row read in tx that nothing decides on, and a failed read fails the transaction.
+// A write outside a transaction's commit scope, a test's seed, has no commit to log, and reads and
+// keeps nothing.
 func (e *Engine) logPhaseEntry(ctx context.Context, tx pgx.Tx, prior *record.Issue, written record.Issue, task string, w Walk) error {
 	if prior == nil || !phaseChanged(*prior, written) || !store.CommitScoped(ctx) {
 		return nil
@@ -362,7 +359,7 @@ func (e *Engine) logPhaseEntry(ctx context.Context, tx pgx.Tx, prior *record.Iss
 	if role := w.endingRole(written.Phase); role != claim.RoleArchitect {
 		entered.role = role
 	}
-	store.Keep(ctx, enteredKey{issue: written.Key}, entered)
+	keepEntered(ctx, written.Key, entered)
 	pr, err := e.store.PullRequestRowOfTask(ctx, tx, written.Key, task)
 	if err != nil {
 		return err

@@ -164,21 +164,22 @@ func (a *operation) putRankUnread(ctx context.Context, tx pgx.Tx, state record.R
 	return nil
 }
 
-// closedRankAsk is the ask whose decision a write of state unread in ctx's transaction closes, for
-// RankUnreadLine, and 0 where state holds no current decision. That decision is the one this
-// transaction took, where it took one (takenRankKey), since the pass that follows a take in its
-// transaction can write the line unread before rankReads takes the ask at the commit. Otherwise it
-// is the ask of rankReads.confirmed, then of rankReads.uncertain, whose decision the store holds,
-// which the moment Dispatch read it tells (record.RankDecision.ReadAt): their field comments, and
-// applyRankRead's where it records them, say when each is set. Where the store holds the decision
-// of neither, it is 0: a decision an earlier daemon took answered no ask of this one, and a take
-// that never committed, or that a later decision replaced, is not the one the line closes.
-func (a *Admission) closedRankAsk(ctx context.Context, state record.RankState) uint64 {
+// closedRankAsk is the ask whose decision a write of state unread in the operation's transaction
+// closes, for RankUnreadLine, and 0 where state holds no current decision. That decision is the
+// one this operation took, where it took one (takenRankAsk), since the pass that follows a take in
+// its transaction can write the line unread before rankReads takes the ask at the commit.
+// Otherwise it is the ask of rankReads.confirmed, then of rankReads.uncertain, whose decision the
+// store holds, which the moment Dispatch read it tells (record.RankDecision.ReadAt): their field
+// comments, and applyRankRead's where it records them, say when each is set. Where the store holds
+// the decision of neither, it is 0: a decision an earlier daemon took answered no ask of this one,
+// and a take that never committed, or that a later decision replaced, is not the one the line
+// closes.
+func (a *operation) closedRankAsk(state record.RankState) uint64 {
 	if state.Decision == nil || state.Unread != nil {
 		return 0
 	}
-	if taken, ok := store.Kept(ctx, takenRankKey{a.project}).(uint64); ok {
-		return taken
+	if a.takenRankAsk != 0 {
+		return a.takenRankAsk
 	}
 	a.rank.mu.Lock()
 	defer a.rank.mu.Unlock()
@@ -189,10 +190,6 @@ func (a *Admission) closedRankAsk(ctx context.Context, state record.RankState) u
 	}
 	return 0
 }
-
-// takenRankKey is the key the ask of the decision applyRankRead takes is kept under on its
-// transaction (store.Keep), for closedRankAsk.
-type takenRankKey struct{ project string }
 
 // putRankState writes the project's rank state. record.Store.JudgedWrites counts the write, since a
 // judgement reads the rank (blockers.JudgeLine), but the pass's read does not (passRead). So where
@@ -221,7 +218,7 @@ func (a *operation) putRankState(ctx context.Context, tx pgx.Tx, state record.Ra
 // holds, which the unread write may no longer keep as the pass's last (putRankState).
 func (a *operation) needRank(ctx context.Context, tx pgx.Tx, j *passJudgement) error {
 	state := j.judgedFacts.RankState
-	if err := a.putRankUnread(ctx, tx, state, j.judgedFacts.RankReason, a.closedRankAsk(ctx, state), false); err != nil {
+	if err := a.putRankUnread(ctx, tx, state, j.judgedFacts.RankReason, a.closedRankAsk(state), false); err != nil {
 		return err
 	}
 	a.askRank(ctx, rankAskOf(a.project, j))
@@ -294,7 +291,7 @@ func (a *operation) observeRankFact(ctx context.Context, tx pgx.Tx, fact intake.
 			return err
 		}
 		if d := state.Decision; state.Unread == nil && d != nil && d.Expired(f.At) {
-			return a.putRankUnread(ctx, tx, state, record.RankReasonExpired, a.closedRankAsk(ctx, state), false)
+			return a.putRankUnread(ctx, tx, state, record.RankReasonExpired, a.closedRankAsk(state), false)
 		}
 	}
 	return nil
@@ -324,7 +321,7 @@ func (a *operation) observeRank(ctx context.Context, tx pgx.Tx, inputs ...rankIn
 		}
 		if state.Decision != nil && state.Unread == nil {
 			if reason := input.change(state.Decision.ReadSet); reason != "" {
-				return a.putRankUnread(ctx, tx, state, reason, a.closedRankAsk(ctx, state), false)
+				return a.putRankUnread(ctx, tx, state, reason, a.closedRankAsk(state), false)
 			}
 		}
 	}
@@ -391,7 +388,7 @@ func (a *operation) applyRankRead(ctx context.Context, tx pgx.Tx, fact intake.Ra
 		if err := a.putRankState(ctx, tx, record.RankState{Decision: answer}); err != nil {
 			return false, err
 		}
-		store.Keep(ctx, takenRankKey{a.project}, ask.ID)
+		a.takenRankAsk = ask.ID
 		// The store holds this decision once the take commits, whatever the hook below finds, so the
 		// take is recorded for closedRankAsk before the next fact can write the rank unread. Where the
 		// store cannot tell whether the commit landed, the take is recorded as uncertain before the

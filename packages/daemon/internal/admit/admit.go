@@ -197,6 +197,9 @@ type operation struct {
 	// last starts empty and is reused only while its read belongs to this transaction and no
 	// row the judgement reads has changed (lastStands).
 	last *passJudgement
+	// takenRankAsk is the ask of the decision this operation's applyRankRead took, 0 where it took
+	// none, which closedRankAsk names before rankReads takes the ask at the commit.
+	takenRankAsk uint64
 }
 
 // UseLingerWake registers wake, which the end of every admission pass that judges the block

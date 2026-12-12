@@ -227,7 +227,7 @@ type commitHooksKey struct{}
 // write whose savepoint was neither rolled back nor released (savepointNotEnded), which keeps the
 // transaction from committing. A TransactWith called on a context whose scope's body still runs
 // joins that transaction (join). It also holds the moment its first OnCommitAt hook ran (ranAt),
-// zero until one has, and the values its body keeps for the rest of the transaction (Keep).
+// zero until one has.
 type commitScope struct {
 	hooks             []func()
 	unknown           []func()
@@ -237,7 +237,6 @@ type commitScope struct {
 	writing           atomic.Bool
 	savepointNotEnded error
 	ranAt             time.Time
-	kept              map[any]any
 }
 
 // scopeOf is ctx's commit scope, or nil for a context no TransactWith scopes or one an outcome
@@ -332,33 +331,6 @@ func OnCommitAt(ctx context.Context, fn func(at time.Time)) {
 func CommitScoped(ctx context.Context) bool {
 	scope := scopeOf(ctx)
 	return scope != nil && scope.writing.Load()
-}
-
-// Keep keeps value under key for the rest of ctx's transaction, where a later step of the same
-// body reads it (Kept): a fact one write of the transaction learns and a later write of it fills
-// in, which no store row holds. A joined write shares its scope's keep, and what it keeps stays
-// whether or not the join commits its rows. Outside a transaction's commit scope it keeps nothing.
-// Like the hook list, the keep is not goroutine-safe: only the goroutine that runs the
-// transaction's write calls it.
-func Keep(ctx context.Context, key, value any) {
-	scope := scopeOf(ctx)
-	if scope == nil {
-		return
-	}
-	if scope.kept == nil {
-		scope.kept = map[any]any{}
-	}
-	scope.kept[key] = value
-}
-
-// Kept is the value ctx's transaction keeps under key (Keep), nil for none and outside a
-// transaction's commit scope.
-func Kept(ctx context.Context, key any) any {
-	scope := scopeOf(ctx)
-	if scope == nil {
-		return nil
-	}
-	return scope.kept[key]
 }
 
 // init installs the store's wait for a commit in noticelog (logOnCommit), before any transaction
