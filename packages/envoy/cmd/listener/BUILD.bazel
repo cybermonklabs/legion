@@ -134,6 +134,7 @@ go_test(
         "chunked_left_out_test.go",
         "ci_verify_test.go",
         "claim_wiring_test.go",
+        "clean_stop_conditions_test.go",
         "conditional_role_claim_test.go",
         "confirmed_keep_unconfirmed_test.go",
         "confirmed_test.go",
@@ -188,6 +189,7 @@ go_test(
         "edge_withheld_log_test.go",
         "fanout_left_out_test.go",
         "fanout_refusal_reports_test.go",
+        "filtered_queries_property_test.go",
         "finished_role_handoff_test.go",
         "followed_topic_wake_test.go",
         "followed_wake_inventory_test.go",
@@ -217,6 +219,7 @@ go_test(
         "interest_subject_list_test.go",
         "interest_subject_query_test.go",
         "issuer_health_test.go",
+        "jetstream_twins_test.go",
         "key_taken_header_test.go",
         "known_session_handoff_test.go",
         "known_session_hook_test.go",
@@ -232,6 +235,7 @@ go_test(
         "listener_durable_naming_test.go",
         "listener_durable_owner_test.go",
         "listener_durable_removed_test.go",
+        "lookup_refusal_fields_test.go",
         "main_test.go",
         "marked_log_helpers_test.go",
         "marker_gate_test.go",
@@ -259,9 +263,13 @@ go_test(
         "publish_refusal_exception_test.go",
         "reap_copy_behind_test.go",
         "reaper_bench_test.go",
+        "recipients_bench_test.go",
         "recipients_copy_behind_test.go",
+        "recipients_daemon_test.go",
         "recipients_followable_test.go",
+        "recipients_followers_test.go",
         "recipients_lost_lane_test.go",
+        "recipients_main_counts_test.go",
         "recipients_shortcut_test.go",
         "recipients_test.go",
         "reconnect_held_handshake_test.go",
@@ -421,6 +429,7 @@ go_test(
         "slowbody_test.go",
         "soft_claim_copy_behind_test.go",
         "source_refusal_test.go",
+        "spent_proof_given_up_test.go",
         "start_credential_wait_test.go",
         "start_later_connects_test.go",
         "start_time_gauge_test.go",
@@ -441,7 +450,13 @@ go_test(
         "unplaceable_delivery_acceptance_test.go",
         "unread_record_handoff_test.go",
         "unsubscribe_filter_loss_test.go",
+        "wake_copies_test.go",
+        "wake_dual_publication_test.go",
+        "wake_fixture_test.go",
+        "wake_inventory_test.go",
+        "wake_key_test.go",
         "wake_test.go",
+        "wake_without_project_test.go",
         "warning_cache_test.go",
         "webhook_auth_test.go",
         "webhook_frozen_bus_test.go",
@@ -456,6 +471,7 @@ go_test(
         "//packages/contracts:fixtures/dispatch-frame-property.json",  # keep
         "//packages/contracts:fixtures/dispatch-targeted-delivery.json",  # keep
         "//packages/contracts:fixtures/envoy-session-no-interests.json",  # keep
+        "//packages/contracts:fixtures/legion-wake-envelopes.json",  # keep
         "//packages/envoy/infra/gcp:clusteredhub_listener.go",  # keep
         "//packages/envoy/infra/gcp:testdata/clustered-hub-listener-pod.golden",  # keep
         "//packages/envoy/infra/gcp:testdata/dispatch-listener-pod.golden",  # keep
@@ -557,13 +573,4 @@ go_test_part(
         "-test.run",
         anchored(GROUPS[0]),
     ],
-)
-
-# The listener's test files, which the build-tag test lister's harness lists the tagged tests of
-# (//.github/scripts:go_tagged_tests_test).
-# keep
-filegroup(
-    name = "test_files",
-    srcs = glob(["*_test.go"]),
-    visibility = ["//.github/scripts:__pkg__"],
 )
