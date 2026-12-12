@@ -93,13 +93,12 @@ func TestPresentHybridKeepsCommentAndDocumentKeywordHits(t *testing.T) {
 // (holdMeaningStatements, holdKeywordStatements): the statement waits however fast it would
 // run, and the bound is what ends it. Were the bound ever to end one of the `set local`
 // statements it precedes instead, beginSearchScan would fail with that same cancellation, and
-// each caller below reports it the same way. A meaning search of the present's bound also runs
-// over its bm25 read (readBM25), which no hold holds, and the same cancellation of that read falls
-// back the same way. So what these tests assert does not depend on which of the transaction's
-// statements the bound ends, but for the two rows of the present that read in the trace of
-// statements that the bound ended the meaning statement itself
+// each caller below reports it the same way. A search of the present also runs its bm25 read
+// (readBM25) under the same bound, and no hold holds that read; a bound that ends the read falls
+// back the same way. So no test here depends on which statement the bound ends, except the two
+// rows that read in the trace that the bound ended the meaning statement
 // (TestAHedgedSearchWhoseMeaningStatementRunsOutAnswersItsKeywordHitsWithinItsBound and
-// TestASearchWithNoHedgeFallsBackAfterTheBound): those give the bound 2 s, which the read fits in.
+// TestASearchWithNoHedgeFallsBackAfterTheBound): they set the bound to 2 s, which the read fits in.
 func endSearchStatementsAt(t *testing.T, at time.Duration) {
 	t.Helper()
 	bound := searchStatementBound
