@@ -15,11 +15,12 @@ import (
 )
 
 // censusStore is the listener's census store (internal/censusstate), the private bucket the stream
-// census and the floor counting commit to, with what opens it once the listener's grant is known
-// to carry it and what retires it at a shutdown, the census's series, which it registers on the
-// listener's registry at that same moment, and the census's frontier engine, which it runs from
-// then on. It is telemetry: no delivery reads it, it is in no listenerCaches, so the self-health
-// monitor never restarts a listener over it, and nothing it meets ends the start.
+// census and the floor counting commit to, with what opens it once the listener's durable is bound
+// and its grant is known to carry the bucket, and what retires it at a shutdown, the census's
+// series, which it registers on the listener's registry at that same moment, and the census's
+// frontier engine, which it runs from then on. It is telemetry: no delivery reads it, it is in no
+// listenerCaches, so the self-health monitor never restarts a listener over it, and nothing it
+// meets ends the start.
 type censusStore struct {
 	store *censusstate.Store
 	// met is the listener's registry, which series registers on once the grant's evidence came.
@@ -35,8 +36,11 @@ type censusStore struct {
 	// the consumer list, after the census's own classification, and whose series openOnceGranted
 	// registers beside the census's.
 	floor *floorCounter
-	// stop ends the wait for the grant's evidence, the first open and the engine's run; stopOnce
-	// closes it once.
+	// delivery is the listener's session delivery, whose grant to the session consumers' calls the
+	// open waits for (openOnceGranted).
+	delivery *sessionDelivery
+	// stop ends the wait for the grant's evidence, the first open and the engine's run, and keeps a
+	// start after it from starting them (startAfterBind); stopOnce closes it once.
 	stop     chan struct{}
 	stopOnce sync.Once
 }
@@ -48,16 +52,20 @@ type censusStore struct {
 const censusGrantProbeInterval = 30 * time.Second
 
 // startCensusStore builds the census store of the listener beside relays on the main bus
-// connection of their configuration, ties it to that connection - a disconnect stops its copy
-// following the bucket, a reconnect moves it, and the connection's drain ends its watcher - and
-// opens it in the background only once the listener gives its sessions consumer delivery: a
+// connection of their configuration and ties it to that connection - a disconnect stops its copy
+// following the bucket, a reconnect moves it, and the connection's drain ends its watcher - with
+// no request: no hook asks the server anything for a store that has not opened
+// (censusstate.Store.Rewatch), and the store sends its first request only once startAfterBind
+// starts it, which main does once the listener's first bind of its own durable has succeeded. So a
+// listener whose bind fails makes no census call, the probe below included. Once started, the
+// store opens in the background only once the listener gives its sessions consumer delivery: a
 // session consumer call of the listener succeeded (sessionDelivery.consumerGrantHeld), or the
 // store's own bounded probe of that grant did (sessionDelivery.holdsConsumerGrant), which the
-// store makes at once and again every censusGrantProbeInterval until one answers yes. The server's
-// answer to a session consumer call is the evidence that the NATS user holds a listener grant
-// (natsgrant.Listener), which alone carries the census bucket's calls (natsgrant.Census). So a
-// listener connecting as a host or Dispatch user never asks for the bucket, and never registers it
-// with its keeper. The same evidence registers every census series on met
+// store makes at its start and again every censusGrantProbeInterval until one answers yes. The
+// server's answer to a session consumer call is the evidence that the NATS user holds a listener
+// grant (natsgrant.Listener), which alone carries the census bucket's calls (natsgrant.Census). So
+// a listener connecting as a host or Dispatch user never asks for the bucket, and never registers
+// it with its keeper. The same evidence registers every census series on met
 // (registerStreamCensusSeries), so such a listener serves no line of any of them, and starts the
 // census's frontier engine (censusFrontier.run), so such a listener neither makes nor pulls the
 // census durable. The engine pulls that durable on the relays' session-consumer connection, reads
@@ -69,8 +77,8 @@ const censusGrantProbeInterval = 30 * time.Second
 // it, and the keeper the connect started is the only one. A bucket that does not open is logged
 // once and attempted again in the background and at each connection event
 // (censusstate.Store.Open). An edge listener, whose grant holds none of the bucket's calls
-// (natsgrant.Edge), gets nil, a store that does not run and whose stop does nothing; so does a
-// connection that gives no JetStream context, logged at ERROR.
+// (natsgrant.Edge), gets nil, a store that does not run and whose start and stop do nothing; so
+// does a connection that gives no JetStream context, logged at ERROR.
 // Neither registers a census series or runs the census.
 func startCensusStore(relays *sessionRelays, replicas int, listInterval time.Duration, met *metrics.Registry, options ...censusstate.Option) *censusStore {
 	if relays.cfg.edge != nil {
@@ -90,7 +98,7 @@ func startCensusStore(relays *sessionRelays, replicas int, listInterval time.Dur
 		return nil
 	}
 	copies := &listenerDeps{registry: relays.cfg.registry, known: relays.cfg.known}
-	c := &censusStore{store: store, met: met, stop: make(chan struct{}), frontier: newCensusFrontier(censusFrontierConfig{
+	c := &censusStore{store: store, met: met, delivery: relays.delivery, stop: make(chan struct{}), frontier: newCensusFrontier(censusFrontierConfig{
 		store:     store,
 		consumers: relays.delivery.consumers,
 		client:    client,
@@ -116,17 +124,33 @@ func startCensusStore(relays *sessionRelays, replicas int, listInterval time.Dur
 	client.AddDisconnectHook(store.Disconnected)
 	client.AddReconnectHook(censusStoreMoveHook(store, logger))
 	client.AddDrainHook(store.EndWatch)
-	go c.openOnceGranted(relays.delivery)
 	return c
 }
 
+// startAfterBind starts the store's open in the background (openOnceGranted), whose probe of the
+// session consumers' grant is the census's first request. main calls it once, after the
+// listener's first bind of its own durable (bindListenerDurable) has succeeded; a rebind of the
+// self-health monitor's does not call it again. A store stopped before it (stopWatch) starts
+// nothing, and a nil store, an edge listener's, starts nothing.
+func (c *censusStore) startAfterBind() {
+	if c == nil {
+		return
+	}
+	select {
+	case <-c.stop:
+		return
+	default:
+	}
+	go c.openOnceGranted()
+}
+
 // openOnceGranted registers the census series, opens the store and runs the census's frontier
-// engine once delivery holds the session consumers' grant, unless the listener stops first: it
-// probes the grant at once, each probe bounded by bus.RequestTimeout, and again at each
-// censusGrantProbeInterval until a probe or another consumer call of the listener answers yes. The
-// stop also ends a probe, the open's first attempt and the engine's run, which this goroutine
-// makes after the open, so the engine reads the series this goroutine registered.
-func (c *censusStore) openOnceGranted(delivery *sessionDelivery) {
+// engine once the listener's delivery holds the session consumers' grant, unless the listener
+// stops first: it probes the grant at once, each probe bounded by bus.RequestTimeout, and again at
+// each censusGrantProbeInterval until a probe or another consumer call of the listener answers
+// yes. The stop also ends a probe, the open's first attempt and the engine's run, which this
+// goroutine makes after the open, so the engine reads the series this goroutine registered.
+func (c *censusStore) openOnceGranted() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go func() {
@@ -136,7 +160,7 @@ func (c *censusStore) openOnceGranted(delivery *sessionDelivery) {
 		case <-ctx.Done():
 		}
 	}()
-	if awaitConsumerGrant(ctx, delivery) {
+	if awaitConsumerGrant(ctx, c.delivery) {
 		c.series = registerStreamCensusSeries(c.met, c.store)
 		c.floor.series = registerFloorSeries(c.met, c.store)
 		c.store.Open(ctx)
@@ -205,9 +229,10 @@ func (c *censusStore) drain(ctx context.Context) {
 }
 
 // stopWatch retires the store for a shutdown, before the main client's drain, whose drain hook
-// then ends its watcher (censusstate.Store.EndWatch): no open is made after it, a first open
-// still waiting for the grant's evidence never begins, and the census's engine ends at its next
-// step. A nil store, an edge listener's, stops nothing.
+// then ends its watcher (censusstate.Store.EndWatch): no open is made after it, a store the first
+// bind has not started yet never starts (startAfterBind), a first open still waiting for the
+// grant's evidence never begins, and the census's engine ends at its next step. A nil store, an
+// edge listener's, stops nothing.
 func (c *censusStore) stopWatch() {
 	if c == nil {
 		return
