@@ -47,6 +47,7 @@ import type { DocumentJSON } from "@legion/proof-editor/document-json";
 import { createIssue, createProject, patchIssue } from "./api";
 import { countParses, readParseCounts, rewrittenParseCallSites } from "./parse-counting";
 import { searchPath } from "./search";
+import { resetDatabase } from "./seed";
 import { settledValue } from "./settled";
 import { serveWithoutDisplayTrees } from "./strip-trees";
 import {
@@ -907,22 +908,20 @@ test("task drawing/body-controls: comment, message and broadcast bodies keep the
   await evidence.attach();
 });
 
-// SLOW(>=2s): one long ask, the Inbox with its trees taken out and the parse worker's chunk held,
-// its short row read while its parse is owed, and again once the worker answers.
-test("task drawing/pending-source: a preview whose parse is owed holds its exact source with the comment, then draws without it", async ({
+// SLOW(>=2s): separate asks and contexts read a pending preview's exact source and completed
+// recovery, then a failed preview with the drawing engine's chunk refused and reloads spent.
+test("task drawing/source-fallbacks: a preview whose parse is owed, and one whose drawing module failed to load, each hold their exact source with the comment, and the owed one then draws without it", async ({
   browser,
 }, testInfo) => {
-  test.setTimeout(120_000);
-  await pendingSourceRow(browser, testInfo);
-});
-
-// SLOW(>=2s): one ask, and the Inbox loaded with the drawing engine's chunk refused and the tab's
-// recovery reloads spent, so the short row's drawing fails.
-test("task drawing/failed-source: a preview whose drawing module failed to load holds its exact source with the comment", async ({
-  browser,
-}, testInfo) => {
-  test.setTimeout(120_000);
-  await failedSourceRow(browser, testInfo);
+  test.setTimeout(240_000);
+  await test.step("pending fallback: exact source with its comment, then recovery", async () => {
+    await pendingSourceRow(browser, testInfo);
+  });
+  await test.step("failed fallback: exact source with its comment when the module fails", async () => {
+    // Both parts seed the same project key; the failed fallback starts from an empty database.
+    await resetDatabase();
+    await failedSourceRow(browser, testInfo);
+  });
 });
 
 // SLOW(>=2s): a two-comment document written and edited, the command line run three times, the

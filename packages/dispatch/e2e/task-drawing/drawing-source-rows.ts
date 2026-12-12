@@ -46,12 +46,16 @@ export async function pendingSourceRow(browser: Browser, testInfo: TestInfo): Pr
     const page = await alice.newPage();
     await page.goto("/");
     const preview = inboxRow(page, ask.id).locator("[data-markdown-preview]");
-    await expect(preview).toHaveAttribute("data-markdown-pending");
-    const held = await heldSource(preview, "the pending short row");
-    expect(held, "the pending preview holds the question's exact source").toBe(fixture.markdown);
-    expect(held.split(COMMENT).length - 1, "with its comment").toBe(1);
-    expect(await renderMode(preview)).toBe("pending-source");
-    expect(asked, "the page asked for the parse worker's chunk").toBe(true);
+    await expect(preview, "pending fallback: the preview owes its parse").toHaveAttribute(
+      "data-markdown-pending"
+    );
+    const held = await heldSource(preview, "the pending fallback's short row");
+    expect(held, "pending fallback: the preview holds the question's exact source").toBe(
+      fixture.markdown
+    );
+    expect(held.split(COMMENT).length - 1, "pending fallback: with its comment").toBe(1);
+    expect(await renderMode(preview), "pending fallback: its render mode").toBe("pending-source");
+    expect(asked, "pending fallback: the page asked for the parse worker's chunk").toBe(true);
     evidence.add({
       fixture: fixture.name,
       mode: "pending-source",
@@ -59,9 +63,11 @@ export async function pendingSourceRow(browser: Browser, testInfo: TestInfo): Pr
       source: held,
     });
     releaseWorker();
-    await expectCompleted(preview, "the recovered short row");
-    const text = await shownText(preview, "the recovered short row");
-    expect(markerAbsence(text, formOf(fixture))).toEqual([]);
+    await expectCompleted(preview, "pending fallback: the recovered short row");
+    const text = await shownText(preview, "pending fallback: the recovered short row");
+    expect(markerAbsence(text, formOf(fixture)), "pending fallback: the recovered drawing").toEqual(
+      []
+    );
     evidence.add({
       fixture: fixture.name,
       mode: "completed",
@@ -99,12 +105,16 @@ export async function failedSourceRow(browser: Browser, testInfo: TestInfo): Pro
     const page = await alice.newPage();
     await page.goto("/");
     const preview = inboxRow(page, ask.id).locator("[data-markdown-preview]");
-    await expect(preview).toHaveAttribute("data-markdown-fallback");
-    const held = await heldSource(preview, "the failed short row");
-    expect(held, "the failed preview holds the question's exact source").toBe(fixture.markdown);
-    expect(held.split(COMMENT).length - 1, "with its comment").toBe(1);
-    expect(await renderMode(preview)).toBe("failed-source");
-    expect(refused, "the page asked for the drawing engine's chunk").toBeGreaterThan(0);
+    await expect(preview, "failed fallback: the preview's drawing failed").toHaveAttribute(
+      "data-markdown-fallback"
+    );
+    const held = await heldSource(preview, "the failed fallback's short row");
+    expect(held, "failed fallback: the preview holds the question's exact source").toBe(
+      fixture.markdown
+    );
+    expect(held.split(COMMENT).length - 1, "failed fallback: with its comment").toBe(1);
+    expect(await renderMode(preview), "failed fallback: its render mode").toBe("failed-source");
+    expect(refused, "failed fallback: the drawing engine's chunk was requested").toBeGreaterThan(0);
     evidence.add({
       fixture: fixture.name,
       mode: "failed-source",
