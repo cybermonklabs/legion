@@ -12,6 +12,7 @@ This model specifies the delivery promise of Envoy's native delivery: fan-out's 
 - The owner key and the two stream fences: a takeover wins the owner key, installs the copy fence and the mailbox fence, activates the owner key and recovers the checkpoint; the former owner keeps running and each write it then makes is refused.
 
 - Client catch-up and live delivery: a client buffers live frames within a window of one, handles a frame whose predecessor is its `mailbox_seq`, repeats catch-up from its durable position on a full window or a failed predecessor check, and runs the heartbeat tail check, a read that also catches a lost tail republish.
+  A frame names the current `mailbox_stream_id`, and while the client holds another, the frame only waits in the buffer and starts a read that takes the new identity, so no frame's sequence is compared with a position of another stream.
 
 - A change of scope: the library registers the wider context N, stops O's handler, and N reads its merged view (O's mailbox above O's floor, and its own) until `read_seq` reaches its registration marker, its activation point; the library then retires O.
 
@@ -112,7 +113,7 @@ Each patch under [`faults/`](faults/) applies with `-p1` and gives a counterexam
 | `rebuild-from-newer-checkpoint` | `deliveredOrGap` | The rebuild after a restore starts from fan-out's checkpoint, newer than the restored mailbox stream, so a lost copy whose source survived is never written again. |
 | `fanout-rebuild-from-newer-position` | `deliveredOrGap` | After a restore of `envoy_fanout`, the owner's process goes on from its newer pre-restore position with the restored, older context state, so a registration applied after the restored checkpoint is lost. |
 
-Simulation at the `ci` seed reaches each fault's counterexample within the first 2,000 runs.
+Simulation at the `ci` seed reaches each fault's counterexample within the first 1,300 runs, except that of `inherited-source-seq-skip`, which comes after about 17,500 runs, so at `ci` depth TLC decides that fault.
 
 ## Traces
 
@@ -125,7 +126,7 @@ Install the pinned Quint tools as [Tools](../README.md#tools) says, then run `go
 
 The window holds one frame, two owner terms exist, the clock ticks at most once, and each profile's budgets cap its environment events.
 Every sampled run stops within 30 steps, at quiescence once the budgets run out.
-These counts of distinct states that sampled runs of each profile visited are a lower bound on what TLC explores, about 36,000 states in all.
+These counts of distinct states that sampled runs of each profile visited are a lower bound on what TLC explores, about 35,000 states in all.
 Each `restore` row samples that profile with one form of restore, and counts the states before the restore too.
 The `window`, `move`, `absence` and `envoy_fanout` counts had stopped growing; the others still grew slowly at the last batch of runs.
 
@@ -134,10 +135,10 @@ The `window`, `move`, `absence` and `envoy_fanout` counts had stopped growing; t
 | `window` | 8,000 | 1,469 |
 | `takeover` | 8,000 | 4,189 |
 | `move` | 8,000 | 3,238 |
-| `restore`, both streams | 6,000 | 15,814 |
+| `restore`, both streams | 6,000 | 14,387 |
 | `restore`, `envoy_fanout` | 6,000 | 3,761 |
 | `authority` | 2,000 | 5,936 |
 | `absence` | 6,000 | 2,228 |
 
-The `ci` depth samples 10,000 runs of 40 steps at seed `0x51a7` and runs TLC with two workers and a 2G heap; at that seed every planted fault gives its counterexample within the first 2,000 samples, and TLC, not the sample, decides each property.
+The `ci` depth samples 10,000 runs of 40 steps at seed `0x51a7` and runs TLC with two workers and a 2G heap; at that seed every planted fault but `inherited-source-seq-skip` gives its counterexample within the first 1,300 samples, and TLC, not the sample, decides each property and that fault.
 `deep` samples 200,000 runs at a new seed each time.

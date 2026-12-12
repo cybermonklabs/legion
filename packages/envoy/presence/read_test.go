@@ -60,7 +60,7 @@ func TestReadSessionUnderTheKVReadGrant(t *testing.T) {
 	for _, v := range sessionVectors(t, "ses_a") {
 		record := v.record(t)
 		before := time.Now()
-		revision, err := presence.Write(ctx, r.kv, "ses_a", record)
+		revision, err := presence.Write(ctx, r.conn, "ses_a", record)
 		require.NoError(t, err)
 		writes = append(writes, write{before: before, after: time.Now(), entry: presence.PresenceEntry{
 			ClientInstanceID: record.ClientInstanceID, InstanceMissing: record.InstanceMissing(), Revision: revision,
@@ -95,7 +95,7 @@ func TestReadSessionUnderTheKVReadGrant(t *testing.T) {
 			for _, v := range []presenceVector{first, second} {
 				record := v.record(t)
 				record.SessionID = sid
-				_, err := presence.Write(ctx, r.kv, sid, record)
+				_, err := presence.Write(ctx, r.conn, sid, record)
 				require.NoError(t, err)
 			}
 		}
@@ -121,7 +121,7 @@ func TestReadSessionUnderTheKVReadGrant(t *testing.T) {
 		first, _, _ := instanceVectors(t)
 		record := first.record(t)
 		record.SessionID = sid
-		_, err := presence.Write(ctx, r.kv, sid, record)
+		_, err := presence.Write(ctx, r.conn, sid, record)
 		require.NoError(t, err)
 		stopper, stopperErrs := r.connect(t, stopperSeed)
 		session, err := readGranted(t, stopper, stopperErrs, sid)
@@ -150,7 +150,7 @@ func TestReadSessionUnderTheKVReadGrant(t *testing.T) {
 		require.Greater(t, live, markerKey(subjectsPerPage-1), "the live key sorts past every marker")
 		started := time.Now()
 		r.deleteMarkers(t, subjectsPerPage, markerKey)
-		revision, err := presence.Write(ctx, r.kv, sid, record)
+		revision, err := presence.Write(ctx, r.conn, sid, record)
 		require.NoError(t, err)
 		t.Logf("%d delete markers and the live key %s written in %s", subjectsPerPage, live, time.Since(started))
 		read := time.Now()

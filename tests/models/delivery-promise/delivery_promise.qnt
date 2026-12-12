@@ -488,15 +488,20 @@ module promise {
 
   def liveEnabled(c: str): bool = client(c).st == "up" and not(client(c).reading) and client(c).live.length() > 0
 
-  // The first buffered live frame. Before the activation point it only starts a merged read;
-  // after it, the predecessor check alone admits it, and a failed check starts catch-up.
+  // The first buffered live frame. A frame names the current mailbox_stream_id, since a restore
+  // discards the old stream's frames; while the client holds another identity, the frame only
+  // waits in the buffer and starts a read, which takes the new identity, and its sequence is
+  // compared with no position of the old stream. Before the activation point a frame only starts
+  // a merged read; after it, the predecessor check alone admits it, and a failed check starts
+  // catch-up.
   action handleLive(c: str): bool =
     val k = client(c)
     val q = k.live[0]
     val rest = { ...k, live: k.live.slice(1, k.live.length()) }
     all {
       liveEnabled(c),
-      if (q <= k.rseq) all { clients' = clients.set(c, rest), fate' = fate }
+      if (k.sid != mailbox.sid) all { clients' = clients.set(c, startRead(k)), fate' = fate }
+      else if (q <= k.rseq) all { clients' = clients.set(c, rest), fate' = fate }
       else if (not(activated(c))) all { clients' = clients.set(c, startRead(k)), fate' = fate }
       else if (pred(c, q) == k.mseq) all { clients' = clients.set(c, handle(rest, c, q)), fate' = outcome(fate, c, q) }
       else all { clients' = clients.set(c, startRead(k)), fate' = fate },
@@ -891,6 +896,19 @@ module deliveryPromise {
     .then(registerN).then(copyStep(1)).then(commitStep(1)).then(copyStep(1)).then(commitStep(1))
     .then(startN)
     .then(readNext("N")).then(readNext("N")).then(readNext("N")).then(readNext("N")).then(readNext("N"))
+    .expect(settled and promiseFor("s1") and fate.get(("s1", 3)) == "store_loss")
+
+  // A restore lost D3's record, and O's frame of the new stream's stream_replaced marker, at a
+  // sequence below O's read_seq on the old stream, waits in O's buffer and starts a read: no
+  // sequence is compared across two stream identities. The read takes the new identity and
+  // reads the marker's store_loss gap.
+  run restoredFrameWaitsTest = initProfile("restore")
+    .then(publish(msg("D"))).then(restore(0, 2))
+    .then(handleLive("O"))
+    .expect(client("O").reading and client("O").live == [1] and client("O").rseq == 2)
+    .then(rebuildStep(1)).then(rebuildStep(1)).then(rebuildStep(1)).then(copyStep(1)).then(commitStep(1))
+    .then(readNext("O")).then(readNext("O")).then(readNext("O")).then(readNext("O")).then(readNext("O"))
+    .then(readNext("O"))
     .expect(settled and promiseFor("s1") and fate.get(("s1", 3)) == "store_loss")
 
   // A restore lost D3's copy, which O had not handled, and kept its record: the rebuild from the
