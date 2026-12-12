@@ -68,10 +68,11 @@
 // largest measured leg of the family, from its job's start to its end (setup included, pickup
 // excluded), rounded up to 5 minutes: ordinary_minutes from the --ordinary-runs (the named-job
 // dispatches at the candidate head with fresh: false), pair_minutes from the --pair-runs (the
-// scratch rehearsal of the scheduled pair). setup_minutes is the largest time a leg of the family
-// spent outside its ordinary Bazel test step, rounded up to a minute. A limit is a maximum, not a
-// p90, and reads the legs that concluded success alone. A limit with no measurement is null, which
-// `targets` reads as pending.
+// scheduled pair's rehearsal, or the pack runs' uncached pass of the whole population, which
+// bounds a cached ordinary pass plus an uncached subset). setup_minutes is the largest time a
+// leg of the family spent outside its ordinary Bazel test step, rounded up to a minute. A limit
+// is a maximum, not a p90, and reads the legs that concluded success alone. A limit with no
+// measurement is null, which `targets` reads as pending.
 package main
 
 import (

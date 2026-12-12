@@ -503,6 +503,33 @@ func TestTableFromRuns(t *testing.T) {
 	}
 }
 
+func TestPackRunsCanAlsoBoundThePairLimit(t *testing.T) {
+	f := newFixture(t)
+	f.standard()
+	f.jobs(100, map[string][2]int{"test-arm64 (1)": {30, 25}, "test-arm64 (2)": {20, 15}})
+	f.jobs(101, map[string][2]int{"test-x86_64 (1)": {40, 35}})
+	args := f.standardArgs()
+	for i, arg := range args {
+		if arg == "--pair-runs" {
+			args[i+1] = "100,101"
+		}
+	}
+	got, status, stderr := f.table(args...)
+	if status != 0 {
+		t.Fatalf("status %d: %s", status, stderr)
+	}
+	if !reflect.DeepEqual(got.Runs.Pack, []string{"100", "101"}) || !reflect.DeepEqual(got.Runs.Pair, got.Runs.Pack) {
+		t.Errorf("runs %+v", got.Runs)
+	}
+	if arm := got.Limits["test-arm64"]; arm.PairMinutes == nil || *arm.PairMinutes != 45 ||
+		arm.OrdinaryMinutes == nil || *arm.OrdinaryMinutes != 35 {
+		t.Errorf("arm64 limits %s: want pair 45 from the pack runs and ordinary 35 from run 400", show(arm))
+	}
+	if x86 := got.Limits["test-x86_64"]; x86.PairMinutes == nil || *x86.PairMinutes != 60 {
+		t.Errorf("x86_64 limits %s: want pair 60 from the pack runs", show(x86))
+	}
+}
+
 func show(l *limit) string {
 	data, _ := json.Marshal(l)
 	return string(data)

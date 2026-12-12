@@ -100,7 +100,7 @@ func runTable(args []string, stdout, stderr io.Writer, d deps) int {
 	flags.Var(&pr, "pr-runs", "pull-request runs of main's history, whose executed times place each target")
 	flags.Var(&lintPR, "lint-pr-runs", "the cut's own draft pull-request runs, three or more at distinct heads, whose times place lint's check targets")
 	flags.Var(&ordinary, "ordinary-runs", "the named-job dispatches at the candidate head with fresh: false, whose legs give the ordinary limits")
-	flags.Var(&pair, "pair-runs", "the scratch rehearsal's named-job dispatches, whose legs give the pair limits")
+	flags.Var(&pair, "pair-runs", "the named-job dispatches whose legs bound the scheduled pair; may be the same runs as --pack-runs")
 	base := flags.String("base", "", "the cut's start head")
 	artifacts := flags.String("artifacts", "", "the directory holding each run's run.json, jobs.json and bazel-bep-* artifacts under its id")
 	basePlan := flags.String("base-plan", "", "the configured-plan.json bazel-shards plan wrote at --base (written here when absent)")
@@ -218,6 +218,12 @@ func buildTable(o options, d deps, warn io.Writer) (*table, error) {
 	for _, list := range lists {
 		for _, id := range list.ids {
 			if other, ok := named[id]; ok {
+				// An uncached pass of the whole population can also bound the scheduled pair's
+				// cached ordinary pass and uncached subset. The two measurements keep separate
+				// fields even where the same runs supply both.
+				if other == "--pack-runs" && list.name == "--pair-runs" {
+					continue
+				}
 				return nil, fmt.Errorf("run %s is in %s and in %s", id, other, list.name)
 			}
 			named[id] = list.name
