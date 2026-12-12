@@ -29,25 +29,16 @@ It also requires five explicit paths there: `packages/dispatch/e2e/api.ts`, `pac
 These are witness specs and helpers, their unit tests, the test API and seed helpers, the test fixture loader and generated witness fixtures; no production runtime file is overlaid.
 The sorted set writes `overlay-files.txt` and selects `overlay.patch`, the exact source-to-harness diff for those paths.
 The driver fetches an explicit source or harness commit when the checkout does not hold it, then resolves the set.
+It uses `.github/scripts/fetch-depth-if-shallow.sh` so a fetch deepens a shallow clone without making a full clone shallow.
 A missing required path is refused with exit `2`, naming that path in `source.log`.
 A reconstruction failure stops before building anything that could be labelled as the requested source.
 
-Before installing or building, the `overlay-closure` step invokes [`lib/witness-closure.ts`](lib/witness-closure.md) with the reconstructed source, `harness-files.txt`, `overlay-files.txt`, the output directory and `packages/dispatch`, the directory `dispatch_driver_playwright` runs the spec in.
-The driver supplies the harness revision through `DISPATCH_E2E_WITNESS_HARNESS_COMMIT`.
-The module takes its entry points from the overlay list: every `packages/dispatch/e2e/concurrent-witness*.e2e.ts` and `packages/dispatch/e2e/__tests__/witness-*.test.ts`, plus every overlaid `/testdata/` file.
-It uses the existing harness tree listing rather than running a second `git ls-tree`.
-It uses Bun's TypeScript or TSX import scanner for static imports, re-exports, side-effect imports and literal dynamic imports.
-Package imports are not followed.
-A relative specifier resolves to the path itself, then `.ts`, `.tsx`, `.js`, `.mjs` or `/index.ts`.
-The check includes each code file the harness runs by a literal relative `new URL(..., import.meta.url)`, ending in `.ts`, `.tsx`, `.js`, `.mjs`, `.sh` or `.py`, literal relative testdata reads through `readFileSync` or such a URL, and every overlaid corpus document and fixture table.
-A `readFileSync` path resolves against `packages/dispatch`, as Node resolves a relative file path against the working directory, and a URL against its file's directory.
-A URL that names a testdata directory or a directory inside one fails the step, since the check cannot compare the files the harness reads there.
-It names a directory when its specifier ends in `/`, its target is a directory in the reconstructed source, or a harness-list path starts with the target plus `/`.
-A URL that names a directory outside testdata, a data file outside testdata or a template literal's path is not followed.
-It compares each closure file's bytes with the harness commit's file and writes the sorted paths to `harness-closure.txt`.
-An unresolved import, followed URL or read, a URL that names a testdata directory or a directory inside one, a missing harness file, a missing reconstructed file or any byte difference fails the step and stops before `install`.
-A file outside the overlay set that differs is named with the reason `differs from the harness commit and is not in the overlay list`.
-Success prints the closure's size and confirms that every file of the witness specs' import closure is the harness commit's.
+Before installing or building, the `overlay-closure` step invokes [`lib/witness-closure.ts`](lib/witness-closure.md) with the reconstructed source, `harness-files.txt`, `overlay-files.txt`, the output directory, `packages/dispatch` as the run directory, and the driver's spec and unit-test patterns.
+The driver owns the overlay patterns used by both source reconstruction and closure entry selection.
+It supplies the harness revision through `DISPATCH_E2E_WITNESS_HARNESS_COMMIT`.
+The module writes the sorted reached paths to `harness-closure.txt` and reports its verdict in `overlay-closure.log`.
+The library guide defines entry selection, dependency resolution and byte comparisons.
+A failed closure stops before `install`.
 The step also runs when both commits select the checkout, so `--allow-dirty` does not hide a changed closure file.
 
 The driver sets `DISPATCH_E2E_WITNESS_SOURCE_COMMIT` and `DISPATCH_E2E_WITNESS_HARNESS_COMMIT` to the resolved commits.
@@ -82,10 +73,7 @@ Run builds and browser rows in a build Job rather than an issue pod.
   Without it, a dirty checkout or driver differing from its committed blob is refused.
   A reconstructed source still uses the explicit committed source and harness, not arbitrary working-copy changes.
 
-The driver puts `HOME`, `TMPDIR`, XDG directories, Go and Bun caches, and `PLAYWRIGHT_BROWSERS_PATH` under `--out/work`.
-It preserves supplied `GOMAXPROCS`, `GOGC` and `GOFLAGS`, defaulting to `6`, `60` and `-p=6`.
-It unsets database URLs, deployed-server selection and inherited alternate builds, so the harness cannot reach a caller's database or server.
-Both drivers source [`lib/dispatch-driver.sh`](lib/dispatch-driver.md) for checkout evidence, work isolation, the Playwright command and result copying.
+Both drivers source [`lib/dispatch-driver.sh`](lib/dispatch-driver.md) for checkout evidence, work isolation under `--out/work`, the Playwright command and result copying.
 This driver chooses Chromium, the spec and narrowing pattern, `witness-report.json` and the flat `results/` destination.
 
 ```bash

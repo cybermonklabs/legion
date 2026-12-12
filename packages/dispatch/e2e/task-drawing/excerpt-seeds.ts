@@ -17,13 +17,8 @@
  *    document, listed by its question's first 240 runes (`excerptRunes`, `refs/heads.go`);
  *  - a mention's cut: a project document whose task form's heading cites the target, listed by
  *    that heading's block; and the spec of an issue whose callout's `title` cites the target,
- *    written by the issue's real create, so its live text equals the version it stores. An
- *    unindexed callout's spec is the stamped text, whose comment is alone in its paragraph: it
- *    leaves the document's own mention edge listed, with the cut stored on it, which stands for
- *    a cut an earlier build stored from live text that differed only past the 480-rune cut, and
- *    which the real save of the stamped text reproduces byte for byte. An indexed callout's spec
- *    has words after the comment: it lists the callout's block, with the block's stored cut and
- *    its recorded text.
+ *    written by the issue's real create. `seedCalloutMention` explains the saved text, stored cut
+ *    and proof available for indexed and unindexed callouts.
  *
  *  Beside them, the excerpt-kept rows seed an answered ask, the start of whose answer an ask hit
  *  draws in the search palette (`AskHitStatus`). */
@@ -341,10 +336,9 @@ export async function seedReferencedExcerpts(): Promise<ReferencedExcerpts> {
  *  right after a comment with words after it in the block's text, a cut whose text is gone and a
  *  cut its block's text does not start with, an ask on the target whose question's head the read
  *  cuts right after a comment with words after it, a document whose task form's heading cites the
- *  target, a mention in the title of an unindexed callout, whose stored cut stands for one an
- *  earlier build stored from live text with words after the comment past the cut, and of an
- *  indexed callout saved with words after the comment, an answered ask whose answer's start keeps
- *  a comment with words after it, and the issue whose Comment box hosts the picker. */
+ *  target, the unindexed and indexed callout mentions described by `seedCalloutMention`, an answered
+ *  ask whose answer's start keeps a comment with words after it, and the issue whose Comment box
+ *  hosts the picker. */
 export interface KeptExcerpts {
   readonly target: ExcerptTarget;
   readonly citing: CitingDocument;

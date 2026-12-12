@@ -1,19 +1,12 @@
-/** The keyed drawing rows' two fleets: one server and one database per build. The drawing-side
- *  proxy gives the existing process and split page/API cookies one origin without making the
+/** The keyed drawing rows' two fleets: one server and one database per build. The round-robin
+ *  proxy gives the process and split page/API cookies one origin without making the
  *  builds share schema admission. The ordinary read-only comparison keeps the suite's harness. */
 
 import { mkdtempSync, rmSync } from "node:fs";
-import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import {
-  createIssue,
-  createProject,
-  e2eAgentToken,
-  getArtifactText,
-  quiesceDocuments,
-} from "../api";
+import { createIssue, createProject, getArtifactText, quiesceDocuments } from "../api";
 import { harnessListeners } from "../harness-listeners";
 import { harnessPorts, harnessVariables } from "../harness-ports";
 import { type StackDatabase, stackPostgres } from "../harness-postgres";
@@ -24,6 +17,7 @@ import { sqlLiteral } from "../seed";
 import { expect } from "../test";
 import type { DrawingFixture } from "./fixtures";
 import { PROJECT } from "./rows";
+import { storeVersion } from "./seed";
 
 /** One build's document holding a fixture, as a keyed row starts from it. */
 export interface KeyedSeed {
@@ -42,53 +36,10 @@ export interface KeyedFleets {
   seed(build: DispatchProcess, fixture: DrawingFixture): Promise<KeyedSeed>;
 }
 
-/** Calls the test hook `path` on the Dispatch server listening on `port`, as the agent the harness
- *  seeds as, with the fleet origin's `Host` the server's host fence requires: the fleet's proxy
- *  sends every `/_test/` request to both builds, and only the head serves this hook. */
-function hookOn(
-  port: string,
-  origin: string,
-  path: string,
-  body: object
-): Promise<{ readonly status: number; readonly body: unknown }> {
-  const sent = JSON.stringify(body);
-  const { promise, reject, resolve } = Promise.withResolvers<{ status: number; body: unknown }>();
-  const call = request(
-    {
-      headers: {
-        Authorization: `Bearer ${e2eAgentToken}`,
-        "Content-Length": Buffer.byteLength(sent),
-        "Content-Type": "application/json",
-        Host: new URL(origin).host,
-      },
-      host: "127.0.0.1",
-      method: "POST",
-      path,
-      port: Number(port),
-      timeout: 30_000,
-    },
-    (response) => {
-      let text = "";
-      response.setEncoding("utf8");
-      response.on("data", (chunk: string) => {
-        text += chunk;
-      });
-      response.on("end", () => {
-        let parsed: unknown = text;
-        try {
-          parsed = text === "" ? null : JSON.parse(text);
-        } catch {
-          // A body that is not JSON is kept as its text for the refusal.
-        }
-        resolve({ body: parsed, status: response.statusCode ?? 0 });
-      });
-      response.on("error", reject);
-    }
-  );
-  call.on("timeout", () => call.destroy(new Error(`POST ${path} on port ${port} timed out`)));
-  call.on("error", reject);
-  call.end(sent);
-  return promise;
+/** Throws one failure unchanged, or several in their original order with the caller's message. */
+function throwFailures(failures: readonly unknown[], message: string): void {
+  if (failures.length === 1) throw failures[0];
+  if (failures.length > 1) throw new AggregateError(failures, message);
 }
 
 /** Waits for both databases to stop before removing their files, and keeps the files if a stop
@@ -99,14 +50,11 @@ async function stopDatabases(databases: readonly StackDatabase[], dir: string): 
   for (const result of stopped) {
     if (result.status === "rejected") failures.push(result.reason);
   }
-  if (failures.length === 1) throw failures[0];
-  if (failures.length > 1) {
-    throw new AggregateError(failures, "the keyed fleets' databases did not stop");
-  }
+  throwFailures(failures, "the keyed fleets' databases did not stop");
   rmSync(dir, { force: true, recursive: true });
 }
 
-/** Starts just the drawing proxy and the two servers from the existing listener table, each
+/** Starts just the round-robin proxy and the two servers from `harnessListeners`, each
  *  server with a Postgres of its own. Stops the servers before their databases, also on failure.
  *  A failure of the start or of `use` is thrown with any teardown failure beside it, never
  *  replaced by one. */
@@ -127,7 +75,7 @@ export async function withKeyedFleets(use: (fleets: KeyedFleets) => Promise<void
     const ports = harnessPorts();
     const env: Record<string, string> = { DISPATCH_E2E_STACKS: "" };
     for (const [key, variable] of Object.entries(harnessVariables)) {
-      // The fake listeners already belong to this worker. The drawing proxy and Dispatch
+      // The fake listeners already belong to this worker. The round-robin proxy and Dispatch
       // listeners need ports of their own, not the suite harness's ports from its manifest.
       env[variable] = key.startsWith("fake")
         ? String(ports[key as keyof typeof ports].port || "")
@@ -170,20 +118,15 @@ export async function withKeyedFleets(use: (fleets: KeyedFleets) => Promise<void
         const artifactId = issue.primary_artifact_id;
         let via: KeyedSeed["via"];
         if (build === "a") {
-          // The head seeds through its own stored-version hook (SeedStoredVersionForTest), as the
-          // rows did in one fleet: the hook refuses a tree this build does not accept and records
-          // the issue's task count.
-          const path = `/api/v1/artifacts/${artifactId}/_test/stored-version`;
-          const answer = await hookOn(started.env.DISPATCH_E2E_PORT_A, origin, path, {
-            markdown: fixture.markdown,
-            yjs_update_v1_b64: fixture.yjs_update_v1_b64,
+          // The head's stored-version hook refuses a tree this build does not accept and records
+          // the issue's task count. Call A's own port: the round-robin proxy fans test hooks out
+          // to both builds, and pinned main serves no stored-version hook.
+          const port = started.env.DISPATCH_E2E_PORT_A;
+          await storeVersion(artifactId, fixture.markdown, fixture.yjs_update_v1_b64, {
+            host: new URL(origin).host,
+            label: `port ${port}`,
+            port: Number(port),
           });
-          const stored = answer.body as { version?: { number?: unknown } } | null;
-          if (answer.status !== 200 || typeof stored?.version?.number !== "number") {
-            throw new Error(
-              `POST ${path} answered ${answer.status}: ${JSON.stringify(answer.body)}`
-            );
-          }
           via = "stored-version hook";
         } else {
           // Pinned main serves no stored-version hook, and its own writes store the Markdown with
@@ -236,11 +179,10 @@ export async function withKeyedFleets(use: (fleets: KeyedFleets) => Promise<void
   if (primary !== undefined) {
     if (teardown.length === 0) throw primary.error;
     const first = primary.error instanceof Error ? primary.error.message : String(primary.error);
-    throw new AggregateError(
+    throwFailures(
       [primary.error, ...teardown],
       `the keyed fleets failed (${first}), and so did their teardown`
     );
   }
-  if (teardown.length === 1) throw teardown[0];
-  if (teardown.length > 1) throw new AggregateError(teardown, "the keyed fleets' teardown failed");
+  throwFailures(teardown, "the keyed fleets' teardown failed");
 }

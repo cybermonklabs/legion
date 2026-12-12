@@ -75,13 +75,21 @@ const envoyDirectory = fileURLToPath(new URL("../../../envoy", import.meta.url))
 
 /** The schema manifest of `process`'s build: B's own beside `DISPATCH_E2E_BINARY_B`, this tree's
  *  otherwise, as `e2e/cross-build.multiprocess.e2e.ts` reads it. */
-function manifestOf(process: DispatchProcess): BlockSchema {
+export function manifestOf(process: DispatchProcess): BlockSchema {
   const path =
     process === "b" && binaryB !== undefined
       ? resolve(dirname(binaryB), "pmdoc", "schema", "blocks.json")
       : resolve(envoyDirectory, "internal", "dispatch", "pmdoc", "schema", "blocks.json");
   const manifest = JSON.parse(readFileSync(path, "utf8")) as BlockSchema;
   return { ...manifest, types: manifest.types ?? [] };
+}
+
+/** The schema admission query sent by a raw reader of this manifest's document room. */
+export function schemaQuery(manifest: BlockSchema): URLSearchParams {
+  return new URLSearchParams({
+    schema_creatable: String(schemaCreatable(manifest)),
+    schema_version: String(manifest.version),
+  });
 }
 
 /** One frame the probe's socket received or sent, raw and decoded. */
@@ -126,7 +134,11 @@ export interface RoomProbe {
 }
 
 /** One Hocuspocus frame of `document`: its name, the message type, then what `fields` writes. */
-function frameOf(document: string, type: number, fields: (encoder: Encoder) => void): number[] {
+export function frameOf(
+  document: string,
+  type: number,
+  fields: (encoder: Encoder) => void
+): number[] {
   const encoder = createEncoder();
   writeVarString(encoder, document);
   writeVarUint(encoder, type);
@@ -247,10 +259,7 @@ async function probeIn(
   );
   await page.goto(PROBE_PAGE);
   const manifest = manifestOf(process);
-  const query = new URLSearchParams({
-    schema_creatable: String(schemaCreatable(manifest)),
-    schema_version: String(manifest.version),
-  });
+  const query = schemaQuery(manifest);
   const socketPath = `/ws/doc/${encodeURIComponent(artifactId)}?${query}`;
   const token = frameOf(artifactId, MessageType.Auth, (encoder) => {
     writeVarUint(encoder, 0);

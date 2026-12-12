@@ -67,6 +67,28 @@ export function processHook(
   path: string,
   { body, timeoutMs = 30_000 }: { body?: object; timeoutMs?: number } = {}
 ): Promise<Answer> {
+  return hookAt(
+    { host: new URL(baseUrl).host, label: process, port: directPort(process) },
+    method,
+    path,
+    { body, timeoutMs }
+  );
+}
+
+/** A process-local hook's listener and the dashboard host its server accepts. */
+export interface HookTarget {
+  readonly port: number;
+  readonly host: string;
+  readonly label: string;
+}
+
+/** Calls a hook directly on the caller's port, without passing through the round-robin proxy. */
+export function hookAt(
+  { port, host, label }: HookTarget,
+  method: "GET" | "PUT" | "DELETE" | "POST",
+  path: string,
+  { body, timeoutMs = 30_000 }: { body?: object; timeoutMs?: number } = {}
+): Promise<Answer> {
   const sent = body === undefined ? undefined : JSON.stringify(body);
   const { promise, reject, resolve } = Promise.withResolvers<Answer>();
   const call = request(
@@ -75,12 +97,12 @@ export function processHook(
         Authorization: `Bearer ${e2eAgentToken}`,
         ...(sent === undefined ? {} : { "Content-Length": Buffer.byteLength(sent) }),
         "Content-Type": "application/json",
-        Host: new URL(baseUrl).host,
+        Host: host,
       },
       host: "127.0.0.1",
       method,
       path,
-      port: directPort(process),
+      port,
       timeout: timeoutMs,
     },
     (response) => {
@@ -93,7 +115,7 @@ export function processHook(
       response.on("error", reject);
     }
   );
-  call.on("timeout", () => call.destroy(new Error(`${method} ${path} on ${process} timed out`)));
+  call.on("timeout", () => call.destroy(new Error(`${method} ${path} on ${label} timed out`)));
   call.on("error", reject);
   call.end(sent);
   return promise;

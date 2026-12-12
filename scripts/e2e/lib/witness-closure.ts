@@ -1,5 +1,5 @@
-// The witness driver's overlay-closure step, run before install. The overlay and harness lists
-// come from its source reconstruction; the walk reads no second tree listing.
+// The witness driver's overlay-closure step, run before install. The overlay, harness and entry
+// patterns come from its source reconstruction.
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 
@@ -16,14 +16,13 @@ export function witnessClosure(
   harnessFileList: readonly string[],
   overlayFileList: readonly string[],
   readHarness: (file: string) => Buffer | undefined,
-  run: string
+  run: string,
+  entryPatterns: readonly string[]
 ): { closure: string[]; failures: string[] } {
   const harnessFiles = new Set(harnessFileList);
+  const entries = entryPatterns.map((pattern) => new RegExp(`^(?:${pattern})$`));
   const pending = overlayFileList.filter(
-    (path) =>
-      /^packages\/dispatch\/e2e\/concurrent-witness.*\.e2e\.ts$/.test(path) ||
-      /^packages\/dispatch\/e2e\/__tests__\/witness-.*\.test\.ts$/.test(path) ||
-      path.includes("/testdata/")
+    (path) => entries.some((entry) => entry.test(path)) || path.includes("/testdata/")
   );
   const closure = new Set<string>();
   const failures: string[] = [];
@@ -110,11 +109,19 @@ export function witnessClosure(
 }
 
 if (import.meta.main) {
-  const [src, harnessList, overlayList, out, run] = process.argv.slice(2);
+  const [src, harnessList, overlayList, out, run, ...entryPatterns] = process.argv.slice(2);
   const harness = process.env.DISPATCH_E2E_WITNESS_HARNESS_COMMIT;
-  if (!src || !harnessList || !overlayList || !out || !run || !harness) {
+  if (
+    !src ||
+    !harnessList ||
+    !overlayList ||
+    !out ||
+    !run ||
+    !harness ||
+    entryPatterns.length === 0
+  ) {
     console.error(
-      "usage: DISPATCH_E2E_WITNESS_HARNESS_COMMIT=<commit> bun witness-closure.ts <src> <harness-files> <overlay-files> <out> <run-dir>"
+      "usage: DISPATCH_E2E_WITNESS_HARNESS_COMMIT=<commit> bun witness-closure.ts <src> <harness-files> <overlay-files> <out> <run-dir> <entry-pattern>..."
     );
     process.exit(2);
   }
@@ -128,7 +135,14 @@ if (import.meta.main) {
   };
   const harnessFiles = readFileSync(harnessList, "utf8").split("\n").filter(Boolean);
   const overlayFiles = readFileSync(overlayList, "utf8").split("\n").filter(Boolean);
-  const { closure, failures } = witnessClosure(src, harnessFiles, overlayFiles, readHarness, run);
+  const { closure, failures } = witnessClosure(
+    src,
+    harnessFiles,
+    overlayFiles,
+    readHarness,
+    run,
+    entryPatterns
+  );
   writeFileSync(join(out, "harness-closure.txt"), `${closure.join("\n")}\n`);
   console.log(`overlay-closure: ${closure.length} files`);
   if (failures.length > 0) {

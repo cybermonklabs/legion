@@ -31,7 +31,11 @@ function checkTrees(
     Object.keys(harness),
     overlay,
     (file) => readFileSync(join(expected, file)),
-    run
+    run,
+    [
+      "packages/dispatch/e2e/concurrent-witness.*\\.e2e\\.ts",
+      "packages/dispatch/e2e/__tests__/witness-.*\\.test\\.ts",
+    ]
   );
 }
 

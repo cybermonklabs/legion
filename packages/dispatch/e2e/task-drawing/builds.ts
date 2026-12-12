@@ -53,7 +53,7 @@ export const notPinned: string | undefined =
       "run with DISPATCH_E2E_BINARY_B=<dir>/envoy-dispatch DISPATCH_E2E_WEB_DIST_B=<dir>/web";
 
 /** A context signed in as `login` whose every request, page and socket goes to `build` at
- *  `origin`, the suite's proxy unless a keyed row names its isolated fleets' proxy. */
+ *  `origin`, the suite's round-robin proxy unless a keyed row names its fleets' round-robin proxy. */
 export async function buildContext(
   browser: Browser,
   build: DispatchProcess,

@@ -46,14 +46,9 @@ export function referencedByPanel(page: Page): Locator {
 }
 
 /** Asserts what decided the comment of `mention`'s excerpt in the reads `found`, as the store holds
- *  it at the read, and answers it for the row's evidence. Unindexed, the cut stored on the mention,
- *  stamped with the version that holds the comment alone in its paragraph: the row an earlier
- *  build stored from live text with words after the comment past the cut holds the same bytes, so
- *  no text proves the cut's whole, the comment is decided on nothing and keeps its node (cause `no
- *  proven whole text`). Indexed, the callout block's stored cut and the block's latest recorded
- *  text, recorded at the saved version, whose SHA-256 is the one the cut was written with and which
- *  starts with the cut: that text is the live text's callout, with words after the comment, so
- *  R6's rule on it keeps the node, and nothing misses. */
+ *  it at the read, and answers it for the row's evidence. `seedCalloutMention` in `excerpt-seeds.ts`
+ *  explains the saved text, stored cut and proof available for each callout. This read checks the
+ *  unindexed mention's stamped cut or the indexed block's latest recorded text and its SHA-256. */
 export async function expectCalloutProvenance(
   mention: CalloutMention,
   target: ExcerptTarget,

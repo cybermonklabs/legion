@@ -22,26 +22,15 @@
  *  past the comment (`expectMarksFollowSelection`); the box paints no glyph of the comment in
  *  any of them (`expectHtmlFollowsPredicate`). */
 
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
-
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 import { MessageType, Y } from "@legion/proof-editor/sync-wire";
-import {
-  createEncoder,
-  toUint8Array,
-  writeVarString,
-  writeVarUint,
-  writeVarUint8Array,
-} from "lib0/encoding";
+import { writeVarString, writeVarUint, writeVarUint8Array } from "lib0/encoding";
 
-import type { BlockSchema } from "../../web/src/api/types";
-import { schemaCreatable } from "../../web/src/features/doc/schema-creatable";
 import { documentEditor } from "../editor";
-import { binaryB, type DispatchProcess } from "../harness-processes";
+import type { DispatchProcess } from "../harness-processes";
 import { type Browser, type BrowserContext, type CDPSession, expect, type Page } from "../test";
 import { type DocWire, installDocWire, updateOf, type WireFrame } from "../witness/doc-wire";
+import { frameOf, manifestOf, schemaQuery } from "../witness/room-probe";
 import { pendingIn, treeOf } from "../witness/shadow";
 import { buildContext, expectPageBuild } from "./builds";
 import type { DrawingFixture } from "./fixtures";
@@ -57,7 +46,7 @@ export interface KeyedPair {
   readonly pinned: Page;
   /** The fixture's block ids, which `comparable` keeps. */
   readonly ids: ReadonlySet<string>;
-  /** The drawing proxy in front of the builds' separate fleets. */
+  /** The round-robin proxy in front of the builds' separate fleets. */
   readonly origin: string;
   /** The issue of each build's document. */
   readonly keys: Record<DispatchProcess, string>;
@@ -79,28 +68,16 @@ async function readSeed(
   try {
     const wire = await installDocWire(page, `seed-${build}`);
     await page.goto(new URL("/healthz", origin).href);
-    const manifest =
-      build === "b" && binaryB !== undefined
-        ? join(dirname(binaryB), "pmdoc", "schema", "blocks.json")
-        : fileURLToPath(
-            new URL("../../../envoy/internal/dispatch/pmdoc/schema/blocks.json", import.meta.url)
-          );
-    // These are the build manifests its own page uses, as the witness's raw room reader reads.
-    const schema = JSON.parse(readFileSync(manifest, "utf8")) as BlockSchema;
-    const query = new URLSearchParams({
-      schema_creatable: String(schemaCreatable({ ...schema, types: schema.types ?? [] })),
-      schema_version: String(schema.version),
+    const schema = manifestOf(build);
+    const query = schemaQuery(schema);
+    const token = frameOf(artifactId, MessageType.Auth, (encoder) => {
+      writeVarUint(encoder, 0);
+      writeVarString(encoder, String(schema.version));
     });
-    const token = createEncoder();
-    writeVarString(token, artifactId);
-    writeVarUint(token, MessageType.Auth);
-    writeVarUint(token, 0);
-    writeVarString(token, String(schema.version));
-    const stepOne = createEncoder();
-    writeVarString(stepOne, artifactId);
-    writeVarUint(stepOne, MessageType.Sync);
-    writeVarUint(stepOne, 0);
-    writeVarUint8Array(stepOne, Y.encodeStateVector(doc));
+    const stepOne = frameOf(artifactId, MessageType.Sync, (encoder) => {
+      writeVarUint(encoder, 0);
+      writeVarUint8Array(encoder, Y.encodeStateVector(doc));
+    });
     await page.evaluate(
       ({ address, first }) => {
         const socket = new WebSocket(address);
@@ -113,7 +90,7 @@ async function readSeed(
       },
       {
         address: `${origin.replace(/^http/u, "ws")}/ws/doc/${encodeURIComponent(artifactId)}?${query}`,
-        first: [Array.from(toUint8Array(token)), Array.from(toUint8Array(stepOne))],
+        first: [token, stepOne],
       }
     );
     await expect
@@ -178,6 +155,10 @@ export async function keyedPair(
   const pinnedKey = seeds.b.issueKey;
   const headContext = await buildContext(browser, "a", fleets.origin);
   let pinnedContext: BrowserContext | undefined;
+  const close = async () => {
+    await headContext.close();
+    await pinnedContext?.close();
+  };
   try {
     pinnedContext = await buildContext(browser, "b", fleets.origin);
     const head = await headContext.newPage();
@@ -202,10 +183,6 @@ export async function keyedPair(
       await expectPageBuild(page, build);
       await expect(documentEditor(page)).toHaveAttribute("contenteditable", "true");
     }
-    const close = async () => {
-      await headContext.close();
-      await pinnedContext?.close();
-    };
     return {
       close,
       head,
@@ -215,8 +192,7 @@ export async function keyedPair(
       pinned,
     };
   } catch (error) {
-    await headContext.close();
-    await pinnedContext?.close();
+    await close();
     throw error;
   }
 }

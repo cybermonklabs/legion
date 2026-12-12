@@ -721,7 +721,7 @@ The helpers are `e2e/task-drawing/`:
 - `fixtures.ts`: the corpus forms and negative shapes, the near set, and the search-origin sources of `packages/envoy/internal/dispatch/api/testdata/search_task_origins/`, with their eligible ordinals (`task-comments.json`, the oracle only) and pinned main's captured cut (`main.json`).
 
 - `seed.ts`: a document by its published write, or by the authenticated `_test/stored-version` hook on Dispatch A's own port after the published write's answer is recorded, with the generator's Yjs update for either the corpus or the near set.
-  The stored-version hook goes through `processHook`, the process-local client of `e2e/witness/surfaces.ts`.
+  The stored-version hook uses `processHook` for the suite or `hookAt` with the isolated fleet's own target (`e2e/witness/surfaces.ts`).
 
 - `paint-probes.ts`: the tree each drawing function was handed in the built page.
   It finds `paintInlineMarkdown`, `paintBlock`, `replaceBlockInSlices`, `buildBlockInSlices` and `plainLines` through the build's hidden source maps (`web/dist/source-maps/`) and serves each chunk with one statement at each function's start that reads its arguments and changes none.
@@ -754,7 +754,7 @@ The multiprocess file holds the head to pinned main, f6e969538d9747d457ad3cf40e3
 Pinned main drawing the original tree must fail the head's marker-absence assertion, and a compact surface's words must equal pinned main's drawing of a clone of its own answer with exactly one identified comment atom removed (`serveReference`).
 A graph excerpt the head keeps the comment of, and the answer start that keeps it, must show the words pinned main shows of its own answer.
 The keyed transitions run each build alone against its own isolated Postgres database, so one build's schema-admission rules do not make the other build's editor read-only.
-Their drawing-side proxy routes each context's page, API and sockets to its build without sharing a database.
+Their round-robin proxy routes each context's page, API and sockets to its build without sharing a database.
 The head's document is seeded through its own stored-version hook, which refuses a tree the head does not accept and records the task count.
 Pinned main serves no such hook, and its own writes store the Markdown with the tree that build derives, so the same Yjs update and Markdown bytes are written into its database with SQL.
 Before the first key, each build's own HTTP document read must keep the fixture's Markdown byte for byte.

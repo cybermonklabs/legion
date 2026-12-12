@@ -21,13 +21,17 @@ DISPATCH_TASK_FORM_JOB labels task-form records (default: the output directory's
 DISPATCH_TEST_DATABASE_URL, when set, supplies an isolated database for the Go rows only.
 EOF
 }
-dispatch_task_form_refuse() { printf 'dispatch-task-form-rows: %s\n' "$*" >&2; exit 2; }
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)
+# shellcheck source-path=SCRIPTDIR source=lib/dispatch-driver.sh
+. "$root/scripts/e2e/lib/dispatch-driver.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/go-tests-passed.sh
+. "$root/scripts/e2e/lib/go-tests-passed.sh"
 out= rows=all pinned=f6e969538d9747d457ad3cf40e39593b7e7e07c6 writers_base= pattern=
 pg_bin=${DISPATCH_E2E_PG_BIN:-} allow_dirty=0
 while (($#)); do
   case "$1" in
     --out|--rows|--pinned|--writers-base|--grep|--pg-bin)
-      (($# >= 2)) || dispatch_task_form_refuse "$1 needs a value"
+      (($# >= 2)) || dispatch_driver_refuse dispatch-task-form-rows "$1 needs a value"
       case "$1" in
         --out) out=$2 ;; --rows) rows=$2 ;; --pinned) pinned=$2 ;;
         --writers-base) writers_base=$2 ;; --grep) pattern=$2 ;; --pg-bin) pg_bin=$2 ;;
@@ -35,19 +39,14 @@ while (($#)); do
       shift 2 ;;
     --allow-dirty) allow_dirty=1; shift ;;
     --help|-h) dispatch_task_form_usage; exit 0 ;;
-    *) dispatch_task_form_usage >&2; dispatch_task_form_refuse "unknown argument $1" ;;
+    *) dispatch_task_form_usage >&2; dispatch_driver_refuse dispatch-task-form-rows "unknown argument $1" ;;
   esac
 done
-[[ -n $out ]] || dispatch_task_form_refuse '--out is required'
-case "$rows" in task-form|drawing|writers|go-excerpts|all) ;; *) dispatch_task_form_refuse "unknown --rows $rows" ;; esac
+[[ -n $out ]] || dispatch_driver_refuse dispatch-task-form-rows '--out is required'
+case "$rows" in task-form|drawing|writers|go-excerpts|all) ;; *) dispatch_driver_refuse dispatch-task-form-rows "unknown --rows $rows" ;; esac
 if [[ $rows == writers || $rows == all ]]; then
-  [[ -n $writers_base ]] || dispatch_task_form_refuse "--rows $rows requires --writers-base (main at the pull request's merge base; the merge's first parent for a production rerun)"
+  [[ -n $writers_base ]] || dispatch_driver_refuse dispatch-task-form-rows "--rows $rows requires --writers-base (main at the pull request's merge base; the merge's first parent for a production rerun)"
 fi
-root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)
-# shellcheck source-path=SCRIPTDIR source=lib/dispatch-driver.sh
-. "$root/scripts/e2e/lib/dispatch-driver.sh"
-# shellcheck source-path=SCRIPTDIR source=lib/go-tests-passed.sh
-. "$root/scripts/e2e/lib/go-tests-passed.sh"
 dispatch_driver_record scripts/e2e/dispatch-task-form-rows.sh
 go_database=${DISPATCH_TEST_DATABASE_URL:-}
 dispatch_driver_isolate_work
@@ -108,6 +107,17 @@ dispatch_task_form_start_pg() {
   dispatch_driver_in_dir "$root/packages/dispatch" bun -e \
     'import {sqlAt} from "./e2e/psql"; console.log(await sqlAt(process.env.DISPATCH_TEST_DATABASE_URL!, ["select version(); show fsync; show synchronous_commit; show pg_textsearch.compress_segments;"]));'
 }
+dispatch_task_form_archive_base() {
+  local base
+  mkdir -p "$work/writers-base"
+  base=$(git -C "$root" rev-parse --verify "$writers_base^{commit}") || return
+  printf '%s\n' "$base" > "$out/writers-base-commit.txt"
+  printf 'writers_base_commit=%s\n' "$base" >> "$out/inputs.txt"
+  git -C "$root" archive "$writers_base" | tar -x -C "$work/writers-base"
+}
+dispatch_task_form_strict() {
+  jq -e '[.. | objects | select(has("verdict")) | .verdict] as $v | ($v | length) > 0 and all($v[]; . == "equal" or . == "refused at both")' "$1"
+}
 dispatch_task_form_check install dispatch_driver_in_dir "$root" bun install --frozen-lockfile
 if dispatch_task_form_selected task-form || dispatch_task_form_selected drawing; then
   dispatch_task_form_check build-contracts dispatch_driver_in_dir "$root/packages/dispatch" bun run build:contracts
@@ -141,15 +151,6 @@ if dispatch_task_form_selected drawing; then
   done
 fi
 if dispatch_task_form_selected writers; then
-  dispatch_task_form_archive_base() {
-    mkdir -p "$work/writers-base"
-    git -C "$root" rev-parse --verify "$writers_base^{commit}" > "$out/writers-base-commit.txt" || return
-    printf 'writers_base_commit=%s\n' "$(cat "$out/writers-base-commit.txt")" >> "$out/inputs.txt"
-    git -C "$root" archive "$writers_base" | tar -x -C "$work/writers-base"
-  }
-  dispatch_task_form_strict() {
-    jq -e '[.. | objects | select(has("verdict")) | .verdict] as $v | ($v | length) > 0 and all($v[]; . == "equal" or . == "refused at both")' "$1"
-  }
   dispatch_task_form_check writers-base dispatch_task_form_archive_base
   dispatch_task_form_check install-writers-base dispatch_driver_in_dir "$work/writers-base" bun install --frozen-lockfile
   pmdoc=$root/packages/envoy/internal/dispatch/pmdoc

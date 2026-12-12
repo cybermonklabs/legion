@@ -24,7 +24,7 @@ The deployment supplies the Job's image, resources and result storage; this scri
 
 - For `writers`, `gen/compare-writers.ts` in `packages/envoy/internal/dispatch/pmdoc` compares the base and checkout on both the base's fixtures and the checkout's fixtures.
   Both strict checks require a nonempty set of verdicts containing only `equal` or `refused at both`.
-  The driver installs the base from a Git archive and includes no writer mutations.
+  The driver installs the base from a Git archive and compares both builds without changing their writers.
   Each report's `fixtures` is an array of fixture paths, including a single-element array for an explicit `--fixtures`.
 
 - For `go-excerpts`, the three Go API tests `TestEachCutOfATaskFormLeavesOutOnlyWhatItsWholeTextLeavesOut`, `TestACommentRunningToTheCutsEndIsDecidedOnlyOnAProvenWholeText` and `TestTheGraphReadLeavesOutEachTaskFormCommentItsCutOrProvenTextDecides` run against real Postgres.
@@ -73,10 +73,7 @@ Run builds and browser rows in a build Job rather than an issue pod.
 - `--allow-dirty` permits a recorded pre-push run with uncommitted changes.
   Without it, a dirty checkout or driver that differs from its committed blob is refused.
 
-The driver puts `HOME`, `TMPDIR`, XDG directories, Go and Bun caches, and `PLAYWRIGHT_BROWSERS_PATH` under `--out/work`.
-It preserves supplied `GOMAXPROCS`, `GOGC` and `GOFLAGS`, defaulting to `6`, `60` and `-p=6`.
-It unsets inherited browser database URLs, deployed-server selection and alternate-process builds before starting.
-Both drivers source [`lib/dispatch-driver.sh`](lib/dispatch-driver.md) for checkout evidence, work isolation, the Playwright command and result copying.
+Both drivers source [`lib/dispatch-driver.sh`](lib/dispatch-driver.md) for checkout evidence, work isolation under `--out/work`, the Playwright command and result copying.
 The shared commands keep the worker and reporter flags identical while this driver chooses each project, spec, report path and `results/<name>/` destination.
 
 For a pull request run:

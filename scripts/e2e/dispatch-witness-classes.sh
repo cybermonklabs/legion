@@ -17,13 +17,15 @@ Usage: dispatch-witness-classes.sh --out <dir> [--processes 1|2] [--grep <patter
 Source and harness default to the checkout's commit; build B requires two processes.
 EOF
 }
-dispatch_witness_refuse() { printf 'dispatch-witness-classes: %s\n' "$*" >&2; exit 2; }
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)
+# shellcheck source-path=SCRIPTDIR source=lib/dispatch-driver.sh
+. "$root/scripts/e2e/lib/dispatch-driver.sh"
 out= processes=1 pattern= file= build_b= source_commit= harness_commit=
 pg_bin=${DISPATCH_E2E_PG_BIN:-} allow_dirty=0
 while (($#)); do
   case "$1" in
     --out|--processes|--grep|--file|--build-b|--source-commit|--harness-commit|--pg-bin)
-      (($# >= 2)) || dispatch_witness_refuse "$1 needs a value"
+      (($# >= 2)) || dispatch_driver_refuse dispatch-witness-classes "$1 needs a value"
       case "$1" in
         --out) out=$2 ;; --processes) processes=$2 ;; --grep) pattern=$2 ;; --file) file=$2 ;;
         --build-b) build_b=$2 ;; --source-commit) source_commit=$2 ;;
@@ -32,19 +34,16 @@ while (($#)); do
       shift 2 ;;
     --allow-dirty) allow_dirty=1; shift ;;
     --help|-h) dispatch_witness_usage; exit 0 ;;
-    *) dispatch_witness_usage >&2; dispatch_witness_refuse "unknown argument $1" ;;
+    *) dispatch_witness_usage >&2; dispatch_driver_refuse dispatch-witness-classes "unknown argument $1" ;;
   esac
 done
-[[ -n $out ]] || dispatch_witness_refuse '--out is required'
-[[ $processes == 1 || $processes == 2 ]] || dispatch_witness_refuse '--processes must be 1 or 2'
-[[ -z $build_b || $processes == 2 ]] || dispatch_witness_refuse '--build-b needs --processes 2'
+[[ -n $out ]] || dispatch_driver_refuse dispatch-witness-classes '--out is required'
+[[ $processes == 1 || $processes == 2 ]] || dispatch_driver_refuse dispatch-witness-classes '--processes must be 1 or 2'
+[[ -z $build_b || $processes == 2 ]] || dispatch_driver_refuse dispatch-witness-classes '--build-b needs --processes 2'
 if [[ -z $file ]]; then
   if [[ $processes == 1 ]]; then file=e2e/concurrent-witness.e2e.ts
   else file=e2e/concurrent-witness.multiprocess.e2e.ts; fi
 fi
-root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)
-# shellcheck source-path=SCRIPTDIR source=lib/dispatch-driver.sh
-. "$root/scripts/e2e/lib/dispatch-driver.sh"
 dispatch_driver_record scripts/e2e/dispatch-witness-classes.sh
 dispatch_driver_isolate_work
 source_commit=${source_commit:-$commit}
@@ -58,15 +57,18 @@ dispatch_witness_check() {
   return 0
 }
 dispatch_witness_ensure_commit() {
-  git -C "$root" cat-file -e "$1^{commit}" 2>/dev/null || git -C "$root" fetch --quiet --filter=blob:none --depth=1 origin "$1"
+  git -C "$root" cat-file -e "$1^{commit}" 2>/dev/null || (cd -- "$root" && .github/scripts/fetch-depth-if-shallow.sh --depth=1 --quiet --filter=blob:none origin "$1")
 }
 dispatch_witness_resolve_overlay() {
-  local path pattern
-  local globs=(
-    'packages/dispatch/e2e/witness/*'
-    'packages/dispatch/e2e/concurrent-witness*.e2e.ts'
-    'packages/dispatch/e2e/__tests__/witness-*.test.ts'
-    'packages/envoy/internal/dispatch/pmdoc/testdata/corpus/witness-*.md'
+  local path
+  entry_patterns=(
+    'packages/dispatch/e2e/concurrent-witness.*\.e2e\.ts'
+    'packages/dispatch/e2e/__tests__/witness-.*\.test\.ts'
+  )
+  local patterns=(
+    'packages/dispatch/e2e/witness/.*'
+    "${entry_patterns[@]}"
+    'packages/envoy/internal/dispatch/pmdoc/testdata/corpus/witness-.*\.md'
   )
   local explicit=(
     packages/dispatch/e2e/api.ts
@@ -82,13 +84,9 @@ dispatch_witness_resolve_overlay() {
       return 2
     }
   done
-  # Resolve the approved globs from the harness tree, never from the checkout's files.
+  # Match the approved patterns against the harness tree, never the checkout's files.
   {
-    while IFS= read -r path; do
-      for pattern in "${globs[@]}"; do
-        if [[ $path == $pattern ]]; then printf '%s\n' "$path"; break; fi
-      done
-    done < "$work/harness-files.txt"
+    LC_ALL=C grep -xE "$(IFS='|'; printf '%s' "${patterns[*]}")" "$work/harness-files.txt" || (($? == 1))
     printf '%s\n' "${explicit[@]}"
   } | LC_ALL=C sort -u > "$out/overlay-files.txt" || return
   mapfile -t overlay < "$out/overlay-files.txt"
@@ -118,7 +116,7 @@ if ((failed != 0)); then exit "$failed"; fi
 # spec in, against which the harness's relative file reads resolve.
 dispatch_witness_check overlay-closure env DISPATCH_E2E_WITNESS_HARNESS_COMMIT="$harness_commit" \
   bun "$root/scripts/e2e/lib/witness-closure.ts" "$src" "$work/harness-files.txt" "$out/overlay-files.txt" "$out" \
-  packages/dispatch
+  packages/dispatch "${entry_patterns[@]}"
 if ((failed != 0)); then exit "$failed"; fi
 export DISPATCH_E2E_WITNESS_SOURCE_COMMIT="$source_commit"
 export DISPATCH_E2E_WITNESS_HARNESS_COMMIT="$harness_commit"

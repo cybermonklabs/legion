@@ -33,7 +33,7 @@ export const LIVE_ALIGNMENT_POLICY = {
   implementation: "packages/proof-editor/src/table-cell-alignment.ts#withNullAlignmentsAsNone",
   pull_request: "https://github.com/cybermonklabs/legion/pull/8501",
   commit: "48cd1b3b8b52de45347581d332d277f31ba66537",
-  raw_capture: "task-form-live-main.json: existing pinned-main captures remain unchanged",
+  raw_capture: "task-form-live-main.json: pinned-main captures without live-policy derivation",
 } as const;
 
 /** The schema-default rule applied to live and paste expectations, never to the raw capture. */
@@ -42,7 +42,7 @@ export const LIVE_SCHEMA_DEFAULT_POLICY = {
   implementation: "packages/proof-editor/src/document-json.ts#documentFromJSON",
   pull_request: "https://github.com/cybermonklabs/legion/pull/8725",
   commit: "c45f34c8894d6a032bc1ceb82ce8cdf506eeb754",
-  raw_capture: "task-form-live-main.json: existing pinned-main captures remain unchanged",
+  raw_capture: "task-form-live-main.json: pinned-main captures without live-policy derivation",
 } as const;
 
 /**
