@@ -139,6 +139,12 @@ type ownerLastSeqPayload interface {
 	WithOwnerLastSeq(seq int) any
 }
 
+// ownerRankRevisionPayload is an event payload that carries its owner's delivery-rank revision:
+// an issue event's (model.IssueEventPayload), a project event's row (model.Project) and a
+// project.access_changed (model.ProjectAccessEventPayload). The insert stores the revision the
+// owner holds as the statement runs (store.IssueRankRevisionOf, store.ProjectRankRevisionOf),
+// which the triggers of the transaction's earlier writes have advanced, and the appended event
+// carries the value its stored payload records.
 type ownerRankRevisionPayload interface {
 	WithRankRevision(revision *int64) any
 }
@@ -244,12 +250,12 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 	}
 	storedRankRevision := `null::bigint`
 	if _, carriesRankRevision := e.Payload.(ownerRankRevisionPayload); carriesRankRevision {
+		ownerRevision := store.ProjectRankRevisionOf("$3")
 		if e.IssueKey != nil {
-			storedRankRevision = store.IssueRankRevisionOf("$1")
-		} else if e.ProjectKey != nil {
-			storedRankRevision = store.ProjectRankRevisionOf("$3")
+			ownerRevision = store.IssueRankRevisionOf("$1")
 		}
-		storedPayload = `jsonb_set(` + storedPayload + `, '{rank_revision}', to_jsonb(` + storedRankRevision + `))`
+		storedPayload = `jsonb_set(` + storedPayload + `, '{rank_revision}', to_jsonb(` + ownerRevision + `))`
+		storedRankRevision = `(payload->>'rank_revision')::bigint`
 	}
 	_, takesClosedAt := e.Payload.(ownerClosedAtPayload)
 	takesClosedAt = takesClosedAt && e.Type == "issue.closed"

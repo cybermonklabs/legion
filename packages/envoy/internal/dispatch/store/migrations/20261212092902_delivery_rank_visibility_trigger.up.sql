@@ -4,9 +4,8 @@ set local lock_timeout = '500ms';
 -- it advances the project's rank revision as a change of its rank order does.
 create function delivery_rank_visibility_revision() returns trigger language plpgsql as $$
 begin
-  insert into delivery_rank_project_revisions (project_key, revision) values (new.key, 1)
-  on conflict (project_key) do update set revision = delivery_rank_project_revisions.revision + 1;
-  return new;
+  perform delivery_rank_advance_project(new.key);
+  return null;
 end $$;
 
 create trigger delivery_rank_visibility_revision after update of visibility on projects

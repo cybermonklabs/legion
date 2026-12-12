@@ -93,8 +93,7 @@ func (w world) event(o owner, kind string, actor model.Actor, payload any, at ti
 				(select last_seq from issues where key = $1) + 1,
 				(select last_seq from artifacts where id = $2::uuid) + 1,
 				(select last_seq from projects where key = $3) + 1,
-				0), $4, $5, case when $8::boolean then jsonb_set($6::jsonb, '{rank_revision}', to_jsonb(
-					coalesce((select r.revision from delivery_rank_issue_revisions r where r.issue_key = $1), 0)))
+				0), $4, $5, case when $8::boolean then jsonb_set($6::jsonb, '{rank_revision}', to_jsonb(`+store.IssueRankRevisionOf("$1")+`))
 				else $6::jsonb end, false, $7)
 			returning id, seq, created_at
 		), issue as (

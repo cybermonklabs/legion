@@ -106,11 +106,9 @@ func TestDeliveryRankMigrationsKeepOldWriters(t *testing.T) {
 		if _, err := tx.Exec(ctx, string(body)); err != nil {
 			t.Fatalf("apply %s: %v", migration.file, err)
 		}
-		if migration.table != "" {
-			var held bool
-			if err := tx.QueryRow(ctx, `select exists (select from pg_locks where pid = pg_backend_pid() and relation = $1::regclass and mode = $2 and granted)`, migration.table, migration.mode).Scan(&held); err != nil || !held {
-				t.Fatalf("%s held %s on %s = %t: %v", migration.file, migration.mode, migration.table, held, err)
-			}
+		var held bool
+		if err := tx.QueryRow(ctx, `select exists (select from pg_locks where pid = pg_backend_pid() and relation = $1::regclass and mode = $2 and granted)`, migration.table, migration.mode).Scan(&held); err != nil || !held {
+			t.Fatalf("%s held %s on %s = %t: %v", migration.file, migration.mode, migration.table, held, err)
 		}
 		var node uint32
 		if err := tx.QueryRow(ctx, `select pg_relation_filenode('issues')`).Scan(&node); err != nil || node != beforeNode {
