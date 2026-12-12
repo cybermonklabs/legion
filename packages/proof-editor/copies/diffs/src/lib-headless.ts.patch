@@ -3,7 +3,7 @@
 # revision: 24a5fc94915cda5704897c497af6312c140db40d
 --- a/src/lib-headless.ts
 +++ b/src/lib-headless.ts
-@@ -13,131 +13,301 @@
+@@ -13,131 +13,304 @@
   * `createProofEditor`'s own shape.
   */
  
@@ -34,6 +34,7 @@
 +import type { Options as RemarkStringifyOptions } from "remark-stringify";
  import remarkStringify from "remark-stringify";
  import { unified } from "unified";
++import { autolinkHandlers } from "./autolink-address.js";
 +import type { BlockSchema, HostBlockRenderer } from "./block-schema.js";
 +import { dispatchMarkHandler } from "./dispatch-marks.js";
 +import { type BlockIdGenerator, mintBlockId, withBlockIds } from "./editor/schema/block-ids";
@@ -385,6 +386,8 @@
 +        // change its paragraph is read off this engine's own syntax tree, without the typed-block
 +        // step (./hard-break-before-html.ts).
 +        ...hardBreakHandlers((source) => syntaxOf(processorOf("space", "refuse", false), source)),
++        // An autolink's address is written without escapes (./autolink-address.ts).
++        ...autolinkHandlers,
 +        // Text and the delimiter-run marks, as the live editor writes them: a character beside a
 +        // run that would keep it from opening or closing is a character reference, and a line
 +        // ending beside it is as it is (./inline-attention.ts).
@@ -404,7 +407,7 @@
    const serializer = SerializerState.create(
      schema as never,
      serializeProcessor as never
-@@ -147,21 +317,22 @@ export async function createHeadlessProof(
+@@ -147,21 +320,22 @@ export async function createHeadlessProof(
      return serializer(doc);
    };
  
