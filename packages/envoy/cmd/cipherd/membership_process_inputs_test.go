@@ -69,8 +69,8 @@ func (m membershipMutation) edits() []membershipMutation {
 		edits = append(edits, membershipMutation{label: m.label, path: m.path, before: "from pending_membership_derive($1::text[]) d where a.record_id=d.record_id", after: "from membership_stale d where a.record_id=d.record_id and a.record_id=any($1::text[])"})
 	case "explicit-unready-page":
 		// On the cap, both the SQL readiness guard and the Go !ready refusal stop an
-		// unready explicit page from scanning pending_memberships. Bypass both in the
-		// disposable mutant while keeping the generation binding intact.
+		// unready explicit page from scanning pending_membership_entries. Bypass both in
+		// the disposable mutant while keeping the generation binding intact.
 		edits = append(edits, membershipMutation{label: m.label, path: m.path, before: "candidates where g.ready offset 0", after: "candidates where true offset 0"})
 	}
 	return edits
@@ -82,6 +82,7 @@ DECLARE writer name;
 BEGIN
  FOR writer IN SELECT role_name FROM membership_process_roles LOOP
   EXECUTE format('grant select,insert,update on pending_memberships to %I',writer);
+  EXECUTE format('grant select,insert,update,delete on pending_membership_entries to %I',writer);
   EXECUTE format('grant select on pending_membership_generations to %I',writer);
   EXECUTE format('grant execute on function pending_membership_version(),pending_membership_require_tracking(),pending_membership_refresh(text),pending_membership_derive(text[]) to %I',writer);
  END LOOP;

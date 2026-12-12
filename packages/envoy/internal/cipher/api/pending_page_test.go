@@ -655,9 +655,11 @@ func TestPendingReadsTheGenerationItsBuildReads(t *testing.T) {
 		}
 		before = append(before, answer{hiddenOutsider, states, empty})
 	}
-	if _, err := probe.ts.Store.Pool.Exec(t.Context(), `create or replace function pending_membership_version() returns bigint language sql immutable as 'select 2::bigint';
-		insert into pending_membership_generations (generation,ready) values (2,false);
-		create table pending_memberships_generation_2 (like pending_memberships)`); err != nil {
+	// A later derivation is the generation after the one this build reads.
+	newer := store.PendingMembershipGeneration + 1
+	if _, err := probe.ts.Store.Pool.Exec(t.Context(), fmt.Sprintf(`create or replace function pending_membership_version() returns bigint language sql immutable as 'select %[1]d::bigint';
+		insert into pending_membership_generations (generation,ready) values (%[1]d,false);
+		create table pending_memberships_generation_%[1]d (like pending_memberships)`, newer)); err != nil {
 		t.Fatal(err)
 	}
 	for _, saved := range before {
@@ -689,7 +691,7 @@ func TestPendingRefusesWithoutAReadyGeneration(t *testing.T) {
 	}
 	logged := &logtest.Recorder{}
 	probe.ts.machine.Log = slog.New(logged)
-	if _, err := probe.ts.Store.Pool.Exec(t.Context(), `delete from pending_membership_generations where generation=1`); err != nil {
+	if _, err := probe.ts.Store.Pool.Exec(t.Context(), `delete from pending_membership_generations where generation=$1`, store.PendingMembershipGeneration); err != nil {
 		t.Fatal(err)
 	}
 	for index, query := range queries {
@@ -705,7 +707,7 @@ func TestPendingUsesTheBoundedPageOnceTheGenerationCommits(t *testing.T) {
 	probe := newSmallPendingProbe(t, func(d *api.Deps) {
 		// Set the fault before api.Register constructs the handler, not on its first use:
 		// a process-start readiness cache must see unready and fail after the commit.
-		if _, err := d.Machine.Store.Pool.Exec(t.Context(), `update pending_membership_generations set ready=false where generation=1`); err != nil {
+		if _, err := d.Machine.Store.Pool.Exec(t.Context(), `update pending_membership_generations set ready=false where generation=$1`, store.PendingMembershipGeneration); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -717,7 +719,7 @@ func TestPendingUsesTheBoundedPageOnceTheGenerationCommits(t *testing.T) {
 	requireGenerationRefusedAnswer(t, "&limit=100", probe.answer(t, testApprover, "&limit=100"))
 	requireGenerationWarnings(t, logged, 1)
 	requireGenerationMetric(t, probe.ts, 1)
-	if _, err := probe.ts.Store.Pool.Exec(t.Context(), `update pending_membership_generations set ready=true where generation=1`); err != nil {
+	if _, err := probe.ts.Store.Pool.Exec(t.Context(), `update pending_membership_generations set ready=true where generation=$1`, store.PendingMembershipGeneration); err != nil {
 		t.Fatal(err)
 	}
 	call := probe.read(t, "&limit=100")
@@ -756,8 +758,8 @@ func requireGenerationWarnings(t *testing.T, logged *logtest.Recorder, count int
 	for _, record := range records {
 		attrs := map[string]any{}
 		record.Attrs(func(a slog.Attr) bool { attrs[a.Key] = a.Value.Any(); return true })
-		if record.Level != slog.LevelWarn || attrs["generation"] != int64(1) {
-			t.Errorf("generation record=%v attributes=%v; want a WARN naming generation=1", record, attrs)
+		if record.Level != slog.LevelWarn || attrs["generation"] != store.PendingMembershipGeneration {
+			t.Errorf("generation record=%v attributes=%v; want a WARN naming generation=%d", record, attrs, store.PendingMembershipGeneration)
 		}
 	}
 }
@@ -766,7 +768,7 @@ func requireGenerationMetric(t *testing.T, ts *testServer, count int) {
 	t.Helper()
 	scrape := httptest.NewRecorder()
 	ts.registry.Handler().ServeHTTP(scrape, httptest.NewRequest(http.MethodGet, "/metrics", nil))
-	sample := fmt.Sprintf("broker_pending_generation_unready_total{generation=\"1\"} %d\n", count)
+	sample := fmt.Sprintf("broker_pending_generation_unready_total{generation=\"%d\"} %d\n", store.PendingMembershipGeneration, count)
 	if !strings.Contains(scrape.Body.String(), sample) {
 		t.Fatalf("generation metric missing %q:\n%s", sample, scrape.Body.String())
 	}
@@ -899,7 +901,7 @@ func newPendingProbe(t *testing.T, count int) (*overflowProbe, []string) {
 
 // These match the selection, set-oriented payload load and forbidden complete reader.
 var (
-	selectionStatement = regexp.MustCompile(`(?i)\b(from|join)\s+pending_memberships\b`)
+	selectionStatement = regexp.MustCompile(`(?i)\b(from|join)\s+pending_membership_entries\b`)
 	loadStatement      = regexp.MustCompile(`(?i)\bcr\.id\s*=\s*any\(\$1::text\[\]\)`)
 	listStatement      = regexp.MustCompile(`(?i)\b(from|join)\s+credential_requests\b`)
 	listLimit          = regexp.MustCompile(`(?i)\blimit\s+\$(\d+)`)

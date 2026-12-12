@@ -1699,13 +1699,24 @@ It logs `broker: pending migrations require envoy-broker migrate; boot leaves th
 Boot never builds those indexes and never initializes the generation, so neither delays a start.
 `migrate` builds each index on a connection of its own, without holding the lock a serving boot migrates under, so pods go on starting and serving while it runs.
 Two `migrate` runs on one database take turns, and the second holds no lock, statement or transaction while it waits.
-It then builds the membership anchors that explicit pages of `GET /v1/pending` read: it copies each record into them in batches of 1,000, turns on the triggers that keep them current, computes them in batches of 1,000, checks every anchor against its record in one snapshot, checks that the six membership indexes are valid, and commits the generation ready.
+It then makes ready the membership generation that explicit pages of `GET /v1/pending` read.
+The first membership migration, which serving boot applies too, creates that generation's incomplete marker and both relations, and installs no trigger: `pending_memberships`, one permanent serialization anchor per record, and `pending_membership_entries`, the active entries pages select candidates from.
+After every pending migration and grant has committed, `migrate` installs active-entry maintenance, also on a database whose source tracking is already on and before it reports a generation that is already ready.
+It seeds record identities into the anchors in batches of 1,000, turns on source tracking, then computes the anchors in batches of 1,000.
+Each computed anchor INSERT or UPDATE invokes the same database trigger, which keeps `pending_membership_entries` current in that transaction.
+The active relation holds exactly the anchors with at least one stored non-empty interval, including future judge-held intervals, and no all-empty anchor.
+Ending the final interval deletes only the active entry; rollback restores the source, anchor and active entry together.
+The phase checks source coverage, anchor derivation and active-entry equality in both directions in one read-only snapshot.
+It checks the six anchor indexes and five active indexes for validity and readiness, and requires the active indexes' exact table and definition, before it commits the generation ready.
+A ready earlier generation keeps source tracking on but never makes a later generation's reader active.
+Keep both relations, their maintenance and their indexes while any broker that reads them can run.
 On success it prints `migrate: all migrations applied`, then the `migrate: pending membership …` lines that read back the generation's stages, ending `completion ready=true` and `failing_stage=none`, and exits 0, also when nothing was left to do.
 It exits 1, with the error on standard error, when it cannot reach the database or a migration or a stage fails.
-A failed stage also prints those lines, with `failing_stage` naming it: `seed`, `cutover`, `backfill`, `reconciliation` or `index_validity`.
+A failed stage also prints those lines, with `failing_stage` naming it: `active_maintenance`, `seed`, `cutover`, `backfill`, `reconciliation` or `index_validity`.
 Run it again: it keeps the work already committed, and an index build that failed recorded no version and is built again.
 A missing or malformed `BROKER_DATABASE_URL`, or any argument, exits 2.
-SIGINT or SIGTERM cancels its database work, which exits 1 and leaves the generation unready.
+SIGINT or SIGTERM cancels its database work, which exits 1.
+Cancellation or failure never marks an unfinished generation ready.
 Run it before the image's pods roll out, as for any release that adds such a migration.
 Pods that start first serve, and until a run commits the generation ready they answer explicit pages with the complete list ([Request bounds](#request-bounds)).
 A later release whose migration changes how membership is derived starts a new generation, which is unready until `migrate` runs again.

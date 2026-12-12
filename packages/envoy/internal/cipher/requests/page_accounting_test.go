@@ -242,7 +242,7 @@ type accountingFixture struct {
 const accountingBoundaryLogin = "body-boundary@example.com"
 
 var accountingRelations = []string{
-	"pending_memberships", "pending_membership_generations", "credential_requests",
+	"pending_memberships", "pending_membership_entries", "pending_membership_generations", "credential_requests",
 	"requests", "request_secrets", "enrollments", "credential_request_events",
 	"credential_request_dismissals", "grants",
 }
@@ -311,7 +311,7 @@ func accountingPhysical(t testing.TB, f *accountingFixture) json.RawMessage {
 			len(r.ToastOptions) > 0 && !slices.Contains(r.ToastOptions, "autovacuum_enabled=false") {
 			t.Fatalf("fixture vacuum prevention did not hold: %s", raw)
 		}
-		if r.Relation == "pending_memberships" && strings.HasSuffix(f.condition, "/post-write") && r.Visibility.AllVisible != 0 {
+		if (r.Relation == "pending_memberships" || r.Relation == "pending_membership_entries") && strings.HasSuffix(f.condition, "/post-write") && r.Visibility.AllVisible != 0 {
 			t.Errorf("post-write membership pages became all-visible: %s", raw)
 		}
 	}
@@ -684,7 +684,7 @@ func accountingDueScans(t testing.TB, e explaintest.Envelope) []explaintest.Node
 	t.Helper()
 	var scans []explaintest.Node
 	for _, node := range explaintest.Nodes(t, e.Plan) {
-		if node.Index == "pending_memberships_expired_due" {
+		if node.Index == "pending_membership_entries_expired_due" {
 			if !accountingDueBound.MatchString(node.IndexCond) {
 				t.Errorf("expired_family_excludes_future_index_entries: %s has no deadline <= comparison time in Index Cond: %s", node, node.IndexCond)
 			}
@@ -1176,7 +1176,7 @@ func accountingControls(t *testing.T, f *accountingFixture, large bool) {
 			t.Fatal(err)
 		}
 		defer tx.Rollback(context.WithoutCancel(t.Context()))
-		for _, index := range []string{"pending_memberships_stored_pending", "pending_memberships_pending", "pending_memberships_expired_stored", "pending_memberships_expired_due"} {
+		for _, index := range []string{"pending_membership_entries_stored_pending", "pending_membership_entries_pending", "pending_membership_entries_expired_stored", "pending_membership_entries_expired_due"} {
 			if _, err := tx.Exec(t.Context(), "drop index "+index); err != nil {
 				t.Fatal(err)
 			}
@@ -1187,7 +1187,7 @@ func accountingControls(t *testing.T, f *accountingFixture, large bool) {
 		if large {
 			explaintest.RequireControlFails(t, "selection block bound", "dropped membership indexes", "a keyed page from a whole membership scan", control.Plan, func(tb testing.TB) { accountingCheckBounds(tb, "dropped indexes", 0, control, explaintest.Envelope{}) })
 		} else {
-			if !explaintest.SeqScansRelation(t, control.Plan, "pending_memberships") {
+			if !explaintest.SeqScansRelation(t, control.Plan, "pending_membership_entries") {
 				t.Fatal("dropped-index smoke did not detect a whole membership scan")
 			}
 			t.Logf("small-corpus dropped-index causal control: whole membership scan caught, blocks=%.0f; not a large-corpus bound proof", control.SharedBlocks())
@@ -1300,7 +1300,7 @@ func accountingFutureDeadlines(t *testing.T, f *accountingFixture) {
 				t.Fatal(err)
 			}
 			var future int
-			if err := tx.QueryRow(t.Context(), `select count(*) from pending_memberships where approver=$1 and lower(expired)>now() and record_id in (select id from credential_requests where body='future deadline fixture')`, f.login).Scan(&future); err != nil || future != 5000 {
+			if err := tx.QueryRow(t.Context(), `select count(*) from pending_membership_entries where approver=$1 and lower(expired)>now() and record_id in (select id from credential_requests where body='future deadline fixture')`, f.login).Scan(&future); err != nil || future != 5000 {
 				t.Fatalf("future source rows did not become future due-index entries: count=%d err=%v", future, err)
 			}
 			for i, statement := range statements {
@@ -1330,11 +1330,11 @@ func accountingCatalog(t testing.TB, f *accountingFixture, phase string) []byte 
 		'version',version(),'captured_at',clock_timestamp(),'database',current_database(),
 		'settings',(select jsonb_object_agg(name,setting) from pg_settings where name in ('server_version_num','block_size','shared_buffers','work_mem','jit','plan_cache_mode','autovacuum','autovacuum_naptime','autovacuum_vacuum_threshold','autovacuum_vacuum_scale_factor','max_parallel_workers_per_gather')),
 		'relations',(select jsonb_agg(jsonb_build_object('relation',c.relname,'pages',c.relpages,'all_visible_pages',c.relallvisible,'all_frozen_pages',c.relallfrozen,'tuples',c.reltuples,'options',c.reloptions,'bytes',pg_relation_size(c.oid)) order by c.relname)
-			from pg_class c where c.oid in ('pending_memberships'::regclass,'credential_requests'::regclass,'requests'::regclass,'enrollments'::regclass)),
+			from pg_class c where c.oid in ('pending_memberships'::regclass,'pending_membership_entries'::regclass,'credential_requests'::regclass,'requests'::regclass,'enrollments'::regclass)),
 		'indexes',(select jsonb_agg(jsonb_build_object('name',c.relname,'valid',i.indisvalid,'ready',i.indisready,'definition',pg_get_indexdef(c.oid)) order by c.relname)
-			from pg_index i join pg_class c on c.oid=i.indexrelid where i.indrelid='pending_memberships'::regclass),
+			from pg_index i join pg_class c on c.oid=i.indexrelid where i.indrelid in ('pending_memberships'::regclass,'pending_membership_entries'::regclass)),
 		'statistics',(select jsonb_agg(jsonb_build_object('relation',relname,'last_vacuum',last_vacuum,'last_autovacuum',last_autovacuum,'live_rows',n_live_tup,'dead_rows',n_dead_tup) order by relname)
-			from pg_stat_user_tables where relname in ('pending_memberships','credential_requests','requests')),
+			from pg_stat_user_tables where relname in ('pending_memberships','pending_membership_entries','credential_requests','requests')),
 		'body_covering_indexes',(select count(*) from pg_index i where i.indrelid='credential_requests'::regclass and
 			(select attnum from pg_attribute where attrelid=i.indrelid and attname='body')=any(i.indkey)))`).Scan(&diagnostic); err != nil {
 		t.Fatal(err)

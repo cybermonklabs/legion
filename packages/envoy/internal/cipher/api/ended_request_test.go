@@ -232,7 +232,7 @@ func TestAPendingListWhoseRequestEndedIsNoFailure(t *testing.T) {
 	ts := newTestServerWith(t, func(*api.Deps) {})
 	path := "/v1/pending?approver=" + testApprover
 
-	holder, release := ts.lockHeld(t, "pending_memberships")
+	holder, release := ts.lockHeld(t, "pending_membership_entries")
 	read := ts.startCall(t, http.MethodGet, path, http.Header{"Authorization": {"Bearer " + ts.uiToken}})
 	storetest.AwaitLockWaiters(t, ts.Store.Pool, holder, 1)
 	read.gaveUp(t, "GET /v1/pending")
@@ -244,8 +244,8 @@ func TestAPendingListWhoseRequestEndedIsNoFailure(t *testing.T) {
 	}
 	release()
 
-	if _, err := ts.Store.Pool.Exec(t.Context(), "alter table pending_memberships rename to pending_memberships_gone"); err != nil {
-		t.Fatalf("take the pending_memberships table away: %v", err)
+	if _, err := ts.Store.Pool.Exec(t.Context(), "alter table pending_membership_entries rename to pending_membership_entries_gone"); err != nil {
+		t.Fatalf("take the pending_membership_entries table away: %v", err)
 	}
 	if status, body := ts.ui(t, http.MethodGet, path, nil); status != http.StatusInternalServerError || decode[wireError](t, body).Code != "INTERNAL" {
 		t.Fatalf("GET /v1/pending whose read the store failed = %d %s, want 500 INTERNAL", status, body)

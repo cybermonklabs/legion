@@ -80,7 +80,7 @@ func (s *membershipSuite) completeScale(t *testing.T, scale int) {
 	valid := a.Exit == 0 && a.ReadbackValid && a.DurationSeconds <= 1800 && a.Progress.complete() && membershipIndexValidity(t, db) && membershipLists(t, db)
 	s.e.judge(t, "scale/"+name+"/complete", valid, a)
 	var bytes int64
-	err := db.QueryRow(t.Context(), `select pg_total_relation_size('pending_memberships')+pg_total_relation_size('pending_membership_generations')`).Scan(&bytes)
+	err := db.QueryRow(t.Context(), `select pg_total_relation_size('pending_memberships')+pg_total_relation_size('pending_membership_entries')+pg_total_relation_size('pending_membership_generations')`).Scan(&bytes)
 	s.e.judge(t, "initialization_duration_and_derived_bytes_per_scale/"+name, err == nil && bytes > 0, map[string]any{"initialization_seconds": a.DurationSeconds, "derived_bytes": bytes, "progress": a.Progress})
 }
 func (s *membershipSuite) checkpoint(t *testing.T, stage string) {
@@ -432,7 +432,7 @@ func membershipUnreadyPlan(t *testing.T, db *pgx.Conn, sql string, args []any) (
 	nodes, zero := 0, true
 	var visit func(membershipPlanNode)
 	visit = func(node membershipPlanNode) {
-		if node.Relation == "pending_memberships" {
+		if node.Relation == "pending_membership_entries" {
 			nodes++
 			zero = zero && node.Loops == 0
 		}

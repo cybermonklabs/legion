@@ -584,15 +584,15 @@ generation_fault_call() { # each real HTTP call must add exactly one WARN and on
 	adapter /state >"$WORK/state-after.json" || return 1
 	property generation-telemetry jq -e --argjson before "$before" '.status=="PASS" and .generation_unready==$before+1' "$WORK/state-after.json"
 	dd if="$DEV_STACK_DIR/logs/broker.log" bs=64K iflag=skip_bytes skip="$offset" status=none >"$WORK/generation-log.txt" || return 1
-	jq -Rn '[inputs | fromjson? | select(.message=="broker: pending membership generation is not ready; refusing the pending list")] |
-	 {warnings:length,correct:all(.[];.severity=="WARNING" and .generation==1)}' <"$WORK/generation-log.txt" >"$EVIDENCE/$name-telemetry.json" || return 1
+	jq -Rn --argjson generation "$generation" '[inputs | fromjson? | select(.message=="broker: pending membership generation is not ready; refusing the pending list")] |
+	 {warnings:length,correct:all(.[];.severity=="WARNING" and .generation==$generation)}' <"$WORK/generation-log.txt" >"$EVIDENCE/$name-telemetry.json" || return 1
 	property generation-telemetry jq -e '.warnings==1 and .correct' "$EVIDENCE/$name-telemetry.json"
 }
 generation_activation() {
 	local startup="$1"
 	if [[ "$startup" == true ]]; then
 		adapter /boot >"$EVIDENCE/g3-boot.json" || return 1
-		property generation-start-state jq -e '.started_unready and .own_generation==1 and (.constructor_reads|length)>0 and
+		property generation-start-state jq -e --argjson generation "$generation" '.started_unready and .own_generation==$generation and (.constructor_reads|length)>0 and
 		 (.constructor_ready_values|length)>0 and all(.constructor_ready_values[];.==false)' "$EVIDENCE/g3-boot.json"
 	fi
 	adapter /state >"$EVIDENCE/g3-before-state.json" || return 1
@@ -601,7 +601,7 @@ generation_activation() {
 	property generation-precommit-refusal jq -e '.code=="PENDING_GENERATION_NOT_READY"' "$WORK/fault.json"
 	# Commit readiness as the explicit runner does: an update of the same row,
 	# which keeps tracking_active so later source writes keep their anchors.
-	[[ "$(broker_sql -At -c 'with readied as (update pending_membership_generations set ready=true,completed_at=now() where generation=1 returning 1) select count(*) from readied')" == 1 ]] || return 1
+	[[ "$(broker_sql -At -c "with readied as (update pending_membership_generations set ready=true,completed_at=now() where generation=$generation returning 1) select count(*) from readied")" == 1 ]] || return 1
 	trace_begin || return 1
 	broker_get "$WORK/page.json" states 100 '' || return 1
 	trace_end g3-postcommit || return 1
@@ -611,14 +611,20 @@ generation_activation() {
 	adapter /state >"$EVIDENCE/g3-after-state.json" || return 1
 	property generation-activation jq -ne --slurpfile before "$EVIDENCE/g3-before-state.json" --slurpfile after "$EVIDENCE/g3-after-state.json" '$before[0].pid==$after[0].pid'
 }
+# generation is the membership generation this build reads (store.PendingMembershipGeneration,
+# as the driver compiled from the same source reports it); generation_fault_call and
+# generation_activation read it from here. A later derivation is the one after it.
 generation_scenario() {
-	local startup="$1" shape
+	local startup="$1" shape generation newer
+	adapter /state >"$WORK/generation-state.json" || return 1
+	generation="$(jq -er '.own_generation|select(type=="number" and . >= 1 and . == floor)' "$WORK/generation-state.json")" || return 1
+	newer=$((generation + 1))
 	expected states "$WORK/generation-expected.json" || return 1
 	if [[ "$startup" != true ]]; then
-		broker_sql <<'SQL' >/dev/null || return 1
-create or replace function pending_membership_version() returns bigint language sql immutable as 'select 2::bigint';
-insert into pending_membership_generations(generation,ready) values(2,false);
-create table pending_memberships_generation_2(like pending_memberships);
+		broker_sql <<SQL >/dev/null || return 1
+create or replace function pending_membership_version() returns bigint language sql immutable as 'select $newer::bigint';
+insert into pending_membership_generations(generation,ready) values($newer,false);
+create table pending_memberships_generation_$newer(like pending_memberships);
 SQL
 		for shape in none states; do
 			expected "$shape" "$WORK/g1-expected.json" || return 1
@@ -642,10 +648,10 @@ SQL
 		done
 		# Keep the later marker and relation, but restore the fixture writer's
 		# generation function before any future request mutation.
-		broker_sql -c "create or replace function pending_membership_version() returns bigint language sql immutable as 'select 1::bigint'" >/dev/null || return 1
+		broker_sql -c "create or replace function pending_membership_version() returns bigint language sql immutable as 'select $generation::bigint'" >/dev/null || return 1
 		# Clear the committed ready marker as the driver's startup seam does; the
 		# row and its tracking_active stay, so source writes still pass the guard.
-		[[ "$(broker_sql -At -c 'with cleared as (update pending_membership_generations set ready=false,completed_at=null where generation=1 returning 1) select count(*) from cleared')" == 1 ]] || return 1
+		[[ "$(broker_sql -At -c "with cleared as (update pending_membership_generations set ready=false,completed_at=null where generation=$generation returning 1) select count(*) from cleared")" == 1 ]] || return 1
 		for shape in none states; do
 			generation_fault_call explicit "$shape" "g2-$shape-explicit" || return 1
 			generation_fault_call unmarked "$shape" "g2-$shape-unmarked" || return 1

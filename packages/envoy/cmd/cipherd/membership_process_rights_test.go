@@ -17,6 +17,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -246,12 +247,8 @@ func (s *membershipSuite) rights(t *testing.T, iso string) {
 		t.Fatal("restricted writer fixture failed to initialize")
 	}
 	if iso == "read_committed" {
-		var forbidden, public, definer, functions int
-		err := db.QueryRow(t.Context(), `select
-   (select count(*)from unnest(array['pending_memberships','pending_membership_generations'])r(name)cross join unnest(array['DELETE','TRUNCATE','REFERENCES','TRIGGER'])p(privilege)where has_table_privilege($1,r.name,p.privilege)),
-   (select count(*)from pg_class c cross join lateral aclexplode(coalesce(c.relacl,acldefault('r',c.relowner)))a where c.oid=any(array['pending_memberships'::regclass,'pending_membership_generations'::regclass])and a.grantee=0),
-   count(*)filter(where p.prosecdef),count(*)from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname=current_schema()and p.proname like 'pending_membership_%'`, role.name).Scan(&forbidden, &public, &definer, &functions)
-		s.e.judge(t, "anchor_rights_exact", err == nil && forbidden == 0 && public == 0 && definer == 0 && functions == 9, map[string]any{"restricted_login": role.name, "forbidden_relation_privileges": forbidden, "public_privileges": public, "security_definer_functions": definer, "function_count": functions, "serving_identity": "current schema owner before identity split"})
+		reading, err := membershipAnchorRights(t, db, role.name)
+		s.e.judge(t, "anchor_rights_exact", err == nil && reading.exact(), map[string]any{"restricted_login": role.name, "reading": reading, "read_sqlstate": membershipSQLState(err), "serving_identity": "current schema owner before identity split"})
 		id := "missing-update-" + uuid.NewString()
 		membershipSQL(t, db, "revoke update on pending_memberships from "+pgx.Identifier{role.name}.Sanitize())
 		exit, code := membershipPSQL(t, role.dsn, `insert into credential_requests(id,kind,approver,body,expires_at)values('`+id+`','launcher_credential','ada@example.com','{}',now()+interval '1 hour');`)
@@ -264,6 +261,100 @@ func (s *membershipSuite) rights(t *testing.T, iso string) {
 		for _, writer := range membershipWriterRows {
 			t.Run(actor+"_"+writer, func(t *testing.T) { s.writerClass(t, dsn, db, role, iso, actor, writer) })
 		}
+	}
+}
+
+// membershipAnchorRightsReading is anchor_rights_exact's reading of one restricted login: each
+// relation privilege that differs from the inventoried mask, every PUBLIC privilege on the three
+// membership relations and the membership functions, each membership function whose EXECUTE for
+// the login differs from the inventory, and the SECURITY DEFINER and function counts.
+type membershipAnchorRightsReading struct {
+	RelationMismatches []string `json:"relation_privilege_mismatches"`
+	PublicRelations    []string `json:"public_relation_privileges"`
+	PublicFunctions    []string `json:"public_function_privileges"`
+	ExecuteMismatches  []string `json:"function_execute_mismatches"`
+	Definers           int      `json:"security_definer_functions"`
+	Functions          int      `json:"function_count"`
+}
+
+func (r membershipAnchorRightsReading) exact() bool {
+	return len(r.RelationMismatches) == 0 && len(r.PublicRelations) == 0 && len(r.PublicFunctions) == 0 &&
+		len(r.ExecuteMismatches) == 0 && r.Definers == 0 && r.Functions == 11
+}
+
+// membershipAnchorRights reads the inventoried rights: SELECT, INSERT and UPDATE on the anchors;
+// SELECT, INSERT, UPDATE and DELETE on the active entries; SELECT only on the generation marker;
+// no TRUNCATE, REFERENCES, TRIGGER or MAINTAIN; EXECUTE only on the four functions its statements
+// call; nothing for PUBLIC; and no SECURITY DEFINER function.
+func membershipAnchorRights(t *testing.T, db *pgx.Conn, role string) (membershipAnchorRightsReading, error) {
+	t.Helper()
+	var r membershipAnchorRightsReading
+	err := db.QueryRow(t.Context(), `with masks(relation,required) as (values
+   ('pending_memberships',array['SELECT','INSERT','UPDATE']),
+   ('pending_membership_entries',array['SELECT','INSERT','UPDATE','DELETE']),
+   ('pending_membership_generations',array['SELECT'])
+  ), functions as (
+   select p.oid,p.proname,p.prosecdef,coalesce(p.proacl,acldefault('f',p.proowner)) acl
+   from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname=current_schema() and p.proname like 'pending_membership_%'
+  ) select
+   (select coalesce(array_agg(m.relation||':'||p.privilege order by m.relation,p.privilege),'{}') from masks m
+     cross join unnest(array['SELECT','INSERT','UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER','MAINTAIN'])p(privilege)
+     where has_table_privilege($1,m.relation,p.privilege) is distinct from (p.privilege=any(m.required))),
+   (select coalesce(array_agg(c.relname||':'||a.privilege_type order by c.relname,a.privilege_type),'{}') from pg_class c
+     cross join lateral aclexplode(coalesce(c.relacl,acldefault('r',c.relowner)))a
+     where c.oid in (select to_regclass(relation) from masks) and a.grantee=0),
+   (select coalesce(array_agg(f.proname||':'||a.privilege_type order by f.proname,a.privilege_type),'{}') from functions f
+     cross join lateral aclexplode(f.acl)a where a.grantee=0),
+   (select coalesce(array_agg(proname::text order by proname),'{}') from functions
+     where has_function_privilege($1,oid,'EXECUTE') is distinct from
+      (proname in ('pending_membership_version','pending_membership_require_tracking','pending_membership_refresh','pending_membership_derive'))),
+   (select count(*) from functions where prosecdef),
+   (select count(*) from functions)`, role).Scan(&r.RelationMismatches, &r.PublicRelations, &r.PublicFunctions, &r.ExecuteMismatches, &r.Definers, &r.Functions)
+	return r, err
+}
+
+// TestMembershipAnchorRightsExact runs anchor_rights_exact's reading on a disposable migrated
+// database with the driver's stand-in later grant: its restricted login passes, and each right the
+// inventory forbids, UPDATE on the generation marker or PUBLIC EXECUTE on a membership function,
+// fails it until the test revokes it again. It starts no broker.
+func TestMembershipAnchorRightsExact(t *testing.T) {
+	t.Parallel()
+	dsn := storetest.URL(t)
+	db := membershipConnect(t, dsn)
+	membershipSQL(t, db, `create table membership_process_roles(role_name name primary key)`)
+	role := membershipRestrictedRole(t, db, dsn)
+	membershipSQL(t, db, membershipGrantFile)
+	quoted := pgx.Identifier{role.name}.Sanitize()
+	read := func(label string) membershipAnchorRightsReading {
+		t.Helper()
+		reading, err := membershipAnchorRights(t, db, role.name)
+		if err != nil {
+			t.Fatalf("%s: anchor_rights_exact could not read the catalog (SQLSTATE=%s)", label, membershipSQLState(err))
+		}
+		return reading
+	}
+	if reading := read("inventoried login"); !reading.exact() {
+		t.Fatalf("the inventoried restricted login failed anchor_rights_exact: %+v", reading)
+	}
+	for _, control := range []struct {
+		name, grant, revoke, want string
+		caught                    func(membershipAnchorRightsReading) []string
+	}{
+		{"marker_update", "grant update on pending_membership_generations to " + quoted, "revoke update on pending_membership_generations from " + quoted,
+			"pending_membership_generations:UPDATE", func(r membershipAnchorRightsReading) []string { return r.RelationMismatches }},
+		{"public_function_execute", "grant execute on function pending_membership_sync_entry() to public", "revoke execute on function pending_membership_sync_entry() from public",
+			"pending_membership_sync_entry:EXECUTE", func(r membershipAnchorRightsReading) []string { return r.PublicFunctions }},
+	} {
+		membershipSQL(t, db, control.grant)
+		reading := read(control.name)
+		membershipSQL(t, db, control.revoke)
+		if reading.exact() || !slices.Contains(control.caught(reading), control.want) {
+			t.Fatalf("anchor_rights_exact did not refuse %s by %s: %+v", control.name, control.want, reading)
+		}
+		t.Logf("anchor_rights_exact refused %s: %+v", control.name, reading)
+	}
+	if reading := read("restored login"); !reading.exact() {
+		t.Fatalf("the restored restricted login failed anchor_rights_exact: %+v", reading)
 	}
 }
 

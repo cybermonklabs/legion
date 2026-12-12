@@ -71,7 +71,9 @@ SMALL_STACK = ["broker", "dev-oidc-issuer", "dev-airlock-stands", "agent-secrets
 INDEXES = ["grants_enrollment_live_expiry", "grants_request", "grants_live_expiry",
            "pending_memberships_stored_pending", "pending_memberships_pending",
            "pending_memberships_expired_stored", "pending_memberships_expired_due",
-           "pending_memberships_uncomputed"]
+           "pending_memberships_uncomputed", "pending_membership_entries_stored_pending",
+           "pending_membership_entries_pending", "pending_membership_entries_expired_stored",
+           "pending_membership_entries_expired_due"]
 # The producer validator and its git checks read deployment metadata alone. They get what the
 # membership driver gives the same validator (pendingEnv): the private home, the locale, PATH,
 # TMPDIR and the Go and tool locations, and none of the disposable database inputs the process

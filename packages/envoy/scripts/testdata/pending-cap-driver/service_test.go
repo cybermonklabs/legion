@@ -533,6 +533,7 @@ func (s *service) handler(w http.ResponseWriter, r *http.Request) {
 			"status":             "PASS",
 			"pid":                s.cmd.Process.Pid,
 			"address":            "http://" + backend,
+			"own_generation":     store.PendingMembershipGeneration,
 			"generation_unready": count,
 		})
 	case "/boot":

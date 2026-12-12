@@ -263,8 +263,8 @@ func controlSQL(sql string) bool {
 	return false
 }
 
-var pendingRelations = regexp.MustCompile(`(?i)\b(from|join)\s+(credential_requests|requests|pending_memberships)\b`)
-var membershipRelations = regexp.MustCompile(`(?i)\b(?:pending_memberships|pending_membership_generations)\b`)
+var pendingRelations = regexp.MustCompile(`(?i)\b(from|join)\s+(credential_requests|requests|pending_memberships|pending_membership_entries)\b`)
+var membershipRelations = regexp.MustCompile(`(?i)\b(?:pending_memberships|pending_membership_entries|pending_membership_generations)\b`)
 var replayMutation = regexp.MustCompile(`(?i)\b(?:insert|update|delete|merge)\b`)
 var replayRowLock = regexp.MustCompile(`(?i)\bfor\s+(?:no\s+key\s+update|key\s+share|update|share)\b`)
 var replaySideEffect = regexp.MustCompile(`(?i)\b(?:set_config|pg_notify|nextval|setval|pg_(?:try_)?advisory[a-z0-9_]*|pg_sleep(?:_for|_until)?)"?\s*\(`)

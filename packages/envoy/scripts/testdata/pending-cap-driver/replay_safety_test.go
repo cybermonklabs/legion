@@ -245,6 +245,7 @@ func TestPendingCapEvidenceBackgroundBoundaryAndErrorAreDemoted(t *testing.T) {
 func TestPendingCapEvidenceRequiredBoundaryCrossingIsUnknown(t *testing.T) {
 	for _, sql := range []string{
 		"select ready from pending_membership_generations", "select record_id from pending_memberships",
+		"select record_id from pending_membership_entries",
 		"select count(*) from credential_requests",
 	} {
 		t.Run(sql, func(t *testing.T) {

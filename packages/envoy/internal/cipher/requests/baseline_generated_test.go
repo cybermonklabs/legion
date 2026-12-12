@@ -322,7 +322,7 @@ func extractGeneratedSelections(t testing.TB, sources map[string][]byte, listFro
 		probe.WriteString("import \"baselineprobe/store\"\n")
 	}
 	probe.WriteString("const pendingListFrom = " + strconv.Quote(listFrom) + "\n")
-	for _, name := range []string{"PendingStates", "pendingKey", "pendingAnchorArm", "pendingAnchorSplitExpiredArm", "pendingAnchorSelectionSQL", "pendingSelectionShape", "pendingSelections", "pendingLoadFrom", "pendingLoadQuery", "pendingStatesLoadQuery"} {
+	for _, name := range []string{"PendingStates", "pendingKey", "pendingEntryArm", "pendingEntrySplitExpiredArm", "pendingEntrySelectionSQL", "pendingSelectionShape", "pendingSelections", "pendingLoadFrom", "pendingLoadQuery", "pendingStatesLoadQuery"} {
 		decl, ok := decls["requests."+name]
 		if !ok {
 			t.Fatalf("baseline generated selections are missing declaration %s", name)
@@ -521,7 +521,7 @@ func TestGeneratedBaselineSelectionsRefuseIncompleteSources(t *testing.T) {
 	sources := currentReadQuerySources(t)
 	page := string(sources["pending_page.go"])
 	for _, row := range []struct{ name, old, replacement string }{
-		{"missing dependency", "func pendingAnchorArm(", "func unknownAnchorArm("},
+		{"missing dependency", "func pendingEntryArm(", "func unknownEntryArm("},
 		{"unknown dependency", "family, active := column,", "family, active := unknownDependency(column),"},
 		{"compiler failure", "family, active := column,", "family, active := false,"},
 		{"missing shape", "out[pendingSelectionShape{states: states, after: after, expired: expired}] =", "if states.Pending && states.Expired && after && expired { continue }; out[pendingSelectionShape{states: states, after: after, expired: expired}] ="},
