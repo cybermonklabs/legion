@@ -54,6 +54,15 @@ func (d *ioDiagnostic) snapshot(ctx context.Context) (map[string]ioCounts, error
 	return result, nil
 }
 
+func (d *ioDiagnostic) warm(ctx context.Context) error {
+	for range 2 {
+		if _, err := d.snapshot(ctx); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (d *ioDiagnostic) start(ctx context.Context, q queryer) error {
 	if _, err := q.Exec(ctx, "select pg_stat_force_next_flush()", pgx.QueryExecModeSimpleProtocol); err != nil {
 		return err
@@ -90,6 +99,9 @@ func (d *ioDiagnostic) finish(ctx context.Context, q queryer, phase string) (map
 }
 
 func (d *ioDiagnostic) control(ctx context.Context, q queryer, token any) error {
+	if err := d.warm(ctx); err != nil {
+		return err
+	}
 	if err := d.start(ctx, q); err != nil {
 		return err
 	}
@@ -155,6 +167,9 @@ func (m *Meter) ioProbe(ctx context.Context, pool *pgxpool.Pool, statement *Stat
 		arm = "head"
 	}
 	d := &ioDiagnostic{t: m.t, observer: observer, label: arm + " " + form.String()}
+	if err := d.warm(ctx); err != nil {
+		return err
+	}
 	name := "diag_" + strconv.Itoa(int(form))
 	if _, err := target.Exec(ctx, "prepare "+name+" as "+statement.SQL, simple); err != nil {
 		return fmt.Errorf("prepare: %w", err)
