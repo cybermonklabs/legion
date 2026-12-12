@@ -4,6 +4,8 @@
 # twenty-three queues whose drains write graph facts. It holds every graph write outside tests
 # across the repository and every statement, COPY, migration and trigger function giving those queues work at
 # 5f38fc74b966fd82f7a4f125c4661574a24e112e.
+# The lines of the writes #9112 adds (the needs QueueCaused of W11 and W34, W49's writeIssueLinks
+# and W143) are read at that pull request's head, 926671fa974be9ee738b74a7beb146d959606adc.
 call	api/artifact_removal.go	server.removeArtifact	graphstore.QueueNodes#1	W9	`removeArtifact` (`api/artifact_removal.go:87`)
 call	api/artifact_removal.go	server.removeArtifact	graphstore.Write#1	W9	`removeArtifact` (`api/artifact_removal.go:87`)
 call	api/artifact_removal.go	server.removeArtifact	graphstore.WriteState#1	W9	`removeArtifact` (`api/artifact_removal.go:87`)
@@ -56,10 +58,12 @@ call	api/issue_ask_lifecycle.go	server.recordRestoredAsksTx	graphstore.QueueCaus
 call	api/issue_ask_lifecycle.go	server.recordWithdrawnAsksTx	graphstore.QueueCaused#1	W71	`recordWithdrawnAsksTx :304`, `api/issue_ask_lifecycle.go:159`
 call	api/issue_create.go	server.createIssueFrom	graphstore.QueueCaused#1	W11	`createIssueFrom` (`api/issue_create.go:90`)
 call	api/issue_create.go	server.createIssueFrom	graphstore.QueueCaused#2	W11	`createIssueFrom` (`api/issue_create.go:90`)
+call	api/issue_create.go	server.createIssueFrom	graphstore.QueueCaused#3	W11	`createIssueFrom` queues the needs tuples (`api/issue_create.go:712`)
 call	api/issue_create.go	server.createIssueFrom	graphstore.QueueNodes#1	W11	`createIssueFrom` (`api/issue_create.go:90`)
 sql	api/issue_create.go	server.createIssueFrom	insert into artifacts#1	W11	`createIssueFrom` (`api/issue_create.go:90`)
 sql	api/issue_create.go	server.createIssueFrom	insert into issues#1	W11	`createIssueFrom` (`api/issue_create.go:90`)
 call	api/issue_patch.go	server.writeIssue	graphstore.QueueCaused#1	W34	`writeIssue` (`api/issue_patch.go:74-99,237`)
+call	api/issue_patch.go	server.writeIssue	graphstore.QueueCaused#2	W34	`writeIssue` queues the needs tuples (`api/issue_patch.go:1137`)
 call	api/issue_patch.go	server.writeIssue	graphstore.QueueNodes#1	W34	`writeIssue` (`api/issue_patch.go:74-99,237`)
 sql	api/issue_patch.go	server.writeIssue	update issues#1	W34	`writeIssue` (`api/issue_patch.go:74-99,237`)
 sql	api/issue_patch.go	server.writeIssue	update issues#2	W34	`writeIssue` (`api/issue_patch.go:74-99,237`)
@@ -136,6 +140,7 @@ sql	graphcensus/backfill_asks.go	writeAskFollowerBatch	update ask_followers#1	W5
 call	graphcensus/backfill_block_refs.go	writeBlockRefBatch	graphstore.Write#1	W50	`writeBlockRefBatch` (`graphcensus/backfill_block_refs.go:162-211`)
 sql	graphcensus/backfill_blocks.go	BlockBatchMarkStatement	update document_block_versions#1	W50	`BlockBatchMarkStatement` (`graphcensus/backfill_blocks.go:276-280`, updating `document_block_versions.store_owed_at`)
 call	graphcensus/backfill_blocks.go	writeBlockBatch	graphstore.Write#1	W50	`writeBlockBatch` (`graphcensus/backfill_blocks.go:207-268`)
+call	graphcensus/backfill_issue_needs.go	writeIssueNeeds	graphstore.Caused#1	W143	`writeIssueNeeds` (`graphcensus/backfill_issue_needs.go:225-300`)
 sql	graphcensus/backfill_marks.go	StaleBatchMarkStatement	update document_block_versions#1	W50	`StaleBatchMarkStatement` (`graphcensus/backfill_marks.go:102-107`, updating `document_block_versions.store_owed_at`)
 call	graphcensus/backfill_roles.go	writeRoleBatch	graphstore.WriteArms#1	W50	`writeRoleBatch` (`graphcensus/backfill_roles.go:99-124`)
 call	graphcensus/backfill_sessions.go	writeSessionBatch	graphstore.WriteArms#1	W50	`writeSessionBatch` (`graphcensus/backfill_sessions.go:92-105`)
@@ -185,6 +190,7 @@ call	outbox/publisher.go	recordBatch	graphstore.WriteArms#1	W44	`recordBatch` (`
 sql	outbox/role_expiry.go	expiryRecordQuery	update outbox_role_copy_expiries#1	W75	`expiryRecordQuery` (`outbox/role_expiry.go:492-512`
 sql	outbox/role_expiry_notices.go	recordExpiry	insert into outbox_role_copy_expiries#1	W75	`recordExpiry` (`outbox/role_expiry_notices.go:368-401`, `insert into outbox_role_copy_expiries`)
 sql	outbox/role_undelivered_notes.go	noteUndelivered	insert into outbox_role_undelivered_notes#1	W75	`noteUndelivered` (`outbox/role_undelivered_notes.go:58-97`, `insert into outbox_role_undelivered_notes`)
+call	packages/envoy/cmd/dispatch-seed/write_core.go	seedRun.writeIssueLinks	graphstore.Write#1	W49	`writeIssueLinks` (`packages/envoy/cmd/dispatch-seed/write_core.go:190-211`)
 copy	packages/envoy/cmd/dispatch-seed/write_core.go	seedRun.writeIssues	copy into issues#1	W49	`writeIssues` (`packages/envoy/cmd/dispatch-seed/write_core.go:124`)
 call	packages/envoy/cmd/dispatch-seed/write_core.go	seedRun.writeIssues	graphstore.Write#1	W49	`writeIssues` (`packages/envoy/cmd/dispatch-seed/write_core.go:124`)
 copy	packages/envoy/cmd/dispatch-seed/write_deliveries.go	seedRun.writeDeliveries	copy into events#1	W106	`writeDeliveries` (`packages/envoy/cmd/dispatch-seed/write_deliveries.go:275`)

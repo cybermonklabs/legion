@@ -313,7 +313,7 @@ Equal decoded lists with different whitespace or escape bytes select `needs`.
 A null under either name is taken as absent: a null `needs` leaves `blocked_by` to decide, a patch with both null or absent leaves the dependencies as they are, and either null is allowed beside the status-change options of `PATCH /api/v2/issues/{key}`.
 `[]` under either name clears the list.
 Answers and state events carry both members with equal arrays over current `issue_links` storage, retaining `blocked_by` in the event index and as the graph edge kind.
-Both members are served from issue_links; this write path adds no graph_tuples rows or projection columns.
+Both members are served from issue_links; this write path adds no projection columns.
 A result and its retraction are appended to the check's issue, which a parent of another project can put in another project, and which the path does not name.
 The two results routes, `POST /api/v1/issues/{key}/results` and its dry run (`POST /api/v1/issues/{key}/results/dry-run`), leave out each check of a private project that the credential does not name when they resolve the body's `check`.
 So such a check alone is `400 UNKNOWN_CHECK`, the answer for a check that does not exist, and a `409 CHECK_AMBIGUOUS` names no issue of that project.

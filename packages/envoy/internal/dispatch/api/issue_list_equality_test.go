@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -782,35 +783,69 @@ func newIssueListFixture(t *testing.T) issueListFixture {
 	}
 
 	// The bulk the planner needs: a project this size reads its listing the way production does,
-	// and the plans an empty table would give say nothing (api/audited_reads_test.go).
-	for _, bulk := range []struct {
+	// and the plans an empty table would give say nothing (api/audited_reads_test.go). It is one
+	// transaction, and what the store states of the blockers goes in before the rows that project
+	// it, as an issue write states it (writeNeedsTwins): the node of each bulk issue that waits on
+	// root, and its needs tuple into root, which the API made and which holds its create's node.
+	// Both are signed by alice, who writes every bulk row, at the transaction's start, which the
+	// rows take as their created_at.
+	bulk, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the bulk's transaction: %v", err)
+	}
+	defer bulk.Rollback(ctx)
+	for _, step := range []struct {
 		what      string
 		statement string
+		write     func() error
 	}{
-		{"the other issues", `
+		{what: "the other issues", statement: `
 			insert into issues (key, project_key, number, title, created_by, rank, parent_key)
 			select 'LIST-' || n, 'LIST', n, 'Bulk issue ' || n, '{"kind":"user","id":"alice"}', 'U' || lpad(n::text, 6, '0'),
 			       case when n % 5 = 0 then $1 else null end
 			from generate_series(1000, 1300) n
 		`},
-		{"their blockers", `
+		{what: "their blockers' needs", write: func() error {
+			alice, at := model.Actor{Kind: "user", ID: "alice"}, databaseNow(t, bulk)
+			var nodes []graphstore.Node
+			var waits [][2]string
+			// The issues the blockers' statement below blocks on root.
+			for n := 1000; n <= 1300; n++ {
+				if n%7 != 0 {
+					continue
+				}
+				waiter := "LIST-" + strconv.Itoa(n)
+				nodes = append(nodes, graphstore.IssueNode(waiter, "LIST", alice, at))
+				waits = append(waits, [2]string{waiter, root})
+			}
+			return writeNeedsTwins(ctx, bulk, nodes, waits, alice, at)
+		}},
+		{what: "their blockers", statement: `
 			insert into issue_links (issue_key, target_key, kind)
 			select 'LIST-' || n, $1, 'blocked_by' from generate_series(1000, 1300) n where n % 7 = 0
 		`},
-		{"their open asks", `
+		{what: "their open asks", statement: `
 			insert into asks (issue_key, author, question)
 			select 'LIST-' || n, '{"kind":"user","id":"alice"}', 'Bulk question ' || n
 			from generate_series(1000, 1300) n where n % 11 = 0 and $1 <> ''
 		`},
-		{"another project's issues", `
+		{what: "another project's issues", statement: `
 			insert into issues (key, project_key, number, title, created_by, rank)
 			select 'OTHER-' || n, 'OTHER', n, 'Other issue ' || n, '{"kind":"user","id":"alice"}', 'U' || lpad(n::text, 6, '0')
 			from generate_series(1000, 1300) n where $1 <> ''
 		`},
 	} {
-		if _, err := database.Pool.Exec(ctx, bulk.statement, root); err != nil {
-			t.Fatalf("seed %s: %v", bulk.what, err)
+		if step.write != nil {
+			err = step.write()
+		} else {
+			_, err = bulk.Exec(ctx, step.statement, root)
 		}
+		if err != nil {
+			t.Fatalf("seed %s: %v", step.what, err)
+		}
+	}
+	if err := bulk.Commit(ctx); err != nil {
+		t.Fatalf("commit the bulk: %v", err)
 	}
 	if _, err := database.Pool.Exec(ctx, "analyze"); err != nil {
 		t.Fatalf("analyze the seeded fixture: %v", err)

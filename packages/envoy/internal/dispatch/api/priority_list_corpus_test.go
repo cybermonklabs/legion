@@ -2,11 +2,14 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -55,8 +58,9 @@ import (
 //   - Every fifth issue of a project carries the label Alpha and every seventh beta and ALPHA, an
 //     issue's priority is its number % 4 (3 being none), alice pins every eleventh issue and
 //     holds an unpinned row on every eleventh but five, every thirteenth issue is blocked by the
-//     one before it, and every issue holds a primary doc artifact: so the comparison's filters and
-//     joins each have something to cut and attach.
+//     one before it, which the store states as a needs tuple before the row, and every issue holds
+//     a primary doc artifact: so the comparison's filters and joins each have something to cut and
+//     attach.
 const (
 	listCorpusIssues     = 17646
 	listCorpusProjects   = 6
@@ -433,6 +437,22 @@ func buildListCorpus(t *testing.T, databaseURL string) error {
 			seededAdvancesTuple(retracted, live, at), retractedAdvancesTuple(retracted, live, at))
 	}
 
+	// Every thirteenth issue of a project is blocked by the one before it, both of which the loop
+	// below writes. The store states each block before the row that projects it (writeNeedsTwins,
+	// below): the node of each of the two issues, by the writer and at the time its row names, as
+	// its create writes it, and the needs tuple out of the issue that waits. prior is each
+	// project's issue before the one at hand.
+	var creator model.Actor
+	if err := json.Unmarshal([]byte(listCorpusCreatedBy), &creator); err != nil {
+		return fmt.Errorf("read the writer the corpus's issues name: %w", err)
+	}
+	type madeIssue struct {
+		key  string
+		made time.Time
+	}
+	prior := make([]madeIssue, listCorpusProjects)
+	var blockedNodes []graphstore.Node
+	var blocked [][2]string
 	issues := make([][]any, 0, listCorpusIssues)
 	clear(numbers)
 	for place, key := range keys {
@@ -481,6 +501,13 @@ func buildListCorpus(t *testing.T, databaseURL string) error {
 			made, made, closed, seededRank(place), 0,
 			labels, priority, claimedBy, claimedAt,
 		})
+		if num%13 == 0 {
+			blocker := prior[project]
+			blockedNodes = append(blockedNodes, graphstore.IssueNode(key, projects[project], creator, made),
+				graphstore.IssueNode(blocker.key, projects[project], creator, blocker.made))
+			blocked = append(blocked, [2]string{key, blocker.key})
+		}
+		prior[project] = madeIssue{key: key, made: made}
 	}
 
 	priorityRows := make([][]any, 0, listCorpusPriorities+1)
@@ -571,14 +598,30 @@ func buildListCorpus(t *testing.T, databaseURL string) error {
 			from issues`,
 		`insert into user_issue_state (login, issue_key, pinned)
 			select 'alice', key, number % 11 = 0 from issues where number % 11 in (0, 5)`,
-		`insert into issue_links (issue_key, kind, target_key)
-			select i.key, 'blocked_by', b.key from issues i
-			join issues b on b.project_key = i.project_key and b.number = i.number - 1
-			where i.number % 13 = 0`,
 	} {
 		if _, err := database.Pool.Exec(ctx, statement); err != nil {
-			return fmt.Errorf("write the corpus's widths, artifacts, pins and blockers: %w", err)
+			return fmt.Errorf("write the corpus's widths, artifacts and pins: %w", err)
 		}
+	}
+	// The blocks the issues loop paired, in one transaction: what the store states of them first,
+	// signed by the issues' writer at the transaction's start, which the blocked_by rows take as
+	// their created_at, then the rows.
+	links, err := database.Pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin the corpus's blockers: %w", err)
+	}
+	defer links.Rollback(ctx)
+	if err := writeNeedsTwins(ctx, links, blockedNodes, blocked, creator, databaseNow(t, links)); err != nil {
+		return fmt.Errorf("state the needs of the corpus's blocked issues: %w", err)
+	}
+	if _, err := links.Exec(ctx, `insert into issue_links (issue_key, kind, target_key)
+			select i.key, 'blocked_by', b.key from issues i
+			join issues b on b.project_key = i.project_key and b.number = i.number - 1
+			where i.number % 13 = 0`); err != nil {
+		return fmt.Errorf("write the corpus's blockers: %w", err)
+	}
+	if err := links.Commit(ctx); err != nil {
+		return fmt.Errorf("commit the corpus's blockers: %w", err)
 	}
 	settleSpeedCorpus(t, database)
 

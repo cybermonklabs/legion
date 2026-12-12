@@ -852,6 +852,25 @@ func seedNeedsTuple(t *testing.T, database *store.Store, fromKind, from, toKind,
 	}
 }
 
+// writeNeedsTwins writes, in tx, what the store states of blocked_by rows a fixture writes as SQL
+// right after it in the same transaction, as an issue write states it before the rows that project
+// it (graphstore.Write, as cmd/seed-issue-shape's seed writes them): the node of each issue of
+// nodes, and an asserted needs tuple out of each waiter of waits into its target, each pair
+// {waiter, target}, signed by who at at and at the sentinel, since no event records a fixture's
+// rows. nodes names only the issues the fixture wrote as rows: an issue the API made holds the node
+// its create wrote, which a write here must not state again with another writer and time.
+func writeNeedsTwins(ctx context.Context, tx pgx.Tx, nodes []graphstore.Node, waits [][2]string, who model.Actor, at time.Time) error {
+	tuples := make([]graphstore.Tuple, len(waits))
+	for index, wait := range waits {
+		tuples[index] = graphstore.Tuple{
+			FromKind: graphstore.KindIssue, FromID: wait[0], Kind: graphstore.TupleNeeds,
+			ToKind: graphstore.KindIssue, ToID: wait[1],
+			At: at, Who: who, SourceEvent: graphstore.NoEvent, Asserted: true,
+		}
+	}
+	return graphstore.Write(ctx, tx, nodes, tuples)
+}
+
 // seedBlockedByRow writes one blocked_by row of the issue key on target and no tuple, as a build
 // before the needs tuples writes its rows.
 func seedBlockedByRow(t *testing.T, database *store.Store, key, target string) {
