@@ -110,6 +110,13 @@ The delete withdraws each open decision block and approval request of the docume
 decision stays answered. **Restore** brings the document back with all that it kept, and opens
 again what the delete withdrew. On a closed issue, those open again when the issue reopens.
 
+While a document is deleted, Dispatch refuses a read or a write of the document itself, and an
+upload under its name, with `410 ARTIFACT_DELETED`, which names who deleted it and when and says
+that `dispatch artifact-restore` brings it back. Its comments, asks, reviews, check results and
+references still read. Nothing typed into the document after its delete is kept, also after its
+restore: a page that had the document open before the delete drops its copy and reads the
+document again once it is restored.
+
 An agent deletes a document with `dispatch artifact-delete` and restores it with
 `dispatch artifact-restore`.
 

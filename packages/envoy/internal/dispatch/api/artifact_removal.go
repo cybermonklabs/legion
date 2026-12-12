@@ -36,7 +36,10 @@ func (s *server) removeArtifactV2(w http.ResponseWriter, r *http.Request) {
 // row of it - its versions, its edits, its comments, asks, reviews, check results and links - and
 // marks the document deleted, with the time and the actor that deleted it, in its row of
 // artifact_deletions (deleted_at and deleted_by), so a restore brings the document back whole
-// (restoreArtifact).
+// (restoreArtifact). It deletes no row of the document: no artifact, no version, and no row of
+// document_search (migration 20261101182447), whose rows no trigger deletes either. A build
+// before the deleted mark removes a document nobody wrote in instead, and that removal deletes
+// the document's rows itself, document_search's among them, in its own transaction.
 //
 // The mark's statement adds one to the row's count of deletes (artifact_deletions.delete_count) as
 // well, which the restore leaves as it is. A room that was open when this commits recorded the
@@ -100,8 +103,14 @@ func (s *server) removeArtifactV2(w http.ResponseWriter, r *http.Request) {
 // document's own events for a project document, whose row stays - and its payload is {artifact},
 // the document as it stood before the delete, the shape the release before this one wrote; its
 // actor and its time are who deleted it and when. It states nothing of the document's node,
-// which stays live in the store as a deleted comment's does: every read of the node reads the
-// row's mark beside it.
+// which stays live in the store as a deleted comment's does, with every changed_by_run out of it,
+// which neither the delete nor the restore retracts or appends, so a run that changed the
+// document lists and counts it through the delete and the restore alike: every read of the node
+// reads the row's mark beside it. Nor does it state a lens on the document gone: the row each
+// lens recorded still stands at the document's address, so no lens on it is stale
+// (refs.StaleSQL). A write of a new lens, finding or risk on the deleted document, and a write of
+// the state, the settle or a pointer of its node or of a node that stands on it, is 410
+// ARTIFACT_DELETED (refuseDeletedDocumentParents, refuseDeletedStandingDocument).
 func (s *server) deleteArtifactAs(w http.ResponseWriter, r *http.Request, supplied *model.Actor) {
 	actor, ok := s.correctionActor(w, r, supplied)
 	if !ok {

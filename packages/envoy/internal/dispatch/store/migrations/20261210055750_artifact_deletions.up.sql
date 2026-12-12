@@ -29,10 +29,11 @@
 -- cleared, and adds one to delete_count, in one statement (DELETE /api/v1/artifacts/{id} and its
 -- /api/v2 row). The restore sets deleted_at and deleted_by back to null and keeps the row, so
 -- delete_count survives it. A room instance records the count when its room loads, and the append
--- gate refuses an append of a room that recorded a lower count than the row holds, as it refuses
--- one to a document whose mark is set: the room was open when the delete committed, so it holds
--- whatever its browsers typed after it, which the store must not take, and the mark alone cannot
--- say so once a restore has cleared it.
+-- gate refuses every run of a room instance that recorded a lower count than the row holds, as it
+-- refuses one to a document whose mark is set: the room was open when the delete committed, so it
+-- holds whatever its browsers typed after it, which the store must not take, and the mark alone
+-- cannot say so once a restore has cleared it. Such a room stores nothing after the delete,
+-- whether or not the restore has committed and whether or not the room has been closed.
 --
 -- artifact_deletions_deleted_together holds the two columns of the mark to one another: a
 -- document is deleted with both set, and restored with neither. The table is created empty, so
@@ -72,14 +73,31 @@
 --
 -- The roll. The release before this one names no artifact_deletions table: it neither reads nor
 -- writes it, so it serves beside this one while the release rolls, and it reads a document this
--- release deletes as live, as it would read a column it did not name ("A deleted document" in
--- "Two builds at once", cmd/dispatch/README.md, says what it does with one). It removes the
--- artifacts row of a document nobody wrote in, which takes that document's row here with it, and
--- marks none. An image rollback leaves the table and its triggers behind, and the release before
--- does not read it. The trigger function calls
--- question_document_bump, so the rollback of the question map's revisions by hand
--- (20261203165018_question_map_revisions.down.sql) comes after this table is dropped, which drops
--- its triggers with it.
+-- release deletes as live, as it would read a column it did not name. With a document this
+-- release deleted, the release before:
+--
+--   - shows the document and writes it: an upload under its name, an edit, a document socket and
+--     a settlement each land in the rows the delete kept, and the restore brings each back with
+--     the document.
+--   - serves a page that sends no count of the document's deletes with its document socket, and
+--     this release admits such a socket by no count of the page's (docs' admitDeleteFence). A
+--     room of this release that such a page typed into while the document was deleted refuses
+--     those keystrokes by the count the room loaded at, and closes, and the page's reconnect
+--     reaches a room loaded after the restore, which takes what the page kept as it takes any
+--     reconnect's.
+--   - removes the artifacts row of a document nobody wrote in, a deleted one among them, which
+--     takes that document's row here with it, and marks none; the restore of that document then
+--     answers 404 ARTIFACT_NOT_FOUND.
+--   - opens, at an issue's reopen and in its ask repair, only the asks resolved withdrawn, so it
+--     leaves the document_deleted asks of a deleted document closed.
+--   - shows the withdrawn source as resolved in a settlement it runs of a copy of a deleted
+--     document's block ask, and the copy's next settlement on this release opens the copy's own
+--     ask (docs' copiedAskSources).
+--
+-- An image rollback leaves the table and its triggers behind, and the release before does not
+-- read it. The trigger function calls question_document_bump, so the rollback of the question
+-- map's revisions by hand (20261203165018_question_map_revisions.down.sql) comes after this table
+-- is dropped, which drops its triggers with it.
 create table artifact_deletions (
     artifact_id uuid primary key references artifacts (id) on delete cascade,
     deleted_at timestamptz,

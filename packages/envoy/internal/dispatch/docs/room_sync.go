@@ -57,11 +57,12 @@ const (
 	// issueOpenChangedChannel carries the key of an issue that was closed or reopened, sent by the
 	// trigger migration 20261101181500 puts on issues.closed_at (Service.issueOpenChanged).
 	issueOpenChangedChannel = "dispatch_issue_open_changed"
-	// documentRemovedChannel carries the bare id of a document a removal has just deleted, sent
-	// inside that removal's own transaction (AnnounceDocumentRemoved), so every process closes
-	// its room of it (Service.documentRemoved). It is a close, not a change: the row has gone,
-	// and documentHeadChannel would announce a head of 0, which a catch-up reads as a room
-	// already at the stored head and closes nothing.
+	// documentRemovedChannel carries the bare id of a document whose delete has just marked it,
+	// whose retirement has just retired it, or whose row a removal by a release before this one
+	// has just deleted, sent inside that write's own transaction (AnnounceDocumentRemoved), so
+	// every process closes its room of it (Service.documentRemoved). It is a close, not a change:
+	// none of the three stores a version, so no head announcement (documentHeadChannel) would
+	// reach a catch-up, and a catch-up of a room already at the stored head closes nothing.
 	documentRemovedChannel = "dispatch_doc_removed"
 	// documentQueryChannel carries one process's question about a room to every other member,
 	// and documentAnswerChannel each member's answer to it; room_query.go has their wire format.

@@ -150,9 +150,14 @@ var (
 	ApprovalWaitsOnHuman = both("APPROVAL_WAITS_ON_HUMAN", http.StatusConflict)
 	ApproverMeOnly       = both("APPROVER_ME_ONLY", http.StatusBadRequest)
 	ArtifactAgentOwned   = both("ARTIFACT_AGENT_OWNED", http.StatusBadRequest)
-	// ArtifactDeleted refuses a read or a write of a document its delete marked: its body names who
-	// deleted the document and when beside the code and the message, which says how it comes back
-	// (dispatch artifact-restore).
+	// ArtifactDeleted refuses a read or a write of a document its delete marked: every route keyed
+	// by the document answers it but for its events, comments, asks, reviews, check results and
+	// references, and so does an upload under its name or its slug. Its body names who deleted the
+	// document and when (deleted_at, deleted_by) beside the code and the message, which names the
+	// document, who deleted it and when, and says how it comes back (dispatch artifact-restore).
+	// The answer carries Cache-Control: no-store, since a browser may keep a 410 that carries no
+	// cache header and read a restored document as deleted. The document websocket's counterpart
+	// is DOCUMENT_DELETED_CLOSE_CODE (4410).
 	ArtifactDeleted      = both("ARTIFACT_DELETED", http.StatusGone)
 	ArtifactInput        = both("ARTIFACT_INPUT", http.StatusBadRequest)
 	ArtifactKindMismatch = both("ARTIFACT_KIND_MISMATCH", http.StatusBadRequest)
