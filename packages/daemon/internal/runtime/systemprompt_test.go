@@ -23,10 +23,12 @@ func writePromptFiles(t *testing.T, dir string, files ...[2]string) []string {
 }
 
 // The one text every launch's agent reads from its prompt file: the role prompt files
-// concatenated, the addressing text as written (no shell reads it any more, so nothing in it is
-// escaped), an owner's plan guidance, the deployment instructions, then one instructions file per
-// arm in declaration order, joined by blank lines, each file's trailing newlines dropped. A launch
-// in no experiment ends at the deployment's own, and a launch with no guidance has none between.
+// concatenated, the repository's role file under the daemon's preamble, the addressing text as
+// written (no shell reads it any more, so nothing in it is escaped), an owner's plan guidance, the
+// deployment instructions, then one instructions file per arm in declaration order, joined by blank
+// lines, each file's trailing newlines dropped. A launch in no experiment ends at the deployment's
+// own, a launch with no guidance has none between, and one whose repository holds no role file, or
+// a blank one, has no repository part at all.
 func TestComposePrompt(t *testing.T) {
 	dir := t.TempDir()
 	roles := writePromptFiles(t, dir, [2]string{"common.md", "Common.\n"}, [2]string{"tester.md", "Tester.\n\n"})
@@ -50,6 +52,12 @@ func TestComposePrompt(t *testing.T) {
 		{name: "every fragment, one variant instructions file per arm, in declaration order",
 			parts: PromptParts{RolePromptPaths: roles, Addressing: addressing, DeploymentInstructionsPath: extra[0], VariantInstructionsPaths: extra[1:]},
 			want:  "Common.\nTester.\n\n" + addressing + "\n\nDeployment.\n\nMemory.\n\nLong plans."},
+		{name: "the repository's role file after the role prompts and before the addressing",
+			parts: PromptParts{RolePromptPaths: roles, RepositoryRole: "Repository.\n\n", Addressing: addressing, DeploymentInstructionsPath: extra[0]},
+			want:  "Common.\nTester.\n\n" + RepositoryRolePreamble + "\n\nRepository.\n\n" + addressing + "\n\nDeployment."},
+		{name: "a blank repository role file adds nothing",
+			parts: PromptParts{RolePromptPaths: roles, RepositoryRole: " \n\n", Addressing: addressing},
+			want:  "Common.\nTester.\n\n" + addressing},
 		{name: "an owner's plan guidance between the addressing and the deployment's instructions",
 			parts: PromptParts{RolePromptPaths: architect, Addressing: architectAddressing, PlanGuidancePath: guidance, DeploymentInstructionsPath: extra[0], VariantInstructionsPaths: extra[1:]},
 			want:  "Common.\nArchitect.\n\n" + architectAddressing + "\n\nGuidance.\n\nDeployment.\n\nMemory.\n\nLong plans."},

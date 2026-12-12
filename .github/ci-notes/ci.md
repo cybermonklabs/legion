@@ -237,15 +237,13 @@ earlier Dispatch builds it runs (ci-job-dispatch-two-builds.yaml) and builds one
 ci-caches.yaml's dispatch-builds job fills both on main (the two-build section below says why).
 setup-go caches nothing here (`cache: false` on every step, the two check actions'
 included). The jobs that cache Go restore, in steps of their own, one of the families below with
-actions/cache/restore: go-daemon (typecheck, daemon-go, plugin-pack — which compiles internal/daemon's
-test binary with no race detector — step-models-chain, which compiles that
-package's test binary under the `e2e` tag, pi-legion, and text-checks, whose host-go tests load
+actions/cache/restore: go-daemon (typecheck, daemon-go, step-models-chain, which compiles
+internal/daemon's test binary under the `e2e` tag, pi-legion, and text-checks, whose host-go tests load
 the daemon module with packages.Load against the export data typecheck's vet compiles; the test job restored
 it while it ran the daemon's Go suite and does not now), go-docs (docs, and the build job
 of docs-pages.yaml, which saves it), go-envoy (envoy-e2e-local, envoy-session-stall and
 envoy-refill, which build the same listener and natsd, listener-server-change and
-envoy-go-build, which builds the listener and the paired architecture-check and spec-check commands,
-and envoy-go-checks, whose script tests run under the setup they had in envoy-go-build's job;
+envoy-go-build, which builds the listener and the paired architecture-check and spec-check commands;
 envoy-go-build's readme-guard job builds the Dispatch server twice), go-envoy-test (envoy-go,
 whose Bazel tests start host go builds, the multiprocess
 and visual jobs of dispatch-browser.yaml, which build the Dispatch server with cgo on out of
@@ -1003,8 +1001,11 @@ suite.
 The chain drives both real harnesses behind the real shim and the real daemon, in a job of its
 own. The same job runs the late-completion proof on real Claude Code panes
 (TestLateCompletionsThroughTheRealClaudeLegionToolLive). It is the one job of ci.yaml that runs
-the daemon's `e2e` build tag. Its tests need Oh My Pi, Claude Code, a Postgres service and a NATS
-image, which no other daemon lane needs together.
+the daemon's `e2e` build tag. Its chain and late-completion tests need Oh My Pi, Claude Code, a
+Postgres service and a NATS image, which no other daemon lane needs together. Beside them it runs
+the `e2e`-tagged unit tests of the live proofs' stand-ins
+(`packages/daemon/internal/daemon/test_groups.bzl#STEP_MODELS_CHAIN`), which need none of these and
+which no other step runs.
 It is a slow suite (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request): the
 merge queue runs it on the tree the change lands as. Its steps are in
 .github/workflows/ci-job-plugin-pack.yaml, which it shares with plugin-pack. ci.yaml may call no
@@ -1963,9 +1964,9 @@ runs them, the check that the plugin's build-input list covers what the build re
 check of every changelog fragment with the changie it installs, the guides' layout test
 (`//scripts:bun_test_semantic_line_breaks_guides`), the typecheck of the guide checker and its tests
 (`//scripts:typecheck_guide_layout`, using `scripts/tsconfig.guide-layout.json`), and the lints
-and typechecks of `scripts/dispatch`, `scripts/github-apps`, `scripts/sessions` and
-`scripts/approval-eval`, with the typecheck of `scripts/e2e/lib`'s scripts, fixtures and tests and
-of the TypeScript drivers in `scripts/e2e` beside it.
+and typechecks of `scripts/dispatch`, `scripts/github-apps` and `scripts/sessions`, with the
+typecheck of `scripts/e2e/lib`'s scripts, fixtures and tests and of the TypeScript drivers in
+`scripts/e2e` beside it.
 Each is a Bazel target of the `tooling-checks/tooling-checks` unit.
 They are builds, lints and typechecks, which a pull request runs whatever their time, and they
 come to 1.0 minutes at the 90th percentile
@@ -2137,14 +2138,20 @@ service on a job whose other steps would start it for nothing.
 Two jobs over packages/pi-legion, both calling ci-job-pi-legion.yaml
 (.github/ci-notes/ci.md#two-jobs-that-call-one-file). pi-legion runs
 the plugin's test suite with what only it needs - jj, the pinned Oh My Pi, Go and the go-daemon
-restore for daemon-pane's `go run`, and the NATS service controller-start-omp.test.ts's role
-claim needs - on ubuntu-24.04, since the Oh My Pi release ships linux-x64 alone. It is a slow
-suite (14.8 minutes at the 90th percentile as the one job it was), held back behind its
-`pi_legion` output (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
+restore for daemon-pane's `go run`, the NATS service controller-start-omp.test.ts's role claim
+needs, and a Postgres service - on ubuntu-24.04, since the Oh My Pi release ships linux-x64 alone.
+The Postgres service is for controller-start-omp.test.ts's open-records cases: the controller's
+re-read of its open Dispatch records over a compaction, a restart and a refused read, and a
+person's message over a hand-over and a Dispatch outage, on a real Dispatch server built from this
+tree (packages/envoy-client/test/dispatch-stack.ts). They need the pinned Oh My Pi, a NATS, Go
+and a Postgres at once. step-models-chain has all four too, but it runs the daemon's Go tests, not
+this suite. With LEGION_E2E_DISPATCH_STACK=1, which the test step sets, they fail rather than skip
+when one is missing. It is a slow suite (14.8 minutes at the 90th percentile as the one job it
+was), held back behind its `pi_legion` output
+(.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
 pi-legion-build builds contracts, typechecks the plugin, runs the skills' guard
-(src/skills-guard.test.ts: every skill within its budget, every link resolving, and the Legion
-guides' sentences on what counts a review round) and packs the plugin as the release does,
-uploading the tarball as
+(src/skills-guard.test.ts: every skill within its budget and every link resolving) and packs the
+plugin as the release does, uploading the tarball as
 `pi-legion-pr`: a build, a typecheck and a text check, which a pull request runs (0.8 minutes),
 on ubuntu-24.04-arm, since it installs no Oh My Pi. The guard also runs in pi-legion's suite in
 the merge queue, where it costs under a second.
@@ -2405,8 +2412,9 @@ The guard tests use `testcheckout` for Git access to the real checkout and run o
 envoy's script tests: the bash harnesses of packages/envoy (scripts/, loadtest/, deploy/scripts/
 and infra/scripts/), over fakes. A pull request runs them when Bazel reaches their targets, and
 envoy-go-build's build and checks are held on pull requests.
-The job sets up what they read (Bun, the workspace install, Go and the go-envoy restore), so no
-harness lacks a tool it reads. Each harness is a Bazel target of the job's one unit
+The job sets up what they read (Bun, the workspace install and Go), so no harness lacks a tool it
+reads; it restores no Go cache, since each harness that names go puts a stand-in on PATH
+(.github/ci-notes/ci-caches.md#the-go-families-their-readers-and-their-runners). Each harness is a Bazel target of the job's one unit
 (`envoy-go-checks/envoy-go-checks`), and its step "Run the reached envoy script harnesses with
 Bazel" runs the reached ones beside each other and is their verdict. The minter check's harness
 (packages/envoy/infra/scripts/operator-token-minters.test.sh) is one target in eight shards, each

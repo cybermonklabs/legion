@@ -128,6 +128,7 @@ go_test(
     srcs = [
         "attribute_encodings_test.go",
         "attrs_heap_test.go",
+        "autolink_backslash_test.go",
         "block_ids_test.go",
         "block_indexes_test.go",
         "block_path_test.go",
@@ -433,8 +434,9 @@ filegroup(
 # tests/paragraph-line-verdicts.test.ts, the span escape table for tests/span-escape.test.ts, the
 # code-span rows both writers are held to for tests/code-span-lines.test.ts and
 # tests/code-span-line-context.test.ts, the two typed-depth documents
-# tests/code-span-typed-depth.test.ts reads, and the typed-block parity table for
-# tests/typed-block-parity.test.ts.
+# tests/code-span-typed-depth.test.ts reads, the typed-block parity table for
+# tests/typed-block-parity.test.ts, and the engine answers, whose named-markdown rows carry Go's
+# writing of each autolink row to src/tests/autolink-backslash.test.ts.
 # keep
 filegroup(
     name = "reads_proof_editor",
@@ -444,6 +446,7 @@ filegroup(
         "testdata/corpus-errors/typed-blocks-nested-33-deep.md",
         "testdata/corpus/typed-blocks-nested-32-deep.md",
         "testdata/directive-like-text.json",
+        "testdata/engine-answers.json",
         "testdata/fixtures.json",
         "testdata/hard-break-before-html-grid.json",
         "testdata/paragraph-line-verdicts.json",

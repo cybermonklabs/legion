@@ -22,6 +22,7 @@ import {
   stringArg,
 } from "./context";
 import { dispatchAnswered, refusalWithCode } from "./failures";
+import { withWriteRecipients } from "./results";
 import { specCheckResultCommand, specCheckResultsCommand } from "./spec-check-results";
 
 /** Whether the CLI's `--dry-run` of a call asks Dispatch what the call's write would answer: a
@@ -57,7 +58,7 @@ export async function resultCommand(context: CommandContext): Promise<DispatchTo
       reason: stringArg(args, "reason"),
     });
     const shown = printableStrings(retraction);
-    return {
+    const result: DispatchToolResult = {
       text: `Retracted result ${shown.result_id}. ${actorText(shown.actor)} retracted it at ${shown.created_at}. The reason: ${shown.reason}\n\nThe result stays readable, and it proves nothing from now on. Record a new result where the check still needs one.`,
       details: {
         result: retraction.result_id,
@@ -65,6 +66,7 @@ export async function resultCommand(context: CommandContext): Promise<DispatchTo
         created_at: retraction.created_at,
       },
     };
+    return withWriteRecipients(result, retraction);
   }
   const issue = stringArg(args, "issue");
   // The command sends no role: Dispatch records the role that the session holds on the issue.
@@ -137,7 +139,7 @@ export async function resultCommand(context: CommandContext): Promise<DispatchTo
     recorded.role_notice === undefined || recorded.role_notice === ""
       ? ""
       : `\n\n${printableLine(recorded.role_notice)}`;
-  return {
+  const result: DispatchToolResult = {
     text: `Recorded ${shown.verdict} for check ${shown.check_block_id} of ${shown.check_issue_key} at ${shown.commit_sha}, ${recorder} Result ${shown.id}.${notice}\n\nPull request body line:\n${printableLine(recorded.line)}`,
     details: {
       issue,
@@ -148,6 +150,7 @@ export async function resultCommand(context: CommandContext): Promise<DispatchTo
     },
     ...unsent,
   };
+  return withWriteRecipients(result, recorded);
 }
 
 /** `dispatch results`: each check of an issue's Verification document with every result recorded
