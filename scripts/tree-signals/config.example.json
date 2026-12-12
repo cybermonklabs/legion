@@ -1,0 +1,8 @@
+{
+  "roots": ["PROJECT-1"],
+  "repos": ["<org>/<repo>"],
+  "defaultBranches": { "<org>/<repo>": "main" },
+  "pointsPerHour": 300,
+  "checkPoints": 150,
+  "dispatchWeb": "https://<dispatch-host>/issues"
+}
