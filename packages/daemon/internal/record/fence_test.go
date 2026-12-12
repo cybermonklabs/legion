@@ -595,6 +595,49 @@ func walkName(function *ast.FuncDecl) string {
 	}
 }
 
+// guardedByProjectRead is whether body's first statement is the read fence's guard, which returns
+// the fence's refusal before anything is read: `if err := treelock.ProjectRead(ctx); err != nil {
+// return …, err }`.
+func guardedByProjectRead(body *ast.BlockStmt) bool {
+	if body == nil || len(body.List) == 0 {
+		return false
+	}
+	guard, ok := body.List[0].(*ast.IfStmt)
+	if !ok || guard.Init == nil || guard.Else != nil || len(guard.Body.List) != 1 {
+		return false
+	}
+	assign, ok := guard.Init.(*ast.AssignStmt)
+	if !ok || assign.Tok != token.DEFINE || len(assign.Lhs) != 1 || len(assign.Rhs) != 1 {
+		return false
+	}
+	name, ok := assign.Lhs[0].(*ast.Ident)
+	call, isCall := assign.Rhs[0].(*ast.CallExpr)
+	if !ok || !isCall || !isTreelockCall(call, "ProjectRead") {
+		return false
+	}
+	condition, ok := guard.Cond.(*ast.BinaryExpr)
+	if !ok || condition.Op != token.NEQ || !isIdent(condition.X, name.Name) || !isIdent(condition.Y, "nil") {
+		return false
+	}
+	returned, ok := guard.Body.List[0].(*ast.ReturnStmt)
+	return ok && len(returned.Results) > 0 && isIdent(returned.Results[len(returned.Results)-1], name.Name)
+}
+
+// isTreelockCall is whether call calls treelock's function name.
+func isTreelockCall(call *ast.CallExpr, name string) bool {
+	selector, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok || selector.Sel.Name != name {
+		return false
+	}
+	pkg, ok := selector.X.(*ast.Ident)
+	return ok && pkg.Name == "treelock"
+}
+
+func isIdent(expression ast.Expr, name string) bool {
+	ident, ok := expression.(*ast.Ident)
+	return ok && ident.Name == name
+}
+
 // callsTreelock is whether node calls treelock's function name.
 func callsTreelock(node ast.Node, name string) bool {
 	found := false
@@ -742,8 +785,8 @@ func TestEveryProjectReadOfTreeStateRefusesUnderATreeScope(t *testing.T) {
 			t.Errorf("%s reads tree state project-wide (%q), and the test finds no declaration of it to read", key, fenced[key])
 			continue
 		}
-		if len(function.Body.List) == 0 || !callsTreelock(function.Body.List[0], "ProjectRead") {
-			t.Errorf("%s reads tree state project-wide (%q), and its first statement does not call treelock.ProjectRead", key, fenced[key])
+		if !guardedByProjectRead(function.Body) {
+			t.Errorf("%s reads tree state project-wide (%q), and its first statement is not `if err := treelock.ProjectRead(ctx); err != nil { return …, err }`", key, fenced[key])
 		}
 	}
 	for _, key := range listedFencedReads {
@@ -785,6 +828,31 @@ func TestEveryProjectReadOfTreeStateRefusesUnderATreeScope(t *testing.T) {
 			if !errors.Is(err, under.want) && !(under.want == nil && err == nil) {
 				t.Errorf("%s under %s: %v, want %v", key, under.name, err, under.want)
 			}
+		}
+	}
+}
+
+// The guard check reads the guard's whole shape: a first statement that calls treelock.ProjectRead
+// and drops its answer, returns something else than its error, or comes after another statement
+// reads as no guard. The control is that the guard every fenced function holds reads as one.
+func TestTheGuardCheckReadsTheGuardsWholeShape(t *testing.T) {
+	t.Parallel()
+	for _, planted := range []struct {
+		name, body string
+		guarded    bool
+	}{
+		{"the guard", "if err := treelock.ProjectRead(ctx); err != nil {\n\treturn nil, err\n}\nreturn nil, nil", true},
+		{"an answer dropped", "_ = treelock.ProjectRead(ctx)\nreturn nil, nil", false},
+		{"another error returned", "if err := treelock.ProjectRead(ctx); err != nil {\n\treturn nil, nil\n}\nreturn nil, nil", false},
+		{"another call", "if err := treelock.Ensure(ctx, tx); err != nil {\n\treturn nil, err\n}\nreturn nil, nil", false},
+		{"the guard second", "read(ctx)\nif err := treelock.ProjectRead(ctx); err != nil {\n\treturn nil, err\n}\nreturn nil, nil", false},
+	} {
+		file, err := parser.ParseFile(token.NewFileSet(), "planted.go", "package planted\nfunc f() (any, error) {\n"+planted.body+"\n}\n", 0)
+		if err != nil {
+			t.Fatalf("%s: %v", planted.name, err)
+		}
+		if got := guardedByProjectRead(file.Decls[0].(*ast.FuncDecl).Body); got != planted.guarded {
+			t.Errorf("%s reads as guarded %v, want %v", planted.name, got, planted.guarded)
 		}
 	}
 }
