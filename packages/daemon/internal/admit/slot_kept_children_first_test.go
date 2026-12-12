@@ -150,10 +150,10 @@ func keptAdmittedNow(t *testing.T, pool *pgxpool.Pool, key string) {
 //     branch row stands, then list it and claim it.
 //   - A root ranked above the parent's tree joins the line and holds no slot while the cap is full.
 //   - The child's done returns the parent to testing (record.ReturnStep of a held acceptance) on a
-//     new tester entry raised as a move back out of awaiting_children. The parent takes the freed
-//     slot as a new grant ahead of the root ranked above its tree, its tester's start is marked,
-//     listed and claimed, and the line holds the two roots that never started, in rank order.
-func TestAMirroredChildTakesItsParentsOnlySlotAndTheParentComesBackInLine(t *testing.T) {
+//     new tester entry raised as a move back out of awaiting_children. The parent's permit restores
+//     its row before either unstarted root. Its tester's start is marked, listed and claimed,
+//     and the line holds the two roots that never started, in rank order.
+func TestAMirroredChildUsesReleasedCapacityAndItsParentResumesBeforeNewRuns(t *testing.T) {
 	t.Parallel()
 	const (
 		parent = "LEGION-600"
@@ -199,8 +199,8 @@ func TestAMirroredChildTakesItsParentsOnlySlotAndTheParentComesBackInLine(t *tes
 		t.Fatalf("slots = %v, want %s's alone: the parent's wait gives its slot up, and the child takes it before %s", got, child, never)
 	}
 	keptAdmittedNow(t, pool, child)
-	if held := holdersNow(t, pool); held.Capped != 1 || held.P0 != 0 {
-		t.Fatalf("the holders the cap counts = %+v, want one below P0", held)
+	if held := holdersNow(t, pool); held.Count != 1 {
+		t.Fatalf("the holders the cap counts = %+v, want one", held)
 	}
 	if claimableStart(t, pool, parent) {
 		t.Fatalf("the starts of %s = %+v, want none claimable while it waits on its child", parent, startsOf(t, pool, parent))
@@ -243,8 +243,8 @@ func TestAMirroredChildTakesItsParentsOnlySlotAndTheParentComesBackInLine(t *tes
 		t.Fatalf("slots = %v, want %s's alone: the returned parent stands ahead of %s and %s", got, parent, above, never)
 	}
 	keptAdmittedNow(t, pool, parent)
-	if held := holdersNow(t, pool); held.Capped != 1 || held.P0 != 0 {
-		t.Fatalf("the holders the cap counts = %+v, want one below P0", held)
+	if held := holdersNow(t, pool); held.Count != 1 {
+		t.Fatalf("the holders the cap counts = %+v, want one", held)
 	}
 	tester, marked := keptWorkerStart(t, pool, parent, claim.RoleTester)
 	if !marked || !keptDue(t, pool, parent, tester) {

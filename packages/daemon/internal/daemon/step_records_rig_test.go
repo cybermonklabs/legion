@@ -104,6 +104,9 @@ type stepRecordsRig struct {
 	// seams a run of a rig built on this one holds the daemon at (doneByChecksOptions.tune). nil
 	// boots the daemon with the rig's overrides alone.
 	tune func(*overrides)
+	// promptRead observes an actual prompt read from the daemon's worker stream, before the
+	// claimant works it. nil records nothing beyond the rig's usual delivery bookkeeping.
+	promptRead func(claim.Token, shimwire.Prompt)
 }
 
 // taskConfirmations counts, by claim and delivery, each fact that a role's agent took its work
@@ -1493,6 +1496,9 @@ func (c *stepClaimant) serve(sh *shim, d *daemon) {
 			}
 		case shimwire.Prompt:
 			reply(shimwire.Response{ID: f.ID, Command: shimwire.TypePrompt, Success: true})
+			if c.r.promptRead != nil {
+				c.r.promptRead(c.token, f)
+			}
 			if c.workAlone(sh, d, reply, f) {
 				continue
 			}
@@ -2088,6 +2094,11 @@ func newStepRecordsGitHub(t *testing.T) *stepRecordsGitHub {
 			_, _ = io.WriteString(w, `{"full_name":"`+parts[0]+"/"+parts[1]+`","default_branch":"main"}`)
 		case r.Method == http.MethodGet && isRepository && rest == "/git/ref/heads/main":
 			_, _ = io.WriteString(w, `{"ref":"refs/heads/main","object":{"sha":"base-main"}}`)
+		case r.Method == http.MethodGet && isRepository && rest == "/git/trees/base-main":
+			// A daemon-launched controller reads its repository's role file and skills at the
+			// commit main stands at (repositoryRoles.fetch), as answerRoleFileRead answers it: an
+			// empty tree, a repository with no skills.
+			_, _ = io.WriteString(w, `{"sha":"base-main","tree":[],"truncated":false}`)
 		case r.Method == http.MethodPost && isRepository && rest == "/git/refs":
 			w.WriteHeader(http.StatusCreated)
 			_, _ = io.WriteString(w, `{}`)

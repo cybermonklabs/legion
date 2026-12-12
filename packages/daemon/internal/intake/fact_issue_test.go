@@ -72,7 +72,6 @@ func TestIssueOfAnswersEachFactThatNamesOneIssue(t *testing.T) {
 		"OwedPass":                    OwedPass{},
 		"ProjectResumed":              ProjectResumed{},
 		"SignalDeadline":              SignalDeadline{},
-		"P0BoundChanged":              P0BoundChanged{},
 		"PullRequestOpened":           PullRequestOpened{Branch: "legion/" + issue},
 		"PullRequestSynchronized":     PullRequestSynchronized{Branch: "legion/" + issue},
 		"PullRequestReview":           PullRequestReview{},

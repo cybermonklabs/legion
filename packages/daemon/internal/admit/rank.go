@@ -135,24 +135,17 @@ func (a *operation) putRankUnread(ctx context.Context, tx pgx.Tx, state record.R
 
 // putRankState writes the project's rank state. record.Store.JudgedWrites counts the write, since a
 // judgement reads the rank (blockers.JudgeLine), but the pass's read does not (passRead). So where
-// the pass's last read stood before the write, it is kept at the transaction's new count without
-// its judgement, and finalJudgement judges that read again rather than reading the project again.
+// the pass's last read stood before the write, it is kept at the transaction's new count
+// (keepLastAcross) without its judgement, and finalJudgement judges that read again rather than
+// reading the project again.
 func (a *operation) putRankState(ctx context.Context, tx pgx.Tx, state record.RankState) error {
-	stood, err := a.lastStands(ctx, tx)
-	if err != nil {
+	kept, err := a.keepLastAcross(ctx, tx, func() error {
+		return a.store.PutRankState(ctx, tx, a.project, state)
+	})
+	if err != nil || !kept {
 		return err
 	}
-	if err := a.store.PutRankState(ctx, tx, a.project, state); err != nil {
-		return err
-	}
-	if !stood {
-		return nil
-	}
-	read := a.last.passRead
-	if read.writes, read.counted, err = a.store.JudgedWrites(ctx, tx); err != nil {
-		return err
-	}
-	a.last = &passJudgement{passRead: read}
+	a.last = &passJudgement{passRead: a.last.passRead}
 	return nil
 }
 
@@ -164,6 +157,20 @@ func (a *operation) needRank(ctx context.Context, tx pgx.Tx, j *passJudgement) e
 	}
 	a.askRank(ctx, rankAskOf(a.project, j))
 	return nil
+}
+
+// needFinalRank asks for the transaction's final line after rank-independent continuations
+// have changed its members, holders or waiters. Settlement calls it again after its own
+// writes; askRank's commit hooks publish only the newest serial, never an earlier snapshot.
+func (a *operation) needFinalRank(ctx context.Context, tx pgx.Tx) error {
+	judged, err := a.finalJudgement(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if judged.judgedFacts.RankCurrent {
+		return nil
+	}
+	return a.needRank(ctx, tx, judged)
 }
 
 // rankInput is the part of a Dispatch observation that can invalidate a read.

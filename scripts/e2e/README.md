@@ -187,6 +187,12 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [delivery-rank.sh](docs/delivery-rank.md)
 
+## [admission-continuation.sh](docs/admission-continuation.md)
+
+### [Two-build rollout](docs/admission-continuation.md#two-build-rollout)
+
+### [Scratch-only negative controls](docs/admission-continuation.md#scratch-only-negative-controls)
+
 ## [admission-pass-load.sh](docs/admission-pass-load.md)
 
 ## [experiment.sh](docs/experiment.md)

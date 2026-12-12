@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -49,7 +50,7 @@ func TestAClaimOfTheSameRoleTheReleaseDidNotSuspendCancelsNothing(t *testing.T) 
 				}
 			}
 
-			stop, err := st.IssueReleaseStop(ctx, "legion", rootIssue, boundary)
+			stop, err := st.IssueReleaseStop(ctx, "legion", rootIssue, boundary, record.OutOfWorkflowStatuses)
 			if err != nil {
 				t.Fatalf("IssueReleaseStop: %v", err)
 			}

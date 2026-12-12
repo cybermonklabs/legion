@@ -2,24 +2,30 @@ package admit
 
 import (
 	"context"
+	"fmt"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/blockers"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// passRead is one read of what an admission pass judges (reread): the project's live records,
+// passRead is one read of what an admission pass judges (passReadOf): the project's live records,
 // every project's slots and the line facts over those records, beside the transaction it was taken
 // in and how many rows that transaction had written to the tables a judgement reads when the read
 // was taken (record.Store.JudgedWrites), with counted false where Postgres kept no such count. The
 // count is taken before the read, so a write anywhere in the transaction after it, by any code,
 // makes a later count differ; and a count is the transaction's own, so a read of another
-// transaction never stands in this one.
+// transaction never stands in this one. named is the moment of the transaction's writes of issues'
+// records the read was taken at (record.IssueRecordsMark): the writes after it that named their
+// issues are the ones a read of those issues by key accounts for (refreshWritten).
 type passRead struct {
 	tx      pgx.Tx
 	writes  int64
 	counted bool
+	named   record.IssueRecordMark
 	issues  []record.Issue
 	slots   []record.Slot
 	facts   record.LineFacts
@@ -38,19 +44,50 @@ type passJudgement struct {
 	dropped     []record.HeldIssue
 }
 
-// readPass is reread with the transaction's count of the rows a judgement reads taken first
-// (record.Store.JudgedWrites), and it is what every pass reads its records through, so the pass's
-// end can tell whether that read still stands (finalJudgement).
-func (a *Admission) readPass(ctx context.Context, tx pgx.Tx) (passRead, error) {
+// readPass reuses the last read only while its transaction and write count still stand.
+// Otherwise it reads the project afresh with the count first (readLive), so a later write
+// invalidates the snapshot.
+// A rank-only write may retain the read without retaining its judgement (putRankState).
+func (a *operation) readPass(ctx context.Context, tx pgx.Tx) (passRead, error) {
 	writes, counted, err := a.store.JudgedWrites(ctx, tx)
 	if err != nil {
 		return passRead{}, err
 	}
-	issues, slots, facts, err := a.reread(ctx, tx)
+	if last := a.last; last != nil && last.tx == tx && last.counted && counted && last.writes == writes {
+		return last.passRead, nil
+	}
+	return a.readLive(ctx, tx, writes, counted)
+}
+
+// readLive reads the project's live records (liveIssues, which counts the read among the fact's)
+// and builds the pass read over them (passReadOf) at writes and counted, the transaction's count
+// its caller took before this read.
+func (a *Admission) readLive(ctx context.Context, tx pgx.Tx, writes int64, counted bool) (passRead, error) {
+	issues, err := a.liveIssues(ctx, tx)
+	if err != nil {
+		return passRead{}, fmt.Errorf("list admission issues: %w", err)
+	}
+	return a.passReadOf(ctx, tx, writes, counted, issues)
+}
+
+// passReadOf is the pass read of issues in tx: every project's slots and the line facts over
+// issues (lineFacts), both read now, at writes and counted, the transaction's count taken before
+// issues were read (record.Store.JudgedWrites), and at the transaction's writes of issues' records
+// as they stand (record.IssueRecordsMark), which no write between that count and this read moves.
+// Every pass read is built here, the project's full read (readLive) and the read by key of the
+// issues a pass's writes named (refreshIssues) alike, so an input the read adds is read in one
+// place.
+func (a *Admission) passReadOf(ctx context.Context, tx pgx.Tx, writes int64, counted bool, issues []record.Issue) (passRead, error) {
+	named := record.IssueRecordsMark(ctx)
+	slots, err := a.store.Slots(ctx, tx)
+	if err != nil {
+		return passRead{}, fmt.Errorf("list admission slots: %w", err)
+	}
+	facts, err := a.lineFacts(ctx, tx, issues)
 	if err != nil {
 		return passRead{}, err
 	}
-	return passRead{tx: tx, writes: writes, counted: counted, issues: issues, slots: slots, facts: facts}, nil
+	return passRead{tx: tx, writes: writes, counted: counted, named: named, issues: issues, slots: slots, facts: facts}, nil
 }
 
 // judged records, as this pass's last judgement, the judgement of the line JudgeLine answered over
@@ -132,6 +169,108 @@ func (a *operation) standingRead(ctx context.Context, tx pgx.Tx) (passRead, erro
 		return a.last.passRead, nil
 	}
 	return a.readPass(ctx, tx)
+}
+
+// keepLastAcross runs write and keeps the pass's last read (last) across it: where that read
+// stood in tx immediately before the write (lastStands), it is moved to the transaction's count
+// after the write, and keepLastAcross answers true. A write may run through it only where it
+// writes no input of the pass's read, so the kept read still describes the transaction. Two kinds
+// do: output alone (the admission block, a controller notice), which is no input of the read's
+// judgement either, so the judgement is kept with the read; and the rank alone (putRankState),
+// which the judgement reads but the read does not, so its caller drops the judgement and keeps the
+// read. A start, and any other write of a judgement's input, never runs through it.
+func (a *operation) keepLastAcross(ctx context.Context, tx pgx.Tx, write func() error) (bool, error) {
+	stood, err := a.lastStands(ctx, tx)
+	if err != nil {
+		return false, err
+	}
+	if err := write(); err != nil {
+		return false, err
+	}
+	if !stood {
+		return false, nil
+	}
+	writes, counted, err := a.store.JudgedWrites(ctx, tx)
+	if err != nil {
+		return false, err
+	}
+	a.last.writes, a.last.counted = writes, counted
+	return true, nil
+}
+
+// refreshWritten is the read after writes the pass made over read, never an arbitrary stale
+// snapshot. Where read stood immediately before those writes (stood, lastStands), every earlier
+// write of the transaction is already in read; and where every write since read to an issue's
+// record named its issue (record.IssueRecordsSince), read with the issues of keys and of those
+// writes read again by key (refreshIssues) is what a full read of the project would answer, since
+// the slots and the line facts are read afresh beside them. That holds for every promotion a round
+// makes, a first phase's start and the members a re-admitted tree's promotion brings back among
+// them, and for the rows restoreContinuations gives back. keys are the issues the caller's writes
+// were about: a round's promotions, or the restored rows' issues, a slice the caller reads no more,
+// which the issues the writes named are appended to. Otherwise, or where that read by key cannot
+// stand, it is the project's full read (readPass).
+func (a *operation) refreshWritten(ctx context.Context, tx pgx.Tx, read passRead, keys []string, stood bool) (passRead, error) {
+	named, ok := record.IssueRecordsSince(ctx, read.named)
+	if !stood || !ok {
+		return a.readPass(ctx, tx)
+	}
+	for _, key := range named {
+		if !slices.Contains(keys, key) {
+			keys = append(keys, key)
+		}
+	}
+	if refreshed, ok, err := a.refreshIssues(ctx, tx, read, keys); err != nil || ok {
+		return refreshed, err
+	}
+	return a.readPass(ctx, tx)
+}
+
+// refreshIssues is read with the issues of keys read again by key (record.Store.IssuesOf) into a
+// copy of read's issues, and the pass read built over that copy (passReadOf), so slots and line
+// facts are always read afresh. The transaction's count is taken before IssuesOf, as readPass
+// takes it before its read. It answers false, and its caller reads the project in full, where the
+// refresh cannot stand for that read: read is uncounted or another transaction's, the transaction
+// keeps no count, a key names no issue of read, IssuesOf answers more or fewer rows than keys, or
+// a refreshed issue is unknown to read or done.
+func (a *Admission) refreshIssues(ctx context.Context, tx pgx.Tx, read passRead, keys []string) (passRead, bool, error) {
+	if !read.counted || read.tx != tx {
+		return passRead{}, false, nil
+	}
+	writes, counted, err := a.store.JudgedWrites(ctx, tx)
+	if err != nil || !counted {
+		return passRead{}, false, err
+	}
+	positions := make(map[string]int, len(read.issues))
+	for i := range read.issues {
+		positions[read.issues[i].Key] = i
+	}
+	for _, key := range keys {
+		if _, known := positions[key]; !known {
+			return passRead{}, false, nil
+		}
+	}
+	refreshed, err := a.store.IssuesOf(ctx, tx, a.project, keys)
+	if err != nil {
+		return passRead{}, false, fmt.Errorf("refresh admission issues %v by key: %w", keys, err)
+	}
+	if len(refreshed) != len(keys) {
+		return passRead{}, false, nil
+	}
+	for _, issue := range refreshed {
+		if _, known := positions[issue.Key]; !known || issue.Phase == phase.Done {
+			return passRead{}, false, nil
+		}
+	}
+	// The previous judgement may still refer to its read; do not change that snapshot in place.
+	issues := slices.Clone(read.issues)
+	for _, issue := range refreshed {
+		issues[positions[issue.Key]] = issue
+	}
+	fresh, err := a.passReadOf(ctx, tx, writes, counted, issues)
+	if err != nil {
+		return passRead{}, false, err
+	}
+	return fresh, true, nil
 }
 
 // admission is the admission judgement of j under cap (blockers.AdmissionOf): the block and its

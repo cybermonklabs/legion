@@ -184,7 +184,9 @@ func (a *Admission) holdTodoWake(ctx context.Context, tx pgx.Tx, issue string, n
 // judgement comes after its promotion and releases. A free slot and registered controller make
 // the existing row due at the first event's original due time; otherwise the pass consumes it.
 // Defensively, a publishable todo already pending also supersedes the held intent. Rollback
-// restores the held row, and no commit hook can later remove a newer event's wake.
+// restores the held row, and no commit hook can later remove a newer event's wake. The payment is
+// output, so the pass's last read is kept across it (keepLastAcross); a pass with no held wake
+// writes nothing and asks nothing of that read.
 func (a *operation) wakeForOwedTodo(ctx context.Context, tx pgx.Tx, final func() (*passJudgement, error)) error {
 	if a.fact.pass == nil {
 		return nil
@@ -193,8 +195,16 @@ func (a *operation) wakeForOwedTodo(ctx context.Context, tx pgx.Tx, final func()
 	if err != nil || held.ID == 0 {
 		return err
 	}
+	_, err = a.keepLastAcross(ctx, tx, func() error { return a.payTodoWake(ctx, tx, held, covered, final) })
+	return err
+}
+
+// payTodoWake makes held, the project's held todo wake, due or consumes it (wakeForOwedTodo):
+// covered says a publishable todo already waits for the project.
+func (a *Admission) payTodoWake(ctx context.Context, tx pgx.Tx, held record.OutboxRow, covered bool, final func() (*passJudgement, error)) error {
 	var session string
 	if !covered {
+		var err error
 		session, err = a.store.ControllerSession(ctx, tx, a.project)
 		if err != nil {
 			return err
@@ -211,7 +221,7 @@ func (a *operation) wakeForOwedTodo(ctx context.Context, tx pgx.Tx, final func()
 			return err
 		}
 	}
-	_, err = a.store.DropOutboxRow(ctx, tx, held)
+	_, err := a.store.DropOutboxRow(ctx, tx, held)
 	return err
 }
 

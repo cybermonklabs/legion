@@ -297,5 +297,10 @@ func RenameIssueRepository(ctx context.Context, tx pgx.Tx, issue, from, to strin
 		}
 		written.Rows[write.table] = int(tag.RowsAffected())
 	}
+	// The rename writes the issue's record where it moved the issues row's repository or its merge
+	// snapshot's; a collision's clear names the snapshot it saves itself (putMergeSnapshot).
+	if written.Rows[RenameTableIssues]+written.Rows[RenameTableMergeSnapshot] > 0 {
+		noteIssueRecords(ctx, issue)
+	}
 	return written, nil
 }

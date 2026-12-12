@@ -207,12 +207,13 @@ func TestAnUnclassifiedHeldIssueIsLoggedOnceForTheRun(t *testing.T) {
 	t.Parallel()
 	const root, stranded = "LEGION-4010", "LEGION-4011"
 	pool := migratedPool(t)
+	firstAdmissionProject(t, pool, testProject)
 	var lines strings.Builder
 	admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(&lines, nil)))
 	registerController(t, pool)
 
-	// A tree that runs with its gate open, and a member of it standing mid-phase with no slot:
-	// nothing holds it that the ladder has a word for, and nothing starts it either.
+	// The tree has a real current grant, but this malformed member is created after cutover
+	// without a slot, permit or owed start. No legacy continuation may repair away the control.
 	seedSlotted(t, pool, root, "A")
 	approved := 1
 	seedGate(t, pool, record.DesignGate{Issue: root, ArtifactID: "artifact-open", LatestVersion: 1, ApprovedVersion: &approved, EverOpened: true})

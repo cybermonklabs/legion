@@ -263,14 +263,25 @@ func assertSlots(t *testing.T, pool *pgxpool.Pool, want []record.Slot) {
 }
 
 // waitingLine is the waiting line of project, in its order, under the design gate of steps (nil
-// for the deployment's single step spec). It reads the stored state and judges the line through
-// blockers.JudgeLine, the judgement admission promotes from: the held set
-// (record.LineFacts.Held), the children-first waits (record.LineFacts.ChildWaits) and the waits
-// of started issues (record.LineFacts.Waits), and then the line. It runs none of the releases a
-// pass runs before it judges the line, so it shows the line as the last pass left it.
+// for the deployment's single step spec), as judgedLine judges it.
 func waitingLine(t *testing.T, pool *pgxpool.Pool, project string, steps []record.DesignStep) []string {
 	t.Helper()
 	var got []string
+	for _, waiting := range judgedLine(t, pool, project, steps) {
+		got = append(got, waiting.Issue.Key)
+	}
+	return got
+}
+
+// judgedLine is the waiting line of project, in its order, under the design gate of steps. It
+// reads the stored state and judges the line through blockers.JudgeLine, the judgement admission
+// promotes from: the held set (record.LineFacts.Held), the children-first waits
+// (record.LineFacts.ChildWaits) and the waits of started issues (record.LineFacts.Waits), and then
+// the line. It runs none of the releases a pass runs before it judges the line, so it shows the
+// line as the last pass left it.
+func judgedLine(t *testing.T, pool *pgxpool.Pool, project string, steps []record.DesignStep) []record.LineEntry {
+	t.Helper()
+	var line []record.LineEntry
 	inTx(t, pool, func(tx pgx.Tx) {
 		records, ctx := record.NewStore(), context.Background()
 		issues, err := records.Issues(ctx, tx)
@@ -285,15 +296,11 @@ func waitingLine(t *testing.T, pool *pgxpool.Pool, project string, steps []recor
 		if err != nil {
 			t.Fatalf("read the line facts: %v", err)
 		}
-		_, _, line, _, err := blockers.JudgeLine(ctx, tx, records, project, issues, slots, facts, nil, time.Now())
-		if err != nil {
+		if _, _, line, _, err = blockers.JudgeLine(ctx, tx, records, project, issues, slots, facts, nil, time.Now()); err != nil {
 			t.Fatalf("judge the waiting line: %v", err)
 		}
-		for _, waiting := range line {
-			got = append(got, waiting.Issue.Key)
-		}
 	})
-	return got
+	return line
 }
 
 // assertWaiting compares the test project's waiting line, in its order, with want.

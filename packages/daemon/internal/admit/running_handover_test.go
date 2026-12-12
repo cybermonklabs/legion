@@ -41,13 +41,11 @@ func TestAPersonsTodoOnARunningHandedOverRootDoesNotPromoteItAgain(t *testing.T)
 	if running := issue(t, pool, root); running.Phase != phase.Merging {
 		t.Fatalf("%s stands in %s after the pass, want merging: a running root a person set to todo is promoted by nothing", root, running.Phase)
 	}
-	if holders := slots(t, pool); len(holders) != 0 {
-		t.Fatalf("slots = %#v, want none: the fixture seeds no row, and the pass promotes nothing that would take one for a running root", holders)
+	if holders := slots(t, pool); len(holders) != 1 || holders[0].Issue != root {
+		t.Fatalf("slots = %#v, want the runnable legacy merger's restored row", holders)
 	}
-	// The repair of a worker with no task reaches issues in accepting, retro or merging with
-	// no live binding, since they hold no row of the cap's (record.SlotRule.InSlotlessPhase,
-	// admit's resumeSlottedWorkers). The repair starts this root's merger again. A second
-	// promotion would write the architect's own start, which must not be here.
+	// The row repair starts only the merger. Promoting the already running tree again would
+	// write the architect's own start, which must not be here.
 	for _, started := range startsOf(t, pool, root) {
 		if started.role != claim.RoleMerger {
 			t.Fatalf("a %s of %s was started, want the merger alone: nothing of a running root is promoted again", started.role, root)

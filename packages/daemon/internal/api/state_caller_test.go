@@ -1365,8 +1365,10 @@ func withoutLowestContract(t *testing.T, body []byte) string {
 // stateMachineContract is served the issue without the seven keys that contract added
 // (withoutStateMachineFields); a caller below causeTimesContract is served each claim view
 // without `lastDeathAt` and `lastStartFailureAt` (withoutCauseTimes), a caller below
-// p0BoundContract the admission without `p0Holders` and `p0Bound` (withoutP0Start), and a caller
-// below pullRequestsContract each issue without `pullRequests` (withoutPullRequests): every row of
+// p0BoundContract the admission without `p0Holders` and `p0Bound` (withoutP0Start), while a caller
+// at or above it and below retiredP0BoundContract is served both as stand-ins
+// (withRetiredP0Bound), and a caller below pullRequestsContract each issue without `pullRequests`
+// (withoutPullRequests): every row of
 // those tables but the three served this daemon's own body is below both. A caller below
 // launchProfileContract is served each claim view without `launchProfile` (withoutLaunchProfile),
 // which is every row of those tables but the ones served this daemon's own body. A caller below the
@@ -1388,6 +1390,10 @@ func servedShape(want map[string]any, contract int) {
 				delete(issue.(map[string]any), "resolvedPriority")
 				delete(issue.(map[string]any), "priorityFrom")
 			}
+		}
+	} else if contract < entryNumber(retiredP0BoundContract) {
+		if admission, carries := want["admission"].(map[string]any); carries {
+			withRetiredP0BoundStandIns(admission)
 		}
 	}
 	if contract < entryNumber(productionChecksContract) {

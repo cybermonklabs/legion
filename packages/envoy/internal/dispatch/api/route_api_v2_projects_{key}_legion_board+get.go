@@ -64,8 +64,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"deployment-wide facts consumer and is null when it has not committed a cursor. If the consumer holds " +
 			"an observation with a timestamp ahead of its pass, the observation cursor's stamp does not advance. " +
 			"The age grows from the last pass that held no such observation. " +
-			"The header gives p0_holders, the daemon's count of P0 holders, whose slots do not count toward the cap. " +
-			"It is null, not zero, when the daemon's newest recorded state gives no count. " +
+			"The header gives p0_holders, the daemon's legacy P0-holder count, copied without capacity arithmetic. " +
+			"It is null, never an invented zero, when the daemon's newest recorded state omits it, as current daemons do. " +
 			"404 LEGION_NOT_CONFIGURED when the project names no daemon, 400 INVALID_PROJECT for a key that is not a project key, " +
 			"404 PROJECT_NOT_FOUND for a project that does not exist.",
 		Handler: s.getLegionBoard,

@@ -563,9 +563,9 @@ func (r *seedRun) legionProjectObservationRows(project string) ([][]any, error) 
 	}
 	for k := range blocks {
 		line := k - k/3
-		slots, holders := legionAdmissionCap, 0
+		slots := legionAdmissionCap
 		admission := legion.Admission{
-			Cap: &slots, P0Holders: &holders, Active: window(roots, k, 3), Waiting: window(open, line, 5), Trees: roots,
+			Cap: &slots, Active: window(roots, k, 3), Waiting: window(open, line, 5), Trees: roots,
 		}
 		if line%4 == 1 && len(roots) > 1 {
 			admission.Blocked = []legion.BlockedIssue{{Issue: roots[line%len(roots)], BlockedBy: []string{roots[(line+1)%len(roots)]}}}

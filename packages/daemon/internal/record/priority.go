@@ -95,61 +95,12 @@ type Resolved struct {
 // AdmissionPriority is the priority admission reads for issue: the one Dispatch resolves it to
 // where Dispatch sent one (Resolved.Known), else its own. So with a Dispatch release that resolves
 // no priority only an issue's own P0 makes it P0, and no Legion tree fallback ever does: the
-// daemon never walks a parent chain of its own to find one.
+// daemon never walks a parent chain of its own to find one. It orders the line before a Dispatch
+// decision (priorityBeforeRank) and is counted for the slots reading (SlotsReading.P0); no level
+// starts a run outside the ceiling or under a limit of its own (SlotRule.CapCounted).
 func (i Issue) AdmissionPriority() Priority {
 	if i.Resolved.Known {
 		return i.Resolved.Priority
 	}
 	return i.Priority
 }
-
-// StartsNow says whether issue starts outside the admission cap (R10 of dispatch://INFRA-3199, C2
-// of dispatch://INFRA-5636): whether admission reads it as P0 (Issue.AdmissionPriority), directly
-// or by Dispatch's inheritance. A delivery rank band never changes this exception.
-func (i Issue) StartsNow() bool { return i.AdmissionPriority() == P0 }
-
-// SlotHolders is a project's holders of an admission slot as the cap and the P0 bound count them:
-// P0, the holders that admission treats as P0 (Issue.StartsNow: Dispatch's resolved P0, or own P0
-// with an older Dispatch release), which the cap does not count and the P0 bound does, and Capped,
-// every other holder, which the cap counts. A holder is counted by the priority its record carries
-// at the read, so one raised to P0 leaves the cap's count at the next read and one lowered below
-// P0 counts against the cap from then on, while its slot stays.
-type SlotHolders struct {
-	Capped int
-	P0     int
-}
-
-// HoldersOf counts the slots of slots whose issue is one of issues, by whether that issue starts
-// outside the cap. issues is one project's records and slots may be every project's: a slot of an
-// issue not among issues is counted nowhere. Every reader of the cap counts through it — the
-// promotion, its free-slot reading, the stall measure and the state — so all of them count the same
-// holders of one record.
-func HoldersOf(issues []Issue, slots []Slot) SlotHolders {
-	startsNow := make(map[string]bool, len(issues))
-	for i := range issues {
-		startsNow[issues[i].Key] = issues[i].StartsNow()
-	}
-	var held SlotHolders
-	for _, slot := range slots {
-		if p0, known := startsNow[slot.Issue]; known {
-			if p0 {
-				held.P0++
-			} else {
-				held.Capped++
-			}
-		}
-	}
-	return held
-}
-
-// Add counts issue as one more holder.
-func (h *SlotHolders) Add(issue Issue) {
-	if issue.StartsNow() {
-		h.P0++
-		return
-	}
-	h.Capped++
-}
-
-// Total is every holder, P0 and capped together: the slots in use.
-func (h SlotHolders) Total() int { return h.Capped + h.P0 }

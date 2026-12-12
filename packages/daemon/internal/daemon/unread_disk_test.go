@@ -355,7 +355,7 @@ type commitWatch struct {
 }
 
 func (s *commitWatch) CommitIssueRelease(ctx context.Context, project string, release store.IssueReleased,
-	outOfWorkflow func(status string) bool) (store.ReleaseDecision, error) {
+	outOfWorkflow []string) (store.ReleaseDecision, error) {
 	decision, err := s.outboxTrees.CommitIssueRelease(ctx, project, release, outOfWorkflow)
 	if err == nil && decision.Committed {
 		s.commits.Add(1)

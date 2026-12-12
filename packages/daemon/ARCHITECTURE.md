@@ -198,8 +198,8 @@ The packages, by what they do, with paths under `internal/` unless a path says o
 - Admission takes `legion`-labelled issues, and a labelled root in `todo` can start (`internal/admit`).
   A root's record has its own key as `tree`.
   An issue joins its recorded same-project parent's live tree; with no such tree, it can start its own.
-  `admission_cap` in `legion.yaml` is the operator's shared cap on counted slot holders, roots and children alike.
-  Under the main admission rule, P0 issues hold slots outside that cap and are limited separately by the P0 bound (`internal/record/p0_start.go`).
+  `admission_cap` in `legion.yaml` is the operator's shared ceiling on new runs, and every slot holder counts once against it, roots and children alike, whatever its priority (`internal/record/slot_rule.go`).
+  No priority level starts a run outside that ceiling, and a started run keeps its run permit through its waits and takes its slot back in the pass that ends one, even above the ceiling (`internal/record/run_permit.go`).
 
 - A parked tree has no architect to hear a person's decision, so the daemon sends each one to the controller as `parked-decision` (`internal/daemon/parked_decision.go`).
 

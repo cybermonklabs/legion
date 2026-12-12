@@ -390,13 +390,15 @@ func (r *rankProject) waitIssueApplied(issue scratchIssue) {
 }
 
 func (p *deliveryRankProof) returnDuringRead() {
-	a, b, proxy := p.unreadBoards(1)
+	a, b, proxy := p.unreadBoards(2)
 	returned := a.file("Returned work", 2, nil)
 	a.seedTree(returned, phase.Accepting)
 	a.boot()
 	b.boot()
 	holder := a.putWorkerHolder("Occupied slot")
 	b.putHolder("Beta occupant")
+	before := a.slot(returned, holder.Key)
+	slot, permit := *before.Issues[returned.Key].Slot, a.runPermit(returned.Key)
 	n1, n2 := a.file("Earlier new work", 2, nil), a.file("Later new work", 2, nil)
 	m := b.file("Beta pending start", 2, nil)
 	a.before(n2.Key, returned.Key)
@@ -405,11 +407,38 @@ func (p *deliveryRankProof) returnDuringRead() {
 	b.todo(m)
 	a.line(rankBoard, n1, n2)
 	b.line(rankBoard, m)
-	held := p.holdAfterFree(a, proxy, holder, n1.Key, n2.Key)
+
+	held := proxy.hold(p.t)
+	a.free(holder, "backlog")
+	answer := p.rankDecision(p.snapshot(held, n1.Key, n2.Key))
+	if len(answer.Holders) != 1 || answer.Holders[0].Issue != returned.Key {
+		p.t.Fatalf("held decision names holders %+v, want only the permitted return %s", answer.Holders, returned.Key)
+	}
+	a.wait("free capacity with a rank answer still held", func(s api.State) bool {
+		return slices.Equal(holders(s), []string{returned.Key}) && s.Admission.Rank != nil && s.Admission.Rank.Unread != nil
+	})
+	moved := a.before(n2.Key, n1.Key)
+	a.waitIssueApplied(moved)
 	a.sendBack(returned)
-	held.open()
-	p.note("released the answer to the line without %s", returned.Key)
 	a.returnedWinner(returned)
+	a.sameRun(returned.Key, slot, permit)
+	a.noNewStart(n1)
+	a.noNewStart(n2)
+
+	// The follow-up read stays unread too. A stale answer cannot start a new run in the
+	// free capacity, while the permitted return has already taken its next actual task.
+	proxy.refusing(true)
+	held.open()
+	a.wait("stale answer replaced by the actual unread reason", func(s api.State) bool {
+		return s.Admission.Rank != nil && s.Admission.Rank.Unread != nil &&
+			strings.Contains(s.Admission.Rank.Unread.Reason, "RANK_FIXTURE")
+	})
+	a.sameRun(returned.Key, slot, permit)
+	a.noNewStart(n1)
+	a.noNewStart(n2)
+	proxy.refusing(false)
+	a.newWinner(n2, returned.Key)
+	a.noNewStart(n1)
 }
 
 // holdAfterFree holds the answer requested by the pass that frees the slot, not an
@@ -426,9 +455,8 @@ func (p *deliveryRankProof) holdAfterFree(a *rankProject, proxy *rankProxy, hold
 	return held
 }
 
-// oldDispatch runs the daemon against a Dispatch before the reader release, which answers the
-// rank route 404: the daemon records the read unread, and its line takes the order before that
-// release (record.RankReasonNoRoute), so it starts the one root waiting for the one slot.
+// oldDispatch runs this daemon against the real Dispatch before the reader release.
+// Its missing route is an unread shared rank, never permission to use a local ordering.
 func (p *deliveryRankProof) oldDispatch() {
 	board := p.oldBoard()
 	a := board.project("A", rankPriority, 1)
@@ -440,9 +468,13 @@ func (p *deliveryRankProof) oldDispatch() {
 	if status != http.StatusNotFound {
 		p.t.Fatalf("base Dispatch has a delivery-rank route: HTTP %d", status)
 	}
-	a.wait("missing decision route, the root started in the order before the reader release", func(s api.State) bool {
-		return slices.Equal(holders(s), []string{newRoot.Key}) && s.Admission.Rank != nil && s.Admission.Rank.Unread != nil && strings.Contains(s.Admission.Rank.Unread.Reason, "no delivery-rank route")
+	a.wait("the missing shared rank holds a new run despite free capacity", func(s api.State) bool {
+		_, recorded := s.Issues[newRoot.Key]
+		return recorded && slices.Contains(s.Admission.Waiting, newRoot.Key) &&
+			len(holders(s)) == 0 && s.Admission.Rank != nil && s.Admission.Rank.Unread != nil &&
+			s.Admission.Rank.Unread.Reason == record.RankReasonNoRoute
 	})
+	a.noNewStart(newRoot)
 }
 
 func rankRequestBody(issues ...string) map[string][]string {

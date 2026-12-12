@@ -241,7 +241,7 @@ func (r *pauseRig) idleDecisionWithPastDueReminder(c supervise.Claim) (workflow.
 	}
 	var got workflow.IdleDecision
 	var read pods.IdleClaim
-	if _, err := r.st.ReleaseIdleIssue(r.ctx, "legion", pauseIssue, func(view pods.IdleView) (store.IdleReleaseMark, error) {
+	if _, err := r.st.ReleaseIdleIssue(r.ctx, "legion", pauseIssue, record.OutOfWorkflowStatuses, func(view pods.IdleView) (store.IdleReleaseMark, error) {
 		got = workflow.IdleRelease(view, time.Now(), 10*time.Minute, runtime.PodImageConfigured, false)
 		for _, viewed := range view.Claims {
 			if viewed.Role == c.Role {

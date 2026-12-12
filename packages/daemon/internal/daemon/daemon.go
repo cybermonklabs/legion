@@ -59,6 +59,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
+	"github.com/sjawhar/legion/daemon/internal/signals"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -416,6 +417,9 @@ type overrides struct {
 	// at an operator's spawn keeps its own: it draws only the tree-unit experiments, and an
 	// experiment that sets how an issue is done draws for each issue (config's checkExperimentPlans).
 	experimentSource func(uint64) (uint64, error)
+	// admissionSignals supplies a whole-daemon proof's readings to Admission.UseSignals.
+	// nil, in production, leaves signal admission unwired.
+	admissionSignals func(time.Time) (signals.Snapshot, bool, error)
 	// totalsRead runs once each fact's read of its agents' totals has made its reads, before the
 	// fact's transaction, on the fact's own goroutine (workflowRuntime.readTotals). It is given the
 	// agents read and the reads that gave totals. nil, in production, is nothing. It is the seam a
@@ -717,6 +721,11 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// fact before this line.
 		workflow.totalsClock, workflow.totalsRead = plan.totalsClock, o.totalsRead
 		workflow.taskConfirmedApplied = o.taskConfirmedApplied
+		if read := o.admissionSignals; read != nil {
+			workflow.admission.UseSignals(func(_ context.Context, _ pgx.Tx, at time.Time) (signals.Snapshot, bool, error) {
+				return read(at)
+			})
+		}
 		// The git identity reads each role's App over plan.deploymentApps, set before the plan
 		// lends it below: nothing asks it while openWorkflow runs.
 		workflow.deployed = plan.deploymentApps
@@ -4100,7 +4109,6 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		Acceptance:              acceptance,
 		IssueLocks:              issueLocks,
 		Pause:                   pauses,
-		P0BoundConfigured:       cfg.AdmissionP0Bound,
 		PodReleases:             st,
 		IssuePods:               issuePods,
 	})
@@ -4203,10 +4211,7 @@ type source struct {
 	projectToken string
 	runtime      string
 	admissionCap int
-	// p0Bound is legion.yaml's P0 bound (config.Config.AdmissionP0Bound), nil for none: the bound
-	// in force while no value set while the daemon runs stands.
-	p0Bound   *int
-	startedAt time.Time
+	startedAt    time.Time
 	// now is the daemon's one clock (overrides.clock, the wall clock in production), the moment
 	// the state is read at; nil, in a source a test builds by hand, is the wall clock.
 	now func() time.Time
@@ -4297,7 +4302,6 @@ func stateSource(cfg config.Config, st *store.Store, records record.Store, start
 		projectToken: p.project,
 		runtime:      cfg.Runtime.Name,
 		admissionCap: cfg.AdmissionCap,
-		p0Bound:      cfg.AdmissionP0Bound,
 		startedAt:    startedAt,
 		now:          p.clock.Now,
 		secretsLogin: p.secretsLogin,
@@ -4924,9 +4928,14 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 	}
 	state.Daemon = s.daemonInfo(version, boots, firstBootAt, published)
 	state.Settings = s.settings
-	if state.Admission.P0Bound, err = s.p0BoundView(ctx, tx); err != nil {
+	// A caller below the entry that retired the P0 bound is served its stand-in, whose live value
+	// is the project's newest stored change of the retired bound (store.LegacyP0BoundLiveTx),
+	// mapped by api.LegacyP0BoundLiveViewOf and served to that caller alone.
+	legacy, found, err := store.LegacyP0BoundLiveTx(ctx, tx, s.project)
+	if err != nil {
 		return api.State{}, nil, err
 	}
+	state.Admission.LegacyP0BoundLive = api.LegacyP0BoundLiveViewOf(legacy, found)
 	controller, _, err := s.store.ControllerTx(ctx, tx, s.projectToken)
 	if err != nil {
 		return api.State{}, nil, err
@@ -5114,9 +5123,8 @@ func (s *source) Claim(ctx context.Context, tx pgx.Tx, token claim.Token) (super
 // issues and its admission block hold, as the full state's is. The route reads the caller's plugin
 // contract from the claims, as it does for State, so the view and the contract it is cut to come
 // from one snapshot. It reads only what the view needs: the schema version, the boots, the state
-// publication, the project's claims and the P0 bound in force (`p0BoundView`) here, and what
-// projection.Observe reads there; it judges nothing the view does not serve: no stranded claims,
-// no stalled architects, no paced wakes.
+// publication and the project's claims here, and what projection.Observe reads there; it judges
+// nothing the view does not serve: no stranded claims, no stalled architects, no paced wakes.
 func (s *source) ObservedState(ctx context.Context, tx pgx.Tx) (api.State, []supervise.Claim, error) {
 	version, err := s.store.SchemaVersionTx(ctx, tx)
 	if err != nil {
@@ -5147,23 +5155,12 @@ func (s *source) ObservedState(ctx context.Context, tx pgx.Tx) (api.State, []sup
 	}
 	observed.Daemon = s.daemonInfo(version, boots, firstBootAt, published)
 	observed.Settings = s.settings
-	// The observed view's admission block is the full state's (api.ObservedState), the P0 bound in
-	// force included, and its slots reading alone left out: only the full state serves that.
-	if observed.Admission.P0Bound, err = s.p0BoundView(ctx, tx); err != nil {
+	legacy, found, err := store.LegacyP0BoundLiveTx(ctx, tx, s.project)
+	if err != nil {
 		return api.State{}, nil, err
 	}
+	observed.Admission.LegacyP0BoundLive = api.LegacyP0BoundLiveViewOf(legacy, found)
 	return observed, claims, nil
-}
-
-// p0BoundView is the P0 bound in force both views of the state serve under `admission`, read
-// through tx as every admission pass reads it (api.P0BoundStateTx). The route reads it beside the
-// admission judgement, so it is no part of the block a state event carries (record.AdmissionBlock).
-func (s *source) p0BoundView(ctx context.Context, tx pgx.Tx) (*api.P0BoundView, error) {
-	bound, err := api.P0BoundStateTx(ctx, tx, s.project, s.p0Bound)
-	if err != nil {
-		return nil, err
-	}
-	return &bound, nil
 }
 
 // daemonInfo is the daemon block both views of the state serve (api.DaemonInfo), from what each

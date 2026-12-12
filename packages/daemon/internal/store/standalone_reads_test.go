@@ -10,6 +10,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // sentStatements records every statement a pool's connections send (pgx.QueryTracer).
@@ -55,7 +57,7 @@ func TestEachStandaloneReadOfTheStoreOpensReadOnlyAndReadsNoID(t *testing.T) {
 			return err
 		}},
 		{name: "IssueReleaseStop", run: func(ctx context.Context, s *Store) error {
-			_, err := s.IssueReleaseStop(ctx, "legion", "LEGION-208", 1)
+			_, err := s.IssueReleaseStop(ctx, "legion", "LEGION-208", 1, record.OutOfWorkflowStatuses)
 			return err
 		}},
 		{name: "IssueReleaseCheck", run: func(ctx context.Context, s *Store) error {

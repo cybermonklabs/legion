@@ -27,16 +27,13 @@ import (
 // (admission's LiveIssues, which names the project), and held names each root the caller still
 // holds for the Dispatch consumer to catch up (nil holds none): a root whose listing is ahead of
 // the record decides nothing until the consumer has reached it, so a question already answered on
-// Dispatch does not start a wait here first. It returns the roots that entered awaiting_person,
-// which keep the slots they hold, and whether it wrote any issue of the snapshot, which the caller
-// then reads again.
+// Dispatch does not start a wait here first. It returns the roots that entered awaiting_person
+// and whether it wrote an issue, so the caller can reread before releasing their rows.
 //
-// It reads the slot rows once for the pass, because a root waits on a person only while the
-// daemon has started it, which is what its slot row says (record.CanWaitOnPerson,
-// decideAwait's rule 0); the wait itself keeps that row (record.KeepsSlot). For an admitted
-// root the work it hands over is the architect writing the spec, before
-// the design gate first opens. That is the spec's own condition, and the boot's catch-up reads
-// the roots this pass can move (record.CatchesUp) by that same predicate.
+// It reads slot rows once to identify a root entering its first person wait. That root must
+// already have started at admitted (record.CanWaitOnPerson); entering the wait then releases
+// capacity while preserving its run permit. The root's architect writes the design before
+// the gate first opens; the boot catch-up uses that same predicate (record.CatchesUp).
 func (e *Engine) ReconcileAwaiting(ctx context.Context, tx pgx.Tx, project string, issues []record.Issue, held func(string) bool) ([]string, bool, error) {
 	changed, err := e.answerOpenGates(ctx, tx, issues, held)
 	if err != nil {
@@ -144,7 +141,7 @@ func (e *Engine) ReconcileAwaiting(ctx context.Context, tx pgx.Tx, project strin
 // required step being open answers it, as the one gate's opening did. The gate's opening starts
 // no phase of the tree while the root waits, since the line offers a slot to nothing of a
 // waiting root's tree, and the person has nothing left to decide that holds the tree, so the
-// root resumes on the next pass, keeping the slot it holds, told how its spec stands, and its
+// root resumes in that pass, taking its row back by its permit, told how its spec stands, and its
 // tree advances then. A wait
 // on a gate under a deployment that gates no step (the operator emptied the list while the root
 // waited on it) whose gate is not open is decided in the same pass, since no approval request
@@ -582,11 +579,9 @@ func answerOfAct(ask record.RootAsk, seq int64, otherwise record.Answer) record.
 	return otherwise
 }
 
-// enterAwaiting moves root into awaiting_person on waiting, which keeps the slot the root holds:
-// a root in awaiting_person keeps its row through that wait (record.KeepsSlot), even where it
-// waits on another issue as well (blockers.waitsOf leaves it out). The architect stays live to
-// read the person's answer. The controller is told nothing: its skill does nothing for the wait,
-// and the state names it (`phase: awaiting_person`, `waitingOn`) to any reader who asks.
+// enterAwaiting moves root into a person or design-approval wait. Admission releases its row
+// in this transaction, not its run permit. The architect stays live to read the answer, and
+// the state names the wait without requiring controller action.
 func (e *Engine) enterAwaiting(ctx context.Context, tx pgx.Tx, root record.Issue, waiting record.Awaiting, reason string) error {
 	// The root's task keeps its place (moveTask): the wait comes before its first step, so the task
 	// has not started, and awaiting_person, like admitted, is a phase of the architect before it.
@@ -604,7 +599,7 @@ func (e *Engine) enterAwaiting(ctx context.Context, tx pgx.Tx, root record.Issue
 	if err := e.store.MarkIssueMoved(ctx, tx, root.Key, e.now()); err != nil {
 		return err
 	}
-	e.logOnCommit(ctx, "workflow: root waits on a person and keeps its admission slot", "issue", root.Key, "tree", root.Tree,
+	e.logOnCommit(ctx, "workflow: root waits on a person, keeps its run permission and gives back its admission row", "issue", root.Key, "tree", root.Tree,
 		"reason", reason, "since_seq", waiting.Since.Seq)
 	return nil
 }

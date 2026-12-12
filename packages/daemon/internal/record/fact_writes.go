@@ -15,26 +15,53 @@ import (
 type issueWritesKey struct{}
 
 // issueWrites is each issue one transaction's writes touched, in the order of the first write of
-// each, and whether a write matched a row of a record admission reads (RecordsWritten).
+// each, each issue whose row of the copy of Dispatch's issues they changed, in the same order, and
+// whether a write matched a row of a record admission reads (RecordsWritten).
 type issueWrites struct {
-	order []string
-	seen  map[string]bool
+	// written is each issue a write touched (IssuesWritten).
+	written keySet
+	// mirrored is each issue whose row of the copy a write changed (IssuesMirrored).
+	mirrored keySet
 	// records is whether a write matched a row of a record admission reads that IssuesWritten
 	// does not name (RecordsWritten).
 	records bool
+	// issueRecords is, for each issue whose record a write named (noteIssueRecords), the count of
+	// namings, issueRecordNamings, at its last naming. IssueRecordsSince reads them.
+	issueRecords       map[string]int
+	issueRecordNamings int
+}
+
+// keySet is a set of issue keys in the order of the first add of each. The zero keySet is empty.
+type keySet struct {
+	keys []string
+	seen map[string]bool
+}
+
+// add keeps key in s once, at the place of its first add.
+func (s *keySet) add(key string) {
+	if s.seen[key] {
+		return
+	}
+	if s.seen == nil {
+		s.seen = map[string]bool{}
+	}
+	s.seen[key] = true
+	s.keys = append(s.keys, key)
 }
 
 // WithIssueWrites answers ctx in which the store keeps each issue a write touches — its record
 // (PutIssue), its pull request (PutPullRequest) or its hand-over fence (PutHandover,
 // DeleteHandover, DeleteHandoverAt), the inputs of the end of a step's run the store writes —
-// which IssuesWritten answers, and whether a write changed any record of the project, which
-// RecordsWritten answers. A ctx that keeps them already is answered as it is, so the writes of
-// one transaction are kept once whoever asks for them.
+// which IssuesWritten answers, each issue whose row of the copy of Dispatch's issues a write
+// changes (PutDispatchIssue), which IssuesMirrored answers, each issue whose record a write names
+// (noteIssueRecords), which IssueRecordsSince answers, and whether a write changed any record of
+// the project, which RecordsWritten answers. A ctx that keeps them already is answered as it is,
+// so the writes of one transaction are kept once whoever asks for them.
 func WithIssueWrites(ctx context.Context) context.Context {
 	if _, ok := ctx.Value(issueWritesKey{}).(*issueWrites); ok {
 		return ctx
 	}
-	return context.WithValue(ctx, issueWritesKey{}, &issueWrites{seen: map[string]bool{}})
+	return context.WithValue(ctx, issueWritesKey{}, &issueWrites{issueRecords: map[string]int{}})
 }
 
 // IssuesWritten is the key of each issue a write in ctx touched, in the order of the first write of
@@ -44,7 +71,62 @@ func IssuesWritten(ctx context.Context) []string {
 	if !ok {
 		return nil
 	}
-	return slices.Clone(writes.order)
+	return slices.Clone(writes.written.keys)
+}
+
+// IssuesMirrored is the key of each issue whose row of the copy of Dispatch's issues a write in ctx
+// changed (PutDispatchIssue), in the order of the first such write of each: nothing for a ctx that
+// keeps no writes (WithIssueWrites). The copy is a record admission reads, so such a write keeps
+// the mark RecordsWritten reads as well; it names no issue among IssuesWritten, since the copy is
+// no input of the end of a step's run. The pass rule reads both lists to find the recorded runs
+// whose wait the fact ended (admit's Admission.Apply, Store.WaitsEndedBy).
+func IssuesMirrored(ctx context.Context) []string {
+	writes, ok := ctx.Value(issueWritesKey{}).(*issueWrites)
+	if !ok {
+		return nil
+	}
+	return slices.Clone(writes.mirrored.keys)
+}
+
+// IssueRecordMark is a moment of one transaction's writes of issues' records (IssueRecordsMark),
+// after which IssueRecordsSince answers the issues those writes named. The zero mark is the mark of
+// a ctx that keeps no writes.
+type IssueRecordMark struct {
+	writes  *issueWrites
+	namings int
+}
+
+// IssueRecordsMark is the moment of ctx's writes of issues' records now (IssueRecordsSince): the
+// zero mark for a ctx that keeps no writes (WithIssueWrites).
+func IssueRecordsMark(ctx context.Context) IssueRecordMark {
+	writes, ok := ctx.Value(issueWritesKey{}).(*issueWrites)
+	if !ok {
+		return IssueRecordMark{}
+	}
+	return IssueRecordMark{writes: writes, namings: writes.issueRecordNamings}
+}
+
+// IssueRecordsSince is the key of each issue whose record a write in ctx after mark may have
+// changed, in key order, and whether ctx keeps the writes mark was taken of. An issue's record, as
+// the store reads it (issueColumns), is its row of issues, its hold's row of issue_holds and the
+// rows of its plan (issue_plans, plan_tasks, plan_steps), and each writer of those rows names the
+// issues whose rows it wrote (noteIssueRecords, noteIssueRecordRows), so a read of the issues
+// IssueRecordsSince names, by key, reads every record the writes after mark changed (admit's
+// refreshIssues). It answers false for the zero mark, for a ctx that keeps no writes, and for a
+// ctx that keeps writes other than the ones mark was taken of.
+func IssueRecordsSince(ctx context.Context, mark IssueRecordMark) ([]string, bool) {
+	writes, ok := ctx.Value(issueWritesKey{}).(*issueWrites)
+	if !ok || mark.writes != writes {
+		return nil, false
+	}
+	var keys []string
+	for key, naming := range writes.issueRecords {
+		if naming > mark.namings {
+			keys = append(keys, key)
+		}
+	}
+	slices.Sort(keys)
+	return keys, true
 }
 
 // RecordsWritten says whether a write in ctx matched a row of a record of the project that
@@ -65,7 +147,7 @@ func IssuesWritten(ctx context.Context) []string {
 // (WithIssueWrites).
 func RecordsWritten(ctx context.Context) bool {
 	writes, ok := ctx.Value(issueWritesKey{}).(*issueWrites)
-	return ok && (len(writes.order) > 0 || writes.records)
+	return ok && (len(writes.written.keys) > 0 || writes.records)
 }
 
 // noteRecordWrite keeps that a write in ctx matched a row of a record admission reads
@@ -88,12 +170,60 @@ func noteRowsWritten(ctx context.Context, tag pgconn.CommandTag) {
 // noteIssueWrite keeps key among the issues the writes of ctx touched, once per key, in the order
 // of the transaction's first write of each. A ctx that keeps no writes keeps nothing.
 func noteIssueWrite(ctx context.Context, key string) {
+	if writes, ok := ctx.Value(issueWritesKey{}).(*issueWrites); ok {
+		writes.written.add(key)
+	}
+}
+
+// noteMirrorWrite keeps key among the issues whose row of the copy of Dispatch's issues the writes
+// of ctx changed (IssuesMirrored), once per key, in the order of the first such write, for a
+// statement that matched a row (tag), and nothing for one that matched none. A ctx that keeps no
+// writes keeps nothing.
+func noteMirrorWrite(ctx context.Context, tag pgconn.CommandTag, key string) {
 	writes, ok := ctx.Value(issueWritesKey{}).(*issueWrites)
-	if !ok || writes.seen[key] {
+	if !ok || tag.RowsAffected() == 0 {
 		return
 	}
-	writes.seen[key] = true
-	writes.order = append(writes.order, key)
+	writes.mirrored.add(key)
+}
+
+// noteIssueRecords keeps each of keys among the issues whose record the writes of ctx may have
+// changed (IssueRecordsSince), at one more naming. A ctx that keeps no writes keeps nothing.
+func noteIssueRecords(ctx context.Context, keys ...string) {
+	writes, ok := ctx.Value(issueWritesKey{}).(*issueWrites)
+	if !ok || len(keys) == 0 {
+		return
+	}
+	writes.issueRecordNamings++
+	for _, key := range keys {
+		writes.issueRecords[key] = writes.issueRecordNamings
+	}
+}
+
+// noteIssueRecordRows is noteIssueRecords for a statement that matched rows (tag), and nothing for
+// one that matched none.
+func noteIssueRecordRows(ctx context.Context, tag pgconn.CommandTag, keys ...string) {
+	if tag.RowsAffected() > 0 {
+		noteIssueRecords(ctx, keys...)
+	}
+}
+
+// noteIssueRecordWrite keeps that a write of the records of keys matched a row admission reads
+// (noteRecordWrite) and names each of keys (noteIssueRecords). With no keys it keeps nothing.
+func noteIssueRecordWrite(ctx context.Context, keys ...string) {
+	if len(keys) == 0 {
+		return
+	}
+	noteRecordWrite(ctx)
+	noteIssueRecords(ctx, keys...)
+}
+
+// noteIssueRecordRowsWritten is noteIssueRecordWrite for a statement that matched rows (tag), and
+// nothing for one that matched none.
+func noteIssueRecordRowsWritten(ctx context.Context, tag pgconn.CommandTag, keys ...string) {
+	if tag.RowsAffected() > 0 {
+		noteIssueRecordWrite(ctx, keys...)
+	}
 }
 
 // IssueStepRun is one place of an issue the store holds a row of starts for: the place, the
