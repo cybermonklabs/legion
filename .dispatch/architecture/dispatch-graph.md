@@ -1,7 +1,7 @@
 ---
 title: Dispatch reference graph
 parent: dispatch-server
-depends_on: {dispatch-lib: build, dispatch-platform: build, dispatch-projects: build, clock: build, contracts: build, pgmigrate: build, dispatch-broadcast: runtime}
+depends_on: {dispatch-lib: build, dispatch-platform: build, dispatch-projects: build, dispatch-store: build, clock: build, contracts: build, pgmigrate: build, dispatch-broadcast: runtime}
 paths:
   - packages/envoy/internal/dispatch/graphstore
   - packages/envoy/internal/dispatch/graphcensus

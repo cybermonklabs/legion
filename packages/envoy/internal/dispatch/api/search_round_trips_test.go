@@ -98,6 +98,7 @@ func unwantedSearchRoundTrip(statement string) bool {
 // A savepoint after a long setting must still be detected. The control has the same prefix
 // without a savepoint and must stay quiet.
 func TestSearchRoundTripCheckReadsTheWholeMessage(t *testing.T) {
+	t.Parallel()
 	prefix := "set local application_name = '" + strings.Repeat("x", 100) + "'"
 	if unwantedSearchRoundTrip(prefix) {
 		t.Fatal("control without a savepoint was rejected")
