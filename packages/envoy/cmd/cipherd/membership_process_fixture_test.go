@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -40,6 +41,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proxy"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
@@ -424,7 +426,7 @@ func brokerOracleMachine(t *testing.T, env map[string]string, dsn string) (*requ
 	if err != nil {
 		t.Fatalf("open oracle store: %v", err)
 	}
-	opened, err := storeBackend.OpenStore(t.Context(), cfg.Secrets)
+	opened, err := storeBackend.OpenStore(t.Context(), cfg.Secrets, secretstore.OpenEnv{Log: slog.Default(), Database: st.SecretStoreDatabase(), Now: time.Now})
 	if err != nil {
 		t.Fatalf("open oracle secret store: %v", err)
 	}

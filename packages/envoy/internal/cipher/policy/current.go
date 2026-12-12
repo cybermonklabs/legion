@@ -509,11 +509,26 @@ var ErrWordNameUnread = errors.New("the reread merged the word's App, and its re
 // Lookup/error answer and the queued effects are unchanged. A reread that queued no effect waits
 // for none.
 func (c *Current) RefreshOne(ctx context.Context, name string) (Lookup, error) {
+	return c.refresh(ctx, name, secretstore.ReadOptions{})
+}
+
+// RefreshUnserved is RefreshOne for a name a session asked for that the live policy does not
+// serve, the requests miss path's reread: the same reread and merge, with the store let answer
+// its last List, whatever its age (secretstore.ReadOptions.FromLastList). Any session
+// may ask for such a name every few seconds. A store with a request budget answers
+// without a call; a store with no kept listing asks its service. A write's reread is
+// RefreshOne, which still asks for the write subject to the store's request budget.
+func (c *Current) RefreshUnserved(ctx context.Context, name string) (Lookup, error) {
+	return c.refresh(ctx, name, secretstore.ReadOptions{FromLastList: true})
+}
+
+// refresh is RefreshOne, its Describe asked with opts.
+func (c *Current) refresh(ctx context.Context, name string, opts secretstore.ReadOptions) (Lookup, error) {
 	if err := c.CheckName(name); err != nil {
 		return Lookup{}, err
 	}
 	before := c.Get()
-	lk, written, err := c.refreshOne(ctx, name)
+	lk, written, err := c.refreshOne(ctx, name, opts)
 	lk.Moved = c.movedByReread(name, before)
 	if written != nil {
 		select {
@@ -524,14 +539,14 @@ func (c *Current) RefreshOne(ctx context.Context, name string) (Lookup, error) {
 	return lk, err
 }
 
-// refreshOne is RefreshOne for a name CheckName passed, but for Moved and the wait. written
-// closes once the effects of the last publication it made are written, and is nil where none of
-// its publications queued an effect; it is answered beside an error too.
-func (c *Current) refreshOne(ctx context.Context, name string) (Lookup, <-chan struct{}, error) {
+// refreshOne is RefreshOne for a name CheckName passed, but for Moved and the wait, its Describes
+// asked with opts. written closes once the effects of the last publication it made are written,
+// and is nil where none of its publications queued an effect; it is answered beside an error too.
+func (c *Current) refreshOne(ctx context.Context, name string, opts secretstore.ReadOptions) (Lookup, <-chan struct{}, error) {
 	// A profile's or access word's name is no secret in the store: the secret a reread of it reads
 	// is its source, and the answer is the profile or word as the policy then serves or refuses it.
 	read, profile := rereadSource(c.Get().profiles, name)
-	lk, written, err := c.rereadAndRead(ctx, read)
+	lk, written, err := c.rereadAndRead(ctx, read, opts)
 	if err != nil {
 		return Lookup{}, written, err
 	}
@@ -551,7 +566,7 @@ func (c *Current) refreshOne(ctx context.Context, name string) (Lookup, <-chan s
 		// App's reread has merged and published by now, so a failure here is not one that merged
 		// nothing (ErrWordNameUnread). A word's shape is never served as a stored secret (the load
 		// refuses it), so what that reread answers needs no check against the live set.
-		own, ownWritten, err := c.rereadAndRead(ctx, name)
+		own, ownWritten, err := c.rereadAndRead(ctx, name, opts)
 		if err != nil && !errors.Is(err, ErrValueUnchecked) {
 			err = fmt.Errorf("%w: %w", ErrWordNameUnread, err)
 		}
@@ -573,8 +588,8 @@ func (c *Current) refreshOne(ctx context.Context, name string) (Lookup, <-chan s
 // ErrValueUnchecked wrapping ctx's error where the reread merged and the value read was cut.
 // written closes once the effects of the later of its two publications are written, and is nil
 // where neither queued an effect; a reread that merged answers it beside ErrValueUnchecked too.
-func (c *Current) rereadAndRead(ctx context.Context, name string) (Lookup, <-chan struct{}, error) {
-	lk, reads, merged, err := c.reread(ctx, name)
+func (c *Current) rereadAndRead(ctx context.Context, name string, opts secretstore.ReadOptions) (Lookup, <-chan struct{}, error) {
+	lk, reads, merged, err := c.reread(ctx, name, opts)
 	if err != nil {
 		return Lookup{}, nil, err
 	}
@@ -673,17 +688,17 @@ func (c *Current) movedByReread(name string, before *Set) []string {
 	return names
 }
 
-// reread registers before metadata I/O and rebases its answer without repeating that I/O.
-// Its channel closes once the effect its winning publication queued is written, and is nil where
-// that publication changed nothing.
-func (c *Current) reread(ctx context.Context, name string) (Lookup, []valueRead, <-chan struct{}, error) {
+// reread registers before metadata I/O, asks its Describe with opts and rebases its answer
+// without repeating that I/O. Its channel closes once the effect its winning publication queued
+// is written, and is nil where that publication changed nothing.
+func (c *Current) reread(ctx context.Context, name string, opts secretstore.ReadOptions) (Lookup, []valueRead, <-chan struct{}, error) {
 	ticket, start, err := c.register(ctx, name)
 	if err != nil {
 		return Lookup{}, nil, nil, err
 	}
 	defer c.finish([]uint64{ticket})
 	fullBefore := start.fullStarted.ticket
-	lk, err := c.loader.LoadOne(ctx, name)
+	lk, err := c.loader.loadOne(ctx, name, opts)
 	if err != nil {
 		return Lookup{}, nil, nil, err
 	}

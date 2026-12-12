@@ -8,6 +8,7 @@ go_library(
         "dispatch_signin.go",
         "rig.go",
         "rig_banner.go",
+        "validfor.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/cipher/ciphertest",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -52,6 +53,7 @@ go_test(
     srcs = [
         "rig_banner_test.go",
         "rig_test.go",
+        "store_check_test.go",
     ],
     data = ["//packages/envoy/scripts:lib/rig-banner.sh"],  # keep
     embed = [":ciphertest"],
@@ -64,6 +66,9 @@ go_test(
         "//packages/envoy/internal/cipher/policy/policytest",
         "//packages/envoy/internal/cipher/proof",
         "//packages/envoy/internal/cipher/record",
+        "//packages/envoy/internal/cipher/secretstore",
+        "//packages/envoy/internal/cipher/secretstore/memory",
+        "//packages/envoy/internal/cipher/store/storetest",
         "//packages/envoy/internal/cipherclient",
         "@com_github_google_uuid//:uuid",
         "@org_golang_x_oauth2//:oauth2",
