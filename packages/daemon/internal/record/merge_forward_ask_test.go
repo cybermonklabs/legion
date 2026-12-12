@@ -12,27 +12,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
-// In merging the merge is the merger's, so the daemon asks the merger to merge the base forward,
-// and in every phase before it the implementer (cybermonklabs/legion#4979). The ask the record keeps
-// names the role asked; an ask a daemon before that change wrote names none, and it asked the
-// implementer in every phase, so such an ask reads as the implementer's, merging included.
+// The ask the record keeps names the role asked, and reads back as that role's. An ask that names
+// no role, which a daemon that asked the implementer in every phase stored, reads as the
+// implementer's, merging included.
 func TestAMergeForwardNamesTheRoleItAsks(t *testing.T) {
-	for _, tc := range []struct {
-		at   phase.Phase
-		want claim.Role
-	}{
-		{phase.Implementing, claim.RoleImplementer},
-		{phase.Testing, claim.RoleImplementer},
-		{phase.Reviewing, claim.RoleImplementer},
-		{phase.Accepting, claim.RoleImplementer},
-		{phase.Retro, claim.RoleImplementer},
-		{phase.Merging, claim.RoleMerger},
-	} {
-		if got := MergeForwardAsker(tc.at); got != tc.want {
-			t.Errorf("MergeForwardAsker(%s) = %s, want %s", tc.at, got, tc.want)
-		}
-	}
-
 	var before MergeForward
 	if err := json.Unmarshal([]byte(`{"head":"c0de","base":"main","phase":"merging","why":"merge-next","askedAt":"2026-11-19T01:00:00Z"}`), &before); err != nil {
 		t.Fatalf("decode an ask a daemon before the merger's asks wrote: %v", err)
@@ -97,7 +80,7 @@ func TestMergeForwardReasonNamesTheChecksWithNoPass(t *testing.T) {
 			if err != nil {
 				t.Fatalf("the row of %s, %s, does not decode: %v", tc.name, row.Payload, err)
 			}
-			said := read.(MergeForwardMessage).MessageOf("LEGION-208", "sjawhar/legion", (plan.Deployment{}).ReviewsRecordedHead(tc.message.Role))
+			said := read.(MergeForwardMessage).MessageOf("LEGION-208", PullRequest{Repo: "sjawhar/legion"}, (plan.Deployment{}).ReviewsRecordedHead(tc.message.Role))
 			for _, check := range tc.message.Checks {
 				if !strings.Contains(said, strconv.Quote(check)) {
 					t.Errorf("%s reads %q, want it to name the check %s", tc.name, said, strconv.Quote(check))
@@ -120,7 +103,7 @@ func TestMergeForwardReasonNamesTheChecksWithNoPass(t *testing.T) {
 	if _, err := NewOutboxRow("LEGION-208", unnamed, time.Date(2026, 12, 6, 9, 0, 0, 0, time.UTC)); err != nil {
 		t.Fatalf("a row of required-check-not-green that names no check is refused: %v", err)
 	}
-	said := unnamed.MessageOf("LEGION-208", "sjawhar/legion", (plan.Deployment{}).ReviewsRecordedHead(unnamed.Role))
+	said := unnamed.MessageOf("LEGION-208", PullRequest{Repo: "sjawhar/legion"}, (plan.Deployment{}).ReviewsRecordedHead(unnamed.Role))
 	// A message quotes each check it names (strconv.Quote) and nothing else, so one that names no
 	// check holds no double quote.
 	if strings.Contains(said, `"`) {

@@ -30,6 +30,7 @@ import {
   isDecisionBlockInBody,
 } from "../../api/client";
 import type { Agent, AskUrgency } from "../../api/types";
+import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
@@ -956,6 +957,7 @@ export function MentionComposer({
   const field = useRef<MentionFieldHandle | null>(null);
   const replacementField = useRef<MentionFieldHandle | null>(null);
   const [formRef, trackForm] = useSendFormRef();
+  const finishingRetry = useRef<WritePress>(null);
   const frameRef = useRef<HTMLDivElement>(null);
   const lastFocusedField = useRef<HTMLElement | null>(null);
   const optionLabelFields = useRef<Array<MentionFieldHandle | null>>([]);
@@ -1429,6 +1431,8 @@ export function MentionComposer({
   );
   const { heldFieldset, landed } = createHeldSend({
     clearDraft,
+    finishingRetry,
+    formRef,
     inline,
     onClose,
     onSent,
@@ -1593,7 +1597,11 @@ export function MentionComposer({
       refusal={refusal}
       refusedKind={refusedKind}
       rereadComment={editRead.retry}
-      send={() => send(undefined)}
+      send={() => {
+        // Retry's press on a finishing composer: the landing follows only it (`landed`).
+        finishingRetry.current = finishing ? pressOfWrite() : null;
+        send(undefined);
+      }}
       sending={sending}
     />
   );

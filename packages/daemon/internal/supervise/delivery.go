@@ -1257,9 +1257,10 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	// Nor is a claim whose every `legion` call this daemon refuses for a stale plugin handed its
 	// task: it waits for the process the refresh lane's relaunch starts (staleRefusesClaim). It is
 	// asked below the three above and below the question of whether there is a task at all,
-	// because it is the costliest of the four — Deps.NoPluginInstall reads the daemon's
-	// configuration — and every send of a claim holding nothing would otherwise pay for it.
-	if m.staleRefusesClaim() {
+	// because it is the costliest of the four: under Kubernetes, for a claim its cheap terms find
+	// stale, Deps.NoPluginInstall reads the plan of the claim's issue from the daemon's store, and
+	// every send of a claim holding nothing would otherwise pay for it.
+	if m.staleRefusesClaim(ctx) {
 		return nil
 	}
 	// Nor is a claim whose task the daemon holds back for a reason the claim does not record
@@ -2773,10 +2774,10 @@ func (m *Machine) tellStartRefused(ctx context.Context, p *Delivery, err error) 
 // delivery is unconfirmed is re-sent under the same id and answered by the shim without a second
 // turn, so its worker is never prompted again, and an idle claim holding a confirmed delivery holds
 // one nothing retires. Once the write holds, the workflow is told the agent took its work
-// (Deps.TaskConfirmed): a root whose wait that untaken task held is decided on this fact rather
-// than at the next tick. A write that failed tells no one, and one the rule owes is owed: the
-// claim it carries is the claim memory holds from here on — the turn started whether or not the
-// row says so — so the write is marked and made again at the claim's next decision
+// (Deps.TaskConfirmed): a root whose wait that untaken task held is decided at the pass this fact
+// owes rather than at the next tick. A write that failed tells no one, and one the rule owes is
+// owed: the claim it carries is the claim memory holds from here on — the turn started whether or
+// not the row says so — so the write is marked and made again at the claim's next decision
 // (claimWriteFailed). The mark is taken beside saved rather than instead of it, and saved still
 // sees the same error, because the two say different things: saved is the delivery's own, and
 // settle writes it again before the next decision, where the mark is the claim's.

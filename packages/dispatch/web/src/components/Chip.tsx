@@ -1,4 +1,4 @@
-import type { ReactNode, Ref } from "react";
+import type { MouseEvent, ReactNode, Ref } from "react";
 import {
   askBlockPill,
   forcedColorsPressedOutline,
@@ -162,7 +162,7 @@ export function Chip({
   "aria-label"?: string;
   children: ReactNode;
   hooks?: { readonly [name: `data-${string}`]: string };
-  onClick: () => void;
+  onClick: (event: MouseEvent<HTMLButtonElement>) => void;
   pageShape?: ChipPageShape;
   ref?: Ref<HTMLButtonElement>;
   removable?: boolean | { readonly title: string };

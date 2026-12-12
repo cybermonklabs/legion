@@ -198,7 +198,7 @@ func TestDeploymentReviewRolesAreToldTheirRecordedCommits(t *testing.T) {
 	}
 	options := goldenOptions()
 	options.ReviewRole = deployment.ReviewsRecordedHead
-	options.DeploymentApps = appauth.DeploymentApps{"security-reviewer": appauth.Review, "critic": appauth.Review}
+	options.RoleApps.Deployed = appauth.DeploymentApps{"security-reviewer": appauth.Review, "critic": appauth.Review}
 	withProjectTokens(refusingOwnerTokens{refuse: new(atomic.Bool)})(nil, &options)
 	r, err := configure(options)
 	if err != nil {
@@ -251,7 +251,7 @@ func TestCustomReviewStartsWaitForTheReviewCommitsCapabilityOnly(t *testing.T) {
 			deployment.Roles["critic"] = plan.RoleDef{Name: "critic", Type: plan.TypeReview}
 			options := func(o *Options) {
 				o.Contracts, o.ReviewRole = contracts, deployment.ReviewsRecordedHead
-				o.DeploymentApps = appauth.DeploymentApps{"security-reviewer": appauth.Review, "critic": appauth.Review}
+				o.RoleApps.Deployed = appauth.DeploymentApps{"security-reviewer": appauth.Review, "critic": appauth.Review}
 				withProjectTokens(refusingOwnerTokens{refuse: new(atomic.Bool)})(nil, o)
 			}
 			g := newRig(t, nil, withOptions(options))

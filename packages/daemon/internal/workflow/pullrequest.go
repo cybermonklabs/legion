@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -1292,10 +1293,11 @@ func (e *Engine) closeMerged(ctx context.Context, tx pgx.Tx, s TaskScope, pr, ap
 // and is asked before anything is written, after the fences of a merged row and of a late clock
 // (earlierRunChange, decision dispatch://INFRA-5910/comment/79bdb032-dba3-46c4-9d5d-3571b2c0bf3e):
 // the pull request is no part of that run, so its row goes as a clear takes a row, and the close
-// itself moves nothing and tells nobody. The close fact carries GitHub's updated_at and no
-// closed_at; GitHub sets updated_at at the close, so the close is placed by it, as the read of a
-// link with no closed_at places it (linkReadChangedAt), and a close with no updated_at is of the
-// run.
+// itself moves nothing and tells nobody. The stored clock and the lateness fence take the close's
+// updated_at. The close's own moment, its closed_at where the fact carries one (a read's) and else
+// its updated_at (a webhook's), places it before the run (the link read places its close the same
+// way, linkReadChangedAt) and says whether it repeats the close the record holds. A close with no
+// clock is of the run.
 func (e *Engine) closed(ctx context.Context, tx pgx.Tx, fact intake.PullRequestClosed) (intake.Result, error) {
 	pr, err := e.pullRequest(ctx, tx, fact.Repo, fact.Number)
 	if err != nil {
@@ -1308,11 +1310,11 @@ func (e *Engine) closed(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 		return intake.Result{}, nil
 	}
 	if pr.State == record.PullRequestOpen {
-		if earlier, err := e.earlierRunChange(ctx, tx, *pr, "closed", fact.UpdatedAt); err != nil || earlier {
+		if earlier, err := e.earlierRunChange(ctx, tx, *pr, "closed", cmp.Or(fact.ClosedAt, fact.UpdatedAt)); err != nil || earlier {
 			return intake.Result{}, err
 		}
 	}
-	repeated := classify.RepeatedClose(*pr, fact.UpdatedAt)
+	repeated := classify.RepeatedClose(*pr, cmp.Or(fact.ClosedAt, fact.UpdatedAt))
 	if fact.HeadSHA != "" && fact.HeadSHA != pr.HeadSHA {
 		*pr = classify.AdvancePullRequestHead(*pr, classify.Arrival{}, fact.HeadSHA)
 	}
@@ -1340,11 +1342,12 @@ func (e *Engine) closed(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 // GitHub made at made, the rule of a pull request that GitHub merged or closed before the run of
 // its issue began, which is no part of that run (dispatch://INFRA-5910 D6, decision
 // dispatch://INFRA-5910/comment/79bdb032-dba3-46c4-9d5d-3571b2c0bf3e). made is GitHub's own time of
-// the change as its event carries it: a merge's merged_at, and a close's updated_at, which GitHub
-// sets at the close; zero where the event carries none. A change of no known time is of the run,
-// since nothing says it is older than the run, so where made is zero this applies nothing: a merge
-// event with no merged_at counts in the run, whatever the record holds of when GitHub last changed
-// the pull request (head_updated_at), which is a bound below the merge's time and not that time.
+// the change as its event carries it: a merge's merged_at, and a close's closed_at where the fact
+// carries one (a daemon read's or a link read's), else its updated_at; zero where the event carries
+// none. A change of no known time is of the run, since nothing says it is older than the run, so
+// where made is zero this applies nothing: a merge event with no merged_at counts in the run,
+// whatever the record holds of when GitHub last changed the pull request (head_updated_at), which is
+// a bound below the merge's time and not that time.
 // The handlers of that merge and that close (merged, closed) ask it before they write anything: the
 // close of a row the record holds open, a row a clear kept, whose close no fact brought since, whose
 // event GitHub delivers late; the merge of a row the record holds open, such a row, or closed, one

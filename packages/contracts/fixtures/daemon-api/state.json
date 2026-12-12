@@ -1736,6 +1736,9 @@
       "tester": "omp"
     },
     "role_config_files": {},
+    "models": [
+      "checker-model"
+    ],
     "repository_renames": [
       {
         "from": "acme/widgets-legacy",

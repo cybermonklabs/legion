@@ -77,7 +77,7 @@ export function SpecToolbar({
         value={shown}
       />
       <button
-        aria-label="Name version"
+        aria-label={toolbar.isNamingVersion ? "Naming version…" : "Name version"}
         className={`${toolbarButton} ${secondaryButtonDisabledText}`}
         disabled={isClosed}
         // Held, not disabled, while the version it names is saving: the naming dialog gives the
@@ -87,7 +87,7 @@ export function SpecToolbar({
         {...heldPress(toolbar.isNamingVersion, toolbar.requestNamedVersion)}
         type="button"
       >
-        Name
+        {toolbar.isNamingVersion ? "Naming…" : "Name"}
       </button>
       <ConnectionDot connection={toolbar.connection} pending={toolbar.pending} />
       <CopyRefButton route={reference} />

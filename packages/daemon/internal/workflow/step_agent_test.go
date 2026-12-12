@@ -44,7 +44,7 @@ func TestStepOfWalkNamesTheStepsAgentAndTheRetrosLastImplementer(t *testing.T) {
 			if err != nil {
 				t.Fatalf("the steps %q: %v", tc.words, err)
 			}
-			rows := record.NameAgents(nil, nil, nil, planSteps(plan.Deployment{Roles: plan.BuiltinRoles()}, "LEGION-208", 1, "a", steps))
+			rows := record.NameAgents(nil, nil, nil, planSteps(plan.BuiltinRoles(), "LEGION-208", 1, "a", steps))
 			w := Walk{Stored: true, Task: "a", Steps: rows}
 			for i, want := range tc.at {
 				if got := agentAt(w, stepPlace(i+1)); got != want {
@@ -275,7 +275,7 @@ func seedRunningPlan(t *testing.T, pool *pgxpool.Pool, key string, generation ui
 	if err != nil {
 		t.Fatalf("parse the running plan's steps: %v", err)
 	}
-	steps := planSteps(plan.Deployment{Roles: plan.BuiltinRoles()}, key, generation, "a", parsed)
+	steps := planSteps(plan.BuiltinRoles(), key, generation, "a", parsed)
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		return record.NewStore().PutPlan(t.Context(), tx, v, []record.PlanTask{task}, steps)
 	})

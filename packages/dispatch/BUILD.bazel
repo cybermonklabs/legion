@@ -332,7 +332,8 @@ _SHARDS = 6
 [
     step_test(
         name = "e2e_" + project.replace("-", "_"),
-        timeout = "moderate",
+        # why: .github/ci-notes/dispatch-browser.md#alone-budget
+        timeout = "long" if project == "chromium-alone" else "moderate",
         command = [
             "../../.github/scripts/dispatch-browser-alone-suite.sh",
             project,

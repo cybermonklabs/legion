@@ -18,5 +18,10 @@ harness_test(
 filegroup(
     name = "all_files",
     srcs = glob(["**"]),
+    data = [
+        "//tools/bazelci/cmd/runtime-inputs:all_files",
+        "//tools/bazelci/inputidentity:all_files",
+        "//tools/bazelci/runtimeinputs:all_files",
+    ],
     visibility = ["//visibility:public"],
 )

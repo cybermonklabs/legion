@@ -9,6 +9,8 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -198,8 +200,23 @@ func scopeColumns(project *string, parties []string) (*string, *string, error) {
 // (ArtifactNode). It reads one row of issues or artifacts in the caller's transaction. Neither
 // named, or neither found, answers nothing, which a writer then states nothing of.
 func ScopeOf(ctx context.Context, q store.Queryer, issueKey, artifactID *string) (project string, parties []string, err error) {
+	return scanScope(q.QueryRow(ctx, `select `+scopeRead, issueKey, artifactID))
+}
+
+// QueueScopeOf queues ScopeOf's read in b, for a caller that sends it with other reads in one
+// round trip. Once the caller has sent b, project and parties hold what ScopeOf answers.
+func QueueScopeOf(b *pgx.Batch, issueKey, artifactID *string, project *string, parties *[]string) {
+	b.Queue(`select `+scopeRead, issueKey, artifactID).QueryRow(func(row pgx.Row) error {
+		var err error
+		*project, *parties, err = scanScope(row)
+		return err
+	})
+}
+
+// scanScope is the scope ScopeOf answers for the row its read returns.
+func scanScope(row pgx.Row) (project string, parties []string, err error) {
 	var projectKey, session *string
-	if err := q.QueryRow(ctx, `select `+scopeRead, issueKey, artifactID).Scan(&projectKey, &session); err != nil {
+	if err := row.Scan(&projectKey, &session); err != nil {
 		return "", nil, fmt.Errorf("read the project of what an item belongs to: %w", err)
 	}
 	project, parties = rowScope(projectKey, session)

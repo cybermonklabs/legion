@@ -1,11 +1,11 @@
 import { DISPATCH_TOKEN_SCOPES } from "@legion/contracts/dispatch-api-constants";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, type ReactNode, useState } from "react";
+import { type FormEvent, type ReactNode, useLayoutEffect, useRef, useState } from "react";
 
 import { api } from "../../api/client";
 import { replaceQueryData } from "../../api/query-client";
 import type { AgentToken, CreatedAgentToken, DispatchTokenScope } from "../../api/types";
-import { heldPress } from "../../components/held-press";
+import { heldChoice, heldPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { ScrollingText } from "../../components/ScrollingText";
 import {
@@ -48,6 +48,7 @@ import {
   ACT_AS_YOU,
   APPROVE,
   type DispatchScopeChoice,
+  ISSUE_CREATE,
   READ_ONLY,
   SET_P0,
 } from "./dispatch-scope-choices";
@@ -91,28 +92,28 @@ const WRITING_SCOPES: readonly DispatchScopeChoice<WritingTokenScope>[] = [
   ACT_AS_YOU,
   APPROVE,
   SET_P0,
+  ISSUE_CREATE,
 ];
 /** Every word the mint form offers, in the order it shows them (`DISPATCH_TOKEN_SCOPES`). */
 const MINT_SCOPES: readonly DispatchScopeChoice<DispatchTokenScope>[] = [
   ACT_AS_YOU,
   APPROVE,
   SET_P0,
+  ISSUE_CREATE,
   READ_ONLY,
 ];
 
-/** `offered` without Set P0: what a row and the mint form offer until Dispatch says the person at
- *  the browser holds `p0` (`offersP0` in `AgentTokensSection`). A build before p0 knows no such
- *  word, and a credential gives no scope it does not hold itself, so a box drawn before then would
- *  be a refusal waiting to happen. */
-function withoutSetP0<Id extends DispatchTokenScope>(
-  offered: readonly DispatchScopeChoice<Id>[]
+/** Offer new scopes only once whoami says the caller holds them: an older server cannot grant
+ *  a scope it does not name. Held scopes stay in the whole set sent by scopesAfterChoice. */
+function offeredScopes<Id extends DispatchTokenScope>(
+  offered: readonly DispatchScopeChoice<Id>[],
+  offersP0: boolean,
+  offersIssueCreate: boolean
 ): readonly DispatchScopeChoice<Id>[] {
-  return offered.filter(({ id }) => id !== "p0");
+  return offered.filter(
+    ({ id }) => (id !== "p0" || offersP0) && (id !== "issue-create" || offersIssueCreate)
+  );
 }
-
-const WRITING_SCOPES_WITHOUT_P0 = withoutSetP0(WRITING_SCOPES);
-
-const MINT_SCOPES_WITHOUT_P0 = withoutSetP0(MINT_SCOPES);
 
 /** What the mint form starts and resets to, matching Dispatch's current default mint:
  *  `person` and `approve`, independent of the scopes a writing token can hold. */
@@ -128,15 +129,11 @@ function heldScopes(scopes: readonly string[] | null): DispatchTokenScope[] {
 }
 
 /** The whole set after one box is ticked or cleared: the words `offered` draws, in its order, and
- *  after them each word of `held` it does not draw, kept as it is. A row draws Set P0 only once
- *  Dispatch says the person at the browser holds `p0`, so a change made on a row before then
- *  still sends the `p0` its token holds, and no change drops it in silence. No token holds
- *  `approve` without `person`, so ticking Approve ticks Act as you and clearing Act as you clears
- *  Approve, and leaves Set P0, which needs no other scope; and no token holds `read` beside
- *  `approve` or `p0`, since approving and setting P0 are writes, so ticking Read only clears both
- *  and ticking either clears Read only. The server refuses every such pair (400
- *  TOKEN_SCOPES_INPUT), and a form that offered one would be a refusal waiting to happen. No box
- *  is ever disabled for these rules: each press is taken, and the other boxes follow it. */
+ *  after them each word of `held` it does not draw, kept as it is. Until whoami names `p0` or
+ *  `issue-create`, a row hides that box but keeps the scope when another box changes.
+ *  Ticking Approve ticks Act as you; clearing Act as you clears Approve but leaves the independent
+ *  Set P0 and Create issues scopes. Read only excludes Approve, Set P0 and Create issues in both
+ *  directions. No box is disabled for these rules: each press is taken, and the others follow it. */
 function scopesAfterChoice<Id extends DispatchTokenScope>(
   offered: readonly DispatchScopeChoice<Id>[],
   held: readonly Id[],
@@ -150,10 +147,11 @@ function scopesAfterChoice<Id extends DispatchTokenScope>(
       next.add("person");
       next.delete("read");
     }
-    if (scope === "p0") next.delete("read");
+    if (scope === "p0" || scope === "issue-create") next.delete("read");
     if (scope === "read") {
       next.delete("approve");
       next.delete("p0");
+      next.delete("issue-create");
     }
   } else {
     next.delete(scope);
@@ -164,24 +162,20 @@ function scopesAfterChoice<Id extends DispatchTokenScope>(
   return [...drawn, ...kept];
 }
 
-/** The scope boxes `offered`, for a token's row and for the mint form. `subject` is the token
- *  they belong to, so the boxes of one row are told from another row's by name. `disabled` is for
- *  boxes that cannot apply now: a revoked token's, or the mint form's while its mint is out.
- *  `held` is for a row's boxes while a scope change is out: `aria-disabled`, never disabled, so
- *  the box the reader pressed keeps the focus, and a change of any of them then sends nothing. A
- *  held box is dimmed, as the browser paints a disabled one; a box already disabled keeps the
- *  browser's own look alone, so a revoked token's boxes do not change while another row's change
- *  is out. */
+/** The scope boxes `offered`, for a token's row and for the mint form. `subject` distinguishes
+ *  each token's boxes by name. `disabled` is for revoked tokens. `held` is for a row's scope
+ *  change or the new token's mint. A held box keeps the focus, refuses changes and is dimmed
+ *  by `aria-disabled`. A revoked token's box keeps the browser's own disabled look. */
 function TokenScopeChoices<Id extends DispatchTokenScope>({
   chosen,
-  disabled,
+  disabled = false,
   held = false,
   offered,
   onChoose,
   subject,
 }: {
   chosen: readonly Id[];
-  disabled: boolean;
+  disabled?: boolean;
   held?: boolean;
   offered: readonly DispatchScopeChoice<Id>[];
   onChoose: (scopes: Id[]) => void;
@@ -195,16 +189,13 @@ function TokenScopeChoices<Id extends DispatchTokenScope>({
             className={`flex items-center gap-2 text-sm font-medium ${textSecondaryOnSurface}`}
           >
             <input
-              aria-disabled={held || undefined}
+              {...heldChoice(held, (event) =>
+                onChoose(scopesAfterChoice(offered, chosen, scope.id, event.currentTarget.checked))
+              )}
               aria-label={`${scope.label} (${subject})`}
               checked={chosen.includes(scope.id)}
-              className={`size-4 shrink-0 rounded ${checkboxAccent}${disabled ? "" : " aria-disabled:opacity-50"}`}
+              className={`size-4 shrink-0 rounded ${checkboxAccent}${disabled ? "" : " refused:opacity-50"}`}
               disabled={disabled}
-              onChange={(event) => {
-                // Held, a change writes nothing, and the box, controlled, shows the set as it was.
-                if (held) return;
-                onChoose(scopesAfterChoice(offered, chosen, scope.id, event.target.checked));
-              }}
               type="checkbox"
             />
             {scope.label}
@@ -246,19 +237,29 @@ export function AgentTokensSection(): ReactNode {
   const [shownToken, setShownToken] = useState<CreatedAgentToken>();
   /** When the token list was last read again after a mint whose answer was lost. */
   const [rereadAt, setRereadAt] = useState<number | undefined>(undefined);
+  const [replacement, setReplacement] = useState<{
+    lost: LostMint;
+    candidates: readonly AgentToken[];
+  } | null>(null);
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const { copy, reset: resetCopyStatus, status: copyStatus } = useCopyFeedback();
   const tokens = useQuery({ queryKey: agentTokensQueryKey, queryFn: () => api.listAgentTokens() });
-  // The scopes Dispatch says the person at this browser holds (`GET /api/v1/whoami`). Set P0 is
-  // drawn, on the mint form and on each row of a token that writes, only once they name `p0`:
-  // while the read has not answered, where it failed, and where a build before p0 answered it, no
-  // box is drawn and the form mints as it did before p0. A failed read says nothing on the page,
-  // since the rest of the section does not need it.
+  // New scope boxes appear only after whoami names their scopes. A pending or failed read
+  // leaves them hidden without preventing the existing token controls from working.
   const callerScopes = useQuery({
     queryKey: whoAmIScopesQueryKey,
     queryFn: () => api.whoAmIScopes(),
   });
   const offersP0 = callerScopes.data?.includes("p0") === true;
-  const mintScopes = offersP0 ? MINT_SCOPES : MINT_SCOPES_WITHOUT_P0;
+  const offersIssueCreate = callerScopes.data?.includes("issue-create") === true;
+  const mintScopes = offeredScopes(MINT_SCOPES, offersP0, offersIssueCreate);
+  const writingScopes = offeredScopes(WRITING_SCOPES, offersP0, offersIssueCreate);
   // The form shows a refused mint beside the name it was refused over.
   const createToken = useKeyedWrite({
     inline: true,
@@ -340,18 +341,21 @@ export function AgentTokensSection(): ReactNode {
    *  another label: the press's label and listed tokens, and whether the list has been read
    *  again since it landed. */
   const unanswered = createToken.unanswered;
-  const lost: LostMint | null =
-    unanswered === undefined
+  const lost =
+    replacement?.lost ??
+    (unanswered === undefined
       ? null
       : {
           before: unanswered.variables.before,
           label: unanswered.variables.name,
           listed: rereadAt !== undefined && rereadAt >= unanswered.at,
-        };
-  const candidates = lost === null ? [] : lostTokens(tokens.data, lost);
+        });
+  const candidates =
+    replacement?.candidates ?? (lost === null ? [] : lostTokens(tokens.data, lost));
   /** Revokes `token` - once the reader confirms it, by its label and when it was made - and then
    *  mints another under its label, holding the scopes the lost one held. */
   const replaceLost = (token: AgentToken) => {
+    if (lost === null) return;
     const made = new Date(token.created_at).toLocaleString();
     if (
       !window.confirm(
@@ -360,16 +364,26 @@ export function AgentTokensSection(): ReactNode {
     ) {
       return;
     }
-    revokeToken.mutate(token.id, {
-      onSuccess: () =>
-        createToken.mutate({
+    // Keep the whole offer in place through both writes. The revoke's list update can change
+    // the choices, and starting the next mint clears the unanswered mint that opened the offer.
+    setReplacement({ candidates, lost });
+    void revokeToken
+      .mutateAsync(token.id)
+      .then(() => {
+        if (!mounted.current) return;
+        return createToken.mutateAsync({
           before: listedIds(),
           name: token.name,
           scopes: heldScopes(token.scopes),
-        }),
-    });
+        });
+      })
+      // The hooks show their own refusals. Release the offer even if another press
+      // replaced either hook's observer before this replacement settled.
+      .catch(() => undefined)
+      .finally(() => setReplacement(null));
   };
-  const replacing = revokeToken.isPending || createToken.isPending;
+  const replacing = replacement !== null || revokeToken.isPending || createToken.isPending;
+  const mintBusyLabel = createToken.isPending ? "Creating token…" : undefined;
   const copyToken = () => {
     if (shownToken === undefined) {
       return;
@@ -456,7 +470,7 @@ export function AgentTokensSection(): ReactNode {
                           )}
                           disabled={token.revoked_at !== null}
                           held={setTokenScopes.isPending}
-                          offered={offersP0 ? WRITING_SCOPES : WRITING_SCOPES_WITHOUT_P0}
+                          offered={writingScopes}
                           onChoose={(scopes) =>
                             setTokenScopes.mutate({ id: token.id, name: token.name, scopes })
                           }
@@ -505,8 +519,10 @@ export function AgentTokensSection(): ReactNode {
             Whatever you approve, the session writes in Dispatch and works on Envoy as its own
             session within your projects; {ACT_AS_YOU.label} adds acting as you. To let it make work
             P0 too, setting P0 or moving, clearing or filing work under a P0 issue, run it with{" "}
-            <code>--scope person,p0</code> and tick {SET_P0.label} when you approve it. To ask for
-            no scope, run it with <code>--scope none</code>.
+            <code>--scope person,p0</code> and tick {SET_P0.label} when you approve it. For issue
+            creation without acting as you on other routes, run it with{" "}
+            <code>--scope issue-create</code>. To ask for no scope, run it with{" "}
+            <code>--scope none</code>.
           </p>
         </div>
       ) : null}
@@ -538,12 +554,12 @@ export function AgentTokensSection(): ReactNode {
             className={settingsSubmitButton}
             type="submit"
           >
-            New token
+            {mintBusyLabel ?? "New token"}
           </button>
         </div>
         <TokenScopeChoices
           chosen={newScopes}
-          disabled={createToken.isPending}
+          held={createToken.isPending}
           offered={mintScopes}
           onChoose={setNewScopes}
           subject="new token"

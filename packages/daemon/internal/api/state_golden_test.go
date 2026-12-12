@@ -38,11 +38,12 @@ var updateGolden = flag.Bool("update", false, "rewrite the golden fixtures this 
 // TestTheStateFixturesAreTheDaemonsCompositionOfTheirSeeds reads it from this file's source
 // (apiSettings) for state.json and the other fixtures whose seeds load it, and
 // state-narrowed-repositories.json (TestStateNarrowedRepositoriesGolden) is written from
-// populatedState, which reads state.json back. Every key the loader models is set but `roles` and
-// `role_types`, which settings_test.go appends to this file where it pins them (the populated
-// seed adds its checker to `roles` after it loads this file, internal/daemon's
-// populatedDeployment), and every value a credential, its source or its file could be is a
-// planted fixture a test can look for in the wire bytes (a PEM that is no key, a DSN password that
+// populatedState, which reads state.json back. Every key the loader models is set but `roles`,
+// `role_types` and `models`: settings_test.go appends the first two to this file where it pins
+// them (the populated seed adds its checker to `roles` after it loads this file, internal/daemon's
+// populatedDeployment), and pins `models` over minimalSettingsFile (TestSettingsOfServesTheListedModels);
+// and every value a credential, its source or its file could be is a planted fixture a test can
+// look for in the wire bytes (a PEM that is no key, a DSN password that
 // opens nothing, `*_file` paths, the kubeconfig, the session DSN secret's key, each provider key's
 // store key, the pod's env values, volume, Secret and ServiceAccount names, userinfo on `envoy_url`
 // and the first `nats_urls` entry, which the settings mask, and userinfo and a query on

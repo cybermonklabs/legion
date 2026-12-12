@@ -68,7 +68,7 @@ func TestAReviewerReceivesItsTaskAndMessageWhilePodReplacementIsPaced(t *testing
 			row := mustOutboxRow(t, podUpdateIssue, hold, rig.clock.Now())
 			held := heldMessage{issue: record.Issue{Key: podUpdateIssue, Tree: podUpdateIssue, Repo: podUpdateRepo, Phase: phase.Reviewing},
 				phase: hold.Phase, token: token, role: reviewer, what: "the merge-forward hold of " + podUpdateIssue,
-				message: hold.MessageOf(podUpdateIssue, podUpdateRepo, rig.s.cfg.Deployment().ReviewsRecordedHead(hold.Role)), attributes: []any{"row", row.ID},
+				message: hold.MessageOf(podUpdateIssue, record.PullRequest{Repo: podUpdateRepo}, rig.s.cfg.Deployment().ReviewsRecordedHead(hold.Role)), attributes: []any{"row", row.ID},
 				claimEnded: "ended", delivered: "delivered"}
 			if err := rig.lane.deliverHeld(rig.ctx, row, held); err != nil {
 				t.Fatalf("deliver the held message in the drifted pod: %v", err)
@@ -192,7 +192,7 @@ func TestHeldLandedMessagesWaitForCustomReviewCommitsCapability(t *testing.T) {
 				Base: "main", Phase: phase.Step, PullRequest: 86}
 			row := mustOutboxRow(t, live.Issue, landed, time.Now())
 			held := heldMessage{issue: record.Issue{Key: live.Issue, Tree: live.Tree, Repo: "acme/widgets", Phase: phase.Step},
-				token: token, role: role, what: "the held landed message", message: landed.MessageOf(live.Issue, "acme/widgets", deployment.ReviewsRecordedHead(role)),
+				token: token, role: role, what: "the held landed message", message: landed.MessageOf(live.Issue, record.PullRequest{Repo: "acme/widgets"}, deployment.ReviewsRecordedHead(role)),
 				attributes: []any{"row", row.ID}, claimEnded: "ended", delivered: "delivered"}
 			if err := runner.deliverHeld(t.Context(), row, held); !errors.Is(err, wait.ErrWaiting) || !routineWait(err) {
 				t.Fatalf("%s's message in an old pod = %v, want a routine capability wait", role, err)

@@ -1,6 +1,7 @@
 package record
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/rand"
@@ -1424,7 +1425,7 @@ func (s *Postgres) ConsumeNeverMergedConfirmation(ctx context.Context, tx pgx.Tx
 var ErrIssueUnreadable = errors.New("the stored issue record is unreadable")
 
 // phaseColumns is the columns of a phases row as scanPhase reads them, in its order.
-const phaseColumns = `issue, role, claim, handoff_commit, pass, handoff_record, handoff_version, rounds, conflict_rounds, backward_moves, cap_told, verdict, summary, last_handoff, decision, completed_at, entry, entry_task, entry_awaiting, entry_raised_at, entry_moved_back, coalesce(entry_from, ''), entry_given_task, entry_given_entry, entry_given_generation, reviewed_head, step_task, step_place`
+const phaseColumns = `issue, role, claim, handoff_commit, pass, handoff_record, handoff_version, rounds, conflict_rounds, backward_moves, cap_told, verdict, summary, last_handoff, decision, completed_at, entry, entry_task, entry_awaiting, entry_raised_at, entry_moved_back, coalesce(entry_from, ''), entry_given_task, entry_given_entry, entry_given_generation, reviewed_head, step_task, step_place, reviewed_heads`
 
 // phaseRowNowOrder is the order that puts first a role's row now among its phases rows, as
 // PhaseRowOf picks it (rowAbove): the highest entry, then the later step, by task and then place.
@@ -1595,6 +1596,14 @@ func (s *Postgres) PutPhase(ctx context.Context, tx pgx.Tx, phase PhaseRow) erro
 			return fmt.Errorf("put %s phase on %s: encode the backward move counts: %w", phase.Role, phase.Issue, err)
 		}
 	}
+	// reviewed_heads uses the same empty-object convention as backward_moves.
+	reviews := []byte("{}")
+	if len(phase.Reviews) > 0 {
+		var err error
+		if reviews, err = json.Marshal(phase.Reviews); err != nil {
+			return fmt.Errorf("put %s phase on %s: encode the agents' reviewed heads: %w", phase.Role, phase.Issue, err)
+		}
+	}
 	// entry_raised_at and entry_from are null on a row no entry has been raised on: such a row has
 	// no moment to record, and the zero time would read as one; an entry no move raised has no
 	// phase it moved from. entry_awaiting is null on every entry no resume raised.
@@ -1613,8 +1622,8 @@ func (s *Postgres) PutPhase(ctx context.Context, tx pgx.Tx, phase PhaseRow) erro
 		}
 	}
 	tag, err := tx.Exec(ctx, `insert into phases (issue, role, claim, handoff_commit, pass, handoff_record, handoff_version, rounds, conflict_rounds, backward_moves, cap_told, verdict, summary, last_handoff,
-		decision, completed_at, entry, entry_task, entry_awaiting, entry_raised_at, entry_moved_back, entry_from, entry_given_task, entry_given_entry, entry_given_generation, reviewed_head, step_task, step_place)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28)
+		decision, completed_at, entry, entry_task, entry_awaiting, entry_raised_at, entry_moved_back, entry_from, entry_given_task, entry_given_entry, entry_given_generation, reviewed_head, step_task, step_place, reviewed_heads)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29)
 		on conflict (issue, role, step_task, step_place) do update set claim = excluded.claim,
 		handoff_commit = excluded.handoff_commit, pass = excluded.pass,
 		handoff_record = excluded.handoff_record, handoff_version = excluded.handoff_version,
@@ -1625,11 +1634,11 @@ func (s *Postgres) PutPhase(ctx context.Context, tx pgx.Tx, phase PhaseRow) erro
 		entry = excluded.entry, entry_task = excluded.entry_task, entry_awaiting = excluded.entry_awaiting,
 		entry_raised_at = excluded.entry_raised_at, entry_moved_back = excluded.entry_moved_back, entry_from = excluded.entry_from,
 		entry_given_task = excluded.entry_given_task, entry_given_entry = excluded.entry_given_entry, entry_given_generation = excluded.entry_given_generation,
-		reviewed_head = excluded.reviewed_head`,
+		reviewed_head = excluded.reviewed_head, reviewed_heads = excluded.reviewed_heads`,
 		phase.Issue, string(phase.Role), string(phase.Claim), phase.HandoffCommit, phase.Pass, phase.HandoffRecord, phase.HandoffVersion, phase.Rounds, phase.ConflictRounds,
 		backwardMoves, phase.CapTold, phase.Verdict, phase.Summary, phase.LastHandoff, decision, phase.CompletedAt,
 		phase.Entry, phase.EntryTask, awaiting, raisedAt, phase.EntryMovedBack, from, phase.Given.Task, phase.Given.Entry, int64(phase.Given.Generation),
-		phase.ReviewedHead, phase.StepTask, phase.StepPlace,
+		phase.ReviewedHead, phase.StepTask, phase.StepPlace, reviews,
 	)
 	if err != nil {
 		return fmt.Errorf("put %s phase on %s: %w", phase.Role, phase.Issue, err)
@@ -1656,13 +1665,13 @@ func (s *Postgres) MovePhaseToStep(ctx context.Context, tx pgx.Tx, issue string,
 func scanPhase(row scanner) (PhaseRow, error) {
 	var phase PhaseRow
 	var role, token string
-	var decision, backwardMoves, awaiting []byte
+	var decision, backwardMoves, awaiting, reviews []byte
 	var raisedAt *time.Time
 	var givenGeneration int64
 	if err := row.Scan(&phase.Issue, &role, &token, &phase.HandoffCommit, &phase.Pass, &phase.HandoffRecord, &phase.HandoffVersion, &phase.Rounds, &phase.ConflictRounds,
 		&backwardMoves, &phase.CapTold, &phase.Verdict, &phase.Summary, &phase.LastHandoff, &decision, &phase.CompletedAt,
 		&phase.Entry, &phase.EntryTask, &awaiting, &raisedAt, &phase.EntryMovedBack, &phase.EntryFrom, &phase.Given.Task, &phase.Given.Entry,
-		&givenGeneration, &phase.ReviewedHead, &phase.StepTask, &phase.StepPlace); err != nil {
+		&givenGeneration, &phase.ReviewedHead, &phase.StepTask, &phase.StepPlace, &reviews); err != nil {
 		return PhaseRow{}, err
 	}
 	phase.Given.Generation = uint64(givenGeneration)
@@ -1682,6 +1691,14 @@ func scanPhase(row scanner) (PhaseRow, error) {
 	}
 	if phase.BackwardMoves, err = decodeBackwardMoves(backwardMoves); err != nil {
 		return PhaseRow{}, err
+	}
+	if !bytes.Equal(reviews, []byte("{}")) {
+		if err := json.Unmarshal(reviews, &phase.Reviews); err != nil {
+			return PhaseRow{}, fmt.Errorf("decode the agents' reviewed heads: %w", err)
+		}
+		if len(phase.Reviews) == 0 {
+			phase.Reviews = nil
+		}
 	}
 	phase.Role, phase.Claim = claim.Role(role), claim.Token(token)
 	return phase, nil
@@ -2757,8 +2774,8 @@ func (s *Postgres) ProjectClaims(ctx context.Context, tx pgx.Tx, project string,
 // A start is a supervise row of op `start` keyed by the issue that names the claim it starts
 // (payload->>'claim', the role's own token where it names none), read whatever
 // its lease, its due time or the pause that holds it, since each is on its way
-// (HolderClaim.StartQueuedAt). A row is the project's where its key's project is
-// (claim.KeyOfProject), which project, a project token, spells lowercased. The wake is the claim's
+// (HolderClaim.StartQueuedAt). A row belongs to the project when its generated project key
+// matches the Dispatch key exactly. The wake is the claim's
 // one open resume (pod_resumes_one_open_per_claim: no first turn and no close) that no stuck pass
 // has marked (HolderClaim.WakeAt).
 //
@@ -2768,22 +2785,23 @@ func (s *Postgres) ProjectClaims(ctx context.Context, tx pgx.Tx, project string,
 // (admit's tickRead, and the state route's read-only repeatable-read snapshot). The answer is
 // never nil, a project no slot holder of which has a claim or a start included.
 //
-// project is the claim project token, the spelling `claims.project` holds, which the caller
-// converts to (the interface's own doc).
+// projectToken is the claim project token, and projectKey is the Dispatch project key stored on
+// the outbox's generated project column.
 //
 // The statement reads the slot holders' claims once, through claims_issue, in a materialized
 // common table both arms read: the claims arm joins it, and the starts arm tests it, so a start
 // that names a claim with no row probes no claim a second time.
-func (s *Postgres) HolderClaims(ctx context.Context, tx pgx.Tx, project string) ([]HolderClaim, error) {
-	return holderClaims(ctx, tx, holderClaimsStatement("o.issue in (select issue from slots)", "c.issue in (select issue from slots)"),
-		project, string(OutboxKindSupervise), supervise.GoneStates())
+func (s *Postgres) HolderClaims(ctx context.Context, tx pgx.Tx, projectToken, projectKey string) ([]HolderClaim, error) {
+	return holderClaims(ctx, tx, holderClaimsStatement("o.issue in (select issue from slots)", "c.issue in (select issue from slots)", "$4"),
+		projectToken, string(OutboxKindSupervise), supervise.GoneStates(), projectKey)
 }
 
 // HolderClaimsOfIssue is HolderClaims' statement for the one issue: its claims, through
 // claims_issue, and its start-only claims, where it holds a slot, and nothing where it holds none.
-func (s *Postgres) HolderClaimsOfIssue(ctx context.Context, tx pgx.Tx, project, issue string) ([]HolderClaim, error) {
+func (s *Postgres) HolderClaimsOfIssue(ctx context.Context, tx pgx.Tx, projectToken, projectKey, issue string) ([]HolderClaim, error) {
 	return holderClaims(ctx, tx, holderClaimsStatement("o.issue = $4 and exists (select 1 from slots where issue = $4)",
-		"c.issue = $4 and exists (select 1 from slots where issue = $4)"), project, string(OutboxKindSupervise), supervise.GoneStates(), issue)
+		"c.issue = $4 and exists (select 1 from slots where issue = $4)", "$5"),
+		projectToken, string(OutboxKindSupervise), supervise.GoneStates(), issue, projectKey)
 }
 
 // holderClaimsStatement is HolderClaims' statement, with startsOf the issues whose outbox starts it
@@ -2792,16 +2810,15 @@ func (s *Postgres) HolderClaimsOfIssue(ctx context.Context, tx pgx.Tx, project, 
 // the statement read holds: a claim token names its issue, so the claim a start of one of startsOf
 // names stands on that issue, which heldOf reads.
 //
-// The own-token expression below (coalesce over the start's claim) is a copy of store's
-// startOwnTokenSQL: this package cannot import store, so a no-claim start's own token is spelled
-// here once more, the way the claims table holds it.
-func holderClaimsStatement(startsOf, heldOf string) string {
+// The own-token expression below (coalesce over the start's claim) has the same value as store's
+// startOwnTokenSQL: outbox.project is generated from the issue's project key.
+func holderClaimsStatement(startsOf, heldOf, projectArg string) string {
 	return `with starts as (
 			select o.issue,
-				coalesce(o.payload->>'claim', 'legion-' || lower(split_part(o.issue, '-', 1)) || '-' || lower(o.issue) || '-' || coalesce(o.payload->>'role', '')) as token,
+				coalesce(o.payload->>'claim', 'legion-' || lower(o.project) || '-' || lower(o.issue) || '-' || coalesce(o.payload->>'role', '')) as token,
 				coalesce(o.payload->>'role', '') as role, min(o.created_at) as queued_at
 			from outbox o
-			where o.kind = $2 and o.payload->>'op' = 'start' and lower(split_part(o.issue, '-', 1)) = $1
+			where o.kind = $2 and o.kind = '` + string(OutboxKindSupervise) + `' and o.payload->>'op' = 'start' and o.project = ` + projectArg + `
 				and ` + startsOf + `
 			group by 1, 2, 3),
 		held as materialized (
@@ -2828,9 +2845,8 @@ func holderClaimsStatement(startsOf, heldOf string) string {
 		where not exists (select 1 from held h where h.token = s.token)`
 }
 
-// holderClaims runs statement, one of holderClaimsStatement's, binding args ($1 the claim project
-// token, $2 the supervise outbox kind, $3 the gone states, $4 the issue where scoped), and reads its
-// holder claims, never nil.
+// holderClaims runs a holderClaimsStatement with the claim project token, supervise kind and gone
+// states, followed by the issue for the scoped form and the Dispatch project key.
 func holderClaims(ctx context.Context, tx pgx.Tx, statement string, args ...any) ([]HolderClaim, error) {
 	project := args[0]
 	rows, err := tx.Query(ctx, statement, args...)
@@ -3673,14 +3689,14 @@ func runStatements(where, phases string) []string {
 		// nothing of the old generation's counting survives it. conflict_read, a first conflicting
 		// read still waiting for its second (PullRequest.ConflictRead), stays for the same reason:
 		// it is GitHub's answer, and the second read that confirms or releases it is still owed.
-		// merge_forward goes (PullRequest.MergeForward): it is the old run's ask that a role
-		// merge the base forward, and the new generation decides afresh, on its own confirmed
-		// conflict, whether to ask again. forward_read goes too (PullRequest.ForwardRead): the
-		// observation and its answer belong to the old generation's work in merging.
-		// What the pull request remembers of its settled heads stays (PullRequest.SettledHeads,
-		// pull_request_settled_heads). Its head run's rows stay too, until the next write of the
-		// pull request deletes them: a record with no run open
-		// reads none of them (loadSettledHeads).
+		// merge_forward goes (PullRequest.MergeForward): it is the old run's ask that a role - the
+		// agent of its task's implementation step, or in merging the merger - merge the base
+		// forward, and the new generation decides afresh, on its own confirmed conflict, whether to
+		// ask again. forward_read goes too (PullRequest.ForwardRead): the observation and its answer
+		// belong to the old generation's work in merging. What the pull request remembers of its
+		// settled heads stays (PullRequest.SettledHeads, pull_request_settled_heads). Its head run's
+		// rows stay too, until the next write of the pull request deletes them: a record with no run
+		// open reads none of them (loadSettledHeads).
 		"update pull_requests set " +
 			"head_run = null, planned_red = false, checked_head = '', failing = '[]'::jsonb, cancelled = '[]'::jsonb, " +
 			"check_runs = '[]'::jsonb, statuses = '[]'::jsonb, merge_forward = null, forward_read = null, review_decision = null where " + where,
@@ -3718,11 +3734,12 @@ func runStatements(where, phases string) []string {
 		// it belongs to, and so does the move that raised it (entry_moved_back), which that same
 		// promotion writes again. The counts go with the rounds: the new generation counts its
 		// moves back from nothing, and the cap mark goes with them, so the architect is told again
-		// at the new generation's own first crossing of the cap. The commit the daemon recorded for
-		// the reviewer's own review goes with the decision: the new generation's first review reads
-		// the whole change.
+		// at the new generation's own first crossing of the cap. All review history goes with the
+		// generation: both the entering agent's projected head and every agent's reviewed_heads
+		// map, for the builtin reviewer and review-typed steps of deployment and plan roles. The
+		// new generation's first review reads the whole change.
 		"update phases set handoff_commit = '', handoff_record = '', handoff_version = 0, rounds = 0, conflict_rounds = 0, " +
-			"backward_moves = '{}'::jsonb, cap_told = 0, verdict = '', summary = '', decision = null, reviewed_head = '', " +
+			"backward_moves = '{}'::jsonb, cap_told = 0, verdict = '', summary = '', decision = null, reviewed_head = '', reviewed_heads = '{}'::jsonb, " +
 			"entry_task = '', entry_awaiting = null, entry_given_task = '', entry_given_entry = 0, entry_given_generation = 0, step_task = '', step_place = 0 where " + phases,
 	}
 }
@@ -4502,9 +4519,9 @@ func (s *Postgres) GatesOnBasisOfOtherProjects(ctx context.Context, tx pgx.Tx, p
 // seed with no step, written before a deployment named steps, reads the spec step
 // (DesignStep.OrSpec).
 func (s *Postgres) QueuedSeedSteps(ctx context.Context, tx pgx.Tx, project string) (map[SeedStep]struct{}, error) {
-	rows, err := tx.Query(ctx, `select distinct issue, kind, coalesce(nullif(payload->>'step', ''), $3) from outbox
-		where kind = any($2) and split_part(issue, '-', 1) = $1`,
-		project, []string{string(OutboxKindGateSeed), string(OutboxKindPendingBasisSeed)}, string(DesignStepSpec))
+	rows, err := tx.Query(ctx, `select distinct issue, kind, coalesce(nullif(payload->>'step', ''), $2) from outbox
+		where kind in ('`+string(OutboxKindGateSeed)+`', '`+string(OutboxKindPendingBasisSeed)+`') and project = $1`,
+		project, string(DesignStepSpec))
 	if err != nil {
 		return nil, fmt.Errorf("list the queued seeds of %s: %w", project, err)
 	}
@@ -5194,7 +5211,7 @@ func (s *Postgres) queueSlotRelease(ctx context.Context, tx pgx.Tx, state *state
 }
 
 // keyProject is the Dispatch project of an issue key, the part before its hyphen, read as DueRows
-// reads a row's project (split_part(outbox.issue, '-', 1)). A slot names its issue by key alone,
+// reads a row's generated project column. A slot names its issue by key alone,
 // so its state change is queued on the lane of the project the key names.
 func keyProject(key string) string {
 	project, _, _ := strings.Cut(key, "-")
@@ -5348,10 +5365,10 @@ func (s *Postgres) ControllerSession(ctx context.Context, tx pgx.Tx, project str
 func (s *Postgres) ControllerNoticePending(ctx context.Context, tx pgx.Tx, project string, kind NoticeKind, issue string, role claim.Role, token claim.Token) (bool, error) {
 	var pending bool
 	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox
-		where kind = $1 and split_part(issue, '-', 1) = $2 and payload->>'kind' = $3
-		and ($4 = '' or issue = $4) and ($5 = '' or payload->>'role' = $5)
-		and (($5 = '' and $6 = '') or coalesce(payload->>'claim', '') = $6))`,
-		string(OutboxKindControllerNotice), project, string(kind), issue, string(role), string(token)).Scan(&pending); err != nil {
+		where kind = '`+string(OutboxKindControllerNotice)+`' and project = $1 and payload->>'kind' = $2
+		and ($3 = '' or issue = $3) and ($4 = '' or payload->>'role' = $4)
+		and (($4 = '' and $5 = '') or coalesce(payload->>'claim', '') = $5))`,
+		project, string(kind), issue, string(role), string(token)).Scan(&pending); err != nil {
 		return false, fmt.Errorf("read whether %s has a %s controller notice pending: %w", project, kind, err)
 	}
 	return pending, nil
@@ -5373,7 +5390,7 @@ func (s *Postgres) ControllerNoticesPending(ctx context.Context, tx pgx.Tx, proj
 		return nil, nil
 	}
 	rows, err := tx.Query(ctx, `select distinct issue from outbox
-		where kind = $1 and split_part(issue, '-', 1) = $2 and payload->>'kind' = $3
+		where kind = $1 and project = $2 and payload->>'kind' = $3
 		and issue = any($4) and ($5 = '' or payload->>'role' = $5)`,
 		string(OutboxKindControllerNotice), project, string(kind), issues, string(role))
 	if err != nil {
@@ -5990,10 +6007,10 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 func (s *Postgres) OwedStarts(ctx context.Context, tx pgx.Tx, project string) ([]OwedStart, error) {
 	rows, err := tx.Query(ctx, `select issue, created_at, id, write_mark, coalesce(payload->>'role', ''),
 			coalesce(payload->>'phase', ''), coalesce((payload->>'generation')::bigint, 0), lease_token
-		from outbox where kind = $1 and split_part(issue, '-', 1) = $2
+		from outbox where kind = '`+string(OutboxKindSupervise)+`' and project = $1
 			and payload->>'op' = 'start' and payload->>'needsSlot' = 'true'
 			and (lease_until is null or lease_until <= now())
-		order by created_at, id`, string(OutboxKindSupervise), project)
+		order by created_at, id`, project)
 	if err != nil {
 		return nil, fmt.Errorf("list the starts %s owes its workers: %w", project, err)
 	}
@@ -6137,7 +6154,7 @@ const outboxLaneFree = `not (outbox.kind = any($5::text[]) and exists (select 1 
 //
 //	not ((outbox.kind in ('notice', 'hook_prompt', …) or (outbox.kind = 'supervise' and outbox.payload->>'op' = 'start'))
 //		and exists (select 1 from project_pauses pause
-//			where pause.project = split_part(outbox.issue, '-', 1) and pause.ended_at is null))
+//			where pause.project = outbox.project and pause.ended_at is null))
 //
 // A held row takes no lease, so it keeps its place, spends no attempt and holds none of its
 // issue's other rows back, as a start waiting for its slot does (outboxInOrder). A row a lane
@@ -6157,7 +6174,7 @@ func pauseFreeClause(holds []pauseHold) string {
 	held := append([]string{`outbox.kind in (` + strings.Join(kinds, ", ") + `)`}, shapes...)
 	return `not ((` + strings.Join(held, " or ") + `)
 			and exists (select 1 from project_pauses pause
-				where pause.project = split_part(outbox.issue, '-', 1) and pause.ended_at is null))`
+				where pause.project = outbox.project and pause.ended_at is null))`
 }
 
 // sqlText is s as an SQL string literal.
@@ -6170,6 +6187,18 @@ var outboxClaimable builtSQL = outboxUnleasedDue + ` and ` + outboxInOrder + ` a
 // lifecycleKindNames is the lifecycle lane's kinds as the outbox stores them, the $5 every
 // statement embedding the predicates takes: the lane rule is the lifecycle lane's alone.
 var lifecycleKindNames = kindNames(laneKinds[LaneLifecycle])
+
+// lifecycleKindInList is the lifecycle lane's kinds as an SQL IN-list of literals, identical to the
+// partial index predicate of outbox_project_kind_due (20261211232919), so the generic plan can
+// prove the predicate and use that index. HeldRows embeds it in place of `kind = any($5::text[])`,
+// prefixed with the table alias.
+var lifecycleKindInList = func() string {
+	names := make([]string, len(laneKinds[LaneLifecycle]))
+	for i, kind := range laneKinds[LaneLifecycle] {
+		names[i] = sqlText(string(kind))
+	}
+	return `(` + strings.Join(names, ", ") + `)`
+}()
 
 // stateKindNames is the state lane's kinds as the outbox stores them, the $7 every statement
 // embedding the predicates takes: the sequence rule is the state lane's alone.
@@ -6197,8 +6226,8 @@ func kindNames(kinds []OutboxKind) []string {
 // kinds nil every kind. The database is shared by the daemons of several projects, and a row
 // belongs to its issue's project: an issue key is `<project>-<n>`, and a project key has no hyphen
 // (the configuration's projects keys, claim.IsIssueKey). A project-level row — the deployment's
-// gated-steps publish — carries that bare project key in place of an issue, and the same
-// split_part scopes it to its own daemon. The scope is in the select, and ClaimRow
+// gated-steps publish — carries that bare project key in place of an issue, and the generated
+// project column scopes it to its own daemon. The scope is in the select, and ClaimRow
 // claims only an id a list gave it, because a lease taken on another project's row is what would
 // take it from its own daemon.
 //
@@ -6238,25 +6267,19 @@ func (s *Postgres) DueRows(ctx context.Context, tx pgx.Tx, project, issue string
 	return due, nil
 }
 
-// dueRowsHead is shared by dueRowsSQL and dueRowsOfIssueSQL. Its project scope,
-// `split_part(outbox.issue, '-', 1) = $8`, keeps each daemon's reads in its own project
-// (claim.KeyOfProject); $9 selects kinds.
-var dueRowsHead builtSQL = `select ` + outboxColumns + ` from outbox
-		where split_part(outbox.issue, '-', 1) = $8
+// dueRowsWhere is the project, kind and claimability filter shared by both due-row reads.
+var dueRowsWhere builtSQL = ` where outbox.project = $8
 		and (cardinality($9::text[]) = 0 or outbox.kind = any($9::text[]))
 		and ` + outboxClaimable
 
 // dueRowsSQL lists due rows for every issue of the project.
-var dueRowsSQL = dueRowsHead + ` order by next_at, id`
+var dueRowsSQL = `select ` + outboxColumns + ` from outbox` + dueRowsWhere + ` order by next_at, id`
 
-// dueRowsOfIssueSQL lists due rows for one issue, $10, with the same project scope. In pgx's
-// default cache_statement mode, pgx prepares it once on a connection, and PostgreSQL takes a
-// prepared statement's generic plan after five executions only where that plan costs no more than
-// the plans it made for the arguments. A test of whether $10 is empty leaves the generic plan no
-// index condition on issue, so it reads every due row of the project and PostgreSQL would plan the
-// list again at every call. With `outbox.issue = $10` its generic plan reads the issue's entries of
-// outbox_issue, so after its first executions a connection can reuse that plan.
-var dueRowsOfIssueSQL = dueRowsHead + ` and outbox.issue = $10::text order by next_at, id`
+// dueRowsOfIssueSQL first reads this issue's rows through outbox_issue. OFFSET 0 keeps the
+// issue read separate from the due filter: otherwise a generic plan can intersect outbox_issue
+// with outbox_due, reading every due row of the project to answer one issue.
+var dueRowsOfIssueSQL = `select ` + outboxColumns + ` from
+		(select * from outbox where issue = $10::text offset 0) outbox` + dueRowsWhere + ` order by next_at, id`
 
 // stateHeadSQL is DueRows' list of the state lane of issue $3: its head, the state row ($5 is the
 // state lane's kinds) with the lowest sequence, kept where its kind is one of the kinds asked for
@@ -6278,7 +6301,7 @@ var dueRowsOfIssueSQL = dueRowsHead + ` and outbox.issue = $10::text order by ne
 var stateHeadSQL builtSQL = `select ` + outboxColumns + ` from (select * from outbox head
 		where head.issue = $3::text and head.kind = any($5::text[]) and head.state_seq is not null
 		order by head.state_seq limit 1) outbox
-		where split_part(outbox.issue, '-', 1) = $2 and outbox.kind = any($4::text[]) and ` + outboxUnleasedDue
+		where outbox.project = $2 and outbox.kind = any($4::text[]) and ` + outboxUnleasedDue
 
 func onlyStateKinds(kinds []OutboxKind) bool {
 	if len(kinds) == 0 {
@@ -6473,7 +6496,7 @@ func (s *Postgres) OutboxWaiting(ctx context.Context, tx pgx.Tx, issue string, k
 // in the seconds before this daemon's check found that daemon holding the project — is left out:
 // this daemon has no executor for it either, and a daemon of the release that wrote it runs it.
 func (s *Postgres) UnfinishedLanes(ctx context.Context, tx pgx.Tx, project string) ([]LaneKey, error) {
-	rows, err := tx.Query(ctx, `select distinct issue, kind from outbox where split_part(issue, '-', 1) = $1`, project)
+	rows, err := tx.Query(ctx, `select distinct issue, kind from outbox where project = $1`, project)
 	if err != nil {
 		return nil, fmt.Errorf("list the unfinished outbox lanes of %s: %w", project, err)
 	}
@@ -6557,7 +6580,7 @@ func (s *Postgres) StartsWaitingForPodSince(ctx context.Context, tx pgx.Tx, proj
 		return nil, fmt.Errorf("read when the starts of %s that wait for their pod began to wait: %w", project, err)
 	}
 	rows, err := tx.Query(ctx, `select issue, payload->>'role', coalesce(payload->>'claim', ''), coalesce(payload->>'branch', ''), awaits_pod_since from outbox
-		where split_part(issue, '-', 1) = $1 and `+pods.StartWaitsForPodSQL("outbox")+` order by id`, project)
+		where project = $1 and `+pods.StartWaitsForPodSQL("outbox")+` order by id`, project)
 	if err != nil {
 		return nil, fmt.Errorf("read when the starts of %s that wait for their pod began to wait: %w", project, err)
 	}
@@ -6598,11 +6621,15 @@ func (s *Postgres) StartsWaitingForPodSince(ctx context.Context, tx pgx.Tx, proj
 }
 
 // heldRowsSQL is HeldRows' statement, built once from the outbox's rules (outboxClaimable,
-// outboxLaneFree).
+// outboxLaneFree). The lifecycle-kind filter is written as an IN-list of SQL literals
+// (lifecycleKindInList), identical to the partial index predicate of outbox_project_kind_due, so the
+// generic plan can prove the predicate and use the index instead of a bitmap merge with
+// outbox_due. The embedded predicates (outboxClaimable, outboxLaneFree) still reference $5 as a
+// parameter: the outboxDueArgs position is unchanged.
 var heldRowsSQL builtSQL = `select ` + outboxColumns + `, (select min(running.id) from outbox running
-			where running.issue = outbox.issue and running.id <> outbox.id and running.kind = any($5::text[]) and running.lease_until > $1) as waits_on
-		from outbox where split_part(outbox.issue, '-', 1) = $8 and ($9::text = '' or outbox.issue = $9::text)
-		and outbox.kind = any($5::text[])
+			where running.issue = outbox.issue and running.id <> outbox.id and running.kind in ` + builtSQL(lifecycleKindInList) + ` and running.lease_until > $1) as waits_on
+		from outbox where outbox.project = $8 and ($9::text = '' or outbox.issue = $9::text)
+		and outbox.kind in ` + builtSQL(lifecycleKindInList) + `
 		and ` + outboxUnleasedDue + ` and not (` + outboxClaimable + `) and not ` + outboxLaneFree + `
 		order by next_at, id`
 
@@ -6662,7 +6689,7 @@ func pauseHeldRows(ctx context.Context, tx pgx.Tx, statement, project string, no
 // pauseHeld is the rows of the project $2 that its open pause holds at $1 and that are due and
 // under no live lease: the outbox's own rules (outboxUnleasedDue, outboxPauseFree), the pause's
 // negated, which PauseHeldRows lists and MarkPauseHeldRows marks.
-var pauseHeld builtSQL = `split_part(outbox.issue, '-', 1) = $2 and ` + outboxUnleasedDue + ` and not ` + outboxPauseFree
+var pauseHeld builtSQL = `outbox.project = $2 and ` + outboxUnleasedDue + ` and not ` + outboxPauseFree
 
 // pauseHeldRowsSQL is PauseHeldRows' statement, and markPauseHeldRowsSQL MarkPauseHeldRows', which
 // writes the pause $3 on each row it answers; both are built once from the rows a pause holds
@@ -6717,7 +6744,7 @@ func pauseHeldClaim(project string, row OutboxRow, role string, named claim.Toke
 
 func (s *Postgres) WaitingNotices(ctx context.Context, tx pgx.Tx, project string, now time.Time) ([]OutboxRow, error) {
 	rows, err := tx.Query(ctx, `select `+outboxColumns+` from outbox
-		where kind = $1 and next_at > $2 and split_part(issue, '-', 1) = $3 order by id`, string(OutboxKindNotice), now, project)
+		where kind = '`+string(OutboxKindNotice)+`' and next_at > $1 and project = $2 order by id`, now, project)
 	if err != nil {
 		return nil, fmt.Errorf("list waiting notices: %w", err)
 	}
@@ -7435,7 +7462,7 @@ func readRoleClaims(ctx context.Context, tx pgx.Tx, tokens []string, found func(
 // (outboxInOrder).
 func (s *Postgres) PendingStatusWrites(ctx context.Context, tx pgx.Tx, project string) ([]OutboxRow, error) {
 	rows, err := tx.Query(ctx, `select `+outboxColumns+` from outbox
-		where kind = $1 and split_part(issue, '-', 1) = $2 order by id`, string(OutboxKindDispatchStatus), project)
+		where kind = '`+string(OutboxKindDispatchStatus)+`' and project = $1 order by id`, project)
 	if err != nil {
 		return nil, fmt.Errorf("list pending Dispatch status writes: %w", err)
 	}

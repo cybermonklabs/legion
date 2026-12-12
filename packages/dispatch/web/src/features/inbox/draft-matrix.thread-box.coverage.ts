@@ -26,6 +26,7 @@ const REASONS = {
   14: "14. A root its author deleted takes no reply (`409 POST_DELETED`), so no box is drawn under it, as the margin's card draws no reply composer there, and the box leaves the page as a read without the root takes it (11): a reply the reader kept for the thread - typed in the box, or a send refused or stopped - is drawn itself in its place, saying the comment was deleted, with Discard my draft and no Send (`KeptReplyToDeleted`); `ThreadBody.test.tsx`'s \"a comment thread whose root is deleted draws no box, and keeps the reply typed there\" holds it.",
   15: "15. In the reading column or reading view, the row keys select the next or previous row when there is one (`move`). When a step leaves a thread, its box goes off screen and its draft stays at that thread, as in the move to another row and back. With no column or reading view, the keys move focus only, except in the Dismissed view: there a step to a row the window has not drawn scrolls the window to that row first, and then moves the focus to it, a scroll of the window as (16) says.",
   16: "16. The Dismissed view (`DismissedWindow`) draws a window over the loaded rows. A row keeps its own key; scrolling a card out unmounts its box, and scrolling back draws it at the same thread's send name, as the move to another row and back does. The count rules out an index past the loaded rows. Switching to or from Dismissed is the row leaving the list, as in (13). The scroller (list column, drawer or page) and the list's offset in it change where the window is drawn, not the thread any box belongs to.",
+  17: "17. The Inbox moves focus after a write removes the open item. Below the column's width it can focus the next item's scroller, or move from Dismiss or Move to Inbox to the next thread's matching button. The phone's More holds only the head's controls. None of these focus branches changes a reply box or its draft.",
 } as const;
 
 export const coverage: readonly CoverageEntry[] = [
@@ -407,7 +408,7 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers("InboxBody | ReadingPane | form | (phonePage) ? …", { reason: REASONS[13] }),
   ...answers("InboxBody | ReadingPane | conditional | (phonePage) ? …", { reason: REASONS[13] }),
   ...answers("InboxBody | ReadingPane | conditional | !(phonePage) ? …", { reason: REASONS[13] }),
-  ...answers("InboxBody | ReadingPane | form | <div className>", { reason: REASONS[13] }),
+  ...answers("InboxBody | ReadingPane | form | <section className>", { reason: REASONS[13] }),
   ...answers('InboxBody | ThreadCardRow | form | (mode === "columns") ? …', {
     reason: REASONS[13],
   }),
@@ -417,10 +418,13 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers("InboxBody | ThreadCardRow | form | <div hidden={readingView}>", {
     reason: REASONS[13],
   }),
-  ...answers("InboxBody | ThreadCardRow | form | <div className>", { reason: REASONS[13] }),
   ...answers("InboxBody | ThreadCardRow | form | <section className>", { reason: REASONS[13] }),
   ...answers("InboxPage | Inbox | form | <section className>", { reason: REASONS[13] }),
   ...answers("InboxBody | - | form | (phonePage) ? …", { reason: REASONS[13] }),
+  ...answers('InboxBody | - | form | (mode === "columns" || readingView) ? …', {
+    reason: REASONS[13],
+  }),
+  ...answers('InboxBody | - | form | (mode === "columns") ? …', { reason: REASONS[13] }),
   ...answers("InboxBody | - | form | (phonePage || allRows) ? …", { reason: REASONS[13] }),
   ...answers("InboxBody | - | form | phonePage && …", { reason: REASONS[13] }),
   // On a phone over an opened item the selection bar holds the item's controls and the
@@ -513,6 +517,15 @@ export const coverage: readonly CoverageEntry[] = [
   // The names' effect keeps the open row named past its press's own name until the selection is
   // handed on from it (`openRowTaken`), for that hand-off alone: it draws nothing either.
   ...answers("InboxBody | - | form | (taken) ? …", { reason: REASONS[13] }),
+  ...answers('useInboxHandOff | - | form | if (mode === "reading") return …', {
+    reason: REASONS[17],
+  }),
+  ...answers(
+    'useInboxHandOff | - | form | (mode === "columns" || listScroller.current?.querySelector(ROW_SELECTOR) === null) ? …',
+    { reason: REASONS[17] }
+  ),
+  ...answers('useInboxHandOff | - | form | if (mode === "list") return …', { reason: REASONS[17] }),
+  ...answers("useInboxHandOff | - | form | if (!left) return …", { reason: REASONS[17] }),
   ...answers(
     'InboxBody | - | form | if (mode === "list" && inHand(COPY_REF_SELECTOR) === null) return …',
     { reason: REASONS[13] }

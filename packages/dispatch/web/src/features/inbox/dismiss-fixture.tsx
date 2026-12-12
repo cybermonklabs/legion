@@ -57,7 +57,9 @@ export function renderInbox(client: QueryClient, address = "/", beside?: ReactNo
       <QueryClientProvider client={client}>
         <KeymapProvider>
           {beside}
-          <Inbox />
+          <main>
+            <Inbox />
+          </main>
         </KeymapProvider>
       </QueryClientProvider>
     </MemoryRouter>

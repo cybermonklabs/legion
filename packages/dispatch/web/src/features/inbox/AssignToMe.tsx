@@ -1,3 +1,4 @@
+import { useQueryClient } from "@tanstack/react-query";
 import {
   createContext,
   type ReactNode,
@@ -8,6 +9,11 @@ import {
   useRef,
   useState,
 } from "react";
+
+import { inboxQuery } from "../../api/queries";
+import { readOut } from "../../api/query-client";
+import { useReadBound } from "../../api/read-bound";
+import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import {
@@ -18,6 +24,8 @@ import {
 } from "../../theme/shell-classes";
 import { type IssueAssigneeWrite, useIssueAssignee } from "../issue/useIssueAssignee";
 import { useInboxWrites } from "./ask-writes";
+
+const inboxKey = inboxQuery().queryKey;
 
 /** What one ask's Assign to me write is doing, as every control drawn for the ask shows it: the
  *  write's own `error`, `failed` and `pending`, and whether the refused save may be made again
@@ -112,6 +120,9 @@ export function AskAssignWritesProvider({ children }: { children: ReactNode }): 
   const [drawn] = useState(() => new Map<string, number>());
   /** Each ask's write as it was last drawn, which a press and a Retry go through. */
   const [made] = useState(() => new Map<string, RefObject<IssueAssigneeWrite>>());
+  /** The press each ask's save was made under (`pressOfWrite`), which the save's hold through
+   *  the Inbox's read after it lands keeps live (`AssignWrite`). */
+  const [pressed] = useState(() => new Map<string, WritePress>());
   /** Changes the entry of `askId`, where it has one, and lets go of it once the Inbox no longer
    *  makes its write: no control is drawn for the ask, and its save is neither out nor refused. */
   const update = useCallback(
@@ -200,6 +211,7 @@ export function AskAssignWritesProvider({ children }: { children: ReactNode }): 
               }
             : undefined,
           submit: (viewer) => {
+            pressed.set(askId, pressOfWrite());
             writeOf(askId).submit(viewer);
             update(askId, (entry) => ({ ...entry, shown: SAVING }));
           },
@@ -207,11 +219,18 @@ export function AskAssignWritesProvider({ children }: { children: ReactNode }): 
       },
       out,
     };
-  }, [draw, entries, made, update]);
+  }, [draw, entries, made, pressed, update]);
   return (
     <>
       {[...entries].map(([askId, { issueKey }]) => (
-        <AssignWrite askId={askId} issueKey={issueKey} key={askId} made={made} report={report} />
+        <AssignWrite
+          askId={askId}
+          issueKey={issueKey}
+          key={askId}
+          made={made}
+          pressed={pressed}
+          report={report}
+        />
       ))}
       <AskAssignWritesContext value={writes}>{children}</AskAssignWritesContext>
     </>
@@ -225,11 +244,13 @@ function AssignWrite({
   askId,
   issueKey,
   made,
+  pressed,
   report,
 }: {
   askId: string;
   issueKey: string;
   made: Map<string, RefObject<IssueAssigneeWrite>>;
+  pressed: Map<string, WritePress>;
   report: (askId: string, shown: AssignShown) => void;
 }): ReactNode {
   // Offered on an issue nobody holds, it stands on no assignee, and draws none: its words say
@@ -245,7 +266,28 @@ function AssignWrite({
       made.delete(askId);
     };
   }, [askId, made]);
-  const { error, failed, pending } = write;
+  const client = useQueryClient();
+  const [, holdThrough] = useReadBound(inboxKey);
+  // The write store starts the Inbox read without awaiting it. Keep the save out until that read
+  // can report who the question now waits on, with its press's hand-off live. The landing is
+  // noted while rendering, so no commit reports the save done before that read.
+  const [landing, setLanding] = useState({ pending: write.pending, reading: false });
+  if (landing.pending !== write.pending) {
+    setLanding({ pending: write.pending, reading: landing.pending && !write.failed });
+  }
+  const { reading } = landing;
+  useLayoutEffect(() => {
+    if (!reading) return;
+    const done = () => setLanding((current) => ({ ...current, reading: false }));
+    const read = readOut(client, inboxKey);
+    if (read === undefined) {
+      done();
+      return;
+    }
+    void holdThrough(read, pressed.get(askId) ?? null).then(done);
+  }, [askId, client, holdThrough, pressed, reading]);
+  const { error, failed } = write;
+  const pending = write.pending || reading;
   const retryable = write.retry !== undefined;
   useLayoutEffect(() => {
     report(askId, { error, failed, pending, retryable });
@@ -289,8 +331,9 @@ export function AssignToMe({
   return (
     <>
       <button
-        aria-label={`Assign ${issueKey} to me`}
+        aria-label={write.pending ? `Assigning ${issueKey} to you…` : `Assign ${issueKey} to me`}
         className={`min-h-11 shrink-0 rounded-lg px-2 py-1 text-xs font-medium md:min-h-8 ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`}
+        data-inbox-assign=""
         {...heldPress(held, () => write.submit(viewer))}
         type="button"
       >

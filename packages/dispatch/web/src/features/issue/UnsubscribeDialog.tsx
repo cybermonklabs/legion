@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 
+import { heldPress } from "../../components/held-press";
 import {
   backdrop40,
   dangerHoverBorder,
@@ -58,7 +59,7 @@ export function UnsubscribeDialog({
             </button>
             <button
               className={`rounded border px-3 py-1.5 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText} ${hoverToDangerText} ${dangerHoverBorder}`}
-              onClick={onConfirm}
+              {...heldPress(false, onConfirm)}
               type="button"
             >
               Confirm

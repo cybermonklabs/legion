@@ -40,6 +40,7 @@ import {
   decisionBlockId,
   keptDecisions,
 } from "../decision-card/change-anchor";
+import { DECISION_ACT_WORDS } from "../decision-card/decision-card-words";
 import {
   fieldAfterChangeError,
   useChangeField,
@@ -361,9 +362,9 @@ function DecisionControls({
         // have been posted; or, where Dispatch refused that Retry, Dispatch's words of why
         // (`KeptSurfaceWrite.refused`), with the same Retry, which makes it again under a new key.
         // A line a reader acts on, as the open form is, so its controls take the tab order while
-        // it is drawn. Its Retry and Discard hold as its Send does, so a kept Change never goes
-        // out beside another write of the decision, and this line never drops one whose
-        // replacement is about to go out.
+        // it is drawn. Its Retry and Send are held while any write of the decision is out, and its
+        // Discard is disabled then, so a kept Change never goes out beside another write of the
+        // decision, and this line never drops one whose replacement is about to go out.
         <div
           className="flex min-w-0 flex-wrap items-baseline gap-2"
           role={kept.alert ? "alert" : undefined}
@@ -378,8 +379,7 @@ function DecisionControls({
           {kept.refusal instanceof SendInterruptedError ? (
             <button
               className={lineButton}
-              disabled={pending}
-              onClick={kept.retry}
+              {...heldPress(pending, kept.retry)}
               type="button"
               {...pageChrome}
             >
@@ -388,8 +388,7 @@ function DecisionControls({
           ) : keptWords === undefined || sendChange === undefined ? null : (
             <button
               className={lineButton}
-              disabled={pending}
-              onClick={() => {
+              {...heldPress(pending, () => {
                 const takeBack = changing ? writeKeptWords(field, keptWords) : undefined;
                 if (takeBack !== undefined) drafts?.delete(decision.ref);
                 sendChange(
@@ -404,11 +403,11 @@ function DecisionControls({
                     replacing: kept,
                   }
                 );
-              }}
+              })}
               type="button"
               {...pageChrome}
             >
-              {CONTROL_LABELS.send_change}
+              {pending ? DECISION_ACT_WORDS.sending_change : CONTROL_LABELS.send_change}
             </button>
           )}
           <button
@@ -571,9 +570,9 @@ function ChangeComposer({
       )}
       <p className="flex min-w-0 flex-wrap items-baseline gap-2">
         {/* Send is held while a Send of the decision reads the document or a Change of the
-            decision is out (`pending`), never disabled: it keeps the focus the press gave it
-            (`heldPress`), and the form's submit sends nothing then. Only an empty field, which
-            has nothing to send, disables it. */}
+            decision is out (`pending`), and a submit sends nothing then. An accepted submit puts
+            focus on the decision row before starting the write (`keepFocusOnRow`). Only an empty
+            field, which has nothing to send, disables this button. */}
         <button
           aria-disabled={pending || undefined}
           className={lineButtonOf(tones)}

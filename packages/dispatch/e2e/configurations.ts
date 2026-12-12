@@ -310,15 +310,16 @@ export function projectsOnCommandLine(argv: readonly string[]): string[] {
  *  cost in time, measured by `agent-workspace-timing.e2e.ts` and `agent-workspace-budget.e2e.ts`,
  *  what another reader's typing costs a reader who holds a selection, measured by
  *  `selection-in-view-cost.e2e.ts`, what publishing its block and mark placements costs,
- *  profiled by `block-places.e2e.ts`, and how long the Inbox's Dismissed view takes to draw its
- *  first row, measured by `inbox-dismissed-timing.e2e.ts`. They run one row at a time so that
- *  a reading measures the page's own work. They are named here for the reason `stubProjectNames`
- *  above gives: the config selects its projects with this list, a bun test holds each of them to the fields
- *  that keep them out of the default selection and at one row at a time, and the three modules
- *  that account for the whole suite list these projects beside the default ones, since a listing
- *  that names no project holds no row of theirs once they are out of the default selection. A
- *  fourth wall-clock project added to the config and missed here is a project no accounting sees.
- *  The order is the config's own. */
+ *  profiled by `block-places.e2e.ts`, how long the Inbox's Dismissed view takes to draw its
+ *  first row, measured by `inbox-dismissed-timing.e2e.ts`, and how long the deep corpus
+ *  documents take to load, draw and take typing, measured by `deep-documents.e2e.ts`. They run
+ *  one row at a time so that a reading measures the page's own work. They are named here for
+ *  the reason `stubProjectNames` above gives: the config selects its projects with this list, a
+ *  bun test holds each of them to the fields that keep them out of the default selection and at
+ *  one row at a time, and the three modules that account for the whole suite list these projects
+ *  beside the default ones, since a listing that names no project holds no row of theirs once
+ *  they are out of the default selection. A fourth wall-clock project added to the config and
+ *  missed here is a project no accounting sees. The order is the config's own. */
 export const clockProjectNames: readonly string[] = [
   "chromium-alone",
   "firefox-alone",
@@ -333,6 +334,7 @@ export const clockSpecNames: readonly string[] = [
   "agent-workspace-timing",
   "block-places",
   "conversation-large",
+  "deep-documents",
   "heavy-bodies",
   "inbox-dismissed-timing",
   "nested-directive",

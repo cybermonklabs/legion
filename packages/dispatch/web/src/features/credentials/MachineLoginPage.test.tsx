@@ -4,6 +4,7 @@ import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { realClock } from "../../__tests__/fake-clock";
+import { pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -182,6 +183,76 @@ test("pressing Approve on a box-approve request shows it approved, with no crede
   }
 });
 
+test("Look up keeps the focus while the lookup runs", async () => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<RecordResponse>();
+  const lookup = spyOn(api, "lookupMachineCredential").mockReturnValue(answer.promise);
+  const logins = spyOn(api, "getMachineLogins").mockResolvedValue({ credentials: [] });
+  try {
+    renderPage();
+    const code = screen.getByLabelText("Code shown on the machine");
+    await user.click(code);
+    await user.keyboard("{Enter}");
+    expect(lookup).not.toHaveBeenCalled();
+    await user.paste("abcd1234");
+    const button = screen.getByRole("button", { name: "Look up" });
+    await pressHeld(user, button, { name: "Look up", sent: () => lookup.mock.calls.length });
+    expect(button).toHaveTextContent("Looking up…");
+    await user.clear(code);
+    expect(button).toHaveAttribute("aria-disabled", "true");
+    await user.keyboard("{Enter}");
+    expect(lookup).toHaveBeenCalledTimes(1);
+    expect(button).not.toHaveAttribute("disabled");
+  } finally {
+    await act(async () => answer.resolve(machineRecord()));
+    cleanup();
+    lookup.mockRestore();
+    logins.mockRestore();
+  }
+});
+
+test.each([
+  {
+    busy: "Approving…",
+    name: "Approve",
+    title: "Approve keeps the focus while the approval runs",
+  },
+  { busy: "Denying…", name: "Deny", title: "Deny keeps the focus while the denial runs" },
+])("$title", async ({ busy, name }) => {
+  const user = userEvent.setup();
+  const approval = Promise.withResolvers<DecisionResponse>();
+  const denial = Promise.withResolvers<{ state: "denied" }>();
+  const lookup = spyOn(api, "lookupMachineCredential").mockResolvedValue(machineRecord());
+  const logins = spyOn(api, "getMachineLogins").mockResolvedValue({ credentials: [] });
+  const approve = spyOn(api, "approveCredentialRecord").mockReturnValue(approval.promise);
+  const deny = spyOn(api, "denyCredentialRecord").mockReturnValue(denial.promise);
+  try {
+    renderPage();
+    await user.click(screen.getByLabelText("Code shown on the machine"));
+    await user.paste("abcd1234");
+    await user.click(screen.getByRole("button", { name: "Look up" }));
+
+    const button = await screen.findByRole("button", { name });
+    const other = screen.getByRole("button", { name: name === "Approve" ? "Deny" : "Approve" });
+    const sent = () => approve.mock.calls.length + deny.mock.calls.length;
+    await pressHeld(user, button, { name, sent });
+    expect(button).toHaveTextContent(busy);
+    expect(other).toHaveAttribute("aria-disabled", "true");
+    await user.click(other);
+    expect(sent()).toBe(1);
+  } finally {
+    await act(async () => {
+      approval.resolve({ credential_id: "cred-9", state: "approved" });
+      denial.resolve({ state: "denied" });
+    });
+    cleanup();
+    lookup.mockRestore();
+    logins.mockRestore();
+    approve.mockRestore();
+    deny.mockRestore();
+  }
+});
+
 test("code -> lookup -> Approve posts the looked-up code", async () => {
   const user = userEvent.setup();
   const record = machineRecord();
@@ -253,6 +324,46 @@ test("a Dispatch sign-in shows its asked scopes and sends the ticked subset", as
       expect(approveCredentialRecord).toHaveBeenCalledWith(
         "req-2",
         { code: "ABCD-1234", scopes: [] },
+        keyedAttempt
+      )
+    );
+  } finally {
+    cleanup();
+    lookupMachineCredential.mockRestore();
+    getMachineLogins.mockRestore();
+    approveCredentialRecord.mockRestore();
+  }
+});
+
+test("a Dispatch sign-in requesting only issue-create offers and approves only Create issues", async () => {
+  const user = userEvent.setup();
+  const lookupMachineCredential = spyOn(api, "lookupMachineCredential").mockResolvedValue(
+    machineRecord({ dispatch_scopes: ["issue-create"] })
+  );
+  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue({ credentials: [] });
+  const approveCredentialRecord = spyOn(api, "approveCredentialRecord").mockResolvedValue({
+    credential_id: "cred-9",
+    state: "approved",
+  });
+
+  try {
+    renderPage();
+    await user.click(screen.getByLabelText("Code shown on the machine"));
+    await user.paste("abcd1234");
+    await user.click(screen.getByRole("button", { name: "Look up" }));
+
+    const createIssues = await screen.findByRole<HTMLInputElement>("checkbox", {
+      name: "Create issues",
+    });
+    expect(createIssues.checked).toBe(true);
+    expect(screen.queryByRole("checkbox", { name: "Act as you" })).toBeNull();
+    expect(screen.queryByRole("checkbox", { name: "Set P0" })).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Approve" }));
+    await waitFor(() =>
+      expect(approveCredentialRecord).toHaveBeenCalledWith(
+        "req-2",
+        { code: "ABCD-1234", scopes: ["issue-create"] },
         keyedAttempt
       )
     );

@@ -119,7 +119,7 @@ export interface HandoffReport {
 export interface HandoffReportInput {
   /** The issue's phase, from its record (`read_record`'s `phase`). */
   readonly phase: LegionPhase;
-  /** The session's claim role: one of Legion's six, or a role of the deployment. */
+  /** The session's claim role: one of Legion's six, a role of the deployment or a role of the issue's plan. */
   readonly role: LegionStepRole;
   /** The issue's pull request as the daemon's record of the issue holds it (`read_record`'s
    * `pullRequest`), absent where the record holds none. */

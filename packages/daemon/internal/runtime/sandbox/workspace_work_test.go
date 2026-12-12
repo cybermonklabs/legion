@@ -141,7 +141,7 @@ func TestACustomReviewRolesCleanWorkspaceReadNeedsNoFallback(t *testing.T) {
 			g := newRig(t, nil, withWorkspaceRead(shimwire.WorkspaceWorkResult{OK: true, Head: launcherHead, Changed: true}),
 				withOptions(func(o *Options) {
 					o.ReviewRole = deployment.ReviewsRecordedHead
-					o.DeploymentApps = appauth.DeploymentApps{role: appauth.Review}
+					o.RoleApps.Deployed = appauth.DeploymentApps{role: appauth.Review}
 				}), withProjectTokens(refusingOwnerTokens{refuse: new(atomic.Bool)}))
 			token, err := claim.NewToken(testProject, testTree, role)
 			if err != nil {
@@ -176,7 +176,7 @@ func TestAReviewerFallbackCanReadThroughACustomReviewRolesShim(t *testing.T) {
 	deployment.Roles["critic"] = plan.RoleDef{Name: "critic", Type: plan.TypeReview}
 	g := newRig(t, nil, withOptions(func(o *Options) {
 		o.ReviewRole = deployment.ReviewsRecordedHead
-		o.DeploymentApps = appauth.DeploymentApps{"critic": appauth.Review}
+		o.RoleApps.Deployed = appauth.DeploymentApps{"critic": appauth.Review}
 	}), withProjectTokens(refusingOwnerTokens{refuse: new(atomic.Bool)}))
 	reviewer := g.spawn(testSpec(t, otherToken, claim.RoleReviewer, testTree))
 	critic, err := claim.NewToken(testProject, testTree, "critic")

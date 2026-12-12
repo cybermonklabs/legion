@@ -67,17 +67,23 @@ func (r *Runtime) refreshGitHubCredentialsEvery(ctx context.Context, interval ti
 // (Options.GitHubBundles nil: a daemon with no GitHub Apps) wrote no pane any gh files, so it
 // has nothing to refresh.
 //
-// A pane whose role names no App — a role nothing defines (appauth.ErrRoleNotDefined), of a claim
-// whose pane still runs — is passed over without a word too, and its lease expires without another
-// mint; logged, the refusal would recur at every tick for the pane's life.
+// A pane whose role names no App on its claim's issue — a role that neither Legion, the deployment
+// nor that issue's plan defines (appauth.ErrRoleNotDefined), of a claim whose pane still runs — is
+// passed over without a word too, and its lease expires without another mint; logged, the refusal
+// would recur at every tick for the pane's life. A pane of a role that issue's plan defines names
+// the App of its type there.
 //
 // The walk builds each bundle once: it takes one memo from the daemon's source
-// (Options.GitHubBundles), which answers from the App role the pane's claim role runs as
-// (appauth.AppRoleFor) and the pane's repository alone, and each build opens with a live read of
-// every page of its App's installations under a fresh JWT (appauth.GitHubCredential), so the panes
-// of one issue running as one App cost the tick one read rather than one apiece. The memo is the
-// walk's and is dropped at its end, so every tick reads GitHub for what its bundles hold
-// (INFRA-2543 R2).
+// (Options.GitHubBundles), which answers from the App role the pane's claim role runs as on its
+// issue (appauth.RoleApps.Of) and the pane's repository alone, and each build opens with a live
+// read of every page of its App's installations under a fresh JWT (appauth.GitHubBundles' mint), so
+// the panes of one issue running as one App cost the tick one read rather than one apiece. The
+// memo is the walk's and is dropped at its end, so every tick reads GitHub for what its bundles
+// hold (INFRA-2543 R2).
+//
+// A pane's bundle is asked for on its claim's issue, whose plan can define the pane's role and
+// then decides its App: the issue the launch recorded, or, for a pane this runtime adopted, the
+// issue key its claim's token names (claim.Token.IssueKey), which is exact.
 func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 	if r.newGitHubBundles == nil {
 		return
@@ -109,7 +115,11 @@ func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 		if role == claim.RoleController {
 			bundle, err = r.controllerCredential(ctx, entry.ghDefault)
 		} else {
-			bundle, err = bundles.Bundle(ctx, role, repo)
+			issue := entry.issue
+			if issue == "" {
+				issue, _ = token.IssueKey()
+			}
+			bundle, err = bundles.Bundle(ctx, issue, role, repo)
 		}
 		if role == claim.RoleController && errors.Is(err, runtime.ErrNoGitHubOwner) {
 			continue

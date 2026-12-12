@@ -4,11 +4,13 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httptrace"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -21,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -53,14 +56,47 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	// the three writes also runs the supertag check of the graph nodes it writes (graphstore's
 	// supertag_check.go), and the Send writes its request key to a table of its own
 	// (message_send_request_keys). The answer, by the person it records as answering, also
-	// dismisses that person's own reply thread (ownReplyDismissal).
+	// dismisses that person's own reply thread (ownReplyDismissal). The answers to the ask block
+	// also write the answer into the spec through its room, in the answer's own transaction, and
+	// the change, made once that room is unloaded, first loads the document in a read-only
+	// transaction of its own. A round trip is one query or one whole batch (roundTrips), so the
+	// statements a batch holds count once there. The answers read the ask after its owner's lock in
+	// one batch, with the transaction's now() in the ask's own row (readTransitionAsk), and no
+	// write stores its display trees on its request: the server's background work stores them
+	// (storeTreesDetached), on a context this trace does not count. The answers to the ask block
+	// take the document's owner from the ask's row too, take the document owner's lock with its
+	// closed and retired read once, and send the read of the block's copies, the live processes
+	// and the room's members in one batch after it (docs' SettleCopiesOf, blockWriteReads); the
+	// write's fork read takes the issue's state from that lock's read (allowWriteInject). That read
+	// takes the document's lock once, reads the head as the append gate reads it, and keeps both
+	// for the write's append (docs' headUnderDocumentLock, appendUpdatesTx); the write reads the
+	// document's open anchored asks and comments in one batch (openAnchoredMarks); and the
+	// change's load reads the document's stamp with the count and bytes of its stored updates,
+	// then reads those updates to fold them (docs' loadStored, foldRead).
+	// An answer whose question still cites what it cited queues no reconciliation of the
+	// question's references, and settles what the ask owes the reference queues in the statement
+	// that ends its parts' index (docs' planAskPartsCounted).
 	rig.wantStatements = map[string]int{
-		"cookie-get-ask":        11,
-		"bearer-get-ask":        9,
-		expertPressColdComments: 5,
-		"cookie-post-answer":    40,
-		"cookie-post-comment":   36,
-		expertPressSendName:     37,
+		"cookie-get-ask":             11,
+		"bearer-get-ask":             9,
+		expertPressColdComments:      5,
+		"cookie-post-answer":         35,
+		"cookie-post-comment":        34,
+		expertPressSendName:          36,
+		expertPressBlockAnswer:       49,
+		expertPressBlockAnswerChange: 54,
+		expertPressAskReply:          36,
+	}
+	rig.wantRoundTrips = map[string]int{
+		"cookie-get-ask":             11,
+		"bearer-get-ask":             9,
+		expertPressColdComments:      5,
+		"cookie-post-answer":         11,
+		"cookie-post-comment":        10,
+		expertPressSendName:          21,
+		expertPressBlockAnswer:       16,
+		expertPressBlockAnswerChange: 20,
+		expertPressAskReply:          11,
 	}
 	reads, writes := smallExpertPressCases(issueKey, askID)
 	for _, cases := range [][]expertPressCase{reads, writes} {
@@ -69,6 +105,52 @@ func TestExpertPressStatementCounts(t *testing.T) {
 		}
 	}
 	t.Run(expertPressSendName, func(t *testing.T) { rig.send(t, expertPressSession) })
+	rig.runPreparedWrites(t, issueKey, nil)
+}
+
+// documentLockStatement is the statement that takes a document's advisory lock in a transaction
+// (docs' lockDocumentRoom), whose one argument is the document's id.
+const documentLockStatement = "select pg_advisory_xact_lock(hashtext($1))"
+
+// The answer to an ask block in a spec whose room is loaded writes the answer into the block
+// through the room, and takes the advisory lock of the block's document for that write once,
+// keyed by the document's id: the fork read takes it before it reads the head (docs'
+// headUnderDocumentLock), and the append of the write's update, in the same transaction, finds it
+// held there (docs' appendUpdatesTx), where a second statement would grant only what the
+// transaction already holds.
+func TestABlockAnswerTakesItsDocumentsLockOnce(t *testing.T) {
+	t.Parallel()
+	rig := newExpertPressRig(t, storetest.Open(t), agentSessions)
+	createReferenceAPIProject(t, rig.signedIn(), "PRESS")
+	block := rig.seedBlockAsk(t)
+	awaitQuietDatabase(t, rig.database, false)
+	if !slices.Contains(rig.documents.ResidentRooms(), block.artifactID) {
+		t.Fatalf("the document service holds no room of %s, want the room its settlement loaded", block.artifactID)
+	}
+	_, trace := rig.traced(t, expertPressCase{
+		name: expertPressBlockAnswer, method: http.MethodPost, path: "/api/v1/asks/" + block.askID + "/answer", status: http.StatusOK,
+		body: map[string]any{"selected": []string{"Ship"}, "text": "Ship the sample first."},
+	})
+	locks := trace.sentAs(documentLockStatement)
+	for index, lock := range locks {
+		t.Logf("document lock %d: %s with $1=%v", index+1, documentLockStatement, lock.args)
+	}
+	if len(locks) != 1 || len(locks[0].args) != 1 || fmt.Sprint(locks[0].args[0]) != block.artifactID {
+		t.Fatalf("the answer took the document's lock %d times, want once, keyed by the block's document %s", len(locks), block.artifactID)
+	}
+}
+
+// sentAs is every statement sent whose text, its whitespace aside, is sql, with its arguments.
+func (c *statementCounter) sentAs(sql string) []sentStatement {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var sent []sentStatement
+	for _, statement := range c.sent {
+		if strings.Join(strings.Fields(statement.sql), " ") == sql {
+			sent = append(sent, statement)
+		}
+	}
+	return sent
 }
 
 const (
@@ -112,14 +194,7 @@ func expertPressCases(issueKey, askID, option string) (reads, writes []expertPre
 
 func seedSmallExpertPress(t *testing.T, rig *expertPressRig, commentBody string) (issueKey, askID string) {
 	t.Helper()
-	// Reuse the issue and comment setup requests, but authenticate them with the same
-	// real cookie as the measured browser requests.
-	setup := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		r.Header.Del("X-Dispatch-User")
-		r.AddCookie(rig.cookie)
-		rig.handler.ServeHTTP(w, r)
-	})
-	issueKey = commentingIssue(t, setup, "PRESS", commentBody)
+	issueKey = commentingIssue(t, rig.signedIn(), "PRESS", commentBody)
 	askID = openAskAs(t, rig.handler, issueKey, expertPressSession, "Proceed with the **sample**?")
 
 	// No GET has filled the list cache. The seed write does not fill the process tree
@@ -128,8 +203,12 @@ func seedSmallExpertPress(t *testing.T, rig *expertPressRig, commentBody string)
 	return issueKey, askID
 }
 
+// forgetExpertPressCommentTree deletes the stored tree of body, once the store of it that body's
+// write handed the server's background work (storeTreesDetached) has run, so a later read of
+// body finds no tree in the table.
 func forgetExpertPressCommentTree(t *testing.T, database *store.Store, body string) {
 	t.Helper()
+	awaitQuietDatabase(t, database, false)
 	sum := pmdoc.TextSum(body)
 	if _, err := database.Pool.Exec(t.Context(), `delete from text_trees where sum = $1`, sum[:]); err != nil {
 		t.Fatalf("forget the comment's stored tree: %v", err)
@@ -146,15 +225,125 @@ func smallExpertPressCases(issueKey, askID string) (reads, writes []expertPressC
 	return reads, writes
 }
 
+// The write shapes runPreparedWrites measures, each on a target it prepares for the shape.
+const (
+	expertPressBlockAnswer       = "cookie-post-block-answer"
+	expertPressBlockAnswerChange = "cookie-post-block-answer-change"
+	expertPressAskReply          = "cookie-post-ask-reply"
+	expertPressBlockID           = "press-order"
+	expertPressBlockQuestion     = "Should the sample ship before its review?"
+	expertPressReplyBody         = "A **new** reply in the ask's thread for the expert press trace."
+)
+
+// expertPressPreparedWrites names the write shapes runPreparedWrites measures, in its order.
+var expertPressPreparedWrites = []string{expertPressBlockAnswer, expertPressBlockAnswerChange, expertPressAskReply}
+
+// expertPressBlockSpec is the spec an agent files an issue with: context, then an ask block for
+// the person, as an agent writes a design question into a spec.
+const expertPressBlockSpec = "Context for the question below.\n\n" +
+	":::ask{#" + expertPressBlockID + " urgency=\"med\" multiple=\"false\"}\n" + expertPressBlockQuestion + "\n\n" +
+	"- Ship: The sample ships first.\n- Hold: The review comes first.\n:::\n"
+
+// expertPressTarget is the ask a prepared write answers or replies to, its issue, and the document
+// that holds the ask's block, empty for an ask that has none.
+type expertPressTarget struct {
+	issueKey, askID, artifactID string
+}
+
+// runPreparedWrites measures the write shapes whose targets the case lists cannot hold, each target
+// prepared outside its measured request: the first answer to an ask block in an issue's spec while
+// the document's room is loaded, a change of that answer once the room is unloaded, and a reply in
+// the thread of an ask that holds two replies already. Before each measured request it waits out
+// the work the server runs past its requests, so none of it runs beside the request. check, where
+// it is given, reads each response.
+func (rig *expertPressRig) runPreparedWrites(t *testing.T, issueKey string, check func(*testing.T, string, []byte, expertPressTarget)) {
+	t.Helper()
+	measure := func(tc expertPressCase, target expertPressTarget, roomLoaded bool) {
+		t.Run(tc.name, func(t *testing.T) {
+			awaitQuietDatabase(t, rig.database, false)
+			if target.artifactID != "" {
+				if loaded := slices.Contains(rig.documents.ResidentRooms(), target.artifactID); loaded != roomLoaded {
+					t.Fatalf("the document service holds a room of %s: %t, want %t", target.artifactID, loaded, roomLoaded)
+				}
+			}
+			got := rig.request(t, tc).Body.Bytes()
+			if check != nil {
+				check(t, tc.name, got, target)
+			}
+		})
+	}
+
+	block := rig.seedBlockAsk(t)
+	answerPath := "/api/v1/asks/" + block.askID + "/answer"
+	measure(expertPressCase{
+		name: expertPressBlockAnswer, method: http.MethodPost, path: answerPath, status: http.StatusOK,
+		body: map[string]any{"selected": []string{"Ship"}, "text": "Ship the sample first."},
+	}, block, true)
+	// The person's page reads the ask before it changes the answer, and names the answer it read.
+	answer := readBlockAsk(t, rig.signedIn(), block.askID).Answer
+	if answer == nil {
+		t.Fatalf("ask %s reads no answer after %s", block.askID, expertPressBlockAnswer)
+	}
+	rig.settle(t, block.artifactID)
+	if err := rig.documents.Evict(t.Context(), block.artifactID); err != nil {
+		t.Fatalf("close the room of %s: %v", block.artifactID, err)
+	}
+	measure(expertPressCase{
+		name: expertPressBlockAnswerChange, method: http.MethodPost, path: answerPath, status: http.StatusOK,
+		body: map[string]any{"selected": []string{"Hold"}, "expected_answer_at": answer.At.UTC().Format(time.RFC3339Nano)},
+	}, block, false)
+
+	replied := expertPressTarget{issueKey: issueKey,
+		askID: openAskAs(t, rig.handler, issueKey, expertPressSession, "Should the **reply** wait for the sample?")}
+	replyToAskAs(t, rig.handler, issueKey, replied.askID, expertPressSession, "The sample is **ready**.")
+	replyToAskAs(t, rig.handler, issueKey, replied.askID, "s2", "The review is **ready** too.")
+	measure(expertPressCase{
+		name: expertPressAskReply, method: http.MethodPost, path: "/api/v1/issues/" + issueKey + "/comments",
+		status: http.StatusCreated, body: map[string]string{"body": expertPressReplyBody, "ask_id": replied.askID},
+	}, replied, false)
+}
+
+// seedBlockAsk files an issue as the rig's agent with an ask block in its spec, and settles the
+// document, whose settlement indexes the block as an ask and leaves the document's room loaded.
+func (rig *expertPressRig) seedBlockAsk(t *testing.T) expertPressTarget {
+	t.Helper()
+	created := sessionRequest(t, rig.handler, http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": "PRESS", "title": "Expert press ask block", "spec": expertPressBlockSpec, "force": true,
+		"actor": map[string]string{"kind": "session", "id": expertPressSession},
+	})
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create the ask block's issue: status=%d body=%s", created.Code, created.Body.String())
+	}
+	issue := decodeBody[struct {
+		Key               string `json:"key"`
+		PrimaryArtifactID string `json:"primary_artifact_id"`
+	}](t, created)
+	rig.settle(t, issue.PrimaryArtifactID)
+	awaitIndexedAskBlock(t, rig.signedIn(), issue.PrimaryArtifactID, expertPressBlockID, expertPressBlockQuestion)
+	return expertPressTarget{issueKey: issue.Key, artifactID: issue.PrimaryArtifactID,
+		askID: blockAskID(t, rig.signedIn(), issue.Key, expertPressBlockID)}
+}
+
+// settle runs the settlement the document owes now, rather than at the end of the rig's settle
+// delay, which no test outlasts, and waits until the document owes none.
+func (rig *expertPressRig) settle(t *testing.T, artifactID string) {
+	t.Helper()
+	rig.documents.SettleNow(artifactID)
+	awaitSettled(t, rig.database, artifactID)
+}
+
 type expertPressRig struct {
 	database    *store.Store
 	handler     http.Handler
+	documents   *docs.Service
 	cookie      *http.Cookie
 	sends       *broadcastListener
 	sendTrace   expertPressRequestTrace // One Send per rig, the only listener request we time.
 	responseDir string
 
-	wantStatements map[string]int // Only set for TestExpertPressStatementCounts.
+	// Only set for TestExpertPressStatementCounts.
+	wantStatements map[string]int
+	wantRoundTrips map[string]int
 }
 
 func newExpertPressRig(t *testing.T, database *store.Store, sessionsJSON string) *expertPressRig {
@@ -174,17 +363,43 @@ func newExpertPressRig(t *testing.T, database *store.Store, sessionsJSON string)
 	if err != nil {
 		t.Fatalf("parse session cookie: %v", err)
 	}
-	rig.handler, _, _ = newTestServer(t, testServerOptions{
+	// The settle delay is past every -timeout this package runs under (xidFixtureSettlesNothing),
+	// so no settlement runs on its own timer during a test and the quiet wait counts none armed;
+	// a test settles a document when it needs it settled (settle).
+	var deps Deps
+	rig.handler, _, deps = newTestServer(t, testServerOptions{
 		store:    database,
 		tracer:   tracer,
 		identity: identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions},
 		envoyURL: listener.URL,
-		settle:   time.Hour,
+		settle:   xidFixtureSettlesNothing,
 	})
+	var ok bool
+	if rig.documents, ok = deps.Docs.(*docs.Service); !ok {
+		t.Fatalf("the test server's document service is a %T, want *docs.Service", deps.Docs)
+	}
 	return rig
 }
 
+// signedIn serves a setup request as the rig's signed-in person, with the same real cookie the
+// measured browser requests carry in place of the X-Dispatch-User header the rig's cookie
+// identity does not read.
+func (rig *expertPressRig) signedIn() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Header.Del("X-Dispatch-User")
+		r.AddCookie(rig.cookie)
+		rig.handler.ServeHTTP(w, r)
+	})
+}
+
 func (rig *expertPressRig) request(t *testing.T, tc expertPressCase) *httptest.ResponseRecorder {
+	t.Helper()
+	response, _ := rig.traced(t, tc)
+	return response
+}
+
+// traced serves tc as request does, and answers the trace of the statements the request sent too.
+func (rig *expertPressRig) traced(t *testing.T, tc expertPressCase) (*httptest.ResponseRecorder, *expertPressRequestTrace) {
 	t.Helper()
 	request := newDispatchRequest(t, tc.method, tc.path, tc.body, "")
 	if tc.bearer {
@@ -212,8 +427,8 @@ func (rig *expertPressRig) request(t *testing.T, tc expertPressCase) *httptest.R
 	started := time.Now()
 	rig.handler.ServeHTTP(response, request)
 	elapsed := time.Since(started)
-	statements := trace.statementCounter.mark()
-	trace.log(t, request, response, started, elapsed, statements, observeListener)
+	statements, roundTrips := trace.statementCounter.mark(), trace.roundTrips()
+	trace.log(t, request, response, started, elapsed, statements, roundTrips, observeListener)
 
 	body := response.Body.Bytes()
 	if rig.responseDir != "" {
@@ -236,7 +451,16 @@ func (rig *expertPressRig) request(t *testing.T, tc expertPressCase) *httptest.R
 			t.Errorf("statement count = %d, want %d", statements, want)
 		}
 	}
-	return response
+	if rig.wantRoundTrips != nil {
+		want, ok := rig.wantRoundTrips[tc.name]
+		if !ok {
+			t.Fatalf("no expected round-trip count for %s", tc.name)
+		}
+		if roundTrips != want {
+			t.Errorf("round-trip count = %d, want %d", roundTrips, want)
+		}
+	}
+	return response, trace
 }
 
 func (rig *expertPressRig) send(t *testing.T, sessionID string) *httptest.ResponseRecorder {
@@ -309,7 +533,7 @@ type expertPressRequestTrace struct {
 	listenerName string
 }
 
-// The tracer shares no state between requests or pools. The marker selects the six
+// The tracer shares no state between requests or pools. The marker selects the measured
 // requests. The access-log timing marker excludes work detached via detachedFrom,
 // even when a background write starts before ServeHTTP returns.
 type expertPressTracer struct{}
@@ -428,26 +652,38 @@ func (trace *expertPressRequestTrace) listenerFirstByte() {
 	}
 }
 
-func (trace *expertPressRequestTrace) log(t *testing.T, request *http.Request, response *httptest.ResponseRecorder, started time.Time, elapsed time.Duration, statements int, observeListener bool) {
+// roundTrips is how many round trips the request's statements took: one for each query the
+// tracer saw end, begin and commit among them, and one for each batch, whatever the batch held.
+func (trace *expertPressRequestTrace) roundTrips() int {
+	trace.mu.Lock()
+	defer trace.mu.Unlock()
+	trips := 0
+	for _, event := range trace.events {
+		if event.kind == expertPressQuery || event.kind == expertPressBatch {
+			trips++
+		}
+	}
+	return trips
+}
+
+func (trace *expertPressRequestTrace) log(t *testing.T, request *http.Request, response *httptest.ResponseRecorder, started time.Time, elapsed time.Duration, statements, roundTrips int, observeListener bool) {
 	t.Helper()
 	trace.mu.Lock()
 	defer trace.mu.Unlock()
 	var dbElapsed, acquireElapsed time.Duration
-	var calls int
 	for _, event := range trace.events {
 		switch event.kind {
 		case expertPressQuery, expertPressBatch:
 			dbElapsed += event.elapsed
-			calls++
 		case expertPressAcquire:
 			acquireElapsed += event.elapsed
 		}
 	}
 	// These are sums of client-side spans, which can overlap. Count a batch's span
 	// once in the sum. Query spans include consumption of rows, not just server work.
-	t.Logf("%s %s status=%d bytes=%d sha256=%x handler_started_utc=%s handler_elapsed=%s statements=%d db_client_calls=%d db_client_elapsed_sum=%s db_pool_acquire_elapsed_sum=%s",
+	t.Logf("%s %s status=%d bytes=%d sha256=%x handler_started_utc=%s handler_elapsed=%s statements=%d round_trips=%d db_client_elapsed_sum=%s db_pool_acquire_elapsed_sum=%s",
 		request.Method, request.URL.Path, response.Code, response.Body.Len(), sha256.Sum256(response.Body.Bytes()),
-		started.UTC().Format(time.RFC3339Nano), elapsed, statements, calls, dbElapsed, acquireElapsed)
+		started.UTC().Format(time.RFC3339Nano), elapsed, statements, roundTrips, dbElapsed, acquireElapsed)
 	for _, event := range trace.events {
 		offset := event.start.Sub(started)
 		switch {
