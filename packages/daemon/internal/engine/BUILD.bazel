@@ -28,6 +28,7 @@ go_test(
         "key_test.go",
         "main_test.go",
         "messages_test.go",
+        "multikey_test.go",
         "owners_test.go",
         "policy_test.go",
         "protocol_test.go",
