@@ -17,9 +17,11 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -745,6 +747,103 @@ func TestWriteRecipientsPreserveBroadcastRecipientArrays(t *testing.T) {
 			}
 			if !slices.ContainsFunc(newReader.Audience.Items, func(item model.WriteRecipient) bool { return item.Kind == "session" && item.ID == "recipient" }) {
 				t.Fatalf("broadcast omitted its receiving session: %#v", newReader.Audience)
+			}
+		})
+	}
+}
+
+// A receiver of a private project whose sight rests on an expired listener record is left out of
+// the write answer, and the answer reads an unknown audience. Each row drives the real selector
+// (newRecipientFixture's ResolveWriteDestinations, with the nil refresh production passes) on RECIP
+// made private by its owner alice, after the backfill Dispatch runs at start
+// (access.FillSessionProjects), so alice, an open viewer, sees a session by its listener record
+// (access.SessionClause). The issue is routed to the receiver, which is tied to alice, who sees
+// RECIP, so its sight rests on a list: the listener record's while it has not expired, else its
+// recorded token list (access.SessionSeesProjectClause). The fixture's listener lists no interest
+// and the comment names no mention, so the route is the receiver's one way into the answer. The
+// record is written right before the selector runs (beforeResolve), since the write can refresh it
+// itself. Rows A and B hold an expired record, in both directions; row C holds a fresh one, and
+// reads the receiver named and the audience known.
+func TestWriteRecipientsKeepAnExpiredListenerListUnread(t *testing.T) {
+	t.Parallel()
+	const receiver = "sight-receiver"
+	for _, row := range []struct {
+		name              string
+		tokenList, listed []string
+		expired, routed   bool
+		why               string
+	}{
+		{"A_expired_record_lists_RECIP_and_the_token_does_not", []string{}, []string{"RECIP"}, true, false,
+			"its token list does not name RECIP and its expired listener record does, so its sight rests on a list nobody read"},
+		{"B_expired_record_does_not_list_RECIP_and_the_token_does", []string{"RECIP"}, []string{}, true, false,
+			"its token list names RECIP and its expired listener record does not, so its sight rests on a list nobody read"},
+		{"C_fresh_record_lists_RECIP_and_the_token_does_not", []string{}, []string{"RECIP"}, false, true,
+			"its listener record has not expired and names RECIP"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			f := newRecipientFixture(t)
+			ctx := t.Context()
+			if err := pgx.BeginFunc(ctx, f.db.Pool, func(tx pgx.Tx) error {
+				_, _, err := access.FillSessionProjects(ctx, tx)
+				return err
+			}); err != nil {
+				t.Fatalf("row %s: fill the sessions' projects: %v", row.name, err)
+			}
+			// RECIP's default assignee, alice, owns it, and switches it as the owner's command does.
+			if err := access.WriteWithBucket(ctx, f.db.Pool.Begin, access.NoBucket(), func(tx pgx.Tx, bucket *access.BucketWrite) error {
+				_, _, err := access.SetVisibility(ctx, tx, bucket, f.broker, "RECIP", model.ProjectPrivate, model.Actor{Kind: "user", ID: "alice"})
+				return err
+			}); err != nil {
+				t.Fatalf("row %s: make RECIP private: %v", row.name, err)
+			}
+			if err := access.TieSession(ctx, f.db.Pool, receiver, "alice"); err != nil {
+				t.Fatalf("row %s: tie %s to alice: %v", row.name, receiver, err)
+			}
+			if err := access.RecordTokenProjects(ctx, f.db.Pool, receiver, row.tokenList, time.Now().Add(time.Hour)); err != nil {
+				t.Fatalf("row %s: record %s's token list %v: %v", row.name, receiver, row.tokenList, err)
+			}
+			if _, err := f.db.Pool.Exec(ctx, `update issues set route = $2 where key = $1`, f.issue, "session:"+receiver); err != nil {
+				t.Fatalf("row %s: route %s to %s: %v", row.name, f.issue, receiver, err)
+			}
+			f.mu.Lock()
+			f.beforeResolve = func() {
+				if _, err := f.db.Pool.Exec(ctx, `
+					insert into route_roster (answered, sessions, sent_at, expires_at)
+					values (true, jsonb_build_array(jsonb_build_object('session_id', $1::text, 'projects', to_jsonb($2::text[]))),
+						now() - interval '1 hour', case when $3::boolean then now() - interval '1 minute' else now() + interval '1 hour' end)
+					on conflict (id) do update
+					set answered = excluded.answered, sessions = excluded.sessions, sent_at = excluded.sent_at, expires_at = excluded.expires_at
+				`, receiver, row.listed, row.expired); err != nil {
+					t.Errorf("row %s: store the listener record listing %v for %s: %v", row.name, row.listed, receiver, err)
+				}
+			}
+			f.mu.Unlock()
+			answer := audienceOf(t, f.request(t, http.MethodPost, "/api/v1/issues/"+f.issue+"/comments", map[string]any{"body": "A plain comment on a private issue."}, false, uuid.NewString(), false))
+			f.mu.Lock()
+			resolved := f.beforeResolve == nil
+			f.mu.Unlock()
+			if !resolved {
+				t.Fatalf("row %s: the write answer never ran the selector, so %s's listener record was never stored: %#v", row.name, receiver, answer)
+			}
+			named := slices.ContainsFunc(answer.Items, func(item model.WriteRecipient) bool {
+				if (item.Kind == "session" && item.ID == receiver) || (item.SessionID != nil && *item.SessionID == receiver) {
+					return true
+				}
+				return slices.ContainsFunc(item.Attempts, func(attempt model.WriteRecipientAttempt) bool {
+					return attempt.Target == "session:"+receiver || (attempt.SessionID != nil && *attempt.SessionID == receiver)
+				})
+			})
+			routed := slices.ContainsFunc(answer.Items, func(item model.WriteRecipient) bool {
+				return item.Kind == "session" && item.ID == receiver && item.State == "routed"
+			})
+			if answer.Known != row.routed {
+				t.Errorf("row %s, receiver %s: write_recipients.known is %v, want %v, since %s: %#v", row.name, receiver, answer.Known, row.routed, row.why, answer)
+			}
+			if row.routed && !routed {
+				t.Errorf("row %s, receiver %s: no item names it routed, want one that does, since %s: %#v", row.name, receiver, row.why, answer)
+			}
+			if !row.routed && named {
+				t.Errorf("row %s, receiver %s: the answer names it, want it in no item, attempt or role holder, since %s: %#v", row.name, receiver, row.why, answer)
 			}
 		})
 	}

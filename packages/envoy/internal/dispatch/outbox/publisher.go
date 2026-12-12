@@ -179,7 +179,9 @@ type Deps struct {
 	// before that: a pair whose verdict rests on a list of an expired record is then not judged,
 	// so that destination is sent nothing and its event backs off, as when the listener does not
 	// answer. Nil, as this package's tests leave it, refreshes nothing and judges each pair by the
-	// record as it stands.
+	// record as it stands. The write answer's selector (SelectWriteDestinations) asks nothing
+	// whatever this field holds, so a pair there whose verdict rests on a list of an expired record
+	// stays unjudged and fails the selection.
 	RefreshListenerRecord func(context.Context) bool
 }
 

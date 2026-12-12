@@ -16,7 +16,16 @@ import (
 // SelectWriteDestinations reads stored events against current routing. It shares selection with
 // the publisher but does not settle mention attempts, keep fallback copies, or publish anything.
 // Its store must be the system store: routing and recipient sight need the complete record.
+//
+// It never asks the listener again, whatever deps.RefreshListenerRecord holds: it runs on the
+// write's request path, and publication refreshes an expired listener record after the commit. So
+// it judges every sight it reads, a receiver's (readLookups) and a role holder's
+// (withholdFromUnseenHolder), with a refresh that asks nothing (settle), and a pair whose verdict
+// rests on a list of an expired record stays unread (access.SightListUnread). That receiver is left
+// out, a holder so judged reads pending, and the selection fails (errListenerRecordExpired), which
+// the API answers as an unknown audience, never as a smaller known one.
 func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]model.WriteEventDestinations, error) {
+	deps.RefreshListenerRecord = func(context.Context) bool { return false }
 	rows, err := deps.Store.Pool.Query(ctx, `
 		select e.id, e.issue_key, e.artifact_id::text, e.project_key,
 		       coalesce(e.project_key, i.project_key, ar.project_key, ''),
