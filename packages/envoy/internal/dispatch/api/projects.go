@@ -104,10 +104,10 @@ type createProjectInput struct {
 
 // createdProject is the answer of POST /api/v1/projects: the project as created, and the default
 // assignee the create stored, so the caller knows whom the project's unowned work lands on without
-// a second read. /api/v1's project list leaves the default out: GET
-// /api/v1/settings/project-default-assignees, which needs the person scope, is its one read of
-// every project's default, so a credential that route refuses reads no default off the list
-// either; GET /api/v2/projects adds it only under include=default_assignee, which needs the same
+// a second read. /api/v1's project list omits the default. The one /api/v1 read of every
+// project's default is GET /api/v1/settings/project-default-assignees, which needs the `people`
+// scope. So a credential that this route refuses reads no default from the list either. GET
+// /api/v2/projects adds the default only under include=default_assignee, which needs the same
 // scope. POST /api/v2/projects answers the same values in the shape GET /api/v2/projects lists a
 // project in (createProjectV2). The project.created event carries the project alone.
 type createdProject struct {
@@ -162,10 +162,11 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 	// which is actorPerson (issue_assignee.go), the step defaultAssignee opens with, read off
 	// the same actor.
 	//
-	// actingPerson is deliberately not called for it: it refuses a caller holding no `person`
-	// scope (server.go), and this route is scopeDeployment (its route file) — the deployment's
-	// own token creates projects, and that token holds no scope at all. Such a caller acts for
-	// nobody, so it must name the person itself, which is the refusal below. Whichever step
+	// actingPerson is deliberately not called for it. actingPerson refuses a credential with no
+	// person mark (model.Credential.ActsAsPerson, server.go). This route is scopeDeployment (its
+	// route file): the deployment's own token creates projects, and that token holds no scope at
+	// all and has no person mark. Such a caller acts for nobody, so it must name the person
+	// itself, which is the refusal below. Whichever step
 	// answers, the login is held to somebody who has signed in, as PUT
 	// /api/v1/projects/{key}/default-assignee holds one: a typo never becomes a stored default,
 	// and neither does the owner a broker-issued token names, which the broker decides rather

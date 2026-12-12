@@ -1472,8 +1472,10 @@ person, as the Go client does:
 
 Dispatch gives a token with project scope `person` that names a person the ten resource scopes
 `inbox`, `asks`, `messages`, `people`, `subscribers`, `documents`, `comments`, `credentials`,
-`claims` and `results`.
+`claims` and `results`, and issue creation (`issue-create`).
 The credential's type decides whom the session acts as, independently of those scopes.
+With the Dispatch server setting `DISPATCH_ISSUE_CREATE_SCOPE` on, creating an issue needs
+`issue-create`.
 Dispatch gives `approve` to two broker-issued tokens: a confirmed box sign-in's
 `person approve` token, which this client sends reviews and approval-ask answers with straight to
 Dispatch, and the approve-only token that the secrets broker spends through Cipher's proxy and
@@ -1921,7 +1923,8 @@ error before any request (`startDeviceLogin`'s `RangeError`). The person ticks s
 consent choices on Dispatch's machine-login page, which starts `person` ticked and `p0` unticked.
 Whatever is ticked, the session writes in Dispatch and works on Envoy as its own session within
 its person's projects; the credential's type decides whom it acts as.
-Dispatch resolves consented `person` to the ten resource scopes above.
+Dispatch resolves consented `person` to the ten resource scopes above and to issue creation
+(`issue-create`).
 Independently, consented `p0` adds making work P0: setting P0, or moving, clearing or filing work
 under a P0 issue.
 A broker whose `BROKER_DISPATCH_SIGNIN` is
@@ -1934,9 +1937,9 @@ serves no Dispatch sign-in: it predates them, or BROKER_DISPATCH_SIGNIN is off".
 command prints the scopes the broker answered, and keeps no login whose answer lacks scope
 `dispatch`, or whose `dispatch_scopes` names a scope it did not ask for, saying where to revoke
 the sign-in; each refresh must answer the same scopes, or the refresh is refused, naming where to
-revoke it, and the file kept. In Dispatch its tokens hold only the resource scopes and `p0`
-that those consent words grant, never `approve`, and its credential enrolls no session and reads
-no secret. A new login replaces the one the file held, so
+revoke it, and the file kept. In Dispatch its tokens hold only the resource scopes, `issue-create`
+and `p0` that those consent words grant, never `approve`, and its credential enrolls no session and
+reads no secret. A new login replaces the one the file held, so
 a machine that keeps a machine login and a Dispatch sign-in names another file for one of them.
 
 `dispatch delivery-rank --project <KEY> --body-json <json>` reads the project's delivery rank

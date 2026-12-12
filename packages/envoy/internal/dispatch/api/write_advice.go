@@ -467,9 +467,10 @@ func (s *server) adviseWrite(
 	// otherwise run inside the write's own transaction while it holds the issue's owner lock.
 	// Such a write still gets the triage advice, which is true for a reader who may move the
 	// status. Two kinds of actor reach a write: a session, which every bearer naming itself
-	// becomes (bearerSessionActor), and the person, which a cookie is and which actingPerson
-	// hands back for every credential holding the `person` scope, an agent's personal token
-	// among them. That agent gets the person's advice and not a session's, which is right: it
+	// becomes (bearerSessionActor), and the person. A cookie is the person. actingPerson also
+	// returns the person for every credential with the person mark (model.Credential.ActsAsPerson),
+	// an agent's personal token among them. That agent gets the person's advice and not a
+	// session's, which is right: it
 	// is acting as the person, and the advice is about what the acting writer is told. The
 	// guard is on the kind rather than on "is a human" so an actor kind the server does not
 	// produce today cannot silently acquire session-shaped advice.

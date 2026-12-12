@@ -244,8 +244,8 @@ type deliveryPipelineQuery struct {
 
 // issueListQuery is GET /api/v1/issues's query: the filters and the offset page.
 type issueListQuery struct {
-	// Pinned, `true`, lists the caller's pinned issues; it needs the person scope, the pins
-	// being one person's.
+	// Pinned, `true`, lists the caller's pinned issues. The pins belong to one person, so this
+	// filter needs the `inbox` scope.
 	Pinned bool `query:"pinned"`
 	// Project lists one project's issues.
 	Project string `query:"project"`
