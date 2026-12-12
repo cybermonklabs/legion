@@ -253,6 +253,11 @@ func holdSuspendUntilReady(m *Machine, ctx context.Context, ev Event) error {
 			"reason", request.Reason, "by", request.By, "until", m.relaunch.until)
 		return m.suspendedFor(ctx, request, true, stopOwed)
 	}
+	if m.relaunch != nil && m.claim.Locator == nil {
+		m.log.Info("supervise: a suspension reached a claim whose launch is waiting over no process; deciding it here",
+			"reason", request.Reason, "by", request.By)
+		return m.suspendedFor(ctx, request, true, stopOwed)
+	}
 	if m.wake != nil && request.Pause != 0 {
 		m.log.Info("supervise: a project pause's stop reached a claim whose paced relaunch waits over the process it would replace; stopping that process now",
 			"reason", request.Reason, "pause", request.Pause, "kind", m.wake.kind, "due", m.wake.due(), "incarnation", m.claim.Locator.Incarnation)

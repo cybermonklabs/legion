@@ -4736,13 +4736,18 @@ type launchTry struct {
 // yet or a service that did not answer: a reviewer's launch whose GitHub read of the pull request
 // got no answer, an outage or a rate limit, or a head the store has not recorded yet. It says
 // nothing about the claim, so launchTries charges nothing for it and tries the same launch again
-// at the probe interval (relaunchAtProbe). A builder wraps it only for such a wait: a refusal the
-// next try would meet again is an error of its own, which the launch budget charges.
+// at the probe interval, capped for a reviewer waiting for its first pull request. A builder wraps
+// it only for such a wait: a refusal the next try would meet again is charged to the launch budget.
 var ErrLaunchWaits = wait.New("the launch waits for what its spec reads to catch up")
+
+// ErrReviewPullRequestWaits is a reviewer launch waiting for its first recorded pull request.
+var ErrReviewPullRequestWaits = fmt.Errorf("the reviewer waits for a recorded pull request: %w", ErrLaunchWaits)
+
+const reviewPullRequestRetry = 30 * time.Second
 
 // launchWaitsLine is the line a launch that waits for its spec's reads logs at each try
 // (ErrLaunchWaits).
-const launchWaitsLine = "supervise: the launch waits for what its spec reads; trying it again at the probe interval, charging nothing"
+const launchWaitsLine = "supervise: the launch waits for what its spec reads; trying it again after retryAfter, charging nothing"
 
 // podGrant is a try the pod's gate granted after it parked (podStartDue): the boot token its
 // claim was written with, and the hold of the pod it was granted.
@@ -4877,11 +4882,15 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 		if errors.Is(err, ErrLaunchWaits) {
 			// The spec read something that has not caught up yet (ErrLaunchWaits): nothing
 			// started, nothing about the claim refused it, so nothing is charged, and the same
-			// launch is tried again at the probe interval. The failure stays on the claim, so an
+			// launch is tried again after a bounded delay. The failure stays on the claim, so an
 			// operator reading a claim that waits sees what it waits for.
 			err = errors.Join(err, m.stopPrevious(starting))
-			m.logFarSideError(ctx, slog.LevelWarn, launchWaitsLine, err, "generation", m.claim.Generation)
-			m.relaunchAtProbe(l)
+			delay := m.deps.Timeouts.Probe
+			if errors.Is(err, ErrReviewPullRequestWaits) {
+				delay = min(delay, reviewPullRequestRetry)
+			}
+			m.logFarSideError(ctx, slog.LevelWarn, launchWaitsLine, err, "generation", m.claim.Generation, "retryAfter", delay)
+			m.relaunchLater(delay, l.intent.waitsUnder(), m.launchFromTop(l))
 			return errors.Join(err, m.persist(starting))
 		}
 		if errors.Is(err, runtime.ErrSessionStore) {

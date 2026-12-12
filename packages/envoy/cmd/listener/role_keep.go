@@ -98,14 +98,8 @@ const roleKeepDrainMax = 20
 // may set a smaller bound for a test (listenerDeliveryHandlerConfig.keptScanMax).
 const roleKeepScanMax = 200
 
-// roleKeepStaleAfter is how long after its keep window a copy with no requested keep time that
-// no walk has claimed may still get a dead letter when a walk drops it: one hour. An older copy
-// of that kind is dropped as stale with no dead letter (judgeKeptRoleCopy): its sender no longer
-// has a send it can act on, and the copies a lane gathered while no listener walked it end in one
-// sweep without a message each. A copy a walk has claimed is never stale, whatever its age: that
-// walk began to end it, and the walk that takes the claim over finishes what it began.
-// A copy Dispatch answers for gets an expiry
-// notice regardless of age.
+// roleKeepStaleAfter marks a copy whose keep window ended more than an hour before its first
+// unclaimed walk, for the stale metric and log label.
 const roleKeepStaleAfter = time.Hour
 
 // The values of the kept_by label of envoy_role_kept_expired_total and of the drop line's kept_by
@@ -1690,16 +1684,13 @@ type keptCopyVerdict struct {
 //     this walk takes over (keptCopyExpiryClaimed) whatever its age by this walk's clock, since
 //     the walk that made the claim found its keep window ended, is dropped, counted and logged
 //     (keptRoleDroppedReport). It is owed a dead letter when the listener kept it and its publish
-//     named a sender session (bus.KeptCopySession), unless no walk claimed it and its window ended
-//     more than an hour before (roleKeepStaleAfter): a copy a walk claimed is owed one whatever its
-//     age. A walk for a holder names that holder in the dead letter as the session that holds the
-//     role now (keptRoleDrop.holder), since telling the sender no session held the role would be
-//     false; the dead letter of a copy whose forward may have reached the holder (below) says that
-//     instead. A copy Dispatch's outbox kept (bus.KeptCopyOutbox) is owed an expiry notice to
+//     named a sender session (bus.KeptCopySession), whatever its age. A walk for a holder names
+//     that holder in the dead letter as the session that holds the role now (keptRoleDrop.holder),
+//     since telling the sender no session held the role would be false; the dead letter of a copy
+//     whose forward may have reached the holder (below) says that instead. A copy Dispatch's
+//     outbox kept (bus.KeptCopyOutbox) is owed an expiry notice to
 //     Dispatch in place of a dead letter (keptCopyExpiry, endKeptCopyWithExpiryNotice),
-//     whatever its age: Dispatch decides what becomes of the event, and a copy no walk reached
-//     for hours is the very one it must hear of, where a stale dead letter would tell a session
-//     of a message it sent hours ago. So is a copy of Dispatch's delivery of a post, whatever
+//     whatever its age. So is a copy of Dispatch's delivery of a post, whatever
 //     its age: Dispatch settles the delivery attempt by the notice, however late the walk that
 //     reads the copy is. A copy kept for a time Dispatch chose (bus.KeptCopyDispatchKept) is
 //     owed a notice on the same terms, naming its dedupe key and the duration Dispatch asked
@@ -1760,25 +1751,25 @@ func judgeKeptRoleCopy(cfg listenerDeliveryHandlerConfig, role, holder string, e
 	}
 	kind := bus.ClassifyKeptCopyFor(item, stored.Keep.For)
 	untold := unaccountedKeptCopy(kind, claim.forwardUnconfirmed())
-	endDrop := func(report func(), drop keptRoleDrop, stale bool) keptCopyVerdict {
+	endDrop := func(report func(), drop keptRoleDrop) keptCopyVerdict {
 		drop.forwarded = claim.forwardUnconfirmed()
-		return keptCopyVerdict{step: keptDropStep(kind, stale), item: item, at: at, report: report, drop: drop}
+		return keptCopyVerdict{step: keptDropStep(kind), item: item, at: at, report: report, drop: drop}
 	}
 	if claim.kind == keptCopyModeClaimed {
 		switch {
 		case kind == bus.KeptCopySession:
 			// The cursor does not retain the holder that refused the copy.
 			mode, err := payloadDeliveryMode(item.Payload)
-			return endDrop(nil, keptRoleDrop{reason: deadLetterDeliveryMode, mode: mode, unreadable: err != nil}, false)
+			return endDrop(nil, keptRoleDrop{reason: deadLetterDeliveryMode, mode: mode, unreadable: err != nil})
 		case kind.IsDispatch():
-			return endDrop(nil, keptRoleDrop{reason: deadLetterDeliveryMode}, false)
+			return endDrop(nil, keptRoleDrop{reason: deadLetterDeliveryMode})
 		}
 	}
 	if claim.kind == keptCopyExpiryClaimed || keptCopyExpired(at, stored) {
 		age := at.Sub(stored.Time)
 		stale := stored.Keep.For == 0 && claim.kind == keptCopyUnclaimed && age > keptCopyWindow(stored)+roleKeepStaleAfter
 		report := keptRoleDroppedReport(cfg, role, holder, stored, item, kind, age, stale, untold)
-		return endDrop(report, keptRoleDrop{reason: deadLetterExpired, holder: holder}, stale)
+		return endDrop(report, keptRoleDrop{reason: deadLetterExpired, holder: holder})
 	}
 	if holder == "" {
 		return keptCopyVerdict{step: keptCopyWait, item: item}
@@ -1789,28 +1780,28 @@ func judgeKeptRoleCopy(cfg listenerDeliveryHandlerConfig, role, holder string, e
 		return keptCopyVerdict{step: keptCopyForward, item: item, at: at}
 	case forwardModeUnadvertised, forwardModeUnreadable:
 		report := keptRoleRefusalReport(cfg, role, holder, item, stored.MsgID, verdict, untold)
-		return endDrop(report, keptRoleDrop{reason: deadLetterDeliveryMode, holder: holder, mode: verdict.mode, unreadable: verdict.kind == forwardModeUnreadable}, false)
+		return endDrop(report, keptRoleDrop{reason: deadLetterDeliveryMode, holder: holder, mode: verdict.mode, unreadable: verdict.kind == forwardModeUnreadable})
 	default:
 		report := keptRoleRefusalReport(cfg, role, holder, item, stored.MsgID, verdict, keptCopyUntold{})
 		return keptCopyVerdict{step: keptCopyEnd, item: item, report: report}
 	}
 }
 
-func keptDropStep(kind bus.KeptCopyKind, stale bool) keptCopyStep {
+func keptDropStep(kind bus.KeptCopyKind) keptCopyStep {
 	switch {
-	case kind == bus.KeptCopySession && !stale:
+	case kind == bus.KeptCopySession:
 		return keptCopyDeadLetter
 	case kind.IsDispatch():
 		return keptCopyExpiryNotice
 	default:
-		return keptCopyEnd
+		return keptCopyDeadLetter
 	}
 }
 
 func keptKeyConflictVerdict(cfg *listenerDeliveryHandlerConfig, role string, stored bus.StoredMessage, item contracts.Envelope, at time.Time, forwarded bool) keptCopyVerdict {
 	kind := bus.ClassifyKeptCopyFor(item, stored.Keep.For)
 	verdict := keptCopyVerdict{
-		step: keptDropStep(kind, false),
+		step: keptDropStep(kind),
 		item: item, at: at,
 		drop: keptRoleDrop{reason: deadLetterKeyConflict, forwarded: forwarded},
 	}
