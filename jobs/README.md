@@ -1,0 +1,195 @@
+# jobs: the remote checks of the textarea list keys
+
+Three checks of Dispatch's textarea list keys, each in one Job: `web`, `browser` and `compare`.
+The deployment's `legion-remote-test.sh` makes the Job and stores its outputs.
+This directory holds what the Job runs, nothing of the runner: the runner, the namespace and the project are inputs.
+
+`launch.sh` starts one check from the machine where the runner runs.
+It tests an exact pushed commit of the application (`--head`) with the scripts of an exact commit of the tools branch (`--tools`), which holds this directory and `zz-compare/`.
+
+## Inputs
+
+| Flag | Required | Meaning |
+| --- | --- | --- |
+| `--kind web\|browser\|compare` | yes | the check |
+| `--head <sha>` | yes | the pushed application commit to test, 40 hex |
+| `--base <sha>` | yes | the base commit, 40 hex: `web` compares pmdoc's writers against it |
+| `--tools <sha>` | yes | the pushed tools-branch commit, 40 hex |
+| `--runner <path>` | yes | the deployment's `legion-remote-test.sh` |
+| `--namespace <name>` | yes | the namespace the runner makes the Job in |
+| `--project <key>` | yes | the Job's project label |
+| `--out <file>` | yes | the log file the runner writes |
+| `--merge-with <sha>` | no | a commit merged into `--head` before the first step, such as the base branch's tip |
+| `--texts <regex>` | no, `compare` only | compare only the generated texts whose id matches |
+| `--shards <n>` | no, `compare` only | collect processes of the head comparison (default 4) |
+| `--cpus`, `--mem`, `--work-disk`, `--expect-secs`, `--deadline` | no | the Job's size (below) |
+| `--title <text>`, `--owner <login>` | no | passed to the runner |
+| `--dry-run` | no | the runner renders and checks the Job and makes none |
+
+`launch.sh` refuses (exit 64) a missing required input, a commit that is not 40 lower-case hex, `--texts` or `--shards` outside `compare`, and an `--expect-secs` above `--deadline`.
+
+Default sizes; each is a choice for one run, not a limit on what a check covers:
+
+| Check | CPUs | Memory | Work disk | Expected seconds | Deadline |
+| --- | --- | --- | --- | --- | --- |
+| `web` | 3 | 8Gi | 20Gi | 2400 | 7200 |
+| `browser` | 2 | 6Gi | 20Gi | 3300 | 10800 |
+| `compare` | 4 | 10Gi | 20Gi | 3600 | 21600 |
+
+## How a Job runs
+
+`launch.sh` calls the runner with `--ref <head>`, `--sh <command>`, `--artifacts /work/out`, `--browser` for `browser`, and the inputs above.
+The runner checks out `--head` at `/work/src` and runs the command there as the test user.
+`/work` itself is root's; the run writes only to the directories the runner gives the test user: `/work/src`, `/work/tmp`, `/work/cache`, `/work/out` (through `--artifacts`) and `RUNNER_TEMP` (`/work/runner-temp`, set for every step).
+The command:
+
+1. exports the inputs as `JOB_KIND`, `JOB_HEAD`, `JOB_BASE`, `JOB_TOOLS`, `JOB_MERGE_WITH`, `JOB_SHARDS` and `JOB_TEXTS`;
+2. stops unless `RUNNER_TEMP` names a directory;
+3. fetches `--tools` by its SHA from the repository the runner cloned into `$RUNNER_TEMP/tools`, and stops unless that is the exact commit;
+4. runs `python3 -u $RUNNER_TEMP/tools/jobs/<kind>.py`.
+
+`lib/job.py`, which each kind script uses, stops unless `/work/src` is `--head`.
+With `--merge-with`, it fetches both commits' history without blobs until they share an ancestor, and merges with `git merge --no-ff`.
+The merge commit's author, committer and message are fixed and its time is the later parent's committer time, so the same two commits give the same merge commit.
+The log prints `MERGED {"head", "merge_with", "commit", "tree"}`, and then, with or without a merge, `TESTED {"commit", "tree", "parents"}`: the tree every step tests.
+
+Every step prints `RUN <name>: <command>` and `EXIT <name>: <code>`, and writes its output to `logs/<name>.log`.
+The last line of the command's output is `RESULT <json>`: the kind, the exit, the tested commit, the failure if any, and the check's verdicts.
+Scratch goes to `/work/tmp` (checkouts of other commits under `/work/tmp/checkouts/`), `/work/cache`, and for `browser` `$RUNNER_TEMP/pg`.
+
+### web
+
+Each step must exit 0; the first that does not ends the run.
+
+1. `install-head`, `contracts`: `bun install --frozen-lockfile`; `bun run build:contracts` in `packages/dispatch`.
+2. `lint`, `harness-metadata` (`e2e/__tests__/zero-wait-probes.test.ts` and `row-map.test.ts`), `typecheck`.
+3. `helper-<file>`: `bun run test:web` on each of the 17 helper files under `web/src/features/conversation/`, one file a step, `textarea-list-newline-kept-task.test.ts` among them.
+4. `agent-view-<file>`: the same on the five agent-view files.
+5. `rows-driver-tests`: `scripts/e2e/lib/dispatch-browser-rows-job.test.ts` and `start-settings.test.ts`.
+6. `web-build`: Dispatch's web build of the tested tree.
+7. `proof-<file>`, `proof-copies`: the Proof editor's `task-enter`, `list-tab`, `list-tab-exit` and `empty-list-paragraph` tests, and `check:copies`.
+8. `writer-rows`, `fixture-check`: pmdoc's three named writer tests (`go test -count=1`) and `gen.ts --check`.
+9. `checkout-base`, `install-base`, `compare-writers`: a checkout of `--base`, its install, and `gen/compare-writers.ts --base <base checkout> --head /work/src`.
+
+### browser
+
+Steps 1 to 4 end the run at the first failure; steps 5 and 6 run every row.
+
+1. `install-head`, `contracts`.
+2. Four control clients, each `bun run build:web` with `textarea-list-keys.ts` changed, then restored, the build moved to `web/dist-<name>`:
+   - `nopaste`: without the two lines `"insertFromPaste",` and `"insertFromPasteAsQuotation",`;
+   - `nodrop`: without the line that keeps a drop's data (`dropping = { data, value: field.value }`);
+   - `blank`: replaced by `textarea-list-tab.ts` of `50d32843f4c13983c0836f815f4b9cf5de7b706f`;
+   - `r14`: replaced by `textarea-list-tab.ts` of `16fbb6d4e759aac7ab7208ad640914d0c5a5217a`.
+
+   Each passage must be in the file exactly once; each control commit is fetched by its SHA (`fetch-control-<name>`).
+   Then `helper-restored` (`git diff --exit-code` of the helper), `web-build` and `harness-server` (the dispatch-e2e server).
+3. `initdb`, `pg-start`: a PostgreSQL of the run's own at `127.0.0.1:5433`, its data and socket under `$RUNNER_TEMP/pg`, with `pg_textsearch` preloaded, from `/usr/lib/postgresql/18/bin`.
+4. The files of `browser-probes/` copied into `packages/dispatch/e2e/` (the run stops where one would replace a file of the checkout): `tester-r17-probe.e2e.ts`, last round's probes, and `tester-kept-task-red.e2e.ts`, the tester's five kept-task cases, both as they were written.
+5. Rows that must pass, against the tested tree's client: the 30 groups of `browser-groups.json` and `kept-task-cases` (`e2e/tester-kept-task-red.e2e.ts`).
+6. The 11 control rows of `browser-controls.json`, each against its control client (`DISPATCH_E2E_SERVER_WEB_DIST`): `expect` 0 must pass and 1 must fail.
+
+Each row (`row-<label>`) is one spec file, with the grep after `::` in its entry, run by `bunx playwright test --workers=1 --retries=0 --reporter=line` on a database of its own.
+Whether a row held is decided by `row_verdict` of `scripts/e2e/lib/dispatch-browser-rows-job.py` in the tools checkout, the application's browser-rows driver.
+A row that must pass holds on exit 0 with at least one test passed and none failed.
+A row that must fail holds on exit 1 with at least one test failed, each failed test's report naming an assertion's error, and no test interrupted or unrun.
+The run prints one `ROW <label> exit=… expect=… held=…` line per row and `BROWSER_RESULT {"failed": [groups], "wrong_controls": [rows]}`, and fails when either list is not empty.
+
+### compare
+
+Each step must answer as stated; the first that does not ends the run.
+
+1. `install-head`, `contracts`.
+2. `fixtures`: `bun $RUNNER_TEMP/tools/zz-compare/fixtures.ts /work/src` in `packages/proof-editor`, the tool's fixtures and classifier controls; exit 0.
+3. For each negative control below: `checkout-<stem>` (the control commit), `install-<stem>`, `<stem>-expected-failure` (`run-job.sh` on the control's texts with `SHARDS=1`, which must exit 1), and `<stem>-proof` (`lib/compare_proofs.py <name>`, which must find the failures the control is for).
+4. `compare`: `run-job.sh /work/src` with `SHARDS=<shards>`. Over the whole generated set it must exit 0 (`GATE: PASS`). With `--texts`, over those texts alone, it must exit 3 (`GATE: PARTIAL` with no failing case among them).
+
+| Name | Stem | Commit | Texts | The proof requires |
+| --- | --- | --- | --- | --- |
+| `negative` | `control` | `4dfd60d898e9d5ad1c4037985be1217127579091` | `^(bullet/flat\|bullet/empty-child-middle)$` | an Enter case failing in each of both texts |
+| `paths` | `control-paths` | `10a030c2fe2187d7296169074bd14dbc889ad15a` | `^[a-z]+/two-markers(-empty)?$` | `Zed` failing along paste, drop and composition |
+| `blank` | `control-blank` | `50d32843f4c13983c0836f815f4b9cf5de7b706f` | `^[a-z]+/two-markers(-empty)?$` | `" Zed"` failing along paste, drop, insert-text and composition |
+| `r14` | `control-r14` | `16fbb6d4e759aac7ab7208ad640914d0c5a5217a` | `^[a-z]+/(two-markers-child\|tester-two-markers-nested\|blank-empty-child)$` | a failing case in each of the three bullet texts |
+| `kept-task` | `control-kept-task` | `d464bd5699b536581dc8c89cd71acc308f0cc784` | `^task/(empty-line-blank-box\|empty-box-no-space(-unchecked\|-nested\|-quoted)?)$` | a failing gate, and in each of the five texts an Enter case whose new item above the kept box fails after typing along all five paths |
+
+A failing case is one whose class is `differs`, `path-differs`, `taken-differs` or `render-error`.
+The first four proofs read each case's comparison right after the key and its typed comparisons at the key's caret (`typing.target` `key-caret`).
+The kept-task proof reads the typed comparisons in the new item (`typing.target` `new-item`) and needs `GATE: FAIL` in `compare-go/summary.txt`, so a run that stopped before its comparison does not count as the control's failure.
+It prints one `KEPT_TASK_OFFENDING {"textId", "cases": [{"id", "scope", "failing_paths", "emitted_paths"}]}` line per text, and writes each failing case, as the tool wrote it, to `compare/kept-task/kept-task-offending.jsonl`.
+
+## Outputs
+
+- `--out`: the runner's copy of the Job's log, with every line above, ending `LEGION_REMOTE_TEST_EXIT=<code>`.
+- The runner stores `/work/out` as the run's `artifacts.tar.gz`; its log names the object and its sha256. It holds:
+  - `results.json`: the inputs, the tested commit, tree and parents, each step's name, command, directory, log, exit, expected exit where that is not 0, and seconds, `failure` where the run failed, and the check's own records: `rows`, `entries` (each client's entry bundle) and `probes` (each probe's sha256) for `browser`, `controls` and `comparison` for `compare`;
+  - `logs/<step>.log`, and `logs/postgres.log` for `browser`;
+  - `web/contracts-dist/`, `web/web-dist/` for `web`;
+  - `browser/test-results/<row>/` for `browser`: Playwright's output, traces of failed tests among it;
+  - `compare/<control>/` and `compare/head/` for `compare`: everything `run-job.sh` wrote, `compare-go/results.jsonl` and `summary.txt` among it;
+  - the runner's own files, such as `usage.tsv`.
+
+## Exit statuses
+
+`launch.sh` exits with the runner's exit, which is the Job command's once the Job ran:
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | every step answered as stated: each check passed and each control failed where it must |
+| 1 | a step failed, a control answered otherwise, or a row did not hold; `results.json`'s `failure` and the `FAILED:` line say which |
+| 2 | the kind script refused an input, `RUNNER_TEMP` among them (`JOB_INPUT_REFUSED`) |
+| 64 | `launch.sh` or the runner refused its inputs |
+| 65 | the runner found no such commit on GitHub |
+| 70 | the runner read no exit line: a setup failure, an OOM kill, the deadline or an eviction |
+| 90 | `RUNNER_TEMP` names no directory, or the tools commit could not be fetched or checked out (`JOB_STAGE_FAILED tools-fetch`) |
+| 91 | `$RUNNER_TEMP/tools` is not the tools commit (`JOB_STAGE_FAILED tools-commit`) |
+| 92 | `/work/src` is not `--head` |
+| 93 | the merge of `--merge-with` failed |
+
+## Commands
+
+Push the application commit and the tools commit first: the Job fetches both from GitHub.
+`<runner>`, `<namespace>` and `<project>` are the deployment's.
+
+While iterating, compare one small family, here the five kept-task texts, with one collect process:
+
+```sh
+bash jobs/launch.sh --kind compare --head <head> --base <base> --tools <tools> \
+  --runner <runner> --namespace <namespace> --project <project> --out <log> \
+  --texts '^task/(empty-line-blank-box|empty-box-no-space(-unchecked|-nested|-quoted)?)$' --shards 1
+```
+
+The fixtures and the five negative controls run in this run too; only the head comparison is narrowed.
+
+Before the work is complete, run each check once over everything, the browser check on the head merged with the base branch's tip:
+
+```sh
+bash jobs/launch.sh --kind web --head <head> --base <base> --tools <tools> \
+  --runner <runner> --namespace <namespace> --project <project> --out <web log>
+bash jobs/launch.sh --kind browser --head <head> --base <base> --merge-with <base> --tools <tools> \
+  --runner <runner> --namespace <namespace> --project <project> --out <browser log>
+bash jobs/launch.sh --kind compare --head <head> --base <base> --tools <tools> \
+  --runner <runner> --namespace <namespace> --project <project> --out <compare log>
+```
+
+Read each run's exit from `launch.sh` itself, not through a pipe, and its verdict from the `RESULT` line and `results.json`.
+
+## Against the previous round's scripts
+
+The previous round ran each check as a Python payload with a source archive staged in a bucket.
+These scripts keep its steps and controls, fetch every commit by SHA from GitHub, and leave the outputs to the runner's `--artifacts`.
+
+| Previous step | Here |
+| --- | --- |
+| source archive, `checkout-head`, the head check | the runner's checkout of `--head`; `lib/job.py` checks it and merges `--merge-with` |
+| `install-head`, `contracts` (every kind) | the same, in each kind |
+| web: `lint`, `harness-metadata`, `typecheck`, `helper-*` (16 files), `agent-view-*`, `rows-driver-tests`, `proof-*`, `proof-copies`, `writer-rows`, `fixture-check`, `checkout-base`, `install-base`, `compare-writers` | the same; `helper-textarea-list-newline-kept-task` added |
+| web: `web-build-nopaste`, `-nodrop`, `-blank`, `-r14`, `helper-restored` (clients for the browser check) | moved to the browser check, which builds its own control clients |
+| web: `web-build` | the same |
+| browser: the web job's client archive, `harness-server` | `web-build-<control>`, `helper-restored`, `web-build`, `harness-server` |
+| browser: `initdb`, `pg-start` | the same |
+| browser: the probe file written from the payload | `browser-probes/tester-r17-probe.e2e.ts`, byte for byte |
+| browser: the 30 groups, judged by exit 0 | the same 30 (`browser-groups.json`), judged by `row_verdict`; `kept-task-cases` added |
+| browser: the 11 control rows, judged by exit 0 or not | the same 11 (`browser-controls.json`), judged by `row_verdict` |
+| compare: `checkout-control*`, `install-control*`, `control*-expected-failure`, `control*-proof` for 4dfd60d8, 10a030c2, 50d32843 and 16fbb6d4 | the same steps, texts and proofs (`lib/compare_proofs.py`), the typed comparisons read at the key's caret |
+| — | compare: `fixtures`, and the kept-task control at d464bd56 |
+| compare: `compare` with `SHARDS=4` | `compare` with `SHARDS=<shards>` (default 4), over the whole set or `--texts` |
