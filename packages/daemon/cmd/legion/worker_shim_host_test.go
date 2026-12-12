@@ -837,7 +837,7 @@ func TestTheRealSwitchRoundTripsEachOpWithTheHost(t *testing.T) {
 
 	t.Run("workspace", func(t *testing.T) {
 		t.Parallel()
-		rig := newPaneWorkspaceRig(t, under, account, sudo, legion, paneEnviron)
+		rig := newPaneWorkspaceRig(t, under, account, sudo, legion, paneEnviron, false)
 
 		t.Run("a provision takes the daemon's store lock, checkout place and token", func(t *testing.T) {
 			store, places := &countingLock{}, &countingPlaces{}
@@ -977,6 +977,80 @@ func TestTheRealSwitchRoundTripsEachOpWithTheHost(t *testing.T) {
 				t.Errorf("the removal took the store lock %d times and holds it %d times over at the end", store.taken(), store.held())
 			}
 		})
+	})
+
+	t.Run("workspace at the configured git origin", func(t *testing.T) {
+		t.Parallel()
+		rig := newPaneWorkspaceRig(t, paneDir(t, under, "origin", 0o755), account, sudo, legion, paneEnviron, true)
+		if sudo != "" {
+			if read := asThePaneUser(t, t.Context(), rig.host, "test", "-r", rig.origin.CAFile); read.Exit == 0 {
+				t.Fatal("the pane user can read the operator's original CA file")
+			}
+		}
+		ca := rig.ca
+		rig.ca = ""
+		if _, err := rig.provision(t, daemon.PaneAnswers{Store: &countingLock{}, Token: rig.mint}); err == nil {
+			t.Fatal("a provision without the origin's CA trusted its certificate")
+		}
+		rig.ca = ca
+		if _, err := rig.provision(t, daemon.PaneAnswers{Store: &countingLock{}, Token: rig.mint}); err != nil {
+			t.Fatalf("provision from the configured origin with its CA: %v", err)
+		}
+		if body, err := os.ReadFile(filepath.Join(rig.located.Dir, "tracked.txt")); err != nil || string(body) != "tracked\n" {
+			t.Fatalf("the origin's workspace holds tracked.txt = %q, %v", body, err)
+		}
+		read := asThePaneUser(t, t.Context(), rig.host, rig.tools["git"], "--git-dir="+filepath.Join(rig.located.Clone, ".git"), "config", "remote.origin.url")
+		if want := rig.origin.URL(rig.located.Repo); read.Exit != 0 || strings.TrimSpace(read.Stdout) != want {
+			t.Fatalf("the clone's origin is %q, exit %d: %s%s; want %s", read.Stdout, read.Exit, read.Error, read.Stderr, want)
+		}
+		trusted := asThePaneUser(t, t.Context(), rig.host, rig.tools["git"], "--git-dir="+filepath.Join(rig.located.Clone, ".git"), "config", "--get-urlmatch", "http.sslCAInfo", rig.origin.URL(rig.located.Repo))
+		if want := filepath.Join(rig.located.Clone, ".git", "legion-origin-ca.pem"); trusted.Exit != 0 || strings.TrimSpace(trusted.Stdout) != want {
+			t.Fatalf("the clone trusts %q for its origin, exit %d: %s%s; want its kept CA copy %s", trusted.Stdout, trusted.Exit, trusted.Error, trusted.Stderr, want)
+		}
+		// Advance only the remote. The shared clone cannot satisfy this review without a fetch.
+		git := fixturegit.Isolated(t, t.TempDir()).With(
+			"GIT_AUTHOR_NAME=Legion test", "GIT_AUTHOR_EMAIL=legion-test@example.invalid",
+			"GIT_COMMITTER_NAME=Legion test", "GIT_COMMITTER_EMAIL=legion-test@example.invalid")
+		newHead := git.Run(filepath.Dir(rig.remote), "git", "--git-dir="+rig.remote, "commit-tree", rig.head+"^{tree}", "-p", rig.head, "-m", "the review's head")
+		git.Run(filepath.Dir(rig.remote), "git", "--git-dir="+rig.remote, "update-ref", "refs/heads/main", newHead)
+		prepare := func(bundle string) error {
+			_, err := daemon.PaneAct(t.Context(), rig.host, paneuser.OpWorkspace, paneuser.WorkspaceRequest{
+				Act: paneuser.ActPrepareReview, Tools: map[string]string{"git": rig.tools["git"]},
+				CredentialDir: paneuser.CredentialsDir(rig.stateDir), Workspace: rig.at(),
+				Base: rig.head, Head: newHead, OriginURL: rig.origin.URL(rig.located.Repo),
+				GitBase: rig.origin.Base, GitCA: bundle,
+			}, daemon.PaneAnswers{Store: &countingLock{}, Token: rig.mint})
+			return err
+		}
+		if err := prepare(""); err == nil {
+			t.Fatal("a review fetch without the origin's CA trusted its certificate or found the remote-only commit locally")
+		}
+		if err := prepare(ca); err != nil {
+			t.Fatalf("fetch the missing review commit from the configured origin with its CA: %v", err)
+		}
+		found := asThePaneUser(t, t.Context(), rig.host, rig.tools["git"], "--git-dir="+filepath.Join(rig.located.Clone, ".git"), "cat-file", "-e", newHead+"^{commit}")
+		if found.Exit != 0 {
+			t.Fatalf("the review fetch left its head absent from the shared store: %s%s", found.Error, found.Stderr)
+		}
+		if info, err := os.Stat(rig.origin.CAFile); err != nil || info.Mode().Perm() != 0o600 {
+			t.Errorf("the operator's original CA file has info %v, %v; want its private mode unchanged", info, err)
+		}
+		entries, err := os.ReadDir(paneuser.CredentialsDir(rig.stateDir))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, entry := range entries {
+			if strings.HasPrefix(entry.Name(), "git-origin-ca-") {
+				t.Errorf("the act left its CA copy %s", entry.Name())
+			}
+		}
+		recorded, err := os.ReadFile(rig.record)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(recorded), rig.token) || strings.Contains(string(recorded), "the token was in") {
+			t.Errorf("a configured-origin git received the token in argv or environment: %s", recorded)
+		}
 	})
 
 	t.Run("gate", func(t *testing.T) {
@@ -1446,9 +1520,10 @@ func (p *countingPlaces) held() int {
 }
 
 // paneWorkspaceRig is what the workspace rows provision from and into: a GitHub stand-in that a
-// real git reaches as https://github.com/acme/widgets (fixturegit.GitHubStandIn), a state
-// directory the helper writes its clone and its workspace into as the pane user, the real jj and a
-// git that records what it was given before it runs, and a switch whose helpers reach all three.
+// real git reaches as https://github.com/acme/widgets (fixturegit.GitHubStandIn), or a configured
+// TLS git origin (fixturegit.GitHost), a state directory the helper writes its clone and its
+// workspace into as the pane user, the real jj and a git that records what it was given before it
+// runs, and a switch whose helpers reach all three.
 type paneWorkspaceRig struct {
 	host     paneuser.Switch
 	stateDir string
@@ -1457,6 +1532,11 @@ type paneWorkspaceRig struct {
 	// head is the one commit the stand-in's repository holds, on main, which a provision brings
 	// into the shared clone.
 	head string
+	// remote is the bare repository served at either address. origin and ca are the configured
+	// origin and its bundle's bytes, both zero for the GitHub stand-in.
+	remote string
+	origin workspace.GitOrigin
+	ca     string
 	// record is the file the recording git writes its argv and the names of its environment to,
 	// and token the one the stand-in accepts, which the daemon mints and no argv or environment
 	// may hold.
@@ -1479,8 +1559,10 @@ const recordsThenRunsGit = "#!/bin/sh\n" +
 	"env | grep -qF -- @minted@ && echo 'the token was in this process environment' >>@record@\n" +
 	"exec @git@ \"$@\"\n"
 
-// newPaneWorkspaceRig stands up one row's GitHub, its state directory and its switch.
-func newPaneWorkspaceRig(t *testing.T, under string, account paneuser.Account, sudo, legion string, environ []string) *paneWorkspaceRig {
+// newPaneWorkspaceRig stands up one row's GitHub or configured TLS git origin, its state
+// directory and its switch. A configured origin's certificate is trusted only through the
+// request's bundle, never through GIT_SSL_CAINFO in the helper's environment.
+func newPaneWorkspaceRig(t *testing.T, under string, account paneuser.Account, sudo, legion string, environ []string, atOrigin bool) *paneWorkspaceRig {
 	t.Helper()
 	row := paneDir(t, under, "workspace", 0o777)
 	rig := &paneWorkspaceRig{
@@ -1490,8 +1572,34 @@ func newPaneWorkspaceRig(t *testing.T, under string, account paneuser.Account, s
 	}
 	home := paneDir(t, row, "home", 0o777)
 	seeded, head := seedGitHubRepository(t, paneDir(t, row, "github", 0o700))
-	rig.head = head
-	github := fixturegit.NewGitHubStandIn(t, seeded, false, rig.token)
+	rig.head, rig.remote = head, seeded
+	var reach []string
+	if atOrigin {
+		origin := fixturegit.ServeGitHost(t, theProgramOf(t, fixturegit.CompiledGit(t)), "git.example.test")
+		repository := filepath.Join(origin.Root, "mirror", "acme", "widgets")
+		if err := os.MkdirAll(filepath.Dir(repository), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(seeded, repository); err != nil {
+			t.Fatal(err)
+		}
+		rig.origin.Base = origin.URL("mirror")
+		for _, pair := range origin.Env {
+			if ca, found := strings.CutPrefix(pair, "GIT_SSL_CAINFO="); found {
+				rig.origin.CAFile = ca
+				body, err := os.ReadFile(ca)
+				if err != nil {
+					t.Fatal(err)
+				}
+				rig.ca = string(body)
+			} else {
+				reach = append(reach, pair)
+			}
+		}
+	} else {
+		github := fixturegit.NewGitHubStandIn(t, seeded, false, rig.token)
+		reach = certificateEveryUserReads(t, github.Env, paneDir(t, row, "certificate", 0o755))
+	}
 
 	// The git every provisioning command runs is the recording one, by its absolute path, as the
 	// daemon hands the helper the git it resolved at boot; the real git it runs is the one this
@@ -1512,7 +1620,7 @@ func newPaneWorkspaceRig(t *testing.T, under string, account paneuser.Account, s
 			"JJ_USER=Legion test", "JJ_EMAIL=legion-test@example.invalid",
 			"GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_CONFIG_NOSYSTEM=1",
 		},
-		certificateEveryUserReads(t, github.Env, paneDir(t, row, "certificate", 0o755)),
+		reach,
 	)...)
 
 	// The directories of the layout are the boot's and the daemon's, as they are on a daemon's
@@ -1584,6 +1692,7 @@ func (r *paneWorkspaceRig) provision(t *testing.T, answers daemon.PaneAnswers) (
 		Repo: r.located.Repo.String(), Issue: "WIDGETS-42", DefaultBranch: "main",
 		CredentialHelper: workspace.GitHubCredentialHelper,
 		CredentialDir:    paneuser.CredentialsDir(r.stateDir),
+		GitBase:          r.origin.Base, GitCA: r.ca,
 	}, answers)
 }
 

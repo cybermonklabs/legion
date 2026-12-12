@@ -266,3 +266,67 @@ func TestEveryWorkspaceActUnderAPaneUserRunsThroughTheSwitch(t *testing.T) {
 		}
 	})
 }
+
+// recordingWorkspaceSwitch records each workspace request the daemon would send to the pane
+// user's helper, then ends the act before anything runs.
+type recordingWorkspaceSwitch struct {
+	mu    sync.Mutex
+	asked []paneuser.WorkspaceRequest
+}
+
+func (s *recordingWorkspaceSwitch) Host(_ context.Context, _ string, request any, _ func(line []byte) error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.asked = append(s.asked, request.(paneuser.WorkspaceRequest))
+	return context.Canceled
+}
+
+func (s *recordingWorkspaceSwitch) requests() []paneuser.WorkspaceRequest {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.asked)
+}
+
+// Under a pane user the daemon reads the configured origin's CA bundle with boot's bounds and
+// checks, then sends its bytes on the helper's input. The operator's file path never reaches the
+// helper, and a review with no fetch URL sends neither origin field.
+func TestPaneUserActsSendTheConfiguredOriginsBundleNotItsPath(t *testing.T) {
+	t.Parallel()
+	rig := newPaneUserRig(t)
+	host := &recordingWorkspaceSwitch{}
+	acts := newPaneActs(paneUserOf(t, rigPaneUser, host), rig.tools, "")
+	bundle := originCertificate(t)
+	caFile := filepath.Join(t.TempDir(), "operator-ca.pem")
+	if err := os.WriteFile(caFile, bundle, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	origin := workspace.GitOrigin{Base: "https://git.example.test/mirror", CAFile: caFile}
+	request := workspace.Request{StateDir: rig.stateDir, Repo: acmeWidgets, Issue: "DEMO-1", DefaultBranch: "main", Origin: origin}
+	_, _ = acts.Provision(t.Context(), request, nil, paneuser.Lines{})
+	_ = acts.PrepareReview(t.Context(), rig.stateDir, rig.review(), reviewOrigin{URL: origin.URL(acmeWidgets), Git: origin}, paneuser.Lines{})
+	_ = acts.PrepareReview(t.Context(), rig.stateDir, rig.review(), reviewOrigin{Git: origin}, paneuser.Lines{})
+	asked := host.requests()
+	if len(asked) != 3 {
+		t.Fatalf("the switch took %d workspace requests, want a provision and two review preparations", len(asked))
+	}
+	for _, request := range asked[:2] {
+		if request.GitBase != origin.Base || request.GitCA != string(bundle) || strings.Contains(request.GitCA, caFile) {
+			t.Errorf("the %s request names base %q and CA %q, want %q and the bundle's bytes rather than %s", request.Act, request.GitBase, request.GitCA, origin.Base, caFile)
+		}
+	}
+	if asked[2].GitBase != "" || asked[2].GitCA != "" {
+		t.Errorf("a review with no fetch URL sent base %q and CA %q, want neither", asked[2].GitBase, asked[2].GitCA)
+	}
+
+	refused := filepath.Join(t.TempDir(), "not-a-bundle.pem")
+	if err := os.WriteFile(refused, []byte("not a certificate"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	request.Origin.CAFile = refused
+	if _, err := acts.Provision(t.Context(), request, nil, paneuser.Lines{}); err == nil || !strings.Contains(err.Error(), "git_ca_file "+refused) {
+		t.Fatalf("a provision with a bundle boot refuses = %v, want the git_ca_file refusal", err)
+	}
+	if got := len(host.requests()); got != 3 {
+		t.Fatalf("the refused bundle still sent a request: the switch took %d", got)
+	}
+}

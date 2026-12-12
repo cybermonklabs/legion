@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -12,10 +13,12 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/programfile"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 
@@ -286,8 +289,19 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 	if err != nil {
 		return 0, fmt.Errorf("snapshot controller role prompts: %w", err)
 	}
-	controllerPrompts, err := composer.ControllerPromptPaths(false)
+	// The repository role file is read as the daemon read it (prompts.ParseRepositoryRole): its
+	// mode decides which of Legion's controller text the controller keeps, and its text comes after
+	// that. Its repository's skills go where the controller's Oh My Pi finds a repository's skills
+	// (writeRepositorySkills).
+	repositoryRole, err := prompts.ParseRepositoryRole(answer.RepositoryRole)
 	if err != nil {
+		return 0, fmt.Errorf("read the controller's repository role file the daemon answered: %w", err)
+	}
+	controllerPrompts, err := daemon.ControllerPromptPaths(composer, false, repositoryRole.Mode)
+	if err != nil {
+		return 0, err
+	}
+	if err := writeRepositorySkills(controllerDir, answer.RepositorySkills); err != nil {
 		return 0, err
 	}
 	executable, err := os.Executable()
@@ -306,8 +320,7 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 		}
 	}
 	// The design-gate steps the daemon gates, then the owner accounts the controller's GitHub App
-	// is installed on, is the controller's addressing, the line its take comment reads before it
-	// promises anyone a design approval (skill://legion-controller). The owners are the ones the
+	// is installed on, is the controller's addressing. The owners are the ones the
 	// daemon has just answered with the controller's gh bundle (controllerStartGitHubCredential,
 	// controllerReach): the accounts it read the review App installed on, less any whose
 	// directory the bundle does not hold, and none where the daemon has no GitHub App to act as.
@@ -318,19 +331,15 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 	// holds its directories (daemon.RepositoriesClause). It is the sentence
 	// a daemon that launches its own controller writes from its own read of the installations
 	// (daemon.RepositoriesSentence), so the one controller prompt quotes one sentence.
-	// The project's watched workflows follow, when it names any, in the line the daemon tells its
-	// own controller (daemon.WatchedWorkflowsFragment), from the secret's answer: the system prompt
-	// is what a turn an Envoy card starts still reads after a compaction. The list this process
-	// starts with is the one its prompt names; a list changed since reaches the controller at its
-	// next start.
+	// The repository role file the daemon answered (api.ControllerSecretResponse.RepositoryRole)
+	// selects the controller composition by its mode, as it does for a daemon launch.
+	// An answer without it, including an older daemon's, adds none.
 	// The start message travels as LEGION_CONTROLLER_START_MESSAGE (controllerEnvironment) and the
 	// command line ends with the word daemon.ControllerStartCommand, whose doc says why.
 	addressing := daemon.DesignGateFragment(answer.DesignGateSteps) + " " + daemon.RepositoriesSentence(reach)
-	if len(answer.WatchedWorkflows) > 0 {
-		addressing += " " + daemon.WatchedWorkflowsFragment(answer.WatchedWorkflows)
-	}
 	prompt, err := runtime.ComposePrompt(runtime.PromptParts{
 		RolePromptPaths:            controllerPrompts,
+		RepositoryRole:             repositoryRole.Text,
 		Addressing:                 addressing,
 		DeploymentInstructionsPath: instructionsFile,
 	})
@@ -379,7 +388,8 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 // environment: the controller marker and role, the daemon, project and state directory, the Envoy,
 // GitHub and Dispatch settings every pane carries, PI_SHELL_PREFIX, which keeps this state
 // directory's bin (the legion launcher, the gh wrapper and, where Install writes one, the git
-// wrapper) first in the agent's bash tool as on every pane, and
+// wrapper) first in the agent's bash tool as on every pane,
+// LEGION_ROLE_PROFILE=rebuilt, the launch metadata every launch carries, and
 // LEGION_CONTROLLER_START_MESSAGE, which the pi-legion extension's daemon.ControllerStartCommand,
 // the word on Oh My Pi's command line, sends as the session's first turn
 // (daemon.ControllerStartMessage). LEGION_GH_OWNERS_DIR names
@@ -406,6 +416,7 @@ func controllerEnvironment(cfg config.ControllerConfig, stateDir, secretFile, gh
 	env := [][2]string{
 		{"LEGION_CONTROLLER", "1"},
 		{"LEGION_ROLE", "controller"},
+		{runtime.RoleProfileVariable, runtime.RebuiltRoleProfile},
 		{"LEGION_DAEMON_URL", cfg.DaemonURL},
 		{"LEGION_PROJECT", cfg.Project},
 		{"LEGION_STATE_DIR", stateDir},
@@ -562,9 +573,45 @@ func removeDirs(created []string) {
 	}
 }
 
+// writeRepositorySkills writes files, the skills of the controller's project's default repository
+// the daemon answered (api.ControllerSecretResponse.RepositorySkills), into dir, the controller's
+// working directory, at the paths they have in that repository, a file git holds executable 0700
+// and any other 0600, once it has removed what an earlier start wrote under those two directories
+// (api.RepositorySkillDirs). So the controller's Oh My Pi, which works no checkout, finds in its
+// own directory exactly the skills the repository holds, where it finds a checkout's, each with
+// the reference files beside its SKILL.md. A path under neither directory, or one that is not in
+// its clean form, is refused, naming it.
+func writeRepositorySkills(dir string, files []api.RepositorySkillFile) error {
+	for _, skills := range api.RepositorySkillDirs {
+		if err := os.RemoveAll(filepath.Join(dir, filepath.FromSlash(skills))); err != nil {
+			return fmt.Errorf("remove the skills an earlier controller start wrote under %s: %w", skills, err)
+		}
+	}
+	for _, file := range files {
+		under := slices.ContainsFunc(api.RepositorySkillDirs[:], func(skills string) bool { return strings.HasPrefix(file.Path, skills+"/") })
+		if !under || path.Clean(file.Path) != file.Path {
+			return fmt.Errorf("the daemon answered a repository skill file at %q, which is no clean path under %s", file.Path, strings.Join(api.RepositorySkillDirs[:], " or "))
+		}
+		target := filepath.Join(dir, filepath.FromSlash(file.Path))
+		if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+			return fmt.Errorf("create the directory of the repository skill file %s: %w", file.Path, err)
+		}
+		mode := os.FileMode(0o600)
+		if file.Executable {
+			mode = 0o700
+		}
+		if err := programfile.Write(target, os.O_TRUNC, mode, bytes.NewReader(file.Content)); err != nil {
+			return fmt.Errorf("write the repository skill file %s: %w", file.Path, err)
+		}
+	}
+	return nil
+}
+
 // fetchControllerSecret is `POST /legion/v1/controller/secret` with the operator token as a
 // bearer and the plugin's daemon API contract in the body, answering the capability, the
-// design-gate steps the deployment gates and the project's watched workflows. A failed request
+// design-gate steps the deployment gates and, where there are any, the controller's repository
+// role file (`repositoryRole`) and its repository's skills
+// (`repositorySkills`), each absent for none. A failed request
 // names the daemon URL and never tries another address; a refusal quotes the daemon's `error`,
 // except a daemon from before contract 12, which refuses the contract field itself as unknown, so
 // the refusal names the side to upgrade instead.
@@ -573,10 +620,7 @@ func removeDirs(created []string) {
 // before contract 55, and one that names a step this release does not know is a daemon beyond
 // it: both are refused rather than guessed at, since the controller would otherwise promise, or
 // withhold, a design approval on an assumption. The empty list is not that case — it is a
-// deployment that gates no step, which the daemon answers as `[]`. An answer that names no
-// workflow list at all (`watchedWorkflows` absent or null) is a daemon from before the
-// watched-workflows entry, and is refused the same way rather than read as a project that watches
-// none, since the controller would then hear nothing the project names; `[]` is that project.
+// deployment that gates no step, which the daemon answers as `[]`.
 func fetchControllerSecret(ctx context.Context, daemonURL, operatorToken string, contract int) (api.ControllerSecretResponse, error) {
 	const route = "/legion/v1/controller/secret"
 	status, body, err := operator{base: daemonURL, bearer: operatorToken}.do(ctx, http.MethodPost, route, api.ControllerSecretRequest{PluginContract: contract})
@@ -609,9 +653,6 @@ func fetchControllerSecret(ctx context.Context, daemonURL, operatorToken string,
 		if !step.Valid() {
 			return api.ControllerSecretResponse{}, fmt.Errorf("%s%s answered design gate step %q, not %s; upgrade the daemon to this legion's release", daemonURL, route, step, record.StepWords())
 		}
-	}
-	if answer.WatchedWorkflows == nil {
-		return api.ControllerSecretResponse{}, fmt.Errorf("%s%s answered no watched workflows (watchedWorkflows); upgrade the daemon to this legion's release", daemonURL, route)
 	}
 	return answer, nil
 }

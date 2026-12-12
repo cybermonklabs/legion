@@ -54,9 +54,10 @@ printf 'username=x-access-token\npassword=%s\n' "$(cat "$LEGION_PROVISIONING_TOK
 `
 
 // remote is how a clone or fetch reaches the repository: its environment, one-shot credential
-// directory and token, ordinary tmux branches, optional Kubernetes issue-pod fill state, and the
+// directory and token, ordinary tmux branches, optional Kubernetes issue-pod fill state, the
 // provision's step clock (Request.Steps), which Provision hands it once it opened the source and
-// the issue pod's fill begins each of its steps on.
+// the issue pod's fill begins each of its steps on, and the origin it reaches (Request.Origin),
+// whose CA pair env carries where the origin names a bundle (GitOrigin.trust).
 type remote struct {
 	env       []string
 	dir       string
@@ -64,6 +65,7 @@ type remote struct {
 	branches  []string
 	issue     *issuePod
 	stepClock Steps
+	origin    GitOrigin
 }
 
 // steps is the provision's step clock, and one that times nothing where this remote carries
@@ -509,7 +511,7 @@ func fetchIssuePod(ctx context.Context, run Runner, cloneDir string, source remo
 	issue := source.issue
 	source.steps().Begin("github-delta")
 	gitDir := filepath.Join(cloneDir, ".git")
-	request := FetchRequest{Repo: issue.repository, Log: issue.log, Clock: issue.clock, Bound: issue.bound}
+	request := FetchRequest{Repo: issue.repository, Origin: source.origin, Log: issue.log, Clock: issue.clock, Bound: issue.bound}
 	held := newFetchCredential(source, issue.token)
 	deadline := issue.clock.Now().Add(request.bound())
 	defaults, err := issuePodDefaults(ctx, run, request, gitDir, issue.defaultRef, held, deadline)
@@ -525,7 +527,7 @@ func fetchIssuePod(ctx context.Context, run Runner, cloneDir string, source remo
 	for _, branch := range defaults[1:] {
 		fetchRefs = append(fetchRefs, "+refs/heads/"+branch+":refs/remotes/origin/"+branch)
 	}
-	if err := configureIssueOrigin(ctx, run, cloneDir, issue.repository, configured); err != nil {
+	if err := configureIssueOrigin(ctx, run, cloneDir, source.origin.URL(issue.repository), configured); err != nil {
 		return 0, 0, nil, err
 	}
 	before, err := objectsSize(gitDir)
@@ -536,7 +538,7 @@ func fetchIssuePod(ctx context.Context, run Runner, cloneDir string, source remo
 	if err != nil {
 		return 0, 0, nil, err
 	}
-	argv := slices.Concat(isolatedGit, []string{"--git-dir=" + gitDir, "fetch", "--no-tags", "--prune", "--quiet", GitHubURL(issue.repository)}, fetchRefs)
+	argv := slices.Concat(isolatedGit, []string{"--git-dir=" + gitDir, "fetch", "--no-tags", "--prune", "--quiet", source.origin.URL(issue.repository)}, fetchRefs)
 	if _, err := transferWithRetries(ctx, run, request, gitHubTransfer{verb: "fetch", argv: argv, dir: cloneDir}, held, deadline); err != nil {
 		return 0, 0, nil, err
 	}
@@ -621,10 +623,12 @@ func issuePodRefspecs(defaultBranch, bookmark string) []string {
 	return refspecs
 }
 
-func configureIssueOrigin(ctx context.Context, run Runner, cloneDir string, repository ghrepo.Repository, refspecs []string) error {
+// configureIssueOrigin sets the issue pod clone's origin remote: url, the repository at the
+// selected origin (GitOrigin.URL), and the persistent narrow refspecs, with no tags.
+func configureIssueOrigin(ctx context.Context, run Runner, cloneDir, url string, refspecs []string) error {
 	gitDir := filepath.Join(cloneDir, ".git")
 	commands := [][]string{
-		{"git", "--git-dir=" + gitDir, "config", "--replace-all", "remote.origin.url", GitHubURL(repository)},
+		{"git", "--git-dir=" + gitDir, "config", "--replace-all", "remote.origin.url", url},
 		{"git", "--git-dir=" + gitDir, "config", "--replace-all", "remote.origin.fetch", refspecs[0]},
 		{"git", "--git-dir=" + gitDir, "config", "--replace-all", "remote.origin.tagOpt", "--no-tags"},
 	}

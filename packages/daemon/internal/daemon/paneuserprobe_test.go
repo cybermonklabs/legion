@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
@@ -271,6 +272,31 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 	if err := os.WriteFile(serviceFile, []byte("[legion]\nhost=db.internal.example\npassfile="+servicePass+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	google := write("google.json")
+	googleHome := filepath.Join(dir, "google-home")
+	googleDefault := filepath.Join(googleHome, ".config", "gcloud", "application_default_credentials.json")
+	if err := os.MkdirAll(filepath.Dir(googleDefault), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(googleDefault, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	alerts := config.Config{DispatchURL: "https://dispatch.example.test"}
+	const alertTopic = "projects/scratch-project/topics/alerts"
+	googleSubject := write("google-subject-token")
+	external := fmt.Sprintf(`{"type":"external_account","audience":"//iam.googleapis.com/projects/123/locations/global/workloadIdentityPools/test/providers/test","subject_token_type":"urn:ietf:params:oauth:token-type:jwt","token_url":"https://sts.googleapis.com/v1/token","credential_source":{"file":%q}}`, googleSubject)
+	adc := func(name, body string) string {
+		t.Helper()
+		path := write(name)
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	externalADC := adc("external.json", external)
+	impersonatedADC := adc("impersonated.json", `{"type":"impersonated_service_account","service_account_impersonation_url":"https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/test@example.invalid:generateAccessToken","source_credentials":`+external+`}`)
+	unusedSourceADC := adc("authorized-user.json", fmt.Sprintf(`{"type":"authorized_user","credential_source":{"file":%q},"source_credentials":%s}`, googleSubject, external))
+	awsADC := adc("aws.json", strings.Replace(external, `"credential_source":{`, `"credential_source":{"environment_id":"aws1",`, 1))
 	dsn := func(query string) string { return "postgres://legion@db.internal.example:5432/legion?" + query }
 
 	// The three configuration files of the rows that read one: the database URL in the file, an
@@ -441,6 +467,38 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 			says: []string{"NATS_DAEMON_SERVICE_TOKEN_FILE", serviceTokenVariable}},
 		{name: "the operator bearer", cfg: config.Config{OperatorTokenFile: operator}, readable: []string{operator},
 			says: []string{"operator_token_file", operator}},
+		{name: "the Google credentials file the alert route selects",
+			cfg: alerts, environ: map[string]string{alertline.TopicVariable: alertTopic, "GOOGLE_APPLICATION_CREDENTIALS": google, "HOME": googleHome},
+			readable: []string{google}, says: []string{"GOOGLE_APPLICATION_CREDENTIALS", google}},
+		{name: "the well-known Google credentials file the alert route selects",
+			cfg: alerts, environ: map[string]string{alertline.TopicVariable: alertTopic, "HOME": googleHome},
+			readable: []string{googleDefault}, says: []string{"the daemon user's Google application default credentials", googleDefault}},
+		{name: "a Google credentials variable leaves the readable default unused",
+			cfg: alerts, environ: map[string]string{alertline.TopicVariable: alertTopic, "GOOGLE_APPLICATION_CREDENTIALS": google, "HOME": googleHome},
+			readable: []string{googleDefault}},
+		{name: "with no alert topic a readable Google credentials file is unused",
+			cfg: alerts, environ: map[string]string{"GOOGLE_APPLICATION_CREDENTIALS": google, "HOME": googleHome},
+			readable: []string{google, googleDefault}},
+		{name: "with no workflow a readable Google credentials file is unused",
+			environ:  map[string]string{alertline.TopicVariable: alertTopic, "GOOGLE_APPLICATION_CREDENTIALS": google, "HOME": googleHome},
+			readable: []string{google, googleDefault}},
+		{name: "metadata authentication selects no credential file",
+			cfg: alerts, environ: map[string]string{alertline.TopicVariable: alertTopic, "HOME": filepath.Join(dir, "no-google-home")}},
+		{name: "the selected external-account subject-token file is readable",
+			cfg: alerts, environ: map[string]string{alertline.TopicVariable: alertTopic, "GOOGLE_APPLICATION_CREDENTIALS": externalADC},
+			readable: []string{googleSubject}, says: []string{"the Google external account's credential_source.file", googleSubject}},
+		{name: "the impersonated account's selected external subject-token file is readable",
+			cfg: alerts, environ: map[string]string{alertline.TopicVariable: alertTopic, "GOOGLE_APPLICATION_CREDENTIALS": impersonatedADC},
+			readable: []string{googleSubject}, says: []string{"the Google external account's credential_source.file", googleSubject}},
+		{name: "an authorized user leaves a readable unrelated source file unused",
+			cfg: alerts, environ: map[string]string{alertline.TopicVariable: alertTopic, "GOOGLE_APPLICATION_CREDENTIALS": unusedSourceADC},
+			readable: []string{googleSubject}},
+		{name: "the AWS provider leaves a readable credential_source.file unused",
+			cfg: alerts, environ: map[string]string{alertline.TopicVariable: alertTopic, "GOOGLE_APPLICATION_CREDENTIALS": awsADC},
+			readable: []string{googleSubject}},
+		{name: "an unselected ADC leaves a readable subject-token file unused",
+			cfg: alerts, environ: map[string]string{alertline.TopicVariable: alertTopic, "GOOGLE_APPLICATION_CREDENTIALS": google},
+			readable: []string{googleSubject}},
 		{name: "the database password file the URL names", cfg: config.Config{PostgresDSN: dsn("passfile=" + passfile)}, readable: []string{passfile},
 			says: []string{"postgres_dsn's passfile", passfile}},
 		{name: "the database password file the variable names", cfg: config.Config{PostgresDSN: dsn("sslmode=disable")},

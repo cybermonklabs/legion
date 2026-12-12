@@ -112,6 +112,8 @@ func TestTheTmuxBlockRefusesWhatTheRuntimeOwnsOrWhatHoldsAPassword(t *testing.T)
 			"runtime.tmux.pane_env entry 1: it points at the launch secret ENVOY_TOKEN, which the runtime hands every launch as a file of the launch's own"},
 		{"the identities of the issue's roles", "runtime: {tmux: {pane_env: {LEGION_ROLE_IDENTITIES: '{\"implementer\":{\"name\":\"x\",\"email\":\"x@example.invalid\"}}'}}}\n",
 			"runtime.tmux.pane_env entry 1: every launch sets it (the identities of the issue's roles, which the push step reads)"},
+		{"the launch's role catalog", "runtime: {tmux: {pane_env: {LEGION_ROLE_PROFILE: legacy}}}\n",
+			"runtime.tmux.pane_env entry 1: every launch sets it (the role catalog the agent runs)"},
 		{"a URL with a password", "runtime: {tmux: {pane_env: {WIDGETS_DATABASE_URL: \"postgres://acme:" + password + "@db.internal.example/widgets\"}}}\n",
 			"runtime.tmux.pane_env entry 1: its value is a URL carrying a password: a secret reaches a pane as a file (provider_keys), never as a value on tmux's command line"},
 		{"a URL with a password under a token-shaped name", "runtime: {tmux: {pane_env: {ELAN_HOME: /opt/elan, " + credentialName + ": \"postgres://acme:" + password + "@db.internal.example/widgets\"}}}\n",

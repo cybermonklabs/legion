@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // launchSpecNamesList is the tmux runtime's committed list of the names a launch spec carries,
@@ -55,6 +56,7 @@ func TestTheTmuxRuntimesListOfLaunchSpecNamesIsWhatTheBuildersCarry(t *testing.T
 		EnvoyTokenFile:       "/run/legion/ENVOY_TOKEN",
 		PrivateNameRulesFile: "/run/legion/private-name-rules",
 		NatsNkeySeedFile:     "/run/legion/NATS_NKEY_SEED",
+		GitOrigin:            workspace.GitOrigin{Base: "https://git.example.test/mirror", CAFile: "/run/legion/git-origin-ca.pem"},
 	}
 	secrets := map[string]string{}
 	for _, name := range launchSecretNames(every, environLookup(nil)) {
@@ -65,6 +67,7 @@ func TestTheTmuxRuntimesListOfLaunchSpecNamesIsWhatTheBuildersCarry(t *testing.T
 	s := specs{
 		stateDir: t.TempDir(), project: "s1", prompts: composer, appOwners: noAppOwners, secrets: secrets,
 		roleOf: every.RoleOf, deployed: deploymentApps(every.Roles),
+		gitBase: every.GitOrigin.Base,
 		repository: func(context.Context, string) (launchRepository, error) {
 			return launchRepository{Repo: repo, DefaultBranch: "main"}, nil
 		},

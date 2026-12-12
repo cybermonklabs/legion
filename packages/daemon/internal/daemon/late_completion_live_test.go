@@ -465,13 +465,15 @@ func (r *lateCompletionLive) pushedHead() string {
 
 // overrides is the daemon this proof boots: the local runtime's own wiring (daemonOverrides), the
 // workflow's App tokens stood in for, and GitHub's stand-in. Claude Code's paths also reach the
-// daemon's own environment, so its boot resolves the same launch the local runtime uses.
+// daemon's own environment, so its boot resolves the same launch the local runtime uses: the
+// process's environment, then tmuxBootEnviron's launcher-first PATH and gh, which the boot
+// requires and which outrank it (envValue), then Claude Code's paths.
 func (r *lateCompletionLive) overrides() overrides {
 	o := r.rt.daemonOverrides(r.rt)
 	o.workflowTokens, o.githubAPI = r.tokens, r.github.url
 	if launch := r.rt.claude; launch.Binary != "" {
-		o.environ = append(os.Environ(),
-			toolEnv("claude")+"="+launch.Binary, toolEnv("bun")+"="+launch.Bun, claudePluginDirEnv+"="+launch.PluginDir)
+		o.environ = append(os.Environ(), tmuxBootEnviron(r.cfg.StateDir,
+			toolEnv("claude")+"="+launch.Binary, toolEnv("bun")+"="+launch.Bun, claudePluginDirEnv+"="+launch.PluginDir)...)
 	}
 	return o
 }

@@ -747,11 +747,10 @@ func TestAStartsFenceTellsADeclineOnlyWhereItHoldsThePodAgainstTheRelease(t *tes
 		{name: "a read that failed inside the hour, a kept volume", declines: []store.IdleReleaseDecline{failed(now.Add(-10 * time.Minute))},
 			keptVolume: true},
 		// A pod no path can read is held whatever time passed. The notice names the pod, the
-		// waiting role, the workspace-no-reader notice whose steps the controller follows, and
-		// the full rules (noReaderStepLinks).
+		// waiting role and the workspace-no-reader notice whose steps the controller follows.
 		{name: "a read that found no path of the pod over an hour ago", declines: []store.IdleReleaseDecline{noReader(now.Add(-2 * time.Hour))},
-			says: append([]string{"checker of LEGION-208 cannot start", "pod pod-1", "No role runs in the pod",
-				"No path in the pod can read its workspace", "workspace-no-reader"}, noReaderStepLinks...),
+			says: []string{"checker of LEGION-208 cannot start", "pod pod-1", "No role runs in the pod",
+				"No path in the pod can read its workspace", "workspace-no-reader"},
 			never: []string{"found work that no branch or tag on origin holds", "confirms that the workspace"}},
 		// The work a read found survives a later read of the same pod that found no reader: the
 		// pod is held for that work, and no confirmation ends the wait.

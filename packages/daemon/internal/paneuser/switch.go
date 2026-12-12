@@ -314,10 +314,14 @@ const (
 // provision names (internal/workspace's Request), and the helper locates the workspace itself.
 // Every other act names the workspace the daemon located (Workspace). CredentialDir is where the
 // provision's one-shot credential is made, `<state_dir>/panes/credentials`, the pane user's own.
+// GitBase is the deployment's git base URL, empty for GitHub, and GitCA its public certificate
+// bundle, empty for the system's trust. The daemon reads the bundle: the pane user may not read
+// its original file. The helper writes a private copy for this act, and uses the workspace
+// package's GitOrigin for the base and its scoped trust.
 //
 // A review preparation names the workspace the daemon located (Workspace), whose shared clone's
 // object store takes the commits, its own two, Base and Head, the commits the reviewer's launch
-// reads, and OriginURL, the repository on GitHub a commit the shared clone lacks is fetched from,
+// reads, and OriginURL, the repository a commit the shared clone lacks is fetched from,
 // whose one-shot credential is made under CredentialDir as a provision's is; its one tool is the
 // compiled git the reviewer reads with.
 type WorkspaceRequest struct {
@@ -333,6 +337,8 @@ type WorkspaceRequest struct {
 	Base             string            `json:"base,omitempty"`
 	Head             string            `json:"head,omitempty"`
 	OriginURL        string            `json:"origin_url,omitempty"`
+	GitBase          string            `json:"git_base,omitempty"`
+	GitCA            string            `json:"git_ca,omitempty"`
 }
 
 // WorkspaceAt is one workspace as the daemon located it (internal/workspace's Workspace): the

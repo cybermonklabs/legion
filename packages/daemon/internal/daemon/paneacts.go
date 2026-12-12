@@ -56,15 +56,17 @@ type reviewObjects struct {
 	store      sync.Locker
 }
 
-// reviewOrigin is the way to GitHub a review preparation is handed for the fetch of a commit the
-// shared clone lacks: URL is the repository that commit is fetched from, and Token mints the
-// token the fetch presents, called under the act's context when the fetch runs and not before.
-// The act writes that token to a one-shot credential under the directory it makes a provision's
-// in (credentialDir). The zero reviewOrigin names no way to origin, and a commit the shared clone
+// reviewOrigin is the way to the repository a review preparation is handed for the fetch of a
+// commit the shared clone lacks: URL is the repository, Git is the deployment's configured origin
+// whose CA bundle the fetch trusts for its base alone, and Token mints the token the fetch
+// presents, called under the act's context when the fetch runs and not before. The act writes
+// that token to a one-shot credential under the directory it makes a provision's in
+// (credentialDir). The zero reviewOrigin names no way to origin, and a commit the shared clone
 // lacks is then refused rather than fetched.
 type reviewOrigin struct {
 	URL   string
 	Token func(context.Context) (string, error)
+	Git   workspace.GitOrigin
 }
 
 // tokenOf is token as the workspace package asks for one, with no context of its own: each ask
@@ -173,7 +175,7 @@ func (a ownActs) PrepareReview(ctx context.Context, stateDir string, review revi
 	defer review.store.Unlock()
 	var fetch workspace.ReviewOrigin
 	if origin.URL != "" {
-		fetch = workspace.OriginWithToken(origin.URL, tokenOf(ctx, origin.Token), a.credentialDir(stateDir))
+		fetch = workspace.OriginWithToken(origin.URL, tokenOf(ctx, origin.Token), a.credentialDir(stateDir)).Trusting(origin.Git)
 	}
 	return workspace.PrepareReviewObjects(ctx, a.runnerOf(map[string]string{"git": review.git}), review.located.Dir, review.base, review.head, fetch)
 }
@@ -271,11 +273,16 @@ func (a paneUserActs) Provision(ctx context.Context, request workspace.Request, 
 		return workspace.Workspace{}, err
 	}
 	located.DefaultBranch = request.DefaultBranch
+	ca, err := paneGitCA(request.Origin)
+	if err != nil {
+		return workspace.Workspace{}, err
+	}
 	asked := paneuser.WorkspaceRequest{
 		Act: paneuser.ActProvision, Tools: a.tools,
 		StateDir: request.StateDir, Repo: request.Repo.String(), Issue: request.Issue,
 		DefaultBranch: request.DefaultBranch, CredentialHelper: request.CredentialHelper,
 		CredentialDir: a.credentialDir(request.StateDir),
+		GitBase:       request.Origin.Base, GitCA: ca,
 	}
 	answers := PaneAnswers{
 		Store: request.StoreLock, Slot: request.CheckoutSlot, Token: token, Log: log,
@@ -293,7 +300,9 @@ func (a paneUserActs) Provision(ctx context.Context, request workspace.Request, 
 // asks for the store lock, after which it takes the clone's own lock as its owner, and — for the
 // fetch of a commit only origin holds — the token, as a provision does, written to a one-shot
 // credential under the directory a provision under stateDir makes its own in (credentialDir).
-// What it logs reaches log, within the bound PaneAct holds every act's lines to.
+// That fetch is told the configured origin's base and CA bundle (paneGitCA), which the helper
+// trusts for that base alone. What it logs reaches log, within the bound PaneAct holds every
+// act's lines to.
 func (a paneUserActs) PrepareReview(ctx context.Context, stateDir string, review reviewObjects, origin reviewOrigin, log paneuser.Lines) error {
 	asked := paneuser.WorkspaceRequest{
 		Act: paneuser.ActPrepareReview, Tools: map[string]string{"git": review.git},
@@ -301,10 +310,26 @@ func (a paneUserActs) PrepareReview(ctx context.Context, stateDir string, review
 	}
 	answers := PaneAnswers{Store: review.store, Log: log}
 	if origin.URL != "" {
+		ca, err := paneGitCA(origin.Git)
+		if err != nil {
+			return err
+		}
 		asked.OriginURL, asked.CredentialDir, answers.Token = origin.URL, a.credentialDir(stateDir), origin.Token
+		asked.GitBase, asked.GitCA = origin.Git.Base, ca
 	}
 	_, err := PaneAct(ctx, a.pane.Switch(), paneuser.OpWorkspace, asked, answers)
 	return err
+}
+
+// paneGitCA reads the configured origin's public certificate bundle in the daemon, bounded and
+// checked as at boot. Its bytes travel on the helper's input, never its argv or environment: the
+// pane user receives this bundle in every launch too, but may not read the operator's original
+// file or the directories above it. The helper writes a private copy for this act alone.
+func paneGitCA(origin workspace.GitOrigin) (string, error) {
+	if origin.CAFile == "" {
+		return "", nil
+	}
+	return readGitOriginCA(origin.CAFile)
 }
 
 // Remove takes the workspace off this host in the helper (workspace.Remove), holding store for

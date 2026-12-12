@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/podsafety"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // ImageEnv are the variables the worker image's final stage sets (packages/daemon/docker/
@@ -109,10 +110,13 @@ const agentDirVariable = "PI_CODING_AGENT_DIR"
 // recorded Oh My Pi session alone, in its start command, and the name the
 // providers volume mounts the session database's URL under, ompsessions.DSNFileName), the worker
 // image (ImageEnv), every launch's spec (the role App's git identity, the table of every role's
-// identity, runtime.RoleIdentitiesVariable, which a workflow role's launch alone carries, and each
-// launch secret's `<NAME>_FILE` pointer), the pod baseline, the names this runtime composes for
-// each role out of the operator's own value (roleOperatorEnv builds each value; composed holds the
-// names, each with the text that names its setter here), and the operator's own pod env. The
+// identity, runtime.RoleIdentitiesVariable, which a workflow role's launch alone carries, the role
+// catalog, runtime.RoleProfileVariable, the git base URL, runtime.GitBaseURLVariable, which a launch
+// of a daemon with git_base_url alone carries, and each launch secret's `<NAME>_FILE` pointer),
+// the pod baseline, the names this
+// runtime composes for each role out of the operator's own value (roleOperatorEnv builds each
+// value; composed holds the names, each with the text that names its setter here), and the
+// operator's own pod env. The
 // exchange identity's two variables (exchangeOwned) are the runtime's only where exchange carries
 // that identity (ExchangeIdentity or ExchangeAndBroker); otherwise nothing of Legion's sets them,
 // and the operator's pod env may, as it could before the key existed. DISPATCH_TOKEN_BROKER
@@ -122,8 +126,13 @@ const agentDirVariable = "PI_CODING_AGENT_DIR"
 // and PI_CODING_AGENT_DIR (agentDirVariable) are named beside the session store's variables
 // though nothing of Legion's sets either: from the pinned Oh My Pi on the first replaces the
 // config root the agent directory and a session's path key sit under, and the second moves that
-// agent directory itself, so both are refused like them. The first setter of a name is the one
-// named.
+// agent directory itself, so both are refused like them. runtime.GitBaseURLVariable is refused
+// whether or not the daemon has a base, as runtime.PaneVariableRefusal refuses it in a pane: a
+// role's leak guard and a pod reviewer's role-init read it, so an operator's value would name an
+// origin the daemon was not configured with, or reach a role beside the daemon's own
+// (mainEnvironment puts the operator's env before the spec's). It stays out of runtimeOwned and
+// specOwned, as RoleIdentitiesVariable and RoleProfileVariable do, since the daemon's own spec
+// carries each. The first setter of a name is the one named.
 func podVariables(pod Pod, launchSecrets []string, exchange PodExchange) map[string]setter {
 	set := map[string]setter{}
 	add := func(name, who string, operatorMay bool) {
@@ -179,6 +188,9 @@ func podVariables(pod Pod, launchSecrets []string, exchange PodExchange) map[str
 		add(name, "every launch sets (the git identity the role's GitHub App commits as)", false)
 	}
 	add(runtime.RoleIdentitiesVariable, "every launch sets (the identities of the issue's roles, which the push step reads)", false)
+	add(runtime.RoleProfileVariable, "every launch sets (the role catalog the agent runs)", false)
+	add(runtime.GitBaseURLVariable, "every launch sets where legion.yaml names git_base_url (the git origin's base URL, which a role's leak guard and a pod reviewer's role-init read)", false)
+	add(workspace.GitOriginCAFileVariable, "every launch sets where legion.yaml names git_ca_file (the file holding the git origin's CA bundle)", false)
 	for _, name := range launchSecrets {
 		add(name+"_FILE", "every launch sets (the pointer to the launch secret "+name+")", false)
 	}

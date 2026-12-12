@@ -19,6 +19,30 @@ files and its human tier through the local secretsd daemon, which asks for a Yub
 installation tokens for `github-app` secrets.
 The App configuration below uses `agent-secrets`; `provider_keys` can still read secretsd keys.
 
+## Rebuilt role resources
+
+Every project uses the rebuilt role prompts, per-role skill rows, task agents and controller input policy.
+The loader refuses `projects.<KEY>.role_profile` as an unknown key of the project: remove it from each project before you upgrade.
+
+The controller keeps each person's request in an open Dispatch record: an issue with the label `person-request`, a task in that issue's plan or an ask on it.
+After each compaction and each restart, its next model request gets its job, the labelled issues with their asks, and the records closed since its last read with their outcomes, read again from Dispatch; the controller reads the tasks in their plans itself.
+It keeps no list of its own and writes no project document.
+
+Both tmux and Kubernetes launches carry `LEGION_ROLE_PROFILE=rebuilt`, including roles running on Claude Code.
+The operator-controller secret response retains `roleProfile: rebuilt` for existing clients.
+Existing launch records retain their historical profile; every new launch records `rebuilt`.
+Deployment-defined roles remain under the top-level `roles` setting and keep their own prompt between shared guidance.
+Alerts and watched workflows' failed runs leave the controller.
+Set `LEGION_ALERT_TOPIC` to their destination; with the variable unset, the daemon logs each as undelivered.
+
+Each of Legion's roles also gets its repository's role file, `.legion/roles/<role>.md`, where that file exists.
+The file's front matter says how it applies: with `mode: overlay`, or with no `mode`, it comes after Legion's own role text; with `mode: replace`, it takes the place of that text, and Legion keeps only the part that gives the role its task, its handoff and its `legion` operations.
+The controller also gets the skills of its project's default repository, from that repository's `.omp/skills/` and `.claude/skills/`, read at the commit its role file is read at.
+[Guides for your repository](https://cybermonklabs.github.io/legion/legion/repository-guides/#a-file-for-each-of-legions-roles) says which file each role reads and what a failed read does.
+The daemon reads each file from GitHub at each launch with the implement App's read-only token, which needs `contents: read`, a permission the read profiles below name.
+A role that runs on Claude Code and resumes its session keeps the prompt of the launch that began that session, so it takes a changed role file, or a changed `mode`, only at its next fresh session, as it does any other changed part of its prompt; an Oh My Pi role takes it at its next launch.
+
+
 ## How the daemon launcher gets tokens
 
 Start the daemon inside an `agent-secrets` session, so every `token_command` it runs inherits that session:
@@ -1009,21 +1033,16 @@ Each source must be a readable, nonblank regular file.
 The daemon's state shows the configured `settings.role_prompt_files` paths, not their contents.
 If a path looks like a credential, the state shows its setting key instead.
 
-A launch of a configured role reads these parts in order:
-
-1. `mechanics/headless.md`
-2. The daemon's copy of the configured file, in place of Legion's shared job text
-3. `go/<role>.md`
-4. `go/worker-common.md`
-
-The replacement omits `core/common.md`, `core/<role>.md` and `roles/<role>.md`.
-It keeps `go/worker-common.md`.
-A replaced reviewer keeps the workspace and evidence instructions in `go/reviewer.md`.
+A configured role reads `roles/pod.md`, the daemon's copy of the configured file, the role's Legion-specific part and `roles/core/common.md`, in that order (`Composer.ComposeStepWithPrompt`, `packages/daemon/internal/prompts`).
+The replacement omits `roles/core/<role>.md`.
+The planner's job principles share `roles/planner.md` with its protocol, so only its `Workflow` and `Working with Legion` sections remain.
+The implementer, tester and reviewer keep all of `roles/<role>.md`, because their phase protocol spans its principles, workflow and mechanics.
+So a replaced reviewer keeps the workspace and evidence instructions in `roles/reviewer.md`.
 It can use normal Git, jj, shell, file, build, test and debug tools in the ordinary writable issue workspace.
 Those instructions require the recorded head, base and range, and distinguish recorded-commit reads from locally edited runs.
 They also require coordination of shared writes and preservation of other roles' work.
-The reviewer creates no commit and pushes nothing.
 The backend's own prompt part, claim addressing and deployment instructions follow as usual.
+Where the issue's repository holds a role file whose front matter says `mode: replace`, that file takes the place of the configured file too: the launch keeps only the `Working with Legion` section of the role's default composition, then the repository's file.
 If an operator supplies `--prompt-file` to `legion claims spawn`, that file still takes the place of all these role parts for that claim.
 Roles without an entry keep their default prompts.
 This setting does not change sub-owner prompts or plan validation.
@@ -1046,7 +1065,7 @@ The loader refuses such a name, naming it and the role whose agent it names, sin
 Each value holds the role's `type` and `prompt_file`, and may hold its `model` and `github_app`.
 The `type` is one of `design`, `planning`, `implementation`, `testing` and `review`, or a type `role_types` adds.
 The `prompt_file` is the deployment's own words for the role, resolved against the directory of the file that names it.
-The role part of the agent's prompt is `mechanics/headless.md`, the role's `prompt_file` and the daemon's `worker-common.md`, in that order.
+The role part of the agent's prompt is the daemon's `roles/pod.md`, the role's `prompt_file` and the daemon's `roles/core/common.md`, in that order (`Composer.ComposeStep`, `packages/daemon/internal/prompts`).
 The rest of the prompt follows as for Legion's roles: `claude-mechanics.md` on Claude Code, the sentence that says which claim it is, the deployment's `instructions` and each drawn arm's (below, "A role's system prompt is a file").
 The `model` is a non-empty string.
 The loader refuses one that begins with `-` or holds white space, a control character or a format character (such as U+202E), naming its key alone, since a model is one argument of the agent's command line and is printed as written: a leading hyphen would make it an option, white space would split it, and a control or a format character would not print as written.
@@ -1120,7 +1139,11 @@ makes the same refusals:
 - `LEGION_CLAUDE_PATH`, the `claude` executable, else the first `claude` on `PATH`;
 - `LEGION_BUN_PATH`, the `bun` the MCP server runs on, else the first `bun` on `PATH`;
 - `LEGION_CLAUDE_PLUGIN_DIR`, the absolute path of a built `packages/claude-envoy`: it must hold
-  `dist/envoy-channel.js` and the generated Legion plugin's `legion/.claude-plugin/plugin.json`.
+  `dist/envoy-channel.js` and each role's generated plugins, Legion's and one for each pinned
+  community package, at `legion/roles/<role>/<plugin>/.claude-plugin/plugin.json`
+  for `<plugin>` `legion`, `superpowers` and `compound-engineering`.
+  A built-in role loads its own three; a role the deployment defines loads the implementer's
+  `legion` alone.
   No checkout holds either: nothing commits them. An operator gets a copy two ways. Unpack the
   published package — `npm pack @sjawhar/claude-envoy` and `tar xzf` it, whose `package/`
   directory is the plugin, built from the commit that release was cut at — or, to run a tree that
@@ -1159,7 +1182,7 @@ not know which harness a process runs. A harness is four pieces in the daemon:
 
 - its row in `runtime.Backends`: the roles it runs, the runtimes that launch it, the daemon prompt
   part its launches are told after their role's parts (Claude Code's is
-  `internal/prompts/go/claude-mechanics.md`);
+  `internal/prompts/roles/claude-mechanics.md`);
 - a `Launcher` in `internal/runtime/tmux`: the command the shim runs, the extra `-e` pairs of its
   pane, and the marker its pane's command line holds;
 - a boot resolver in `internal/daemon/launchers.go`, which finds what its launch needs on the host;
@@ -1219,6 +1242,7 @@ A name in no row of this table is the pane's as the daemon holds it.
 | `LEGION_ISSUE` | sets | The issue the pane serves. |
 | `LEGION_ISSUE_TRAILER` | sets | The issue key the pane's jj stamps into its commits, where `projects.<KEY>.commit_issue_trailer_repos` names the repository it works. |
 | `LEGION_ROLE` | sets | The role the pane runs. |
+| `LEGION_ROLE_PROFILE` | sets | `rebuilt` on every launch: the role catalog the daemon records for that launch, so a Claude Code claim whose recorded transcript ran another catalog starts a fresh session rather than keep its earlier system prompt. |
 | `LEGION_GENERATION` | sets | Which launch of the claim this pane is, so a process of an earlier one is told apart from this one. |
 | `LEGION_PROJECT` | sets | The project whose claim the pane holds. |
 | `LEGION_DAEMON_URL` | sets | Where the pane's plugin calls this daemon. |
@@ -1238,6 +1262,8 @@ A name in no row of this table is the pane's as the daemon holds it.
 | `DISPATCH_URL` | sets | The deployment's Dispatch, where the pane's own Dispatch client talks; told only where the file names `dispatch_url`. |
 | `DISPATCH_TOKEN_FILE` | sets | The file holding the daemon's own Dispatch bearer, `<state_dir>/secrets/dispatch-token`, which boot writes once and every pane is pointed at; told only where the file names `dispatch_url`. |
 | `ENVOY_TOKEN_FILE` | sets | The file holding the Envoy listener's bearer, which the pane's Envoy client presents, written for that launch alone; told only where the file names `envoy_token_file`. |
+| `LEGION_GIT_BASE_URL` | sets | The deployment's git base URL, told only where the file names `git_base_url`: the pane's leak guard reads it beside `LEGION_GIT_ORIGIN_CA_FILE` to trust the origin's CA bundle for that base alone. |
+| `LEGION_GIT_ORIGIN_CA_FILE` | sets | The file holding the git origin's CA bundle, written for that launch alone; told only where the file names `git_ca_file`, which the pane's leak guard trusts for `git_base_url` alone. |
 | `LEGION_PRIVATE_NAME_RULES_FILE` | sets | The file holding the deployment's private-name rules, which the pane's `legion gh` runs, written for that launch alone; told only where `private_name_rules_file`, or else the daemon's own `LEGION_PRIVATE_NAME_RULES_FILE`, names a rule file. |
 | `NATS_NKEY_SEED_FILE` | sets | The file holding the pane NATS nkey seed, the NATS user the pane's Envoy client connects as, written for that launch alone; told only where `nats_nkey_seed_file`, or else the daemon's own `NATS_NKEY_SEED_FILE` or `NATS_NKEY_SEED`, names a seed. |
 | `LEGION_ROLE_IDENTITIES` | sets | The git identity of each of the issue's roles, as one JSON object, from which the push step of `legion jj` sets the author of a commit it pushes, by the role the commit's first `Legion-Role` trailer names; the controller's pane has none. |
@@ -1336,9 +1362,10 @@ A name in no row of this table is the pane's as the daemon holds it.
   resumes a recorded Oh My Pi session (`OMP_SESSION_EXCLUSIVE`, which holds that Oh My Pi to the
   session it resumes), the git
   identity a launch sets (`JJ_USER`, `GIT_AUTHOR_NAME`, …), the identities of the issue's roles that
-  every workflow launch sets for the push step (`LEGION_ROLE_IDENTITIES`), the pointers to the
-  secrets every launch gets as a file of its own (`ENVOY_TOKEN_FILE`,
-  `LEGION_PRIVATE_NAME_RULES_FILE`, `NATS_NKEY_SEED_FILE`), the variables that place
+  every workflow launch sets for the push step (`LEGION_ROLE_IDENTITIES`), the catalog every launch
+  sets (`LEGION_ROLE_PROFILE`), the daemon's git base URL (`LEGION_GIT_BASE_URL`), the pointers to
+  the secrets every launch gets as a file of its own (`ENVOY_TOKEN_FILE`,
+  `LEGION_GIT_ORIGIN_CA_FILE`, `LEGION_PRIVATE_NAME_RULES_FILE`, `NATS_NKEY_SEED_FILE`), the variables that place
   the session a resume reads (`OMP_SESSION_STORAGE`, `OMP_SESSION_SQL_DSN`,
   `OMP_SESSION_SQL_DSN_FILE`, `OMP_CONFIG_ROOT`, `PI_CODING_AGENT_DIR`, `PI_CONFIG_DIR`), a provider key or its
   `_FILE` pointer, any credential-shaped name (`…_TOKEN`, `…_KEY`, `…_SECRET`, `…_SEED`,
@@ -1596,8 +1623,9 @@ A name in no row of this table is the pane's as the daemon holds it.
   Under tmux the loader, and so `legion config check`, refuses with the reason `pane_env` gives a
   key named for a variable that places the session a resume reads, one the runtime tells a Claude
   Code pane or a resumed Oh My Pi pane after the operator's variables, a launch secret's pointer,
-  or `LEGION_ROLE_IDENTITIES`; the boot refuses those again, and also a key named for a variable
-  every pane carries and a key whose `_FILE` pointer every pane carries.
+  `LEGION_ROLE_IDENTITIES`, `LEGION_ROLE_PROFILE` or `LEGION_GIT_BASE_URL`; the boot refuses those
+  again, and also a key named for a variable every pane carries and a key whose `_FILE` pointer
+  every pane carries.
   The shim exports every provider key into the environment of the agent it starts (Oh My Pi, or
   `legion claude-bridge` on a Claude Code pane), where it acts as the pane variable of that name.
   The variable must be upper case (upper-case letters, digits and underscores, not starting with
@@ -1969,12 +1997,20 @@ of the daemon's own NATS seed and service token files (`nats_daemon_nkey_seed_fi
 `operator_token_file`, the file of the PostgreSQL service the connection names (the DSN's
 `servicefile`, `PGSERVICEFILE`, else the daemon's `~/.pg_service.conf`), the database password
 file (`passfile`, the service's `passfile`, `PGPASSFILE`, else the daemon's `~/.pgpass`), the
-client key (`sslkey`, the service's `sslkey`, `PGSSLKEY`, else `~/.postgresql/postgresql.key`)
+client key (`sslkey`, the service's `sslkey`, `PGSSLKEY`, else `~/.postgresql/postgresql.key`),
+the Google credentials file the alert route selects when `dispatch_url` and `LEGION_ALERT_TOPIC`
+are set (`GOOGLE_APPLICATION_CREDENTIALS`, else the daemon user's
+`~/.config/gcloud/application_default_credentials.json`), its selected external account's
+`credential_source.file` (including one selected through an impersonated service account's
+`source_credentials`, but not a file the AWS provider or another credential type ignores),
 and `/proc/<the daemon's pid>/environ`
 — and refuses the boot naming each one it reads, with the `chmod o-rwx,g-rwx` that puts it right.
 Only a path the daemon has already read as a regular file is asked about, so a secret pasted
 where a path goes is never sent to the pane user's helper: the helper reads the paths from the
 request the daemon writes on its input, and such a secret is no file and in no request.
+The Google credential library ignores `CLOUDSDK_CONFIG` and `XDG_CONFIG_HOME` for that default.
+An explicit `GOOGLE_APPLICATION_CREDENTIALS` selects only that path, even when it is missing.
+With no selected credential file, metadata authentication adds no file to this probe.
 The same call checks that the pane user can read each `pi_config_files`, `role_config_files` and
 experiment-arm overlay, which replaces the daemon's own read of them.
 
@@ -2104,6 +2140,11 @@ its checkout never finished (it holds no sparse pattern, read with `jj sparse li
 --ignore-working-copy`; a workspace an agent narrowed keeps its patterns), or when its checkout
 finished and the checkout marker below is still on it, checking out `legion/<ISSUE>` when GitHub
 has it. A launch waits for a provision or removal of the same issue that is under way.
+
+Where `legion.yaml` sets `git_base_url`, the clone, its fetches and the fetch of a review's
+recorded commits reach `<git_base_url>/<owner>/<repo>` in place of GitHub, and `git_ca_file` names
+the one bundle git trusts for that base alone; `docs/kubernetes.md`, "The deployment's git server",
+says what each key does, where each process reads it and what it guarantees and does not.
 
 Provisions of different issues run side by side. Everything a provision does to the shared clone
 runs under the clone's one store lock: a fetch of the default branch and the issue's branch alone,

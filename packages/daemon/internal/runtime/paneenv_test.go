@@ -40,6 +40,7 @@ func TestPaneVariableRefusalNamesWhyAndNeverTheValue(t *testing.T) {
 		// Every workflow launch sets the identities of the issue's roles for the push step of
 		// `legion jj`; an operator's value on every pane would forge another role's author.
 		{"LEGION_ROLE_IDENTITIES", `{"implementer":{"name":"x","email":"x@example.invalid"}}`, "every launch sets it (the identities of the issue's roles, which the push step reads)"},
+		{"LEGION_ROLE_PROFILE", "legacy", "every launch sets it (the role catalog the agent runs)"},
 		// Claude Code's background tasks are the operator's to set, as its other variables are: the
 		// runtime sets nothing that turns them off, so no value of the operator's is overridden.
 		{"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "0", ""},

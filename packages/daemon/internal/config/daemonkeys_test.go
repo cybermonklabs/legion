@@ -33,8 +33,9 @@ nats_urls: [nats://127.0.0.1:4222]
 // user whether it can read: the configuration file where the file itself holds the database URL
 // or an App key, each of the daemon's own NATS files, the operator bearer, the database
 // connection's password file and client key — each the first of the places the driver reads it
-// from, a selected PostgreSQL service's entry among them — the file of that service, and the
-// daemon's own environment through /proc.
+// from, a selected PostgreSQL service's entry among them — the file of that service, the Google
+// credentials file the configured alert route selects, and the daemon's own environment through
+// /proc.
 //
 // A path that is no regular file the daemon itself reads is in no answer: a secret pasted where
 // a path goes is never asked about, which is what keeps it out of the request the probe writes to
@@ -45,7 +46,7 @@ func TestDaemonKeyFilesNamesEachKeyTheDaemonRead(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(home, ".postgresql"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	// Each file stands for one the daemon reads; none holds anything, since no caller reads one.
+	// Files start empty; the service and ADC fixtures below add only the settings under test.
 	write := func(name string) string {
 		t.Helper()
 		path := filepath.Join(dir, name)
@@ -82,6 +83,32 @@ func TestDaemonKeyFilesNamesEachKeyTheDaemonRead(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	google := write("google.json")
+	googleHome := filepath.Join(dir, "google-home")
+	googleDefault := write(filepath.Join("google-home", ".config", "gcloud", "application_default_credentials.json"))
+	googleUnused := write(filepath.Join("unused-gcloud", "application_default_credentials.json"))
+	alerts := Config{DispatchURL: "https://dispatch.example.test"}
+	const alertTopic = "projects/scratch-project/topics/alerts"
+	googleSubject := write("google-subject-token")
+	external := fmt.Sprintf(`{"type":"external_account","audience":"//iam.googleapis.com/projects/123/locations/global/workloadIdentityPools/test/providers/test","subject_token_type":"urn:ietf:params:oauth:token-type:jwt","token_url":"https://sts.googleapis.com/v1/token","credential_source":{"file":%q}}`, googleSubject)
+	impersonated := func(source string) string {
+		return `{"type":"impersonated_service_account","service_account_impersonation_url":"https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/test@example.invalid:generateAccessToken","source_credentials":` + source + `}`
+	}
+	adc := func(name, body string) string {
+		t.Helper()
+		path := write(name)
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	externalADC := adc("external.json", external)
+	impersonatedADC := adc("impersonated.json", impersonated(external))
+	nestedADC := adc("nested-impersonated.json", impersonated(impersonated(external)))
+	unusedSourceADC := adc("authorized-user.json", fmt.Sprintf(`{"type":"authorized_user","credential_source":{"file":%q},"source_credentials":%s}`, googleSubject, external))
+	awsADC := adc("aws.json", strings.Replace(external, `"credential_source":{`, `"credential_source":{"environment_id":"aws1",`, 1))
+	noImpersonationADC := adc("no-impersonation-url.json", `{"type":"impersonated_service_account","source_credentials":`+external+`}`)
+	pastedSourceADC := adc("pasted-source.json", strings.Replace(external, googleSubject, plantedUserinfo, 1))
 
 	url := func(query string) string { return "postgres://legion@db.internal.example:5432/legion?" + query }
 	loaded := func(body string, environ map[string]string) Config {
@@ -114,6 +141,50 @@ func TestDaemonKeyFilesNamesEachKeyTheDaemonRead(t *testing.T) {
 				"NATS_DAEMON_NKEY_SEED_FILE": daemonSeedVariable, "NATS_DAEMON_SERVICE_TOKEN_FILE": serviceTokenVariable},
 			want: []string{"nats_daemon_nkey_seed_file", "NATS_DAEMON_NKEY_SEED_FILE", "nats_daemon_service_token_file", "NATS_DAEMON_SERVICE_TOKEN_FILE"}},
 		{name: "the operator bearer's file", cfg: Config{OperatorTokenFile: operator}, want: []string{"operator_token_file"}},
+		{name: "the alert route's Google credentials variable wins over the default",
+			cfg: alerts, environ: map[string]string{"LEGION_ALERT_TOPIC": alertTopic, "GOOGLE_APPLICATION_CREDENTIALS": google, "HOME": googleHome},
+			want: []string{"GOOGLE_APPLICATION_CREDENTIALS"}},
+		{name: "the alert route reads its well-known Google credentials file, not gcloud or XDG overrides",
+			cfg: alerts, environ: map[string]string{"LEGION_ALERT_TOPIC": alertTopic, "HOME": googleHome,
+				"CLOUDSDK_CONFIG": filepath.Dir(googleUnused), "XDG_CONFIG_HOME": filepath.Dir(googleUnused)},
+			want: []string{"the daemon user's Google application default credentials"}},
+		{name: "an explicit missing Google credentials file does not fall back to the default",
+			cfg: alerts, environ: map[string]string{"LEGION_ALERT_TOPIC": alertTopic, "GOOGLE_APPLICATION_CREDENTIALS": missing, "HOME": googleHome}},
+		{name: "no alert topic reads no Google credentials file",
+			cfg: alerts, environ: map[string]string{"GOOGLE_APPLICATION_CREDENTIALS": google, "HOME": googleHome}},
+		{name: "no workflow reads no Google credentials file",
+			environ: map[string]string{"LEGION_ALERT_TOPIC": alertTopic, "GOOGLE_APPLICATION_CREDENTIALS": google, "HOME": googleHome}},
+		{name: "metadata identity names no Google credentials file",
+			cfg: alerts, environ: map[string]string{"LEGION_ALERT_TOPIC": alertTopic, "HOME": filepath.Join(dir, "no-google-home"),
+				"CLOUDSDK_CONFIG": filepath.Dir(googleUnused), "XDG_CONFIG_HOME": filepath.Dir(googleUnused)}},
+		{name: "a credential pasted where a Google credentials path goes is not sent to the probe",
+			cfg: alerts, environ: map[string]string{"LEGION_ALERT_TOPIC": alertTopic, "GOOGLE_APPLICATION_CREDENTIALS": plantedUserinfo, "HOME": googleHome}},
+		{name: "a directory named as Google credentials is not sent to the probe",
+			cfg: alerts, environ: map[string]string{"LEGION_ALERT_TOPIC": alertTopic, "GOOGLE_APPLICATION_CREDENTIALS": dir, "HOME": googleHome}},
+		{name: "the alert route's external-account subject-token file",
+			cfg: alerts, environ: map[string]string{"LEGION_ALERT_TOPIC": alertTopic, "GOOGLE_APPLICATION_CREDENTIALS": externalADC},
+			want: []string{"GOOGLE_APPLICATION_CREDENTIALS", "the Google external account's credential_source.file"}},
+		{name: "an impersonated account selects its external-account source's file",
+			cfg: alerts, environ: map[string]string{"LEGION_ALERT_TOPIC": alertTopic, "GOOGLE_APPLICATION_CREDENTIALS": impersonatedADC},
+			want: []string{"GOOGLE_APPLICATION_CREDENTIALS", "the Google external account's credential_source.file"}},
+		{name: "nested impersonated accounts select the innermost external-account file",
+			cfg: alerts, environ: map[string]string{"LEGION_ALERT_TOPIC": alertTopic, "GOOGLE_APPLICATION_CREDENTIALS": nestedADC},
+			want: []string{"GOOGLE_APPLICATION_CREDENTIALS", "the Google external account's credential_source.file"}},
+		{name: "an authorized user ignores unrelated credential_source and source_credentials fields",
+			cfg: alerts, environ: map[string]string{"LEGION_ALERT_TOPIC": alertTopic, "GOOGLE_APPLICATION_CREDENTIALS": unusedSourceADC},
+			want: []string{"GOOGLE_APPLICATION_CREDENTIALS"}},
+		{name: "the AWS provider leaves a credential_source.file unused",
+			cfg: alerts, environ: map[string]string{"LEGION_ALERT_TOPIC": alertTopic, "GOOGLE_APPLICATION_CREDENTIALS": awsADC},
+			want: []string{"GOOGLE_APPLICATION_CREDENTIALS"}},
+		{name: "an impersonated account with no URL selects no source credentials",
+			cfg: alerts, environ: map[string]string{"LEGION_ALERT_TOPIC": alertTopic, "GOOGLE_APPLICATION_CREDENTIALS": noImpersonationADC},
+			want: []string{"GOOGLE_APPLICATION_CREDENTIALS"}},
+		{name: "an unselected ADC's subject-token file is unused",
+			cfg: alerts, environ: map[string]string{"LEGION_ALERT_TOPIC": alertTopic, "GOOGLE_APPLICATION_CREDENTIALS": google, "HOME": filepath.Dir(externalADC)},
+			want: []string{"GOOGLE_APPLICATION_CREDENTIALS"}},
+		{name: "a credential pasted where a subject-token path goes is not sent to the probe",
+			cfg: alerts, environ: map[string]string{"LEGION_ALERT_TOPIC": alertTopic, "GOOGLE_APPLICATION_CREDENTIALS": pastedSourceADC},
+			want: []string{"GOOGLE_APPLICATION_CREDENTIALS"}},
 		{name: "the password file the URL names, over the variable and the default",
 			cfg:     Config{PostgresDSN: url("passfile=" + strings.ReplaceAll(passfile, " ", "%20"))},
 			environ: map[string]string{"PGPASSFILE": pgpassfile, "HOME": home},
@@ -183,6 +254,13 @@ func TestDaemonKeyFilesNamesEachKeyTheDaemonRead(t *testing.T) {
 				settings = append(settings, key.Setting)
 				if key.Path == "" || strings.Contains(key.Path, plantedUserinfo) {
 					t.Errorf("the key %s names %q, which is no file this daemon read", key.Setting, key.Path)
+				}
+				if want := map[string]string{
+					"GOOGLE_APPLICATION_CREDENTIALS":                           tc.environ["GOOGLE_APPLICATION_CREDENTIALS"],
+					"the daemon user's Google application default credentials": googleDefault,
+					"the Google external account's credential_source.file":     googleSubject,
+				}[key.Setting]; want != "" && key.Path != want {
+					t.Errorf("the key %s names %q, want the Google library's selected file %q", key.Setting, key.Path, want)
 				}
 			}
 			slices.Sort(settings)

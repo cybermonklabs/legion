@@ -25,9 +25,10 @@ type Tmux struct {
 	// every one runtime.PaneVariableRefusal refuses — a variable that places the session a resume
 	// reads, one the runtime sets on a Claude Code pane or on a resumed Oh My Pi pane
 	// (OMP_SESSION_EXCLUSIVE), a launch secret's pointer, the identities of the issue's roles that
-	// every workflow launch sets for the push step (LEGION_ROLE_IDENTITIES), and a value that is a
-	// URL carrying a password: a secret reaches a pane as a file, never as a value on tmux's
-	// command line.
+	// every workflow launch sets for the push step (LEGION_ROLE_IDENTITIES), the role catalog each
+	// launch sets (LEGION_ROLE_PROFILE), the daemon's git base URL (LEGION_GIT_BASE_URL), and a
+	// value that is a URL carrying a password: a secret reaches a pane as a file, never as a value
+	// on tmux's command line.
 	PaneEnv map[string]string
 	// PaneUser is `runtime.tmux.pane_user`: the Unix user every pane of this deployment runs as,
 	// "" for none, which is every pane as the daemon's own user. With it, the daemon starts each

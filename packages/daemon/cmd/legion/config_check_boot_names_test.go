@@ -161,8 +161,9 @@ var paneEnvTheOperatorMaySet = []string{runtime.SpendAttributesVariable, leakgua
 // Claude Code names and the one that holds a resumed Oh My Pi to its session), the gh names it
 // sets to the empty value (tmux.EmptiedGHVariables), and every name runtime.PaneVariableRefusal
 // refuses by list: the names that place the session a resume reads, the Claude Code names, the
-// one that holds a resumed Oh My Pi to its session, the table of the issue's role identities, and
-// each launch secret's pointer. None of these lists holds PATH, which a launch composes, or the
+// one that holds a resumed Oh My Pi to its session, the table of the issue's role identities,
+// the launch's role catalog, the git base URL, and each launch secret's pointer.
+// None of these lists holds PATH, which a launch composes, or the
 // HOME, USER and LOGNAME the runtime sets under a pane user. A name is given its rows once, by the
 // first list that holds it.
 func listedNameRows() []bootNameRow {
@@ -173,7 +174,7 @@ func listedNameRows() []bootNameRow {
 	names := slices.Concat(
 		tmux.VariablesTheRuntimeSets, tmux.EmptiedGHVariables,
 		runtime.SessionPlacingNames, []string{runtime.ClaudeConfigDirVariable}, runtime.ClaudeDisabledFeatures,
-		[]string{runtime.SessionExclusiveVariable, runtime.RoleIdentitiesVariable}, pointers,
+		[]string{runtime.SessionExclusiveVariable, runtime.RoleIdentitiesVariable, runtime.RoleProfileVariable, runtime.GitBaseURLVariable}, pointers,
 	)
 	var rows []bootNameRow
 	seen := map[string]bool{}

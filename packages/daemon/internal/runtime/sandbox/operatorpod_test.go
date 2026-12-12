@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // operatorRouteFixture is the Go live harnesses' operator pod (deploy/kubernetes/operator-route/
@@ -158,6 +159,10 @@ func TestCheckPodRefusesWhatCollidesWithLegionsOwn(t *testing.T) {
 			want: envSets("LEGION_ROLE_IDENTITIES", byRoles)},
 		{name: "a provider key for the identities of the issue's roles", keys: map[string]string{"LEGION_ROLE_IDENTITIES": "identities"},
 			want: keyNames("LEGION_ROLE_IDENTITIES", byRoles)},
+		{name: "the launch's role catalog", pod: env(runtime.RoleProfileVariable, "legacy"),
+			want: envSets(runtime.RoleProfileVariable, "every launch sets (the role catalog the agent runs)")},
+		{name: "a provider key for the launch's role catalog", keys: map[string]string{runtime.RoleProfileVariable: "profile"},
+			want: keyNames(runtime.RoleProfileVariable, "every launch sets (the role catalog the agent runs)")},
 		{name: "a variable pointing at a launch secret", pod: env("ENVOY_TOKEN_FILE", "/etc/envoy"), want: envSets("ENVOY_TOKEN_FILE", byEnvoy)},
 		// The daemon names its controller's Slack channels from the project's slack_channels alone: an
 		// operator's value would have the controller hear another project's mentions.
@@ -475,6 +480,33 @@ func TestTheRuntimeRefusesAnOperatorPodCollidingWithLegionsOwn(t *testing.T) {
 			tc.change(&opts)
 			if _, err := configure(opts); err == nil || err.Error() != tc.want {
 				t.Fatalf("configure = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// The launch owns both git-origin inputs, even when no CA bundle is configured. Otherwise an
+// operator's pod environment or provider could add a bundle that legion.yaml never selected.
+func TestTheGitOriginInputsAreReservedToTheLaunch(t *testing.T) {
+	t.Parallel()
+	for _, variable := range []string{runtime.GitBaseURLVariable, workspace.GitOriginCAFileVariable} {
+		t.Run(variable, func(t *testing.T) {
+			t.Parallel()
+			for _, source := range []string{"runtime.kubernetes.pod.env", "provider_keys"} {
+				t.Run(source, func(t *testing.T) {
+					t.Parallel()
+					opts := testOptions()
+					opts.GitBaseURL = "https://git.example.test/mirror"
+					if source == "runtime.kubernetes.pod.env" {
+						opts.Pod.Env = map[string]string{variable: "not-from-the-launch"}
+					} else {
+						opts.ProviderKeys = map[string]string{variable: "git_origin"}
+					}
+					_, err := configure(opts)
+					if err == nil || !strings.Contains(err.Error(), variable) || !strings.Contains(err.Error(), source) {
+						t.Fatalf("configure with %s in %s = %v; want a refusal naming the variable and its input", variable, source, err)
+					}
+				})
 			}
 		})
 	}

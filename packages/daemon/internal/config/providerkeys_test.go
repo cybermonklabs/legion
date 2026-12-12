@@ -278,13 +278,16 @@ func TestProviderKeysMayNotNameAGhVariableEveryPaneSets(t *testing.T) {
 
 // A provider key under tmux named for a variable that runtime.PaneVariableRefusal refuses with no
 // value, which the daemon's boot also refuses (tmux's CheckOperatorNames), as
-// LEGION_ROLE_IDENTITIES, a variable a resumed Oh My Pi pane is told after the operator's, and a
-// launch secret's pointer, is refused by the loader with that function's reason, a secretsd key
-// and a file alike, so `legion config check` refuses the file rather than the daemon at boot.
+// LEGION_ROLE_IDENTITIES, LEGION_ROLE_PROFILE, a variable a resumed Oh My Pi pane is told after
+// the operator's, and a launch secret's pointer, is refused by the loader with that function's
+// reason, a secretsd key and a file alike, so `legion config check` refuses the file rather than
+// the daemon at boot.
 func TestATmuxProviderKeyIsRefusedForAVariablePaneEnvMayNotSet(t *testing.T) {
 	for _, tc := range []struct{ name, how, value string }{
 		{runtime.RoleIdentitiesVariable, "a secretsd key", runtime.RoleIdentitiesVariable + "_TESTS"},
 		{runtime.RoleIdentitiesVariable, "a file", "file:/etc/legion/providers/" + runtime.RoleIdentitiesVariable},
+		{runtime.RoleProfileVariable, "a secretsd key", runtime.RoleProfileVariable + "_TESTS"},
+		{runtime.RoleProfileVariable, "a file", "file:/etc/legion/providers/" + runtime.RoleProfileVariable},
 		{runtime.SessionExclusiveVariable, "a secretsd key", runtime.SessionExclusiveVariable + "_TESTS"},
 		{"ENVOY_TOKEN_FILE", "a secretsd key", "ENVOY_TOKEN_FILE_TESTS"},
 	} {

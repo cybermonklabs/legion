@@ -19,15 +19,19 @@ package config
 
 import (
 	"cmp"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"math"
 	"net"
 	"net/url"
 	"os"
+	"os/user"
 	"path/filepath"
 	"regexp"
+	goruntime "runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -49,6 +53,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shim"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 	"github.com/sjawhar/legion/daemon/internal/yamlerr"
 )
 
@@ -159,6 +164,14 @@ type Config struct {
 	// refusal of the file names the setting the operator has to change; "" when none is named.
 	PrivateNameRulesFile    string
 	PrivateNameRulesNamedBy string
+	// GitOrigin is where every clone and fetch of the deployment's repositories goes, and what
+	// each clone's origin remote names: `git_base_url`, an https base URL (workspace.ParseGitBaseURL),
+	// with `git_ca_file`, resolved against the file's directory and made absolute, the CA bundle
+	// git trusts for that base alone. The zero GitOrigin, which a file that sets neither key gets,
+	// is GitHub with git's own trust. The loader reads neither file nor network: boot reads the
+	// bundle (internal/daemon's launchSecrets), which every launch carries as
+	// workspace.GitOriginCASecret.
+	GitOrigin workspace.GitOrigin
 	// WorkerStreamPort is the worker stream listener's TCP port under a runtime that dials it by
 	// TCP; Port + 1 unless the file names another.
 	WorkerStreamPort int
@@ -488,7 +501,7 @@ var tossedKeys = map[string]string{
 // own text (Config.Warnings, readKeys), which boot logs and `legion config check`
 // prints, so the operator reads what the refusal would have said and the daemon runs.
 var warnedKeys = map[string]string{
-	"max_fix_attempts":        "nothing counts fix attempts any more, no CI verdict sends work back on its own (what a settlement names is told to the roles that work the issue), and the architect decides when to stop; remove max_fix_attempts from legion.yaml. review_round_cap is the one cap left on an issue's review rounds, and it moves nothing: after that many counted review rounds (recordRound in internal/workflow/review.go counts them, less the conflict rounds) the daemon posts a message on the issue, sends the architect a pr-blocked notice and prompts each agent of the task's implementation, testing and review steps to agree on one list of the open findings, once for each value the cap holds, and the work goes on (dispatch://INFRA-956 R4)",
+	"max_fix_attempts":        "nothing counts fix attempts any more, no CI verdict sends work back on its own (what a settlement names is told to the roles that work the issue), and the architect decides when to stop; remove max_fix_attempts from legion.yaml. review_round_cap is the one cap left on an issue's review rounds, and it moves nothing: after that many counted review rounds (recordRound in internal/workflow/review.go counts them, less the conflict rounds) the daemon posts a message on the issue and prompts each agent of the task's planning, implementation, testing and review steps to revise the plan with the architect's choice of remedy and finish it together on Envoy in place of another review round, once for each value the cap holds, sends the architect a pr-blocked notice at that round and at each counted round after it, and the work goes on (dispatch://INFRA-956 R4)",
 	"pod_update_retask_hours": "no update round asks a worker again, since the round publishes its ask once to each role's topic rather than queueing it as a task, and the round ends at its bound whatever the roles answer; remove pod_update_retask_hours from legion.yaml, where pod_update_grace_minutes is the round's one bound (dispatch://INFRA-2981 R7)",
 	"pod_update_notice_hours": "the controller is told of an update round that outlives its bound once that bound has passed, on no clock of its own; remove pod_update_notice_hours from legion.yaml, where pod_update_grace_minutes, measured from the round's opening, is that bound (dispatch://INFRA-2981 R6)",
 }
@@ -538,6 +551,9 @@ type fileConfig struct {
 	NatsURLs             []string
 	EnvoyTokenFile       *string
 	NatsNkeySeedFile     *string
+	// GitBaseURL is `git_base_url` and GitCAFile `git_ca_file`, nil where the file leaves either out.
+	GitBaseURL *string
+	GitCAFile  *string
 	// NatsDaemonNkeySeedFile is `nats_daemon_nkey_seed_file`.
 	NatsDaemonNkeySeedFile *string
 	// NatsDaemonServiceTokenFile is `nats_daemon_service_token_file`.
@@ -1639,6 +1655,9 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 	if file.PrivateNameRulesFile != nil {
 		cfg.PrivateNameRulesFile, cfg.PrivateNameRulesNamedBy = underConfig(*file.PrivateNameRulesFile, configDir), "private_name_rules_file"
 	}
+	if err := resolveGitOrigin(file, configDir, &cfg); err != nil {
+		return Config{}, err
+	}
 
 	if file.Port != nil {
 		cfg.Port = *file.Port
@@ -2062,9 +2081,10 @@ type KeyFile struct {
 // pane user asks that user whether it can read (the daemon's readTmux): the configuration file
 // where the file itself holds the database URL or an App key (ConfigFile), each of the daemon's
 // own NATS files that is set, the operator bearer's file, the database connection's password
-// file and client key, the file of the PostgreSQL service the connection is told to read, and the
-// daemon's own environment through /proc. The pane seed, the Envoy token and the Dispatch token
-// are every pane's by design and are no keys of the daemon's.
+// file and client key, the file of the PostgreSQL service the connection is told to read, the
+// Google credentials file a configured alert route selects, and the daemon's own environment
+// through /proc. The pane seed, the Envoy token and the Dispatch token are every pane's by design
+// and are no keys of the daemon's.
 //
 // lookup is the daemon's own environment, the form boot reads it in: the variables that name a
 // file or a service here, and HOME, from which the defaults the driver falls back to are made
@@ -2117,6 +2137,7 @@ func DaemonKeyFiles(cfg Config, lookup func(string) (string, bool)) []KeyFile {
 		KeyFile{"the PostgreSQL service's sslkey", entry["sslkey"]},
 		KeyFile{"PGSSLKEY", value("PGSSLKEY")},
 		KeyFile{"the daemon user's ~/.postgresql/postgresql.key", underHome(".postgresql", "postgresql.key")})
+	alertCredential := alertCredentialsFile(cfg, lookup)
 	candidates := []KeyFile{
 		{"the configuration file", cfg.ConfigFile},
 		{"nats_daemon_nkey_seed_file", cfg.NatsDaemonNkeySeedFile},
@@ -2127,6 +2148,8 @@ func DaemonKeyFiles(cfg Config, lookup func(string) (string, bool)) []KeyFile {
 		service,
 		password,
 		clientKey,
+		alertCredential,
+		alertCredentialSource(alertCredential.Path),
 		{"this daemon's own environment", fmt.Sprintf("/proc/%d/environ", os.Getpid())},
 	}
 	var keys []KeyFile
@@ -2139,6 +2162,106 @@ func DaemonKeyFiles(cfg Config, lookup func(string) (string, bool)) []KeyFile {
 		keys = append(keys, key)
 	}
 	return keys
+}
+
+// alertCredentialsFile is the file the alert route's Application Default Credentials selects:
+// GOOGLE_APPLICATION_CREDENTIALS first, else the Google auth library's well-known file. The
+// library reads neither CLOUDSDK_CONFIG nor XDG_CONFIG_HOME for that default; on Unix it uses
+// HOME, falling back to user.Current, then .config/gcloud/application_default_credentials.json.
+// Both cloud.google.com/go/auth's DetectDefault and the older x/oauth2/google fallback select
+// these paths in this order. With no workflow or no alert topic the daemon makes no Pub/Sub
+// client and reads no ADC file. With neither file readable it authenticates through metadata,
+// and DaemonKeyFiles' regular-file filter adds nothing. The probe sends only selected paths to
+// the helper and tries no metadata request of its own.
+func alertCredentialsFile(cfg Config, lookup func(string) (string, bool)) KeyFile {
+	value := func(name string) string { value, _ := lookup(name); return value }
+	if cfg.DispatchURL == "" || value("LEGION_ALERT_TOPIC") == "" {
+		return KeyFile{}
+	}
+	if named := value("GOOGLE_APPLICATION_CREDENTIALS"); named != "" {
+		return KeyFile{"GOOGLE_APPLICATION_CREDENTIALS", named}
+	}
+	const file = "application_default_credentials.json"
+	if goruntime.GOOS == "windows" {
+		return KeyFile{"the daemon user's Google application default credentials", filepath.Join(value("APPDATA"), "gcloud", file)}
+	}
+	home := value("HOME")
+	if home == "" {
+		if account, err := user.Current(); err == nil {
+			home = account.HomeDir
+		}
+	}
+	return KeyFile{"the daemon user's Google application default credentials", filepath.Join(home, ".config", "gcloud", file)}
+}
+
+// alertCredentialSource names the file an external-account ADC uses as its subject token, also
+// when reached through an impersonated_service_account's source_credentials. Only those two ADC
+// types select these fields. The AWS provider takes precedence over credential_source.file;
+// otherwise the file takes precedence over URL and executable sources, as both Google auth
+// libraries select it. Paths stay as written: the libraries open a relative path from the
+// process's working directory, not from the ADC's directory.
+//
+// Only the selected ADC is opened, as serviceEntry opens its selected service file: nonblocking,
+// checking the descriptor is regular. The read is bounded to that opened file's size, so an
+// append cannot keep it reading. JSON and read errors add no source file and change no auth
+// setting. Only the selected path is returned; neither the document nor a subject token is
+// logged or sent to the helper. DaemonKeyFiles applies its regular-file filter to that path too.
+func alertCredentialSource(path string) KeyFile {
+	if path == "" {
+		return KeyFile{}
+	}
+	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return KeyFile{}
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return KeyFile{}
+	}
+	data, err := io.ReadAll(io.NewSectionReader(file, 0, info.Size()))
+	if err != nil {
+		return KeyFile{}
+	}
+	for {
+		var credential struct {
+			Type string `json:"type"`
+		}
+		if err := json.Unmarshal(data, &credential); err != nil {
+			return KeyFile{}
+		}
+		switch credential.Type {
+		case "external_account":
+			var external struct {
+				CredentialSource struct {
+					File          string `json:"file"`
+					EnvironmentID string `json:"environment_id"`
+				} `json:"credential_source"`
+			}
+			if err := json.Unmarshal(data, &external); err != nil {
+				return KeyFile{}
+			}
+			source := external.CredentialSource
+			if len(source.EnvironmentID) > 3 && strings.HasPrefix(source.EnvironmentID, "aws") {
+				return KeyFile{}
+			}
+			return KeyFile{"the Google external account's credential_source.file", source.File}
+		case "impersonated_service_account":
+			var impersonated struct {
+				ServiceAccountImpersonationURL string          `json:"service_account_impersonation_url"`
+				SourceCredentials              json.RawMessage `json:"source_credentials"`
+			}
+			if err := json.Unmarshal(data, &impersonated); err != nil {
+				return KeyFile{}
+			}
+			if impersonated.ServiceAccountImpersonationURL == "" || len(impersonated.SourceCredentials) == 0 {
+				return KeyFile{}
+			}
+			data = impersonated.SourceCredentials
+		default:
+			return KeyFile{}
+		}
+	}
 }
 
 // serviceEntry is the settings of the service name in the PostgreSQL service file at path, as pgx

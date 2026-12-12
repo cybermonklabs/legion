@@ -154,3 +154,18 @@ func TestAWorkspaceRemovalUnderAPaneUserRemovesTheReviewCloneInThisProcessUnderT
 		t.Errorf("the issue's next turn found the retired review clone %s: %v", rig.review, err)
 	}
 }
+
+// A tmux review fetches the commits its issue's shared clone lacks from GitHub at the name a
+// configured rename serves, and under a configured git origin from the repository the shared clone
+// is provisioned from there, its recorded name, never the renamed one the base does not mirror.
+func TestAReviewFetchReachesTheRepositoryItsSharedCloneHolds(t *testing.T) {
+	t.Parallel()
+	recorded, served := ghrepo.MustParse("acme/widgets"), ghrepo.MustParse("acme-corp/gadgets")
+	if got, want := reviewFetchURL(workspace.GitOrigin{}, recorded, served), workspace.GitHubURL(served); got != want {
+		t.Errorf("with no git origin the review fetches from %s, want GitHub's %s", got, want)
+	}
+	origin := workspace.GitOrigin{Base: "https://git.example.test/mirror"}
+	if got, want := reviewFetchURL(origin, recorded, served), origin.URL(recorded); got != want {
+		t.Errorf("under %s the review fetches from %s, want the shared clone's %s", origin.Base, got, want)
+	}
+}

@@ -395,11 +395,15 @@ func (s *hostSession) workspace(ctx context.Context, asked paneuser.Request) err
 	daemons := &theDaemonsOwn{session: s, op: paneuser.OpWorkspace, ctx: ctx}
 	run := workspace.NewRunner(procgroup.NoReaper, workspace.CommandTimeout, wanted.Tools)
 	done := paneuser.ActLine{Kind: paneuser.LineDone}
-	var err error
+	origin, removeOrigin, err := workspaceOrigin(wanted)
+	if err != nil {
+		return s.finish(done, nil, err)
+	}
+	defer removeOrigin()
 	switch wanted.Act {
 	case paneuser.ActProvision:
 		var request workspace.Request
-		if request, err = provisionRequestOf(wanted, daemons); err == nil {
+		if request, err = provisionRequestOf(wanted, origin, daemons); err == nil {
 			var made workspace.Workspace
 			if made, err = workspace.Provision(ctx, run, request); err == nil {
 				done.Workspace, err = daemon.WorkspaceAt(made), shareWithTheDaemon(made)
@@ -418,7 +422,7 @@ func (s *hostSession) workspace(ctx context.Context, asked paneuser.Request) err
 	case paneuser.ActPrepareReview:
 		var located workspace.Workspace
 		if located, err = workspaceOf(wanted.Workspace); err == nil {
-			err = prepareReview(ctx, run, wanted, located, daemons)
+			err = prepareReview(ctx, run, wanted, located, origin, daemons)
 		}
 	default:
 		return fmt.Errorf("the workspace request asks for the act %q, and this helper makes provision, remove, state and prepare-review", wanted.Act)
@@ -671,12 +675,53 @@ func (b *theSessionsBytes) Read(p []byte) (int, error) {
 	return read, nil
 }
 
+// workspaceOrigin reads the deployment's origin through the workspace package's parser
+// (workspace.GitOriginFrom). The daemon sends the public CA bytes, not its original file's path,
+// which this user may not read. This helper writes them to a 0600 file of its own under the
+// request's credential directory, created with O_EXCL so no link at that name is followed, and
+// the returned function removes that copy once the act is over. A clone keeps its own copy
+// (workspace's configureOrigin), so later fetches do not read this one.
+func workspaceOrigin(wanted paneuser.WorkspaceRequest) (workspace.GitOrigin, func(), error) {
+	caFile := ""
+	remove := func() {}
+	if wanted.GitCA != "" {
+		if !filepath.IsAbs(wanted.CredentialDir) {
+			return workspace.GitOrigin{}, nil, errors.New("the workspace request carries a git origin's CA bundle and names no absolute credential directory for its copy")
+		}
+		file, err := os.CreateTemp(wanted.CredentialDir, "git-origin-ca-*.pem")
+		if err != nil {
+			return workspace.GitOrigin{}, nil, fmt.Errorf("create the git origin's CA copy: %w", err)
+		}
+		caFile = file.Name()
+		remove = func() { _ = os.Remove(caFile) }
+		_, writeErr := file.WriteString(wanted.GitCA)
+		if err := errors.Join(writeErr, file.Close()); err != nil {
+			remove()
+			return workspace.GitOrigin{}, nil, fmt.Errorf("write the git origin's CA copy %s: %w", caFile, err)
+		}
+	}
+	origin, err := workspace.GitOriginFrom(func(name string) (string, bool) {
+		switch name {
+		case workspace.GitBaseURLVariable:
+			return wanted.GitBase, wanted.GitBase != ""
+		case workspace.GitOriginCAFileVariable:
+			return caFile, caFile != ""
+		}
+		return "", false
+	})
+	if err != nil {
+		remove()
+		return workspace.GitOrigin{}, nil, err
+	}
+	return origin, remove, nil
+}
+
 // provisionRequestOf is the provision the daemon asked for, with everything that stays the
 // daemon's taken from it while the provision runs: its store lock, its checkout place, the token
 // its one-shot credential is written with, the lines it logs and the steps it begins. The store
 // lock takes the lock of the shared clone the provision locates (workspace.Location) after it
 // (storeAndCloneLock).
-func provisionRequestOf(wanted paneuser.WorkspaceRequest, daemons *theDaemonsOwn) (workspace.Request, error) {
+func provisionRequestOf(wanted paneuser.WorkspaceRequest, origin workspace.GitOrigin, daemons *theDaemonsOwn) (workspace.Request, error) {
 	repo, err := ghrepo.Parse("the workspace request's repository", wanted.Repo)
 	if err != nil {
 		return workspace.Request{}, err
@@ -689,6 +734,7 @@ func provisionRequestOf(wanted paneuser.WorkspaceRequest, daemons *theDaemonsOwn
 		StateDir: wanted.StateDir, Repo: repo, Issue: wanted.Issue, DefaultBranch: wanted.DefaultBranch,
 		CredentialHelper: wanted.CredentialHelper,
 		Source:           workspace.FromGitHub(daemons.token, wanted.CredentialDir),
+		Origin:           origin,
 		Log:              daemons.log,
 		StoreLock:        storeAndCloneLockOf(daemons, located.Clone),
 		CheckoutSlot:     daemons.slot,
@@ -702,7 +748,7 @@ func provisionRequestOf(wanted paneuser.WorkspaceRequest, daemons *theDaemonsOwn
 // command of it, as the daemon's own preparation holds its store lock. A request that names no
 // way to origin (OriginURL) asks for no token, and a commit the shared clone lacks is then refused
 // rather than fetched.
-func prepareReview(ctx context.Context, run workspace.Runner, wanted paneuser.WorkspaceRequest, located workspace.Workspace, daemons *theDaemonsOwn) error {
+func prepareReview(ctx context.Context, run workspace.Runner, wanted paneuser.WorkspaceRequest, located workspace.Workspace, gitOrigin workspace.GitOrigin, daemons *theDaemonsOwn) error {
 	store := storeAndCloneLockOf(daemons, located.Clone)
 	store.Lock()
 	defer store.Unlock()
@@ -711,7 +757,7 @@ func prepareReview(ctx context.Context, run workspace.Runner, wanted paneuser.Wo
 	}
 	var origin workspace.ReviewOrigin
 	if wanted.OriginURL != "" {
-		origin = workspace.OriginWithToken(wanted.OriginURL, daemons.token, wanted.CredentialDir)
+		origin = workspace.OriginWithToken(wanted.OriginURL, daemons.token, wanted.CredentialDir).Trusting(gitOrigin)
 	}
 	return workspace.PrepareReviewObjects(ctx, run, located.Dir, wanted.Base, wanted.Head, origin)
 }
