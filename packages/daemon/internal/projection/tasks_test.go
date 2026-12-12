@@ -273,10 +273,6 @@ func requireRankedAndRunOwned(t *testing.T, tx pgx.Tx, records record.Store, key
 // serve #42's blocked wait, and LEGION-402 none.
 func TestAnIssueOfOneTaskServesItsTasksMergeWait(t *testing.T) {
 	t.Parallel()
-	ctx := t.Context()
-	st := testpg.CloneStore(t, "legion_projection_test")
-	records := record.NewStore()
-	now := time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC)
 	cases := []struct {
 		key              string
 		runOwned, ranked record.MergeState
@@ -285,41 +281,45 @@ func TestAnIssueOfOneTaskServesItsTasksMergeWait(t *testing.T) {
 		{"LEGION-401", record.MergeStateClean, record.MergeStateBlocked, nil},
 		{"LEGION-402", record.MergeStateBlocked, record.MergeStateClean, &api.MergeWaitView{WaitsOn: "h1", MergeState: "blocked"}},
 	}
-	if err := store.Transact(ctx, st.Pool(), func(_ context.Context, tx pgx.Tx) error {
-		for _, tc := range cases {
-			issue := taskIssue(tc.key, tc.key, 1)
-			mustTaskWrite(t, records.PutIssue(ctx, tx, issue))
-			putTaskPlan(t, tx, records, issue, now, []claim.Role{claim.RoleImplementer, claim.RoleReviewer},
-				record.PlanTask{Task: "a", Merges: true, State: record.TaskRunning, Place: stepAt(2)})
-			seedRunOwnedAndRanked(t, tx, records, tc.key, "a", "h1", tc.runOwned, tc.ranked, now)
-			if _, err := recordtest.SeedAt(ctx, tx, records, issue, phase.Reviewing); err != nil {
-				return err
-			}
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	var state api.State
-	if err := store.Transact(ctx, st.Pool(), func(_ context.Context, tx pgx.Tx) error {
-		for _, tc := range cases {
-			requireRankedAndRunOwned(t, tx, records, tc.key, "a")
-		}
-		var err error
-		state, err = Project(ctx, Inputs{Tx: tx, Store: records, Project: "LEGION", Now: now.Add(time.Hour)})
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
 	for _, tc := range cases {
-		view := state.Issues[tc.key]
-		if len(view.Tasks) != 1 || !reflect.DeepEqual(view.Tasks[0].MergeWait, tc.want) {
-			t.Fatalf("%s serves tasks %+v, want task a alone, waiting on %+v", tc.key, view.Tasks, tc.want)
-		}
-		if !reflect.DeepEqual(view.MergeWait, tc.want) {
-			t.Errorf("%s serves the merge wait %+v, want its one task's, %+v", tc.key, view.MergeWait, tc.want)
-		}
+		t.Run(tc.key, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			// Each case owns its database because pull requests are keyed by repository and number.
+			st := testpg.CloneStore(t, "legion_projection_test")
+			records := record.NewStore()
+			now := time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC)
+			if err := store.Transact(ctx, st.Pool(), func(_ context.Context, tx pgx.Tx) error {
+				issue := taskIssue(tc.key, tc.key, 1)
+				mustTaskWrite(t, records.PutIssue(ctx, tx, issue))
+				putTaskPlan(t, tx, records, issue, now, []claim.Role{claim.RoleImplementer, claim.RoleReviewer},
+					record.PlanTask{Task: "a", Merges: true, State: record.TaskRunning, Place: stepAt(2)})
+				seedRunOwnedAndRanked(t, tx, records, tc.key, "a", "h1", tc.runOwned, tc.ranked, now)
+				if _, err := recordtest.SeedAt(ctx, tx, records, issue, phase.Reviewing); err != nil {
+					return err
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			var state api.State
+			if err := store.Transact(ctx, st.Pool(), func(_ context.Context, tx pgx.Tx) error {
+				requireRankedAndRunOwned(t, tx, records, tc.key, "a")
+				var err error
+				state, err = Project(ctx, Inputs{Tx: tx, Store: records, Project: "LEGION", Now: now.Add(time.Hour)})
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			view := state.Issues[tc.key]
+			if len(view.Tasks) != 1 || !reflect.DeepEqual(view.Tasks[0].MergeWait, tc.want) {
+				t.Fatalf("%s serves tasks %+v, want task a alone, waiting on %+v", tc.key, view.Tasks, tc.want)
+			}
+			if !reflect.DeepEqual(view.MergeWait, tc.want) {
+				t.Errorf("%s serves the merge wait %+v, want its one task's, %+v", tc.key, view.MergeWait, tc.want)
+			}
+		})
 	}
 }
 
