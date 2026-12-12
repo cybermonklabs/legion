@@ -25,7 +25,8 @@ var _ = declareRoute(routeDecl{
 		"The route refuses an approve-only token with 403 APPROVE_ONLY_TOKEN. The `dispatch` client reads " +
 		"the list of server origins from this route. Of a read-only token that carries a cut, a route that " +
 		"answers as_of answers it as of its cut, GET /api/v2/me also names the cut, the caller-introspection " +
-		"routes answer it with no cut, and every other read refuses it with 403 AS_OF_TOKEN_NOT_SERVED.",
+		"routes answer it with no cut, the reads of several records leave each member's route to answer it, " +
+		"and every other read refuses it with 403 AS_OF_TOKEN_NOT_SERVED.",
 	Handler:   (*server).whoami,
 	Successor: successorIs(http.MethodGet, "/me"),
 	Read:      readEntry{Writes: readWritesNothing, AsOf: asOfCaller},

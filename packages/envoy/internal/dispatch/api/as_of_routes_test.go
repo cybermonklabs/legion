@@ -75,6 +75,8 @@ func asOfKindName(kind asOfKind) string {
 		return "asOfNoHistory"
 	case asOfCaller:
 		return "asOfCaller"
+	case asOfMemberReads:
+		return "asOfMemberReads"
 	}
 	return fmt.Sprintf("asOfKind(%d), which is no kind", int(kind))
 }
@@ -151,10 +153,11 @@ func (c *cutRecorder) handler(w http.ResponseWriter, r *http.Request) {
 // (declaredClass). It fails once, naming each GET row whose class leaves AsOf unset
 // or holds no kind. Then it takes the as_of kind away from one route's declaration and holds
 // register to refuse the table, naming that route, as it refuses a GET route stating no class.
-// Register also refuses asOfCaller on a route but GET /api/v1/whoami and GET /api/v2/me, which
-// would answer a token's cut with the present, a route of kind answers whose class says nothing
-// of what it answers at a cut (AtACut), and a route of another kind whose class says it, naming
-// the route each time. The refusals replace the package's declarations for their length
+// Register also refuses asOfCaller outside the two caller rows and asOfMemberReads outside the
+// two mounts of the read of several records, which would otherwise answer a token's cut with the
+// present; it refuses a route of kind answers whose class says nothing of what it answers at a
+// cut (AtACut), and a route of another kind whose class says it, naming the route each time.
+// The refusals replace the package's declarations for their length
 // (withRouteRegistry).
 func TestEveryGETRowNamesItsAsOfKind(t *testing.T) {
 	// Not parallel: it writes the package variable routeRegistry, the declarations every server of
@@ -171,16 +174,16 @@ func TestEveryGETRowNamesItsAsOfKind(t *testing.T) {
 		kind := declaredClass(route).AsOf
 		kinds[kind]++
 		switch kind {
-		case asOfAnswers, asOfNoHistory, asOfCaller:
+		case asOfAnswers, asOfNoHistory, asOfCaller, asOfMemberReads:
 		default:
-			problems = append(problems, name+": its read class's AsOf is "+asOfKindName(kind)+", want asOfAnswers, asOfNoHistory or asOfCaller")
+			problems = append(problems, name+": its read class's AsOf is "+asOfKindName(kind)+", want asOfAnswers, asOfNoHistory, asOfCaller or asOfMemberReads")
 		}
 	}
 	if gets == 0 {
 		t.Fatal("the table with its test hooks in holds no GET row, so the walk read nothing")
 	}
-	t.Logf("walked %d GET rows of the table (test hooks in): %d answer as_of, %d hold no history, %d describe the caller now",
-		gets, kinds[asOfAnswers], kinds[asOfNoHistory], kinds[asOfCaller])
+	t.Logf("walked %d GET rows of the table (test hooks in): %d answer as_of, %d hold no history, %d describe the caller now, %d run members' single reads",
+		gets, kinds[asOfAnswers], kinds[asOfNoHistory], kinds[asOfCaller], kinds[asOfMemberReads])
 	if len(problems) > 0 {
 		t.Errorf("the as_of kinds (each route's Read) have %d problems:\n%s", len(problems), strings.Join(problems, "\n"))
 	}
@@ -202,7 +205,7 @@ func TestEveryGETRowNamesItsAsOfKind(t *testing.T) {
 		}
 	})
 
-	t.Run("register refuses asOfCaller on a row but whoami, and an AtACut on a row of the wrong kind", func(t *testing.T) {
+	t.Run("register refuses a restricted kind on another row, and an AtACut on a row of the wrong kind", func(t *testing.T) {
 		for _, row := range []struct {
 			name   string
 			row    string
@@ -210,6 +213,7 @@ func TestEveryGETRowNamesItsAsOfKind(t *testing.T) {
 			want   string
 		}{
 			{name: "asOfCaller on a row but whoami", row: "GET /api/v1/limits", change: func(entry *readEntry) { entry.AsOf = asOfCaller }, want: "asOfCaller"},
+			{name: "asOfMemberReads on a row but reference-reads", row: "GET /api/v1/limits", change: func(entry *readEntry) { entry.AsOf = asOfMemberReads }, want: "asOfMemberReads"},
 			{name: "an answers row with no AtACut", row: "GET /api/v1/issues/{key}", change: func(entry *readEntry) { entry.AtACut = "" }, want: "AtACut"},
 			{name: "a no-history row with an AtACut", row: "GET /api/v1/limits", change: func(entry *readEntry) { entry.AtACut = "At a cut the route answers the present." }, want: "AtACut"},
 			{name: "the caller row with an AtACut", row: asOfCallerRow, change: func(entry *readEntry) { entry.AtACut = "At a cut the route answers the present." }, want: "AtACut"},
@@ -228,8 +232,8 @@ func TestEveryGETRowNamesItsAsOfKind(t *testing.T) {
 // (thePlansAnswersRows), both ways: a row the plan lists that the table does not mount or that
 // is not of kind answers fails by name, and so does a row of kind answers that the plan does not
 // list. GET /api/v1/whoami and its /api/v2 successor GET /api/v2/me are the rows of kind
-// asOfCaller, and no /api/v2 row answers as_of, since /api/v2 stands at main's freeze
-// (dispatch://INFRA-4071/spec R2).
+// asOfCaller, and the two reference-reads mounts alone run their members' single reads
+// (asOfMemberReads). No /api/v2 row answers as_of.
 func TestTheAsOfKindsAreThePlansTable(t *testing.T) {
 	t.Parallel()
 	listed := map[string]bool{}
@@ -241,7 +245,7 @@ func TestTheAsOfKindsAreThePlansTable(t *testing.T) {
 	}
 	mounted := map[string]bool{}
 	answers := map[string]bool{}
-	var callers []string
+	var callers, memberReads []string
 	for _, route := range readOnlyTable() {
 		name := route.Method + " " + route.Pattern
 		mounted[name] = true
@@ -253,6 +257,8 @@ func TestTheAsOfKindsAreThePlansTable(t *testing.T) {
 			answers[name] = true
 		case asOfCaller:
 			callers = append(callers, name)
+		case asOfMemberReads:
+			memberReads = append(memberReads, name)
 		}
 	}
 	var problems []string
@@ -273,10 +279,35 @@ func TestTheAsOfKindsAreThePlansTable(t *testing.T) {
 	if want := []string{asOfCallerRow, asOfCallerV2Row}; !slices.Equal(callers, want) {
 		problems = append(problems, fmt.Sprintf("the rows of kind asOfCaller are %v, want %v alone", callers, want))
 	}
+	slices.Sort(memberReads)
+	if want := []string{"GET /api/v1/reference-reads", "GET /api/v2/reference-reads"}; !slices.Equal(memberReads, want) {
+		problems = append(problems, fmt.Sprintf("the rows of kind asOfMemberReads are %v, want %v alone", memberReads, want))
+	}
 	slices.Sort(problems)
 	t.Logf("the table holds %d rows of kind asOfAnswers; the plan's table lists %d", len(answers), len(thePlansAnswersRows))
 	if len(problems) > 0 {
 		t.Errorf("the as_of kinds differ from the plan's table in %d ways:\n%s", len(problems), strings.Join(problems, "\n"))
+	}
+}
+
+// A read of several records keeps its kind in /api/v2, so only each member's own route decides
+// whether it answers a read-only token's cut.
+func TestV2AsOfPreservesMemberReads(t *testing.T) {
+	t.Parallel()
+	entry := readEntry{Writes: readWritesNothing, AsOf: asOfMemberReads, WriteNote: "Each member runs its own route."}
+	if got := v2AsOf(entry); got != entry {
+		t.Errorf("v2AsOf(%+v) = %+v, want the member-reads class unchanged", entry, got)
+	}
+	for _, name := range []string{asOfMemberReadsRow, asOfMemberReadsV2Row} {
+		route := apiRoute{routeRow: routeRow{Method: http.MethodGet, Pattern: strings.TrimPrefix(name, "GET "), Read: entry}}
+		if refusals := readClassRefusals([]apiRoute{route}); len(refusals) != 0 {
+			t.Fatalf("%s without an AtACut was refused: %v", name, refusals)
+		}
+		route.Read.AtACut = "At a cut the route answers the present."
+		refusals := readClassRefusals([]apiRoute{route})
+		if len(refusals) != 1 || !strings.Contains(refusals[0], name+": ") || !strings.Contains(refusals[0], "AtACut") {
+			t.Errorf("%s with an AtACut was refused %v, want one refusal naming the row and AtACut", name, refusals)
+		}
 	}
 }
 

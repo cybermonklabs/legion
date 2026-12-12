@@ -13,7 +13,7 @@ import { AskCard } from "../inbox/AskCard";
 import { blockFragment } from "../refs/block-reference";
 import { type DocumentOwner, parseNodeReference, referenceHref, shortForm } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
-import { textSourceOf } from "../refs/text-references";
+import { askTextSource } from "../refs/text-references";
 import {
   type AskBlockFacts,
   type AskBlockHost,
@@ -265,12 +265,14 @@ function AttributeRecord({
     <div className="mt-3 space-y-2" data-dispatch-ask-record="">
       {/* The block's own attributes, read from the document's text: where the server has indexed
           the block into an ask, that ask is the record a `#id` in an option resolves against, as
-          on its own card; a block with no ask row behind it has none, and its `#id`s stay text. */}
+          on its own card; a block with no ask row behind it has none, and its `#id`s stay text.
+          The ask names the document its block stands on, whose map a `#id` reads with no read
+          of the ask's own (`TextSource.document`). */}
       <AskOptionList
         options={facts.options}
         rowClassName={surfaceBg}
         selected={facts.selected}
-        source={textSourceOf("ask", ask?.id, ask?.issue_key)}
+        source={ask === undefined ? undefined : askTextSource(ask)}
       />
       {otherText === "" ? null : (
         <p className={`text-sm font-medium ${textPrimaryOnSurface}`}>Other</p>

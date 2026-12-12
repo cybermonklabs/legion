@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -243,6 +244,7 @@ func shotReadPaths(c shotCorpus) map[string]string {
 		"/api/v1/projects/{key}/artifacts":            "/api/v1/projects/" + c.project + "/artifacts",
 		"/api/v1/projects/{key}/artifacts/{slug}":     "/api/v1/projects/" + c.project + "/artifacts/" + c.runbookSlug,
 		"/api/v1/projects/{key}/legion/daemon":        "/api/v1/projects/" + c.project + "/legion/daemon",
+		"/api/v1/reference-reads":                     shotReferenceReads(c),
 		"/api/v1/reference-targets":                   referenceTargetsOf(c.statements...),
 		"/api/v1/references":                          "/api/v1/references?to=dispatch://" + c.issue,
 		"/api/v1/settings/architecture-sources":       "/api/v1/settings/architecture-sources",
@@ -251,6 +253,20 @@ func shotReadPaths(c shotCorpus) map[string]string {
 		"/api/v1/signins":                             "/api/v1/signins",
 		"/api/v1/whoami":                              "/api/v1/whoami",
 	}
+}
+
+// shotReferenceReads is the read of several records the visual pages send for the links they draw
+// (GET /api/v1/reference-reads), naming single reads of the corpus that route answers
+// (referenceReadRoutes): the open ask, the issue's summary, the references to the issue, the
+// spec's question map and the runbook's summary.
+func shotReferenceReads(c shotCorpus) string {
+	return referenceReadsOf("v1",
+		"/api/v1/asks/"+c.ask,
+		"/api/v1/issues/"+c.issue+"/summary",
+		"/api/v1/references?to=dispatch://"+c.issue,
+		"/api/v1/references/questions?id="+c.spec+"&kind=artifact",
+		"/api/v1/projects/"+c.project+"/artifacts/"+c.runbookSlug+"/summary",
+	)
 }
 
 // shotRead reads target as the dashboard does, the person signed in with a session cookie as the
@@ -269,6 +285,26 @@ func shotRead(t *testing.T, handler http.Handler, served *server, statements *sh
 	handler.ServeHTTP(response, request)
 	served.detached.Wait()
 	return response, statements.take()
+}
+
+// requireEveryMemberAnswered fails unless the read of several records target answered one member
+// per single read it names, each 200, since a refused member's handler never ran.
+func requireEveryMemberAnswered(t *testing.T, target string, response *httptest.ResponseRecorder) {
+	t.Helper()
+	_, rawQuery, _ := strings.Cut(target, "?")
+	query, err := url.ParseQuery(rawQuery)
+	if err != nil {
+		t.Fatalf("GET %s: parse the query: %v", target, err)
+	}
+	answer := decodeBody[page[referenceRead]](t, response)
+	if len(answer.Items) != len(query["read"]) {
+		t.Errorf("GET %s: answered %d members, want one per read it names, %d: %s", target, len(answer.Items), len(query["read"]), response.Body.String())
+	}
+	for _, member := range answer.Items {
+		if member.Status != http.StatusOK {
+			t.Errorf("GET %s: the member %s answered status=%d body=%s, want 200: a refused member's handler never ran, so its writes went unchecked", target, member.Read, member.Status, member.Body)
+		}
+	}
 }
 
 // nothingOwed waits until the document service owes no document a settlement, as the visual seed
@@ -584,6 +620,9 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Errorf("GET %s: status=%d body=%s, want 200: the read must answer for its statements to be its handler's", target, response.Code, response.Body.String())
 			continue
+		}
+		if pattern == "/api/v1/reference-reads" {
+			requireEveryMemberAnswered(t, target, response)
 		}
 		violations, seen := shotWriteViolations(shotReadChannel, "GET "+pattern, ran)
 		for _, violation := range violations {

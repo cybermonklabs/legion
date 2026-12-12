@@ -5,7 +5,8 @@
 // GET /ws/live answer it 403 READ_ONLY_TOKEN before the route checks scopes, sign-in or
 // Idempotency-Key, and before it runs the handler. A token that carries a cut is answered as of
 // its cut on the routes of kind answers and named by GET /api/v1/whoami and GET /api/v2/me.
-// Caller-introspection routes answer with no cut; every other read and GET /ws/live answer it
+// Caller-introspection routes answer with no cut, and the reads of several records leave each
+// member's own route to answer the token; every other read and GET /ws/live answer it
 // 403 AS_OF_TOKEN_NOT_SERVED (refuseLimitedToken, as_of_token_test.go).
 // register refuses a table whose GET routes are not all classed, and a personal token the gate
 // resolves before the route keeps the answer it had before the gate.
@@ -215,9 +216,9 @@ func readOnlyPersonalTokens(t *testing.T, rig *brokerTokenRig) []readOnlyWalkTok
 // readOnlyAnswer is the refusal the gate, or the row's own scopes, answer token on route, and
 // empty where the row's handler runs. Caller-introspection routes skip the read-class and cut
 // refusals. Elsewhere, every row that is not a read, every write among them, answers
-// READ_ONLY_TOKEN. For a token with a cut, a read other than GET /api/v1/whoami, GET /api/v2/me
-// or a route of kind answers returns AS_OF_TOKEN_NOT_SERVED. A read whose scopes the token's
-// credential does not hold returns OAUTH_SCOPE_REQUIRED. This includes the scopes of each
+// READ_ONLY_TOKEN. For a token with a cut, a read other than GET /api/v1/whoami, GET /api/v2/me,
+// a read of several records or a route of kind answers returns AS_OF_TOKEN_NOT_SERVED. A read
+// whose scopes the token's credential does not hold returns OAUTH_SCOPE_REQUIRED. This includes the scopes of each
 // authority rule that holds, as gateV2Authorities holds it (holdsFor), for the probe
 // as the decoder reads it, which names no query key and no body member a read takes, so a rule
 // that holds for a key's absence (a list form that names no slug) holds for it. The class and the
@@ -233,7 +234,8 @@ func readOnlyAnswer(route apiRoute, token readOnlyWalkToken) string {
 		switch {
 		case read.Writes != readWritesNothing:
 			return contracts.DispatchReadOnlyToken
-		case token.cut != "" && read.AsOf != asOfAnswers && name != asOfCallerRow && name != asOfCallerV2Row:
+		case token.cut != "" && read.AsOf != asOfAnswers && name != asOfCallerRow && name != asOfCallerV2Row &&
+			name != asOfMemberReadsRow && name != asOfMemberReadsV2Row:
 			return contracts.DispatchAsOfTokenNotServed
 		case read.RefuseReadOnly:
 			return contracts.DispatchReadOnlyToken
@@ -324,8 +326,8 @@ func (tally *readOnlyTally) count(want string) {
 // answers 403 READ_ONLY_TOKEN without a challenge and never runs its handler. A read runs its
 // handler once for a token without a cut, unless the row's own scopes refuse it first
 // (OAUTH_SCOPE_REQUIRED, which the gate never answers). With a cut, GET /api/v1/whoami,
-// GET /api/v2/me and rows of kind answers do so; other reads answer 403 AS_OF_TOKEN_NOT_SERVED
-// naming the cut and run nothing. The walk replaces the socket in GET /ws/live's
+// GET /api/v2/me, the reads of several records and rows of kind answers do so; other reads answer
+// 403 AS_OF_TOKEN_NOT_SERVED naming the cut and run nothing. The walk replaces the socket in GET /ws/live's
 // own chain (liveSocketHandler); it answers the cut token 403 AS_OF_TOKEN_NOT_SERVED and
 // every other token 403 READ_ONLY_TOKEN. A row is counted once its assertions have run, and each token's count
 // is held to the rows the registered server mounts (its route index, one entry a row), so a walk
@@ -397,8 +399,8 @@ func TestEveryRowAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 // TestTheMountedServerAnswersEachReadOnlyTokenByItsClass walks the server register mounted, test
 // hooks in, with every kind of read-only token. Caller-introspection routes skip the read-class
 // and cut refusals. Elsewhere, non-reads answer 403 READ_ONLY_TOKEN and reads other than
-// GET /api/v1/whoami, GET /api/v2/me and rows of kind answers answer a cut token
-// 403 AS_OF_TOKEN_NOT_SERVED naming the cut. A route that passes the limited-token gate gives
+// GET /api/v1/whoami, GET /api/v2/me, the reads of several records and rows of kind answers answer
+// a cut token 403 AS_OF_TOKEN_NOT_SERVED naming the cut. A route that passes the limited-token gate gives
 // its handler's own answer of its probe path, neither limited-token refusal nor a 401, since the
 // token resolved (or its scopes' OAUTH_SCOPE_REQUIRED, for a token that does not hold them).
 // GET /ws/live answers the cut token 403 AS_OF_TOKEN_NOT_SERVED naming the cut and every other
