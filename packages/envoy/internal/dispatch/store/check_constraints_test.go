@@ -258,6 +258,7 @@ var checkKinds = map[string]checkClass{
 	"near_copy_checks.near_copy_checks_check2":                                        rowInvariant,
 	"near_copy_checks.near_copy_checks_check3":                                        rowInvariant,
 	"near_copy_checks.near_copy_checks_read_ms_check":                                 numericInvariant,
+	"new_issue_settings.new_issue_settings_singleton_check":                           singleton,
 	"outbox_kept_expiry_cursor.outbox_kept_expiry_cursor_id_check":                    singleton,
 	"outbox_role_copy_expiries.outbox_role_copy_expiries_check":                       rowInvariant,
 	"outbox_role_copy_expiries.outbox_role_copy_expiries_keep_attempt_check":          numericInvariant,

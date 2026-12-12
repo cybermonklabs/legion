@@ -248,6 +248,26 @@ const SCOPED_BODY = [
   },
   {
     match: routes([
+      ["PUT", "/api/v1/projects/{key}/delivery-rank-order"],
+      ["PUT", "/api/v2/projects/{key}/delivery-rank-order"],
+    ]),
+    fields: exclusions([
+      "rank_order",
+      "the project's rank order setting, one of two fixed words, not person-written prose",
+    ]),
+  },
+  {
+    match: routes([
+      ["PUT", "/api/v1/settings/new-issue"],
+      ["PUT", "/api/v2/settings/new-issue"],
+    ]),
+    fields: exclusions([
+      "label",
+      "the label the search bar's new issues carry, a deployment configuration selector",
+    ]),
+  },
+  {
+    match: routes([
       ["POST", "/api/v1/settings/new-issue/_test"],
       ["POST", "/api/v2/_test/settings/new-issue"],
     ]),

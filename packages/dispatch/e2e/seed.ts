@@ -27,6 +27,10 @@ const tables = [
   "legion_reads",
   "legion_settings",
   "delivery_settings",
+  // The search bar's new-issue label and session (migration 20261211132224), which overrides the
+  // server's environment once a row is stored: a row a scenario left would route the next
+  // scenario's new issues to its session.
+  "new_issue_settings",
   "delivery_changes",
   // The change log's outbox (migration 20261117100001), whose pending rows a drain moves into
   // delivery_changes: a row a scenario left pending would land in the next scenario's log.
