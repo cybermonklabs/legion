@@ -527,18 +527,18 @@ expect_row 2 "unread" "missing: not on the issue" "restarts"
 expect_row 3 "FIRST READING (exit 4)" "first reading" "not started"
 done_case
 
-new_case "a middle reading removed from the issue is a gap in the chain read back, and the interval restarts at it"
-readings 5
-remove legacy-subjects-reading-3.json legacy-subjects-reading-3.txt
+new_case "a middle reading removed makes the adjacent gap exceed inactive_threshold and restarts the interval"
+readings 3 85
+expect_status 0
+remove legacy-subjects-reading-2.json legacy-subjects-reading-2.txt
 later 12
 reading
 expect_status 4
-expect_gate_call 6 legacy-subjects-reading-5.json
-expect_row 2 "GATE OPEN (exit 0)" "clean" "clean"
-expect_row 3 "unread" "missing: not on the issue" "restarts"
-expect_row 4 "GATE OPEN (exit 0)" "gap: reading 3 is missing" "starts here"
-expect_row 6 "GATE OPEN (exit 0)" "clean" "clean"
-expect_document "- Clean interval: from reading 4, started 2026-12-02T13:03:00Z, to reading 6, started 2026-12-03T13:05:00Z: 1 days 0 h clean"
+expect_gate_call 4 legacy-subjects-reading-3.json
+expect_row 2 "unread" "missing: not on the issue" "restarts"
+expect_row 3 "GATE OPEN (exit 0)" "gap: reading 2 is missing" "starts here"
+expect_row 4 "GATE OPEN (exit 0)" "clean" "clean"
+expect_document "- Clean interval: from reading 3, started 2026-12-08T03:02:00Z, to reading 4, started 2026-12-08T15:03:00Z: 0 days 12 h clean"
 done_case
 
 new_case "a final producer release inside the claimed interval starts the interval at the first reading at or after it"
