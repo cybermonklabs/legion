@@ -1,0 +1,534 @@
+//go:build natslive
+
+package catchup_test
+
+import (
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/catchup"
+	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/topology"
+)
+
+// replayOperator is the operator identity the replay subject of these tests names.
+const replayOperator = "operator-replay"
+
+// unseenProject is a project no context of these tests sees: catchuptest.CopyProject and the
+// projects of contextOf are all they see.
+const unseenProject = "UNSEEN"
+
+// The operator's replay of a context reads the context's own mailbox from the sequence it names:
+// one frame for each copy after it, on the context's live subject and not another context's copy,
+// each a catch-up frame of the replay's request id that the contracts' frame decoder reads, chained
+// from that sequence and marked Envoy-Replay with the operator identity its subject names; the
+// answer names the last frame. It moves no position: the context's position key holds the same
+// value at the same revision, and the replica publishes on no bucket, record or queue subject. A
+// session gets no replay: its publish on the operator's subject is refused by its grant, and a
+// replay request on the session form of the verb, which the session export covers, reaches no
+// endpoint and sends no frame.
+func TestOnlyTheOperatorGetsReplayFramesWithAMarkerAndNoPositionMoves(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	a := r.start("a", 0, replicaConfig{})
+	ctx := newContext()
+	registration := r.register(rigSession, ctx)
+	identity := r.writer.MailboxIdentity()
+	mailbox, err := native.SessionMailboxSubject(rigSession, ctx)
+	if err != nil {
+		t.Fatalf("the mailbox: %v", err)
+	}
+	var copies []uint64
+	for range 3 {
+		copies = append(copies, r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: ctx}))
+	}
+	r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: newContext()})
+	r.writer.Position(rigSession, ctx, native.NativePosition{MailboxStreamID: identity, MailboxSeq: copies[0], RegistrationSeq: registration, ReadSeq: copies[0]})
+	position := r.positionOf(rigSession, ctx)
+	c := r.client(1, ctx)
+	subject, err := listenerwire.CatchupReplaySubject(replayOperator)
+	if err != nil {
+		t.Fatalf("the replay subject: %v", err)
+	}
+	operator := r.cluster.Connect(t, 2, r.cluster.Operator, natsgo.CustomInboxPrefix(operatorInbox))
+
+	before := len(a.subjects(t))
+	id := newRequestID()
+	msg, err := operator.RequestWithContext(testnats.Context(t), subject, encode(t, listenerwire.CatchupReplayRequest{RequestID: id, SessionID: rigSession, ContextID: ctx, AfterSeq: copies[0]}))
+	if err != nil {
+		t.Fatalf("ask the replay as the operator: %v", err)
+	}
+	answer, err := listenerwire.DecodeCatchup[listenerwire.CatchupReplayAnswer](msg.Data)
+	if err != nil {
+		t.Fatalf("the replay's answer %q does not decode: %v", msg.Data, err)
+	}
+	if answer.RequestID != id || answer.Result == nil {
+		t.Fatalf("the operator's replay was answered %s, want a result for request %s", msg.Data, id)
+	}
+	if result := *answer.Result; result.LastFrameSeq != copies[2] || result.MailboxStreamID != identity || result.BoundEnded || result.Gap != nil {
+		t.Errorf("the replay's result is %+v, want the last frame %d under %q, no bound and no gap", result, copies[2], identity)
+	}
+	waitFor(t, "the replay's frames on the context's live subject", c.log, func(log []delivery) (int, bool) {
+		n := 0
+		for _, d := range log {
+			if d.isFrame() && d.msg.Header.Get(native.HeaderFrameRequest) == id {
+				n++
+			}
+		}
+		return n, n >= len(copies)-1
+	})
+	last := copies[0]
+	var sent []uint64
+	for _, f := range c.framesOf(id, -1) {
+		frame := f.frame
+		if frame.Kind != native.FrameKindCatchup || frame.Subject != mailbox || frame.MailboxStreamID != identity {
+			t.Errorf("the replay frame of %d decodes as a %s frame of %s under %q, want a catch-up frame of %s under %q", frame.Sequence, frame.Kind, frame.Subject, frame.MailboxStreamID, mailbox, identity)
+		}
+		if marker := f.msg.Header.Values(listenerwire.CatchupReplayHeader); !slices.Equal(marker, []string{replayOperator}) {
+			t.Errorf("the replay frame of %d carries %s %v, want the operator identity %q", frame.Sequence, listenerwire.CatchupReplayHeader, marker, replayOperator)
+		}
+		if frame.LastSequence != last {
+			t.Errorf("the replay frame of %d names the predecessor %d, want %d", frame.Sequence, frame.LastSequence, last)
+		}
+		last = frame.Sequence
+		sent = append(sent, last)
+	}
+	if !slices.Equal(sent, copies[1:]) {
+		t.Errorf("the replay from %d sent the frames %v, want the context's own copies after it %v", copies[0], sent, copies[1:])
+	}
+	if after := r.positionOf(rigSession, ctx); after != position {
+		t.Errorf("after the replay the position key holds %q at revision %d, want %q at revision %d", after.value, after.revision, position.value, position.revision)
+	}
+	for _, published := range a.subjects(t)[before:] {
+		if strings.HasPrefix(published, "$KV.") || strings.HasPrefix(published, "notifications.") || strings.HasPrefix(published, topology.CatchupRequestsSubjectPrefix) {
+			t.Errorf("the replay published on %s: a replay writes no position, record or queued request", published)
+		}
+	}
+
+	requirePublishRefused(t, c.conn, subject, nil)
+	sessionForm, err := native.SessionServiceSubject(listenerwire.CatchupReplayVerb, rigSession, ctx)
+	if err != nil {
+		t.Fatalf("the session form of the replay verb: %v", err)
+	}
+	attempt := newRequestID()
+	reply, err := c.conn.RequestWithContext(testnats.Context(t), sessionForm, encode(t, listenerwire.CatchupReplayRequest{RequestID: attempt, SessionID: rigSession, ContextID: ctx, AfterSeq: 0}))
+	if !errors.Is(err, natsgo.ErrNoResponders) {
+		data := []byte(nil)
+		if reply != nil {
+			data = reply.Data
+		}
+		t.Errorf("a session's replay request on %s was answered %q (%v), want no responder", sessionForm, data, err)
+	}
+	if frames := c.framesOf(attempt, -1); len(frames) != 0 {
+		t.Errorf("a session's replay request sent %d frames", len(frames))
+	}
+}
+
+// A session's request on a Legion daemon's trusted read subject reaches nothing: the server
+// refuses the session's publish there by its grant, the store account hears no request on any
+// daemon read subject before the session's own tail request that the session sent after it, and
+// the replica publishes nothing on the reply subject the request named.
+func TestASessionRequestOnTheDaemonEndpointReachesNothing(t *testing.T) {
+	const token = "infra"
+	r := newRig(t, rigConfig{daemonTokens: []string{token}})
+	a := r.start("a", 0, replicaConfig{})
+	ctx := newContext()
+	r.register(rigSession, ctx)
+	r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: ctx})
+	read, err := native.DaemonReadSubject(token)
+	if err != nil {
+		t.Fatalf("the daemon's read subject: %v", err)
+	}
+	daemonReads := strings.TrimSuffix(read, token)
+	// The listener connects to the member the session connects to, so it hears each request that
+	// crosses the session account's import there without waiting for its interest to travel.
+	heard := &recorder[string]{}
+	listener := r.cluster.Connect(t, 1, r.cluster.Operator)
+	if _, err := listener.Subscribe(native.CatchupPrefix+">", func(msg *natsgo.Msg) { heard.add(msg.Subject) }); err != nil {
+		t.Fatalf("subscribe to every catch-up request of the store account: %v", err)
+	}
+	if err := listener.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("flush the listener's subscription: %v", err)
+	}
+	c := r.client(1, ctx)
+	tail, err := native.SessionServiceSubject(string(listenerwire.CatchupVerbTail), rigSession, ctx)
+	if err != nil {
+		t.Fatalf("the tail subject: %v", err)
+	}
+	zero := uint64(0)
+	body := encode(t, listenerwire.CatchupDaemonReadRequest{RequestID: newRequestID(), SessionID: rigSession, ContextID: ctx, StreamID: r.writer.MailboxIdentity(), AfterSeq: &zero, Max: 10})
+	reply := c.catchups + ".daemon"
+	requirePublishRefused(t, c.conn, read, body, reply)
+	c.tail()
+	before := waitFor(t, "the session's tail request in the store account", heard, func(subjects []string) ([]string, bool) {
+		at := slices.Index(subjects, tail)
+		if at < 0 {
+			return nil, false
+		}
+		return subjects[:at], true
+	})
+	for _, subject := range before {
+		if strings.HasPrefix(subject, daemonReads) {
+			t.Errorf("the store account heard a request on the daemon read subject %s from the session", subject)
+		}
+	}
+	for _, d := range c.log.all() {
+		if d.msg.Subject == reply {
+			t.Errorf("the session's daemon read was answered %q on %s", d.msg.Data, reply)
+		}
+	}
+	if n := a.count(t, reply); n != 0 {
+		t.Errorf("the replica published %d times on %s, the reply subject of the session's daemon read", n, reply)
+	}
+}
+
+// The service registers each series of observed delivery its one list names, under the type each
+// is: the refused and dead-lettered counters and the oldest-owed gauge. Each series matches the
+// scripted events: a refusal counts one refusal and one dead letter, so does a refusal of a copy
+// whose body names no sender; the same refusal sent again counts a refusal and no second dead
+// letter, since the record it finds was stored once; a refusal of a sequence that holds no data
+// copy counts neither; and a dead letter whose record's acknowledgement was dropped, which the
+// service finds by reading the subject, counts its one record once. The frame builder's refusals,
+// envoy_catchup_copies_refused_total, count none of these.
+func TestTheRefusedAndDeadLetteredSeriesMatchTheScriptedEvents(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	a := r.start("a", 0, replicaConfig{})
+	kinds := map[string]string{catchup.RefusedSeries: "counter", catchup.DeadLetteredSeries: "counter", catchup.OldestOwedSeries: "gauge"}
+	served := scrape(t, a.service)
+	listed := map[string]bool{}
+	for _, name := range catchup.ObservedSeries {
+		listed[name] = true
+		kind, ok := kinds[name]
+		if !ok {
+			t.Errorf("the list of observed series names %s, which is none of the refused, dead-lettered and oldest-owed series", name)
+			continue
+		}
+		if served.types[name] != kind {
+			t.Errorf("the metrics serve %s as a %q, want a %s", name, served.types[name], kind)
+		}
+	}
+	for name := range kinds {
+		if !listed[name] {
+			t.Errorf("the list of observed series %v leaves out %s", catchup.ObservedSeries, name)
+		}
+	}
+	expect := func(what string, refused, deadLettered int64) {
+		t.Helper()
+		served := scrape(t, a.service)
+		if got := served.values[catchup.RefusedSeries]; got != refused {
+			t.Errorf("%s %s reads %d, want %d", what, catchup.RefusedSeries, got, refused)
+		}
+		if got := served.values[catchup.DeadLetteredSeries]; got != deadLettered {
+			t.Errorf("%s %s reads %d, want %d", what, catchup.DeadLetteredSeries, got, deadLettered)
+		}
+		if got := served.values["envoy_catchup_copies_refused_total"]; got != 0 {
+			t.Errorf("%s envoy_catchup_copies_refused_total reads %d, want none of the scripted refusals", what, got)
+		}
+	}
+	c := r.contextOf(1, rigSession, 0)
+	expect("before any refusal", 0, 0)
+	first, _ := r.letterCopy(c.ctx, "", "a refused message")
+	c.deadLettered(refusal(first))
+	expect("after a refusal", 1, 1)
+	plain := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: c.ctx})
+	c.deadLettered(refusal(plain))
+	expect("after a refusal of a copy whose body names no sender", 2, 2)
+	c.deadLettered(refusal(first))
+	expect("after the first refusal sent again", 3, 2)
+	marker := r.writer.Marker(rigSession, c.ctx, native.MarkerRebuildComplete, "", "")
+	if answer := c.deadLetter(refusal(marker)); answer.Refusal == nil || answer.Refusal.Code != listenerwire.CatchupRefusalCopyNotFound {
+		t.Fatalf("the refusal of the marker at %d was answered %+v, want copy_not_found", marker, answer)
+	}
+	expect("after a refusal of a sequence that holds no data copy", 3, 2)
+	dropped, _ := r.letterCopy(c.ctx, "", "a refused message whose record's acknowledgement is dropped")
+	next := r.streamInfo(bus.Stream).State.LastSeq + 1
+	withheld := a.proxy.WithholdPublishAck(bus.Stream, next)
+	t.Cleanup(withheld.Release)
+	c.deadLettered(refusal(dropped))
+	select {
+	case <-withheld.Held():
+	default:
+		t.Fatalf("the dead letter's acknowledgement at %d was not held back, so nothing was dropped", next)
+	}
+	expect("after a refusal whose record's acknowledgement was dropped", 4, 3)
+}
+
+// Before activation, the oldest-owed age of a context N follows its merged view after read_seq: an
+// older eligible data copy in an earlier context's mailbox counts, not N's own newer copy, and not
+// the older items the view passes over (a copy at that mailbox's floor, a topic copy after N's cut
+// stamped for its own context alone, a direct copy of a project N's scope does not see, and the
+// gap, registration and rebuild markers of either mailbox). The age is the check's time less the
+// eligible copy's stored time. Once N's read_seq passes that copy, the next check takes N's own
+// copy, the view's next eligible data item.
+func TestOldestOwedBeforeActivationUsesTheEligibleMergedItem(t *testing.T) {
+	clock := &fixedClock{}
+	v := newViewCase(t, replicaConfig{now: clock.now})
+	r := v.r
+	excluded := v.excludedSet()
+	r.apart(excluded[len(excluded)-1])
+	older := v.direct(v.x)
+	r.apart(older)
+	newer := v.own()
+	activation := r.writer.RegistrationMarker(rigSession, v.n, v.cut)
+	r.writer.Position(rigSession, v.n, native.NativePosition{MailboxStreamID: v.identity, RegistrationSeq: v.cut})
+	at := r.storedAt(activation).Add(time.Hour)
+	clock.set(at)
+	v.c.tail()
+	if got, want := owedAge(t, v.a.service), ageAt(at, r.storedAt(older)); got != want {
+		t.Errorf("before activation the oldest-owed age is %d s, want %d s, that of the eligible copy %d of the earlier context's mailbox; N's own newer copy %d is %d s old, the oldest excluded item %d s",
+			got, want, older, newer, ageAt(at, r.storedAt(newer)), ageAt(at, r.storedAt(excluded[0])))
+	}
+	r.writer.Position(rigSession, v.n, native.NativePosition{MailboxStreamID: v.identity, RegistrationSeq: v.cut, ReadSeq: older})
+	v.c.tail()
+	if got, want := owedAge(t, v.a.service), ageAt(at, r.storedAt(newer)); got != want {
+		t.Errorf("with read_seq at the earlier copy %d the oldest-owed age is %d s, want %d s, that of N's own copy %d", older, got, want, newer)
+	}
+}
+
+// After activation, once N's read_seq has reached the registration marker of its registration in
+// force, the oldest-owed age follows N's own mailbox after mailbox_seq: the first outstanding own
+// data copy counts, not the copy at mailbox_seq, not an older copy of another mailbox that the
+// merged view would hold after read_seq, and not an own gap marker after mailbox_seq.
+func TestOldestOwedAfterActivationUsesTheOwnMailbox(t *testing.T) {
+	clock := &fixedClock{}
+	v := newViewCase(t, replicaConfig{now: clock.now})
+	r := v.r
+	activation := r.writer.RegistrationMarker(rigSession, v.n, v.cut)
+	handled := v.own()
+	r.apart(handled)
+	viewed := v.direct(v.x)
+	gap := r.writer.Marker(rigSession, v.n, native.MarkerGap, native.GapKindStreamReplaced, "")
+	r.apart(gap)
+	outstanding := v.own()
+	v.own()
+	r.writer.Position(rigSession, v.n, native.NativePosition{MailboxStreamID: v.identity, MailboxSeq: handled, RegistrationSeq: v.cut, ReadSeq: activation})
+	at := r.storedAt(outstanding).Add(time.Hour)
+	clock.set(at)
+	v.c.tail()
+	if got, want := owedAge(t, v.a.service), ageAt(at, r.storedAt(outstanding)); got != want {
+		t.Errorf("after activation the oldest-owed age is %d s, want %d s, that of the first outstanding own copy %d; the handled copy %d is %d s old, the other mailbox's copy %d %d s, the own gap marker %d %d s",
+			got, want, outstanding, handled, ageAt(at, r.storedAt(handled)), viewed, ageAt(at, r.storedAt(viewed)), gap, ageAt(at, r.storedAt(gap)))
+	}
+}
+
+// A context whose merged view after read_seq holds no eligible data item reports no debt: with an
+// eligible copy of a third context's mailbox outstanding the gauge reads its age, and once read_seq
+// passes it, only copies and markers the view passes over remain after read_seq, and the next check
+// of the same context reads 0, its earlier age replaced.
+func TestAnEmptyEligibleViewReportsNoDebt(t *testing.T) {
+	clock := &fixedClock{}
+	v := newViewCase(t, replicaConfig{now: clock.now})
+	r := v.r
+	eligible := v.direct(newContext())
+	excluded := v.excludedSet()
+	r.writer.Position(rigSession, v.n, native.NativePosition{MailboxStreamID: v.identity, RegistrationSeq: v.cut})
+	at := r.storedAt(excluded[len(excluded)-1]).Add(time.Hour)
+	clock.set(at)
+	v.c.tail()
+	if got, want := owedAge(t, v.a.service), ageAt(at, r.storedAt(eligible)); got != want {
+		t.Fatalf("with the eligible copy %d outstanding the oldest-owed age is %d s, want %d s", eligible, got, want)
+	}
+	r.writer.Position(rigSession, v.n, native.NativePosition{MailboxStreamID: v.identity, RegistrationSeq: v.cut, ReadSeq: eligible})
+	v.c.tail()
+	if got := owedAge(t, v.a.service); got != 0 {
+		t.Errorf("with only the excluded items %v after read_seq the oldest-owed age is %d s, want no debt", excluded, got)
+	}
+}
+
+// The oldest-owed age is read by the tail check with no reader: the check of a context behind its
+// tail sets the gauge to its debt's age, the replica publishes no consumer create and
+// ENVOY_MAILBOXES holds no consumer. The gauge is the largest age over the contexts checked in the
+// last heartbeat period (contracts.SessionHeartbeat): a second context with a younger debt leaves
+// it at the first one's age; once a heartbeat period has passed since both checks it reads 0; and
+// the second context's next check sets it to that context's age then.
+func TestTheOldestOwedCheckCreatesNoReader(t *testing.T) {
+	const second = "ses_catchup_second"
+	clock := &fixedClock{}
+	r := newRig(t, rigConfig{sessions: []string{second}})
+	a := r.start("a", 0, replicaConfig{now: clock.now})
+	first := newContext()
+	r.register(rigSession, first)
+	other := newContext()
+	r.register(second, other)
+	older := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: first})
+	r.apart(older)
+	newer := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: second, ContextID: other})
+	c := r.client(1, first)
+	d := r.clientOf(2, second, other)
+	at := r.storedAt(newer).Add(time.Hour)
+	clock.set(at)
+	c.tail()
+	oldest := ageAt(at, r.storedAt(older))
+	if got := owedAge(t, a.service); got != oldest {
+		t.Errorf("after the first context's check the oldest-owed age is %d s, want %d s, that of its copy %d", got, oldest, older)
+	}
+	if n := readerCreates(a.subjects(t)); n != 0 {
+		t.Errorf("the tail check made %d readers, want none", n)
+	}
+	if readers := r.readers(); len(readers) != 0 {
+		t.Errorf("ENVOY_MAILBOXES holds the consumers %v after a tail check, want none", readers)
+	}
+	d.tail()
+	if got := owedAge(t, a.service); got != oldest {
+		t.Errorf("after the second context's check the oldest-owed age is %d s, want the larger %d s of the first context (the second owes %d s)", got, oldest, ageAt(at, r.storedAt(newer)))
+	}
+	later := at.Add(contracts.SessionHeartbeat + time.Second)
+	clock.set(later)
+	if got := owedAge(t, a.service); got != 0 {
+		t.Errorf("a heartbeat period after both checks the oldest-owed age is %d s, want 0: no context was checked within it", got)
+	}
+	d.tail()
+	if got, want := owedAge(t, a.service), ageAt(later, r.storedAt(newer)); got != want {
+		t.Errorf("after the second context's next check the oldest-owed age is %d s, want %d s, that of its copy %d", got, want, newer)
+	}
+	if n := readerCreates(a.subjects(t)); n != 0 {
+		t.Errorf("the tail checks made %d readers, want none", n)
+	}
+}
+
+// fixedClock is a replica's clock that reads time.Now until a test stops it at an instant (set), so
+// the age a tail check takes of a copy is that instant less the copy's stored time, which the test
+// computes too.
+type fixedClock struct{ at atomic.Pointer[time.Time] }
+
+func (c *fixedClock) now() time.Time {
+	if at := c.at.Load(); at != nil {
+		return *at
+	}
+	return time.Now()
+}
+
+func (c *fixedClock) set(at time.Time) { c.at.Store(&at) }
+
+// ageAt is the age a gauge of whole seconds reads at at of a copy stored at stored.
+func ageAt(at, stored time.Time) int64 { return int64(at.Sub(stored) / time.Second) }
+
+// apart waits until the wall clock, by which the in-process servers stamp each message they store,
+// is more than a second past the stored time of seq, so a message stored next is at least a whole
+// second younger in the gauge's whole seconds.
+func (r *rig) apart(seq uint64) {
+	r.t.Helper()
+	stored := r.storedAt(seq)
+	testwait.Until(r.t, "a second to pass since the stored time of "+strconv.FormatUint(seq, 10), func() (time.Duration, bool) {
+		passed := time.Since(stored)
+		return passed, passed > 1100*time.Millisecond
+	})
+}
+
+// excludedSet stores, in this order, what N's merged view passes over: a direct copy of X at X's
+// floor, which X's position names under the current identity; a copy of a topic after N's cut
+// stamped for X alone; a direct copy of the session under a project N's scope does not see; a gap
+// and a registration marker of X's; and a rebuild marker of N's own. It returns their sequences.
+func (v *viewCase) excludedSet() []uint64 {
+	v.t.Helper()
+	floor := v.direct(v.x)
+	v.r.writer.Position(rigSession, v.x, native.NativePosition{MailboxStreamID: v.identity, MailboxSeq: floor})
+	return []uint64{
+		floor,
+		v.excluded(),
+		v.copyIn(v.x, catchuptest.SessionCopy{OriginSubject: contracts.AgentSubject(unseenProject, rigSession), SourceSeq: v.cut + 1}),
+		v.r.writer.Marker(rigSession, v.x, native.MarkerGap, native.GapKindStreamReplaced, ""),
+		v.r.writer.Marker(rigSession, v.x, native.MarkerRegistration, "", ""),
+		v.r.writer.Marker(rigSession, v.n, native.MarkerRebuildComplete, "", ""),
+	}
+}
+
+// positionEntry is a position key's value and its revision as the bucket's stream holds them.
+type positionEntry struct {
+	value    string
+	revision uint64
+}
+
+// positionOf is the position key of session sid's context ctx as the leader of the positions
+// bucket's stream holds it.
+func (r *rig) positionOf(sid, ctx string) positionEntry {
+	r.t.Helper()
+	subject, err := native.NativePositionKeySubject(sid, ctx)
+	if err != nil {
+		r.t.Fatalf("the position key's subject: %v", err)
+	}
+	msg, err := bus.LastBySubject(testnats.Context(r.t), r.js, "KV_"+native.PositionsBucket, subject)
+	if err != nil {
+		r.t.Fatalf("read the position key %s: %v", subject, err)
+	}
+	return positionEntry{value: string(msg.Data), revision: msg.Sequence}
+}
+
+// requirePublishRefused publishes body on subject as conn, with reply as its reply subject where
+// one is given, and fails t unless the server refused the publish with its permissions violation:
+// the server reads a connection's operations in order and sends its refusal of one before its
+// answer to the flush after it, and nats.go keeps that refusal as the connection's last error.
+func requirePublishRefused(t *testing.T, conn *natsgo.Conn, subject string, body []byte, reply ...string) {
+	t.Helper()
+	msg := &natsgo.Msg{Subject: subject, Data: body}
+	if len(reply) > 0 {
+		msg.Reply = reply[0]
+	}
+	if err := conn.PublishMsg(msg); err != nil {
+		t.Fatalf("send the publish on %s: %v", subject, err)
+	}
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("flush after the publish on %s: %v", subject, err)
+	}
+	if err := conn.LastError(); !errors.Is(err, natsgo.ErrPermissionViolation) || !strings.Contains(err.Error(), `Publish to "`+subject+`"`) {
+		t.Fatalf("after the publish on %s the connection's last error is %v, want the server's permissions violation for it", subject, err)
+	}
+}
+
+// served is what the service's metrics handler serves: each sample's value by its series name,
+// for series of no label, and each series' type.
+type served struct {
+	values map[string]int64
+	types  map[string]string
+}
+
+// scrape reads the service's /metrics, the handler the program serves on its health port.
+func scrape(t *testing.T, service *catchup.Service) served {
+	t.Helper()
+	recorder := httptest.NewRecorder()
+	service.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	out := served{values: map[string]int64{}, types: map[string]string{}}
+	for line := range strings.Lines(recorder.Body.String()) {
+		line = strings.TrimSpace(line)
+		if typed, ok := strings.CutPrefix(line, "# TYPE "); ok {
+			if name, kind, found := strings.Cut(typed, " "); found {
+				out.types[name] = kind
+			}
+			continue
+		}
+		name, value, found := strings.Cut(line, " ")
+		if !found || strings.HasPrefix(line, "#") || strings.Contains(name, "{") {
+			continue
+		}
+		n, err := strconv.ParseInt(value, 10, 64)
+		if err != nil {
+			continue
+		}
+		out.values[name] = n
+	}
+	return out
+}
+
+// owedAge is the oldest-owed age, in seconds, that the service's metrics serve now.
+func owedAge(t *testing.T, service *catchup.Service) int64 {
+	t.Helper()
+	value, ok := scrape(t, service).values[catchup.OldestOwedSeries]
+	if !ok {
+		t.Fatalf("the metrics serve no sample of %s", catchup.OldestOwedSeries)
+	}
+	return value
+}

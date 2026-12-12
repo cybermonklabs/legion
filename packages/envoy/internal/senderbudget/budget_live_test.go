@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -24,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/senderbudget"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
@@ -116,22 +118,80 @@ func (p *replica) writes(t *testing.T, sid string) int {
 // keySubject is the subject of sid's key of envoy_sender_budget.
 func keySubject(sid string) string { return "$KV." + topology.SenderBudgetBucket + "." + sid }
 
-// record is sid's budget record, read at the leader of the bucket's stream, and false when the
-// key holds none.
-func (r *budgetRig) record(sid string) (listenerwire.CatchupBudgetRecord, bool) {
+// stored is the message that holds sid's budget record, read at the leader of the bucket's stream
+// with its headers, and false when the key holds none.
+func (r *budgetRig) stored(sid string) (*jetstream.RawStreamMsg, bool) {
 	r.t.Helper()
 	msg, err := bus.LastBySubject(testnats.Context(r.t), r.js, budgetStream, keySubject(sid))
 	if errors.Is(err, jetstream.ErrMsgNotFound) {
-		return listenerwire.CatchupBudgetRecord{}, false
+		return nil, false
 	}
 	if err != nil {
 		r.t.Fatalf("read the budget record of %s: %v", sid, err)
 	}
+	return msg, true
+}
+
+// record is sid's budget record, read at the leader of the bucket's stream, and false when the
+// key holds none.
+func (r *budgetRig) record(sid string) (listenerwire.CatchupBudgetRecord, bool) {
+	r.t.Helper()
+	msg, ok := r.stored(sid)
+	if !ok {
+		return listenerwire.CatchupBudgetRecord{}, false
+	}
+	return r.decode(sid, msg), true
+}
+
+// decode is the budget record msg holds under sid's key, failing the test when it does not decode.
+func (r *budgetRig) decode(sid string, msg *jetstream.RawStreamMsg) listenerwire.CatchupBudgetRecord {
+	r.t.Helper()
 	record, err := listenerwire.DecodeCatchup[listenerwire.CatchupBudgetRecord](msg.Data)
 	if err != nil {
 		r.t.Fatalf("the budget record of %s does not decode: %v", sid, err)
 	}
-	return record, true
+	return record
+}
+
+// written is the message that holds sid's budget record and the record it holds, failing the test
+// when the key holds none, with the per-message TTL the message carries, read as the stream reads
+// Nats-TTL: a Go duration or a whole number of seconds (nats-server v2.15.1 stream.go,
+// parseMessageTTL), and 0 for none.
+func (r *budgetRig) written(sid string) (*jetstream.RawStreamMsg, listenerwire.CatchupBudgetRecord, time.Duration) {
+	r.t.Helper()
+	msg, ok := r.stored(sid)
+	if !ok {
+		r.t.Fatalf("the bucket holds no budget record of %s", sid)
+	}
+	record := r.decode(sid, msg)
+	value := msg.Header.Get(jetstream.MsgTTLHeader)
+	if value == "" {
+		return msg, record, 0
+	}
+	if ttl, err := time.ParseDuration(value); err == nil {
+		return msg, record, ttl
+	}
+	seconds, err := strconv.ParseUint(value, 10, 63)
+	if err != nil {
+		r.t.Fatalf("the budget record of %s carries the TTL %q, which the stream does not read", sid, value)
+	}
+	return msg, record, time.Duration(seconds) * time.Second
+}
+
+// expired waits until the stream no longer holds the message at seq under sid's key: the record
+// it held expired at its TTL, and nothing took its place.
+func (r *budgetRig) expired(sid string, seq uint64) {
+	r.t.Helper()
+	testwait.Until(r.t, fmt.Sprintf("the stream to drop the budget record of %s at %d once its TTL ran out", sid, seq), func() (uint64, bool) {
+		msg, ok := r.stored(sid)
+		if !ok {
+			return 0, true
+		}
+		if msg.Sequence != seq {
+			r.t.Fatalf("the budget record of %s at %d was replaced at %d while the test waited for it to expire", sid, seq, msg.Sequence)
+		}
+		return msg.Sequence, false
+	})
 }
 
 // balance is sid's record's balance and its reservations' publication ids, failing the test when
@@ -520,6 +580,132 @@ func TestAReservationPastTheRecordsCapDropsTheOldestOpenReservation(t *testing.T
 	capped("after the endpoint's reservation", 1, 2, second)
 	if n := counter(t, p.service, "envoy_catchup_sender_reservations_dropped_total"); n != 1 {
 		t.Errorf("the service counted %d dropped reservations, want the 1 its reservation dropped", n)
+	}
+}
+
+// reserved reserves publicationID for sid on budget, a message from an agent, failing the test on
+// an error.
+func reserved(t *testing.T, budget *senderbudget.Budget, sid, publicationID string) senderbudget.Reservation {
+	t.Helper()
+	reservation, err := budget.Reserve(testnats.Context(t), sid, publicationID, senderbudget.AgentSource)
+	if err != nil {
+		t.Fatalf("reserve %s for %s: %v", publicationID, sid, err)
+	}
+	return reservation
+}
+
+// Every write of a sender's record carries a per-message TTL of the time an empty budget takes to
+// refill to the burst, rounded up to whole seconds: at 7 messages a minute and a burst of 2, 120/7
+// seconds, about 17.14, so 18; at 120 messages a minute and a burst of 1, half a second, so the
+// least TTL, 1 second. A reservation's write carries it, and so does a settle's, which gives the
+// charge back and takes the reservation out of the record.
+func TestEveryWriteOfARecordCarriesTheTTLOfOneRefill(t *testing.T) {
+	r := newBudgetRig(t, 0, 0)
+	for _, row := range []struct {
+		sid   string
+		limit senderbudget.Limit
+		ttl   time.Duration
+	}{
+		{senderA, senderbudget.Limit{PerMinute: 7, Burst: 2}, 18 * time.Second},
+		{senderB, senderbudget.Limit{PerMinute: 120, Burst: 1}, time.Second},
+	} {
+		budget, err := senderbudget.New(r.js, row.limit, r.clock.now)
+		if err != nil {
+			t.Fatalf("make the budget of %+v: %v", row.limit, err)
+		}
+		publication := id.New()
+		if reservation := reserved(t, budget, row.sid, publication); !reservation.Counted {
+			t.Fatalf("the first reservation under %+v answered %+v, want it counted", row.limit, reservation)
+		}
+		if _, _, ttl := r.written(row.sid); ttl != row.ttl {
+			t.Errorf("under %+v the reservation's write carries the TTL %v, want %v", row.limit, ttl, row.ttl)
+		}
+		if row.ttl < 2*time.Second {
+			// A settle after the record's one second could find it expired, with nothing to write.
+			continue
+		}
+		refunded, err := budget.Settle(testnats.Context(t), row.sid, publication, listenerwire.CatchupSettleRefused)
+		if err != nil || !refunded {
+			t.Fatalf("the settle under %+v as refused answered %t (%v), want a refund", row.limit, refunded, err)
+		}
+		_, record, ttl := r.written(row.sid)
+		if record.Balance != uint64(row.limit.Burst) || len(record.Reservations) != 0 || ttl != row.ttl {
+			t.Errorf("under %+v the settle wrote the balance %d and %d reservations with the TTL %v, want %d, none and %v",
+				row.limit, record.Balance, len(record.Reservations), ttl, row.limit.Burst, row.ttl)
+		}
+	}
+}
+
+// A record lives one refill time past its last write, and once the stream no longer holds it the
+// sender's budget reads full, whatever the service's clock says: at 60 messages a minute and a
+// burst of 1, whose record lives 1 second, on a clock that does not move, a reservation spends the
+// burst and the next is refused; once the record has expired, a reservation is counted from a full
+// budget and written conditional on 0, the last sequence of a key that holds nothing. A duplicate
+// reservation reuses its charge only while the record that holds its reservation lives: the
+// reservation counted after the expiry is the first one's duplicate, and it is charged again.
+func TestAnExpiredRecordReadsAsAFullBudget(t *testing.T) {
+	r := newBudgetRig(t, 0, 0)
+	budget, err := senderbudget.New(r.js, senderbudget.Limit{PerMinute: 60, Burst: 1}, r.clock.now)
+	if err != nil {
+		t.Fatalf("make the budget: %v", err)
+	}
+	first := id.New()
+	if reservation := reserved(t, budget, senderA, first); !reservation.Counted {
+		t.Fatalf("the first reservation answered %+v, want it counted", reservation)
+	}
+	if reservation := reserved(t, budget, senderA, id.New()); !reservation.Limited {
+		t.Fatalf("a reservation past the burst answered %+v, want it limited", reservation)
+	}
+	spent, _, _ := r.written(senderA)
+	r.expired(senderA, spent.Sequence)
+	if reservation := reserved(t, budget, senderA, first); !reservation.Counted {
+		t.Fatalf("the first reservation's duplicate after its record expired answered %+v, want it counted", reservation)
+	}
+	msg, record, _ := r.written(senderA)
+	if condition := msg.Header.Get(jetstream.ExpectedLastSubjSeqHeader); condition != "0" {
+		t.Errorf("the reservation after the expiry was written conditional on the last sequence %q, want 0", condition)
+	}
+	if record.Balance != 0 || len(record.Reservations) != 1 || record.Reservations[0].PublicationID != first {
+		t.Errorf("after the expiry the record holds the balance %d and the reservations %+v, want 0 and %s charged again", record.Balance, record.Reservations, first)
+	}
+}
+
+// A write conditional on a record that expires before it lands is refused, and the writer reads
+// the key again, finds no record and writes conditional on 0: at 120 messages a minute and a burst
+// of 2, whose record lives 1 second, a reservation leaves one message; the next reads that record
+// and is held before its write until the stream no longer holds the record, so its write,
+// conditional on the record's sequence, is refused; it then reads a full budget and is written
+// conditional on 0, the record holding the burst less its one charge and its one reservation.
+func TestAWriteOnARecordThatExpiresUnderItRetriesOnZero(t *testing.T) {
+	r := newBudgetRig(t, 0, 0)
+	budget, err := senderbudget.New(r.js, senderbudget.Limit{PerMinute: 120, Burst: 2}, r.clock.now)
+	if err != nil {
+		t.Fatalf("make the budget: %v", err)
+	}
+	if reservation := reserved(t, budget, senderA, id.New()); !reservation.Counted {
+		t.Fatalf("the first reservation answered %+v, want it counted", reservation)
+	}
+	expiring, _, _ := r.written(senderA)
+	var conditions []uint64
+	senderbudget.SetBeforeWrite(budget, func(_ context.Context, sid string, last uint64) {
+		conditions = append(conditions, last)
+		if sid == senderA && last == expiring.Sequence {
+			r.expired(senderA, expiring.Sequence)
+		}
+	})
+	second := id.New()
+	if reservation := reserved(t, budget, senderA, second); !reservation.Counted || reservation.Dropped != 0 {
+		t.Fatalf("the reservation held until its record expired answered %+v, want it counted with nothing dropped", reservation)
+	}
+	if !slices.Equal(conditions, []uint64{expiring.Sequence, 0}) {
+		t.Errorf("the reservation's writes were conditional on the last sequences %v, want %d, refused once that record expired, then 0", conditions, expiring.Sequence)
+	}
+	msg, record, _ := r.written(senderA)
+	if condition := msg.Header.Get(jetstream.ExpectedLastSubjSeqHeader); condition != "0" {
+		t.Errorf("the stored record was written conditional on the last sequence %q, want 0, so the write on %d did not land", condition, expiring.Sequence)
+	}
+	if record.Balance != 1 || len(record.Reservations) != 1 || record.Reservations[0].PublicationID != second {
+		t.Errorf("the record holds the balance %d and the reservations %+v, want 1 and %s alone", record.Balance, record.Reservations, second)
 	}
 }
 

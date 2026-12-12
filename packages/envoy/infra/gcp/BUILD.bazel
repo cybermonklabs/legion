@@ -6,6 +6,7 @@ go_library(
         "cloudconfig.go",
         "clusteredhub.go",
         "clusteredhub_autopilot.go",
+        "clusteredhub_catchup.go",
         "clusteredhub_kube.go",
         "clusteredhub_listener.go",
         "clusteredhub_listener_settings.go",
@@ -74,6 +75,7 @@ go_test(
     srcs = [
         "cloudconfig_test.go",
         "clusteredhub_callout_live_test.go",
+        "clusteredhub_catchup_test.go",
         "clusteredhub_construct_test.go",
         "clusteredhub_exporter_live_test.go",
         "clusteredhub_kube_test.go",
@@ -224,5 +226,14 @@ exports_files(
     ],
     visibility = [
         "//packages/envoy/cmd/listener:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    ["testdata/clustered-hub-catchup-deployment.golden"],
+    visibility = [
+        "//packages/envoy/cmd/catchup:__pkg__",
     ],
 )

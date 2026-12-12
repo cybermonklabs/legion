@@ -351,7 +351,11 @@ type pageRead struct {
 // one more readSettle later, so neither a publish made through a server that had not yet learnt of
 // the subscription nor a message stored after its notification is lost. It unsubscribes as it ends.
 // Its reads end within readsBound of the wait's end. A since start that found nothing waits from
-// the cursor it found, under the identity it read.
+// the cursor it found, under the identity it read. A stop (Service.Stop), which ends ctx as it ends
+// every request's context (serve), ends the wait as its bound would: the read answers the page of
+// the read the wait follows, which holds nothing, with its bound ended, so its next_seq keeps every
+// item after it for the read the library asks for next, which another replica answers. A stop while
+// the read waits for one of its reads of the store ends the wait the same way.
 func (s *Service) readPage(ctx context.Context, r pageRead) (native.StoredReadPage, uint64, error) {
 	waitEnds := time.Now().Add(min(r.wait, waitBound))
 	ctx, cancel := context.WithDeadline(ctx, waitEnds.Add(readsBound))
@@ -371,13 +375,18 @@ func (s *Service) readPage(ctx context.Context, r pageRead) (native.StoredReadPa
 	// recheck is when the read next reads the store whatever its notifications say, zero while
 	// none is due; followsEvent is true when the read just made followed the subscription's setup
 	// or a notification the read heard; quiet is true once the read has waited with no recheck
-	// due.
+	// due; waited is the page of the read the wait follows once the read waits, which a stop
+	// answers.
 	var recheck time.Time
 	followsEvent, quiet := false, false
+	var waited *native.StoredReadPage
 	for {
 		reading := time.Now()
 		page, heldBack, err := s.readOnce(ctx, r, budget)
 		if err != nil {
+			if waited != nil && s.stopped() {
+				return *waited, 0, nil
+			}
 			return native.StoredReadPage{}, 0, err
 		}
 		progressed := len(page.Messages) > 0 || heldBack > 0 || page.Gap != nil
@@ -386,12 +395,17 @@ func (s *Service) readPage(ctx context.Context, r pageRead) (native.StoredReadPa
 			page.BoundEnded = !progressed
 			return page, heldBack, nil
 		}
+		page.BoundEnded = true
+		waited = &page
 		cursor := page.NextSeq
 		r.start = readStart{streamID: page.StreamID, afterSeq: &cursor}
 		switch {
 		case subscription == nil:
 			s.hooks.readWaiting(ctx, r.subject)
 			if subscription, err = s.notify(ctx, r.subject, notes); err != nil {
+				if s.stopped() {
+					return page, 0, nil
+				}
 				return native.StoredReadPage{}, 0, err
 			}
 			followsEvent = true
@@ -412,6 +426,9 @@ func (s *Service) readPage(ctx context.Context, r pageRead) (native.StoredReadPa
 			wake = recheck
 		}
 		followsEvent = s.await(ctx, wake, notes, r.subject)
+		if s.stopped() {
+			return page, 0, nil
+		}
 		if err := ctx.Err(); err != nil {
 			return native.StoredReadPage{}, 0, err
 		}

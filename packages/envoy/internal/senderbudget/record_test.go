@@ -2,6 +2,7 @@ package senderbudget_test
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -34,5 +35,27 @@ func TestTheOpenReservationsAtTheirCapFitTheLargestRecord(t *testing.T) {
 	record.Reservations = append(record.Reservations, listenerwire.CatchupBudgetReservation{PublicationID: fmt.Sprintf("%032x", senderbudget.MaxOpenReservations), Charge: 1, ReservedAt: longest})
 	if raw, err := listenerwire.EncodeCatchup(record); err == nil {
 		t.Errorf("the largest record of %d reservations encodes to %d bytes, want it past the bound, so the cap is the most that fit", senderbudget.MaxOpenReservations+1, len(raw))
+	}
+}
+
+// A rate and burst whose refill time, the TTL every write of a record carries, is longer than 100
+// years is refused, since a NATS server's expiry time cannot hold every such TTL; one of exactly
+// 100 years is not. A burst too large to multiply by a minute is refused too, rather than wrap.
+func TestNewRefusesARefillLongerThanTheLongestRecordTTL(t *testing.T) {
+	t.Parallel()
+	const hundredYearsOfMinutes = 100 * 365 * 24 * 60
+	for _, row := range []struct {
+		limit   senderbudget.Limit
+		refused bool
+	}{
+		{senderbudget.Limit{PerMinute: 1, Burst: hundredYearsOfMinutes}, false},
+		{senderbudget.Limit{PerMinute: 1, Burst: hundredYearsOfMinutes + 1}, true},
+		{senderbudget.Limit{PerMinute: 60, Burst: 60*hundredYearsOfMinutes + 1}, true},
+		{senderbudget.Limit{PerMinute: 60000, Burst: math.MaxInt}, true},
+	} {
+		_, err := senderbudget.New(nil, row.limit, nil)
+		if (err != nil) != row.refused {
+			t.Errorf("New of %+v answered %v, want refused %t", row.limit, err, row.refused)
+		}
 	}
 }

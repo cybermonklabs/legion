@@ -222,11 +222,16 @@ func (s *Service) identityChanged(ctx context.Context, identity string) bool {
 
 // framing is what one read's frames are sent from.
 type framing struct {
+	// request is the read the frames answer: a queued catch-up request, or the operator's replay
+	// as the own-mailbox read from its sequence it is. Each frame names its request id.
 	request listenerwire.CatchupQueuedRequest
 	// filter is the reader's filter: the context's own mailbox subject for an own-mailbox read,
 	// every session mailbox of the session for a merged read; live is the live subject derived
-	// from the request subject, where every frame goes.
+	// from the request, where every frame goes.
 	filter, live string
+	// replay is the operator identity of a replay, which each of its frames names in
+	// listenerwire.CatchupReplayHeader; empty for a catch-up read.
+	replay string
 	// identity is the identity the read captured, which every frame names.
 	identity string
 	// start is the read's start cursor, the first frame's chain predecessor; tail is the captured
@@ -402,7 +407,8 @@ func (s *Service) closeReader(ctx context.Context, reader jetstream.Consumer) {
 // read's view, built by the contracts' frame builder (native.BuildServiceFrame): the copy's mailbox
 // subject, sequence and stored time, Envoy-Frame catchup with the request id, the identity the read
 // captured, never the stored copy's own header, and as Nats-Last-Sequence the previous frame of the
-// request, out.last, which is the start cursor for its first, whatever mailbox either is in. An
+// request, out.last, which is the start cursor for its first, whatever mailbox either is in. A
+// replay's frame carries listenerwire.CatchupReplayHeader beside those, naming the operator. An
 // own-mailbox read sends every item. A merged read reads the frame back with the contracts' frame
 // decoder (native.DecodeFrame), whose copy names its origin, source and Envoy-Session-Contexts
 // stamp, and sends it only when its view admits it (admits); once a frame is sent, it sends none
@@ -433,6 +439,9 @@ func (s *Service) sendItem(ctx context.Context, f framing, out *framed, msg jets
 		return nil
 	}
 	fields := headers.Map()
+	if f.replay != "" {
+		fields[listenerwire.CatchupReplayHeader] = []string{f.replay}
+	}
 	size := int64(0)
 	if f.view != nil {
 		frame, err := native.DecodeFrame(fields)
@@ -484,4 +493,22 @@ func frameBytes(headers native.Headers, data []byte) int64 {
 		size += len(field.Name) + len(headerBlockSeparator) + len(field.Value) + len(headerBlockLineEnd)
 	}
 	return int64(size)
+}
+
+// storedFrame is msg, an item ENVOY_MAILBOXES holds as a leader-routed read answered it, as a
+// catch-up frame of request requestID under identity carries it: built by the contracts' frame
+// builder (native.BuildServiceFrame) and read back with their frame decoder (native.DecodeFrame),
+// so its item, a copy with its digest, origin, source and stamp, a marker or a gap, is the one a
+// frame of it names. An item the builder refuses, which no frame carries, is its error.
+func storedFrame(msg *jetstream.RawStreamMsg, identity, requestID string) (native.Frame, error) {
+	headers, err := native.BuildServiceFrame(native.ServiceFrame{
+		Kind:         native.FrameKindCatchup,
+		Stored:       native.StoredCopy{Subject: msg.Subject, Sequence: msg.Sequence, StoredAt: msg.Time, Headers: msg.Header},
+		ReadStreamID: identity,
+		RequestID:    requestID,
+	})
+	if err != nil {
+		return native.Frame{}, err
+	}
+	return native.DecodeFrame(headers.Map())
 }

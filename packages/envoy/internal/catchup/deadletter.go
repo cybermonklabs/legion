@@ -45,10 +45,11 @@ const (
 // serveDeadLetter is the deadletter endpoint, envoy.catchup.v1.deadletter.session.<sid>.<ctx>:
 // the request subject's context refuses for good the copy at the request's mailbox sequence, and
 // is answered the sequence of the copy's dead-letter record once that record is durable and its
-// notice stored (deadLetter). A sequence that holds no data copy of the session is refused
-// copy_not_found; a dead letter whose reads or writes fail or do not end within
-// deadLetterOperationWait is answered unavailable. A request with no reply subject has no one to
-// answer, and is not taken.
+// notice stored (deadLetter). Each request so answered is a permanent refusal a library reported,
+// and counts once on the refused series (RefusedSeries), a refusal sent again among them. A
+// sequence that holds no data copy of the session is refused copy_not_found; a dead letter whose
+// reads or writes fail or do not end within deadLetterOperationWait is answered unavailable;
+// neither counts. A request with no reply subject has no one to answer, and is not taken.
 func (s *Service) serveDeadLetter(ctx context.Context, req micro.Request, request listenerwire.CatchupDeadLetterRequest) (listenerwire.CatchupDeadLetterAnswer, bool) {
 	refuse := func(refusal *listenerwire.CatchupRefusal) (listenerwire.CatchupDeadLetterAnswer, bool) {
 		return listenerwire.CatchupDeadLetterAnswer{RequestID: request.RequestID, Refusal: refusal}, true
@@ -66,6 +67,7 @@ func (s *Service) serveDeadLetter(ctx context.Context, req micro.Request, reques
 	if err != nil {
 		return refuse(s.operationRefusal(err, req.Subject(), request.RequestID))
 	}
+	s.refused.Inc()
 	return listenerwire.CatchupDeadLetterAnswer{RequestID: request.RequestID, Result: &listenerwire.CatchupRecordResult{RecordSeq: seq}}, true
 }
 
@@ -162,16 +164,7 @@ func (s *Service) refusedCopy(ctx context.Context, sid, requestID string, seq ui
 	if msg.Sequence != seq {
 		return refusedCopy{}, notFound
 	}
-	headers, err := native.BuildServiceFrame(native.ServiceFrame{
-		Kind:         native.FrameKindCatchup,
-		Stored:       native.StoredCopy{Subject: msg.Subject, Sequence: msg.Sequence, StoredAt: msg.Time, Headers: msg.Header},
-		ReadStreamID: pair.identity,
-		RequestID:    requestID,
-	})
-	if err != nil {
-		return refusedCopy{}, notFound
-	}
-	frame, err := native.DecodeFrame(headers.Map())
+	frame, err := storedFrame(msg, pair.identity, requestID)
 	if err != nil || frame.Mailbox != native.MailboxKindSession || frame.Item.Type != native.ItemTypeCopy || frame.Item.Copy == nil {
 		return refusedCopy{}, notFound
 	}
@@ -201,13 +194,23 @@ type storedDeadLetter struct {
 // decides again on what the subject then holds; one whose acknowledgement does not come within
 // recordAttemptWait, or that fails otherwise, is resolved by the same read, which finds it by its
 // digest where it landed, and whose conditional write the stream refuses should it land after.
+// Each record this call stores counts once on the dead-lettered series: at its acknowledgement,
+// or, for a write it could not confirm, when the read finds the very record it wrote stored after
+// the sequence that write was conditional on.
 func (s *Service) storeDeadLetter(ctx context.Context, subject string, record listenerwire.CatchupDeadLetterRecord, taken string) (storedDeadLetter, error) {
+	// unconfirmed is the record of this call's last write whose acknowledgement did not come, and
+	// unconfirmedAfter the last sequence that write was conditional on.
+	var unconfirmed *listenerwire.CatchupDeadLetterRecord
+	var unconfirmedAfter uint64
 	for {
 		found, last, err := s.deadLetterOf(ctx, subject, record)
 		if err != nil {
 			return storedDeadLetter{}, err
 		}
 		if found != nil && (taken == "" || found.record.NoticeNonce != taken) {
+			if unconfirmed != nil && found.seq > unconfirmedAfter && found.record == *unconfirmed {
+				s.deadLettered.Inc()
+			}
 			return *found, nil
 		}
 		fresh := record
@@ -225,12 +228,14 @@ func (s *Service) storeDeadLetter(ctx context.Context, subject string, record li
 		cancel()
 		switch {
 		case err == nil:
+			s.deadLettered.Inc()
 			return storedDeadLetter{record: fresh, seq: seq}, nil
 		case errors.Is(err, bus.ErrWrongLastSequence):
 			continue
 		case ctx.Err() != nil:
 			return storedDeadLetter{}, ctx.Err()
 		}
+		unconfirmed, unconfirmedAfter = &fresh, last
 		s.logger.Info("catch-up reads back a dead letter whose store it could not confirm", "subject", subject, "error", err)
 		if failedAtOnce {
 			waitOut(ctx, retryPause)
