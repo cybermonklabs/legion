@@ -96,6 +96,11 @@ const ownerless = (type: string, payload: Readonly<Record<string, unknown>>): Ev
 
 /** A message addressed to session `SESSION`, on no issue. */
 const TO_SESSION = ownerless("message.created", { target: `session:${SESSION}` });
+/** A message on issue A addressed to session `SESSION`, which the broker gives A as its owner. */
+const ON_A_TO_SESSION: EventReading = {
+  ...onA("message.created"),
+  payload: { target: `session:${SESSION}` },
+};
 const OF_PRIORITY = ownerless("priority.updated", { change: "changed", id: "prio-1" });
 const OF_GROUP = ownerless("access_group.changed", { change: "updated", name: "ops" });
 const OF_REFERENCES = ownerless("references.published", {
@@ -321,8 +326,6 @@ describe("the owner of a read", () => {
     expect(isOwnersRead(OTHER_SESSION_MESSAGES, TO_SESSION, NONE)).toBe(false);
     expect(isOwnersRead(ROSTER, TO_SESSION, NONE)).toBe(false);
     expect(isOwnersRead("GET /api/v1/me/agents/state", TO_SESSION, NONE)).toBe(false);
-    // A message on an issue is the issue's, so a read of the session it targets is not its own.
-    expect(isOwnersRead(MESSAGES_S, { ...TO_SESSION, issueKey: "SHAPE-1" }, NONE)).toBe(false);
     expect(isOwnersRead(PRIORITY_HISTORY, OF_PRIORITY, NONE)).toBe(true);
     expect(isOwnersRead("GET /api/v1/priorities/prio-2/history", OF_PRIORITY, NONE)).toBe(false);
     expect(isOwnersRead("GET /api/v1/priorities", OF_PRIORITY, NONE)).toBe(false);
@@ -331,6 +334,35 @@ describe("the owner of a read", () => {
     expect(
       [MESSAGES_S, ROSTER, PRIORITY_HISTORY].filter((key) => isOwnersRead(key, OF_GROUP, NONE))
     ).toEqual([]);
+  });
+
+  // The server's conversation read of a session lists a message whose target or thread_target
+  // names that session, whatever the message's issue (`agentConversationRootsCTE`).
+  test("a read of the session a message on an issue addresses is the event's own", () => {
+    expect(isOwnersRead(MESSAGES_S, ON_A_TO_SESSION, NONE)).toBe(true);
+    expect(isOwnersRead(ISSUE_A, ON_A_TO_SESSION, NONE)).toBe(true);
+  });
+
+  test("another session's read stays another owner's for a message on an issue, and the roster stays a list", () => {
+    expect(isOwnersRead(OTHER_SESSION_MESSAGES, ON_A_TO_SESSION, NONE)).toBe(false);
+    expect(isOwnersRead(ROSTER, ON_A_TO_SESSION, NONE)).toBe(false);
+  });
+
+  test("a message whose thread_target names a second session owns both sessions' reads", () => {
+    const inThreadOfS2 = {
+      ...ON_A_TO_SESSION,
+      payload: { target: `session:${SESSION}`, thread_target: "session:sess-2" },
+    };
+    expect(isOwnersRead(MESSAGES_S, inThreadOfS2, NONE)).toBe(true);
+    expect(isOwnersRead(OTHER_SESSION_MESSAGES, inThreadOfS2, NONE)).toBe(true);
+  });
+
+  test("a non-message event on an issue owns no session's read its payload names", () => {
+    const deliveryOnA = {
+      ...onA("comment.delivery"),
+      payload: { session_id: SESSION, target: `session:${SESSION}` },
+    };
+    expect(isOwnersRead(MESSAGES_S, deliveryOnA, NONE)).toBe(false);
   });
 });
 
@@ -488,6 +520,31 @@ describe("requests", () => {
       source: "hook",
     });
     expect(judgeRequests([hook]).breaches).toEqual([
+      {
+        classType: "message.created",
+        count: 2,
+        group: "requests",
+        hookWindow: true,
+        page: "agents",
+        read: MESSAGES_S,
+        why: "more than one request to a read of the published event's owner",
+      },
+    ]);
+  });
+
+  test("hook window: a message on an issue owns the read of the session it addresses, one request at most", () => {
+    const hook = (requests: number) =>
+      window({
+        classType: "message.created",
+        event: ON_A_TO_SESSION,
+        page: "agents",
+        reads: [{ answer: "unchanged", key: MESSAGES_S, requests }],
+        source: "hook",
+      });
+    const one = hook(1);
+    expect(one.reads.map((read) => readJudgment(one, read))).toEqual(["owner"]);
+    expect(judgeRequests([one]).breaches).toEqual([]);
+    expect(judgeRequests([hook(2)]).breaches).toEqual([
       {
         classType: "message.created",
         count: 2,
@@ -1111,7 +1168,7 @@ describe("sign-in", () => {
   // The run of the signed-out clock stops early at the cap or at its real-time bound, so that a
   // tab that asks without a pause cannot keep the measure from writing its verdict.
 
-  test("a whole run: each settled tab's count is a breach of that count, as before", () => {
+  test("a whole run: each settled tab's count is a breach of that count, naming no stop", () => {
     const verdict = judgeSignIn({
       acceptedConfirms: [],
       changes: changes([

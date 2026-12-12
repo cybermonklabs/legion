@@ -104,8 +104,9 @@ class MutationsByKey {
   /** Takes one change of the cache, and tells the readers of each key its mutation sits under,
    *  or sat under before the change. A mutation keeps the key it was made with, but for one an
    *  observer's options give a key while it is pending, or take its key from
-   *  (`MutationObserver.setOptions`): that one moves to its new key, after the mutations already
-   *  there. */
+   *  (`MutationObserver.setOptions`): the cache tells of those options before the mutation takes
+   *  them, so the index moves that one to its new key at its next change, after the mutations
+   *  already there. */
   #heard(event: MutationCacheNotifyEvent): void {
     const { mutation } = event;
     // An observer's change of options names no mutation while the observer has made none.

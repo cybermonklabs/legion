@@ -50,7 +50,7 @@ import {
   type TabWorkLine,
   unknownSizesPart,
 } from "./line";
-import { failureLine, failureText } from "./orchestration";
+import { answerStatus, failureLine, failureText } from "./orchestration";
 import type { TabWorkPage } from "./pages";
 import {
   leftOutLines,
@@ -156,10 +156,11 @@ export async function eachLimited<T>(
 }
 
 /** Resolves only the owners read in completed hook windows. Each lookup waits at most `ms`, on
- *  every path, and its signal ends the read, its body included, once that passes. A failure or a
- *  lookup with no answer leaves the affected judgments UNKNOWN, and the report is still written. A
- *  normal answer naming no issue keeps its existing meaning: it is another owner's read, not a
- *  failed lookup. */
+ *  every path, and its signal ends the read, its body included, once that passes. A failure, an
+ *  answer of 500 or more, which says nothing of where the owner is, and a lookup with no answer
+ *  leave the affected judgments UNKNOWN, and the report is still written. An answer below 500
+ *  naming no issue, a refusal such as 403 or 404 among them, is another owner's read, not a failed
+ *  lookup. */
 export async function resolveOwnerIssues(
   input: Pick<TabWorkReportInput, "log" | "outcomes" | "stop" | "planned" | "lost" | "origin">,
   lookup: (held: OwnerIssueRead, signal: AbortSignal) => Promise<TabAnswer>,
@@ -187,6 +188,12 @@ export async function resolveOwnerIssues(
       const answered = await withinDeadline(ms, (signal) => lookup(held, signal));
       if (!answered.settled) {
         const why = `${held.path}: the owner-issue lookup had no answer in ${ms / 1000} s`;
+        ownerUnknowns.set(held.id, why);
+        diagnose(why);
+        return;
+      }
+      if (answered.value.status >= 500) {
+        const why = `${held.path}: the owner-issue lookup answered ${answerStatus(answered.value)}`;
         ownerUnknowns.set(held.id, why);
         diagnose(why);
         return;

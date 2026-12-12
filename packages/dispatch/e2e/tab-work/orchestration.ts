@@ -25,6 +25,55 @@ export function failureText(error: unknown): string {
   return error instanceof Error ? (error.stack ?? error.message) : String(error);
 }
 
+/** An answer's status, and its body's `code` where it names one: `503 EVENT_HEAD_UNAVAILABLE`. */
+export function answerStatus(answer: TabAnswer): string {
+  const code = field(answer.body, "code");
+  return `${answer.status}${typeof code === "string" ? ` ${code}` : ""}`;
+}
+
+/** What `readUntilHeadAvailable` came to: an answer, or none, with the bound of the read that had
+ *  none, or null where no time was left for a first read. */
+type UntilHeadAvailable =
+  | { readonly answered: true; readonly answer: TabAnswer }
+  | { readonly answered: false; readonly boundMs: number | null };
+
+/** Reads with `read` until an answer other than 503 `EVENT_HEAD_UNAVAILABLE`, which the server
+ *  answers while no event id is proven final and which ends on its own
+ *  (`packages/envoy/internal/dispatch/routes/router.go`), or until `deadline`. Each read waits at
+ *  most `maxPerCallMs` and the time left, and `starting` hears each read start. A read with no
+ *  answer, or no time left, ends the reads with the last unavailable answer where one came; a
+ *  transport failure throws. */
+async function readUntilHeadAvailable(
+  read: (signal: AbortSignal) => Promise<TabAnswer>,
+  deadline: number,
+  maxPerCallMs: number,
+  starting: () => void,
+  now: () => number
+): Promise<UntilHeadAvailable> {
+  let lastUnavailable: TabAnswer | null = null;
+  for (;;) {
+    const remaining = deadline - now();
+    if (remaining <= 0) {
+      return lastUnavailable === null
+        ? { answered: false, boundMs: null }
+        : { answer: lastUnavailable, answered: true };
+    }
+    starting();
+    const boundMs = Math.min(maxPerCallMs, remaining);
+    const answered = await withinDeadline(boundMs, read);
+    if (!answered.settled) {
+      return lastUnavailable === null
+        ? { answered: false, boundMs }
+        : { answer: lastUnavailable, answered: true };
+    }
+    const answer = answered.value;
+    const unavailable =
+      answer.status === 503 && field(answer.body, "code") === "EVENT_HEAD_UNAVAILABLE";
+    if (!unavailable || now() >= deadline) return { answer, answered: true };
+    lastUnavailable = answer;
+  }
+}
+
 /** Reads the event head before a window opens, retrying only an unavailable head until the
  *  deadline. An expired or unanswered read refuses the window; a transport failure still throws. */
 export async function readEventHead(
@@ -35,34 +84,46 @@ export async function readEventHead(
   doing: (what: string) => void,
   now: () => number = Date.now
 ): Promise<bigint | string> {
-  let lastUnavailable: string | null = null;
-  for (;;) {
-    const remaining = deadline - now();
-    if (remaining <= 0) {
-      return (
-        lastUnavailable ??
-        `the head could not be read before the open: GET /auth/whoami had no time left in the open's ${waitBoundMs / 1000} s`
-      );
-    }
-    doing("reading the event head before a window");
-    const boundMs = Math.min(maxPerCallMs, remaining);
-    const answered = await withinDeadline(boundMs, read);
-    if (!answered.settled) {
-      return (
-        lastUnavailable ??
-        `the head could not be read before the open: GET /auth/whoami had no answer in ${boundMs / 1000} s`
-      );
-    }
-    const head = field(answered.value.body, "event_head");
-    if (answered.value.status === 200 && typeof head === "string" && /^\d+$/u.test(head)) {
-      return BigInt(head);
-    }
-    const code = field(answered.value.body, "code");
-    const why = `the head could not be read before the open: GET /auth/whoami answered ${answered.value.status}${typeof code === "string" ? ` ${code}` : ""}`;
-    if (answered.value.status !== 503 || code !== "EVENT_HEAD_UNAVAILABLE") return why;
-    lastUnavailable = why;
-    if (now() >= deadline) return lastUnavailable;
+  const headRead = await readUntilHeadAvailable(
+    read,
+    deadline,
+    maxPerCallMs,
+    () => doing("reading the event head before a window"),
+    now
+  );
+  if (!headRead.answered) {
+    return headRead.boundMs === null
+      ? `the head could not be read before the open: GET /auth/whoami had no time left in the open's ${waitBoundMs / 1000} s`
+      : `the head could not be read before the open: GET /auth/whoami had no answer in ${headRead.boundMs / 1000} s`;
   }
+  const { answer } = headRead;
+  const head = field(answer.body, "event_head");
+  if (answer.status === 200 && typeof head === "string" && /^\d+$/u.test(head)) {
+    return BigInt(head);
+  }
+  return `the head could not be read before the open: GET /auth/whoami answered ${answerStatus(answer)}`;
+}
+
+/** The server's answer to the shown read `path`, which `read` asks as the tab asks it, within `ms`
+ *  in all: asked again while it is 503 `EVENT_HEAD_UNAVAILABLE` (`readUntilHeadAvailable`). An
+ *  answer of 500 or more, one still unavailable at the end among them, says nothing of what a
+ *  window changed, so it throws, as no answer in `ms` does, and the window that reads it is
+ *  UNKNOWN rather than changed. An answer below 500, a refusal such as 403 or 404 among them, is
+ *  the read's answer. */
+export async function readShownAnswer(
+  path: string,
+  read: (signal: AbortSignal) => Promise<TabAnswer>,
+  ms: number,
+  now: () => number = Date.now
+): Promise<TabAnswer> {
+  const shown = await readUntilHeadAvailable(read, now() + ms, ms, () => undefined, now);
+  if (!shown.answered) {
+    throw new Error(`${path}: the server read had no answer in ${ms / 1000} s`);
+  }
+  if (shown.answer.status >= 500) {
+    throw new Error(`${path}: the server read answered ${answerStatus(shown.answer)}`);
+  }
+  return shown.answer;
 }
 
 /** One cleanup operation of the run, with no individual page attributed. */
@@ -167,8 +228,10 @@ export class BusySettleError extends Error {
 /** Waits on the original call, never repeating it. Once the bound passes, only an unanswered
  *  page probe loses a tab. Responsive probes with no call answer stop the run. At a settle's
  *  bound, its probe readings alone decide that stop, whatever the call does during the probe: a
- *  busy settle is a breach and any other settle an UNKNOWN. Every other call that answers during
- *  the probe goes on.
+ *  busy settle is a breach and any other settle an UNKNOWN. Once a bound's probe has closed a tab,
+ *  the settle is never busy at a later bound, whatever the open tabs read there: a tab did not
+ *  answer its probe, so the settle stops as an UNKNOWN. Every other call that answers during the
+ *  probe goes on.
  *
  *  `waited` hears once how the wait ended (`SettleTime`), timed on the clock and from the start
  *  that the bound's own `waitedMs` reads: to the call's answer where the wait ends on it, read as
@@ -205,6 +268,7 @@ export async function boundedTabCall<T>(
     if (waitedOn.settled) end("returned", answeredAtMs ?? performance.now());
     return waitedOn;
   };
+  let closedATab = false;
   for (;;) {
     const waitedOn = await waitOn(ms);
     if (waitedOn.settled) return waitedOn.value;
@@ -214,19 +278,26 @@ export async function boundedTabCall<T>(
         ? undefined
         : { ...settle, boundMs: ms, waitedMs: boundAtMs - startedAtMs, what };
     const probed = await loseHung(what, atBound);
-    if (probed.closed === 0) {
-      const never = `${what}: no answer in ${ms / 1000} s, and every tab the context holds open answered a probe in ${HANG_PROBE_MS / 1000} s`;
-      if (atBound !== undefined) {
-        const judged = judgeSettle({ ...atBound, probes: probed.probes });
-        end("unanswered", boundAtMs);
-        if (judged.busy) throw new BusySettleError(judged.settle, judged.why);
-        throw new Error(`${never}; ${judged.why}`);
-      }
-      const late = await waitOn(0);
-      if (late.settled) return late.value;
-      end("unanswered", boundAtMs);
-      throw new Error(never);
+    if (probed.closed > 0) {
+      closedATab = true;
+      continue;
     }
+    const never = `${what}: no answer in ${ms / 1000} s, and every tab the context holds open answered a probe in ${HANG_PROBE_MS / 1000} s`;
+    if (atBound !== undefined) {
+      end("unanswered", boundAtMs);
+      if (closedATab) {
+        throw new Error(
+          `${never}; not a busy settle: a tab did not answer the probe at an earlier bound`
+        );
+      }
+      const judged = judgeSettle({ ...atBound, probes: probed.probes });
+      if (judged.busy) throw new BusySettleError(judged.settle, judged.why);
+      throw new Error(`${never}; ${judged.why}`);
+    }
+    const late = await waitOn(0);
+    if (late.settled) return late.value;
+    end("unanswered", boundAtMs);
+    throw new Error(never);
   }
 }
 

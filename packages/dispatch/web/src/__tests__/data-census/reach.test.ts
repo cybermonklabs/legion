@@ -172,6 +172,24 @@ describe("data census reachability and file boundaries", () => {
     expect(tree.unknownReasons.join("\n")).toContain("./does-not-exist");
   });
 
+  test("a file that fetch-to-dispatch lists and cannot read makes the census UNKNOWN, rather than its calls left out", () => {
+    const tree = createVirtualTree({
+      files: {
+        "web/src/main.tsx": `export const ok = 1;`,
+        "web/src/app.test.ts": `export const run = () => fetch("/api/v1/from-unit-test");`,
+      },
+    });
+    const unreadable = {
+      ...tree,
+      readFile: (abs: string) => (abs.endsWith("/app.test.ts") ? undefined : tree.readFile(abs)),
+    };
+
+    expect(tree.unknownReasons).toEqual([]);
+    expect(runCensus(unreadable, "wire").unknownReasons).toEqual([
+      "cannot read web/src/app.test.ts, a file fetch-to-dispatch reads",
+    ]);
+  });
+
   describe("a tsconfig.json that is a solution of programs", () => {
     const packageRoots = temporaryDirectories("data-census-solution-");
 

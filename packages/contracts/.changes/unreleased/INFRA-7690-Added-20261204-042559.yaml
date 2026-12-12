@@ -1,7 +1,7 @@
 kind: Added
 body: |-
-  Each event type of `DISPATCH_EVENT_TYPES` has a payload contract, `EVENT_PAYLOAD_CONTRACTS`
-  (INFRA-7690): the exact zod schema of its payload (the `Written*` one where a family is read two
+  Each event type of `DISPATCH_EVENT_TYPES` has a payload contract, `EVENT_PAYLOAD_CONTRACTS`:
+  the exact zod schema of its payload (the `Written*` one where a family is read two
   ways), or, for `project.created` and `project.updated`, the OpenAPI component `Project`.
   `PayloadOf<T>` names the payload of type `T`. `scripts/gen-go.ts` renders the contracts as one
   JSON Schema 2020-12 document, `schemas/dispatch-event-payloads.schema.json`, one `$defs` entry per

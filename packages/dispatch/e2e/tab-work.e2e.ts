@@ -109,7 +109,6 @@ import {
   type TaskTimeRead,
   UNMATCHED_CRASH_REASON,
   unansweredPages,
-  withinDeadline,
 } from "./tab-work/bounds";
 import {
   type ClassContext,
@@ -134,6 +133,7 @@ import {
   type LifecycleBounds,
   type OwnedResource,
   readEventHead,
+  readShownAnswer,
   type SettleCall,
   type TabProbeResult,
 } from "./tab-work/orchestration";
@@ -452,9 +452,8 @@ function signInTracker() {
       .toEqual([]);
   };
   /** Whether the tabs go quiet within `ms`: signed-out tabs of this build under the context's
-   *  clock can ask `/auth/whoami` without a pause (one probe on the `ci` shape counted 4,516 such
-   *  requests in two minutes), and the bound counts those requests rather than waiting for a quiet
-   *  that may not come. */
+   *  clock can ask `/auth/whoami` without a pause, and the bound counts those requests rather
+   *  than waiting for a quiet that may not come. */
   const quietWithin = async (ms: number) => {
     try {
       await expect
@@ -1289,9 +1288,11 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
       const entry = TAB_WORK_PAGES[name];
       try {
         doing(`loading the ${name} page's address`, name);
-        const opened = await page.goto(entry.address(pageSubjects), { timeout: LOAD_TIMEOUT_MS });
+        const navigation = await page.goto(entry.address(pageSubjects), {
+          timeout: LOAD_TIMEOUT_MS,
+        });
         doing(`reading the ${name} page's document`, name);
-        const html = (await opened?.text()) ?? "";
+        const html = (await navigation?.text()) ?? "";
         const chunk = /<script\b[^>]*\btype="module"[^>]*\bsrc="([^"]+)"/u.exec(html)?.[1] ?? null;
         // No step reads the page through `settledState` (`e2e/settled.ts`), whose poll ends at the
         // project's 15 s expect timeout: at `production-10x` one render pass of the issue page blocks
@@ -1359,10 +1360,10 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
     await settle("the load", LOAD_TIMEOUT_MS);
     phase("the load");
     // Each page's copy of the context's clock catches up with real time on a timer of its own, so a
-    // page whose main thread is busy reads behind the others (at `production` the first page read
-    // more than a step behind, and the pause refused to move another page back): the pause is set
-    // past the latest of them. A busy page's running clock can still pass that origin before the
-    // pause reaches it, so the pause is retried with wider slack if that happens.
+    // page whose main thread is busy reads behind the others, and a pause cannot move a page's clock
+    // back: the pause is set past the latest of them. A busy page's running clock can still pass
+    // that origin before the pause reaches it, so the pause is retried with wider slack if that
+    // happens.
     const pauseSlacksMs = [0, 10_000, 30_000, 60_000, 120_000, 300_000] as const;
     for (const [attempt, slackMs] of pauseSlacksMs.entries()) {
       // A tab that crashes or stops answering as its clock is read is read no more.
@@ -1445,25 +1446,18 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
         for (const read of byKey.values()) unique.set(readId(read), read);
       return [...unique.entries()];
     };
-    /** The original server read, authentication and body included, under one absolute per-call
-     *  bound. Progress never extends it, and a timeout aborts that read without issuing another. */
-    const readTabAnswer = async (
-      path: string,
-      headers: Readonly<Record<string, string>>,
-      ms = LOAD_TIMEOUT_MS
-    ): Promise<TabAnswer> => {
-      const answered = await withinDeadline(ms, (signal) =>
-        api.readAsTheTab(path, subjects.reader, headers, signal)
-      );
-      if (!answered.settled) {
-        throw new Error(`${path}: the server read had no answer in ${ms / 1000} s`);
-      }
-      return answered.value;
-    };
+    /** The server's answer to the shown read `read`, asked as its tab asks it, authentication and
+     *  body included, within one absolute deadline: progress never extends it, and its end aborts
+     *  the read in flight. An answer of 500 or more throws, so no server error is judged as an
+     *  answer (`readShownAnswer`). */
     const answer = (read: ShownRead): Promise<TabAnswer> => {
       if (stop !== null) throw new Error("the run stopped before another shown read");
       doing("the server's answers to the shown reads");
-      return readTabAnswer(read.pathWithQuery, read.tabHeaders);
+      return readShownAnswer(
+        read.pathWithQuery,
+        (signal) => api.readAsTheTab(read.pathWithQuery, subjects.reader, read.tabHeaders, signal),
+        LOAD_TIMEOUT_MS
+      );
     };
     const digests = async (reads: ReadonlyMap<TabWorkPage, ReadonlyMap<string, ShownRead>>) => {
       const found = new Map<string, string>();

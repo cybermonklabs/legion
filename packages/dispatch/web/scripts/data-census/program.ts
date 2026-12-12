@@ -105,15 +105,30 @@ export function isSkippedPackagePath(packageDir: string, abs: string): boolean {
   return SKIPPED_DIRS.some((dir) => rel === dir || rel.startsWith(`${dir}/`));
 }
 
+function hasErrorCode(error: unknown, code: string): boolean {
+  return error instanceof Error && "code" in error && error.code === code;
+}
+
 /** Lists every `.ts`/`.tsx` file (excluding `.d.ts`) under `packageDir` outside `node_modules`,
- *  dot-directories and `SKIPPED_DIRS`, in no particular order. */
-function listPackageTypeScriptFiles(packageDir: string): string[] {
-  const out: string[] = [];
+ *  dot-directories and `SKIPPED_DIRS`, in no particular order. A directory it cannot list and a
+ *  link it cannot follow are each an unknown reason, since the files under them would be left out
+ *  of the counts; one that is gone (`ENOENT`) is skipped. */
+function listPackageTypeScriptFiles(packageDir: string): {
+  readonly files: string[];
+  readonly unknownReasons: string[];
+} {
+  const files: string[] = [];
+  const unknownReasons: string[] = [];
+  const record = (what: string, error: unknown): void => {
+    if (hasErrorCode(error, "ENOENT")) return;
+    unknownReasons.push(`${what}: ${error instanceof Error ? error.message : String(error)}`);
+  };
   const walk = (dir: string): void => {
     let entries: Dirent[];
     try {
       entries = readdirSync(dir, { withFileTypes: true });
-    } catch {
+    } catch (error) {
+      record(`cannot list ${dir}`, error);
       return;
     }
     for (const entry of entries) {
@@ -121,22 +136,23 @@ function listPackageTypeScriptFiles(packageDir: string): string[] {
       const full = join(dir, entry.name);
       let isDirectory = entry.isDirectory();
       if (entry.isSymbolicLink()) {
-        // A link is followed to what it names; a broken one is skipped.
+        // A link is followed to what it names; one that names nothing is skipped.
         try {
           isDirectory = statSync(full).isDirectory();
-        } catch {
+        } catch (error) {
+          record(`cannot follow the link ${full}`, error);
           continue;
         }
       }
       if (isDirectory) {
         if (!isSkippedPackagePath(packageDir, full)) walk(full);
       } else if (/\.tsx?$/.test(entry.name) && !entry.name.endsWith(".d.ts")) {
-        out.push(full);
+        files.push(full);
       }
     }
   };
   walk(packageDir);
-  return out;
+  return { files, unknownReasons };
 }
 
 /** Reads `abs` as UTF-8, or undefined when no file is there. */
@@ -144,13 +160,7 @@ function readTextFile(abs: string): string | undefined {
   try {
     return readFileSync(abs, "utf8");
   } catch (error) {
-    if (
-      error instanceof Error &&
-      "code" in error &&
-      (error.code === "ENOENT" || error.code === "ENOTDIR")
-    ) {
-      return undefined;
-    }
+    if (hasErrorCode(error, "ENOENT") || hasErrorCode(error, "ENOTDIR")) return undefined;
     throw error;
   }
 }
@@ -258,7 +268,11 @@ export function buildCensusTreeFromFiles(params: BuildFromFilesOptions): CensusT
   const reachedFromMain = new Set<string>();
   const visitedForReach = new Set<string>();
   const mainSf = program.getSourceFile(mainAbs);
-  if (mainSf !== undefined) {
+  if (mainSf === undefined) {
+    unknownReasons.push(
+      `entry point ${mainAbs} is missing or cannot be read, so no file of web/src is reached`
+    );
+  } else {
     const queue: ts.SourceFile[] = [mainSf];
     visitedForReach.add(resolve(mainSf.fileName));
     reachedFromMain.add(relPath(mainSf.fileName));
@@ -529,7 +543,8 @@ export function buildCensusTree(packageDir = DEFAULT_PACKAGE_DIR): CensusTree {
     !isSkippedPackagePath(absDir, abs) &&
     /\.tsx?$/.test(abs) &&
     !abs.endsWith(".d.ts");
-  const allSet = new Set<string>(listPackageTypeScriptFiles(absDir));
+  const listing = listPackageTypeScriptFiles(absDir);
+  const allSet = new Set<string>(listing.files);
   for (const fileName of projects.fileNames) {
     const abs = resolve(fileName);
     if (isPackageSource(abs)) allSet.add(abs);
@@ -546,6 +561,10 @@ export function buildCensusTree(packageDir = DEFAULT_PACKAGE_DIR): CensusTree {
     openapiDocs: openapi.docs,
     packageDir: absDir,
     readFile: readTextFile,
-    unknownReasons: [...openapi.unknownReasons, ...projects.unknownReasons],
+    unknownReasons: [
+      ...listing.unknownReasons,
+      ...openapi.unknownReasons,
+      ...projects.unknownReasons,
+    ],
   });
 }

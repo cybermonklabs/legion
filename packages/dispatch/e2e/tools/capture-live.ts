@@ -9,7 +9,9 @@
  * <file>` in `packages/envoy`, and starts one stack on that database (`startStacks(1)`, which starts
  * no second Postgres when `DATABASE_URL` names one). It writes the shape's roster into the fake
  * listener, signs in as `alice` and as `bob`, and opens a `/ws/live` socket of `alice` with her
- * session cookie and `Origin`, as `e2e/local-instance-support.ts` does. On it, it subscribes to the
+ * session cookie and `Origin` at the tab-work observer's address (`observerSocketAddress`,
+ * `e2e/tab-work/observer.ts`), which names in `web_build` the entry chunk the server's `/` loads:
+ * Dispatch refuses a signed-in socket that names no build. On it, it subscribes to the
  * events view and to the agent view of one listed session, feeds that session's stream through
  * `publishAgentStreamFrame`, subscribes a view the server refuses, drops the agent's viewers, takes
  * one heartbeat, makes one comment, one ask and one hook publish, rotates the socket, and opens a
@@ -23,11 +25,11 @@
  * direction, and each socket's close), `answers/<name>.<equal|unequal>.json` (two answers of one
  * read, and what came between them: the file name says how the measure's compare must judge them),
  * `subjects.json` (the subjects file the seed wrote) and `README.md` (the command, its date, the head
- * it ran at with whether its working copy held uncommitted changes, and each frame shape it captured
- * and did not). It stops the stack and its Postgres and removes every path it made, whatever the
- * run's outcome, a SIGTERM or SIGINT included, and a SIGHUP it was not started ignoring
- * (`e2e/signal-ignores.ts`). A command line it cannot read prints the usage and exits 2; a run
- * that fails exits 1.
+ * it ran at with whether its working copy held uncommitted changes, `unknown` where git cannot read
+ * either, and each frame shape it captured and did not). It stops the stack and its Postgres and
+ * removes every path it made, whatever the run's outcome, a SIGTERM or SIGINT included, and a
+ * SIGHUP it was not started ignoring (`e2e/signal-ignores.ts`). A command line it cannot read
+ * prints the usage and exits 2; a run that fails exits 1.
  */
 
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -38,13 +40,13 @@ import { parseArgs } from "node:util";
 
 import { DISPATCH_ASKS_HEADER } from "@legion/contracts";
 import type { Subprocess } from "bun";
-import { withoutGitVariables } from "../../web/scripts/census/git";
 import { startStacks, stopStacks } from "../harness-pool";
 import { pgBinVariable, stackPostgres } from "../harness-postgres";
 import { shapeNamed } from "../shapes";
 import { armsStopListener } from "../signal-ignores";
 import { inboxAskOpened } from "../tab-work/classes";
 import { AUTH_PREFIX, pathOf, plainObject } from "../tab-work/reads";
+import { readGitRun, type TabWorkRun } from "../tab-work/report";
 
 const usage = "usage: bun e2e/tools/capture-live.ts --out <dir>";
 const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
@@ -176,7 +178,7 @@ async function main(out: string): Promise<void> {
     process.exit(2);
   }
   // Read before the run writes into `out`, which can be in this checkout.
-  const head = headOfCheckout();
+  const head = readGitRun(dispatchPackage, "head build");
   // Short, so the Postgres socket's path stays inside a unix socket's 107 bytes.
   const scratch = mkdtempSync(join(tmpdir(), "twc-"));
   const provider = stackPostgres({ dir: scratch, env: process.env, run: `capture-${process.pid}` });
@@ -241,10 +243,12 @@ async function main(out: string): Promise<void> {
     const [stack] = await startStacks(1, { env: { ...process.env, DATABASE_URL: database.url } });
     stacksUp = true;
     if (stack === undefined) throw new Error("the harness started no stack");
-    // The e2e modules read the stack's ports when they are first imported, so only now.
+    // The e2e modules read the stack's ports when they are first imported, so only now; the
+    // observer's module imports `e2e/api.ts` as well.
     Object.assign(process.env, stack.env);
     const api = await import("../api");
     const { listedSession, setLiveSessions } = await import("../agents");
+    const { observerSocketAddress } = await import("../tab-work/observer");
 
     const subjectsText = readFileSync(subjectsFile, "utf8");
     const subjects = plainObject(JSON.parse(subjectsText));
@@ -326,9 +330,12 @@ async function main(out: string): Promise<void> {
     );
 
     const log: CapturedFrame[] = [];
-    const socketUrl = new URL("/ws/live", api.baseUrl);
-    socketUrl.protocol = "ws:";
-    const first = new CaptureSocket(socketUrl.href, await api.userHeaders("alice"), 1, log);
+    // The build `/` serves, which a signed-in socket must name.
+    const served = new URL("/", api.baseUrl);
+    const index = await fetch(served);
+    if (!index.ok) throw new Error(`the read of ${served.href} answered ${index.status}`);
+    const socketAddress = observerSocketAddress(api.baseUrl, await index.text());
+    const first = new CaptureSocket(socketAddress, await api.userHeaders("alice"), 1, log);
     await first.opened;
     const started = first.frame("events_start", (frame) => frame.type === "events_start");
     first.send({ sub: "events", type: "subscribe", view: { kind: "events" } });
@@ -446,7 +453,7 @@ async function main(out: string): Promise<void> {
     // the last event the first received.
     await api.rotateLiveSockets();
     await first.closed;
-    const second = new CaptureSocket(socketUrl.href, await api.userHeaders("alice"), 2, log);
+    const second = new CaptureSocket(socketAddress, await api.userHeaders("alice"), 2, log);
     await second.opened;
     const resumed = second.frame("events_start", (frame) => frame.type === "events_start");
     second.send({
@@ -509,20 +516,6 @@ const UNCAPTURED_SHAPES: Readonly<Partial<Record<FrameShape, string>>> = {
   "received snapshot": DELIVERY_VIEW_ONLY,
 };
 
-/** The commit this checkout's working copy stands on, and whether the copy holds uncommitted
- *  changes (`git status --porcelain` prints a line). */
-interface CheckoutHead {
-  readonly sha: string;
-  readonly dirty: boolean;
-}
-
-function headOfCheckout(): CheckoutHead {
-  const options = { cwd: dispatchPackage, env: withoutGitVariables(process.env) };
-  const sha = Bun.spawnSync(["git", "rev-parse", "HEAD"], options).stdout.toString().trim();
-  const status = Bun.spawnSync(["git", "status", "--porcelain"], options).stdout.toString();
-  return { dirty: status.trim() !== "", sha };
-}
-
 function shapeOf(frame: CapturedFrame): string {
   const object = plainObject(frame.frame);
   const type = typeof object?.type === "string" ? object.type : "?";
@@ -530,16 +523,19 @@ function shapeOf(frame: CapturedFrame): string {
   return `${frame.direction} ${type}${event}`;
 }
 
-function readme(log: readonly CapturedFrame[], head: CheckoutHead): string {
+function readme(log: readonly CapturedFrame[], head: TabWorkRun): string {
   const seen = new Set(log.map(shapeOf));
   const missing = FRAME_SHAPES.filter((shape) => !seen.has(shape));
   const unexplained = missing.filter((shape) => UNCAPTURED_SHAPES[shape] === undefined);
   if (unexplained.length > 0) {
     throw new Error(`the run captured no frame of ${unexplained.join(", ")}`);
   }
-  const at = head.dirty
-    ? `${head.sha} with uncommitted changes in the working copy`
-    : `${head.sha}, its working copy clean`;
+  const at =
+    head.dirty === "unknown"
+      ? `${head.commit}, git unable to say whether its working copy held uncommitted changes`
+      : head.dirty
+        ? `${head.commit} with uncommitted changes in the working copy`
+        : `${head.commit}, its working copy clean`;
   const closes = log
     .filter((frame) => frame.direction === "closed")
     .map((frame) => frame.closeCode);

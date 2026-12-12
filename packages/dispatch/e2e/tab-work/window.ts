@@ -21,7 +21,7 @@
  *
  * So the measure knows, for every request a tab starts, the grid step it started in.
  *
- * TIMER READS. Every tab reads some routes on a timer of the page clock: on main the roster
+ * TIMER READS. Every tab reads some routes on a timer of the page clock: the roster
  * (`AGENT_REGISTRY_POLL_MS`) and the credential list (`CREDENTIAL_POLL_INTERVAL_MS`) every 15 s,
  * and the GitHub reads every 30 s. A window's steps could catch one, which would put a timer's
  * request into an event's line and make the marker-only calibration UNKNOWN by chance. The rule

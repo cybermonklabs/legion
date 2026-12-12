@@ -42,7 +42,8 @@ export interface TabWorkRun {
   readonly web: string;
 }
 
-/** What `verdict.json` holds. Version 1 predates `run`; version 2 carries it. */
+/** What `verdict.json` holds. A verdict of version 2 names its `run`; one of version 1 may leave it
+ *  out. */
 export interface TabWorkVerdict {
   readonly verdictVersion: 1 | 2;
   readonly run?: TabWorkRun;
@@ -182,8 +183,8 @@ function whereOf(value: unknown, what: string): CrashWhere {
   throw new Error(`verdict.json's ${what} names no step or class: ${JSON.stringify(value)}`);
 }
 
-/** The renderer crash `value` names, or undefined where it is absent, as on a verdict written
- *  before a crash had a field. */
+/** The renderer crash `value` names, or undefined where it is absent, as it is on every breach and
+ *  UNKNOWN that no crash caused. */
 function crashOf(value: unknown, what: string): RendererCrash | undefined {
   if (value === undefined) return undefined;
   const item = plainObject(value);
@@ -243,7 +244,8 @@ function probeOf(value: unknown, what: string): SettleProbe {
   };
 }
 
-/** Optional on verdicts written before busy settles had fields. */
+/** The busy settle `value` names, or undefined where it is absent, as it is on every breach and
+ *  UNKNOWN that no busy settle caused. */
 function busyCauseOf(value: unknown, what: string): BusySettleCause | undefined {
   if (value === undefined) return undefined;
   const item = plainObject(value);

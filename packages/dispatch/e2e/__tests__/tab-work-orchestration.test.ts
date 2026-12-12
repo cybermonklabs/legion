@@ -52,11 +52,12 @@ import {
   inOwnResource,
   type LifecycleBounds,
   readEventHead,
+  readShownAnswer,
   type SettleCall,
   type TabProbeResult,
 } from "../tab-work/orchestration";
 import { TAB_WORK_PAGE_NAMES, type TabWorkPage } from "../tab-work/pages";
-import type { ShownRead, TabAnswer } from "../tab-work/reads";
+import { answerDigest, type ShownRead, type TabAnswer } from "../tab-work/reads";
 import { requestRecorder } from "../tab-work/recorder";
 import { exitOf, readVerdict, type TabWorkVerdict } from "../tab-work/report";
 import {
@@ -760,6 +761,99 @@ describe("reading the event head before a window", () => {
   });
 });
 
+// A shown read's answer before and after a window, by which the window's event changed the read or
+// not. A server error says nothing of that.
+describe("reading a shown read's answer", () => {
+  const whoami = "/auth/whoami";
+  const signedIn: TabAnswer = { body: { login: "alice" }, status: 200 };
+  const forbidden: TabAnswer = { body: { code: "FORBIDDEN" }, status: 403 };
+  const unavailable: TabAnswer = { body: { code: "EVENT_HEAD_UNAVAILABLE" }, status: 503 };
+
+  test("a read the server answers 200 before a window and 503 after it is no changed read: the read after it throws, and the window it stops is UNKNOWN", async () => {
+    const answers: TabAnswer[] = [
+      signedIn,
+      { body: { code: "EVENT_HEAD_READ_FAILED" }, status: 503 },
+    ];
+    const read = async (): Promise<TabAnswer> => {
+      const next = answers.shift();
+      if (next === undefined) throw new Error("the read was asked more often than it answers");
+      return next;
+    };
+    const what = "the server's answers to the shown reads";
+    const digests: string[] = [];
+    const stops: RunStop[] = [];
+    await completeMeasuredRun({
+      at: () => ({ page: null, what, where: "comment.created" }),
+      cleanup: () => [],
+      cleanupMs: 1,
+      diagnose: () => undefined,
+      finalize: async () => undefined,
+      measure: async () => {
+        // Once before the window and once after it, as the row reads each shown read.
+        digests.push(answerDigest(whoami, await readShownAnswer(whoami, read, 1_000)));
+        digests.push(answerDigest(whoami, await readShownAnswer(whoami, read, 1_000)));
+      },
+      prepareCleanup: () => undefined,
+      stopped: (stop) => {
+        stops.push(stop);
+      },
+    });
+    // The answer after the window left no digest, so no compare can name the read changed.
+    expect(digests).toHaveLength(1);
+    const error = "/auth/whoami: the server read answered 503 EVENT_HEAD_READ_FAILED";
+    expect(stops).toEqual([{ error, page: null, what, where: "comment.created" }]);
+    const [stop] = stops;
+    if (stop === undefined) throw new Error("the run recorded no stop");
+    const completion = new Map<CrashWhere, StepCompletion>(
+      planned
+        .slice(0, planned.indexOf("comment.created"))
+        .map((step): [CrashWhere, StepCompletion] => [step, { state: "completed" }])
+    );
+    const stopped = judgeStop(stop, TAB_WORK_PAGE_NAMES, planned, completion, [], true);
+    expect(stopped.breach).toBeNull();
+    expect(stopped.unknowns).toContainEqual({
+      classType: "comment.created",
+      group: "requests",
+      page: "issue",
+      why: stopped.why,
+    });
+  });
+
+  test("a 503 EVENT_HEAD_UNAVAILABLE is asked again within the read's deadline, and the answer after it is the read's, a refusal below 500 as much as a 200", async () => {
+    for (const after of [signedIn, forbidden]) {
+      const answers = [unavailable, unavailable, after];
+      const signals: AbortSignal[] = [];
+      const answer = await readShownAnswer(
+        whoami,
+        async (signal) => {
+          signals.push(signal);
+          return answers.shift() ?? after;
+        },
+        1_000,
+        () => 0
+      );
+      expect(answer).toEqual(after);
+      expect(signals).toHaveLength(3);
+    }
+  });
+
+  test("a 503 EVENT_HEAD_UNAVAILABLE that lasts to the read's deadline throws, naming it", async () => {
+    let time = 0;
+    await expect(
+      readShownAnswer(
+        whoami,
+        async () => {
+          time += 1;
+          return unavailable;
+        },
+        3,
+        () => time
+      )
+    ).rejects.toThrow("/auth/whoami: the server read answered 503 EVENT_HEAD_UNAVAILABLE");
+    expect(time).toBe(3);
+  });
+});
+
 // The wall time a settle waited, which `boundedTabCall` hands its `waited` for every settle and
 // not only for one that reaches its bound, read on the clock and from the start its bound reads.
 describe("the wall time a settle waited", () => {
@@ -803,7 +897,7 @@ describe("the wall time a settle waited", () => {
 // `boundedTabCall` at a settle's bound. Where every tab the context holds open answered its probe,
 // the probe's readings alone decide the stop, whatever the call does during the probe; a call that
 // is no settle and answers during the probe goes on. A tab that answered no probe is lost first,
-// and the call is waited on again.
+// and the call is waited on again, and no later bound of that call is a busy settle.
 describe("a call at its bound, and a settle's probe readings", () => {
   const what = "context.clock.runFor for ask.answered's settle";
   /** Every step before the ask.answered window, each measured to its end. */
@@ -821,12 +915,15 @@ describe("a call at its bound, and a settle's probe readings", () => {
     value?: string;
   }
 
-  /** Runs `boundedTabCall` at a bound of 1 ms inside `completeMeasuredRun`, as the row runs its
-   *  measured calls, on a call that answers `"moved"` while its tabs are probed, the probe
-   *  answering `probed`. Answers what the call came to, what each probe was handed, each stop
-   *  the run recorded, and each wait the call's `waited` heard. */
-  async function probedCall(probed: TabProbeResult, settle?: SettleCall) {
-    const call = Promise.withResolvers<string>();
+  /** Runs `boundedTabCall` on `call` at a bound of 1 ms inside `completeMeasuredRun`, as the row
+   *  runs its measured calls, each bound's probe answering what `probe` gives. Answers what the
+   *  call came to, what each probe was handed, each stop the run recorded, and each wait the
+   *  call's `waited` heard. */
+  async function measuredCall(
+    call: Promise<string>,
+    probe: () => TabProbeResult,
+    settle?: SettleCall
+  ) {
     const handed: (Omit<SettleAtBound, "probes"> | undefined)[] = [];
     const outcome: CallOutcome = {};
     const stops: RunStop[] = [];
@@ -841,14 +938,11 @@ describe("a call at its bound, and a settle's probe readings", () => {
         try {
           outcome.value = await boundedTabCall(
             what,
-            call.promise,
+            call,
             1,
             async (_, atBound) => {
               handed.push(atBound);
-              // The call answers while the probe reads the tabs, as a clock call that ends inside
-              // the probe window does.
-              call.resolve("moved");
-              return probed;
+              return probe();
             },
             settle,
             (wait) => {
@@ -866,6 +960,22 @@ describe("a call at its bound, and a settle's probe readings", () => {
       },
     });
     return { handed, outcome, stops, waits };
+  }
+
+  /** `measuredCall` on a call that answers `"moved"` while its tabs are probed, the probe
+   *  answering `probed`. */
+  function probedCall(probed: TabProbeResult, settle?: SettleCall) {
+    const call = Promise.withResolvers<string>();
+    return measuredCall(
+      call.promise,
+      () => {
+        // The call answers while the probe reads the tabs, as a clock call that ends inside the
+        // probe window does.
+        call.resolve("moved");
+        return probed;
+      },
+      settle
+    );
   }
 
   /** The verdict of a run that `stop` stopped in the ask.answered window, every step before it
@@ -988,6 +1098,57 @@ describe("a call at its bound, and a settle's probe readings", () => {
     expect(judgeSettle({ ...atBound, probes }).why).toStartWith(
       "not a busy settle: a tab did not answer the probe; "
     );
+  });
+
+  test("once a settle's probe has closed a tab that did not answer it, a later bound of that call is no busy settle, though the open tabs' readings there are one: the call, never answering, rejects with the plain error, and its stop's verdict exits 2", async () => {
+    const settle = settleCall(TAB_WORK_PAGE_NAMES);
+    const hung: SettleProbe = {
+      answered: false,
+      clockMs: null,
+      clockRead: "unanswered",
+      page: "agents",
+      taskTime: { state: "unanswered" },
+    };
+    const open = TAB_WORK_PAGE_NAMES.filter((page) => page !== "agents");
+    // At the later bound the issue tab is stalled and spent more than half the wait in its own
+    // tasks, and every other open tab is at the target: those readings alone are a busy settle.
+    const busy = open.map((page) =>
+      page === "issue" ? settleProbe(page, STALLED_CLOCK_MS, BUSY_TASK_MS) : settleProbe(page)
+    );
+    const bounds: TabProbeResult[] = [
+      { closed: 1, probes: [...open.map((page) => settleProbe(page)), hung] },
+      { closed: 0, probes: busy },
+    ];
+    const { handed, outcome, stops } = await measuredCall(
+      new Promise<string>(() => undefined),
+      () => {
+        const next = bounds.shift();
+        if (next === undefined) throw new Error("a third bound probed the tabs");
+        return next;
+      },
+      settle
+    );
+    expect(handed).toEqual([
+      { ...settle, boundMs: 1, waitedMs: expect.any(Number), what },
+      { ...settle, boundMs: 1, waitedMs: expect.any(Number), what },
+    ]);
+    const [, later] = handed;
+    if (later === undefined) throw new Error("the later bound's probe was handed no settle");
+    expect(judgeSettle({ ...later, probes: busy }).busy).toBe(true);
+    expect(outcome.value).toBeUndefined();
+    expect(outcome.error).toBeInstanceOf(Error);
+    expect(outcome.error).not.toBeInstanceOf(BusySettleError);
+    const message = outcome.error instanceof Error ? outcome.error.message : "";
+    expect(message).toBe(
+      `${what}: no answer in 0.001 s, and every tab the context holds open answered a probe in 120 s; not a busy settle: a tab did not answer the probe at an earlier bound`
+    );
+    expect(stops).toEqual([{ error: message, page: null, what, where: "ask.answered" }]);
+    const [stop] = stops;
+    if (stop === undefined) throw new Error("the run recorded no stop");
+    const verdict = stopVerdict(stop);
+    expect(verdict.breaches).toEqual([]);
+    expect(verdict.unknowns.filter((item) => item.busyOf !== undefined)).toEqual([]);
+    expect(exitOf(verdict)).toBe(2);
   });
 
   test("a settle at its bound records the wait its bound measured: a busy settle the wall time its breach names, and one that goes on once a hung tab is lost the time to its answer, past that bound", async () => {
@@ -1405,6 +1566,26 @@ describe("the measured row and its concrete report finalizer", () => {
     ).toBe(true);
     expect(diagnostics[0]).toContain("transport detail");
     expect(diagnostics[0]).toContain("at ");
+    expect(exitOf(verdict)).toBe(2);
+  });
+
+  test("an owner lookup the server answers 503 keeps the completed hook window UNKNOWN, never another owner's", async () => {
+    const out = directories();
+    let lookups = 0;
+    const { diagnostics, verdict } = await runFixture(out, "none", true, {
+      ownerLookup: async () => {
+        lookups += 1;
+        return { body: {}, status: 503 };
+      },
+    });
+    const why = "/api/v1/asks/ask-1: the owner-issue lookup answered 503";
+    expect(lookups).toBe(1);
+    expect(verdict.unknowns).toEqual([
+      { classType: "architecture.sync_failed", group: "requests", page: "issue", why },
+    ]);
+    expect(verdict.breaches.some((item) => item.read === "GET /api/v1/asks/ask-1")).toBe(false);
+    expect(linesOf(out)[0]?.classes[0]?.unknown).toBe(why);
+    expect(diagnostics).toContain(why);
     expect(exitOf(verdict)).toBe(2);
   });
 

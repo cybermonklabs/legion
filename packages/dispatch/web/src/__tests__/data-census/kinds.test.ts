@@ -158,6 +158,40 @@ describe("wire kinds", () => {
     ]);
   });
 
+  test("api-path-literal counts a /api/v1 or /api/v2 path anywhere in a literal: a route glob, a whole URL, and a template's middle or tail part, once for a template", () => {
+    const tree = createVirtualTree({
+      files: {
+        "web/src/main.tsx": `
+          export function routes(origin: string, id: string) {
+            const glob = "**/api/v1/broadcasts";
+            const url = "https://example.com/api/v2/asks?limit=1";
+            const middle = \`\${origin}/api/v2/asks/\${id}\`;
+            const tail = \`\${origin}/api/v1/issues\`;
+            const twice = \`/api/v1/issues/\${id}/api/v2/asks\`;
+            return [glob, url, middle, tail, twice];
+          }
+        `,
+      },
+    });
+
+    const result = runCensus(tree, "wire");
+    expect(result.hits["api-path-literal"].map((h) => h.line)).toEqual([3, 4, 5, 6, 7]);
+  });
+
+  test("api-path-literal counts no longer word that holds the path's letters: /api/v10, /api/v1-beta, /api/v2.json, /myapi/v1 or /api/v2x", () => {
+    const tree = createVirtualTree({
+      files: {
+        "web/src/main.tsx": `
+          export function routes(origin: string) {
+            return ["/api/v10/issues", "/api/v1-beta", "/api/v2.json", "/myapi/v1/issues", \`\${origin}/api/v2x\`];
+          }
+        `,
+      },
+    });
+
+    expect(runCensus(tree, "wire").counts["api-path-literal"]).toBe(0);
+  });
+
   test("e2e-api-route-literal hits /api/ and /auth/ only in e2e/api.ts", () => {
     const tree = createVirtualTree({
       files: {
@@ -179,6 +213,26 @@ describe("wire kinds", () => {
       "e2e/api.ts",
       "e2e/api.ts",
     ]);
+  });
+
+  test("e2e-api-route-literal counts an /api/ or /auth/ path anywhere in a literal of e2e/api.ts: a route glob and a template's middle or tail part, and no longer word", () => {
+    const tree = createVirtualTree({
+      files: {
+        "web/src/main.tsx": `export const ok = 1;`,
+        "e2e/api.ts": `
+          export function routes(origin: string, id: string) {
+            const glob = "**/auth/whoami";
+            const middle = \`\${origin}/api/v1/issues/\${id}\`;
+            const tail = \`\${origin}/auth/login\`;
+            const longer = ["/myapi/issues", "/oauth/login", \`\${origin}/apis\`];
+            return [glob, middle, tail, longer];
+          }
+        `,
+      },
+    });
+
+    const result = runCensus(tree, "wire");
+    expect(result.hits["e2e-api-route-literal"].map((h) => h.line)).toEqual([3, 4, 5]);
   });
 
   test("fetch-to-dispatch: excludes client.ts, counts tests, traces through 1 and 2 helpers, ignores non-Dispatch helper, inventories unreadable URLs", () => {
@@ -397,6 +451,33 @@ describe("reads kinds", () => {
 
     const result = runCensus(tree, "reads");
     expect(result.counts["query-key-literal"]).toBe(2);
+  });
+
+  test("query-key-literal counts each array-literal branch of a ?:, ?? or || that is a queryKey's value, and no branch that is not an array literal", () => {
+    const tree = createVirtualTree({
+      files: {
+        "web/src/main.tsx": `
+          export function keys(project: string | undefined, saved: string[] | undefined) {
+            return [
+              { queryKey: project === undefined ? ["issues", "all"] : ["issues", "one", project] },
+              { queryKey: saved ?? ["saved"] },
+              { queryKey: saved || (["fallback"] as const) },
+              { queryKey: project === undefined ? saved : ["one"] },
+              { queryKey: saved ?? project },
+            ];
+          }
+        `,
+      },
+    });
+
+    const result = runCensus(tree, "reads");
+    expect(result.hits["query-key-literal"].map((h) => `${h.line} ${h.symbol}`)).toEqual([
+      '4 ["issues", "all"]',
+      '4 ["issues", "one", project]',
+      '5 ["saved"]',
+      '6 (["fallback"] as const)',
+      '7 ["one"]',
+    ]);
   });
 
   test("api-singleton-import hits production imports of api from client.ts and skips write-kind modules and other symbols", () => {

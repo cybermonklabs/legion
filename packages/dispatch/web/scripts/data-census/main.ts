@@ -21,22 +21,12 @@ export const USAGE = "usage: bun run census:data --group wire|reads [--json]";
 
 const BREACH = "a place where the web app reads server data in a way that INFRA-7103 removes";
 
-/** Flags the command refuses, with or without a value, since no file keeps the counts. */
-const GONE_FLAGS = ["--baseline", "--against"] as const;
-
 export function parseCliArgs(argv: readonly string[]): ParseCliResult {
   let group: CensusGroup | undefined;
   let json = false;
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
-    const gone = GONE_FLAGS.find((flag) => arg === flag || arg.startsWith(`${flag}=`));
-    if (gone !== undefined) {
-      return {
-        error: `${gone} is gone: no file keeps the counts, and a pull request shows the counts of this same command run in a checkout of its base and in its head`,
-        ok: false,
-      };
-    }
     if (arg === "--json") {
       json = true;
     } else if (arg === "--group") {

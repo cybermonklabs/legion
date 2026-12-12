@@ -41,30 +41,49 @@ type publishedEvent struct {
 }
 
 // hookOwnerlessTypes are the types the broker appends with no owner (events.EventOwnerKey): a
-// priority's write, a late document index's publication, a viewer's state on one session, and the
-// message events addressed to a session. The hook takes no owner for them, and exactly one for
-// every other type.
+// priority's write, a late document index's publication and a viewer's state on one session. The
+// hook takes no owner for them.
 var hookOwnerlessTypes = map[string]bool{
 	"priority.updated":         true,
 	"references.published":     true,
 	"user_agent_state.updated": true,
-	"message.accepted":         true,
-	"message.answered":         true,
-	"message.created":          true,
-	"message.deleted":          true,
-	"message.delivery":         true,
-	"message.edited":           true,
-	"message.withdrawn":        true,
 }
 
-// hookOwnerOf is the owner the first row publishes eventType on: none for a type the broker
-// appends with no owner, the project for a type whose writers append it on a project (the
-// architecture importer, the project and settings routes, a viewer's state and Inbox reads), and
-// the issue for every other.
-func hookOwnerOf(eventType, issue, project string) map[string]string {
+// hookMessageTypes are the message events, which a message's writers append on the message's
+// issue, or with no owner for a message on no issue (messageEvent). The hook takes an issue or no
+// owner for them, never a project, and exactly one of an issue and a project for every type that
+// neither list names.
+var hookMessageTypes = map[string]bool{
+	"message.accepted":  true,
+	"message.answered":  true,
+	"message.created":   true,
+	"message.deleted":   true,
+	"message.delivery":  true,
+	"message.edited":    true,
+	"message.withdrawn": true,
+}
+
+// hookOwnerOf is the owner the first row publishes eventType with payload on: none for a type the
+// broker appends with no owner, the issue a message event's payload names (none where it names
+// none), as messageEvent appends it, the project for a type whose writers append it on a project
+// (the architecture importer, the project and settings routes, a viewer's state and Inbox reads),
+// and the issue for every other.
+func hookOwnerOf(t *testing.T, eventType string, payload json.RawMessage, issue, project string) map[string]string {
+	t.Helper()
 	switch {
 	case hookOwnerlessTypes[eventType]:
 		return nil
+	case hookMessageTypes[eventType]:
+		var message struct {
+			IssueKey *string `json:"issue_key"`
+		}
+		if err := json.Unmarshal(payload, &message); err != nil {
+			t.Fatalf("decode the %s payload %s: %v", eventType, payload, err)
+		}
+		if message.IssueKey == nil {
+			return nil
+		}
+		return map[string]string{"issue": *message.IssueKey}
 	case strings.HasPrefix(eventType, "architecture."), strings.HasPrefix(eventType, "project."),
 		strings.HasPrefix(eventType, "settings."), eventType == "user_state.updated",
 		eventType == "user_thread_state.updated":
@@ -481,7 +500,7 @@ func TestTheEventPublishHook(t *testing.T) {
 				payload = payloadNamingAsk(t, payload, ask)
 				skip = askReadMembers
 			}
-			owner := hookOwnerOf(eventType, issue, "ACME")
+			owner := hookOwnerOf(t, eventType, payload, issue, "ACME")
 			published := true
 			for _, path := range publishHookPaths {
 				response := publishHook(t, rig.handler, path, publishBody(eventType, owner, payload))
@@ -567,6 +586,31 @@ func TestTheEventPublishHook(t *testing.T) {
 		}
 	})
 
+	t.Run("a message event on an issue is appended on that issue, and the feed and the issue's log carry it", func(t *testing.T) {
+		rig := newLiveSocketRig(t, testServerOptions{testHooks: true}, nil)
+		issue := createPlainIssue(t, rig.handler, "ACME")
+		onIssue := withMember(t, eventPayloadFixtures(t)["message.created"], "issue_key", issue)
+		client := rig.dial(t, withBearer("agent-token"))
+		subscribeEvents(t, client, "events", new(eventHead(t, rig.database)))
+		received := map[int64]feedEvent{}
+		// A message on the issue's thread need address no session: the broker files it under the
+		// issue (events.EventOwnerKey).
+		for _, payload := range []json.RawMessage{onIssue, withMember(t, onIssue, "target", nil)} {
+			for _, path := range publishHookPaths {
+				body := publishBody("message.created", map[string]string{"issue": issue}, payload)
+				answer := requirePublished(t, path, publishHook(t, rig.handler, path, body))
+				event := awaitFeedEvent(t, client, answer.ID, received)
+				received[answer.ID] = event
+				if event.Type != "message.created" || event.IssueKey == nil || *event.IssueKey != issue {
+					t.Errorf("the feed carried event %d as %s on issue %v, want message.created on %s", answer.ID, event.Type, event.IssueKey, issue)
+				}
+				if !issueLogHolds(t, rig.handler, issue, answer.ID) {
+					t.Errorf("GET /api/v1/issues/%s/events does not carry the message.created published at %s (event %d)", issue, path, answer.ID)
+				}
+			}
+		}
+	})
+
 	t.Run("a type outside the list is refused at both versions", func(t *testing.T) {
 		handler, database, _ := newTestServer(t, testServerOptions{testHooks: true})
 		issue := createPlainIssue(t, handler, "ACME")
@@ -643,6 +687,12 @@ func TestTheEventPublishHook(t *testing.T) {
 				publishBody("comment.created", nil, comment),
 			} {
 				requireHookRefusal(t, handler, path, body, http.StatusBadRequest, "EVENT_OWNER_INPUT", "")
+			}
+			// A message event is appended on its message's issue or with no owner, never on a
+			// project (messageEvent).
+			for _, eventType := range slices.Sorted(maps.Keys(hookMessageTypes)) {
+				requireHookRefusal(t, handler, path, publishBody(eventType, map[string]string{"project": "ACME"}, fixtures[eventType]),
+					http.StatusBadRequest, "EVENT_OWNER_INPUT", "not a project")
 			}
 			// A payload of an ownerless type that its contract reads, but that names nothing the
 			// broker files it under (events.EventOwnerKey): the refusal carries the broker's reason.

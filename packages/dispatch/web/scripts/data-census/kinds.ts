@@ -118,7 +118,8 @@ export const CENSUS_KINDS: readonly CensusKindSpec[] = [
   },
   // reads (7, timer-read is inventory)
   {
-    description: "A queryKey property whose value is an array literal in a production file.",
+    description:
+      "An array literal that a queryKey property takes in a production file, as its value or as a branch of ?:, ?? or || in its value.",
     group: "reads",
     id: "query-key-literal",
     role: "breach",
@@ -509,6 +510,25 @@ function scanHandWrittenWireTypes(tree: CensusTree): CensusHit[] {
 // ---------------------------------------------------------------------------
 // 3. api-path-literal & 4. e2e-api-route-literal
 
+/** `/api/v1` or `/api/v2` as a path anywhere in a text: its own `/` starts it, and the text's end
+ *  or a character that cannot continue a path segment ends it, which is any but RFC 3986's
+ *  unreserved characters (a letter, a digit, `-`, `.`, `_`, `~`). So a route glob and a whole URL
+ *  count, and `/api/v10` and `/myapi/v1` do not. */
+const API_VERSION_PATH = /\/api\/v[12](?![\w.~-])/;
+
+/** Whether `node` is a string or template literal one of whose parts `predicate` accepts. Each of
+ *  a template's head, middle and tail parts is read, so a path after a substitution counts, and
+ *  the template counts once however many of its parts hold one. */
+function literalHolds(node: ts.Node, predicate: (text: string) => boolean): boolean {
+  if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
+    return predicate(node.text);
+  }
+  return (
+    ts.isTemplateExpression(node) &&
+    (predicate(node.head.text) || node.templateSpans.some((span) => predicate(span.literal.text)))
+  );
+}
+
 function scanPathLiterals(
   files: readonly CensusSourceFile[],
   predicate: (text: string) => boolean
@@ -516,19 +536,12 @@ function scanPathLiterals(
   const hits: CensusHit[] = [];
   for (const { rel, sf } of files) {
     const visit = (node: ts.Node): void => {
-      if (
-        (ts.isStringLiteral(node) ||
-          ts.isNoSubstitutionTemplateLiteral(node) ||
-          ts.isTemplateHead(node)) &&
-        !isModuleSpecifierNode(node)
-      ) {
-        if (predicate(node.text)) {
-          hits.push({
-            file: rel,
-            line: lineOf(sf, node),
-            symbol: compactText(sf, node),
-          });
-        }
+      if (literalHolds(node, predicate) && !isModuleSpecifierNode(node)) {
+        hits.push({
+          file: rel,
+          line: lineOf(sf, node),
+          symbol: compactText(sf, node),
+        });
       }
       ts.forEachChild(node, visit);
     };
@@ -1065,10 +1078,14 @@ function isDispatchPathLiteral(value: string): boolean {
   return value.includes("/api/") || value.includes("/auth/");
 }
 
+/** The calls of `fetch-to-dispatch`, the `fetch-url-not-read` inventory, and a reason the census
+ *  cannot complete for each file it lists and cannot read, whose calls would be left out. */
 function scanFetchToDispatch(tree: CensusTree): {
   readonly hits: CensusHit[];
   readonly notRead: CensusHit[];
+  readonly unknownReasons: string[];
 } {
+  const unknownReasons: string[] = [];
   const summaries = new Map<string, FetchFileSummary>();
   let streamedCount = 0;
   for (const abs of tree.allPackageFiles) {
@@ -1076,7 +1093,10 @@ function scanFetchToDispatch(tree: CensusTree): {
     let sf = tree.program.getSourceFile(abs);
     if (sf === undefined) {
       const text = tree.readFile(abs);
-      if (text === undefined) continue;
+      if (text === undefined) {
+        unknownReasons.push(`cannot read ${rel}, a file fetch-to-dispatch reads`);
+        continue;
+      }
       sf = ts.createSourceFile(
         abs,
         text,
@@ -1304,7 +1324,7 @@ function scanFetchToDispatch(tree: CensusTree): {
       }
     }
   }
-  return { hits: sortHits(hits), notRead: sortHits(notRead) };
+  return { hits: sortHits(hits), notRead: sortHits(notRead), unknownReasons };
 }
 
 // ---------------------------------------------------------------------------
@@ -1467,6 +1487,25 @@ function unwrapAssertions(expr: ts.Expression): ts.Expression {
   return current;
 }
 
+/** Each value `expr` can take that is an array literal, as written with its assertions: `expr`
+ *  itself, or a branch of a `?:`, `??` or `||` in it, so a key that chooses between literals
+ *  counts each of them. */
+function arrayLiteralBranches(expr: ts.Expression): ts.Expression[] {
+  const value = unwrapAssertions(expr);
+  if (ts.isArrayLiteralExpression(value)) return [expr];
+  if (ts.isConditionalExpression(value)) {
+    return [...arrayLiteralBranches(value.whenTrue), ...arrayLiteralBranches(value.whenFalse)];
+  }
+  if (
+    ts.isBinaryExpression(value) &&
+    (value.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken ||
+      value.operatorToken.kind === ts.SyntaxKind.BarBarToken)
+  ) {
+    return [...arrayLiteralBranches(value.left), ...arrayLiteralBranches(value.right)];
+  }
+  return [];
+}
+
 function scanQueryKeyLiterals(tree: CensusTree): CensusHit[] {
   const hits: CensusHit[] = [];
   for (const { rel, sf } of tree.productionFiles) {
@@ -1476,11 +1515,11 @@ function scanQueryKeyLiterals(tree: CensusTree): CensusHit[] {
         ((ts.isIdentifier(node.name) && node.name.text === "queryKey") ||
           (ts.isStringLiteral(node.name) && node.name.text === "queryKey"))
       ) {
-        if (ts.isArrayLiteralExpression(unwrapAssertions(node.initializer))) {
+        for (const literal of arrayLiteralBranches(node.initializer)) {
           hits.push({
             file: rel,
             line: lineOf(sf, node),
-            symbol: compactText(sf, node.initializer),
+            symbol: compactText(sf, literal),
           });
         }
       }
@@ -2362,20 +2401,22 @@ export function runCensus(tree: CensusTree, group: CensusGroup): CensusResult {
   const hits: Record<string, readonly CensusHit[]> = {};
   const counts: Record<string, number> = {};
   let fetchUrlNotRead: readonly CensusHit[] = [];
+  const unknownReasons = [...tree.unknownReasons];
 
   if (group === "wire") {
     const fetchResult = scanFetchToDispatch(tree);
     fetchUrlNotRead = fetchResult.notRead;
+    unknownReasons.push(...fetchResult.unknownReasons);
 
     hits["assertion-of-any-or-unknown"] = scanAssertionsOfAnyOrUnknown(tree);
     hits["hand-written-wire-type"] = scanHandWrittenWireTypes(tree);
     hits["api-path-literal"] = scanPathLiterals(
       tree.productionFiles.filter((f) => !f.rel.startsWith("web/src/api/")),
-      (text) => text.startsWith("/api/v1") || text.startsWith("/api/v2")
+      (text) => API_VERSION_PATH.test(text)
     );
     hits["e2e-api-route-literal"] = scanPathLiterals(
       tree.productionFiles.filter((f) => f.rel === "e2e/api.ts"),
-      (text) => text.startsWith("/api/") || text.startsWith("/auth/")
+      isDispatchPathLiteral
     );
     hits["fetch-to-dispatch"] = fetchResult.hits;
     hits["client-route-method"] = scanClientRouteMethods(tree);
@@ -2409,6 +2450,6 @@ export function runCensus(tree: CensusTree, group: CensusGroup): CensusResult {
     group,
     hits,
     productionFilesCount: tree.productionFiles.length,
-    unknownReasons: tree.unknownReasons,
+    unknownReasons,
   };
 }

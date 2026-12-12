@@ -302,7 +302,7 @@ bun run census:data --group reads
   `--json` prints the report as one JSON object: the file counts (`filesRead`, `productionFilesCount`, `allPackageFilesCount`), `group`, `breach`, `exitCode`, each kind's entries in `hits`, the `fetch-url-not-read` entries in `fetchUrlNotRead` (with no sentence), and each kind's role, sentence and count in `kinds`.
 
 - **Exit codes:** `0` when no breach kind is above `0` (an inventory never counts); `1` when any breach kind is above `0`; `2` when the arguments are invalid, which prints `error: …` and the usage.
-  It exits `2` with `UNKNOWN` and its reasons when the census could not complete: 0 files were read; an OpenAPI document's committed entries (`packages/contracts/schemas/dispatch-openapi/` or `dispatch-openapi-v2/`, read by `web/scripts/openapi-entries.ts`) cannot be read, hold a file that does not parse as JSON or is no path or component entry, or hold a path that is not a JSON object; an import failed to resolve; a project file it reads (`tsconfig.json`, or a file that one references or extends) cannot be read or parsed; or another step of the census throws, whose error message is then the reason.
+  It exits `2` with `UNKNOWN` and its reasons when the census could not complete: 0 files were read; `web/src/main.tsx` is missing or cannot be read; a directory of the package cannot be listed, or a link in it cannot be followed, other than one that is gone; a file `fetch-to-dispatch` lists cannot be read; an OpenAPI document's committed entries (`packages/contracts/schemas/dispatch-openapi/` or `dispatch-openapi-v2/`, read by `web/scripts/openapi-entries.ts`) cannot be read, hold a file that does not parse as JSON or is no path or component entry, or hold a path that is not a JSON object; an import failed to resolve; a project file it reads (`tsconfig.json`, or a file that one references or extends) cannot be read or parsed; or another step of the census throws, whose error message is then the reason.
 
 - **The counts of a pull request:** no file keeps the counts, and no test compares them with any.
 
@@ -315,6 +315,7 @@ A window opens only once the measure's own subscription has received every event
 A window that waits for this past 600 s is UNKNOWN, naming the first event the subscription did not receive or that the head could not be read.
 Every event above the head read just before the open was committed after that read, so it is in the window wherever the subscription received it, and a second event among them makes the window UNKNOWN.
 The reads an event changed are judged by the server's answers before and after the window, as the tab's viewer.
+A read the server answers 503 `EVENT_HEAD_UNAVAILABLE` is asked again within the read's 600 s; an answer of 500 or more that stands at the end stops the run, so the window is UNKNOWN, never changed.
 
 ```bash
 cd packages/dispatch
@@ -339,7 +340,7 @@ The runner exits 0 when every checked bound holds, 1 when one breaks, naming eac
 Usage errors include a `DISPATCH_E2E_PROCESSES` other than `1` and a set `PLAYWRIGHT_BASE_URL`.
 An UNKNOWN exits 1, not 2, only when its one cause is a renderer crash of its own page or a busy settle that the same run names as a breach.
 Uncounted list answers are UNKNOWN even beside counted answers for the same read, with a crash as their cause only when that crash prevented counting, and the busy settle that stopped the run as their cause only when that stop cut off every uncounted answer of the read.
-The run captures original list response bodies through a dedicated page CDP Network session, with buffers bounded at 64 MiB per response and 128 MiB total per page; these limits do not allocate the buffers up front.
+The run captures original list response bodies through a dedicated page CDP Network session, with the per-response and per-page buffer bounds of `e2e/tab-work/list-responses.ts`; these bounds do not allocate the buffers up front.
 It never repeats a request to count its answer.
 Buffer overflow, a failed body read or a body that holds no list leaves that original answer UNKNOWN; a later answer, crash or busy settle cannot explain an earlier uncounted answer.
 A tab whose renderer crashes, which the run sees by Playwright's `page.on("crash")` alone, is a breach that names the page, the class or step and Chromium's own words when matched: the run reads that tab no more, measures every other tab through every step and class, and prints each class and group the crashed tab could not then measure as UNKNOWN with that crash as its cause.
@@ -364,6 +365,7 @@ A missing, rejected or unanswered task-time read, or an answer with no `TaskDura
 The busy-settle breach names each stalled page, the class or step, the operation, the wall-time bound, the wall time waited, each stalled tab's task time beside its read-to-read wall time, and every probe answer.
 The run stops and each class and group it could not measure, including its own run UNKNOWN, has that busy settle as its one cause.
 A settle that is not busy stays UNKNOWN and prints the bound, every probe answer, and each stalled tab's page clock against the target and task time or why it has none.
+Once a probe of a settle's call has closed a tab that did not answer it, no later bound of that call is a busy settle: the settle stops as an UNKNOWN.
 Every settle, one that ends in time included, records how its wait ended and the wall time it waited, from the start and on the clock the 600 s bound measures, in the `raw/` log of each tab the run still reads and, for a class window's settle and flush steps, in that class's `settles` on each page's line.
 A failure from the pages' load through the hidden step and final capture settles also stops the run, naming the page where established.
 A failure or an expired bound while closing the captures, tabs' context or observer also records a stop.
@@ -374,8 +376,8 @@ A class window refused before it opens, and each class window after it, is UNKNO
 A request's bytes are the response body size Playwright reports for it (`request.sizes()`), a failed request's included, kept where that size answers after a stop; a request whose size could not be read, or whose end the log never holds, counts in its read's `unknownSizes` rather than as 0 bytes.
 Each such read of a span its page measured to its end is also the run's own UNKNOWN, naming the page, the class or step and the read, so the run exits 2 while its request counts, the bytes that were read and its breaches stand.
 A report file that cannot be written still fails the row.
-A failed owner-issue lookup, or one that has no answer, its body included, in the load's 600 s on any path, leaves the affected completed hook window UNKNOWN instead of treating its read as another owner's.
-A normal answer naming no issue keeps its existing other-owner judgment.
+A failed owner-issue lookup, one the server answers with a status of 500 or more, or one that has no answer, its body included, in the load's 600 s on any path, leaves the affected completed hook window UNKNOWN instead of treating its read as another owner's.
+An answer below 500 that names no issue, a 403 or 404 among them, is another owner's read.
 A failed sign-in operation leaves `sign-in` UNKNOWN with the operation and error, without discarding completed tab observations.
 Each open and close of the sign-in step's contexts, and each of its other lifecycle calls and navigations, waits on the load's 600 s, one call at a time: the step's first failure is the one named, and a close that fails after it is printed apart.
 The `empty` shape holds no row, so its run is UNKNOWN and exits 2.
@@ -384,9 +386,11 @@ Its sign-out act accepts the one `window.confirm` the page asks while the act ru
 The run directory holds `counts.json` and `subjects.json` (the shape and its rows), `tab-work.jsonl` (one line per page), `verdict.json` (every breach and UNKNOWN, which the runner's exit reads) and `raw/` (each tab's requests and frames and each settle's wall time, and the measure's own subscription).
 A run in a directory an earlier run wrote removes its `tab-work.jsonl`, `verdict.json` and `raw/` first.
 A SIGTERM or a SIGINT, and a SIGHUP the runner was not started ignoring (`e2e/signal-ignores.ts`), stops the stack, the runner's Postgres and the Playwright run before the runner ends.
+A step of the runner's cleanup that fails is printed, and the runner keeps the exit its verdict gave.
 `e2e/tab-work/line.ts` says what each field of a line holds.
 
 Each `verdict.json` (version 2) holds a `run` object naming the checkout's `commit`, whether it was `dirty` (`"unknown"` where `git` is absent), and `web` (`"head build"` or the `--web` path).
+The runner reads them before it writes into its run directory, so a run directory inside the checkout does not make the checkout `dirty`.
 The git subprocesses that read `commit` and `dirty` ignore every inherited `GIT_*` variable, so they read this package's checkout.
 `bun run measure:tab-work:compare -- <run>/verdict.json [--against <other>/verdict.json]` prints a run's header, per-page totals, per-group counts, UNKNOWNs and grouped breaches, or its breach-by-breach difference against another run, while printing each breach's real reason and read: for the comparison it pairs a busy settle by its call, its step or class window and its stalled pages, and a renderer crash by its page and its step or class window, leaving out the readings and Chromium's words that differ between runs, and it normalizes UUIDs and `after=<digits>` in every other breach's read.
 
@@ -429,7 +433,8 @@ With `DISPATCH_TEST_HOOKS=1`, `POST /api/v1/events/_test/publish` takes `{type, 
 It accepts any type of `DISPATCH_EVENT_TYPES` and answers `{id, seq, type}`, so a browser test can make an event of a type that no single write of the harness makes.
 The event log and the live feed carry it as they carry any event of that type.
 The hook accepts a cookie, trusted header or bearer, and `actor` names the session a bearer that proves none writes as, as on every write.
-It takes exactly one of `issue` and `project`, the event's owner, or neither for `priority.updated`, `references.published`, `user_agent_state.updated` and the message events addressed to a session, which the server writes with no owner.
+It takes exactly one of `issue` and `project`, the event's owner, or neither for `priority.updated`, `references.published` and `user_agent_state.updated`, which the server writes with no owner.
+A `message.*` event takes its message's issue or neither, never a project, as the server writes a message's events; with neither, its payload must address a session.
 The server embeds `packages/contracts/schemas/dispatch-event-payloads.schema.json` and reads `payload` with its type's contract.
 It refuses a type outside the list with `400 EVENT_TYPE_INPUT`, an owner the type does not take with `400 EVENT_OWNER_INPUT`, a payload the contract does not read with `400 EVENT_PAYLOAD_INPUT`, which names the first place that fails, and an issue or a project that does not exist with `404 ISSUE_NOT_FOUND` or `404 PROJECT_NOT_FOUND`.
 An ask event's `id` is a uuid, and every ask event but `ask.opened` names an ask that an event of the log already opens.

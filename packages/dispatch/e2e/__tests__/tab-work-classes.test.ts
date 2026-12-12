@@ -405,6 +405,34 @@ test("each hook entry names its owner, a payload its type's contract reads", () 
   }
 });
 
+// The server writes an event whose payload names an issue on that issue, a message on an issue's
+// thread among them, and a message on no issue with no owner (`api/messages.go#messageEvent`). So
+// each hook entry publishes on the issue its payload's `issue_key` names, an entry with no owner
+// names no issue, and a message with no owner names the session the server files it under
+// (`events.EventOwnerKey`).
+test("each hook entry publishes on the issue its payload names, and an ownerless one names none", async () => {
+  const hooks = entries.filter(([, entry]) => entry.source === "hook");
+  expect(hooks.length).toBeGreaterThan(0);
+  for (const [type] of hooks) {
+    const { api: recording, calls } = recordingApi();
+    await makeClassEvent(recording, type, context);
+    expect(
+      calls.map((call) => call.name),
+      type
+    ).toEqual(["publishTestEvent"]);
+    const [, owner, payload] = calls[0]?.args ?? [];
+    const issueKey = field(payload, "issue_key");
+    if (owner === null) {
+      expect(issueKey ?? null, type).toBeNull();
+      if (type.startsWith("message.")) {
+        expect(String(field(payload, "target")), type).toMatch(/^session:[A-Za-z0-9_-]+$/u);
+      }
+    } else if (typeof issueKey === "string") {
+      expect(owner, type).toEqual({ issue: issueKey });
+    }
+  }
+});
+
 test("the Inbox's ask.opened entry is the hook's: an ask on B that waits on bob and no ask row holds", () => {
   const entry = TAB_WORK_CLASSES["ask.opened"];
   expect(entry.source).toBe("hook");

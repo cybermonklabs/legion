@@ -131,8 +131,8 @@ type askPlan struct {
 	Withdrawn bool
 	CreatedAt time.Time
 	Follower  string
-	// Optional overrides a --counts shape sets; every one is zero for the default data set, which
-	// then writes the rows it always wrote.
+	// Optional overrides a --counts shape sets; each one left zero takes the seed's own value, as
+	// every one does for the default data set.
 	Author    *model.Actor
 	Question  string
 	AskedOf   string

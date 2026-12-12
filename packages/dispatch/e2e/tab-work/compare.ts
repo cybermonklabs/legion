@@ -90,8 +90,7 @@ function numberField(obj: Record<string, unknown>, key: string, what: string): n
 }
 
 /** The byte counts of a line's read or load: its bytes, its requests and, where the line names
- *  any, how many requests' bytes are UNKNOWN, which a line written before that count never
- *  names. */
+ *  any, how many requests' bytes are UNKNOWN, which a line leaves out where there are none. */
 function byteCounts(obj: Record<string, unknown>, what: string): PageTotalsInput["load"] {
   return {
     bytes: numberField(obj, "bytes", what),

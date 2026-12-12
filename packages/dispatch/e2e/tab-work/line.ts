@@ -28,8 +28,7 @@
  *   measured from the start and on the clock its 600 s bound measures (`SettleTime`,
  *   `e2e/tab-work/window.ts`), for every settle and not only one that reached the bound. A settle
  *   moves every tab's clock, so each page the measure still read at a settle holds it; a clock call
- *   run twice, after a crash or a hung tab, holds one entry for each run. A line an earlier run
- *   wrote holds no `settles`.
+ *   run twice, after a crash or a hung tab, holds one entry for each run.
  * - `hidden`: the requests while hidden, the views and agent streams held at 5 minutes, and each
  *   read once shown with its requests and their bytes; `polls`: each read of the quiet step with
  *   its kind, requests and bytes; null where the step did not run, or where the page was lost in
@@ -116,7 +115,7 @@ export function formatLine(line: TabWorkLine): string {
 }
 
 /** The `unknownSizes` part of a line's read or total: absent where `count` is none, so a line of a
- *  run that read every response size is printed as before. */
+ *  run that read every response size names no `unknownSizes`. */
 export function unknownSizesPart(count: number | undefined): { readonly unknownSizes?: number } {
   return count === undefined || count === 0 ? {} : { unknownSizes: count };
 }

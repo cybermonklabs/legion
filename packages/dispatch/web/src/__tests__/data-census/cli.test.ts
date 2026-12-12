@@ -1,5 +1,6 @@
 import { describe, expect, type Mock, spyOn, test } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import * as fs from "node:fs";
+import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
@@ -51,6 +52,12 @@ function writePackage(root: string, openapi: Readonly<Record<string, string>>): 
   return packageDir;
 }
 
+/** The OpenAPI entry files of both documents, each read as a document with no path. */
+const EMPTY_OPENAPI = {
+  "dispatch-openapi-v2/metadata.json": "{}",
+  "dispatch-openapi/metadata.json": "{}",
+};
+
 describe("data census CLI arguments and formatting", () => {
   test("parseCliArgs requires --group wire|reads and refuses unknown flags or groups, which runCli prints with the usage and exits 2", () => {
     expect(parseCliArgs(["--group", "wire"])).toEqual({
@@ -76,25 +83,16 @@ describe("data census CLI arguments and formatting", () => {
     expect(printed).toContain(USAGE);
   });
 
-  test("--baseline and --against, with a value or without and in their = forms, are usage errors: runCli says the flag is gone and why, prints the usage and no report, and exits 2", () => {
+  test("an unknown flag, alone or in its = form, is a usage error: runCli names it, prints the usage and no report, and exits 2", () => {
     const packageDir = scratch();
     const errors = quietConsoleError();
-    for (const [flag, ...rest] of [
-      ["--baseline"],
-      ["--baseline=true"],
-      ["--against"],
-      ["--against", "HEAD"],
-      ["--against=HEAD"],
-    ]) {
+    for (const flag of ["--bogus", "--bogus=1"]) {
       errors.mockClear();
-      const { code, out } = runPrinting(["--group", "wire", flag, ...rest], packageDir);
+      const { code, out } = runPrinting(["--group", "wire", flag], packageDir);
       const printed = printedText(errors);
 
       expect({ code, flag, out }).toEqual({ code: 2, flag, out: "" });
-      expect(printed).toStartWith(`error: ${flag.split("=")[0]} is gone: no file keeps the counts`);
-      expect(printed).toContain(
-        "a pull request shows the counts of this same command run in a checkout of its base and in its head"
-      );
+      expect(printed).toStartWith(`error: unknown argument "${flag}"`);
       expect(printed).toContain(USAGE);
     }
   });
@@ -236,14 +234,58 @@ describe("data census CLI arguments and formatting", () => {
       /OpenAPI path \/api\/v2\/x of \S*\/dispatch-openapi-v2 is not a JSON object/
     );
 
-    const read = runPrinting(
-      ["--group", "wire"],
-      writePackage(scratch(), {
-        "dispatch-openapi-v2/metadata.json": "{}",
-        "dispatch-openapi/metadata.json": "{}",
-      })
-    );
+    const read = runPrinting(["--group", "wire"], writePackage(scratch(), EMPTY_OPENAPI));
     expect(read.code).toBe(0);
     expect(read.out).toContain("count hand-written-wire-type 0: ");
+  });
+
+  test("runCli prints UNKNOWN and exits 2 where web/src/main.tsx is missing, rather than counting the files it reaches as 0", () => {
+    const packageDir = writePackage(scratch(), EMPTY_OPENAPI);
+    rmSync(join(packageDir, "web/src/main.tsx"));
+    writeFileSync(join(packageDir, "web/src/other.ts"), "export const other = 1;\n");
+
+    const { code, out } = runPrinting(["--group", "wire"], packageDir);
+    expect(code).toBe(2);
+    expect(out).toContain("UNKNOWN: data census (wire) could not complete");
+    expect(out).toContain(
+      `entry point ${join(packageDir, "web/src/main.tsx")} is missing or cannot be read`
+    );
+  });
+
+  test("runCli prints UNKNOWN and exits 2 where it cannot list a directory of the package, and skips one that is gone when it lists it", () => {
+    const packageDir = writePackage(scratch(), EMPTY_OPENAPI);
+    const gone = join(packageDir, "web/src/gone");
+    const locked = join(packageDir, "web/src/locked");
+    mkdirSync(gone);
+    mkdirSync(locked);
+    const refusals: Readonly<Record<string, string>> = { [gone]: "ENOENT", [locked]: "EACCES" };
+    const realReaddir = fs.readdirSync;
+    const listing = spyOn(fs, "readdirSync").mockImplementation(((
+      ...args: Parameters<typeof fs.readdirSync>
+    ) => {
+      const refusal = refusals[String(args[0])];
+      if (refusal !== undefined) throw Object.assign(new Error(refusal), { code: refusal });
+      return realReaddir(...args);
+    }) as typeof fs.readdirSync);
+    try {
+      const { code, out } = runPrinting(["--group", "wire"], packageDir);
+      expect(code).toBe(2);
+      expect(out).toContain(`cannot list ${locked}: EACCES`);
+      expect(out).not.toContain(gone);
+    } finally {
+      listing.mockRestore();
+    }
+  });
+
+  test("runCli prints UNKNOWN and exits 2 where a link in the package names itself, and skips a link that names nothing", () => {
+    const packageDir = writePackage(scratch(), EMPTY_OPENAPI);
+    const loop = join(packageDir, "web/src/loop");
+    symlinkSync("loop", loop);
+    symlinkSync("missing.ts", join(packageDir, "web/src/gone.ts"));
+
+    const { code, out } = runPrinting(["--group", "wire"], packageDir);
+    expect(code).toBe(2);
+    expect(out).toContain(`cannot follow the link ${loop}: `);
+    expect(out).not.toContain("gone.ts");
   });
 });

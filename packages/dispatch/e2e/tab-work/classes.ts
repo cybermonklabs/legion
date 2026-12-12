@@ -163,7 +163,7 @@ export interface WriteSource<T extends EventType> {
   readonly oneEvent: string;
 }
 
-/** Whom a hook event names as its owner: issue A, issue B, project P, or nobody, for the types the
+/** Whom a hook event names as its owner: issue A, issue B, project P, or nobody, for an event the
  *  server writes with no owner. */
 export type HookOwner = "subject" | "second" | "project" | "none";
 
@@ -804,6 +804,10 @@ export const TAB_WORK_CLASSES: { readonly [T in EventType]: ClassSource<T> } = {
       ),
     "a patch of B's title alone writes the patch's own event (api/issue_patch.go#writeIssue) and no child event, which only a change of parent writes"
   ),
+  // The server writes a message's events on the message's issue, and with no owner for a message on
+  // no issue (api/messages.go#messageEvent). The payload of a message names A (`issue_key`), so its
+  // events are A's; a receipt's payload names no issue, so it is the receipt of a message to a
+  // session on no issue.
   "message.accepted": hook(
     "message.accepted",
     "none",
@@ -812,19 +816,19 @@ export const TAB_WORK_CLASSES: { readonly [T in EventType]: ClassSource<T> } = {
   ),
   "message.answered": hook(
     "message.answered",
-    "none",
+    "subject",
     ofA("message.answered"),
     manyEvents("api/messages.go#createStoredMessage", "the reply's message.created")
   ),
   "message.created": hook(
     "message.created",
-    "none",
+    "subject",
     ofA("message.created"),
     manyEvents("api/messages.go#createStoredMessage", "its delivery's message.delivery")
   ),
   "message.deleted": hook(
     "message.deleted",
-    "none",
+    "subject",
     ofA("message.deleted"),
     needsRow("api/message_corrections.go#deleteMessageAs", "a message of the writer's to a session")
   ),
@@ -836,7 +840,7 @@ export const TAB_WORK_CLASSES: { readonly [T in EventType]: ClassSource<T> } = {
   ),
   "message.edited": hook(
     "message.edited",
-    "none",
+    "subject",
     ofA("message.edited"),
     needsRow("api/message_corrections.go#editMessageAs", "a message of the writer's to a session")
   ),

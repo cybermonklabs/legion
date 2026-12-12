@@ -26,7 +26,7 @@ import (
 
 // publishTestEventInput is the body of POST /api/v1/events/_test/publish and of POST
 // /api/v2/_test/events/publish: the event's type, the issue or the project that owns it (neither
-// for a type the broker appends with no owner, publishedPayloads), its payload, and, for a bearer
+// for an event the broker appends with no owner, publishedPayloads), its payload, and, for a bearer
 // that proves no session of its own, the session that writes it (recordedActor).
 type publishTestEventInput struct {
 	Type    string          `json:"type" required:"true"`
@@ -44,33 +44,48 @@ type publishTestEventAnswer struct {
 	Type string `json:"type"`
 }
 
+// publishedOwners is which owners the hook takes for an event of one type: those the server's own
+// writers of the type append it on.
+type publishedOwners int
+
+const (
+	// issueOrProjectOwner is the zero value: the rule of every type publishedPayloads gives no other.
+	issueOrProjectOwner publishedOwners = iota
+	// noOwner is a type the broker files under a key it reads from the payload
+	// (events.EventOwnerKey).
+	noOwner
+	// issueOrNoOwner is a message event: its writers append it on the message's issue, or with no
+	// owner for a message on no issue (messageEvent).
+	issueOrNoOwner
+)
+
 // publishedPayload is how the hook appends the payload of one type that the broker reads as a Go
-// type: ownerless for a type the broker appends with no owner, whose key it reads from the payload
-// (events.EventOwnerKey), and decode, which reads the payload into that Go type.
+// type: the owners the type takes, and decode, which reads the payload into that Go type.
 type publishedPayload struct {
-	ownerless bool
-	decode    func(payload json.RawMessage) (any, error)
+	owners publishedOwners
+	decode func(payload json.RawMessage) (any, error)
 }
 
 // publishedPayloads are the types whose payload the broker requires to be a Go type of its own:
 // ask.opened's model.AskEventPayload, whose opened_event_id the insert records
-// (events.Broker.QueueAppend), and the types it appends with no owner - a priority's write, a
-// late document index's publication, a viewer's state on one session, and the message events
-// addressed to a session - whose key it reads from that type (events.EventOwnerKey). Every other
-// payload is appended as the JSON object it was given, which every reader decodes as it decodes a
-// stored payload.
+// (events.Broker.QueueAppend); the types it appends with no owner - a priority's write, a late
+// document index's publication and a viewer's state on one session - whose key it reads from that
+// type (events.EventOwnerKey); and the message events, appended on the message's issue, or, for a
+// message on no issue, with no owner under the session the message addresses. Every other payload
+// is appended as the JSON object it was given, which every reader decodes as it decodes a stored
+// payload.
 var publishedPayloads = map[string]publishedPayload{
 	"ask.opened":               {decode: decodeEventPayload[model.AskEventPayload]},
-	"priority.updated":         {ownerless: true, decode: decodeEventPayload[model.PriorityEventPayload]},
-	"references.published":     {ownerless: true, decode: decodeEventPayload[model.ReferencesPublishedEventPayload]},
-	"user_agent_state.updated": {ownerless: true, decode: decodeEventPayload[model.UserAgentStateEventPayload]},
-	"message.created":          {ownerless: true, decode: decodeEventPayload[model.MessageEventPayload]},
-	"message.answered":         {ownerless: true, decode: decodeEventPayload[model.MessageEventPayload]},
-	"message.edited":           {ownerless: true, decode: decodeEventPayload[model.MessageEventPayload]},
-	"message.deleted":          {ownerless: true, decode: decodeEventPayload[model.MessageEventPayload]},
-	"message.delivery":         {ownerless: true, decode: decodeEventPayload[model.MessageDeliveryEventPayload]},
-	"message.accepted":         {ownerless: true, decode: decodeEventPayload[model.MessageAcceptedEventPayload]},
-	"message.withdrawn":        {ownerless: true, decode: decodeEventPayload[model.MessageWithdrawnEventPayload]},
+	"priority.updated":         {owners: noOwner, decode: decodeEventPayload[model.PriorityEventPayload]},
+	"references.published":     {owners: noOwner, decode: decodeEventPayload[model.ReferencesPublishedEventPayload]},
+	"user_agent_state.updated": {owners: noOwner, decode: decodeEventPayload[model.UserAgentStateEventPayload]},
+	"message.created":          {owners: issueOrNoOwner, decode: decodeEventPayload[model.MessageEventPayload]},
+	"message.answered":         {owners: issueOrNoOwner, decode: decodeEventPayload[model.MessageEventPayload]},
+	"message.edited":           {owners: issueOrNoOwner, decode: decodeEventPayload[model.MessageEventPayload]},
+	"message.deleted":          {owners: issueOrNoOwner, decode: decodeEventPayload[model.MessageEventPayload]},
+	"message.delivery":         {owners: issueOrNoOwner, decode: decodeEventPayload[model.MessageDeliveryEventPayload]},
+	"message.accepted":         {owners: issueOrNoOwner, decode: decodeEventPayload[model.MessageAcceptedEventPayload]},
+	"message.withdrawn":        {owners: issueOrNoOwner, decode: decodeEventPayload[model.MessageWithdrawnEventPayload]},
 }
 
 // decodeEventPayload reads payload into T, refusing a member T does not declare, so the Go type
@@ -209,17 +224,18 @@ func requireOpenedAsk(ctx context.Context, tx pgx.Tx, eventType, askID string) e
 
 // publishTestEvent is POST /api/v1/events/_test/publish and POST /api/v2/_test/events/publish,
 // {type, issue?, project?, payload, actor?}: it appends one event of type, any type of
-// contracts.DispatchEventTypes, on the issue or the project the body names (neither for a type the
-// broker appends with no owner), with payload, through the server's own event write
+// contracts.DispatchEventTypes, on the issue or the project the body names (neither for an event
+// the broker appends with no owner), with payload, through the server's own event write
 // (s.appendEvent, then s.publish once it commits), so the event log and the live feed carry it as
 // they carry any event of that type, and answers {id, seq, type}. It changes no row but the event,
 // its owner's bookkeeping that the broker's insert writes, and the display trees s.publish stores
 // for its texts. So a browser test makes an event of a type no single write of the harness makes.
 //
-// It refuses a type outside the list (400 EVENT_TYPE_INPUT), two owners, an owner on a type with
-// none, no owner on a type that takes one, or an ownerless payload the broker's rule files under
-// no key, a message not addressed to a session among them (400 EVENT_OWNER_INPUT, with the
-// broker's reason, events.EventOwnerKey), a payload its type's contract does not read (400
+// It refuses a type outside the list (400 EVENT_TYPE_INPUT), two owners, an owner the type's
+// writers never append it on (any owner of a type with none, a project of a message event), no
+// owner on a type that always takes one, or an ownerless payload the broker's rule files under no
+// key, a message not addressed to a session among them (400 EVENT_OWNER_INPUT, with the broker's
+// reason, events.EventOwnerKey), a payload its type's contract does not read (400
 // EVENT_PAYLOAD_INPUT, naming the first place it fails), an ask event whose id is no uuid, or,
 // but for ask.opened, names an ask no event of the log opens (400 EVENT_PAYLOAD_INPUT:
 // publishedAskID, requireOpenedAsk), and an issue or a project no row holds (404
@@ -250,11 +266,15 @@ func (s *server) publishTestEvent(w http.ResponseWriter, r *http.Request) {
 	case input.Issue != nil && input.Project != nil:
 		writeError(w, r, apicode.EventOwnerInput, "an event has one owner: name its issue or its project, not both")
 		return
-	case rule.ownerless && (input.Issue != nil || input.Project != nil):
+	case rule.owners == noOwner && (input.Issue != nil || input.Project != nil):
 		writeError(w, r, apicode.EventOwnerInput,
 			fmt.Sprintf("%s is appended with no owner: name neither an issue nor a project", input.Type))
 		return
-	case !rule.ownerless && input.Issue == nil && input.Project == nil:
+	case rule.owners == issueOrNoOwner && input.Project != nil:
+		writeError(w, r, apicode.EventOwnerInput,
+			fmt.Sprintf("%s is appended on its message's issue or with no owner: name its issue or neither, not a project", input.Type))
+		return
+	case rule.owners == issueOrProjectOwner && input.Issue == nil && input.Project == nil:
 		writeError(w, r, apicode.EventOwnerInput,
 			fmt.Sprintf("%s is appended on its owner: name its issue or its project", input.Type))
 		return

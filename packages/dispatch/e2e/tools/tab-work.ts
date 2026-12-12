@@ -25,7 +25,8 @@
  *    a run that wrote no verdict is UNKNOWN, exit 2.
  * 7. Whatever the outcome, a SIGTERM or SIGINT included, and a SIGHUP it was not started ignoring
  *    (`e2e/signal-ignores.ts`), it stops the stack, its Postgres and the Playwright run, and
- *    removes its scratch directory; the run directory stays, with what the row wrote.
+ *    removes its scratch directory; the run directory stays, with what the row wrote. A step of
+ *    that cleanup that fails is printed, and the exit stays the one the verdict gave.
  */
 
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -66,6 +67,18 @@ async function run(argv: readonly string[], cwd: string, env = process.env): Pro
   }
 }
 
+/** Runs one step of the cleanup, printing its failure rather than letting it replace the run's
+ *  exit. */
+async function cleanUp(what: string, step: () => unknown): Promise<void> {
+  try {
+    await step();
+  } catch (error) {
+    console.error(
+      `tab-work: ${what} failed: ${error instanceof Error ? error.message : String(error)}`
+    );
+  }
+}
+
 const argv = process.argv.slice(2);
 const parsed = parseTabWorkArgs(argv);
 if (!parsed.parsed) refuse(parsed.why);
@@ -79,6 +92,9 @@ const web = options.web === null ? null : resolve(options.web);
 if (web !== null && !existsSync(join(web, "index.html"))) {
   refuse(`--web ${web} holds no index.html of a built web app`);
 }
+// Read before the run writes into the run directory, which may lie inside the checkout: what the
+// run writes there is no change of the checkout it measured.
+const runMeta = readGitRun(dispatchPackage, options.web === null ? "head build" : options.web);
 const out = options.out === null ? mkdtempSync(join(tmpdir(), "tab-work-")) : resolve(options.out);
 mkdirSync(out, { recursive: true });
 if (options.out === null) console.log(`tab-work: the run directory is ${out}`);
@@ -177,7 +193,6 @@ try {
   const [stack] = await startStacks(1, { env: { ...process.env, DATABASE_URL: database.url } });
   stacksUp = true;
   if (stack === undefined) throw new Error("the harness started no stack");
-  const runMeta = readGitRun(dispatchPackage, options.web === null ? "head build" : options.web);
   const optionsFile = join(scratch, "options.json");
   writeFileSync(
     optionsFile,
@@ -227,8 +242,10 @@ try {
   console.log(`tab-work: UNKNOWN: ${error instanceof Error ? error.message : String(error)}`);
   exit = 2;
 } finally {
-  if (stacksUp) await stopStacks(false);
-  await stopDatabase?.();
-  rmSync(scratch, { force: true, recursive: true });
+  if (stacksUp) await cleanUp("stopping the stack", () => stopStacks(false));
+  await cleanUp("stopping the run's Postgres", () => stopDatabase?.());
+  await cleanUp("removing the scratch directory", () =>
+    rmSync(scratch, { force: true, recursive: true })
+  );
 }
 process.exit(exit);
