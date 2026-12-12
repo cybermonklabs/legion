@@ -8,8 +8,8 @@
 --
 -- Run every later migration's way back as well, in order, as docs/kubernetes.md says.
 -- Dropping the project column here cascades to the partial indexes that migrations
--- 20261211232919, 20261212063940 and 20261212064021 build, but leaves their
--- schema_version rows, so a re-upgrade would skip them and leave the indexes missing.
+-- 20261211232919, 20261212063940, 20261212064021 and 20261212180706 build, but leaves
+-- their schema_version rows, so a re-upgrade would skip them and leave the indexes missing.
 --
 -- A warm synthetic fixture with a 164,077,568-byte heap, 739,659 dead tuples
 -- and 1,397 live tuples held ACCESS EXCLUSIVE for 140.702 ms through the

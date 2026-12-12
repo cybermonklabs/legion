@@ -113,6 +113,7 @@ func requireOutboxStatement(t *testing.T, name string, statement *pgplan.Stateme
 				{Index: "outbox_project_kind_due", Key: []string{"project"}, Rows: rowLimit},
 				{Index: "outbox_project_start", Key: []string{"project"}, Rows: rowLimit},
 				{Index: "outbox_pause_due", Key: []string{"project"}, Rows: rowLimit},
+				{Index: "outbox_project_todo", Key: []string{"project"}, Rows: rowLimit},
 				{Index: "outbox_issue", Key: []string{"issue"}, Rows: rowLimit},
 				{Index: "outbox_state_seq_unique", Key: []string{"issue"}, Rows: rowLimit},
 				{Index: "outbox_due", Range: "next_at", Rows: rowLimit},
@@ -121,7 +122,7 @@ func requireOutboxStatement(t *testing.T, name string, statement *pgplan.Stateme
 			var scoped bool
 			for _, scan := range pgplan.IndexScans(t, measured.Plan, "outbox") {
 				switch {
-				case choice != outboxPrimaryIndex && (scan.Index == "outbox_project_kind" || scan.Index == "outbox_project_kind_due" || scan.Index == "outbox_project_start" || scan.Index == "outbox_pause_due") && strings.Contains(scan.IndexCond, "project"):
+				case choice != outboxPrimaryIndex && (scan.Index == "outbox_project_kind" || scan.Index == "outbox_project_kind_due" || scan.Index == "outbox_project_start" || scan.Index == "outbox_pause_due" || scan.Index == "outbox_project_todo") && strings.Contains(scan.IndexCond, "project"):
 					scoped = true
 				case choice == outboxProjectOrIssueIndex && (scan.Index == "outbox_issue" || (name == "DueRows/state" && scan.Index == "outbox_state_seq_unique")) && strings.Contains(scan.IndexCond, "issue"):
 					scoped = true

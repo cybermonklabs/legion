@@ -23,6 +23,7 @@ func TestOutboxPartialIndexesWayBack(t *testing.T) {
 	for _, tc := range []struct{ suffix, index string }{
 		{"_outbox_pause_due.up.sql", "outbox_pause_due"},
 		{"_outbox_project_start.up.sql", "outbox_project_start"},
+		{"_outbox_project_todo.up.sql", "outbox_project_todo"},
 	} {
 		var version int
 		for _, migration := range all {
