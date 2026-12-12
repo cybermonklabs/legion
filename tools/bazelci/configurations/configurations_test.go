@@ -104,9 +104,9 @@ func TestReadRefusesSourcesTheWorkflowsDoNotRun(t *testing.T) {
 		edit [3]string
 		want string
 	}{
-		{"caller does not call the executor workflow", [3]string{catalog, `"from":"contracts/contracts"`, `"from":"envoy-client/contracts"`},
+		{"caller does not call the executor workflow", [3]string{catalog, `"from": "contracts/contracts"`, `"from": "envoy-client/contracts"`},
 			`ci.yaml has no job envoy-client that calls .github/workflows/ci-job-contracts.yaml`},
-		{"no executor group names the source", [3]string{catalog, `"from":"envoy-smoke/pulumi-host"`, `"from":"envoy-smoke/pulumi-hst"`},
+		{"no executor group names the source", [3]string{catalog, `"from": "envoy-smoke/pulumi-host"`, `"from": "envoy-smoke/pulumi-hst"`},
 			`configuration "envoy-smoke-pulumi-host": pattern source "envoy-smoke/pulumi-hst": executor job envoy-smoke of .github/workflows/ci-job-envoy-smoke.yaml names it in no CONFIGURED_GROUP or BAZEL_UNIT entry`},
 		{"literal test step unit is no source", [3]string{".github/workflows/ci-job-contracts.yaml", "unit: contracts\n", "unit: contract\n"},
 			`.github/workflows/ci-job-contracts.yaml: job contracts: bazel-test source contracts/contract (job "contracts") is no pattern set's from`},
