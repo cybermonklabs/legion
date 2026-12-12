@@ -1,0 +1,55 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "engine",
+    srcs = [
+        "doc.go",
+        "key.go",
+        "messages.go",
+        "owners.go",
+        "pg.go",
+        "protocol.go",
+        "resync.go",
+        "root.go",
+        "schedule.go",
+        "series.go",
+        "task.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/engine",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = ["//packages/daemon/internal/platform/pg"],
+)
+
+go_test(
+    name = "engine_test",
+    srcs = [
+        "bounds_test.go",
+        "export_test.go",
+        "hooks_savepoint_test.go",
+        "key_internal_test.go",
+        "key_test.go",
+        "main_test.go",
+        "messages_test.go",
+        "multikey_process_test.go",
+        "multikey_test.go",
+        "owners_test.go",
+        "policy_test.go",
+        "protocol_test.go",
+        "resync_test.go",
+        "rig_test.go",
+        "schedule_test.go",
+        "series_internal_test.go",
+        "series_test.go",
+    ],
+    embed = [":engine"],
+    deps = [
+        "//packages/daemon/internal/platform/pg",
+        "//packages/daemon/internal/store",
+        "//packages/daemon/internal/testpg",
+        "//packages/daemon/internal/testpg/testdb",
+        "//packages/daemon/internal/testwait",
+        "//packages/envoy/testparallel",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)

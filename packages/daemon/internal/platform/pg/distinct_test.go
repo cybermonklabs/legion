@@ -110,9 +110,9 @@ func TestEveryAdvisoryLockKeyIsDistinct(t *testing.T) {
 	if problems := keyCollisions(t, ctx, conn, keys); len(problems) != 0 {
 		t.Fatalf("registry collisions: %s", strings.Join(problems, "; "))
 	}
-	engine := Key{&keyData{id: 255, name: "engine", label: "engine", form: twoKey, namespace: "1208002", scope: transaction, mode: exclusive, sql: `select pg_advisory_xact_lock(1208002, hashtext($1::text))`}}
-	problems := keyCollisions(t, ctx, conn, append(keys, engine))
-	if len(problems) != 1 || !strings.Contains(problems[0], "leader and engine share namespace 1208002") {
+	planted := Key{&keyData{id: 255, name: "planted", label: "planted", form: twoKey, namespace: "1208002", scope: transaction, mode: exclusive, sql: `select pg_advisory_xact_lock(1208002, hashtext($1::text))`}}
+	problems := keyCollisions(t, ctx, conn, append(keys, planted))
+	if len(problems) != 1 || !strings.Contains(problems[0], "leader and planted share namespace 1208002") {
 		t.Fatalf("duplicate namespace control: %v", problems)
 	}
 	for _, mutate := range []func(*keyData){
