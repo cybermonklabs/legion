@@ -150,21 +150,24 @@ func showEnvironmentArgv(socket string, table envTable) []string {
 // afterwards inherits that value rather than the one the server was forked with (tmux.ts:149-163
 // sets through the same command).
 func setEnvironmentArgv(socket string, table envTable, name, value string) []string {
-	return tmuxArgv(socket, append(append([]string{"set-environment"}, table.flags()...), argvToken(name), argvToken(value))...)
+	return tmuxArgv(socket, append(append([]string{"set-environment"}, table.flags()...), argToken(name), argToken(value))...)
 }
 
 // unsetEnvironmentArgv removes an entry from a table outright (-u), so no pane opened afterwards
 // inherits it (tmux.ts:149-163).
 func unsetEnvironmentArgv(socket string, table envTable, name string) []string {
-	return tmuxArgv(socket, append(append([]string{"set-environment"}, table.flags()...), "-u", argvToken(name))...)
+	return tmuxArgv(socket, append(append([]string{"set-environment"}, table.flags()...), "-u", argToken(name))...)
 }
 
-// argvToken is a variable's name or its value as a tmux argv token: tmux strips a trailing `;`
-// from a token (its command separator), so `HOME;` would collapse onto `HOME` and the value
-// `ends;` onto `ends`; `\;` is the literal (tmux.ts:142-147, measured on tmux 3.5a for both).
-// Nothing else needs quoting: tmux reads the word after the name as the value whatever it begins
-// with, `-u` included (measured on the same tmux).
-func argvToken(word string) string {
+// argToken is word, a variable's name or its value among them, as a tmux argv token. tmux takes a
+// token that ends in `;` as the end of its command and strips that `;`, so a variable name `HOME;`
+// would collapse onto `HOME` and the value `ends;` onto `ends` (tmux.ts:142-147, measured on tmux
+// 3.5a for both), and every word after such a token would start a command of its own. A token
+// that ends in `\;` is the literal: tmux strips the `;` and turns the `\` before it into `;`, so a
+// word that itself ends in `\;` goes as `\\;` and reads back unchanged. Nothing else needs
+// quoting: tmux reads the word after the name as the value whatever it begins with, `-u` included
+// (measured on the same tmux).
+func argToken(word string) string {
 	if strings.HasSuffix(word, ";") {
 		return strings.TrimSuffix(word, ";") + `\;`
 	}
@@ -185,7 +188,14 @@ func disableEnvironmentUpdates(session string) []string {
 // paneCommand is what follows new-window's or split-window's own flags, and new-session's own:
 // the pane's -e pairs, then its shell command under `sh -c`. Passed as separate words, tmux
 // executes them directly rather than handing one word to the default shell, which reads the
-// startup files of whoever's HOME the client that forked the server carried.
+// startup files of whoever's HOME the client that forked the server carried. Every word goes
+// through argToken: a pair's value can end in `;`, and tmux would read that word as the end of
+// new-window and the words after it as a command of their own. The pairs panePairs builds stay
+// plain, since PaneVariables hands them to processes no tmux reads them for.
 func paneCommand(pairs []string, shellCommand string) []string {
-	return append(append([]string{}, pairs...), shell, "-c", shellCommand)
+	words := append(append(make([]string, 0, len(pairs)+3), pairs...), shell, "-c", shellCommand)
+	for i, word := range words {
+		words[i] = argToken(word)
+	}
+	return words
 }

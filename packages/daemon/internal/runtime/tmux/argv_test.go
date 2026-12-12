@@ -14,7 +14,8 @@ import (
 // `sleep 3600` among them, so no startup file of a user shell runs; and the session is not marked
 // with @legion_owner (tmux.ts:298) — a window's `#{@legion_owner}` falls back to its session's, so
 // that marker made a human's window in the session read as the daemon's
-// (TestRealTmuxReconcileOrphans).
+// (TestRealTmuxReconcileOrphans). The rows of a pane's command whose words end in `;` cite no
+// shipped line: they hold argToken's rule for every word of that command.
 func TestArgvMatchesTheShippedStrings(t *testing.T) {
 	const socket = "legion-omp"
 	pane := []string{"-e", "LEGION_TREE=LEGION-42", "/bin/sh", "-c", "cd /w && exec omp"}
@@ -130,7 +131,7 @@ func TestArgvMatchesTheShippedStrings(t *testing.T) {
 			want: []string{"tmux", "-L", "legion-omp", "set-environment", "-g", "ERRANDS_HOME", "/opt/errands"},
 		},
 		{
-			// A value is a token like a name: tmux strips a trailing `;` from either (argvToken).
+			// A value is a token like a name: tmux strips a trailing `;` from either (argToken).
 			name: "set-environment of a value ending in ;",
 			got:  setEnvironmentArgv(socket, globalTable, "ERRANDS_HOME", "/opt/errands;"),
 			want: []string{"tmux", "-L", "legion-omp", "set-environment", "-g", "ERRANDS_HOME", `/opt/errands\;`},
@@ -156,7 +157,7 @@ func TestArgvMatchesTheShippedStrings(t *testing.T) {
 			want: []string{"tmux", "-L", "legion-omp", "set-environment", "-t", "legion-omp", "-u", "SSH_AUTH_SOCK"},
 		},
 		{
-			// tmux.ts:142-147 (argvToken), tmux.test.ts:348: tmux strips a trailing `;` from a token.
+			// tmux.ts:142-147 (argToken), tmux.test.ts:348: tmux strips a trailing `;` from a token.
 			name: "set-environment -u of a name ending in ;",
 			got:  unsetEnvironmentArgv(socket, globalTable, "HOME;"),
 			want: []string{"tmux", "-L", "legion-omp", "set-environment", "-g", "-u", `HOME\;`},
@@ -174,6 +175,21 @@ func TestArgvMatchesTheShippedStrings(t *testing.T) {
 			name: "the pane's command",
 			got:  paneCommand([]string{"-e", "A=1"}, "cd /w && exec omp"),
 			want: []string{"-e", "A=1", "/bin/sh", "-c", "cd /w && exec omp"},
+		},
+		{
+			// tmux takes a word that ends in `;` as the end of new-window, so the value of a pair
+			// that ends in `;` goes as tmux's literal `\;`, as does a shell command that ends in `;`.
+			// A plain pair goes as it is.
+			name: "the pane's command, a value ending in ;",
+			got:  paneCommand([]string{"-e", "A=1", "-e", "B=x;"}, "exec omp;"),
+			want: []string{"-e", "A=1", "-e", `B=x\;`, "/bin/sh", "-c", `exec omp\;`},
+		},
+		{
+			// tmux strips the word's trailing `;`, then turns the `\` that ends what is left into
+			// `;`: the value that ends in `\;` itself goes as `\\;`, which tmux reads back as `\;`.
+			name: "the pane's command, a value ending in \\;",
+			got:  paneCommand([]string{"-e", `B=a\;`}, "exec omp"),
+			want: []string{"-e", `B=a\\;`, "/bin/sh", "-c", "exec omp"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

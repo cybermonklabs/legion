@@ -48,7 +48,7 @@ var tmuxOwnGlobals = map[string]bool{"PWD": true, "SHLVL": true}
 // After the changes each table is read again and this refuses, naming names only and never a
 // value, when a pane-environment name is missing or holds another value, is marked unset for
 // new panes, or a removed name is still there — the guard on the unset side's argv tokenizing (a
-// name ending in `;` travels as `\;`, argvToken).
+// name ending in `;` travels as `\;`, argToken).
 //
 // A server with no daemon session still has its global table scrubbed; no server at all is
 // nothing to scrub. Panes already open keep their environment. Boot runs this once, before any
