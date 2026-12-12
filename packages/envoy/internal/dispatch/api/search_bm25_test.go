@@ -802,10 +802,10 @@ func bm25ReadPlan(t testing.TB, ctx context.Context, database *store.Store, para
 
 // explainBM25Read is the plan of read, the text of a bm25 read for parameters, under explain
 // (`explain (format json) `, or with analyze and buffers), sent as readBM25 sends its read: under
-// searchBM25ReadPlanSettings, which it rolls back after the read (searchBM25ReadPlanReset), and
-// over pgx's simple protocol with its values written into its text (searchBM25ReadArguments), so
-// the plan is the one a search's read takes. It is read under settings as well, set before the
-// read's own, in a transaction of its own, after search_items_queue is drained (drainSearchItems).
+// searchBM25ReadPlanSettings, in a savepoint it rolls back after the read, and over pgx's simple
+// protocol with its values written into its text (searchBM25ReadArguments), so the plan is the one
+// a search's read takes. It is read under settings as well, set before the savepoint, in a
+// transaction of its own, after search_items_queue is drained (drainSearchItems).
 func explainBM25Read(t testing.TB, ctx context.Context, database *store.Store, explain, read string, parameters searchParameters,
 	settings ...string) json.RawMessage {
 	t.Helper()
@@ -819,17 +819,24 @@ func explainBM25Read(t testing.TB, ctx context.Context, database *store.Store, e
 	if err != nil {
 		t.Fatalf("read %q: %v", parameters.text, err)
 	}
-	for _, setting := range append(slices.Clone(settings), searchBM25ReadPlanSettings) {
+	for _, setting := range settings {
 		if _, err := tx.Exec(ctx, setting); err != nil {
 			t.Fatalf("%s: %v", setting, err)
 		}
 	}
+	planned, err := tx.Begin(ctx)
+	if err != nil {
+		t.Fatalf("open the bm25 read's savepoint: %v", err)
+	}
+	if _, err := planned.Exec(ctx, searchBM25ReadPlanSettings); err != nil {
+		t.Fatalf("%s: %v", searchBM25ReadPlanSettings, err)
+	}
 	var raw []byte
-	if err := tx.QueryRow(ctx, explain+read, searchBM25ReadArguments(parameters, engine)...).Scan(&raw); err != nil {
+	if err := planned.QueryRow(ctx, explain+read, searchBM25ReadArguments(parameters, engine)...).Scan(&raw); err != nil {
 		t.Fatalf("explain the bm25 read for %q: %v", parameters.text, err)
 	}
-	if _, err := tx.Exec(ctx, searchBM25ReadPlanReset); err != nil {
-		t.Fatalf("%s: %v", searchBM25ReadPlanReset, err)
+	if err := planned.Rollback(ctx); err != nil {
+		t.Fatalf("roll back the bm25 read's savepoint: %v", err)
 	}
 	return explaintest.OnePlan(t, raw)
 }

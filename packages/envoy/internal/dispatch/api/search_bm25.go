@@ -831,21 +831,38 @@ func readBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, bound
 		}
 		engine = read
 	}
-	if _, err := tx.Exec(ctx, searchBM25ReadPlanSettings); err != nil {
-		return searchBM25Read{}, err
-	}
-	rows, err := tx.Query(ctx, statement, searchBM25ReadArguments(parameters, engine)...)
+	// The plan settings are made in a savepoint of their own, opened by the transaction's Begin: the
+	// store refuses savepoint SQL text (store.TransactionControlError). Its rollback undoes them
+	// before the statement that ranks the page plans, and the read only reads, so the rollback loses
+	// nothing. A read that failed is rolled back too, which leaves tx as the read found it.
+	planned, err := tx.Begin(ctx)
 	if err != nil {
 		return searchBM25Read{}, err
 	}
-	read, err := scanBM25Read(rows, engine)
+	read, err := readBM25Planned(ctx, planned, statement, parameters, engine)
+	if rolledBack := planned.Rollback(ctx); err == nil {
+		err = rolledBack
+	}
 	if err != nil {
 		return searchBM25Read{}, err
 	}
-	if _, err := tx.Exec(ctx, searchBM25ReadPlanReset+"; "+store.StatementTimeoutSetting(bound-time.Since(started))); err != nil {
+	if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(bound-time.Since(started))); err != nil {
 		return searchBM25Read{}, err
 	}
 	return read, nil
+}
+
+// readBM25Planned runs statement, a bm25 read for parameters, in planned under
+// searchBM25ReadPlanSettings. planned is the savepoint readBM25 rolls back after the read.
+func readBM25Planned(ctx context.Context, planned pgx.Tx, statement string, parameters searchParameters, engine searchEngine) (searchBM25Read, error) {
+	if _, err := planned.Exec(ctx, searchBM25ReadPlanSettings); err != nil {
+		return searchBM25Read{}, err
+	}
+	rows, err := planned.Query(ctx, statement, searchBM25ReadArguments(parameters, engine)...)
+	if err != nil {
+		return searchBM25Read{}, err
+	}
+	return scanBM25Read(rows, engine)
 }
 
 // scanBM25Read is the bm25 read's answer in rows, a run of its statement: each candidate's list,
@@ -870,24 +887,20 @@ func scanBM25Read(rows pgx.Rows, engine searchEngine) (searchBM25Read, error) {
 }
 
 // searchBM25ReadPlanSettings holds the bm25 read to the ordered scan of its bm25 index, the only
-// plan that answers it right, and searchBM25ReadPlanReset undoes them before the statement that
-// ranks the page plans. On a table small enough that the planner reads it by a bitmap or a
-// sequential scan and sorts, pg_textsearch 1.5.1's planner hook sorts by bm25_get_current_score(),
-// which outside the index scan answers one value for every row, so the read came back in the
-// table's own order on a test's 25 asks. With those plans and the sort off, the
-// planner holds the plan that disables none of them, the ordered index scan, whatever the table's
-// size (PostgreSQL 18 counts a plan's disabled nodes before its cost). default_text_search_config
-// is the configuration the title scans' `@@` parses a name with (searchBM25EveryWordNames): english,
-// as every bm25 index and search column is built, and pg_textsearch refuses a Boolean scan of an
-// index under any other. The settings are made inside a savepoint that the reset rolls back, which
-// undoes them; the read only reads, so the rollback loses nothing. Each is one round trip, the
-// simple protocol's several statements in one message.
-const (
-	searchBM25ReadPlanSettings = "savepoint bm25_read; set local enable_seqscan = off; " +
-		"set local enable_bitmapscan = off; set local enable_sort = off; " +
-		"set local default_text_search_config = 'pg_catalog.english'"
-	searchBM25ReadPlanReset = "rollback to savepoint bm25_read; release savepoint bm25_read"
-)
+// plan that answers it right; readBM25 makes them in a savepoint it rolls back before the
+// statement that ranks the page plans. On a table small enough that the planner reads it by a
+// bitmap or a sequential scan and sorts, pg_textsearch 1.5.1's planner hook sorts by
+// bm25_get_current_score(), which outside the index scan answers one value for every row, so the
+// read came back in the table's own order on a test's 25 asks. With those plans and the sort off,
+// the planner holds the plan that disables none of them, the ordered index scan, whatever the
+// table's size (PostgreSQL 18 counts a plan's disabled nodes before its cost).
+// default_text_search_config is the configuration the title scans' `@@` parses a name with
+// (searchBM25EveryWordNames): english, as every bm25 index and search column is built, and
+// pg_textsearch refuses a Boolean scan of an index under any other. The settings are one round
+// trip, the simple protocol's several statements in one message.
+const searchBM25ReadPlanSettings = "set local enable_seqscan = off; " +
+	"set local enable_bitmapscan = off; set local enable_sort = off; " +
+	"set local default_text_search_config = 'pg_catalog.english'"
 
 // searchBM25StatementArguments is a statement of the present's whole argument list: its own
 // arguments, then the ranked words and the conditions the capped count reads (the read's

@@ -960,9 +960,9 @@ func readBoundBetween(seen []backendStatement, readAt, at int) string {
 		return fmt.Sprintf("the bm25 read ran on backend %d and the statement on %d", seen[readAt].pid, pid)
 	}
 	var settings []string
-	// readBM25 sends the setting in one message with the reset of the read's own plan settings
-	// ("rollback to savepoint ...; release ...; set local statement_timeout = N"), so each part of
-	// each message is read.
+	// readBM25 sends the setting in a statement of its own, after it rolls back the savepoint its
+	// plan settings were made in. Each part of each message is read, so a setting sent in a list of
+	// statements counts too.
 	for between := readAt + 1; between < at; between++ {
 		if seen[between].pid != pid {
 			continue
