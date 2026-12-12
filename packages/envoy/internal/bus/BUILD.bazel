@@ -52,6 +52,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/bus",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/cievidence",
         "//packages/envoy/consumernames",
         "//packages/envoy/internal/buildversion",
         "//packages/envoy/internal/clock",
@@ -191,6 +192,7 @@ go_test(
         "request_lost_test.go",
         "request_not_stored_test.go",
         "request_refused_send_test.go",
+        "request_state_table_test.go",
         "restart_test.go",
         "role_lane_limits_test.go",
         "role_lane_private_test.go",

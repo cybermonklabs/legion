@@ -1,12 +1,12 @@
 package store
 
 // RowSecurityClass is one class of row security: how a table's policy decides whether the
-// request role (dispatch_app) sees a row. Every class but RowSecurityNone has row security
-// enabled, not forced, and one policy named viewer, for all commands and to public, which passes
-// every role but dispatch_app (`not dispatch_request_role() or <predicate>`), so the owner, the
-// old build while a release rolls and the read login keep the reads they have.
-// RowSecurityNone has no policy and row security off: machinery or identity that holds no
-// content of a project.
+// request role (dispatch_app) sees a row. Every class but RowSecurityNone and RowSecurityNoPrivilege
+// has row security enabled, not forced, and one policy named viewer, for all commands and to public,
+// which passes every role but dispatch_app (`not dispatch_request_role() or <predicate>`), so the
+// owner, the old build while a release rolls and the read login keep the reads they have.
+// RowSecurityNone and RowSecurityNoPrivilege have no policy and row security off; the former holds
+// machinery or identity with no project content, and the latter grants dispatch_app no privilege.
 type RowSecurityClass string
 
 // The classes, each named by its letters. Each predicate starts with the fast path (an open
@@ -130,8 +130,9 @@ const (
 // RowSecurityClasses is the class list: every table of schema public, each in exactly one
 // class, with its reason. TestEveryTableIsClassedForRowSecurity holds it against the catalog of a
 // freshly migrated database: each table the catalog holds is here and each name here is a table,
-// each class but RowSecurityNone has row security on, not forced, with its viewer policy, and
-// RowSecurityNone has row security off. A table a later migration adds fails that test until it
+// each class but RowSecurityNone and RowSecurityNoPrivilege has row security on, not forced, with
+// its viewer policy. Those two classes have row security off, and RowSecurityNoPrivilege grants
+// dispatch_app no privilege. A table a later migration adds fails that test until it
 // is classed here, with the reason it is in that class. An entry whose reason starts with
 // UNREVIEWED is a table the catalog holds that no review has classed yet, put under the class
 // whose definition fits it best, and the test fails on it until it is reviewed.

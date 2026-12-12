@@ -371,6 +371,13 @@ var sessionTitleCensus = map[string]titleCensusReview{
 			},
 		},
 	},
+	"internal/dispatch/api/issue_queries.go appendActorJSON model.ActorOrigin.SessionTitle#1": {
+		reads: "the stamped title in the complete single-priority listing's direct actor encoder",
+		answers: []titleCensusAnswer{{
+			answer: "GET /api/v1/issues?advances=<id>, without a page or other filters",
+			reason: "listPriorityPage calls writeIssueSummariesJSON only after priorityPageSource admits the stored membership through listingSource and readsPriorityMembers: an open viewer while no project is private (model.Viewer.ReadsEveryRow), or system work; every other viewer uses the general listing and WriteJSON's actor mask (internal/dispatch/api/priority_page.go, internal/dispatch/api/priority_queries.go, internal/dispatch/api/issue_queries.go)",
+		}},
+	},
 
 	// Calls of the title lookups: the Delivery page's delivery.ResolveSessionTitles, its batched
 	// delivery.QueueSessionTitles, and delivery.SessionTitle.
@@ -483,6 +490,14 @@ var sessionTitleCensus = map[string]titleCensusReview{
 				row:    "TestAHiddenSessionReadsAsASessionIDThatDoesNotExistInEveryFeed",
 			},
 		},
+	},
+	"internal/dispatch/api/issue_queries.go ownedActor holds model.ActorOrigin#1": {
+		reads: "the independent origin storage of a listing's cloned actor",
+		answers: []titleCensusAnswer{{
+			answer: "issue summaries' created_by, moved_by and claim.actor on both API versions",
+			reason: "cloneActor copies the stored actor without deciding sight; general and paged answers pass through WriteJSON's mask, and the complete indexed listing's appendActorJSON has its own fast-path-only entry (internal/dispatch/api/issue_queries.go, internal/dispatch/api/priority_page.go)",
+			via:    []string{"model.ActorOrigin.SessionTitle"},
+		}},
 	},
 	"internal/dispatch/api/agents.go agentResponse holds envoy.Session#1": {
 		reads: "a listed session's record, its title among it",

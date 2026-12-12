@@ -37,8 +37,8 @@ import (
 // request that names an `advances` key and only to a reader that sees every row of
 // priority_members), and as read from priority_members and issue_resolved (the resolved texts,
 // which it sends in their place once the fill of issue_resolved is done too, to the same reader);
-// and the four of a page of one priority's issues (priorityPageTexts), which /api/v1 sends in place
-// of its paged text for such a page once the fills of priority_members' fields and order are done,
+// and the six of a listing of one priority's issues (priorityPageTexts): the complete listing
+// and the two page starts of each source, once the membership, fields and order fills are done,
 // to the same reader.
 var listingStatements = slices.Concat(listingTextsV1.statements(), listingTextsV2.statements(), priorityPageTexts.statements())
 
@@ -51,19 +51,29 @@ func (texts listingTexts) statements() []string {
 	return all
 }
 
-// statements are sources' four texts, the two starts of each source.
+// statements are sources' six texts, the complete listing and the two page starts of each source.
 func (sources priorityPageSources) statements() []string {
 	var all []string
 	for _, shapes := range []priorityPageShapes{sources.stored, sources.resolved} {
-		all = append(all, shapes.atOffset, shapes.after)
+		all = append(all, shapes.unpaged, shapes.atOffset, shapes.after)
 	}
 	return all
 }
 
-// isPriorityPageText answers whether statement is one of the texts of a page of one priority's
-// issues (priorityPageTexts), which scanPriorityPage reads.
-func isPriorityPageText(statement string) bool {
+// isPriorityListingText answers whether statement is one of the indexed single-priority listing
+// texts (priorityPageTexts), complete or paged, which scanPriorityPage reads.
+func isPriorityListingText(statement string) bool {
 	return slices.Contains(priorityPageTexts.statements(), statement)
+}
+
+// isPriorityPageText answers whether statement is an offset or cursor page of one priority.
+func isPriorityPageText(statement string) bool {
+	for _, shapes := range []priorityPageShapes{priorityPageTexts.stored, priorityPageTexts.resolved} {
+		if statement == shapes.atOffset || statement == shapes.after {
+			return true
+		}
+	}
+	return false
 }
 
 // listingRequest makes one GET of target as alice on a context trace counts, holds it to 200 OK,
@@ -91,6 +101,32 @@ func listingRequestAs(t *testing.T, handler http.Handler, trace *speedTrace, log
 		t.Fatalf("%s sent %d listing statements of the %d statements the trace saw, want one", target, len(listings), len(sent))
 	}
 	return response, listings[0]
+}
+
+// newGeneralListingServer keeps every request on the general listing statement.
+func newGeneralListingServer(t *testing.T, database *store.Store) (http.Handler, *speedTrace) {
+	t.Helper()
+	trace := &speedTrace{}
+	handler, _, _, general := newRegisteredTestServer(t, testServerOptions{store: database, tracer: trace, identity: headerIdentity(database)})
+	general.priorityPageOff = true
+	return handler, trace
+}
+
+// archivePriorityMembers gives three members a status outside the lifecycle.
+func archivePriorityMembers(t *testing.T, database *store.Store, priority string, openOnly bool) {
+	t.Helper()
+	open := ""
+	failure := "move three of %s's members outside the lifecycle: %d rows (%v)"
+	if openOnly {
+		open = " and m.closed_at is null"
+		failure = "move three open members of %s outside the lifecycle: %d rows (%v)"
+	}
+	if tag, err := database.Pool.Exec(context.Background(), `
+		update issues set status = 'archived'
+		where key in (select m.issue_key from priority_members m
+			where m.priority_id = $1`+open+` order by m.issue_key limit 3)`, priority); err != nil || tag.RowsAffected() != 3 {
+		t.Fatalf(failure, priority, tag.RowsAffected(), err)
+	}
 }
 
 // planCacheStore opens a pool of at most connections on database whose every connection runs

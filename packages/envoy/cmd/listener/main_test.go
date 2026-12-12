@@ -241,6 +241,16 @@ func TestFullMux_StartingState(t *testing.T) {
 			}
 		})
 	}
+	for _, path := range []string{"/v1/roles/set", "/v1/roles/set-if-holder"} {
+		t.Run("POST "+path+" reports no claim written", func(t *testing.T) {
+			rr := httptest.NewRecorder()
+			mux.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, path, nil))
+			var answer listenerwire.APIError
+			if err := json.Unmarshal(rr.Body.Bytes(), &answer); err != nil || rr.Code != http.StatusServiceUnavailable || answer.Code != listenerwire.CodeRoleClaimNotWritten {
+				t.Fatalf("status %d body %s, want a 503 marking no claim written: %v", rr.Code, rr.Body.String(), err)
+			}
+		})
+	}
 }
 
 func TestPublishHandler_RejectsAgentTopics(t *testing.T) {
@@ -886,7 +896,7 @@ func TestPublishHandler_SourceFieldWithNATS(t *testing.T) {
 func TestSendHandler_RejectsUnknownTarget(t *testing.T) {
 	t.Parallel()
 	registry, sessions := setupSessionsTest(t, nil, nil)
-	state := &listenerDeps{registry: registry, sessions: sessions, delivery: allPublicDelivery()}
+	state := &listenerDeps{client: setupPublishTestClient(t), registry: registry, sessions: sessions, delivery: allPublicDelivery()}
 
 	rr := httptest.NewRecorder()
 	req := httptest.NewRequest(

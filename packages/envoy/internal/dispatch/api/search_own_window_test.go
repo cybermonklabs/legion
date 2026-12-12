@@ -184,8 +184,8 @@ func TestASearchOfThePresentNamingCommentsOrDocumentsAloneRanksThemByTheirOwnWin
 
 // TestAnItemPastTheOwnWindowBudgetKeepsItsKeywordScore holds the comment window budget
 // (searchOwnWindowCommentWindows): of two comments the word matches alike, the first in keyword
-// order (the lower id) holds exactly the budget's windows, so the second's one window does not fit
-// in what is left, and the second keeps its keyword score, though its window means the query: it
+// order holds exactly the budget's windows, so the second's one window does not fit in what is
+// left, and the second keeps its keyword score, though its window means the query: it
 // ranks after the first, at its keyword place's fused score alone, 1/(searchFusionK + 2), with no
 // meaning place's term, which would lift it above the first, and names no block. The plan of the
 // statement the search runs reads no more comment vectors, through primary-key re-reads of the
@@ -199,9 +199,17 @@ func TestAnItemPastTheOwnWindowBudgetKeepsItsKeywordScore(t *testing.T) {
 	embedder := &fakeEmbedder{vectors: map[string][]float32{"astrolabe": queryVector()}}
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
 	issue := createInteractionIssue(t, handler, "OWNB", "Survey kit", "The kit list.")
-	one := searchComment(t, handler, issue.Key, "alice", "Astrolabe note one.")
-	two := searchComment(t, handler, issue.Key, "alice", "Astrolabe note two.")
-	first, second := min(one, two), max(one, two)
+	searchComment(t, handler, issue.Key, "alice", "Astrolabe note one.")
+	searchComment(t, handler, issue.Key, "alice", "Astrolabe note two.")
+	// The keyword order is the BM25 read's, and two texts alike need not score alike there, so
+	// neither the id nor the order of writing decides which comment leads: it is read from a search
+	// before any window is embedded, when each comment ranks by its keyword place alone.
+	drainSearchItems(t, context.Background(), database)
+	order := searchResponseOn(t, handler, "/api/v1/search/results", "q=astrolabe&kind=comment").Results
+	if len(order) != 2 || order[0].BlockID != nil || order[1].BlockID != nil {
+		t.Fatalf("before any window is embedded the page is %+v, want the two comments by their keyword places alone", order)
+	}
+	first, second := order[0].ID, order[1].ID
 	embedWindowsAs(t, database, embedder, "comment_block", "comment/"+second, angledVector(0.9, 2))
 	processAllPending(t, database, embedder)
 	ctx := context.Background()

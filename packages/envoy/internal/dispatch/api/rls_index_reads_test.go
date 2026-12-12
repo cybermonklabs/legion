@@ -1182,6 +1182,11 @@ var indexDisposition = map[string]indexUse{
 		{at: "api/agents_known.go const knownSessionsStatement", form: indexFormOwnerCandidates,
 			explain: groupDOwnWords(knownSessionsStatement, []any{[]string{groupDSession}}, "dispatch_session_last_event", groupDSession)},
 	}},
+	// The facts consumer's two filing indexes (20261211052323, 20261211052420) have
+	// non-leakproof actor expressions, but neither has a request reader. The consumer receives
+	// the system pool and its system-work context in startupState.startLateBackgroundLoops.
+	"events_issue_created_by_session": {group: "D", systemOnly: "legion/metrics/population.go Population.readFiledIssues, through metrics.ReadIssues and legionfacts.computeProjectWork, reads each filed issue's session-authored issue.created on the system pool; no request reads through it"},
+	"events_session_issue_created":    {group: "D", systemOnly: "legionfacts/feeds.go sessionIssues, through readEventPage in the facts consumer, reads the page's sessions' issue.created events on the system pool; its retitled-session arm reads issue_sessions_session, a plain (session_id, issue_key) index; no request reads through either arm"},
 	// main's index of the failed message deliveries a session reported (20261203222218): the
 	// session answers read that lists command outcomes reads them by the session, a key no row
 	// gives, through an owner-run function that applies events' policy to each (F3,
@@ -1408,9 +1413,6 @@ var indexDisposition = map[string]indexUse{
 	"pull_request_reads_owed_repo_number":  {group: "H", systemOnly: "no request read keys it: no statement of the request packages reads pull_request_reads_owed, whose rows the triggers of pull_request_heads write by its primary key; the boot's repository-rename pass (store/repo_rename_pass.go) reads the table by lower(repo) on the system store"},
 	"pull_request_texts_keys":              {group: "H", systemOnly: "no statement of this release reads or writes pull_request_texts"},
 	"pull_request_texts_messages_not_read": {group: "H", systemOnly: "no statement of this release reads or writes pull_request_texts"},
-	// The writing check's partial index of the outcomes it does not count (migration
-	// 20261119050001): its predicate calls cardinality, which is not leakproof.
-	"writing_check_events_uncounted_idx": {group: "H", systemOnly: "no request read keys it: writing_check_events is of class X (store.RowSecurityClasses), on which the role migration 20261211150005_dispatch_app_role revokes every privilege of dispatch_app, and no statement of this release reads it; its one writer, store.InsertWritingCheckEvent (api's recordWritingCheck, for a Rewrite request's rewrite_requested row), inserts in a transaction of its own under the server's lifetime context, which the request store runs on the system pool (store.WithSystemWork)"},
 }
 
 // The fixture of group G: groupCRows stored pull request heads, each of a repository of its own

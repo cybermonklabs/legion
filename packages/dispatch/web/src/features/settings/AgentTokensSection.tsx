@@ -9,6 +9,7 @@ import type { AgentToken, CreatedAgentToken, DispatchTokenScope } from "../../ap
 import { heldPress } from "../../components/held-press";
 import { MultiSelect } from "../../components/MultiSelect";
 import { QueryError } from "../../components/QueryError";
+import { ScrollingText } from "../../components/ScrollingText";
 import {
   TableBody,
   TableCell,
@@ -819,9 +820,7 @@ export function AgentTokensSection(): ReactNode {
           <p className={`mt-4 text-sm ${textSecondaryOnSurface}`}>
             Put this in <code>~/.config/legion/envoy.json</code>:
           </p>
-          <pre
-            className={`mt-2 overflow-x-auto rounded-md p-3 text-sm ${surfaceMutedBg} ${textPrimaryOnSurface}`}
-          >
+          <ScrollingText className={COPY_BLOCK}>
             <code>
               {JSON.stringify(
                 {
@@ -835,7 +834,7 @@ export function AgentTokensSection(): ReactNode {
                 2
               )}
             </code>
-          </pre>
+          </ScrollingText>
           <p className={`mt-2 text-sm ${textSecondaryOnSurface}`}>
             If the file exists, replace its <code>dispatch</code> section with this one and keep the
             rest. A session under a named omp profile, or with <code>CLAUDE_CONFIG_DIR</code> set,
@@ -845,13 +844,15 @@ export function AgentTokensSection(): ReactNode {
           <p className={`mt-4 text-sm ${textSecondaryOnSurface}`}>
             Or set these environment variables:
           </p>
-          <pre
-            className={`mt-2 overflow-x-auto rounded-md p-3 text-sm ${surfaceMutedBg} ${textPrimaryOnSurface}`}
-          >
+          <ScrollingText className={COPY_BLOCK}>
             <code>{`DISPATCH_URL=${window.location.origin}\nDISPATCH_TOKEN=${shownToken.token}`}</code>
-          </pre>
+          </ScrollingText>
         </div>
       )}
     </section>
   );
 }
+
+/** A new token's settings to copy, as code: a line of it can run past a narrow screen, and the
+ *  block then scrolls sideways (`ScrollingText`). */
+const COPY_BLOCK = `mt-2 overflow-x-auto rounded-md p-3 text-sm ${surfaceMutedBg} ${textPrimaryOnSurface}`;
