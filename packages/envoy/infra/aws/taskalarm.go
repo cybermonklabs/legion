@@ -39,11 +39,14 @@ func clusterNameOf(arn string) string {
 	return arn
 }
 
-// runningTaskAlarmDescription is the alarm's description for what, the service's one task, whose
-// logs are in logGroup.
-func runningTaskAlarmDescription(what, logGroup string) string {
-	return what + " ran no task: FILL treats missing ECS CPU samples as zero. " +
-		"At first apply, the alarm can page before the service has samples and clear once its task runs and metrics arrive. " +
-		"In a sandbox this paged about 6 minutes after the last task stops, sometimes after the task has already resumed; an OK action follows when metrics return. " +
-		"Read the service events and the stopped task's stoppedReason, then " + logGroup + "."
+// runningTaskAlarmDescription names what, the service's task, and logGroup, its logs. Dispatch can
+// hold its service back with startService; its alarm is then created when the service starts.
+func runningTaskAlarmDescription(what, logGroup string, canHoldBack bool) string {
+	description := what + " ran no task: FILL treats missing ECS CPU samples as zero. " +
+		"In a sandbox the alarm paged about 6 minutes after the last task stops, sometimes after the task has already resumed; an OK action follows when metrics return. " +
+		"At first apply, the alarm can page before the service has samples and clear once its task runs and metrics arrive."
+	if canHoldBack {
+		description += " An apply turning startService from false to true can likewise page before samples arrive and clear once a task runs."
+	}
+	return description + " Read the service events and the stopped task's stoppedReason, then " + logGroup + "."
 }

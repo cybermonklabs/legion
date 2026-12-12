@@ -101,7 +101,7 @@ type WebhookListenerArgs struct {
 	// under; none keeps it unencrypted. Refused beside alarmTopicArn.
 	AlarmTopicEncryption string `pulumi:"alarmTopicEncryption,optional"`
 	// Administrators are aws:PrincipalArn patterns for administrators of keys the listener makes.
-	// Unset, the identity applying the stack administers them.
+	// Unset, the identity applying the stack administers them. Refused when no alarm key is made.
 	Administrators  []string           `pulumi:"administrators,optional"`
 	BaseTags        map[string]string  `pulumi:"baseTags,optional"`        // the component adds `service`
 	MetricNamespace string             `pulumi:"metricNamespace,optional"` // unset: Envoy/<N>
@@ -567,7 +567,7 @@ func (args *WebhookListenerArgs) validate() error {
 		return err
 	}
 	if args.Administrators != nil && (args.AlarmTopicArn != nil || args.AlarmTopicEncryption == "none") {
-		return core.InputErrorf("administrators", "administrators configures the key the listener makes, and no key is made with alarmTopicArn or alarmTopicEncryption none")
+		return core.InputErrorf("administrators", "administrators configures a key, but alarmTopicArn or alarmTopicEncryption none makes no key: unset administrators, or leave the component to make its alarm topic and key")
 	}
 	for i, principal := range args.Administrators {
 		if !strings.HasPrefix(principal, "arn:") {

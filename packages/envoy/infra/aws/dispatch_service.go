@@ -530,8 +530,7 @@ func (b *dispatchBuild) newAlarms(logs *cloudwatch.LogGroup) error {
 	if args := b.args; args.Tailnet != nil && (args.RunningTaskAlarm == nil || *args.RunningTaskAlarm) {
 		alarm := noRunningTaskAlarm(s.physical("no-running-task"), "", b.cluster, b.service.Name)
 		alarm.AlarmDescription = b.service.Name.ApplyT(func(name string) string {
-			return runningTaskAlarmDescription("Dispatch's service "+name, logGroup) +
-				" An apply turning startService from false to true can likewise page before samples arrive and clear once a task runs."
+			return runningTaskAlarmDescription("Dispatch's service "+name, logGroup, true)
 		}).(pulumi.StringOutput)
 		if err := b.alarm("no-running-task", alarm); err != nil {
 			return err

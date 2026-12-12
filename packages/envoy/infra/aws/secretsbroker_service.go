@@ -576,7 +576,7 @@ func (b *brokerBuild) newAlarms() error {
 	}
 	if args := b.args; args.Tailnet != nil && (args.RunningTaskAlarm == nil || *args.RunningTaskAlarm) {
 		if err := b.alarmOn(s.logical("no-running-task"), "", noRunningTaskAlarm(s.physical("no-running-task"),
-			runningTaskAlarmDescription("The "+s.name+" broker's service", logGroup), b.cluster, b.service.Name), true); err != nil {
+			runningTaskAlarmDescription("The "+s.name+" broker's service", logGroup, false), b.cluster, b.service.Name), true); err != nil {
 			return err
 		}
 	}

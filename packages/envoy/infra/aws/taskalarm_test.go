@@ -1,6 +1,7 @@
 package aws_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/pulumi/pulumi/sdk/v3/go/common/resource"
@@ -82,19 +83,28 @@ func TestRunningTaskAlarmDescriptionNamesDispatchService(t *testing.T) {
 		return id, out
 	}
 	require.NoError(t, runDispatch(t, m, minimalDispatchArgs(), false))
-	description := inputsOf(t, componentChildren(t, m), "dispatch-no-running-task")["alarmDescription"].(string)
+	alarm := inputsOf(t, componentChildren(t, m), "dispatch-no-running-task")
+	require.Equal(t, "dispatch-service-autonamed",
+		alarm["metricQueries"].([]any)[1].(map[string]any)["metric"].(map[string]any)["dimensions"].(map[string]any)["ServiceName"])
+	description := alarm["alarmDescription"].(string)
 	require.Contains(t, description, "dispatch-service-autonamed")
 	require.Contains(t, description, "about 6 minutes after the last task stops")
 	require.Contains(t, description, "after the task has already resumed")
 	require.Contains(t, description, "first apply")
 	require.Contains(t, description, "startService")
 	require.Contains(t, description, "clear")
+	require.Less(t, strings.Index(description, "about 6 minutes"), strings.Index(description, "first apply"))
+	require.Less(t, strings.Index(description, "startService"), strings.Index(description, "Read the service events"))
 }
 
 func TestRunningTaskAlarmDescriptionExplainsFirstApplyForBroker(t *testing.T) {
 	run := runRunningTask(t, "broker")
 	description := inputsOf(t, run.children, run.alarm)["alarmDescription"].(string)
 	require.Contains(t, description, "first apply")
+	require.Contains(t, description, "about 6 minutes after the last task stops")
+	require.Contains(t, description, "after the task has already resumed")
+	require.NotContains(t, description, "startService")
+	require.Less(t, strings.Index(description, "about 6 minutes"), strings.Index(description, "first apply"))
 	require.Contains(t, description, "clear")
 }
 

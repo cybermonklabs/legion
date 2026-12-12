@@ -15,7 +15,7 @@ var alarmTopicComponents = []string{"listener", "dispatch", "broker"}
 
 // topicInputs are the inputs a row sets on each component's minimal inputs: alarmTopicEncryption,
 // alarmTopicArn, Dispatch's secretDeployers and secretAdministrators, or the listener's or broker's
-// administrators (admins), and, on Dispatch and the broker, deletionProtection with disposable.
+// administrators (admins), and, on Dispatch and the broker, deletionProtection false with disposable.
 type topicInputs struct {
 	encryption string
 	topicArn   pulumi.StringInput
@@ -180,6 +180,24 @@ func TestAlarmTopicListenerRefusesAdministratorsWithoutMadeKey(t *testing.T) {
 			args := minimalListenerArgs()
 			args.AlarmTopicEncryption, args.AlarmTopicArn, args.Administrators = row.encryption, row.topic, row.admins
 			requireInputError(t, args.Validate(), "administrators")
+		})
+	}
+}
+
+// When both inputs are invalid, the missing key is reported before an administrator's ARN.
+func TestAlarmTopicListenerNoKeyRefusalPrecedesInvalidAdministrator(t *testing.T) {
+	for _, encryption := range []string{"none", ""} {
+		t.Run(encryption, func(t *testing.T) {
+			args := minimalListenerArgs()
+			args.Administrators = []string{"not-an-arn"}
+			if encryption == "none" {
+				args.AlarmTopicEncryption = encryption
+			} else {
+				args.AlarmTopicArn = pulumi.String(alarmTopicArn)
+			}
+			err := args.Validate()
+			requireInputError(t, err, "administrators")
+			require.ErrorContains(t, err, "unset administrators")
 		})
 	}
 }

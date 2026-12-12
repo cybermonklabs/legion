@@ -3537,8 +3537,9 @@ service; `alarmTopicEncryption: "none"` on each component that makes its alarm t
 `databaseClientImage: "postgres:16.11-alpine"` on Dispatch and `"postgres:17.11-alpine"` on the
 broker; and `runningTaskAlarm: false` on Dispatch and the broker. For a made task group in a named
 network, set `ingressFromVpcCidr: true` to retain the VPC CIDR rule. Do not pass
-`databaseMasterSecretProtection` with `existingDatabaseServer`, or `alarmTopicEncryption` with
-`alarmTopicArn`.
+`databaseMasterSecretProtection` with `existingDatabaseServer`, `alarmTopicEncryption` with
+`alarmTopicArn`, or the listener's `administrators` with `alarmTopicArn` or
+`alarmTopicEncryption: "none"`.
 
 Choose the master-secret protection mode before the first apply of this version. AWS does not permit
 changing the key of an existing RDS-managed master secret in place. For a cluster whose managed
@@ -3617,16 +3618,18 @@ missing minutes are zeros, and three consecutive values below one trigger the al
 expression data also counts as breaching. It pages and clears on the alarm topic. In the sandbox,
 two stops paged about six minutes after the last task stopped. A shorter outage paged after the task
 had resumed and cleared a minute later, so a page can describe an outage that has already ended.
-On a fresh stack, the alarm can page on missing samples from before the service started, then clear
-once its metrics arrive; waiting for the service to reach steady state before creating the alarm did
-not prevent that page in the sandbox. The metric is free and the alarm costs $0.10 a month.
+On a fresh stack, or on an apply turning Dispatch's `startService` from false to true, the alarm
+can page on missing samples from before the service started, then clear once its metrics arrive.
+Waiting for the service to reach steady state before creating the alarm did not prevent that page
+in the sandbox. The metric is free and the alarm costs $0.10 a month.
 
 A planned stop of Dispatch, such as a restore, can also page. Before the stop, either disable the
-alarm's actions and re-enable them after the service resumes, or set `runningTaskAlarm: false` and
-apply. If you removed the alarm, wait about seven minutes after the service resumes before turning
-it on again: a new alarm looks back several minutes and can fill the planned stop's missing
-samples with zeros. Behind a load balancer `no-healthy-targets` watches the task instead; NATS
-makes no alarm topic and has no such alarm.
+alarm's actions or set `runningTaskAlarm: false` and apply. After the service resumes, wait about
+seven minutes before re-enabling its actions or turning the alarm back on, because the alarm judges
+each minute about three minutes after it ends. If the alarm still exists, wait until it reads OK
+before re-enabling its actions; if it was removed, turn it back on after the wait and confirm it is
+OK. Behind a load balancer `no-healthy-targets` watches the task instead; NATS makes no alarm topic
+and has no such alarm.
 
 For a listener on the NATS service's network, give `clients` the groups of the listener's callers,
 including the load balancer's group when it has one, or name their CIDRs in `ingressCidrBlocks`.
@@ -4359,7 +4362,7 @@ tailnet needs the component's own network, since a mount target goes in each sub
 | `disposable` | `false` | zero secret recovery windows, buckets a destroy empties, no final snapshot |
 | `permissionsBoundaryArn` | none | the boundary of every role but the backup schedule's |
 | `scheduleRoleBoundary` | `true` | the backup schedule role takes a boundary the component makes, allowing only RunTask of the backup task and PassRole of its two roles; `false`: `permissionsBoundaryArn` |
-| `secretDeployers`, `secretAdministrators` | none | `aws:PrincipalArn` patterns; with either set, each secret the component holds carries a resource policy naming only its readers and these. These principals administer the made database's master key and master-secret policy, and the alarm-topic key when made. Deployers must match the principal running `pulumi up` and `pulumi refresh`; administrators without deployers are refused. If neither is set, the applying identity alone administers those keys and the master-secret policy; see [Safe defaults](#safe-defaults) before applying from more than one identity. |
+| `secretDeployers`, `secretAdministrators` | none | `aws:PrincipalArn` patterns; with either set, each secret the component holds carries a resource policy naming only its readers and these. These principals administer the master key when the component makes one, the master-secret policy, and the alarm-topic key when made. Deployers must match the principal running `pulumi up` and `pulumi refresh`; administrators without deployers are refused. If neither is set, the applying identity alone administers those keys and the master-secret policy; see [Safe defaults](#safe-defaults) before applying from more than one identity. |
 | `secretPolicies` | none | the resource policies you keep on secrets you pass by ARN; every task that reads them starts after them |
 | `vpcId` + `subnetIds` | the component's own network | where every task runs; both or neither. `listener`, `existingDatabaseServer` and `peers` name groups in your VPC, so each needs them, and `tailnet` needs them unset |
 | `peers` | none | `{key, securityGroupId, port, ingressLogicalName?}`: a group Dispatch's task reaches; makes `<N>-<key>-ingress-task` (or `ingressLogicalName`) on the peer and `<N>-task-egress-<key>` on Dispatch's group (none on 443, which the task's HTTPS egress allows) |
