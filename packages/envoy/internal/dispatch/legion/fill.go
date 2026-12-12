@@ -12,7 +12,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
@@ -123,9 +122,18 @@ const (
 //
 // A stream read that fails answers fillUnavailable, and what the fill took stays taken; ctx's end
 // answers its error. A database step that fails answers its error, for the caller to try the fill
-// again in place (fillInPlace). It logs fillLine where it took or skipped any message.
-func (in *Intake) fill(ctx context.Context, msg *natsgo.Msg, project, subject string) (fillResult, error) {
+// again in place (fillInPlace). It logs fillLine where it took or skipped any message, and where
+// pastCap, the messages past stateMaxWaiting that called for it (queueFill), is above 0, whatever it
+// came to.
+func (in *Intake) fill(ctx context.Context, msg *natsgo.Msg, project, subject string, pastCap int) (fillResult, error) {
+	stoppedEarly := func(result fillResult) {
+		if pastCap > 0 {
+			in.logger().Info(fillLine, "project", project, "subject", subject, "taken", 0, "skipped", 0, "pastCap", pastCap,
+				"result", result.String())
+		}
+	}
 	if in.stored == nil {
+		stoppedEarly(fillUnavailable)
 		return fillUnavailable, nil
 	}
 	source, current, found, err := in.position(ctx, project)
@@ -133,16 +141,22 @@ func (in *Intake) fill(ctx context.Context, msg *natsgo.Msg, project, subject st
 		return fillUnavailable, err
 	}
 	identity := source.Identity()
-	if !current.follows(identity) || current.stateID == nil || current.lastSeq == nil || current.streamSeq == nil {
+	if !current.follows(identity) || current.stateID == nil || current.lastSeq == nil {
+		stoppedEarly(fillUnavailable)
 		return fillUnavailable, nil
 	}
 	in.mu.Lock()
 	stopped, stands := in.gapAt[project]
 	in.mu.Unlock()
 	if stands && stopped == positionOf(current) {
+		stoppedEarly(fillGap)
 		return fillGap, nil
 	}
-	from := uint64(*current.streamSeq) + 1
+	from := uint64(1)
+	bootstrap := current.streamSeq == nil
+	if !bootstrap {
+		from = uint64(*current.streamSeq) + 1
+	}
 	next, through := from, uint64(0)
 	var taken, skipped int
 	progress := time.Now()
@@ -168,10 +182,9 @@ func (in *Intake) fill(ctx context.Context, msg *natsgo.Msg, project, subject st
 			if ctx.Err() != nil {
 				return fillUnavailable, ctx.Err()
 			}
-			in.logger().Warn("legion intake: read the state messages the stream holds past a cursor; its whole read is made as before",
+			in.logger().Warn(fillReadFailedLine,
 				"project", project, "subject", subject, "seq", next, "error", err)
-			result = fillUnavailable
-			break
+			return fillUnavailable, fmt.Errorf("read retained state messages of %s: %w", project, err)
 		}
 		next, through = stored.Sequence+1, stored.Sequence
 		envelope, of, snapshot := payloadHead(stored.Data)
@@ -184,6 +197,13 @@ func (in *Intake) fill(ctx context.Context, msg *natsgo.Msg, project, subject st
 			skipped++
 			continue
 		}
+		if bootstrap && current.holdsStore(message.StateID) {
+			if message.Seq <= *current.lastSeq {
+				skipped++
+				continue
+			}
+			bootstrap = false
+		}
 		step, err := in.fillOne(ctx, project, identity, message, stored)
 		if err != nil {
 			return fillUnavailable, err
@@ -194,6 +214,9 @@ func (in *Intake) fill(ctx context.Context, msg *natsgo.Msg, project, subject st
 		}
 		if step == fillTook {
 			taken++
+			if subject == stateSubject {
+				subject = stored.Subject
+			}
 			continue
 		}
 		result = fillGap
@@ -202,9 +225,9 @@ func (in *Intake) fill(ctx context.Context, msg *natsgo.Msg, project, subject st
 		}
 		break
 	}
-	if taken+skipped > 0 {
+	if taken+skipped+pastCap > 0 {
 		in.logger().Info(fillLine, "project", project, "subject", subject, "from", from, "through", through,
-			"taken", taken, "skipped", skipped, "result", result.String())
+			"taken", taken, "skipped", skipped, "pastCap", pastCap, "result", result.String())
 	}
 	return result, nil
 }
@@ -267,8 +290,8 @@ func (in *Intake) fillOne(ctx context.Context, project, identity string, message
 				return fmt.Errorf("move where %s's cursor stands in the stream: %w", project, err)
 			}
 		}
-		if reason != "" && !slices.Contains(current.readReasons, reason) {
-			if err := owe(ctx, tx, project, readAnswer{owe: reason}, 0); err != nil {
+		if reason != "" {
+			if err := oweAgain(ctx, tx, project, identity, []string{reason}); err != nil {
 				return err
 			}
 		}
@@ -281,10 +304,8 @@ func (in *Intake) fillOne(ctx context.Context, project, identity string, message
 		return fillTook, nil
 	}
 	_ = tx.Rollback(ctx)
-	if !slices.Contains(current.readReasons, ReadReasonRefused) {
-		if err := owe(ctx, in.pool, project, readAnswer{owe: ReadReasonRefused}, 0); err != nil {
-			return fillMoved, err
-		}
+	if err := oweAgain(ctx, in.pool, project, identity, []string{ReadReasonRefused}); err != nil {
+		return fillMoved, err
 	}
 	in.stopAt(project, current)
 	return fillStopped, nil
@@ -313,15 +334,21 @@ func (in *Intake) fillEnd(ctx context.Context, project, identity, subject string
 	if !found || source.Identity() != identity || !current.follows(identity) {
 		return fillUnavailable, false, nil
 	}
+	if !slices.Contains(current.readReasons, ReadReasonGap) {
+		in.mu.Lock()
+		delete(in.gapAt, project)
+		in.mu.Unlock()
+		return fillFilled, false, nil
+	}
 	switch _, err := in.stored.NextStoredMessage(ctx, subject, next); {
 	case err == nil:
 		return fillUnavailable, true, nil
 	case ctx.Err() != nil:
 		return fillUnavailable, false, ctx.Err()
 	case !errors.Is(err, natsgo.ErrMsgNotFound):
-		in.logger().Warn("legion intake: read the state messages the stream holds past a cursor; its whole read is made as before",
+		in.logger().Warn(fillReadFailedLine,
 			"project", project, "subject", subject, "seq", next, "error", err)
-		return fillUnavailable, false, nil
+		return fillUnavailable, false, fmt.Errorf("recheck retained state messages of %s: %w", project, err)
 	}
 	if _, err := dropOwed(ctx, tx, project, identity, []string{ReadReasonGap}); err != nil {
 		return fillUnavailable, false, err
@@ -346,29 +373,31 @@ func (in *Intake) stopAt(project string, current cursor) {
 // queueFill queues a fill of project's cursor from the stream, on subject, on the project's runner
 // (fillInPlace): the fill a message past stateMaxWaiting that judgeCrowded acknowledged unapplied
 // calls for, once the transaction that recorded what it owes has committed. At most one such fill
-// waits per project (waitingCounts.filling): the mark is taken out as the fill starts, so a message
+// waits per project (waitingCounts.filling), which counts the messages past the cap that called for
+// it: the count is taken out as the fill starts, which logs it (fillLine's pastCap), so a message
 // skipped while a fill runs queues another, and a fill already queued takes every message stored
-// before it starts. queueFill marks the fill in the counts of the subscription it reads
-// (Intake.waiting), and the fill takes its mark out of those counts, so the marks of a later
-// subscription are left as they are; a fill the stop of a subscription drops never runs, and the
-// gap read stays owed, so the next delivery or take-over makes the fill or the read.
+// before it starts. queueFill counts in the counts of the subscription it reads (Intake.waiting),
+// and the fill takes its count out of those counts, so the counts of a later subscription are left
+// as they are; a fill the stop of a subscription drops never runs, and the gap read stays owed, so
+// the next delivery or take-over makes the fill or the read.
 func (in *Intake) queueFill(project, subject string) {
 	in.mu.Lock()
 	filling := in.waiting.filling
-	if filling[project] {
-		in.mu.Unlock()
+	queued := filling[project] > 0
+	filling[project]++
+	in.mu.Unlock()
+	if queued {
 		return
 	}
-	filling[project] = true
-	in.mu.Unlock()
-	started := func() {
+	started := func() int {
 		in.mu.Lock()
+		defer in.mu.Unlock()
+		pastCap := filling[project]
 		delete(filling, project)
-		in.mu.Unlock()
+		return pastCap
 	}
 	if !in.durable.Queue(project, func(ctx context.Context) {
-		started()
-		_ = in.fillInPlace(ctx, nil, project, subject)
+		_, _ = in.fillInPlace(ctx, nil, project, subject, started())
 	}) {
 		started()
 	}
@@ -376,16 +405,20 @@ func (in *Intake) queueFill(project, subject string) {
 
 // fillInPlace fills project's cursor from the stream on subject (fill) for the delivery of msg, nil
 // for none, and tries the fill again in place after each database step that fails, as untilDone
-// tries every database step, telling NATS meanwhile that msg is still in hand. It answers ctx's
-// error where the handling ended first, and nil otherwise, whatever the fill came to.
-func (in *Intake) fillInPlace(ctx context.Context, msg *natsgo.Msg, project, subject string) error {
+// tries every database step, telling NATS meanwhile that msg is still in hand. pastCap is how many
+// messages past stateMaxWaiting called for the fill (queueFill), 0 for a fill they did not queue,
+// which the fill logs. It answers what the last fill came to, and ctx's error where the handling
+// ended first.
+func (in *Intake) fillInPlace(ctx context.Context, msg *natsgo.Msg, project, subject string, pastCap int) (fillResult, error) {
+	result := fillUnavailable
 	if _, done := in.untilDone(ctx, msg, project, func(ctx context.Context) (outcome, error) {
-		_, err := in.fill(ctx, msg, project, subject)
+		var err error
+		result, err = in.fill(ctx, msg, project, subject, pastCap)
 		return outcomeDone, err
 	}); !done {
-		return ctx.Err()
+		return fillUnavailable, ctx.Err()
 	}
-	return nil
+	return result, nil
 }
 
 // streamFloor is the notification stream's last sequence on the state lanes (stateSubject), read

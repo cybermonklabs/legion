@@ -96,10 +96,13 @@ type messageAttempt struct {
 	pending  *wholeRead
 	readMade bool
 	readGood bool
-	// filled is whether the attempt has had its project's cursor filled from the stream (fillFirst),
-	// set before the fill runs: the message is judged again on the cursor the fill left, and its
-	// delivery fills no more, so a message past a gap the stream does not hold goes to the read rule
-	// as before.
+	// filled is whether the attempt makes no fill of its project's cursor from the stream before it
+	// goes to the read rule (fillFirst): set before the fill runs, so a fill whose database step
+	// the database refuses for good is not made again, and left set after a fill that stopped at a
+	// gap the stream does not hold or could not read the stream, so the message goes to the read
+	// rule as before. A fill that took every message the stream holds clears it: a message stored
+	// after that fill's end that owes the gap read again is then taken by the next fill, never
+	// recorded inside a snapshot.
 	filled bool
 	// cursor is the project's cursor as the last batch read it (applyBatch, judgeCrowded), and
 	// reason the whole read that batch found the message calls for (judge, judgeCrowded), or the
@@ -190,13 +193,17 @@ func (in *Intake) applyMessage(ctx context.Context, attempt *messageAttempt) (ou
 // fillFirst fills the cursor of the attempt's project from the state messages the stream holds on
 // the lane its message came on (Intake.fill), its database steps tried again in place, and
 // answers outcomeAgain, so the attempt is judged again on the cursor the fill left. It marks the
-// attempt filled before the fill runs, so the attempt makes no second fill, whatever the first
-// came to.
+// attempt filled before the fill runs, and after it leaves the mark only where the fill did not
+// take every message the stream holds (messageAttempt.filled): a fill that stopped at a gap or
+// could not read the stream is not made again in the attempt, and a fill made again where a later
+// message owes the gap read once more takes at least that message.
 func (in *Intake) fillFirst(ctx context.Context, attempt *messageAttempt) (outcome, error) {
 	attempt.filled = true
-	if err := in.fillInPlace(ctx, attempt.msg, attempt.message.Project, attempt.msg.Subject); err != nil {
+	result, err := in.fillInPlace(ctx, attempt.msg, attempt.message.Project, attempt.msg.Subject, 0)
+	if err != nil {
 		return outcomeDone, err
 	}
+	attempt.filled = result != fillFilled
 	return outcomeAgain, nil
 }
 

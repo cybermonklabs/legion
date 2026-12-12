@@ -164,7 +164,7 @@ const (
 	// waiting, and that joined the whole read it owes (judgeCrowded): the fill it queued takes its
 	// events from the stream in their order (Intake.fill), and the read holds them only where the
 	// stream does not.
-	crowdedLine = "legion intake: a state message is dropped while its project's runner has the most messages waiting and a whole read is owed"
+	crowdedLine = "legion intake: a state message past its project's waiting cap is acknowledged beside the runner, and the fill takes it from the stream"
 	// earlierBuildLine is a starting point not taken while a Dispatch process of an earlier build
 	// is in the fleet, and a message of such a project, which is dropped.
 	earlierBuildLine = "legion intake: a Dispatch process of an earlier build is in the fleet, so no starting point is taken"
@@ -519,15 +519,17 @@ func (in *Intake) takenOver() {
 // timer recurs.
 //
 // A take-over's call for the read of a typed address that joins a message's hold records the
-// address read owed (owe, no holder of its own): a fill that takes every message the stream holds
+// address read owed (oweAgain, no holder of its own): a fill that takes every message the stream holds
 // can take the gap read the holder held out of what is owed, and the holder's redelivery then makes
 // the address read rather than no read at all.
 //
 // A read that a gap is among the reasons of, a gap read a stop left owed, say, has the cursor
-// filled from the stream first, once in the call (Intake.fill), on the lane the cursor's messages
-// came on (cursor.streamSubject), or on every state lane where it names none, and the read rule
-// then decides again on the cursor the fill left: where the stream holds every message past the
-// cursor the gap is no longer owed, and the read is made only for the reasons left, if any.
+// filled from the stream first (Intake.fill), on the lane the cursor's messages came on
+// (cursor.streamSubject), or on every state lane where it names none, and the read rule then decides
+// again on the cursor the fill left: where the stream holds every message past the cursor the gap
+// is no longer owed, and the read is made only for the reasons left, if any. A later message that
+// owes the gap read again makes another fill; a fill that stopped at a gap or was unavailable is
+// made only once in the call.
 func (in *Intake) startingPoint(ctx context.Context, project string, wake, address bool) {
 	var pending *wholeRead
 	filled := false
@@ -546,7 +548,7 @@ func (in *Intake) startingPoint(ctx context.Context, project string, wake, addre
 		answer := current.readFor(reason, in.clock.Now(), 0, false, nil)
 		if !answer.read {
 			if answer.owe == ReadReasonAddress && current.readHolder != nil {
-				if err := owe(ctx, in.pool, project, readAnswer{owe: answer.owe}, 0); err != nil {
+				if err := oweAgain(ctx, in.pool, project, source.Identity(), []string{answer.owe}); err != nil {
 					return outcomeDone, err
 				}
 			}
@@ -568,7 +570,9 @@ func (in *Intake) startingPoint(ctx context.Context, project string, wake, addre
 			if current.streamSubject != nil {
 				subject = *current.streamSubject
 			}
-			return outcomeAgain, in.fillInPlace(ctx, nil, project, subject)
+			result, err := in.fillInPlace(ctx, nil, project, subject, 0)
+			filled = result != fillFilled
+			return outcomeAgain, err
 		}
 		recorded, err := in.readWhole(ctx, read, &pending)
 		if err != nil {
