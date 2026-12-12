@@ -670,13 +670,48 @@ func deletedInvalidMarkUpdate(t *testing.T, state []byte) ([]byte, []crdt.ID) {
 	return update, deleted
 }
 
+// deletedEmbedUpdate is what a Yjs client that keeps deleted content sends a room after it
+// inserts an embed into the first paragraph's text and deletes it in one transaction. It answers
+// the update and the IDs of the embed's items, which the update carries as deleted items rather
+// than as collected content.
+func deletedEmbedUpdate(t *testing.T, state []byte) ([]byte, []crdt.ID) {
+	t.Helper()
+	writer := newDocumentCopy(crdt.WithClientID(843), crdt.WithGC(false))
+	testcleanup.Add(t, writer.Destroy)
+	if err := decodeStoredState(writer, state); err != nil {
+		t.Fatal(err)
+	}
+	roomState := writer.StateVector()
+	text := firstPageText(t, elementOfType(t, writer.GetXmlFragment(fragmentName), "paragraph"))
+	docspeer.Transact(writer, func(tx *crdt.Transaction) {
+		// The check refuses an embed whose value is not a string.
+		text.InsertEmbed(tx, 0, map[string]any{"bad": true}, nil)
+		text.Delete(tx, 0, 1)
+	})
+	update := crdt.EncodeStateAsUpdateV1(writer, roomState)
+	// Collect the embed items under the text as the check's view gives them.
+	items := insertedItemsUnder(t, state, update, func(probe *crdt.Doc) crdt.SharedType {
+		return firstPageText(t, elementOfType(t, probe.GetXmlFragment(fragmentName), "paragraph"))
+	})
+	var deleted []crdt.ID
+	for _, item := range items {
+		if _, ok := item.Content.(*crdt.ContentEmbed); ok {
+			deleted = append(deleted, item.ID)
+		}
+	}
+	if len(deleted) == 0 {
+		t.Fatal("the fixture inserts no embed under the text")
+	}
+	return update, deleted
+}
+
 // The check reads no deletion state for a raw content child, a content wrapper set as an
-// attribute, or an uncollected item that holds no type under a text, such as an invalid mark's
-// format item or an embed, since a text is not a *crdt.YXmlElement (arrivesDeleted). It still
-// judges those items and refuses invalid ones: no Yjs XML type writes the first two, and the
-// editor writes no embed or invalid mark. Each row pins the refusal for an item inserted and
-// deleted in one update. An ApplyView method that reported an inserted item's deletion would
-// let each row apply.
+// attribute, or an uncollected item that holds no type under a text, since a text is not a
+// *crdt.YXmlElement (arrivesDeleted). It still judges those items and refuses invalid ones: no Yjs
+// XML type writes the first two, and the editor writes no embed or invalid mark. Each row pins the
+// refusal of one item of these three kinds, inserted and deleted in one update; the third kind by
+// an invalid mark's format item and by an embed. An ApplyView method that reported an inserted
+// item's deletion would let each row apply.
 func TestAPageUpdateStillJudgesDeletedItemsWithoutDeletionState(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -698,6 +733,7 @@ func TestAPageUpdateStillJudgesDeletedItemsWithoutDeletionState(t *testing.T) {
 			},
 		},
 		{name: "deleted invalid mark on text is still refused without deletion state", fixture: deletedInvalidMarkUpdate},
+		{name: "deleted embed in a text is still refused without deletion state", fixture: deletedEmbedUpdate},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			s, room, page, _, logs := pageCheckRoom(t, "")
