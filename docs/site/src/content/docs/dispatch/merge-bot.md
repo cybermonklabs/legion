@@ -222,6 +222,10 @@ failure.
 Beside a setup failure, any other job conclusion except empty, `success`, `neutral`, `skipped`
 or `cancelled` is a test failure unless that job is setup-only. In particular, setup plus
 `timed_out` work does not rerun as a setup-only failure.
+A `cancelled` job becomes `timed_out` only when an annotation matches GitHub's full
+`The job running on runner ... has exceeded the maximum execution time of N minutes.`
+message and the job's recorded completion minus start is at least N minutes.
+Other messages, shorter or unknown durations, and unreadable annotations keep `cancelled`.
 
 The staging reader checks each cancelled job's own check-run annotations. GitHub's
 maximum-execution-time annotation changes that job to `timed_out`, which prevents outside-cancel

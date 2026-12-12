@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/clock"
@@ -79,14 +80,40 @@ func (r Reads) listAttemptJobs(ctx context.Context, owner, repo string, run int6
 				"repo", owner+"/"+repo, "run", run, "job", job.Name, "check_run", job.CheckRunID, "error", err)
 			continue
 		}
+		if job.StartedAt == nil || job.CompletedAt == nil || job.StartedAt.IsZero() || job.CompletedAt.IsZero() {
+			continue
+		}
+		elapsed := job.CompletedAt.Sub(*job.StartedAt)
 		if slices.ContainsFunc(messages, func(message string) bool {
-			return strings.Contains(strings.ToLower(message), "exceeded the maximum execution time")
+			return jobTimeoutMessage(message, elapsed)
 		}) {
 			timeout := "timed_out"
 			jobs[i].Conclusion = &timeout
 		}
 	}
 	return jobs, nil
+}
+
+// jobTimeoutMessage requires GitHub's complete timeout message and an elapsed
+// job duration that reached its stated limit, not a warning that quotes a phrase.
+func jobTimeoutMessage(message string, elapsed time.Duration) bool {
+	if elapsed < time.Minute {
+		return false
+	}
+	remainder, ok := strings.CutPrefix(message, "The job running on runner ")
+	if !ok {
+		return false
+	}
+	runner, limit, ok := strings.Cut(remainder, " has exceeded the maximum execution time of ")
+	if !ok || runner == "" || strings.ContainsAny(runner, "\r\n") {
+		return false
+	}
+	minutesText, ok := strings.CutSuffix(limit, " minutes.")
+	if !ok || minutesText == "" || minutesText[0] < '1' || minutesText[0] > '9' {
+		return false
+	}
+	minutes, err := strconv.ParseUint(minutesText, 10, 64)
+	return err == nil && minutes <= uint64(elapsed/time.Minute)
 }
 
 // PullRequest reads pull request number of repo (delivery.FetchPullRequestEnd): its head now, and
