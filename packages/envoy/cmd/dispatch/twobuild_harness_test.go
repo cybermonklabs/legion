@@ -306,7 +306,7 @@ func laneBoots(t *testing.T, url string) func(binary string) *dispatchProcess {
 	page := lanePage(t)
 	return func(binary string) *dispatchProcess {
 		t.Helper()
-		p := startDispatchProcessWith(t, url, dispatchOptions{NATSURL: nats, SigningKey: multiprocessSigningKey, Binary: binary, WebDist: page})
+		p := startDispatchProcessWith(t, url, dispatchOptions{NATSURL: nats, SkipProvision: true, SigningKey: multiprocessSigningKey, Binary: binary, WebDist: page})
 		p.waitHealthy(t)
 		return p
 	}
@@ -352,7 +352,7 @@ func requireEarlierBuildFirst(t *testing.T, b *twoBuilds) {
 
 // options is what both builds' processes start with: the pair's NATS, the one signing key, and env.
 func (b *twoBuilds) options(env map[string]string) dispatchOptions {
-	return dispatchOptions{NATSURL: b.nats, SigningKey: multiprocessSigningKey, Env: env}
+	return dispatchOptions{NATSURL: b.nats, SkipProvision: true, SigningKey: multiprocessSigningKey, Env: env}
 }
 
 // startPrevious starts a process of the previous build, its own web app served, and returns once it
@@ -502,7 +502,7 @@ func previousBuildOwnerLockProtocol(t *testing.T, build previousBuild) int {
 	database := laneDatabaseAfter(t, build, cmdtest.Build(t, "envoy-dispatch"))
 	_, nats := multiprocessNATS(t)
 	probe := startDispatchProcessWith(t, databaseURLOf(t, database),
-		dispatchOptions{NATSURL: nats, SigningKey: multiprocessSigningKey, Binary: build.path("envoy-dispatch")})
+		dispatchOptions{NATSURL: nats, SkipProvision: true, SigningKey: multiprocessSigningKey, Binary: build.path("envoy-dispatch")})
 	protocol := registeredOwnerLockProtocol(t, database, probe, name, 60*time.Second)
 	if err := probe.Cmd.Process.Kill(); err != nil {
 		t.Fatalf("kill the %s: %v", name, err)

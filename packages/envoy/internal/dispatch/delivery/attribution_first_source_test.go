@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -20,7 +21,7 @@ import (
 // (attribution.go): of that source's issues it takes the first that resolves to the pull
 // request's repository, and where there is none it credits nobody rather than an issue a later
 // source names. A key that names no issue names nothing, so the walk goes on past it, and the
-// commit messages are read only where no earlier source names an issue.
+// commit messages are read wherever their trailers can outrank the sources already read.
 //
 // The pull requests here are in acme/gadgets: GDGT-<n> resolves there (seedGadgetsIssue) and
 // HEAD-<n> to acme/widgets (seedHeadIssue).
@@ -295,6 +296,21 @@ func wantAttributedEachWay(t *testing.T, ctx context.Context, pool *store.Pool, 
 		t.Errorf("the refresh read #%d's commits %d times, want reads %v: they are read only where no source above them names an issue",
 			tc.number, picks.commitReads, tc.readsCommits)
 	}
+	pull := PullRequestKey{Repo: "acme/gadgets", Number: tc.number}
+	resolved, err := unrenamed().ResolvedCandidates(ctx, pool, []PullRequestKey{pull})
+	if err != nil {
+		t.Fatalf("resolve bulk candidates: %v", err)
+	}
+	resolvedIssue := ""
+	for _, candidate := range resolved[pull] {
+		if !candidate.TooDeep && (candidate.OwnedHere || candidate.Owned == "" && candidate.Project == "GDGT") {
+			resolvedIssue = candidate.Key
+			break
+		}
+	}
+	if resolvedIssue != tc.want {
+		t.Errorf("bulk resolved candidates credit %q, want %q", resolvedIssue, tc.want)
+	}
 	for _, issue := range []string{issues.own, issues.bystander} {
 		if holds, credited := headSetHolds(t, ctx, pool, issue, tc.number), issue == tc.want; holds != credited {
 			t.Errorf("%s's head set holds #%d: %v, want %v, since #%d is credited to %q", issue, tc.number, holds, credited, tc.number, tc.want)
@@ -305,13 +321,9 @@ func wantAttributedEachWay(t *testing.T, ctx context.Context, pool *store.Pool, 
 // TestAttributionStopsAtTheFirstSourceThatNamesAnIssue: each case the rule makes, through each of
 // the three places the pick is made.
 //
-// The rows from 401 hold the rule's second half: a `Dispatch:` trailer line is the pull request's
-// own statement of its issue, so within one source it outranks a key the same source only
-// mentions. Stopping at the first source that names an issue left the mention free to win inside
-// that source: a body whose trailer names an issue of another repository and whose prose names an
-// issue of this one was credited to the issue the prose names, which is row 302's failure inside
-// one source, and the commit messages did the same with a merge commit's prose above the last
-// commit's trailer.
+// Trailer rows hold that a Dispatch trailer is the pull request's own statement of its issue.
+// Body trailers outrank commit trailers, and both outrank prose mentions, including quoted
+// evidence in the body. A trailer of another repository stops the walk with nobody credited.
 func TestAttributionStopsAtTheFirstSourceThatNamesAnIssue(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -365,7 +377,7 @@ func TestAttributionStopsAtTheFirstSourceThatNamesAnIssue(t *testing.T) {
 				title: own + ": the work", branch: "legion/head-9999",
 				commits: []string{"Keep the " + bystander + " rows"},
 			},
-			want: own, from: sourceTitleBody,
+			want: own, from: sourceTitleBody, readsCommits: true,
 		},
 		{
 			name:   "one source names an issue of another repository and then one of this repository, which wins",
@@ -374,7 +386,7 @@ func TestAttributionStopsAtTheFirstSourceThatNamesAnIssue(t *testing.T) {
 				title: other + ": the other repository's issue, and " + own + " (this one)", branch: "topic",
 				commits: []string{"Keep the " + bystander + " rows"},
 			},
-			want: own, from: sourceTitleBody,
+			want: own, from: sourceTitleBody, readsCommits: true,
 		},
 		{
 			name:   "no source names an issue",
@@ -425,6 +437,24 @@ func TestAttributionStopsAtTheFirstSourceThatNamesAnIssue(t *testing.T) {
 			number: 402,
 			pull:   firstSourcePull{title: "Follow " + bystander, body: "Dispatch: " + own, branch: "topic"},
 			want:   own, from: sourceTitleBody,
+		},
+		{
+			name:   "body mentions and quoted evidence cannot outrank another repository's commit trailers",
+			number: 409,
+			pull: firstSourcePull{
+				title: "feat: the work", body: "Works on " + own + ".\n\n> Evidence from " + bystander, branch: "topic",
+				commits: []string{"Do the work\n\nDispatch: " + other, "Keep the rows\n\nDispatch: " + other},
+			},
+			want: "", from: sourceNone, readsCommits: true,
+		},
+		{
+			name:   "a commit trailer names the own issue above a body mention of a bystander",
+			number: 410,
+			pull: firstSourcePull{
+				title: "feat: the work", body: "Follows " + bystander, branch: "topic",
+				commits: []string{"Do the work\n\nDispatch: " + own},
+			},
+			want: own, from: sourceCommitMessage, readsCommits: true,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -571,7 +601,8 @@ func TestTheReconcileTakesAStoredPullRequestFromAnIssueOnlyItsMergeCommitMention
 			if err := UpsertPullRequestHead(ctx, pool, broker, PullRequestHead{
 				Repo: "acme/gadgets", Number: number, HeadSHA: firstSourceHead(number), HeadRef: pull.branch, BaseRef: "main",
 				State: state, IssueKey: &issues.bystander, AttributionSource: string(sourceCommitMessage), AttributionComplete: true,
-				Title: pull.title, URL: firstSourceURL(number), CheckedAt: &read,
+				AttributionReason: issues.bystander + " mentioned in commit 1 of 1",
+				Title:             pull.title, URL: firstSourceURL(number), CheckedAt: &read,
 			}); err != nil {
 				t.Fatalf("store the row rule 8 left: %v", err)
 			}
@@ -594,5 +625,287 @@ func TestTheReconcileTakesAStoredPullRequestFromAnIssueOnlyItsMergeCommitMention
 				t.Fatalf("%s carries %+v, want the event that credited it and one that leaves it credited to nobody", issues.bystander, left)
 			}
 		})
+	}
+}
+
+// TestAReadThroughTakesCommitTrailersAboveBodyMentions holds the results read-through and live
+// envelope write to the same trailer rank as the complete refresh and stored-row resolution.
+func TestAReadThroughTakesCommitTrailersAboveBodyMentions(t *testing.T) {
+	t.Parallel()
+	for _, foreign := range []bool{false, true} {
+		t.Run(strconv.FormatBool(foreign), func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			issues := seedFirstSourceIssues(t, ctx, pool)
+			key, want := issues.own, issues.own
+			if foreign {
+				key, want = issues.other, ""
+			}
+			const number = 1910
+			pull := firstSourcePull{
+				title: "feat: the work", body: "Follows " + issues.bystander, branch: "topic",
+				commits: []string{"Do the work\n\nDispatch: " + key},
+			}
+			fake := newFakeGitHub(t)
+			reads := serveFirstSourcePull(t, fake, number, &pull)
+			fake.handle("GET /repos/acme/gadgets/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) {
+				mustEncode(t, w, []any{firstSourcePullJSON(number, pull)})
+			})
+			client := fake.newTestClient()
+			if _, _, err := unrenamed().ReadThroughCommitPulls(ctx, pool, client, nil, "acme/gadgets", firstSourceHead(number), time.Now()); err != nil {
+				t.Fatalf("read through the commit: %v", err)
+			}
+			if got := readHead(t, ctx, pool, "acme/gadgets", number); creditedTo(got.IssueKey) != want {
+				t.Errorf("read-through credits %q, want %q", creditedTo(got.IssueKey), want)
+			}
+			intake := newIntake(tuningFor(t), nil, pool, deliveryTestLeases(t, pool), client, events.NewBroker(), nil, unrenamed())
+			if _, err := intake.recordPullRequestHead(ctx, firstSourceEnvelope(t, number, "opened", pull), number); err != nil {
+				t.Fatalf("write the live head: %v", err)
+			}
+			if got := readHead(t, ctx, pool, "acme/gadgets", number); creditedTo(got.IssueKey) != want {
+				t.Errorf("live head credits %q, want %q", creditedTo(got.IssueKey), want)
+			}
+			if got := reads.Load(); got != 2 {
+				t.Errorf("commit reads = %d, want one for each path", got)
+			}
+		})
+	}
+}
+
+// TestACommitReadFailureDoesNotCreditAProvisionalMention keeps an unread commit trailer from
+// being replaced by a weaker title mention, even on the first insert of a head.
+func TestACommitReadFailureDoesNotCreditAProvisionalMention(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issues := seedFirstSourceIssues(t, ctx, pool)
+	const number = 1911
+	pull := firstSourcePull{title: issues.own + ": the work", branch: "topic"}
+	fake := newFakeGitHub(t)
+	reads := serveFirstSourcePullWith(t, fake, number, &pull, func(w http.ResponseWriter) bool {
+		w.WriteHeader(http.StatusInternalServerError)
+		return true
+	})
+	intake := newIntake(tuningFor(t), nil, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), nil, unrenamed())
+	if _, err := intake.recordPullRequestHead(ctx, firstSourceEnvelope(t, number, "opened", pull), number); err != nil {
+		t.Fatalf("write the incomplete head: %v", err)
+	}
+	got := readHead(t, ctx, pool, "acme/gadgets", number)
+	if got.IssueKey != nil || got.CheckedAt != nil || got.AttributionSource != string(sourceNone) || reads.Load() != 1 {
+		t.Errorf("head = %+v after %d commit reads, want nobody credited and the head unread", got, reads.Load())
+	}
+	if found := attributionEvents(t, ctx, pool, issues.own); len(found) != 0 {
+		t.Errorf("an incomplete read recorded %d attribution events, want none", len(found))
+	}
+}
+
+// TestARefreshWhoseCommitReadIsRefusedIsNotReadAgainAtEveryPass keeps the head stamped and the
+// merge window's retry delayed after a commit list GitHub refuses for good, here a page that does
+// not decode (commitReadRefusedForGood), unless a link overtakes the read.
+func TestARefreshWhoseCommitReadIsRefusedIsNotReadAgainAtEveryPass(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name           string
+		number         int
+		linkDuringRead bool
+		wantChecked    bool
+	}{
+		{name: "nothing else changes", number: 5821, wantChecked: true},
+		{name: "overtaken by a link", number: 5822, linkDuringRead: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			issues := seedFirstSourceIssues(t, ctx, pool)
+			pull := firstSourcePull{title: issues.own + ": the work", branch: "topic"}
+			fake := newFakeGitHub(t)
+			reads := serveFirstSourcePullWith(t, fake, tc.number, &pull, func(w http.ResponseWriter) bool {
+				if tc.linkDuringRead {
+					if _, err := pool.Exec(ctx, `
+						insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'github')
+					`, issues.own, firstSourceURL(tc.number)); err != nil {
+						t.Errorf("link %s to pull request #%d: %v", issues.own, tc.number, err)
+					}
+				}
+				fmt.Fprint(w, "{")
+				return true
+			})
+			attributor := NewAttributor(refs.Renames{}).WithMergeWindow([]string{"acme/gadgets"})
+			if err := attributor.RefreshPullRequestHead(ctx, pool, fake.newTestClient(), events.NewBroker(), "acme/gadgets", tc.number, time.Now()); err != nil {
+				t.Fatalf("refresh #%d: %v", tc.number, err)
+			}
+			got := readHead(t, ctx, pool, "acme/gadgets", tc.number)
+			if creditedTo(got.IssueKey) != "" || got.AttributionSource != string(sourceNone) {
+				t.Errorf("head credits %q with source %q, want nobody with source none", creditedTo(got.IssueKey), got.AttributionSource)
+			}
+			if checked := got.CheckedAt != nil; checked != tc.wantChecked {
+				t.Errorf("head is checked = %t, want %t", checked, tc.wantChecked)
+			}
+			if got := reads.Load(); got != 1 {
+				t.Errorf("commit reads = %d, want 1", got)
+			}
+			if tc.wantChecked {
+				var dueInFuture bool
+				if err := pool.QueryRow(ctx, `
+					select due_at > clock_timestamp() from pull_request_link_reads
+					where repo = 'acme/gadgets' and number = $1
+				`, tc.number).Scan(&dueInFuture); err != nil {
+					t.Fatalf("read the link read's due time for #%d: %v", tc.number, err)
+				}
+				if !dueInFuture {
+					t.Error("the merge window's link read is due immediately, want a future retry")
+				}
+			}
+		})
+	}
+}
+
+// TestARefreshWhoseCommitReadGitHubFailsToAnswerIsReadAgainOnALaterPass: a row the rule before
+// AttributionRuleVersion credited to the issue its title mentions, whose commit carries a
+// Dispatch trailer of another issue of the same repository, is one the rule arm of
+// ListStalePullRequestHeads offers. A refresh whose read of the commits GitHub fails to answer,
+// with a 503 or with a connection closed before any answer (a transport failure that is no
+// timeout, which readGitHubPage does not ask again for), leaves the row incomplete and unread: it
+// keeps its issue and its older rule, and the next pass offers it again. Stamped under the
+// current rule instead, the row would keep the title's issue for good. The refresh after GitHub
+// answers credits the trailer's issue, stamps the current rule and records the move on both
+// issues.
+func TestARefreshWhoseCommitReadGitHubFailsToAnswerIsReadAgainOnALaterPass(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		number int
+		// fail answers a read of the commits as GitHub fails to answer it.
+		fail func(t *testing.T, w http.ResponseWriter)
+	}{
+		{name: "a 503", number: 5823, fail: func(_ *testing.T, w http.ResponseWriter) {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}},
+		{name: "a connection closed with no answer", number: 5824, fail: closeWithNoAnswer},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			issues := seedFirstSourceIssues(t, ctx, pool)
+			number := tc.number
+			pull := firstSourcePull{
+				title: issues.bystander + ": the work", branch: "topic",
+				commits: []string{"Do the work\n\nDispatch: " + issues.own},
+			}
+			fake := newFakeGitHub(t)
+			// GitHub fails every read of the commits until the test turns failing off, after the
+			// first refresh. Go's transport sends a GET again on another connection when a reused
+			// one closes before any byte of its answer, so that refresh may ask more than once.
+			var failing atomic.Bool
+			failing.Store(true)
+			reads := serveFirstSourcePullWith(t, fake, number, &pull, func(w http.ResponseWriter) bool {
+				if !failing.Load() {
+					return false
+				}
+				tc.fail(t, w)
+				return true
+			})
+			client := fake.newTestClient()
+			broker := events.NewBroker()
+
+			// The row as the rule before this one left it: credited to the title's issue, read an hour ago.
+			read := time.Now().Add(-time.Hour)
+			if err := UpsertPullRequestHead(ctx, pool, broker, PullRequestHead{
+				Repo: "acme/gadgets", Number: number, HeadSHA: firstSourceHead(number), HeadRef: pull.branch, BaseRef: "main",
+				State: "open", IssueKey: &issues.bystander, AttributionSource: string(sourceTitleBody), AttributionComplete: true,
+				AttributionReason: issues.bystander + " mentioned in the title",
+				Title:             pull.title, URL: firstSourceURL(number), CheckedAt: &read,
+			}); err != nil {
+				t.Fatalf("store the row the rule before this one left: %v", err)
+			}
+			if _, err := pool.Exec(ctx, `update pull_request_heads set attribution_rule = $2 where repo = 'acme/gadgets' and number = $1`,
+				number, AttributionRuleVersion-1); err != nil {
+				t.Fatalf("stamp the row with rule %d: %v", AttributionRuleVersion-1, err)
+			}
+			before := readHead(t, ctx, pool, "acme/gadgets", number)
+			offered := func() bool {
+				t.Helper()
+				stale, err := ListStalePullRequestHeads(ctx, pool, PullRequestHeadBatch)
+				if err != nil {
+					t.Fatalf("list the stale heads: %v", err)
+				}
+				for _, head := range stale {
+					if head.Repo == "acme/gadgets" && head.Number == number {
+						return true
+					}
+				}
+				return false
+			}
+			if before.CheckedAt == nil || before.attributionRule != AttributionRuleVersion-1 {
+				t.Fatalf("the stored #%d is read at %v under rule %d, want it read under rule %d", number, before.CheckedAt, before.attributionRule, AttributionRuleVersion-1)
+			}
+			if !offered() {
+				t.Fatalf("#%d under rule %d is not offered before any refresh, want it offered by the rule arm", number, AttributionRuleVersion-1)
+			}
+
+			if err := unrenamed().RefreshPullRequestHead(ctx, pool, client, broker, "acme/gadgets", number, time.Now()); err != nil {
+				t.Fatalf("the refresh whose commit read GitHub failed to answer with %s: %v", tc.name, err)
+			}
+			if got := reads.Load(); got < 1 {
+				t.Errorf("commit reads after the first refresh = %d, want at least 1", got)
+			}
+			after := readHead(t, ctx, pool, "acme/gadgets", number)
+			if creditedTo(after.IssueKey) != issues.bystander || after.AttributionSource != string(sourceTitleBody) ||
+				after.CheckedAt != nil || after.attributionRule != AttributionRuleVersion-1 {
+				t.Fatalf("after the refresh GitHub failed to answer #%d is credited to %q from %q, read at %v under rule %d; want %s from %q, unread, under rule %d",
+					number, creditedTo(after.IssueKey), after.AttributionSource, after.CheckedAt, after.attributionRule,
+					issues.bystander, sourceTitleBody, AttributionRuleVersion-1)
+			}
+			if !offered() {
+				t.Errorf("#%d is not offered after the refresh GitHub failed to answer, want the next pass to read it again", number)
+			}
+			if found := attributionEvents(t, ctx, pool, issues.own); len(found) != 0 {
+				t.Errorf("the refresh GitHub failed to answer recorded %d attribution events on %s, want none", len(found), issues.own)
+			}
+
+			failing.Store(false)
+			if err := unrenamed().RefreshPullRequestHead(ctx, pool, client, broker, "acme/gadgets", number, time.Now()); err != nil {
+				t.Fatalf("the refresh after GitHub answers: %v", err)
+			}
+			head := readHead(t, ctx, pool, "acme/gadgets", number)
+			if creditedTo(head.IssueKey) != issues.own || head.AttributionSource != string(sourceCommitMessage) || head.attributionRule != AttributionRuleVersion {
+				t.Fatalf("after the refresh GitHub answered #%d is credited to %q from %q under rule %d, want %s from %q under rule %d",
+					number, creditedTo(head.IssueKey), head.AttributionSource, head.attributionRule, issues.own, sourceCommitMessage, AttributionRuleVersion)
+			}
+			if offered() {
+				t.Errorf("#%d is still offered after the refresh GitHub answered, want its offer ended", number)
+			}
+			left := attributionEvents(t, ctx, pool, issues.bystander)
+			reached := attributionEvents(t, ctx, pool, issues.own)
+			if len(left) == 0 || len(reached) != 1 {
+				t.Fatalf("%s carries %d attribution events and %s %d, want the move on both", issues.bystander, len(left), issues.own, len(reached))
+			}
+			for _, event := range []attributionEvent{left[len(left)-1], reached[0]} {
+				if event.Payload.From == nil || *event.Payload.From != issues.bystander || event.Payload.To == nil || *event.Payload.To != issues.own ||
+					event.Payload.Reason == "" {
+					t.Errorf("the move's event = %+v, want it from %s to %s with a reason", event.Payload, issues.bystander, issues.own)
+				}
+			}
+		})
+	}
+}
+
+// closeWithNoAnswer closes the connection a request came on before any byte of an answer, so the
+// client's read fails as on a reset or dropped connection: a failure with no status and no
+// timeout. The fake serves HTTP/1.1 (httptest.NewServer), whose ResponseWriter hands over its
+// connection (http.Hijacker).
+func closeWithNoAnswer(t *testing.T, w http.ResponseWriter) {
+	t.Helper()
+	hijacker, ok := w.(http.Hijacker)
+	if !ok {
+		t.Errorf("the fake GitHub's response writer %T cannot hand over its connection", w)
+		return
+	}
+	conn, _, err := hijacker.Hijack()
+	if err != nil {
+		t.Errorf("take over the connection of a read of the commits: %v", err)
+		return
+	}
+	if err := conn.Close(); err != nil {
+		t.Errorf("close the connection of a read of the commits: %v", err)
 	}
 }

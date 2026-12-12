@@ -11,6 +11,7 @@ import {
 import { inlineWarningText } from "../web/src/theme/classes";
 import { baseUrl, createIssue, createProject, e2eAgentToken, getIssue, userHeaders } from "./api";
 import { type CliRun, runDispatch } from "./dispatch-cli";
+import { answerTo, keyedWrite } from "./keyed-writes";
 import { expect, type Locator, type Page, test } from "./test";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
@@ -217,6 +218,84 @@ test("read-only tokens made in Settings list their scopes, read whoami, and are 
     expect(comment.status, `POST /api/v1/issues/${issue.key}/comments with ${label}`).toBe(403);
     expect(await comment.json()).toMatchObject({ code: DISPATCH_READ_ONLY_TOKEN });
   }
+});
+
+// This row carries no `@pr` tag: the pull-request lane's real-stack share is at its cap
+// (`realStackBudget`, e2e/__tests__/pull-request-lane.test.ts), so the full lane runs it.
+test("Settings mints Create issues and saves its removal and addition on a token", async ({
+  page,
+}) => {
+  const label = "Issue filer";
+  const path = "/api/v1/me/agent-tokens";
+  const withCreation = ["person", "approve", "issue-create"];
+  const withoutCreation = ["person", "approve"];
+  /** The one token Dispatch lists for alice, read through her signed-in session after a save:
+   *  it is labelled `label` and holds `scopes`. Answers its id. */
+  const savedScopes = async (scopes: readonly string[]): Promise<string> => {
+    const listed = await page.request.get(path);
+    expect(listed.status(), "GET /api/v1/me/agent-tokens after saving").toBe(200);
+    const tokens = (await listed.json()) as AgentToken[];
+    expect(tokens.length, "the saved token list holds one token").toBe(1);
+    const [saved] = tokens;
+    if (saved === undefined) throw new Error("the saved token is missing from the list");
+    expect(saved.name, "the saved token's label").toBe(label);
+    expect(saved.scopes, "the token list's saved scopes").toEqual([...scopes]);
+    return saved.id;
+  };
+
+  await page.goto("/settings");
+  await expect(page.getByText("No agent tokens yet.")).toBeVisible();
+  const newToken = await openNewToken(page);
+  const newChoice = page.getByRole("checkbox", {
+    exact: true,
+    name: "Create issues (new token)",
+  });
+  await expect(newChoice, 'the New token dialog has a "Create issues (new token)" box').toBeVisible();
+  await expect(newChoice).not.toBeChecked();
+  await newChoice.click();
+  await expect(newChoice).toBeChecked();
+  await newToken.getByLabel("Label", { exact: true }).fill(label);
+  const minting = answerTo(page, "POST", path);
+  await newToken.getByRole("button", { name: "Create token" }).click();
+  const minted = await minting;
+  expect(minted.status(), "POST /api/v1/me/agent-tokens").toBe(201);
+  expect(keyedWrite(minted.request()).input).toEqual({
+    expires_at: expect.any(String),
+    name: label,
+    scopes: withCreation,
+  });
+  const id = await savedScopes(withCreation);
+  await expect(newToken).toHaveCount(0);
+  await openNewToken(page);
+  await expect(newChoice).not.toBeChecked();
+  await newToken.getByRole("button", { name: "Cancel" }).click();
+
+  const choice = page.getByRole("checkbox", {
+    exact: true,
+    name: `Create issues (${label})`,
+  });
+  const edit = page.getByRole("dialog", { name: `Edit ${label}` });
+  await page.getByRole("button", { exact: true, name: `Edit ${label}` }).click();
+  await expect(choice).toBeChecked();
+  for (const [checked, scopes] of [
+    [false, withoutCreation],
+    [true, withCreation],
+  ] as const) {
+    const saving = answerTo(page, "PATCH", `${path}/${id}`);
+    await choice.click();
+    await edit.getByRole("button", { name: "Save" }).click();
+    const saved = await saving;
+    expect(saved.status(), "PATCH the token's scopes").toBe(200);
+    expect(keyedWrite(saved.request()).input).toEqual({ scopes });
+    expect(await savedScopes(scopes), "the scope change keeps the same token").toBe(id);
+    await expect(edit).toHaveCount(0);
+    await page.getByRole("button", { exact: true, name: `Edit ${label}` }).click();
+    await expect(choice).toBeChecked({ checked });
+  }
+  await edit.getByRole("button", { name: "Cancel" }).click();
+  await page.reload();
+  await page.getByRole("button", { exact: true, name: `Edit ${label}` }).click();
+  await expect(choice).toBeChecked();
 });
 
 /** The `--priority` row of a command's help: the flag's own line and the lines of its

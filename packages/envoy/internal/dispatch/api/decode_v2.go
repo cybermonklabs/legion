@@ -1020,7 +1020,7 @@ func (d *v2Decoder) decodeJSONBytes(r *http.Request, decoded *v2Request, data []
 		return err
 	}
 	value := reflect.New(typ)
-	if err := decodeOneJSON(json.NewDecoder(bytes.NewReader(data)), value.Interface(), d.route.BodyLimit.TooLarge); err != nil {
+	if err := decodeOneJSON(json.NewDecoder(bytes.NewReader(data)), value.Interface(), d.route.BodyLimit.TooLarge, func() []byte { return data }); err != nil {
 		return err
 	}
 	if !body.TextChecked {

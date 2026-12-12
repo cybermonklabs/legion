@@ -30,9 +30,8 @@ import { isLive, type TokenActions, TokenList } from "./AgentTokenList";
 import {
   heldScopes,
   MINT_SCOPES,
-  MINT_SCOPES_WITHOUT_P0,
+  offeredScopes,
   WRITING_SCOPES,
-  WRITING_SCOPES_WITHOUT_P0,
   type WritingTokenScope,
 } from "./agent-token-scopes";
 import { settingsSubmitButton } from "./classes";
@@ -112,16 +111,16 @@ export function AgentTokensSection(): ReactNode {
   useRelativeTimeTick();
   const now = Date.now();
   const tokens = useQuery({ queryKey: agentTokensQueryKey, queryFn: () => api.listAgentTokens() });
-  // The scopes Dispatch says the person at this browser holds (`GET /api/v1/whoami`). Set P0 is
-  // drawn, in the New token dialog and in the Edit dialog of each token that writes, only once
-  // they name `p0`: while the read has not answered, where it failed, and where a build before p0
-  // answered it, no box is drawn and the dialog mints as it did before p0. A failed read says
-  // nothing on the page, since the rest of the section does not need it.
+  // New scope boxes appear only after whoami names their scopes. A pending or failed read
+  // leaves them hidden without preventing the existing token controls from working.
   const callerScopes = useQuery({
     queryKey: whoAmIScopesQueryKey,
     queryFn: () => api.whoAmIScopes(),
   });
   const offersP0 = callerScopes.data?.includes("p0") === true;
+  const offersIssueCreate = callerScopes.data?.includes("issue-create") === true;
+  const mintScopes = offeredScopes(MINT_SCOPES, offersP0, offersIssueCreate);
+  const writingScopes = offeredScopes(WRITING_SCOPES, offersP0, offersIssueCreate);
   // The New token dialog shows a refused mint beside the label it was refused over.
   const createToken = useKeyedWrite({
     inline: true,
@@ -392,8 +391,10 @@ export function AgentTokensSection(): ReactNode {
             Whatever you approve, the session writes in Dispatch and works on Envoy as its own
             session within your projects; {ACT_AS_YOU.label} adds acting as you. To let it make work
             P0 too, setting P0 or moving, clearing or filing work under a P0 issue, run it with{" "}
-            <code>--scope person,p0</code> and tick {SET_P0.label} when you approve it. To ask for
-            no scope, run it with <code>--scope none</code>.
+            <code>--scope person,p0</code> and tick {SET_P0.label} when you approve it. For issue
+            creation without acting as you on other routes, run it with{" "}
+            <code>--scope issue-create</code>. To ask for no scope, run it with{" "}
+            <code>--scope none</code>.
           </p>
         </div>
       ) : null}
@@ -452,7 +453,7 @@ export function AgentTokensSection(): ReactNode {
       {newTokenOpen ? (
         <NewTokenDialog
           minting={createToken.isPending}
-          offered={offersP0 ? MINT_SCOPES : MINT_SCOPES_WITHOUT_P0}
+          offered={mintScopes}
           onCancel={() => setNewTokenOpen(false)}
           onLabelChange={createToken.forgetUnanswered}
           onMint={mint}
@@ -464,7 +465,7 @@ export function AgentTokensSection(): ReactNode {
           key={edited.id}
           live={isLive(edited, now)}
           now={now}
-          offered={offersP0 ? WRITING_SCOPES : WRITING_SCOPES_WITHOUT_P0}
+          offered={writingScopes}
           onCancel={() => setEditing(undefined)}
           onSave={(scopes) => setTokenScopes.mutate({ id: edited.id, name: edited.name, scopes })}
           refusal={
