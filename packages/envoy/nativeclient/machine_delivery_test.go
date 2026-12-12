@@ -126,7 +126,7 @@ func TestOnlyTheMarkerOfTheRegistrationInForceActivatesTheContext(t *testing.T) 
 			MailboxStreamID: streamA, TailSeq: 20, TailAt: r.now, AccountedSeq: 20, AccountedAt: r.now, RegistrationSeq: 9,
 		},
 	}})
-	read := one[nativeclient.SendCatchup](t, effects)
+	read := one[nativeclient.SendCatchup](t, r.written(one[nativeclient.WritePosition](t, effects).Write))
 	if read.Request.ReadSeq == nil || *read.Request.ReadSeq != 0 || read.Request.MailboxStreamID != streamA {
 		t.Fatalf("catch-up %+v, want the merged view from read_seq 0", read.Request)
 	}

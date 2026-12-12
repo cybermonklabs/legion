@@ -297,9 +297,11 @@ func (m *Machine) registrationAnswer(c *contextState, now time.Time, ans listene
 // at 0, since its topic set can admit copies below the earlier cursor, with the first watermark
 // its answer returns and, as the activation point, its own registration marker: the one whose
 // Envoy-Source-Seq is the new registration_seq, which fan-out writes after the registration and so
-// above any restore's restored_through. A retry of the same registration keeps them. A context
-// that had a position writes the new registration at once, with the outcome of the
-// context_retired or context_unknown gap that led to it.
+// above any restore's restored_through. The context writes its position from its registration
+// on, so a new registration is written at once with outcome registered: its registration_seq,
+// read_seq 0 and its watermark, and the mailbox_seq and source pair of the context's earlier
+// position, the empty pair before its first handled copy. A retry of the same registration keeps
+// read_seq and writes nothing new.
 func (m *Machine) admit(c *contextState, now time.Time, r *listenerwire.CatchupRegisterResult) {
 	c.registered = true
 	if c.pos.MailboxStreamID == "" {
@@ -313,9 +315,7 @@ func (m *Machine) admit(c *contextState, now time.Time, r *listenerwire.CatchupR
 			c.pos.AccountedSeq, c.pos.AccountedAt = r.AccountedSeq, r.AccountedAt
 		}
 		c.act = activation{}
-		if c.hasRecord() {
-			m.queueWrite(c, native.OutcomeGap)
-		}
+		m.queueWrite(c, native.OutcomeRegistered)
 	}
 	if c.subscribed && c.tail == nil && (c.held == "" || r.MailboxStreamID != c.pos.MailboxStreamID) {
 		purpose := tailConnect

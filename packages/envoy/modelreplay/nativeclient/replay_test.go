@@ -21,7 +21,7 @@ const (
 	seed  = "0x51a7"
 	// Each trace module stops its system once a settled session holds its outcome, within 30
 	// steps (the model's README, "Bounds"), and repeats that state up to the step bound.
-	traces, samples, steps = 4, 300, 60
+	traces, samples, steps = 12, 300, 60
 )
 
 // traceModule matches a trace module's declaration in the model file: each starts from one

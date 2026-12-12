@@ -63,7 +63,7 @@ Each property is a non-temporal invariant with no `stage`, so `simulate` samples
 | `quietFollowAfterTakeoverSeen` | witness | The new owner copied a message that only the quiet follow admits, and s1 holds it. |
 | `mergedViewSeen` | witness | N delivered, through its merged view, a copy only O's mailbox holds and O never handled. |
 | `tracesDecode` | hold, Go | [`TestEachOutcomeTraceDecodes`](../../../packages/envoy/modelreplay/deliverypromise/trace_test.go) generates one ITF trace of each outcome and decodes it through `modelreplay`'s reader. |
-| `clientMachineFollows` | hold, Go | [`TestTheClientMachineFollowsTheDeliveryPromiseModel`](../../../packages/envoy/modelreplay/nativeclient/replay_test.go) replays four traces of each trace module against `nativeclient`'s client state machine and compares, after each step, each context's client record and the session's `fate` with the machine's. |
+| `clientMachineFollows` | hold, Go | [`TestTheClientMachineFollowsTheDeliveryPromiseModel`](../../../packages/envoy/modelreplay/nativeclient/replay_test.go) replays twelve traces of each trace module against `nativeclient`'s client state machine and compares, after each step, each context's client record and the session's `fate` with the machine's. |
 
 ## Assumptions
 

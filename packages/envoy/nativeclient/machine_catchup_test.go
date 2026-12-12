@@ -180,10 +180,11 @@ func TestTheHeartbeatTailCheckRepairsALostLastRepublish(t *testing.T) {
 
 // Rule 8, heartbeat: a tail check that answers retired or unknown reports the context_retired gap
 // (from the retirement record's position) or the context_unknown gap, and registers the context
-// again with the follows the host holds; the new registration starts read_seq at 0, written with
-// the gap's outcome, and the merged read follows. The bug it catches is a client that loses its
-// context's mail in silence after an absence retirement, or that keeps reading under the ended
-// registration's cursor.
+// again with the follows the host holds; the new registration is written at once with outcome
+// registered, read_seq 0 and its own watermark, keeping the earlier position's mailbox_seq and
+// source pair, and the merged read follows. The bugs it catches are a client that loses its
+// context's mail in silence after an absence retirement, one that keeps reading under the ended
+// registration's cursor, and one that forgets the mailbox_seq and source_seq it reached.
 func TestATailAnswerOfRetiredOrUnknownRegistersTheContextAgain(t *testing.T) {
 	t.Parallel()
 	retirement := uint64(77)
@@ -222,8 +223,10 @@ func TestATailAnswerOfRetiredOrUnknownRegistersTheContextAgain(t *testing.T) {
 				},
 			}})
 			w := one[nativeclient.WritePosition](t, effects)
-			if p := w.Position; p.RegistrationSeq != 12 || p.ReadSeq != 0 || p.MailboxSeq != 30 || p.Outcome != native.OutcomeGap {
-				t.Fatalf("position %+v, want registration 12 with read_seq 0 and outcome gap", p)
+			want := *positionAt(r.ctx, 30, 30)
+			want.RegistrationSeq, want.ReadSeq, want.AccountedAt, want.Outcome = 12, 0, r.now, native.OutcomeRegistered
+			if w.Position != want {
+				t.Fatalf("position %+v, want %+v: registration 12 with read_seq 0, its watermark, the mailbox_seq and source pair kept, and outcome registered", w.Position, want)
 			}
 			read := one[nativeclient.SendCatchup](t, r.written(w.Write))
 			if read.Request.ReadSeq == nil || *read.Request.ReadSeq != 0 {
@@ -308,17 +311,20 @@ func TestATransferPendingRegistrationIsRetriedAfterItsInterval(t *testing.T) {
 	}
 }
 
-// Rule 9, registration: a new registration in force sets registration_seq and starts read_seq at
-// 0, and a retry of the same registration, the same registration_seq, keeps read_seq. The bug it
-// catches is a client that keeps an earlier registration's cursor for a registration whose topic
-// set admits copies below it, or one that rereads its whole view on a retry.
+// Rule 9, registration: a new registration in force sets registration_seq, starts read_seq at 0
+// and is written at once with outcome registered; a retry of the same registration, the same
+// registration_seq, keeps read_seq and writes nothing. The bugs it catches are a client that
+// keeps an earlier registration's cursor for a registration whose topic set admits copies below
+// it, one that rereads its whole view on a retry, and one that writes a retry as a new
+// registration.
 func TestANewRegistrationStartsReadSeqAtZeroAndARetryOfTheSameKeepsIt(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
 		registration, readSeq uint64
+		written               bool
 	}{
-		"the same registration": {5, 40},
-		"a new registration":    {6, 0},
+		"the same registration": {5, 40, false},
+		"a new registration":    {6, 0, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -330,12 +336,17 @@ func TestANewRegistrationStartsReadSeqAtZeroAndARetryOfTheSameKeepsIt(t *testing
 			}})
 			reg := one[nativeclient.SendRegistration](t, effects).Request
 			r.host(one[nativeclient.ReportGap](t, effects).Ticket, nativeclient.HostApplied)
-			r.step(nativeclient.RegistrationAnswer{Now: r.now, Context: r.ctx, Answer: listenerwire.CatchupRegisterAnswer{
+			effects = r.step(nativeclient.RegistrationAnswer{Now: r.now, Context: r.ctx, Answer: listenerwire.CatchupRegisterAnswer{
 				RequestID: reg.RequestID,
 				Result: &listenerwire.CatchupRegisterResult{
 					MailboxStreamID: streamA, TailSeq: 40, TailAt: r.now, AccountedSeq: 40, AccountedAt: r.now, RegistrationSeq: tc.registration,
 				},
 			}})
+			if !tc.written {
+				none[nativeclient.WritePosition](t, effects)
+			} else if p := one[nativeclient.WritePosition](t, effects).Position; p.RegistrationSeq != tc.registration || p.ReadSeq != 0 || p.MailboxSeq != 40 || p.Outcome != native.OutcomeRegistered {
+				t.Fatalf("position %+v, want registration %d written with read_seq 0, mailbox_seq 40 and outcome registered", p, tc.registration)
+			}
 			if v := r.view(); v.RegistrationSeq != tc.registration || v.ReadSeq != tc.readSeq || !v.Reading {
 				t.Fatalf("view %+v, want registration %d with read_seq %d and a read", v, tc.registration, tc.readSeq)
 			}
@@ -343,20 +354,30 @@ func TestANewRegistrationStartsReadSeqAtZeroAndARetryOfTheSameKeepsIt(t *testing
 	}
 }
 
-// Rule 9, registration: a registration whose answer names no accounted_at starts with a void
-// watermark, so its first read reports a retention gap before any copy, and the read's end sets
-// the watermark. The bug it catches is a client that hands the host the first copies of a view
-// whose earlier mail may have expired unread, with no gap before them.
+// Rule 9, registration: a context with no position writes its position from its registration
+// on: the registration is written at once with outcome registered, mailbox_seq and read_seq 0, no
+// source (the empty pair) and the void watermark its answer gives, and its read waits for that
+// write. A void watermark makes the first read report a retention gap before any copy, and the
+// read's end sets the watermark. The bugs it catches are a client that holds no position record
+// until its first copy, and one that hands the host the first copies of a view whose earlier mail
+// may have expired unread, with no gap before them.
 func TestARegistrationWithNoWatermarkMakesTheFirstReadReportARetentionGapFirst(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, nil)
 	effects := r.step(nativeclient.Subscribed{Now: r.now, Context: r.ctx})
 	reg := one[nativeclient.SendRegistration](t, effects).Request
 	r.tailOK(one[nativeclient.SendTail](t, effects).Request.RequestID, streamA, 25)
-	read := one[nativeclient.SendCatchup](t, r.step(nativeclient.RegistrationAnswer{Now: r.now, Context: r.ctx, Answer: listenerwire.CatchupRegisterAnswer{
+	effects = r.step(nativeclient.RegistrationAnswer{Now: r.now, Context: r.ctx, Answer: listenerwire.CatchupRegisterAnswer{
 		RequestID: reg.RequestID,
 		Result:    &listenerwire.CatchupRegisterResult{MailboxStreamID: streamA, TailSeq: 20, TailAt: r.now, RegistrationSeq: 9},
-	}}))
+	}})
+	none[nativeclient.SendCatchup](t, effects)
+	w := one[nativeclient.WritePosition](t, effects)
+	want := native.NativePosition{MailboxStreamID: streamA, MailboxSubject: r.mailbox, RegistrationSeq: 9, Outcome: native.OutcomeRegistered}
+	if w.Position != want {
+		t.Fatalf("position %+v, want %+v: registration 9 from mailbox_seq and read_seq 0, with no source and no watermark", w.Position, want)
+	}
+	read := one[nativeclient.SendCatchup](t, r.written(w.Write))
 	if v := r.view(); !v.GapDue || !v.AccountedAt.IsZero() {
 		t.Fatalf("view %+v, want a void watermark and the read's retention gap due", v)
 	}
@@ -382,7 +403,7 @@ func TestARegistrationWithNoWatermarkMakesTheFirstReadReportARetentionGapFirst(t
 		},
 	}})
 	none[nativeclient.ReportGap](t, effects)
-	w := one[nativeclient.WritePosition](t, effects)
+	w = one[nativeclient.WritePosition](t, effects)
 	if p := w.Position; p.AccountedSeq != 25 || !p.AccountedAt.Equal(r.now) {
 		t.Fatalf("position %+v, want the first watermark at the read's tail", p)
 	}

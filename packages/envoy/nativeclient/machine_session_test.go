@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/nativeclient"
 )
 
@@ -103,12 +104,13 @@ func (r *rig) liveOn(ctx string, msg message) []nativeclient.Effect {
 // is confirmed; the old context O takes no new item and finishes the copy it holds; N reads its
 // merged view from read_seq 0 only once O's last position write is durable, and O's retirement goes
 // in the same step, so N's read waits for nothing of it; O's failed retirement closes O's
-// connection and blocks nothing, and N handles its copies under its own position, which starts
-// mailbox_seq and read_seq at 0 and takes no source_seq of O's. Before N passes its activation
-// point a live copy only wakes its merged read. The bugs it catches are a client that reads N's
-// merged view before O's last receipt is durable, so the view reads O's mailbox below copies O
-// handled and hands them to the host again, one that waits for O's retirement before N reads, and
-// one that gives N O's source_seq.
+// connection and blocks nothing, and N handles its copies under its own position, a new context's,
+// which its registration writes first under N's own key, at mailbox_seq and read_seq 0 with no
+// source, and which takes no source_seq of O's. Before N passes its activation point a live copy
+// only wakes its merged read. The bugs it catches are a client that reads N's merged view before
+// O's last receipt is durable, so the view reads O's mailbox below copies O handled and hands them
+// to the host again, one that waits for O's retirement before N reads, and one that gives N O's
+// mailbox_seq or source_seq.
 func TestAScopeChangeRegistersStopsReadsAndRetiresInOrder(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, activatedAt(9))
@@ -140,6 +142,17 @@ func TestAScopeChangeRegistersStopsReadsAndRetiresInOrder(t *testing.T) {
 			MailboxStreamID: streamA, TailSeq: 12, TailAt: r.now, AccountedSeq: 12, AccountedAt: r.now, RegistrationSeq: 20,
 		},
 	}})
+	// N's registration is in force: N writes its position from it on, a new context's, under its
+	// own key.
+	nw := one[nativeclient.WritePosition](t, effects)
+	want := native.NativePosition{
+		MailboxStreamID: streamA, MailboxSubject: r.siblingMailbox, RegistrationSeq: 20,
+		AccountedSeq: 12, AccountedAt: r.now, Outcome: native.OutcomeRegistered,
+	}
+	if nw.Context != n || nw.Position != want {
+		t.Fatalf("write %+v, want N's registration written as %+v", nw, want)
+	}
+	effects = r.step(nativeclient.PositionWritten{Now: r.now, Context: n, Write: nw.Write})
 	// Step 2: O still holds copy 10, so N waits, and O does not retire.
 	none[nativeclient.SendCatchup](t, effects)
 	none[nativeclient.SendRetirement](t, effects)
@@ -210,10 +223,12 @@ func TestAScopeChangeRetiresTheOldContextOnlyOnceTheNewRegistrationIsInForce(t *
 		RequestID: reg.RequestID,
 		Result:    &listenerwire.CatchupRegisterResult{MailboxStreamID: streamA, TailSeq: 3, TailAt: r.now, RegistrationSeq: 8},
 	}})
-	if c := one[nativeclient.SendCatchup](t, effects); c.Context != n {
+	retire := one[nativeclient.SendRetirement](t, effects)
+	w := one[nativeclient.WritePosition](t, effects)
+	if c := one[nativeclient.SendCatchup](t, r.step(nativeclient.PositionWritten{Now: r.now, Context: n, Write: w.Write})); c.Context != n {
 		t.Fatalf("catch-up %+v, want N's merged read", c)
 	}
-	retire := one[nativeclient.SendRetirement](t, effects)
+	// O's retirement went with N's registration in force, before N's first write was durable.
 	if c := one[nativeclient.Close](t, r.retirementAnswer(retire, nil)); c.Context != o {
 		t.Fatalf("close %+v, want O's connection", c)
 	}
