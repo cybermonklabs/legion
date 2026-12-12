@@ -325,6 +325,7 @@ func NewWebhookListener(ctx *pulumi.Context, name string, args *WebhookListenerA
 			ApiTokenSecretArn: tokenArn,
 			LogGroup:          logGroupName,
 			Region:            region,
+			EcsExecOff:        !args.EcsExec,
 		}
 		if args.SeedSecretArn != nil {
 			c.SeedSecretArn = &seed
@@ -380,7 +381,6 @@ func NewWebhookListener(ctx *pulumi.Context, name string, args *WebhookListenerA
 		ServiceRegistries: ecs.ServiceServiceRegistriesArgs{RegistryArn: cloudMap.Arn},
 		Tags:              tags,
 	}
-	disableExec(serviceArgs, args.EcsExec)
 	if args.TargetGroupArn != nil {
 		serviceArgs.HealthCheckGracePeriodSeconds = pulumi.Int(120)
 		serviceArgs.LoadBalancers = ecs.ServiceLoadBalancerArray{

@@ -200,8 +200,9 @@ type ListenerContainer struct {
 	ApiTokenSecretArn string
 	SeedSecretArn     *string // nil injects no seed
 
-	LogGroup string
-	Region   string
+	LogGroup   string
+	Region     string
+	EcsExecOff bool // labels the listener container EcsExecOffLabel
 }
 
 // ListenerContainerDefinitions returns a WebhookListener task's container definitions, written as
@@ -249,6 +250,9 @@ func ListenerContainerDefinitions(c ListenerContainer) (string, error) {
 		{Key: "healthCheck", Value: healthCheck(
 			fmt.Sprintf(`curl -sf "http://$(hostname -i | cut -d' ' -f1):%d/healthz" || exit 1`, ListenerPort), 30)},
 		{Key: "logConfiguration", Value: logConfiguration(c.LogGroup, c.Region, ListenerContainerName)},
+	}
+	if c.EcsExecOff {
+		listener = append(listener, EcsExecOffLabel())
 	}
 	return core.PyJSON([]core.Object{listener}, core.PyJSONOptions{EnsureASCII: true}), nil
 }

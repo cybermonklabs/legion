@@ -158,7 +158,6 @@ func (b *dispatchBuild) newService() error {
 		},
 		Tags: b.tags(""),
 	}
-	disableExec(serviceArgs, args.EcsExec)
 	serviceWaits := []pulumi.Resource{b.assetCopy, b.census, b.bootstrap}
 	if rule != nil {
 		serviceArgs.HealthCheckGracePeriodSeconds = pulumi.Int(120)
@@ -372,6 +371,9 @@ func (b *dispatchBuild) containerDefinitions(logs *cloudwatch.LogGroup) pulumi.S
 			}},
 			{Key: "logConfiguration", Value: awslogs(group, region, s.name)},
 		}}
+		if !args.EcsExec {
+			containers[0] = append(containers[0], rendering.EcsExecOffLabel())
+		}
 		if br := args.Broker; br != nil {
 			containers = append(containers, core.Object{
 				{Key: "name", Value: brokerCallerContainer},
