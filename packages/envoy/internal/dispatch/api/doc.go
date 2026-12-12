@@ -365,10 +365,12 @@
 //
 // A selected body is checked against its fixed digest before anything parses it, and a selected
 // Markdown text is derived on the server from that source and the map, keeping its length. An
-// unselected version keeps NULL Markdown and bytes, so its reads refuse it as absent. An import
-// that selects any Markdown selects its latest version too. Answered and resolved asks are stored
-// before the text in the name of the author the request gives them. An open ask needs no author:
-// its author is whom settlement credits, the writer of the seed that introduced its block.
+// unselected version keeps NULL Markdown and bytes, so its reads refuse it as absent. Selected
+// historical Markdown remains readable even where the latest body is unselected; the import
+// indexes and windows the newest stored Markdown without seeding a current body. Answered and
+// resolved asks are stored before the text in the name of the author the request gives them. An
+// open ask needs no author: its author is whom settlement credits, the writer of the seed that
+// introduced its block.
 //
 // The import commits before the request settles the document with the open asks' chosen ids. A
 // settlement failure after the commit answers 500 TEST_HOOK_FAILED with the import committed, and

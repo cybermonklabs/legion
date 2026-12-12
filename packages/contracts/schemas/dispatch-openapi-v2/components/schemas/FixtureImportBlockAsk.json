@@ -1,0 +1,42 @@
+{
+  "properties": {
+    "answer": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/AskAnswer"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "author": {
+      "$ref": "#/components/schemas/Actor"
+    },
+    "block_id": {
+      "type": "string"
+    },
+    "id": {
+      "type": "string"
+    },
+    "resolution": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/AskResolution"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "state": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "block_id",
+    "id",
+    "state"
+  ],
+  "type": "object"
+}

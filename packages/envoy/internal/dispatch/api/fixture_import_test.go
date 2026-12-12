@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -14,10 +15,12 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -337,6 +340,61 @@ func TestFixtureImportRefusesAServerWithAFileStore(t *testing.T) {
 	requireRefusedImport(t, handler, database, input, http.StatusNotFound, apicode.TestHooksOff, "keeps bodies in rows", "file store")
 }
 
+// Both mounted paths use the import's own body bound through the keyed transport: a valid import
+// past the ordinary JSON megabyte succeeds, and a byte past fixtureImportBodyMax is refused before
+// decoding or writing anything.
+// Control: api/request_keys.go routeBody's `case route == fixtureImportRoute` (the valid keyed import gets 413).
+// Control: api/fixture_import.go's `fixtureImportBodyMax = 64 << 20` changed to `(64 << 20) + 1` (the oversized request reaches JSON decoding instead of 413).
+func TestFixtureImportKeyedTransportUsesTheImportsBodyLimit(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := fixtureImportServer(t)
+	issue := createArtifactIssue(t, handler)
+	// Keep the wire contract independent of the implementation's limit for the off-by-one control.
+	const bodyLimit = 64 << 20
+	content := make([]byte, maxJSONRequestBytes)
+	for index, path := range []string{fixtureImportPath, "/api/v2/_test/artifacts/import"} {
+		t.Run(path, func(t *testing.T) {
+			name := fmt.Sprintf("large-%d.bin", index)
+			input := fixtureArtifact(issue.Key, "file", name, fmt.Sprintf("large-%d-bin", index),
+				fileVersion(1, content, importTime(2, 0), true))
+			wire, err := json.Marshal(input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if int64(len(wire)) <= maxJSONRequestBytes || int64(len(wire)) > bodyLimit {
+				t.Fatalf("the valid import is %d bytes, want more than %d and at most %d", len(wire), maxJSONRequestBytes, bodyLimit)
+			}
+			response := pressedAs(t, handler, http.MethodPost, path, input, "alice", nil, uuid.NewString())
+			if response.Code != http.StatusCreated {
+				t.Fatalf("keyed import at %s: status=%d body=%.300s, want 201", path, response.Code, response.Body.String())
+			}
+			requireVersionsAsImported(t, handler, input.Artifact.ID, input.Versions)
+			read := dispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+input.Artifact.ID+"/versions/1", nil, "alice")
+			if read.Code != http.StatusOK || !slices.Equal(read.Body.Bytes(), content) {
+				t.Fatalf("the imported file reads status=%d and %d bytes, want 200 and the %d selected bytes", read.Code, read.Body.Len(), len(content))
+			}
+
+			before := importIssueEvents(t, database, issue.Key, "")
+			sent := endlessBody(bodyLimit + 1)
+			request := httptest.NewRequest(http.MethodPost, path, sent)
+			request.Header.Set("Content-Type", "application/json")
+			request.Header.Set("X-Dispatch-User", "alice")
+			request.Header.Set(contracts.IdempotencyKeyHeader, uuid.NewString())
+			oversized := httptest.NewRecorder()
+			handler.ServeHTTP(oversized, request)
+			if code, _ := refusalOf(t, oversized); oversized.Code != http.StatusRequestEntityTooLarge || code != apicode.RequestTooLarge.Name() {
+				t.Fatalf("keyed import past its limit at %s: status=%d body=%.300s, want 413 REQUEST_TOO_LARGE", path, oversized.Code, oversized.Body.String())
+			}
+			if read := sent.read.Load(); read != bodyLimit+1 {
+				t.Errorf("the keyed import read %d bytes, want exactly the limit plus one, %d", read, bodyLimit+1)
+			}
+			if after := importIssueEvents(t, database, issue.Key, ""); after != before {
+				t.Errorf("the oversized import moved the issue's events from %d to %d, want none appended", before, after)
+			}
+		})
+	}
+}
+
 // The copy keeps the artifact's mapped id, slug, name, kind, creator and creation time, and each
 // version's number (with the source's gaps), authors, name, summary, size, type, file hash and
 // date; a selected text is derived from its source and the map, and the receipt keeps the two
@@ -435,18 +493,19 @@ func TestFixtureImportServesTheSelectedVersionAndNotTheUnselectedOne(t *testing.
 	requireVersionRefused(t, handler, input.Artifact.ID, 1, apicode.FileStoreUnconfigured, apicode.FileStoreUnconfigured)
 }
 
-// A copy whose latest version is unselected, and which selects no Markdown, has no body: its text
-// reads refuse it with DOCUMENT_BODY_ABSENT naming the version, never as empty text, and each
-// numbered read refuses its version. A selected empty text and selected empty bytes are bodies, and
-// read as the empty text and the empty file they are (the paired case).
+// A copy whose latest version is unselected has no current body even beside selected historical
+// Markdown: its text reads refuse it with DOCUMENT_BODY_ABSENT naming the version, never as empty
+// text, and its omitted numbered read refuses it. A selected empty text and selected empty bytes
+// are bodies, and read as the empty text and the empty file they are (the paired case).
 // Control: docs/fixture_import.go importedVersionInsert's `if isText { text = &markdown }` (storing "" for every version).
 func TestFixtureImportAnUnselectedBodyIsAbsentAndAnEmptyOneIsNot(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := fixtureImportServer(t)
 	issue := createArtifactIssue(t, handler)
 
+	first := storedSource(t, handler, "The selected historical version.\n")
 	absent := fixtureArtifact(issue.Key, "doc", "absent.md", "absent-md",
-		unselectedText(1, 12, importTime(2, 0), fixtureAlice),
+		selectedText(1, first, importTime(2, 0), fixtureAlice),
 		unselectedText(2, 12, importTime(3, 0), fixtureAlice))
 	requireImported(t, handler, absent)
 	for _, read := range []apiRead{
@@ -455,9 +514,8 @@ func TestFixtureImportAnUnselectedBodyIsAbsentAndAnEmptyOneIsNot(t *testing.T) {
 	} {
 		requireRefusedAt(t, handler, read, apicode.DocumentBodyAbsent, "body is absent", absent.Artifact.ID, "version 2")
 	}
-	for _, number := range []int{1, 2} {
-		requireVersionRefused(t, handler, absent.Artifact.ID, number, apicode.FileStoreUnconfigured, apicode.FileStoreUnconfigured)
-	}
+	requireVersionMarkdown(t, handler, absent.Artifact.ID, 1, first)
+	requireVersionRefused(t, handler, absent.Artifact.ID, 2, apicode.FileStoreUnconfigured, apicode.FileStoreUnconfigured)
 
 	empty := fixtureArtifact(issue.Key, "doc", "empty.md", "empty-md", selectedText(1, "", importTime(2, 0), fixtureAlice))
 	requireImported(t, handler, empty)
@@ -474,25 +532,258 @@ func TestFixtureImportAnUnselectedBodyIsAbsentAndAnEmptyOneIsNot(t *testing.T) {
 	}
 }
 
-// An import that selects an earlier version's Markdown and leaves the latest version unselected is
-// refused 400 ARTIFACT_INPUT naming the latest version, and writes nothing: the document's block
-// index reads the latest version's text, which it would find absent on every pass. The same import
-// with its latest version selected too imports (the paired case).
-// Control: docs/fixture_import.go ImportFixture's `if !seeds && len(derived) > 0` refusal.
-func TestFixtureImportRefusesAnUnselectedLatestVersionBesideASelectedText(t *testing.T) {
+// Historical selected Markdown stays readable while the latest body stays NULL and refuses current
+// reads. The hook indexes and windows the newest selected text under the import event. Later
+// re-index, forms, window and excerpt passes preserve that history without seeding a current body
+// or adding a version, in either index/excerpt order.
+// Control: remove ImportFixture's `if !seeds && storedText != nil` indexing branch (the selected historical document stays owed).
+// Control: remove that branch's refs.WriteDocumentWindows call (windows_owed_at stays set).
+// Control: restore versionEventID's version-1-only artifact.created clause (version 5's facts lose their import-event cause).
+// Control: replace either absent-body VersionRenderingBlocks arm with nil blocks (historical blocks or windows disappear).
+// Control: remove reconcileReferenceExcerpts' typed-absence arm (the stale document stays backed off).
+// Control: cut current excerpts from blocks when latestAbsentBodyVersion is set (new mention rows expose historical text).
+func TestFixtureImportKeepsSelectedHistoryWithoutMakingTheLatestBodyReadable(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := fixtureImportServer(t)
+	handler, database, documents := fixtureImportServer(t)
 	issue := createArtifactIssue(t, handler)
-	first := storedSource(t, handler, "# Notes\n\nThe first version.\n")
+	first := storedSource(t, handler, "The first selected historical paragraph.\n")
+	newest := storedSource(t, handler, "The newest selected historical paragraph cites dispatch://"+issue.Key+".\n")
 	input := fixtureArtifact(issue.Key, "doc", "notes.md", "notes-md",
 		selectedText(1, first, importTime(2, 0), fixtureAlice),
-		unselectedText(2, 30, importTime(3, 0), fixtureAlice))
-	requireRefusedImport(t, handler, database, input, http.StatusBadRequest, apicode.ArtifactInput, "latest version 2 is not selected")
-
-	latest := storedSource(t, handler, "# Notes\n\nThe second version.\n")
-	input.Versions[1] = selectedText(2, latest, importTime(3, 0), fixtureAlice)
-	requireImported(t, handler, input)
-	requireVersionMarkdown(t, handler, input.Artifact.ID, 2, latest)
+		selectedText(5, newest, importTime(3, 0), fixtureBob),
+		unselectedText(8, 30, importTime(4, 0), fixtureAlice))
+	receipt := requireImported(t, handler, input)
+	if len(receipt.Versions) != 3 || receipt.Versions[2].Body != "absent" ||
+		receipt.Versions[2].SourceSHA256 != nil || receipt.Versions[2].StoredSHA256 != nil {
+		t.Fatalf("the receipt's versions are %+v, want two selected versions and version 8 absent with no digest", receipt.Versions)
+	}
+	requireVersionMarkdown(t, handler, input.Artifact.ID, 1, first)
+	requireVersionMarkdown(t, handler, input.Artifact.ID, 5, newest)
+	requireVersionRefused(t, handler, input.Artifact.ID, 8, apicode.FileStoreUnconfigured, apicode.FileStoreUnconfigured)
+	for _, read := range []apiRead{
+		{api: "/api/v1", path: "/api/v1/artifacts/" + input.Artifact.ID + "/text"},
+		{api: "/api/v2", path: "/api/v2/artifacts/" + input.Artifact.ID + "?include=text"},
+	} {
+		requireRefusedAt(t, handler, read, apicode.DocumentBodyAbsent, "body is absent", input.Artifact.ID, "version 8")
+	}
+	var absent, unmarked bool
+	if err := database.Pool.QueryRow(t.Context(), `
+		select v.markdown is null and v.content is null, b.windows_owed_at is null
+		from artifact_versions v join document_block_versions b on b.artifact_id = v.artifact_id
+		where v.artifact_id = $1 and v.number = 8
+	`, input.Artifact.ID).Scan(&absent, &unmarked); err != nil || !absent || !unmarked {
+		t.Fatalf("the latest body is NULL=%t and its windows unmarked=%t (%v), want both true", absent, unmarked, err)
+	}
+	requireIndexedAt(t, database, input.Artifact.ID, 5)
+	var windows string
+	if err := database.Pool.QueryRow(t.Context(), `
+		select coalesce(string_agg(text_snapshot, E'\n' order by id), '') from embeddings
+		where kind = $1 and split_part(id, '#', 1) = $2
+	`, refs.DocumentWindowKind, input.Artifact.ID).Scan(&windows); err != nil {
+		t.Fatalf("read the historical version's windows: %v", err)
+	}
+	if !strings.Contains(windows, "The newest selected historical paragraph") || strings.Contains(windows, "The first selected historical paragraph") {
+		t.Errorf("the windows hold %q, want only the newest selected text", windows)
+	}
+	var tuples, caused int
+	if err := database.Pool.QueryRow(t.Context(), `
+		select count(*), count(*) filter (where t.source_event = e.id)
+		from block_refs b join graph_tuples t
+		  on t.from_kind = b.node_kind and t.from_id = b.node_address and t.kind = b.kind
+		 and t.to_kind = b.to_kind and t.to_id = b.to_id
+		join events e on e.type = 'artifact.created' and e.payload->'artifact'->>'id' = b.artifact_id::text
+		where b.artifact_id = $1 and b.to_kind = 'issue' and b.to_id = $2
+	`, input.Artifact.ID, issue.Key).Scan(&tuples, &caused); err != nil || tuples == 0 || caused != tuples {
+		t.Fatalf("historical reference tuples=%d, caused by the import=%d (%v), want a nonempty set all caused by it", tuples, caused, err)
+	}
+	// Compare the historical projections, not the current artifact-level excerpt rows. A
+	// re-index may recreate those rows, but must keep every historical block/ref/window fact.
+	snapshot := func(t *testing.T) string {
+		t.Helper()
+		var held string
+		if err := database.Pool.QueryRow(t.Context(), `
+			select jsonb_build_array(
+				(select jsonb_agg(to_jsonb(b) order by b.block_id) from document_blocks b where artifact_id = $1),
+				(select jsonb_agg(to_jsonb(b) order by b.block_id, b.version) from document_block_texts b where artifact_id = $1),
+				(select jsonb_agg(to_jsonb(b) order by b.block_id, b.kind, b.to_kind, b.to_id) from block_refs b where artifact_id = $1),
+				(select jsonb_agg(to_jsonb(e) order by e.id) from embeddings e where kind = $2 and split_part(id, '#', 1) = $1::text),
+				(select to_jsonb(w) - 'written_at' from embedding_window_states w where kind = $2 and owner_key = $1::text)
+			)::text
+		`, input.Artifact.ID, refs.DocumentWindowKind).Scan(&held); err != nil {
+			t.Fatalf("read historical blocks, references and windows: %v", err)
+		}
+		return held
+	}
+	historical := snapshot(t)
+	requireNameOnly := func(t *testing.T) {
+		t.Helper()
+		rows := readArtifactRefRows(t, database, input.Artifact.ID)
+		row, found := rows[refs.Target{Kind: "issue", ID: issue.Key}]
+		if !found || len(rows) != 1 || row.Version == nil || *row.Version != 8 || row.BlockID != nil || row.Text != nil {
+			t.Fatalf("current mention rows=%+v, want one name-only mention stamped at observed version 8", rows)
+		}
+		if freshness := readExcerptFreshness(t, database, input.Artifact.ID); freshness == nil || *freshness != 8 {
+			t.Fatalf("current excerpt freshness=%v, want observed version 8", freshness)
+		}
+	}
+	requireNameOnly(t)
+	for pass := range 2 {
+		tick, err := documents.ReconcileBlockIndex(t.Context(), docs.BlockIndexCursors{}, nil)
+		if err != nil || tick.OwedDocuments != 0 {
+			t.Fatalf("block-index pass %d: tick=%+v error=%v, want no document left owed", pass+1, tick, err)
+		}
+		if owed, err := refs.DocumentsOwedWindows(t.Context(), database.Pool, "", 1000); err != nil || slices.Contains(owed, input.Artifact.ID) {
+			t.Fatalf("window pass %d: owed=%v error=%v, want the imported document absent", pass+1, owed, err)
+		}
+	}
+	for _, excerptsFirst := range []bool{false, true} {
+		t.Run(fmt.Sprintf("excerpts-first=%t", excerptsFirst), func(t *testing.T) {
+			// Reproduce a pre-correction historical cut. Marking must owe it, and the
+			// reconciliation must replace it with known absence, not defer it forever.
+			seedExec(t, database, "a stale historical excerpt", `
+				update refs set excerpt_version = 5, excerpt_text = $2,
+				       excerpt_block_id = (select block_id from document_blocks where artifact_id = $1::uuid order by block_id limit 1)
+				where from_kind = 'artifact' and from_id = $1::text
+			`, input.Artifact.ID, newest)
+			seedExec(t, database, "stale excerpt freshness", `
+				update reference_excerpt_freshness set version = 5 where artifact_id = $1
+			`, input.Artifact.ID)
+			if _, err := refs.MarkStaleExcerpts(t.Context(), database.Pool); err != nil {
+				t.Fatalf("mark historical excerpts stale: %v", err)
+			}
+			if row := readArtifactRefRows(t, database, input.Artifact.ID)[refs.Target{Kind: "issue", ID: issue.Key}]; row.Version != nil {
+				t.Fatalf("stale marking left the historical cut stamped: %+v", row)
+			}
+			seedExec(t, database, "the current version owed its excerpts whole", `
+				insert into reference_excerpt_owed (artifact_id, version) values ($1, 8)
+				on conflict (artifact_id) do update set version = excluded.version
+			`, input.Artifact.ID)
+			past := time.Unix(0, 0)
+			if err := refs.DeferExcerptsAt(t.Context(), database.Pool, input.Artifact.ID, 8, time.Second, time.Hour, &past); err != nil {
+				t.Fatalf("record an already-due excerpt retry: %v", err)
+			}
+			reconcileExcerpts := func(want int) {
+				t.Helper()
+				count, full, err := documents.ReconcileReferenceExcerpts(t.Context())
+				if err != nil || full || count != want {
+					t.Fatalf("excerpt reconciliation=(%d, %t, %v), want (%d, false, nil)", count, full, err, want)
+				}
+				requireNameOnly(t)
+			}
+			if excerptsFirst {
+				reconcileExcerpts(1)
+				// A rebuild can remove the document-level mention without removing its
+				// historical block references. The index must insert it name-only again.
+				seedExec(t, database, "a mention a re-index must recreate", `
+					delete from refs where from_kind = 'artifact' and from_id = $1
+				`, input.Artifact.ID)
+			}
+			seedExec(t, database, "the whole-grammar document re-index queue", `
+				insert into refs_grammar_owed (kind, id) values ('artifact', $1::uuid)
+				on conflict (kind, id) do update set enqueued_at = now()
+			`, input.Artifact.ID)
+			for pass := range 2 {
+				tick, err := documents.ReconcileBlockIndex(t.Context(), docs.BlockIndexCursors{}, nil)
+				if err != nil || tick.OwedTexts != 0 || pass == 1 && tick.OwedDocuments != 0 {
+					t.Fatalf("re-owed index pass %d: %+v (%v), want the grammar and document debts drained", pass+1, tick, err)
+				}
+			}
+			if !excerptsFirst {
+				// The index can pay the excerpt debt first; the later reconciliation must
+				// not read historical text as the current version's cut.
+				reconcileExcerpts(0)
+			}
+			requireNameOnly(t)
+			for _, queue := range []refs.OwedQueue{
+				refs.RefsFormsOwed, refs.RefsDecisionsFormsOwed, refs.RefsDecisionsFormsSeedOwed,
+				refs.RefsStoreFormsOwed, refs.RefsResultFormsOwed,
+			} {
+				seedExec(t, database, "a document owed to "+queue.Table(), `
+					insert into `+queue.Table()+` (kind, id) values ('artifact', $1::uuid)
+					on conflict (kind, id) do update set enqueued_at = now()
+				`, input.Artifact.ID)
+				tick, err := documents.ReconcileRefsForms(t.Context(), queue, refs.Owed{}, zeroFormsMemo(documents.ReconcileRefsForms))
+				if err != nil || tick.Documents < 1 {
+					t.Fatalf("%s drain=%+v (%v), want the historical document indexed", queue.Table(), tick, err)
+				}
+				var owed bool
+				if err := database.Pool.QueryRow(t.Context(), `
+					select exists (select 1 from `+queue.Table()+` where kind = 'artifact' and id = $1::uuid)
+				`, input.Artifact.ID).Scan(&owed); err != nil || owed {
+					t.Fatalf("%s leaves the document owed=%t (%v), want false", queue.Table(), owed, err)
+				}
+				requireNameOnly(t)
+			}
+			// Force the windows-only arm, after the index is already current.
+			seedExec(t, database, "historical windows owed again", `
+				update document_block_versions set windows_owed_at = now() where artifact_id = $1
+			`, input.Artifact.ID)
+			tick, err := documents.ReconcileBlockIndex(t.Context(), docs.BlockIndexCursors{}, nil)
+			if err != nil || tick.OwedDocuments != 0 || tick.Windows < 1 {
+				t.Fatalf("windows-only pass=%+v (%v), want historical windows refreshed with no index debt", tick, err)
+			}
+			requireIndexedAt(t, database, input.Artifact.ID, 5)
+			if owed, err := refs.DocumentsOwedWindows(t.Context(), database.Pool, "", 1000); err != nil || slices.Contains(owed, input.Artifact.ID) {
+				t.Fatalf("re-owed windows=%v (%v), want the imported document absent", owed, err)
+			}
+			if marked, err := refs.MarkStaleExcerpts(t.Context(), database.Pool); err != nil || marked != 0 {
+				t.Fatalf("second stale marking=%d (%v), want a no-op", marked, err)
+			}
+			reconcileExcerpts(0)
+			// The loop's retry read also removes a backoff whose debt the index paid.
+			if next, err := refs.NextExcerptRetry(t.Context(), database.Pool); err != nil || !next.IsZero() {
+				t.Fatalf("next excerpt retry=%v (%v), want no retry or settled backoff", next, err)
+			}
+			if drift, err := refs.DriftedExcerptsAt(t.Context(), database.Pool, 20, nil); err != nil || len(drift) != 0 {
+				t.Fatalf("excerpt drift after the passes=%+v (%v), want none", drift, err)
+			}
+			var owed, backedOff bool
+			if err := database.Pool.QueryRow(t.Context(), `
+				select exists (select 1 from reference_excerpt_owed where artifact_id = $1),
+				       exists (select 1 from reference_excerpt_backoff where artifact_id = $1)
+			`, input.Artifact.ID).Scan(&owed, &backedOff); err != nil || owed || backedOff {
+				t.Fatalf("excerpt debt=%t backoff=%t (%v), want neither", owed, backedOff, err)
+			}
+			if after := snapshot(t); after != historical {
+				t.Fatalf("background passes changed historical projections:\nbefore %s\nafter  %s", historical, after)
+			}
+		})
+	}
+	settleIssue(t, documents, issue.Key)
+	requireVersionsAsImported(t, handler, input.Artifact.ID, input.Versions)
+	requireVersionMarkdown(t, handler, input.Artifact.ID, 5, newest)
+	requireVersionMarkdown(t, handler, input.Artifact.ID, 1, first)
+	requireVersionRefused(t, handler, input.Artifact.ID, 8, apicode.FileStoreUnconfigured, apicode.FileStoreUnconfigured)
+	for _, read := range []apiRead{
+		{api: "/api/v1", path: "/api/v1/artifacts/" + input.Artifact.ID + "/text"},
+		{api: "/api/v2", path: "/api/v2/artifacts/" + input.Artifact.ID + "?include=text"},
+	} {
+		requireRefusedAt(t, handler, read, apicode.DocumentBodyAbsent, "body is absent", input.Artifact.ID, "version 8")
+	}
+	if err := database.Pool.QueryRow(t.Context(), `
+		select v.markdown is null and v.content is null, b.windows_owed_at is null
+		from artifact_versions v join document_block_versions b on b.artifact_id = v.artifact_id
+		where v.artifact_id = $1 and v.number = 8
+	`, input.Artifact.ID).Scan(&absent, &unmarked); err != nil || !absent || !unmarked {
+		t.Fatalf("after all passes latest body NULL=%t and windows unmarked=%t (%v), want both true", absent, unmarked, err)
+	}
+	var versions, versionEvents int
+	if err := database.Pool.QueryRow(t.Context(), `
+		select (select count(*) from artifact_versions where artifact_id = $1::uuid),
+		       (select count(*) from events where type = 'artifact.version' and payload->>'artifact_id' = $1::text)
+	`, input.Artifact.ID).Scan(&versions, &versionEvents); err != nil || versions != 3 || versionEvents != 0 {
+		t.Fatalf("after all passes versions=%d artifact.version events=%d (%v), want 3 and 0", versions, versionEvents, err)
+	}
+	if err := database.Pool.QueryRow(t.Context(), `
+		select count(*), count(*) filter (where t.source_event = e.id)
+		from block_refs b join graph_tuples t
+		  on t.from_kind = b.node_kind and t.from_id = b.node_address and t.kind = b.kind
+		 and t.to_kind = b.to_kind and t.to_id = b.to_id
+		join events e on e.type = 'artifact.created' and e.payload->'artifact'->>'id' = b.artifact_id::text
+		where b.artifact_id = $1 and b.to_kind = 'issue' and b.to_id = $2
+	`, input.Artifact.ID, issue.Key).Scan(&tuples, &caused); err != nil || tuples == 0 || caused != tuples {
+		t.Fatalf("after all passes historical reference tuples=%d, import-caused=%d (%v), want all caused by the import", tuples, caused, err)
+	}
 }
 
 // A selected body whose bytes are not the fixed digest its source answered is refused before
@@ -536,6 +827,61 @@ func TestFixtureImportRefusesASelectionOutsideItsVersions(t *testing.T) {
 	elsewhere := fixtureArtifact(issue.Key, "doc", "c.md", "c-md", selectedText(1, "# Plain\n\nNo ask here.\n", importTime(2, 0), fixtureAlice))
 	elsewhere.BlockAsks = []fixtureImportBlockAsk{{BlockID: "q1", ID: uuid.NewString(), State: "open"}}
 	requireRefusedImport(t, handler, database, elsewhere, http.StatusBadRequest, apicode.ArtifactInput, `block "q1"`)
+}
+
+// Answered and resolved block asks name their author before any row or event is written. The same
+// source state imports with that author present.
+// Control: api/fixture_import.go fixtureImportBlockAsk.imported's non-open missing-author refusal.
+func TestFixtureImportRefusesADecidedBlockAskWithoutItsAuthor(t *testing.T) {
+	t.Parallel()
+	for _, state := range []string{"answered", "resolved"} {
+		t.Run(state, func(t *testing.T) {
+			handler, database, documents := fixtureImportServer(t)
+			issue := createArtifactIssue(t, handler)
+			source := sourceIssue(t, handler)
+			uploadAs(t, handler, source.Key, "choices.md", ":::ask{#a1 urgency=\"med\" multiple=\"false\"}\n"+transportQuestion+":::\n", "alice")
+			settleIssue(t, documents, source.Key)
+			sourceAskID := blockAskID(t, handler, source.Key, "a1")
+			if state == "answered" {
+				answerSourceAsk(t, handler, documents, source.Key, "a1")
+			} else {
+				resolved := dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+sourceAskID+"/resolve", map[string]any{
+					"kind": "resolved", "reason": "The transport was chosen elsewhere.",
+				}, "bob")
+				if resolved.Code != http.StatusOK {
+					t.Fatalf("resolve the source ask: status=%d body=%s", resolved.Code, resolved.Body.String())
+				}
+				settleIssue(t, documents, source.Key)
+			}
+			sourceAsk := readBlockAsk(t, handler, sourceAskID)
+			input := fixtureArtifact(issue.Key, "doc", "choices.md", "choices-md",
+				latestSourceVersion(t, handler, source.Key, "choices.md"))
+			askID := uuid.NewString()
+			input.BlockAsks = []fixtureImportBlockAsk{{
+				BlockID: "a1", ID: askID, State: state, Answer: sourceAsk.Answer, Resolution: sourceAsk.Resolution,
+			}}
+			encoded, err := json.Marshal(input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var body map[string]any
+			if err := json.Unmarshal(encoded, &body); err != nil {
+				t.Fatal(err)
+			}
+			delete(body["block_asks"].([]any)[0].(map[string]any), "author")
+			requireRefusedImportBody(t, handler, database, input, body, http.StatusBadRequest, apicode.ArtifactInput, state, "names its author")
+			var rows int
+			if err := database.Pool.QueryRow(t.Context(), `select count(*) from asks where id = $1`, askID).Scan(&rows); err != nil || rows != 0 {
+				t.Fatalf("the refused %s ask left %d ask rows (%v), want none", state, rows, err)
+			}
+			input.BlockAsks[0].Author = fixtureAlice
+			requireImported(t, handler, input)
+			if got := readBlockAsk(t, handler, askID); got.State != state || !got.Author.SameAs(fixtureAlice) {
+				t.Errorf("the valid %s ask reads %+v, want that state authored by alice", state, got)
+			}
+			requireVersionsAsImported(t, handler, input.Artifact.ID, input.Versions)
+		})
+	}
 }
 
 // With no file store, a file's selected version and its unselected version holding the same hash
@@ -587,11 +933,14 @@ func TestFixtureImportALaterUploadContinuesAfterTheLastImportedVersion(t *testin
 	}
 	input := fixtureArtifact(issue.Key, "doc", "notes.md", "notes-md", versions...)
 	requireImported(t, handler, input)
+	requireVersionsAsImported(t, handler, input.Artifact.ID, versions)
+	imported := documentVersions(t, handler, input.Artifact.ID)
 	started := time.Now()
 	upload := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
 		"name": "notes.md", "content": "# Notes\n\nUploaded after the import.\n",
 		"precondition": uploadBase(t, handler, input.Artifact.ID),
 	}, "alice")
+	finished := time.Now()
 	if upload.Code != http.StatusCreated {
 		t.Fatalf("upload after the import: status=%d body=%s", upload.Code, upload.Body.String())
 	}
@@ -602,20 +951,25 @@ func TestFixtureImportALaterUploadContinuesAfterTheLastImportedVersion(t *testin
 	if len(got) != 3 {
 		t.Fatalf("the copy holds %d versions after the upload, want the two imported and the upload's", len(got))
 	}
+	if !reflect.DeepEqual(got[:2], imported) {
+		t.Errorf("the imported prefix changed after the upload: got %+v, want %+v", got[:2], imported)
+	}
 	upload6 := got[2]
-	requireVersionsAsImported(t, handler, input.Artifact.ID, append(slices.Clone(versions), fixtureImportVersion{
-		Number: 6, Authors: []model.Actor{fixtureAlice}, Size: upload6.Size, MIME: upload6.MIME, SHA256: upload6.SHA256,
-		CreatedAt: upload6.CreatedAt,
-	}))
-	if got[2].CreatedAt.Before(started.Add(-time.Minute)) {
-		t.Errorf("the upload's version is dated %s, want its own write's time, after the imported %s", got[2].CreatedAt, got[1].CreatedAt)
+	if upload6.Number != 6 || !slices.Equal(importedActorNames(upload6.Authors), importedActorNames([]model.Actor{fixtureAlice})) ||
+		upload6.Named || upload6.Summary != nil {
+		t.Errorf("the ordinary upload's version is %+v, want unnamed version 6 by alice with no summary", upload6)
+	}
+	if upload6.CreatedAt.Before(started.Add(-time.Second)) || upload6.CreatedAt.After(finished.Add(time.Second)) {
+		t.Errorf("the upload's version is dated %s, want its actual write's time between %s and %s", upload6.CreatedAt, started, finished)
 	}
 }
 
 // The import writes its latest version at the head its own text write left, so settlement adds
 // no version: the import's own settlement opens the open ask under its chosen id and finds the
 // answered ask it stored before the text, and a later pass leaves the count as imported.
-// Control: docs/fixture_import.go ImportFixture's `cursor = head` (a cursor of 0 lets settlement version the seed again).
+// Control: together set ImportFixture's `cursor = head` to `cursor = 0` and settlement_version.go's
+// `versioning := contentChanged && !st.latest.holds(markdown)` to `versioning := contentChanged`.
+// Either suppression alone keeps the identical version from being written; removing both adds one.
 func TestFixtureImportSettlementAddsNoVersion(t *testing.T) {
 	t.Parallel()
 	handler, database, documents := fixtureImportServer(t)
@@ -725,6 +1079,66 @@ func TestFixtureImportKeepsAPointerOrdinarySeedTextRefuses(t *testing.T) {
 	if rows := importedArtifactRows(t, database, input.Artifact.ID); rows != 1 {
 		t.Errorf("the import left %d rows of its artifact, want one", rows)
 	}
+}
+
+// A wrong digest wins over both an unresolved pointer and a parse refusal: the exception for a
+// verified import's pointers cannot be used before the source digest has been checked.
+// Control: docs/fixture_import.go verifyImportedSources's Markdown digest comparison (without it the pointer import succeeds or the parse supplies a different refusal).
+func TestFixtureImportRefusesAWrongDigestBeforeUsingThePointerException(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := fixtureImportServer(t)
+	issue := createArtifactIssue(t, handler)
+	ref := "dispatch://" + issue.Key + "/spec#b-nowhere"
+	pointer := ":::plan_task{#t1 serves=\"" + ref + "\"}\nServe it.\n:::\n"
+	for index, source := range []string{pointer, pointer + "\n:::unknown\nBody.\n:::\n"} {
+		input := fixtureArtifact(issue.Key, "doc", fmt.Sprintf("wrong-pointer-%d.md", index), fmt.Sprintf("wrong-pointer-%d-md", index),
+			selectedText(1, source, importTime(2, 0), fixtureAlice))
+		wrong := strings.Repeat("0", sha256.Size*2)
+		input.Versions[0].SourceSHA256 = &wrong
+		requireRefusedImport(t, handler, database, input, http.StatusBadRequest, apicode.ArtifactInput, "version 1", "source", "digest")
+	}
+}
+
+// The import's pointer exception does not bypass the recorded-CI-result refusal. A result fixture
+// already names c1 on the empty scaffold; importing ci_check on c1 refuses before committing any
+// text, version or event. The same verified text with a fresh check id imports.
+// Control: docs/mutation.go applyLive's `refuseCICheckBlocks(ctx, op.tx, artifactID, introduced)` call
+// skipped when s.importedTextOf(ctx) != nil (the import reaches settlement instead of INVALID_CI_CHECK).
+func TestFixtureImportStillRefusesACICheckWithARecordedResult(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := fixtureImportServer(t)
+	issue := createArtifactIssue(t, handler)
+	scaffold := readDocument(t, handler, issue.PrimaryArtifactID)
+	seedExec(t, database, "a result already naming the imported scaffold's check", `
+		insert into check_results (issue_key, check_issue_key, check_artifact_id, check_block_id,
+		                           check_version, check_sha256, role, commit_sha, verdict, actor)
+		values ($1, $1, $2::uuid, 'c1', 1, repeat('0', 64), 'implementer', repeat('a', 40), 'pass',
+		        '{"kind":"user","id":"alice"}')
+	`, issue.Key, scaffold.ID)
+	pointer := ":::plan_task{#t1 serves=\"dispatch://" + issue.Key + "/spec#b-nowhere\"}\nServe it.\n:::\n\n"
+	text := storedSource(t, handler, pointer+ciCheckBlock("c1", ciCheckKept))
+	input := fixtureArtifact(issue.Key, "doc", scaffold.Name, scaffold.Slug, selectedText(3, text, importTime(2, 0), fixtureAlice))
+	input.Artifact.ID, input.Artifact.Primary = scaffold.ID, true
+	input.Artifact.CreatedBy, input.Artifact.CreatedAt = scaffold.CreatedBy, scaffold.CreatedAt
+	before := importIssueEvents(t, database, issue.Key, "")
+	response := importFixture(t, handler, input)
+	expectRefusal(t, "an import giving a recorded check to CI", response, http.StatusBadRequest, "INVALID_CI_CHECK",
+		ciCheckRefusal("c1", ciCheckRecordedRule))
+	if after := readDocument(t, handler, scaffold.ID); !reflect.DeepEqual(after.Versions, scaffold.Versions) {
+		t.Errorf("the refused CI import changed the scaffold's versions: got %+v, want %+v", after.Versions, scaffold.Versions)
+	}
+	if text := documentMarkdown(t, handler, scaffold.ID); text != "" {
+		t.Errorf("the refused CI import left text %q, want the scaffold unchanged", text)
+	}
+	if after := importIssueEvents(t, database, issue.Key, ""); after != before {
+		t.Errorf("the refused CI import moved the issue's events from %d to %d, want none appended", before, after)
+	}
+	input.Versions[0] = selectedText(3, storedSource(t, handler, pointer+ciCheckBlock("c2", ciCheckKept)), importTime(2, 0), fixtureAlice)
+	receipt := requireImported(t, handler, input)
+	if len(receipt.UnresolvedPointers) != 1 {
+		t.Errorf("the valid import reports pointers %+v, want the unresolved pointer retained", receipt.UnresolvedPointers)
+	}
+	requireVersionsAsImported(t, handler, scaffold.ID, input.Versions)
 }
 
 // A reference whose target the map names no copy of keeps the source's words and is listed

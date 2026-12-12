@@ -239,13 +239,14 @@ func TestARequestKeysRowIsOneOfItsStates(t *testing.T) {
 
 // Every route the keyed layer's own tables name - those that replay a recovery point, read the
 // post a kept answer holds again, never keep their answer, take an upload's body, or read a body
-// of their own size (handoffWriteRoute, markdownRoundTripRoute, fileRoundTripRoute) - is a route
-// the server registers and keys (keyedMethod): a pattern spelled wrong would silently turn its rule
-// off.
+// of their own size (handoffWriteRoute, markdownRoundTripRoute, fileRoundTripRoute,
+// fixtureImportRoute) - is a route the server registers and keys (keyedMethod), with the test hooks
+// enabled for their routes: a pattern spelled wrong would silently turn its rule off.
+// Control: change fixtureImportPattern's path while leaving its route declaration unchanged.
 func TestEveryKeyedRouteTableNamesARoute(t *testing.T) {
 	t.Parallel()
 	registered := map[string]bool{}
-	for _, route := range (&server{}).routes() {
+	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
 		if keyedMethod(route) {
 			registered[route.Method+" "+route.Pattern] = true
 		}
@@ -266,6 +267,7 @@ func TestEveryKeyedRouteTableNamesARoute(t *testing.T) {
 	tables["handoffWriteRoute"] = []string{handoffWriteRoute}
 	tables["markdownRoundTripRoute"] = []string{markdownRoundTripRoute}
 	tables["fileRoundTripRoute"] = []string{fileRoundTripRoute}
+	tables["fixtureImportRoute"] = []string{fixtureImportRoute}
 	for table, routes := range tables {
 		for _, route := range routes {
 			if !registered[route] {

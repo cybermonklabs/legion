@@ -1,0 +1,28 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "type": "string"
+    },
+    "primary": {
+      "type": "boolean"
+    },
+    "ref_key": {
+      "type": "string"
+    },
+    "slug": {
+      "type": "string"
+    },
+    "source_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "source_id",
+    "id",
+    "ref_key",
+    "slug",
+    "primary"
+  ],
+  "type": "object"
+}

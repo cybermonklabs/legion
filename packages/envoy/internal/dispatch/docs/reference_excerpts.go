@@ -175,7 +175,7 @@ func (s *Service) indexDocument(ctx context.Context, tx pgx.Tx, artifactID strin
 		removals, err := queueRemovals(ctx, tx, artifactID)
 		return changes, removals, err
 	}
-	return s.indexRenderedVersion(ctx, tx, artifactID, version, versionAt, markdown, offsetBlocks(rendered.offsets), rendered.tree, settled, nil)
+	return s.indexRenderedVersion(ctx, tx, artifactID, version, versionAt, markdown, offsetBlocks(rendered.offsets), rendered.tree, settled, nil, 0)
 }
 
 // offsetBlocks is the blocks a render's offsets name, as the block index takes them, each with the
@@ -226,7 +226,12 @@ func offsetBlocks(offsets []pmdoc.BlockOffset) []model.ArtifactBlock {
 // blocksIndexed). A pass that lost - a newer version's
 // blocks already stand - writes no block, and it leaves that row owed for the next pass, as it
 // leaves the block index's own mark (refs.BlockIndexing.Queue writes nothing for it).
-func (s *Service) indexRenderedVersion(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, markdown string, blocks []model.ArtifactBlock, tree *pmdoc.Node, settled *askBlockSources, publicationSeq *int64) (model.ReferenceChanges, graphstore.Uncaused, error) {
+//
+// latestAbsentBodyVersion is zero for ordinary versions. A nonzero value records known absence
+// for current document-level excerpts at that observed latest version. Historical blocks and
+// references still come from the supplied rendering at version. The empty non-nil map prevents
+// a new mention row from acquiring a historical cut, regardless of index/reconciliation order.
+func (s *Service) indexRenderedVersion(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, markdown string, blocks []model.ArtifactBlock, tree *pmdoc.Node, settled *askBlockSources, publicationSeq *int64, latestAbsentBodyVersion int) (model.ReferenceChanges, graphstore.Uncaused, error) {
 	record, err := indexedVersionOf(ctx, tx, artifactID, version)
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
@@ -253,7 +258,15 @@ func (s *Service) indexRenderedVersion(ctx context.Context, tx pgx.Tx, artifactI
 	if err := write(ctx, tx, indexBlocks); err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
-	changes, err := replaceVersionRefs(ctx, tx, artifactID, version, versionAt, located, moved, refs.MentionExcerpts(markdown, blocks, located, s.origins), won)
+	excerptVersion := version
+	var excerpts map[refs.Target]model.GraphExcerpt
+	if latestAbsentBodyVersion != 0 {
+		excerptVersion = latestAbsentBodyVersion
+		excerpts = map[refs.Target]model.GraphExcerpt{}
+	} else {
+		excerpts = refs.MentionExcerpts(markdown, blocks, located, s.origins)
+	}
+	changes, err := replaceVersionRefs(ctx, tx, artifactID, excerptVersion, versionAt, located, moved, excerpts, won)
 	return changes, stated, err
 }
 
@@ -306,18 +319,20 @@ func (s *Service) indexUnrenderedVersion(ctx context.Context, tx pgx.Tx, artifac
 }
 
 // replaceVersionRefs reconciles the document's references, dated versionAt, to the mentions
-// located in its version. With non-nil excerpts it inserts new mentions holding the version's cut
-// or known absence (refs.Replacement.QueueWithExcerpts). It still queues refs.QueueRecordExcerpts
-// afterward in the same batch to record owed or changed survivors, advance freshness and settle
-// eligible excerpt debt, even when no mention needs an UPDATE. With nil excerpts new mentions
-// start owed (refs.Replacement.Queue).
+// located in the indexed text. version is the excerpt observation's version: normally the indexed
+// version, or, with known absence, the latest version whose body was found absent under the owner
+// lock. With non-nil excerpts it inserts new mentions holding that version's cut or known absence
+// (refs.Replacement.QueueWithExcerpts). It still queues refs.QueueRecordExcerpts afterward in the
+// same batch to record owed or changed survivors, advance freshness and settle eligible excerpt
+// debt, even when no mention needs an UPDATE. With nil excerpts new mentions start owed
+// (refs.Replacement.Queue).
 //
 // It counts the targets moved, which its blocks and their mentions moved, as well. A document
 // mention shows the block holding it as its excerpt, so a target whose served answer the record
 // moves is counted beside the ones whose edges the version inserted or deleted
 // (refs.ExcerptsMoved, worked out here by the record rule before the reconciliation and the
 // excerpts are written, in that order, by one write). blocksIndexed says the caller queued the
-// version's block index in tx first and that index won the revision fence, which is what lets the
+// indexed text's block index in tx first and that index won the revision fence, which lets the
 // reconciliation, queued after it, settle the document's row of the forms queue in the statement
 // that settles the whole grammar's (refs.Replacement.SettlingForms).
 //
@@ -743,7 +758,9 @@ const ReferenceExcerptLease = "reference-excerpts"
 // document owner's lock compares the cut with that version's stored text (readVersionText). Only
 // a document that was unreadable, or has no stored state, stands for that stored text with no
 // blocks, which holds no excerpt: its mentions are stored with none, and the keyed read only
-// confirms that the version stores markdown. Every other read is a cut, an empty one included
+// confirms that the version stores markdown. A typed latest-body absence instead records known
+// absence at the listed latest version, after the locked re-read confirms its body is still
+// absent; it never substitutes a historical cut. Every other read is a cut, an empty one included
 // (textWithBlocksAndState). The first pass each process runs also runs refs.MarkStaleExcerpts,
 // once per process, and a marking that fails is tried again by the next pass. A mention owed an
 // excerpt is answered with the document's name until this stores one.
@@ -873,9 +890,11 @@ func (s *Service) ReconcileReferenceExcerpts(ctx context.Context) (documents int
 // schema has no block to show, and neither has one with no stored state. Each such document stands
 // for the listed version's stored markdown with no blocks. That text holds no excerpt, so its
 // mentions are stored with none and keep the document's name until its next version; the keyed
-// read only confirms that the version stores markdown (readVersionText). Every other read is a
-// cut, an empty one included, held to the listed version's stored text as any cut is: an empty
-// document renders no text and no blocks, so an older read of an empty version, taken for the
+// read only confirms that the version stores markdown (readVersionText). A typed latest-body
+// absence records known absence at that listed latest version instead, after a locked recheck
+// that it still has no body. It changes no historical block, reference, window or version row.
+// Every other read is a cut, an empty one included, held to the listed version's stored text:
+// an empty document renders no text and no blocks, so an older read of an empty version, taken for the
 // listed version's stored markdown, would store that version's mentions with no excerpt, stamped
 // at it, and they would answer the document's name until its next version, since a row stamped at
 // a version keeps what it holds (rule 4 of the record rule). Only the read tells the two apart
@@ -920,6 +939,7 @@ func (s *Service) reconcileReferenceExcerpts(ctx context.Context, retryBase time
 	for _, document := range drifted {
 		var excerpts map[refs.Target]model.GraphExcerpt
 		var cut *string
+		var absent *DocumentBodyAbsentError
 		markdown, blocks, hasState, err := s.textWithBlocksAndState(ctx, document.FromID)
 		switch {
 		case ctx.Err() != nil:
@@ -932,6 +952,8 @@ func (s *Service) reconcileReferenceExcerpts(ctx context.Context, retryBase time
 		case errors.Is(err, ErrDocumentUnloadable), errors.Is(err, ErrDocOutsideSchema):
 			s.log().Warn("dispatch: reference excerpt reconciliation cannot read the document; its mentions keep the document's name",
 				"artifact", document.FromID, "error", LoggedError(err))
+		case errors.As(err, &absent) && absent.Version == document.Version:
+			// No current cut exists. The locked record rechecks this exact version's absence.
 		case err != nil:
 			s.log().Error("dispatch: reference excerpt reconciliation deferred a document it could not read",
 				"artifact", document.FromID, "error", LoggedError(err))
@@ -963,7 +985,7 @@ func (s *Service) reconcileReferenceExcerpts(ctx context.Context, retryBase time
 		}
 		// The reconciliation appends no event, so what it moved is named nowhere: until it stores
 		// an excerpt, the route answers a mention owed one with the document's name.
-		outcome, err := s.recordReconciledExcerpts(ctx, document, excerpts, cut)
+		outcome, err := s.recordReconciledExcerpts(ctx, document, excerpts, cut, absent != nil)
 		if err != nil {
 			if ctx.Err() != nil {
 				return documents, false, ctx.Err()
@@ -1008,7 +1030,7 @@ const (
 	// excerptSkipped: the document was removed or retired, or a newer version passed the listed
 	// one; nothing was written.
 	excerptSkipped
-	// excerptReadMismatch: the listed version has no text or does not hold the cut; nothing was written.
+	// excerptReadMismatch: the listed version does not hold the cut or the observed body absence.
 	excerptReadMismatch
 )
 
@@ -1029,8 +1051,12 @@ const (
 // (reconcileReferenceExcerpts), represents the version's stored markdown with no blocks. No block
 // holds a mention, so excerpts is empty. The keyed read fetches no text and only confirms that the
 // version stores markdown. A missing version or null markdown reports excerptReadMismatch.
-// Otherwise it commits refs.RecordExcerpts and reports excerptRecorded.
-func (s *Service) recordReconciledExcerpts(ctx context.Context, document refs.ExcerptDrift, excerpts map[refs.Target]model.GraphExcerpt, cut *string) (excerptRecordOutcome, error) {
+// With latestBodyAbsent, a separate keyed read instead requires that the listed latest version
+// still has no Markdown, bytes or file hash. A body appearing reports excerptReadMismatch, with
+// no real excerpt erased. The record stamps known absence at that observed latest version,
+// independently of any historical blocks. Otherwise it commits refs.RecordExcerpts and reports
+// excerptRecorded.
+func (s *Service) recordReconciledExcerpts(ctx context.Context, document refs.ExcerptDrift, excerpts map[refs.Target]model.GraphExcerpt, cut *string, latestBodyAbsent bool) (excerptRecordOutcome, error) {
 	tx, err := s.store.Pool.Begin(ctx)
 	if err != nil {
 		return excerptRecorded, err
@@ -1056,12 +1082,29 @@ func (s *Service) recordReconciledExcerpts(ctx context.Context, document refs.Ex
 	if latest > document.Version {
 		return excerptSkipped, nil
 	}
-	stored, stamp, err := readVersionText(ctx, tx, document.FromID, document.Version, cut)
-	if err != nil {
-		return excerptRecorded, err
-	}
-	if stored == nil || cut != nil && !holdsRendering(*stored, stamp, *cut) {
-		return excerptReadMismatch, nil
+	if latestBodyAbsent {
+		var stillAbsent bool
+		err := tx.QueryRow(ctx, `
+			select markdown is null and content is null and sha256 is null
+			from artifact_versions where artifact_id = $1 and number = $2
+		`, document.FromID, document.Version).Scan(&stillAbsent)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return excerptReadMismatch, nil
+		}
+		if err != nil {
+			return excerptRecorded, fmt.Errorf("re-read document version %d body availability: %w", document.Version, err)
+		}
+		if !stillAbsent {
+			return excerptReadMismatch, nil
+		}
+	} else {
+		stored, stamp, err := readVersionText(ctx, tx, document.FromID, document.Version, cut)
+		if err != nil {
+			return excerptRecorded, err
+		}
+		if stored == nil || cut != nil && !holdsRendering(*stored, stamp, *cut) {
+			return excerptReadMismatch, nil
+		}
 	}
 	if _, err := refs.RecordExcerpts(ctx, tx, document.FromID, document.Version, excerpts); err != nil {
 		return excerptRecorded, err

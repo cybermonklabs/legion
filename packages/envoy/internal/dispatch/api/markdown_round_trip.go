@@ -58,11 +58,11 @@ func markdownRoundTrip[T string | []byte](content T, file, newDocument bool) (st
 
 // markdownRoundTripPattern is the inline round trip's pattern and markdownRoundTripRoute that
 // route, and fileRoundTripPattern and fileRoundTripRoute the file round trip's: with the handoff
-// write, the JSON routes whose body limit is their own rather than maxJSONRequestBytes
-// (routeBody). The file's check is a route of its own rather than a member of the inline one,
-// since a Dispatch that does not know such a member ignores it (decodeJSON) and would answer a
-// file's check as the check of no text at all; a Dispatch that does not know the route answers
-// 404 or 405, which `dispatch artifact` reads as a Dispatch that cannot check the file.
+// write and the fixture import hook, the JSON routes whose body limit is their own rather than
+// maxJSONRequestBytes (routeBody). The file's check is a route of its own rather than a member of
+// the inline one, since a Dispatch that does not know such a member ignores it (decodeJSON) and
+// would answer a file's check as the check of no text at all; a Dispatch that does not know the
+// route answers 404 or 405, which `dispatch artifact` reads as a Dispatch that cannot check the file.
 const (
 	markdownRoundTripPattern = "/api/v1/markdown/round-trip"
 	markdownRoundTripRoute   = http.MethodPost + " " + markdownRoundTripPattern

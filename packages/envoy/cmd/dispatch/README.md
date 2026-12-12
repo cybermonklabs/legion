@@ -2753,11 +2753,18 @@ The loops that run passes (`duty.RunWoken`) start two passes no closer together 
   An unreadable document, or one with no stored state, represents that version's markdown with no blocks.
   No block holds a mention, so these reads record no excerpt.
   The keyed read only confirms that the version stores markdown.
+  A latest version whose body was deliberately omitted is different: the reconciliation confirms under the owner lock that the listed latest version still has no Markdown, bytes or file hash, then records no excerpt, with freshness at that version.
+  Its mentions keep the document's name, and a second stale-marking and reconciliation pass owes nothing.
+  Selected historical blocks, references and windows stay as they were; their text is never recorded as the current version's excerpt.
+  If a body or a newer version appeared before the locked read, the reconciliation writes nothing and retries or skips to the newer version.
   Every other read, an empty one included, is compared with that version's stored text.
   An empty document renders no text and no blocks, so an older read of an empty version would otherwise record the listed version's mentions with no excerpt.
   The block index tells an empty document from one with no stored state through the same read, and holds an empty read to the latest version's text as any other.
   With no settlement pending, its owed-document pass indexes a document only from a read that holds that text, compared as the reconciliation compares its read, and otherwise writes nothing and leaves the document owed for a later tick, which reads it again.
   Its window pass writes the windows of the version's own stored rendering for a read that is not that text, an empty one included.
+  After a typed latest-body absence, both index and window passes instead reconstruct the newest stored Markdown with `VersionRenderingBlocks`, after their owner-locked version re-read.
+  A body at or beyond the absent version makes them leave the work owed for a new pass.
+  Re-indexing these historical blocks records no current artifact-level excerpts, including on newly resolved mention rows.
   Its owed-document pass leaves a retired document out of its owed listing and the backlog and writes nothing for it, so each recorded block keeps its text, references and excerpts.
   Its window pass windows a retired document that holds block rows or an indexed version from its latest version, and settles only the window marker of one with neither.
   The reference forms drain settles a retired document's rows without owing it a block index.

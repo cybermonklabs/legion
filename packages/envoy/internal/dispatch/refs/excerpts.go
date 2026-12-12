@@ -113,9 +113,13 @@ func MentionExcerpts(markdown string, blocks []model.ArtifactBlock, located []te
 // can hold an edit not yet saved as a version. This build's reconciliation records only from the
 // listed version's text: under the owner lock it compares its read with that version's stored
 // text, and defers a read of other text with no row or freshness written (docs'
-// recordReconciledExcerpts). Only a document that is unreadable, or has no stored state, stands
-// for that stored text with no blocks, so its mentions are stored with no excerpt. Every other
-// read, an empty one included, is compared with that stored text (docs' textWithBlocksAndState).
+// recordReconciledExcerpts). An unreadable document, or one with no stored state, stands for that
+// stored text with no blocks, so its mentions are stored with no excerpt. A typed latest-body
+// absence is a distinct outcome: the reconciliation confirms under the owner lock that the listed
+// latest version still has no body, then records null block and text at that observed version.
+// Historical blocks and their excerpts are unchanged, and never supply a current artifact
+// excerpt. Every other read, an empty one included, is compared with that stored text (docs'
+// textWithBlocksAndState).
 // It lists no retired document (DriftedExcerptsAt): a save of one can keep typing no version holds
 // and writes no version, so its read may never again be its latest version's text. The drift, the
 // retry reads and the marking leave it out whatever it owes, typed or not, and the reconciliation's

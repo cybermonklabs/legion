@@ -329,15 +329,17 @@ func (l *Ledger) flushImport(ctx context.Context) error {
 //
 // Every selected body is held to its fixed digest first, before anything parses it
 // (verifyImportedSources). Each selected Markdown version's text is then derived from its verified
-// source and the map (deriveImportedMarkdown) and held to its recorded size; an import that selects
-// any Markdown selects its latest version too. The ask blocks of the latest selected text are read
-// by the server's own parser, and each readable one has to have its ask in the request
-// (importedAskBlocks). Only then is anything written: the artifact's row, or the
+// source and the map (deriveImportedMarkdown) and held to its recorded size. The ask blocks of a
+// selected latest text are read by the server's own parser, and each readable one has to have its
+// ask in the request (importedAskBlocks). Only then is anything written: the artifact's row, or the
 // reconciliation of a primary's scaffold (primaryScaffold); the answered and resolved asks
-// (preImportBlockAsks); the latest text, once (seedImportedBody); every version, in ascending
-// number, the latest at the head the text's write leaves (importedVersionInsert); the latest
-// text's task count and index; and the event that records the copy, artifact.created, or a
+// (preImportBlockAsks); the latest text, once if selected (seedImportedBody); every version, in
+// ascending number, the latest at the head the text's write leaves (importedVersionInsert); the
+// latest text's task count and index; and the event that records the copy, artifact.created, or a
 // primary's artifact.version, with what the document's node write and its index stated under it.
+// Where only historical Markdown is selected, the import indexes and windows its newest stored
+// text itself (indexStoredVersion, refs.WriteDocumentWindows), under that event and the owner's
+// lock: the background passes cannot read a current body the import deliberately leaves absent.
 func (s *Service) ImportFixture(ctx context.Context, request FixtureImport) (FixtureImported, error) {
 	if s.hooks == nil {
 		return FixtureImported{}, ErrTestHooksOff
@@ -356,7 +358,8 @@ func (s *Service) ImportFixture(ctx context.Context, request FixtureImport) (Fix
 	}
 	var imported FixtureImported
 	derived := make(map[int]string, len(request.Versions))
-	for _, version := range request.Versions {
+	var storedText *ImportedVersion
+	for index, version := range request.Versions {
 		if version.SourceMarkdown == nil {
 			continue
 		}
@@ -368,6 +371,7 @@ func (s *Service) ImportFixture(ctx context.Context, request FixtureImport) (Fix
 			return FixtureImported{}, importRefusal("version %d: its derived text is %d bytes, not the %d its source records", version.Number, len(markdown), *version.Size)
 		}
 		derived[version.Number] = markdown
+		storedText = &request.Versions[index]
 		imported.Unresolved = append(imported.Unresolved, unresolved...)
 		imported.Protected = append(imported.Protected, protected...)
 	}
@@ -375,12 +379,6 @@ func (s *Service) ImportFixture(ctx context.Context, request FixtureImport) (Fix
 	latestText, seeds := derived[latest.Number]
 	if request.Primary && !seeds {
 		return FixtureImported{}, importRefusal("the primary's latest version %d is not selected: its scaffold holds a live empty document, which cannot stand for an absent body", latest.Number)
-	}
-	// The block index of a document that stores any Markdown reads its latest version's text
-	// (indexOwedDocument), which an unselected latest version holds none of: such a document would
-	// stay owed its index for good.
-	if !seeds && len(derived) > 0 {
-		return FixtureImported{}, importRefusal("the latest version %d is not selected and an earlier version's Markdown is: the document's block index reads the latest version's text, which would be absent for good; select the latest version, or no Markdown version", latest.Number)
 	}
 	blocks, err := importedAskBlocks(latest.Number, latestText, seeds, request.BlockAsks)
 	if err != nil {
@@ -493,6 +491,27 @@ func (s *Service) ImportFixture(ctx context.Context, request FixtureImport) (Fix
 	if err := (&settlement{service: s, tx: tx, room: artifact.ID}).appendEvents(ctx, []model.Event{event},
 		map[int][]*graphstore.Uncaused{0: {&indexed, &documentNode}}); err != nil {
 		return FixtureImported{}, err
+	}
+	if !seeds && storedText != nil {
+		// The version and its import event must be stored before the index reads their metadata
+		// and cause. This flush stays in the owner's transaction; no live text is seeded.
+		if err := ledger.flushImport(ctx); err != nil {
+			return FixtureImported{}, err
+		}
+		markdown, blocks, err := VersionRenderingBlocks(derived[storedText.Number])
+		if err != nil {
+			return FixtureImported{}, err
+		}
+		published, err := s.indexStoredVersion(ctx, tx, owner, artifact.ID, storedText.Number, storedText.CreatedAt, markdown, blocks, nil, latest.Number)
+		if err != nil {
+			return FixtureImported{}, err
+		}
+		if published.ID != 0 {
+			eventSink(ctx)(published)
+		}
+		if err := refs.WriteDocumentWindows(ctx, tx, artifact.ID, markdown, blocks); err != nil {
+			return FixtureImported{}, err
+		}
 	}
 	imported.Artifact = artifact
 	return imported, nil
