@@ -40,8 +40,9 @@ per earlier group and the package's own `api_test` skipping them so it runs the 
 test added later, under the rules in
 [ci-job-daemon-go.md](ci-job-daemon-go.md#why-internaldaemons-tests-run-in-three-legs): each test
 in one target, held by `.github/scripts/go_name_lists.py` (rules 1 and 4); an anchored `-test.run`
-on each part; `bazel/bazel-select.sh` spreading the reached targets across the unit's three legs;
-and ci-ok reads the legs through ci.yaml's caller.
+on each part; `bazel-shards plan` spreading the sorted targets across the unit's three legs;
+and ci-ok reads the legs through ci.yaml's caller
+([ci.md](ci.md#a-job-split-into-legs-is-judged-through-its-caller)).
 
 What is new here, beside the daemon's: each leg runs under `.github/actions/bazel-test` with
 `-test.v=test2json`, and the job `envoy-go-race-api-database-skips`, once every leg passed, feeds

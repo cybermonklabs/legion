@@ -32,13 +32,7 @@ jobs:
       # the job's step target, which holds the manifest, every file of each model's directory, each
       # code path a model lists and the files the steps read. No step runs it with bazel test: the
       # models command runs every model, one leg each, once Bazel reaches any of them.
-      BAZEL_UNIT: formal-models/formal-models
-      BAZEL_TARGETS: >-
-        //packages/envoy/modelreplay/fixturelock:fixturelock_test
-        //packages/envoy/internal/cipher/proxyrules:proxyrules_airlock_test
-        //packages/envoy/internal/cipher/proxyrules:proxyrules_fuzz_test
-        //packages/envoy/internal/cipher/proxyrules:airlock_model
-        //.github/ci/jobs:formal-models_steps
+      CONFIGURED_GROUP: formal-models/formal-models
     outputs:
       models: ${{ steps.select.outputs.models }}
       save-fuzz-corpus: ${{ steps.select.outputs.save-fuzz-corpus }}

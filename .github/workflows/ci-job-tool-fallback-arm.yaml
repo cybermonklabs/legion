@@ -5,11 +5,11 @@ name: CI job tool-fallback-arm
 # and the whole `if:` that decides whether these steps run, so this file carries no `if:` of its
 # own.
 #
-# Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
-# request a change to this file runs this job whole, and envoy-go-build, ci-filters and test run
-# the targets that read every workflow file (//:github_workflows); a change to ci.yaml runs every
-# job whole. A slow suite the lane terms hold back on a pull request, test among them, runs there
-# only under its lane label.
+# Keeping these steps in a file of their own keeps ci.yaml within its size cap.
+# On pull requests, a workflow edit requests its configured populations whole before measured
+# placement in .github/ci/pull-request-held-back.json holds named slow producers and legs.
+# An edit of ci.yaml requests every eligible configured population before that placement.
+# Merge groups request the full required eligible population; native fallbacks run whole.
 #
 # The job id here is the one ci.yaml calls this file under, and it has to stay: a composite
 # action reads `github.job` as the id of the job that called it, and .github/actions/setup-bun
@@ -100,8 +100,7 @@ jobs:
       # The proof's one target is its step files' own, so ci.yaml's first job starts this job when
       # a change reaches them. No step runs that target: the proof runs actions, and the target
       # checks only that their files parse, which the steps prove by running.
-      BAZEL_UNIT: tool-fallback-arm/tool-fallback-arm
-      BAZEL_TARGETS: //.github/ci/jobs:tool-fallback-arm_steps
+      CONFIGURED_GROUP: tool-fallback-arm/tool-fallback-arm
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

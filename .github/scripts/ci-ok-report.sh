@@ -43,7 +43,7 @@
 # job its own `timeout-minutes` cut off carries, and it decides the group just as a failure does),
 # or `changes` failed or was cancelled (its own time limit cuts it off as `cancelled`), which
 # leaves the jobs it selects unrun and the group untested, or `changes` wrote
-# selector_failed=true, which no run passes (ci-ok.sh). On every other run, on a merge-group
+# planner_failed != false, which no run passes (ci-ok.sh). On every other run, on a merge-group
 # run nothing has decided yet, and on one whose group stands behind the front, this script prints
 # what it saw and exits 0: the ci-ok job posts that run's verdict. A pull request needs no early
 # post, since no queue holds it and its run is cancelled by the next push.
@@ -151,12 +151,10 @@ front_of_queue() {
   fi
   [ "$tip" = "$BASE_SHA" ]
 }
-# selector_failed=true is `changes` saying it could not answer which targets the change reaches:
-# it started every job whole and the run cannot pass, so it decides the group as a failed
-# `changes` does.
-selector_failed=$(jq -r '.outputs.selector_failed // ""' <<<"$CHANGES")
+# A failed or absent immutable plan decides the group as a failed planning job does.
+planner_failed=$(jq -r 'if .outputs.planner_failed == "false" then "false" else "true" end' <<<"$CHANGES")
 if [ "$EVENT" = merge_group ]; then
-  case "$JOB_STATUS/$(jq -r .result <<<"$CHANGES")/$selector_failed" in
+  case "$JOB_STATUS/$(jq -r .result <<<"$CHANGES")/$planner_failed" in
     failure/* | cancelled/* | */failure/* | */cancelled/* | */true)
       if ! front_of_queue; then
         echo "$JOB ended $JOB_STATUS (changes ended $(jq -r .result <<<"$CHANGES")) on a merge-group run whose group stands behind the front of the queue: its base $BASE_SHA is not $tip, the tip of $BASE_REF. The queue takes its pull request out only once the groups in front of it have ended, and an early post would let the queue build another group on this one, so nothing is posted from here; the ci-ok job reaches this run's verdict at the end of the run and holds a failing one until the group is the front"
@@ -222,9 +220,9 @@ if [ "$EVENT" = merge_group ]; then
         ;;
     esac
   fi
-  if [ -z "$decided_by" ] && [ -z "$shutdown_job" ] && [ "$selector_failed" = true ]; then
+  if [ -z "$decided_by" ] && [ -z "$shutdown_job" ] && [ "$planner_failed" = true ]; then
     decided_job=changes
-    decided_by="reporting after changes wrote selector_failed=true: it could not answer which targets this change reaches, so this merge-group run cannot pass, and the verdict goes up from this job rather than from the ci-ok job at the end of the run"
+    decided_by="reporting after configured planning failed: this merge-group run cannot pass"
   fi
 fi
 if [ -n "$shutdown_job" ]; then
@@ -243,6 +241,7 @@ if ! classes=$("$script_dir/ci-ok-classes.sh" "$workflow"); then
 fi
 selected_by=$(jq -c .selected_by <<<"$classes")
 pull_request_only=$(jq -c .pull_request_only <<<"$classes")
+pull_request_on_schedule=$(jq -c .pull_request_on_schedule <<<"$classes")
 merge_group_only=$(jq -c .merge_group_only <<<"$classes")
 always_run=$(jq -c .always_run <<<"$classes")
 
@@ -281,7 +280,8 @@ summary=$(mktemp)
 trap 'rm -f "$summary"' EXIT
 status=0
 verdict=$(NEEDS=$needs EVENT=$EVENT SELECTED_BY=$selected_by ALWAYS_RUN=$always_run \
-  PULL_REQUEST_ONLY=$pull_request_only MERGE_GROUP_ONLY=$merge_group_only \
+  PULL_REQUEST_ONLY=$pull_request_only PULL_REQUEST_ON_SCHEDULE=$pull_request_on_schedule \
+  MERGE_GROUP_ONLY=$merge_group_only \
   _RUNNER_SHUTDOWN_REFUSED_ROUTE=$_RUNNER_SHUTDOWN_REFUSED_ROUTE \
   "$script_dir/ci-ok.sh" 2>&1) || status=$?
 echo "$verdict"

@@ -103,9 +103,9 @@ says the tags and race those Go targets ran under. The tests each target holds a
 head's graph, as --from-graph reads them (`bazel query` of those labels).
 
 --from-graph: the head's list from its graph: `bazel query --output=streamed_jsonproto
-'tests("//...")'` (each test target's srcs, data and args) and `bazel/bazel-select.sh units`, the
-first job's reader of the units (the patterns of each, read as bazel test reads them, and the flags
-of each bazel-test step that runs it). A target holds, by its rule:
+'tests("//...")'` (each test target's srcs, data and args) and `bazel_patterns.configured_units`
+(reading `.github/ci/configurations.json`, each configuration's patterns and literal flags).
+A target holds, by its rule:
   go_test              its package, under each tag set and race flag a step of its unit gives it
                        (the configurations of .bazelrc its --config flags name, --config=ci among
                        them);
@@ -127,13 +127,14 @@ and any test target, each lean_exe and lean_lib of a lakefile in its data.
 Jobs in ci-ok's always_run class and native fallbacks from ci_ok_classes.native_fallbacks
 also hold the tests their native steps run.
 Only native execution units count here, not modelled siblings in the same reusable workflow.
-Native Go-leg commands run their real go_legs.py lister for every static leg, with the command's
-build flags; this includes packages the lister assigns to the last leg at run time.
+Native Go-leg commands run their real go_legs.py lister for every full-inventory leg, with the
+command's build flags; a projected matrix uses the command's explicit full manifest count.
+This includes packages the lister assigns to the last leg at run time.
 Native Bun commands use their package.json script and path filters.
 A native or graph-backed Playwright script runs `bun run <script> --list --reporter=json` to read
 its files and projects from Playwright itself, listed as `browser` tests.
 Pull-request-only fallbacks are labelled as such, not described as merge-group execution.
---units reads the units from a file of `bazel/bazel-select.sh units` instead.
+--units reads the configured inventory from a JSON file instead of reading the checkout.
 
 --compare <run list> <head list>: each test of the run, one a line: `held` with the head's holders
 (`<job>/<unit> <label>`, or the job), `deleted` with the reason, where the head has no such file,
@@ -902,9 +903,9 @@ def load_units(checkout, units_file):
     if units_file:
         return json.loads(Path(units_file).read_text())
     try:
-        return bazel_patterns.read_units(cwd=checkout.root)
-    except bazel_patterns.UnitsFailed as error:
-        raise Failed(f"bazel/bazel-select.sh units failed: {error.stderr.strip()[-500:]}") from error
+        return bazel_patterns.configured_units(checkout.root)
+    except bazel_patterns.ConfigurationsFailed as error:
+        raise Failed(str(error)) from error
 
 
 def file_kind(path):
@@ -1127,9 +1128,32 @@ def native_step_tests(checkout, step, *, list_live=True):
         if not line.strip() or line.lstrip().startswith("#"):
             continue
         if "go_legs.py" in line:
+            if not list_live:
+                command = shlex.split(line)
+                pipe = command.index("|") if "|" in command else len(command)
+                lister = command[:pipe]
+                at = next((at for at, word in enumerate(lister) if os.path.basename(word) == "go_legs.py"), None)
+                if at is None or len(lister) < at + 3:
+                    raise Failed(f"native go_legs.py command names no module and job: {line}")
+                # Source declarations use the manifest's module/job identity, not a projected
+                # leg or runtime matrix count. Other unresolved lister inputs still fail.
+                declaration = re.sub(r"\$\{\{\s*(?:matrix\.leg|strategy\.job-total)\s*\}\}", "", " ".join(lister))
+                if "${{" in " ".join(lister[:at + 3]) or "${{" in declaration:
+                    raise Failed(f"unresolved native go_legs.py inventory: {line}")
+                skips = tuple(pattern for flag in ("--skip", "-skip")
+                              if (pattern := bazel_patterns.flag_value(command, flag)) is not None)
+                held.add(("go-lister", (lister[at + 1], lister[at + 2], skips)))
+                continue
             legs = (step.get("_matrix") or {}).get("leg") or []
             if not isinstance(legs, list) or not legs:
-                raise Failed(f"native go_legs.py command has no static leg matrix: {line}")
+                # A PR projection is not the complete native inventory. The lister still takes
+                # its full manifest count, which it validates against the manifest at run time.
+                command = shlex.split(re.sub(r"\$\{\{\s*matrix\.leg\s*\}\}", "1", line))
+                at = next((at for at, word in enumerate(command) if os.path.basename(word) == "go_legs.py"), None)
+                count = command[at + 4] if at is not None and len(command) > at + 4 else ""
+                if not count.isdigit() or int(count) < 1:
+                    raise Failed(f"native go_legs.py command has no static full leg count: {line}")
+                legs = range(1, int(count) + 1)
             for leg in legs:
                 expanded = re.sub(r"\$\{\{\s*matrix\.leg\s*\}\}", str(leg), line)
                 expanded = re.sub(r"\$\{\{\s*strategy\.job-total\s*\}\}", str(len(legs)), expanded)
@@ -1138,14 +1162,6 @@ def native_step_tests(checkout, step, *, list_live=True):
                 lister = command[:pipe]
                 if "${{" in " ".join(lister):
                     raise Failed(f"unresolved native go_legs.py inventory: {line}")
-                if not list_live:
-                    at = next((at for at, word in enumerate(lister) if os.path.basename(word) == "go_legs.py"), None)
-                    if at is None or len(lister) < at + 3:
-                        raise Failed(f"native go_legs.py command names no module and job: {line}")
-                    skips = tuple(pattern for flag in ("--skip", "-skip")
-                                  if (pattern := bazel_patterns.flag_value(command, flag)) is not None)
-                    held.add(("go-lister", (lister[at + 1], lister[at + 2], skips)))
-                    continue
                 packages = shlex.split(native_command(checkout, lister, base))
                 tags, race, _ = go_flags(shlex.split(str((step.get("_env") or {}).get("GOFLAGS", ""))) + command)
                 for package in packages:
@@ -1240,7 +1256,7 @@ def job_steps(checkout, document, job, source, seen, native_only=False, inputs=N
     uses = definition.get("uses")
     if isinstance(uses, str) and uses.startswith("./"):
         import yaml
-        from ci_router_outputs import Evaluator, Refused, runs, workflow_inputs
+        from workflow_expressions import Evaluator, Refused, runs, workflow_inputs
 
         called = uses[2:]
         if called in seen:
@@ -1257,7 +1273,7 @@ def job_steps(checkout, document, job, source, seen, native_only=False, inputs=N
             yield from job_steps(checkout, inner, name, called, seen, native_only, given)
         return
     env = {**(document.get("env") or {}), **(definition.get("env") or {})}
-    if native_only and any(re.fullmatch(r"BAZEL_UNIT(?:_\d+)?", key) for key in env):
+    if native_only and any(re.fullmatch(r"CONFIGURED_GROUP(?:_\d+)?", key) for key in env):
         return
     default = ((definition.get("defaults") or document.get("defaults") or {}).get("run") or {}).get("working-directory")
     for step in definition.get("steps") or []:
@@ -1477,7 +1493,7 @@ def main(argv):
     mode.add_argument("--from-graph", action="store_true")
     mode.add_argument("--compare", nargs=2, metavar=("RUN_LIST", "HEAD_LIST"))
     parser.add_argument("--root", default=str(DEFAULT_ROOT), help="the checkout at the head (default: this script's)")
-    parser.add_argument("--units", help="the units, as `bazel/bazel-select.sh units` prints them (default: run it)")
+    parser.add_argument("--units", help="configured inventory JSON (default: read .github/ci/configurations.json)")
     args = parser.parse_args(argv)
     checkout = Checkout(args.root)
     try:
