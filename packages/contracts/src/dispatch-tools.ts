@@ -3443,6 +3443,7 @@ export const dispatchToolSpecs = [
     example: { project: "CORE" },
     description:
       "List the project's todo issues in Dispatch's delivery-rank order, with the next issue first. " +
+      "Take the issue it prints first. " +
       "Exclude issues with open asks or unfinished blocked_by links. " +
       "This read needs no AskGate review or marker. " +
       "json prints the complete rank answer. " +
