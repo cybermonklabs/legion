@@ -22,6 +22,17 @@
   ],
   "hosted": [
     {
+      "script": "daemon-wait-capture.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": ["iproute2", "util-linux"],
+      "bun": true,
+      "omp": false,
+      "evidence_variable": "DAEMON_WAIT_CAPTURE_EVIDENCE_DIR",
+      "timeout_minutes": 30,
+      "why_hosted": "Captures the pinned Bun's refused, reset, closed, DNS, routing and timeout fetch errors using Python standard-library peers in private network, mount and PID namespaces. A hosted Linux runner supplies passwordless sudo; the row builds nothing and needs no database, model route or credentials.",
+      "jj": false
+    },
+    {
       "script": "look-names-its-check.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],

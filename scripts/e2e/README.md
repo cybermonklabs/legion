@@ -127,6 +127,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [message-refused-rig.sh](docs/message-refused-rig.md)
 
+## [daemon-wait-capture.sh](docs/daemon-wait-capture.md)
+
 ## [mode-switch.sh](docs/mode-switch.md)
 
 ## [stalled-work.sh](docs/stalled-work.md)
@@ -298,6 +300,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [lib/live-daemon-proof.sh](docs/lib/live-daemon-proof.md)
 
 ## [lib/live-rig.sh](docs/lib/live-rig.md)
+
+## [lib/capture-daemon-fetch-errors.py](docs/lib/capture-daemon-fetch-errors.md)
 
 ## [lib/controller-rig.sh](docs/lib/controller-rig.md)
 
