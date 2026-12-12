@@ -1,14 +1,15 @@
 //go:build e2e
 
 // The driver of scripts/e2e/legion-state-snapshot.sh, which builds it with `-tags e2e`: checks k1,
-// k2 and k5 of the Verification document of Dispatch's Legion state snapshot, each as its text
+// k2, k5 and k6 of the Verification document of Dispatch's Legion state snapshot, each as its text
 // gives it, run against real builds. Dispatch records a project from its daemon's first state
-// message with no typed setting (k1), reads a daemon that moved with no write (k2), and keeps every
+// message with no typed setting (k1), reads a daemon that moved with no write (k2), keeps every
 // move of a project whose address was typed across the release of Dispatch and the release of the
-// daemon (k5). Two more stages are the implementer's own evidence: a Dispatch of the base commit
-// takes a snapshot part a newer Dispatch asked for and loses no move (earlierDispatch), and a
-// Dispatch of the base commit, started again over a database whose address was retired, reads that
-// address and records the next move (rollback).
+// daemon (k5), and keeps every move of a project whose messages pass the most it keeps waiting on
+// the project's runner (k6). Two more stages are the implementer's own evidence: a Dispatch of the
+// base commit takes a snapshot part a newer Dispatch asked for and loses no move (earlierDispatch),
+// and a Dispatch of the base commit, started again over a database whose address was retired, reads
+// that address and records the next move (rollback).
 //
 // What runs is real but the agents. The script builds every program before this driver runs, one
 // build at a time, and names each one here: envoy-dispatch and the Envoy listener of this checkout
@@ -39,10 +40,12 @@
 // whose value Dispatch records as a row of legion_observations.
 //
 // The daemon's boot waits for Dispatch to answer its listing (readinessAttempt), so a daemon
-// cannot boot while Dispatch is stopped. k5 replaces TESTR's daemon while Dispatch runs and holds
+// cannot boot while Dispatch is stopped. k5 and k6 replace a daemon while Dispatch runs and hold
 // that daemon's state rows in its outbox (overrides.holdOutbox) until Dispatch has stopped: its
-// boot event and the two moves k5 makes while Dispatch is stopped reach the bus while Dispatch is
-// stopped, as the check's order has them.
+// boot event and the moves the check makes while Dispatch is stopped reach the bus while Dispatch is
+// stopped, as the check's order has them. k6 holds the body parts of that daemon's snapshot answers
+// after part 0 by holding, in a transaction of this driver's on the daemon's store, the advisory
+// lock the daemon takes before it counts and publishes them (snapshotPartsHold).
 //
 // Each check runs as a subtest of its own (snapshotRun.stage), printing what it drove and what it
 // read between its own `== <name>` and `ok <name>` lines, and writing each answer it read, the
@@ -121,20 +124,25 @@ const (
 	snapshotBuildBase = "base"
 )
 
-// The checks' projects: TESTP and TESTQ of k1 and k2, on one Dispatch, and TESTR of k5, on another.
+// The checks' projects: TESTP and TESTQ of k1 and k2, on one Dispatch, TESTR of k5, on another, and
+// TESTS and TESTU of k6, on a third.
 const (
 	snapshotP    = "TESTP"
 	snapshotQ    = "TESTQ"
 	snapshotR    = "TESTR"
+	snapshotS    = "TESTS"
+	snapshotU    = "TESTU"
 	snapshotRepo = "acme/widgets"
 )
 
 // The lines of Dispatch's log the checks read, as Dispatch writes them: the read rule's own lines
-// (packages/envoy/internal/dispatch/legion, wholeReadLine, heldLine and retiredLine), the line of a
-// Dispatch of the base commit for a state message of a project with no setting, which k1's negative
-// control names, and that build's line for a message it cannot decode, which a snapshot part is to
-// it. notAccepted is the failure of a whole read no daemon accepted for a project with no address
-// (ErrSnapshotNotAccepted), which k1's unreachable snapshot and k5's negative control meet.
+// (packages/envoy/internal/dispatch/legion, wholeReadLine, heldLine, retiredLine, fillLine,
+// crowdedLine and cutReadLine), the line of a Dispatch of the base commit for a state message of a
+// project with no setting, which k1's negative control names, that build's line for a message it
+// cannot decode, which a snapshot part is to it, and that build's line for a message past its
+// project's waiting cap, which k6's negative control names. notAccepted is the failure of a whole
+// read no daemon accepted for a project with no address (ErrSnapshotNotAccepted), which k1's
+// unreachable snapshot and k5's negative control meet.
 const (
 	snapshotWholeReadLine  = "legion intake: whole read"
 	snapshotHeldLine       = "legion intake: a state message goes back to the stream until its project's owed whole read is due"
@@ -142,6 +150,10 @@ const (
 	snapshotNoSettingLine  = "legion intake: a state message for a project with no Legion setting is dropped"
 	snapshotDecodeLine     = "legion intake: decode a state message; acknowledging it"
 	snapshotNotAccepted    = "no daemon accepted the snapshot request and the project names no address"
+	snapshotFillLine       = "legion intake: the cursor took the state messages the stream holds past it"
+	snapshotCrowdedLine    = "legion intake: a state message past its project's waiting cap is acknowledged beside the runner, and the fill takes it from the stream"
+	snapshotCutLine        = "legion intake: a whole read that keeps the cursor was cut short so the messages behind it run in their order"
+	snapshotBaseCrowded    = "legion intake: a state message is dropped while its project's runner has the most messages waiting and a whole read is owed"
 	snapshotNotConfigured  = "LEGION_NOT_CONFIGURED"
 	snapshotIntakeDurable  = "legion-state-events"
 	snapshotStream         = "ENVOY_NOTIFICATIONS"
@@ -161,6 +173,24 @@ const snapshotWait = 4 * time.Minute
 
 // snapshotQuiet is how long a step that must see something stay as it is watches it.
 const snapshotQuiet = 15 * time.Second
+
+// snapshotReadDue is how long k6 lets pass after a typed project's newest whole read began before
+// Dispatch starts again: Dispatch's ReadRetryAfter, a minute, inside which a take-over defers the
+// project's address read rather than making it, and five seconds more.
+const snapshotReadDue = time.Minute + 5*time.Second
+
+// k6's numbers: the moves of each issue made while Dispatch is stopped and while the body parts of
+// TESTS's answer are held, as k6 states them; the moves each later run of TESTU adds where a run's
+// messages did not pass the cap, and how many runs of TESTU are made at the most; and the messages
+// of a project k6 requires a run to pass the waiting cap with more than, the cap itself, Dispatch's
+// stateMaxWaiting.
+const (
+	snapshotStoppedMoves = 40
+	snapshotHeldMoves    = 20
+	snapshotMoreMoves    = 20
+	snapshotRunsAtMost   = 3
+	snapshotCapMessages  = 16
+)
 
 // TestLegionStateSnapshotLive runs the checks, or their negative controls, or, as the base
 // driver's process, hosts one daemon of the base commit.
@@ -203,10 +233,12 @@ type snapshotRun struct {
 	listeners map[string]string
 	admin     jetstream.JetStream
 	disp      *snapshotDispatch
-	// The daemons: TESTP's and TESTQ's of this checkout, and TESTR's of the base commit (hosted)
-	// and then of this checkout (testr).
-	testp, testq, testr *snapshotDaemon
-	hosted              *snapshotHosted
+	// The daemons: TESTP's and TESTQ's of this checkout; TESTR's of the base commit (hosted) and
+	// then of this checkout (testr); and TESTS's of the base commit (hosted) and then of this
+	// checkout (tests) and TESTU's of this checkout (testu), or of the base commit (hosted) in k6's
+	// negative control.
+	testp, testq, testr, tests, testu *snapshotDaemon
+	hosted                            *snapshotHosted
 	// spec is TESTR's daemon's, which the daemon of this checkout takes over from the hosted one.
 	spec   snapshotDaemonSpec
 	issues map[string]scratchIssue
@@ -259,7 +291,7 @@ func newSnapshotRun(t *testing.T, natsURL string) *snapshotRun {
 	return r
 }
 
-// checks runs k1, k2 and k5, then the base commit's two stages over k5's Dispatch.
+// checks runs k1, k2 and k5, then the base commit's two stages over k5's Dispatch, then k6.
 func (r *snapshotRun) checks() {
 	r.group("k1", func() {
 		r.stage("RecordsAProjectWithNoSetting", r.k1Records)
@@ -267,18 +299,22 @@ func (r *snapshotRun) checks() {
 		r.stage("ASilentProjectIsNotConfigured", r.k1Silent)
 	})
 	r.group("k2", func() { r.stage("ReadsAMovedDaemonWithNoWrite", r.k2Moved) })
-	r.endFirstDispatch()
+	r.endDispatch()
 	r.group("k5", func() { r.stage("KeepsEveryMoveAcrossBothUpgrades", r.k5Upgrades) })
 	r.group("rollback", func() { r.stage("AnEarlierDispatchReadsARetiredAddress", r.rollbackReads) })
 	r.group("earlierDispatch", func() { r.stage("TakesASnapshotWithoutLosingAMove", r.earlierTakesSnapshot) })
+	r.endDispatch()
+	r.group("k6", func() { r.stage("KeepsEveryMoveBeyondTheWaitingCap", r.k6Beyond) })
 }
 
 // negativeControls runs each check's negative control as its text gives it.
 func (r *snapshotRun) negativeControls() {
 	r.group("k1", func() { r.stage("BaseDispatchDropsAProjectWithNoSetting", r.k1Control) })
 	r.group("k2", func() { r.stage("BaseDispatchReadsTheOldPort", r.k2Control) })
-	r.endFirstDispatch()
+	r.endDispatch()
 	r.group("k5", func() { r.stage("BaseBuildLosesAMoveOnceTheSettingIsDeleted", r.k5Control) })
+	r.endDispatch()
+	r.group("k6", func() { r.stage("BaseBuildLosesMovesPastTheCap", r.k6Control) })
 }
 
 // group runs body as the subtest name, under which each stage is a subtest of its own.
@@ -330,7 +366,7 @@ func (r *snapshotRun) use(t *testing.T) {
 	if r.disp != nil {
 		r.disp.scratchDispatch.t = t
 	}
-	for _, d := range []*snapshotDaemon{r.testp, r.testq, r.testr} {
+	for _, d := range []*snapshotDaemon{r.testp, r.testq, r.testr, r.tests, r.testu} {
 		if d != nil {
 			d.on(t)
 		}
@@ -340,18 +376,22 @@ func (r *snapshotRun) use(t *testing.T) {
 	}
 }
 
-// endFirstDispatch stops k1 and k2's daemons and Dispatch before k5's Dispatch starts: two Dispatch
-// processes on one bus would share its Legion durable, and each would apply what it is handed to a
-// database of its own.
-func (r *snapshotRun) endFirstDispatch() {
+// endDispatch stops every daemon of the stages before it, and their Dispatch, before the next
+// stage's Dispatch starts: two Dispatch processes on one bus would share its Legion durable, and
+// each would apply what it is handed to a database of its own.
+func (r *snapshotRun) endDispatch() {
 	restore := r.on(r.top)
 	defer restore()
-	for _, d := range []*snapshotDaemon{r.testp, r.testq} {
+	for _, d := range []*snapshotDaemon{r.testp, r.testq, r.testr, r.tests, r.testu} {
 		if d != nil && d.d != nil {
 			d.stop()
 		}
 	}
-	r.testp, r.testq = nil, nil
+	r.testp, r.testq, r.testr, r.tests, r.testu = nil, nil, nil, nil, nil
+	if r.hosted != nil {
+		r.hosted.stop()
+		r.hosted = nil
+	}
 	if r.disp != nil {
 		r.disp.halt()
 		r.disp = nil
@@ -878,20 +918,46 @@ func (r *snapshotRun) move(tr *snapshotTranscript, m snapshotMover, kind, key st
 		r.moves[key] = append(r.moves[key], snapshotPhaseAdmitted, snapshotPhasePlanning)
 		tr.say("the person set %s todo; %s admitted it and launched its architect, whose registration of its design (the design gate off) started its planning: %s moved admitted, then planning", key, m.name(), key)
 		return
-	case "hold":
-		m.hold(key)
-	case "release":
-		m.release(key)
+	case "hold", "release":
 	default:
 		r.t.Fatalf("no move %q", kind)
 	}
-	shown := string(m.api().state().Issues[key].Phase)
-	r.moves[key] = append(r.moves[key], shown)
+	shown := r.step(m, kind, key)
 	how := "the planner's failure (intake.ClaimFailed) held it"
 	if kind == "release" {
 		how = "the operator's retry of the planner (intake.RestartPhase) gave it its phase back"
 	}
 	tr.say("%s on %s: %s moved to %s; its moves so far %v", how, m.name(), key, shown, r.moves[key])
+}
+
+// step makes one hold or one release of key on m and records the phase m's state route shows after
+// it among key's moves, which it answers.
+func (r *snapshotRun) step(m snapshotMover, kind, key string) string {
+	r.t.Helper()
+	if kind == "release" {
+		m.release(key)
+	} else {
+		m.hold(key)
+	}
+	shown := string(m.api().state().Issues[key].Phase)
+	r.moves[key] = append(r.moves[key], shown)
+	return shown
+}
+
+// toggle makes n moves of key on m, holding it where its last move left it at planning and giving
+// it its planning back where it is held, records each among key's moves, and says so once.
+func (r *snapshotRun) toggle(tr *snapshotTranscript, m snapshotMover, key string, n int) {
+	r.t.Helper()
+	from := len(r.moves[key])
+	for range n {
+		kind := "hold"
+		if moves := r.moves[key]; len(moves) > 0 && moves[len(moves)-1] == snapshotPhaseHeld {
+			kind = "release"
+		}
+		r.step(m, kind, key)
+	}
+	tr.say("%d moves of %s on %s, the planner's failure (intake.ClaimFailed) holding it and the operator's retry of the planner (intake.RestartPhase) giving it its planning back in turn: %s moved %v",
+		n, key, m.name(), key, r.moves[key][from:])
 }
 
 func (r *snapshotRun) issueByKey(key string) scratchIssue {
@@ -1590,6 +1656,428 @@ func (r *snapshotRun) publishSnapshotRequest(tr *snapshotTranscript, project, re
 	tr.say("published a snapshot request %s for %s on %s, as a newer Dispatch publishes one", request, project, subject)
 }
 
+// ---- k6 -----------------------------------------------------------------------------------------
+
+// k6Beyond: Dispatch of this checkout with TESTS, whose address is typed and whose daemon runs the
+// base build, and TESTU, which names no address and whose daemon runs this checkout's. Dispatch
+// stopped; TESTS's daemon replaced by this checkout's, the body parts of its snapshot answers held
+// after part 0; each issue moved 40 times; Dispatch started. While the parts of the read TESTS's
+// daemon accepted are held, TESTS's issue moved 20 more times and GET daemon read; the parts
+// released. Each project's messages that reached the waiting cap counted, a run of TESTU that
+// counted 16 or fewer made again with more moves, and each issue's stored moves compared, move by
+// move, with every move its daemon made.
+func (r *snapshotRun) k6Beyond(tr *snapshotTranscript) {
+	t := r.t
+	d := r.startDispatch("k6", snapshotBuildHead)
+	scratchProject(t, d.base, snapshotS, snapshotRepo)
+	scratchProject(t, d.base, snapshotU, snapshotRepo)
+	tr.say("Dispatch of this checkout on a database of its own; projects %s and %s", snapshotS, snapshotU)
+
+	spec := r.daemonSpec(snapshotS, 2, r.listeners[snapshotBuildBase], r.proxy.url(), r.freePort(), filepath.Join(r.evidence, "daemon-TESTS-base.log"))
+	r.hosted = startSnapshotHost(r, "TESTS's daemon of the base commit", spec)
+	address := r.hosted.d.base
+	tr.say("TESTS's daemon of the base commit serves %s in the base driver's process, its state through the base listener %s", address, spec.Envoy)
+	mark := d.mark()
+	if status, body := r.send(tr, "TESTS's address typed by hand", http.MethodPut, "/api/v1/projects/TESTS/legion/daemon", map[string]string{"state_url": address}); status != http.StatusOK {
+		t.Fatalf("PUT /api/v1/projects/TESTS/legion/daemon answered %d %s", status, body)
+	}
+	r.awaitRecord(tr, mark, snapshotWholeReadLine, snapshotS, "the read of TESTS through its typed address", func(attrs map[string]string) bool {
+		return attrs["ok"] == "true" && attrs["transport"] == "address"
+	})
+	if got := r.typedAddress(tr, "TESTS's setting while its daemon runs the base build", snapshotS); got != address {
+		t.Fatalf("GET /api/v1/projects/TESTS/legion/daemon names %q; want the typed address %s", got, address)
+	}
+	s := r.createIssue(tr, "s1", snapshotS, "Invoice archive retention").Key
+	r.move(tr, r.hosted, "admit", s)
+	r.awaitPhases(tr, "TESTS's rows, recorded through its address", snapshotS, s, r.moves[s])
+
+	r.testu = r.localDaemon(snapshotU, 2, r.listeners[snapshotBuildHead], r.proxy.url())
+	r.testu.boot()
+	tr.say("TESTU's daemon of this checkout serves %s, its state through the listener %s; TESTU names no address", r.testu.d.base, r.listeners[snapshotBuildHead])
+	u := r.createIssue(tr, "u1", snapshotU, "Payout schedule digest").Key
+	r.move(tr, r.testu, "admit", u)
+	r.awaitPhases(tr, "TESTU's rows, recorded over the bus", snapshotU, u, r.moves[u])
+	if setting := r.daemonSetting(tr, "TESTU's setting", snapshotU); setting != "null" {
+		t.Fatalf("GET /api/v1/projects/TESTU/legion/daemon answered %s; want null", setting)
+	}
+
+	r.hosted.stop()
+	r.hosted = nil
+	head := spec
+	head.Envoy = r.listeners[snapshotBuildHead]
+	head.Log = filepath.Join(r.evidence, "daemon-TESTS-head.log")
+	r.tests = newSnapshotDaemon(r.top, r.t, "TESTS's daemon of this checkout", head)
+	holdPortAt(r.top, "127.0.0.1", head.Port)
+	r.tests.holdState.Store(true)
+	r.tests.boot()
+	tr.say("TESTS's daemon of this checkout booted at %s over the same store, its state rows held in its outbox: a daemon's boot reads Dispatch, so it booted while Dispatch ran", r.tests.d.base)
+	r.disp.halt()
+	hold := r.holdParts(tr, head.Database, snapshotS)
+	endS, endU := r.laneEnd(snapshotS), r.laneEnd(snapshotU)
+	r.tests.holdState.Store(false)
+	fromS, fromU := len(r.moves[s]), len(r.moves[u])
+	r.toggle(tr, r.tests, s, snapshotStoppedMoves)
+	r.toggle(tr, r.testu, u, snapshotStoppedMoves)
+	if lane := r.awaitLaneThrough(tr, snapshotS, endS, r.tests); !slices.ContainsFunc(lane, snapshotLaneMessage.boots) {
+		t.Fatalf("TESTS's state lane holds no boot of its daemon of this checkout after stream sequence %d", endS)
+	}
+	r.awaitLaneThrough(tr, snapshotU, endU, r.testu)
+	r.awaitReadDue(tr, snapshotS)
+
+	end := r.laneEnd(snapshotS)
+	mark = r.disp.mark()
+	r.disp.begin()
+	accepted := r.awaitAccepted(tr, snapshotS, end)
+	request := accepted.Snapshot.RequestID
+	hold.awaitQueued(r, tr)
+	r.toggle(tr, r.tests, s, snapshotHeldMoves)
+	if got := r.typedAddress(tr, "TESTS's setting while the parts are held", snapshotS); got != address {
+		t.Fatalf("while the parts of request %s are held, GET /api/v1/projects/TESTS/legion/daemon names %q; want the typed address %s", request, got, address)
+	}
+	tr.say("while the parts are held, Dispatch's fill lines of TESTS count %d of its messages past the waiting cap so far; a fill queued behind a read that holds the runner runs once the read lets it go",
+		r.pastCap(tr, mark, snapshotS))
+	tr.say("released the body parts of request %s: they were held %s from when the driver saw part 0, inside Dispatch's 60 s transfer bound", request, hold.release(r).Round(time.Millisecond))
+	read := r.awaitRecord(tr, mark, snapshotWholeReadLine, snapshotS, "the whole read the released parts complete", func(attrs map[string]string) bool {
+		return attrs["request"] == request
+	})
+	if read.attrs["ok"] != "true" || read.attrs["transport"] != "snapshot" {
+		t.Fatalf("the whole read of request %s = %s; want a good read by snapshot", request, read.line)
+	}
+	r.awaitRecord(tr, mark, snapshotRetiredLine, snapshotS, "the retirement of TESTS's typed address by that read", func(attrs map[string]string) bool {
+		return attrs["request"] == request
+	})
+	r.within(snapshotWait, "GET /api/v1/projects/TESTS/legion/daemon to answer null after the read the parts complete", func() (string, bool) {
+		status, body := dispatchAnswerWith(t, r.disp.base, http.MethodGet, "/api/v1/projects/TESTS/legion/daemon", nil, signedInAsThePerson)
+		return fmt.Sprintf("%d %s", status, strings.TrimSpace(string(body))), status == http.StatusOK && strings.TrimSpace(string(body)) == "null"
+	})
+	if got := r.typedAddress(tr, "TESTS's setting after the read the parts complete", snapshotS); got != "" {
+		t.Fatalf("GET /api/v1/projects/TESTS/legion/daemon names %q after the read; want null", got)
+	}
+
+	r.awaitCaughtUp(tr, snapshotS, s, r.tests)
+	r.awaitCaughtUp(tr, snapshotU, u, r.testu)
+	pastS := r.pastCap(tr, mark, snapshotS)
+	tr.say("TESTS's run: %d of its messages reached the waiting cap, as Dispatch's fill lines count them", pastS)
+	if pastS <= snapshotCapMessages {
+		t.Fatalf("in TESTS's run %d of its messages reached the waiting cap; k6 counts only a run where more than %d did", pastS, snapshotCapMessages)
+	}
+	r.compareMoves(tr, "TESTS's run", r.recordRows(tr, "TESTS's rows after its run", snapshotS), s, fromS)
+	r.logExcerpt(tr, mark, snapshotWholeReadLine, snapshotS)
+	r.logExcerpt(tr, mark, snapshotCutLine, snapshotS)
+	r.logExcerpt(tr, mark, snapshotHeldLine, snapshotS)
+
+	counts := []int{}
+	runMark, moves := mark, snapshotStoppedMoves
+	for run := 1; ; run++ {
+		past := r.pastCap(tr, runMark, snapshotU)
+		counts = append(counts, past)
+		tr.say("TESTU's run %d: %d moves while Dispatch was stopped; %d of its messages reached the waiting cap, as Dispatch's fill lines count them", run, moves, past)
+		if past > snapshotCapMessages {
+			break
+		}
+		if run == snapshotRunsAtMost {
+			t.Fatalf("in none of TESTU's %d runs did more than %d of its messages reach the waiting cap: the runs counted %v", run, snapshotCapMessages, counts)
+		}
+		moves += snapshotMoreMoves
+		r.disp.halt()
+		endU = r.laneEnd(snapshotU)
+		fromU = len(r.moves[u])
+		r.toggle(tr, r.testu, u, moves)
+		r.awaitLaneThrough(tr, snapshotU, endU, r.testu)
+		runMark = r.disp.mark()
+		r.disp.begin()
+		r.awaitCaughtUp(tr, snapshotU, u, r.testu)
+	}
+	r.compareMoves(tr, "TESTU's qualifying run", r.recordRows(tr, "TESTU's rows after its qualifying run", snapshotU), u, fromU)
+	r.logExcerpt(tr, runMark, snapshotHeldLine, snapshotU)
+
+	lastS, lastU := r.moves[s][len(r.moves[s])-1], r.moves[u][len(r.moves[u])-1]
+	r.awaitBoardCard(tr, snapshotS, s, lastS, true)
+	r.awaitBoardCard(tr, snapshotU, u, lastU, true)
+	tr.say("k6 holds: in TESTS's run %d of its messages reached the waiting cap and the rows record every one of the %d moves its daemon made, in order; GET daemon named the typed address while the parts of request %s were held and answers null after the read they complete (transport=%s); in TESTU's runs %v of its messages reached the cap, and the rows record every one of the %d moves of the run that counts, in order; TESTS's board shows %s at %s and TESTU's %s at %s",
+		pastS, len(r.moves[s])-fromS, request, read.attrs["transport"], counts, len(r.moves[u])-fromU, s, lastS, u, lastU)
+}
+
+// typedAddress reads GET /api/v1/projects/<project>/legion/daemon, which must answer 200, and
+// answers the address its setting names, "" where it answers null.
+func (r *snapshotRun) typedAddress(tr *snapshotTranscript, label, project string) string {
+	r.t.Helper()
+	body := r.daemonSetting(tr, label, project)
+	if body == "null" {
+		return ""
+	}
+	var setting struct {
+		StateURL string `json:"state_url"`
+	}
+	if err := json.Unmarshal([]byte(body), &setting); err != nil {
+		r.t.Fatalf("%s: decode GET /api/v1/projects/%s/legion/daemon %s: %v", label, project, body, err)
+	}
+	return setting.StateURL
+}
+
+// stateSeq is the sequence of the newest state event m's daemon committed, as its state route
+// serves it.
+func (r *snapshotRun) stateSeq(m snapshotMover) int64 {
+	r.t.Helper()
+	seq := m.api().state().Daemon.StateSeq
+	if seq == nil {
+		r.t.Fatalf("%s serves no daemon.stateSeq", m.name())
+	}
+	return *seq
+}
+
+// awaitLaneThrough waits for project's state lane to hold, after the stream sequence after, the
+// message of the newest state event m's daemon committed, and records every message it holds there.
+func (r *snapshotRun) awaitLaneThrough(tr *snapshotTranscript, project string, after uint64, m snapshotMover) []snapshotLaneMessage {
+	r.t.Helper()
+	seq := r.stateSeq(m)
+	var lane []snapshotLaneMessage
+	r.within(time.Minute, fmt.Sprintf("%s's state lane to hold the message of its daemon's state sequence %d", project, seq), func() (string, bool) {
+		lane = r.laneMessages(project, after)
+		for _, message := range lane {
+			if message.Snapshot == nil && message.Seq >= seq {
+				return fmt.Sprintf("%d messages", len(lane)), true
+			}
+		}
+		return fmt.Sprintf("%d messages after stream sequence %d", len(lane), after), false
+	})
+	described := make([]string, len(lane))
+	for i, message := range lane {
+		described[i] = message.describe()
+	}
+	tr.block(fmt.Sprintf("%s's state lane while Dispatch was stopped, through its daemon's state sequence %d", project, seq), strings.Join(described, "\n"))
+	return lane
+}
+
+// snapshotCursor is the part of a project's legion_event_cursors row k6 reads: the sequence the
+// cursor stands at, whether it owes a whole read, and when the project's newest whole read began.
+type snapshotCursor struct {
+	LastSeq     *int64     `json:"last_seq"`
+	ReadOwed    bool       `json:"read_owed"`
+	ReadStarted *time.Time `json:"last_read_started_at"`
+}
+
+// cursor is project's cursor, the zero cursor where Dispatch holds none.
+func (r *snapshotRun) cursor(project string) snapshotCursor {
+	r.t.Helper()
+	var row string
+	err := r.disp.pool.QueryRow(r.t.Context(), `select to_jsonb(c)::text from legion_event_cursors c where project = $1`, project).Scan(&row)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return snapshotCursor{}
+	}
+	if err != nil {
+		r.t.Fatalf("read %s's legion_event_cursors row: %v", project, err)
+	}
+	var cursor snapshotCursor
+	if err := json.Unmarshal([]byte(row), &cursor); err != nil {
+		r.t.Fatalf("decode %s's legion_event_cursors row %s: %v", project, row, err)
+	}
+	return cursor
+}
+
+// awaitReadDue waits until snapshotReadDue has passed since project's newest whole read began, as
+// its cursor records it, so that the take-over of the Dispatch started next makes the project's
+// address read rather than deferring it.
+func (r *snapshotRun) awaitReadDue(tr *snapshotTranscript, project string) {
+	r.t.Helper()
+	began := r.cursor(project).ReadStarted
+	if began == nil {
+		r.t.Fatalf("Dispatch's cursor of %s names no whole read", project)
+	}
+	due := began.Add(snapshotReadDue)
+	tr.say("%s's newest whole read began at %s; Dispatch starts again at %s or later, more than a minute after it", project,
+		began.UTC().Format(time.RFC3339Nano), due.UTC().Format(time.RFC3339Nano))
+	time.Sleep(time.Until(due))
+}
+
+// awaitAccepted waits for project's state lane to hold, after the stream sequence after, part 0 of
+// an answer to a snapshot request, its daemon's acceptance of the request, and answers that part.
+func (r *snapshotRun) awaitAccepted(tr *snapshotTranscript, project string, after uint64) snapshotLaneMessage {
+	r.t.Helper()
+	var accepted snapshotLaneMessage
+	var others []string
+	next := after
+	r.within(snapshotWait, fmt.Sprintf("%s's daemon to accept a snapshot request (part 0) after stream sequence %d", project, after), func() (string, bool) {
+		for _, message := range r.laneMessages(project, next) {
+			next = message.StreamSeq
+			if message.Snapshot == nil {
+				continue
+			}
+			if message.Snapshot.Part == 0 && message.Snapshot.Error == "" {
+				accepted = message
+				return message.describe(), true
+			}
+			others = append(others, message.describe())
+		}
+		return fmt.Sprintf("no part 0; the answers' other messages %v", others), false
+	})
+	tr.say("%s's daemon accepted the snapshot request of a whole read: %s", project, accepted.describe())
+	return accepted
+}
+
+// awaitCaughtUp waits for Dispatch's cursor of project to stand at the newest state event m's
+// daemon committed with no whole read owed, and for the rows to record key at its last move, and
+// records the cursor.
+func (r *snapshotRun) awaitCaughtUp(tr *snapshotTranscript, project, key string, m snapshotMover) {
+	r.t.Helper()
+	seq, last := r.stateSeq(m), strconv.Quote(r.moves[key][len(r.moves[key])-1])
+	settled := r.within(snapshotWait, fmt.Sprintf("Dispatch's cursor of %s at its daemon's state sequence %d with no whole read owed, and the rows at %s's last move", project, seq, key), func() (string, bool) {
+		cursor, latest := r.cursor(project), snapshotLatest(r.observations(project), key, "phase")
+		at := "none"
+		if cursor.LastSeq != nil {
+			at = strconv.FormatInt(*cursor.LastSeq, 10)
+		}
+		return fmt.Sprintf("the cursor at %s of %d, a read owed %v; %s's newest phase %s of %s", at, seq, cursor.ReadOwed, key, cmp.Or(latest, "none"), last),
+			cursor.LastSeq != nil && *cursor.LastSeq >= seq && !cursor.ReadOwed && latest == last
+	})
+	tr.say("%s caught up: %s", project, settled)
+	r.cursorRow(tr, fmt.Sprintf("Dispatch's cursor of %s once caught up", project), project)
+}
+
+// pastCap is how many of project's messages reached Dispatch's waiting cap after mark, as Dispatch
+// counts them: the sum of pastCap over the fill lines of project it logged since (snapshotFillLine),
+// each naming the messages past the cap that were acknowledged beside the project's runner and
+// queued that fill. It records those lines and the lines of the messages past the cap
+// (snapshotCrowdedLine), which Dispatch logs once per project and hour.
+func (r *snapshotRun) pastCap(tr *snapshotTranscript, mark int, project string) int {
+	r.t.Helper()
+	count := 0
+	for _, line := range r.logExcerpt(tr, mark, snapshotFillLine, project) {
+		value, named := line.attrs["pastCap"]
+		if !named {
+			continue
+		}
+		n, err := strconv.Atoi(value)
+		if err != nil {
+			r.t.Fatalf("a fill line names pastCap %q: %s", value, line.line)
+		}
+		count += n
+	}
+	r.logExcerpt(tr, mark, snapshotCrowdedLine, project)
+	return count
+}
+
+// compareMoves records key's moves (movesTable) and fails unless the rows record every move its
+// daemon made, in order, none missing or repeated.
+func (r *snapshotRun) compareMoves(tr *snapshotTranscript, label string, rows []snapshotObservation, key string, from int) {
+	r.t.Helper()
+	made, stored := r.moves[key], snapshotPhases(rows, key)
+	if first := movesTable(tr, label, key, made, stored, from); first >= 0 {
+		r.t.Fatalf("%s: from move %d on, the rows record %s's moves %v; its daemon made %v", label, first+1, key, stored[min(first, len(stored)):], made[min(first, len(made)):])
+	}
+	tr.say("%s: the rows record every one of %s's %d moves in order, none missing or repeated, the run's %d among them (moves %d to %d)",
+		label, key, len(made), len(made)-from, from+1, len(made))
+}
+
+// movesTable records, move by move, every move of key its daemon made beside the moves the rows
+// record, marking those from from on as the run's, and answers the index of the first move where
+// the two differ, -1 where they are the same.
+func movesTable(tr *snapshotTranscript, label, key string, made, stored []string, from int) int {
+	at := func(moves []string, i int) string {
+		if i < len(moves) {
+			return moves[i]
+		}
+		return "(none)"
+	}
+	first := -1
+	lines := []string{"move | the daemon made | the rows record"}
+	for i := range max(len(made), len(stored)) {
+		note := ""
+		if i >= from {
+			note = " (the run's)"
+		}
+		if at(made, i) != at(stored, i) {
+			note += " DIFFERS"
+			if first < 0 {
+				first = i
+			}
+		}
+		lines = append(lines, fmt.Sprintf("%d | %s | %s%s", i+1, at(made, i), at(stored, i), note))
+	}
+	tr.block(fmt.Sprintf("%s: %s's moves as its daemon made them and as the rows record them", label, key), strings.Join(lines, "\n"))
+	return first
+}
+
+// snapshotPartsHold is a transaction of the driver's on a daemon's store that holds the advisory
+// lock the daemon takes on its parts ledger before it counts and publishes the body parts of a
+// snapshot answer (store.Store.ReserveStateSnapshotParts): while it is open, the daemon publishes
+// part 0 of an answer and the answer's body waits. pool reads, outside that transaction, which
+// backends queue behind it, and since is when the wait for one began (awaitQueued).
+type snapshotPartsHold struct {
+	conn  *pgx.Conn
+	tx    pgx.Tx
+	pid   int32
+	pool  *pgxpool.Pool
+	since time.Time
+	ended bool
+}
+
+// holdParts opens the hold of project's parts ledger on the daemon's store database, which the
+// top-level test ends at the latest.
+func (r *snapshotRun) holdParts(tr *snapshotTranscript, database, project string) *snapshotPartsHold {
+	r.t.Helper()
+	conn, err := pgx.Connect(context.Background(), database)
+	if err != nil {
+		r.t.Fatalf("connect to the store of %s's daemon: %v", project, err)
+	}
+	h := &snapshotPartsHold{conn: conn}
+	r.top.Cleanup(func() { _ = h.end() })
+	if err := conn.QueryRow(context.Background(), `select pg_backend_pid()`).Scan(&h.pid); err != nil {
+		r.t.Fatalf("read the hold's backend: %v", err)
+	}
+	if h.tx, err = conn.Begin(context.Background()); err != nil {
+		r.t.Fatalf("open the hold's transaction: %v", err)
+	}
+	if _, err := h.tx.Exec(context.Background(), `select pg_advisory_xact_lock(hashtext('legion.state_snapshot_parts'), hashtext($1::text))`, project); err != nil {
+		r.t.Fatalf("take the advisory lock of %s's parts ledger: %v", project, err)
+	}
+	if h.pool, err = pgxpool.New(context.Background(), database); err != nil {
+		r.t.Fatalf("open the store of %s's daemon: %v", project, err)
+	}
+	r.top.Cleanup(h.pool.Close)
+	tr.say("holding the advisory lock of %s's parts ledger (pg_advisory_xact_lock(hashtext('legion.state_snapshot_parts'), hashtext('%s'))) in a transaction of the driver's on its daemon's store, backend %d: the daemon publishes part 0 of an answer and its body waits",
+		project, project, h.pid)
+	return h
+}
+
+// awaitQueued waits for a backend of the daemon's store to queue behind the hold (pg_blocking_pids):
+// the daemon counting the body parts of the answer it accepted.
+func (h *snapshotPartsHold) awaitQueued(r *snapshotRun, tr *snapshotTranscript) {
+	r.t.Helper()
+	h.since = time.Now()
+	queued := r.within(30*time.Second, "a backend of the daemon's store to queue behind the hold of its parts ledger", func() (string, bool) {
+		var queued int
+		if err := h.pool.QueryRow(r.t.Context(), `select count(*) from pg_stat_activity where $1::integer = any(pg_blocking_pids(pid))`, h.pid).Scan(&queued); err != nil {
+			return err.Error(), false
+		}
+		return fmt.Sprintf("%d backends queued behind backend %d", queued, h.pid), queued > 0
+	})
+	tr.say("the answer's body waits: %s", queued)
+}
+
+// release ends the hold and answers how long it held the parts since awaitQueued began, which k6
+// calls once it saw part 0.
+func (h *snapshotPartsHold) release(r *snapshotRun) time.Duration {
+	r.t.Helper()
+	if err := h.end(); err != nil {
+		r.t.Fatalf("end the hold of the parts ledger: %v", err)
+	}
+	return time.Since(h.since)
+}
+
+// end rolls the hold's transaction back, which lets the lock go, and closes its connection, once.
+func (h *snapshotPartsHold) end() error {
+	if h.ended {
+		return nil
+	}
+	h.ended = true
+	var err error
+	if h.tx != nil {
+		err = h.tx.Rollback(context.Background())
+	}
+	return errors.Join(err, h.conn.Close(context.Background()))
+}
+
 // ---- the negative controls ----------------------------------------------------------------------
 
 // snapshotControl prints the line the script reads for check's negative control.
@@ -1695,6 +2183,73 @@ func (r *snapshotRun) k5Control(tr *snapshotTranscript) {
 	r.cursorRow(tr, "Dispatch's cursor of TESTR", snapshotR)
 	snapshotControl("k5", "the rows hold %s's moves %v, not %v: the move to %s made while TESTR's daemon is on the base build is missing; Dispatch's log: %s",
 		key, snapshotPhases(rows, key), r.moves[key], r.moves[key][len(r.moves[key])-1], taken.line)
+	r.hosted.stop()
+	r.hosted = nil
+}
+
+// k6Control: TESTU's steps with Dispatch and TESTU's daemon of the base commit, and TESTU's address
+// typed by hand, since the base reads no project over the bus; runs made again with more moves until
+// Dispatch logs a message of TESTU past its waiting cap: the stored history misses moves past the
+// cap. The base build counts no message past the cap and logs its line for one (snapshotBaseCrowded)
+// at most once per project and hour, so that one line is the evidence the cap was reached.
+func (r *snapshotRun) k6Control(tr *snapshotTranscript) {
+	t := r.t
+	r.startDispatch("k6", snapshotBuildBase)
+	scratchProject(t, r.disp.base, snapshotU, snapshotRepo)
+	tr.say("Dispatch of the base commit on a database of its own; project %s", snapshotU)
+	spec := r.daemonSpec(snapshotU, 2, r.listeners[snapshotBuildBase], r.proxy.url(), r.freePort(), filepath.Join(r.evidence, "daemon-TESTU-base.log"))
+	r.hosted = startSnapshotHost(r, "TESTU's daemon of the base commit", spec)
+	address := r.hosted.d.base
+	tr.say("TESTU's daemon of the base commit serves %s in the base driver's process, its state through the base listener %s", address, spec.Envoy)
+	if status, body := r.send(tr, "TESTU's address typed by hand", http.MethodPut, "/api/v1/projects/TESTU/legion/daemon", map[string]string{"state_url": address}); status != http.StatusOK {
+		t.Fatalf("PUT /api/v1/projects/TESTU/legion/daemon answered %d %s", status, body)
+	}
+	r.within(snapshotWait, "TESTU's board to answer 200 from the read of its address", func() (string, bool) {
+		status, body := dispatchAnswerWith(t, r.disp.base, http.MethodGet, "/api/v1/projects/TESTU/legion/board", nil, signedInAsThePerson)
+		return fmt.Sprintf("%d %s", status, body), status == http.StatusOK
+	})
+	u := r.createIssue(tr, "u1", snapshotU, "Payout schedule digest").Key
+	r.move(tr, r.hosted, "admit", u)
+	r.awaitPhases(tr, "TESTU's rows, recorded through its address", snapshotU, u, r.moves[u])
+
+	var crowded snapshotLogRecord
+	from, moves := len(r.moves[u]), snapshotStoppedMoves
+	for run := 1; ; run++ {
+		r.disp.halt()
+		end := r.laneEnd(snapshotU)
+		r.toggle(tr, r.hosted, u, moves)
+		r.awaitLaneThrough(tr, snapshotU, end, r.hosted)
+		mark := r.disp.mark()
+		r.disp.begin()
+		var lines []snapshotLogRecord
+		r.within(snapshotWait, fmt.Sprintf("Dispatch of the base commit to log a message of TESTU past its waiting cap, or the rows to record every move of %s", u), func() (string, bool) {
+			lines = r.disp.records(mark, snapshotBaseCrowded, snapshotU)
+			stored := snapshotPhases(r.observations(snapshotU), u)
+			return fmt.Sprintf("%d lines of a message past the cap; the rows record %d of %s's %d moves", len(lines), len(stored), u, len(r.moves[u])),
+				len(lines) > 0 || slices.Equal(stored, r.moves[u])
+		})
+		r.logExcerpt(tr, mark, snapshotBaseCrowded, snapshotU)
+		if len(lines) > 0 {
+			crowded = lines[0]
+			tr.say("TESTU's run %d: %d moves while Dispatch was stopped, and Dispatch of the base commit logged a message of TESTU past its waiting cap", run, moves)
+			break
+		}
+		if run == snapshotRunsAtMost {
+			t.Fatalf("in none of TESTU's %d runs did Dispatch of the base commit log a message of TESTU past its waiting cap (%q)", run, snapshotBaseCrowded)
+		}
+		tr.say("TESTU's run %d: %d moves while Dispatch was stopped, and no message of TESTU past its waiting cap logged; the next run makes more", run, moves)
+		moves += snapshotMoreMoves
+	}
+	if testwait.Holds(snapshotQuiet, snapshotWaitPoll, func() bool {
+		return slices.Equal(snapshotPhases(r.observations(snapshotU), u), r.moves[u])
+	}) {
+		t.Fatalf("the control did not bite: the rows hold every move %v", r.moves[u])
+	}
+	stored := snapshotPhases(r.recordRows(tr, "TESTU's rows", snapshotU), u)
+	first := movesTable(tr, "TESTU's runs on the base build", u, r.moves[u], stored, from)
+	r.cursorRow(tr, "Dispatch's cursor of TESTU", snapshotU)
+	snapshotControl("k6", "the rows hold %d of %s's %d moves and first differ from them at move %d; Dispatch of the base commit logged %q, its line for a message past the waiting cap, which it writes at most once per project and hour and which counts no message, so that one line is the evidence the cap was reached",
+		len(stored), u, len(r.moves[u]), first+1, crowded.line)
 	r.hosted.stop()
 	r.hosted = nil
 }
