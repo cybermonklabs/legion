@@ -569,7 +569,9 @@ type tenfoldTally struct {
 
 // tenfoldOffered is the offered load of one window of whole seconds: the answers of the sends
 // sent in it by kind and route, each replay segment whose minute starts in it that did not send
-// its whole minute with every answer 2xx, and the sends and segments begun in it not yet answered.
+// its whole minute with every answer 2xx, and the sends and segments begun in any second before
+// its end, in it or in an earlier window, not yet answered (unansweredBefore): any of them may
+// still answer for a send of this window.
 type tenfoldOffered struct {
 	From          time.Time               `json:"from"`
 	To            time.Time               `json:"to"`
@@ -592,8 +594,10 @@ func (o tenfoldOffered) Accepted() bool {
 	return accepted > 0 && len(o.ShortSegments) == 0 && o.Unanswered == 0
 }
 
-// Offered answers the offered load of [from, to), each bound taken to its whole second: a send
-// counts in the window that holds the second it was sent in, so windows that meet share no send.
+// Offered answers the offered load of [from, to), each bound taken to its whole second: an answer
+// counts in the window that holds the second its send was sent in, so windows that meet share no
+// answer, while a send or replay segment not yet answered counts in each window that ends after
+// the second it began in.
 func (tr *tenfoldTraffic) Offered(from, to time.Time) tenfoldOffered {
 	tr.mu.Lock()
 	defer tr.mu.Unlock()

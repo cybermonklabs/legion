@@ -565,6 +565,9 @@ func crashRunPausedBacklogRow(
 	if startPID == 0 || !stack.Processor().running() {
 		t.Fatal("paused backlog row requires a running processor")
 	}
+	// The log of the processor generation this row keeps running: each reclaim pass the row waits
+	// for is judged by the failures logged there within it.
+	startLog := stack.Processor().LogPath
 
 	// Pause envoy-intake-slack BEFORE storing the large body so no pull can prefetch it.
 	pauseUntil := time.Now().UTC().Add(2 * time.Hour)
@@ -672,8 +675,8 @@ func crashRunPausedBacklogRow(
 		"num_ack_pending": infoAfterPut.NumAckPending,
 	})
 
-	// Observe the FIRST complete reclaim pass after putAt.
-	firstPass := procObs.awaitReclaimPassAfter(t, putAt, 3*time.Minute)
+	// Observe the FIRST complete reclaim pass after putAt that logged no failure.
+	firstPass, firstRejected := procObs.awaitReclaimPassAfter(t, putAt, 3*time.Minute, startLog)
 	putDeadline := putAt.Add(62 * time.Minute)
 	listingDeadline := firstPass.FinishedAt.Add(62 * time.Minute)
 	laterDeadline := putDeadline
@@ -683,6 +686,7 @@ func crashRunPausedBacklogRow(
 	rec.appendJSONL(t, "paused-backlog.jsonl", map[string]any{
 		"step":             "first-reclaim-listing",
 		"first_pass":       firstPass,
+		"rejected_passes":  firstRejected,
 		"put_deadline":     putDeadline,
 		"listing_deadline": listingDeadline,
 		"later_deadline":   laterDeadline,
@@ -703,8 +707,9 @@ func crashRunPausedBacklogRow(
 		time.Sleep(sleep)
 	}
 
-	// Observe at least one complete reclaim pass strictly AFTER laterDeadline.
-	postDeadlinePass := procObs.awaitReclaimPassAfter(t, laterDeadline, 3*time.Minute)
+	// Observe at least one complete reclaim pass strictly AFTER laterDeadline that logged no
+	// failure.
+	postDeadlinePass, postDeadlineRejected := procObs.awaitReclaimPassAfter(t, laterDeadline, 3*time.Minute, startLog)
 
 	pidStillSame := stack.Processor().running() && stack.Processor().PID() == startPID
 	connsAfterWait := procObs.Connections()
@@ -721,6 +726,7 @@ func crashRunPausedBacklogRow(
 	rec.appendJSONL(t, "paused-backlog.jsonl", map[string]any{
 		"step":               "post-deadline-verified",
 		"post_deadline_pass": postDeadlinePass,
+		"rejected_passes":    postDeadlineRejected,
 		"processor_pid":      stack.Processor().PID(),
 		"start_pid":          startPID,
 		"proxy_conns_before": startConns,

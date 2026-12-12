@@ -177,21 +177,87 @@ func (o *crashWireObserver) snapshotReclaimPasses() []crashReclaimPass {
 	return out
 }
 
-// awaitReclaimPassAfter waits until one complete body-reclaim pass starts
-// strictly after afterTime and finishes (signalled by runReclaim moving on to
-// ReclaimPending).
-func (o *crashWireObserver) awaitReclaimPassAfter(t testing.TB, afterTime time.Time, timeout time.Duration) crashReclaimPass {
+// crashReclaimFailedLine is the processor's log line for a reclaim pass that returned an error
+// (processor.runReclaim). runReclaim logs it and still starts ReclaimPending, so on the wire a
+// body pass that failed looks like one that succeeded.
+const crashReclaimFailedLine = "intake reclaim failed"
+
+// crashRejectedReclaimPass is a complete body-reclaim pass the processor's log shows failed, with
+// each crashReclaimFailedLine row logged within it.
+type crashRejectedReclaimPass struct {
+	Pass     crashReclaimPass `json:"pass"`
+	Failures []map[string]any `json:"failures"`
+}
+
+// crashReclaimPassFailures answers each crashReclaimFailedLine row of rows whose time falls within
+// pass, from its body listing through the pending listing that ends it. The processor logs a body
+// pass's failure before ReclaimPending starts its listing, so the failure of the pass is within it
+// and already written to the log when the pass is observed complete. The error is non-nil where
+// readErr shows the log was not read whole, or a crashReclaimFailedLine row has no RFC 3339 time:
+// a log not inspected whole is no proof that a pass succeeded.
+func crashReclaimPassFailures(pass crashReclaimPass, rows []map[string]any, readErr error) ([]map[string]any, error) {
+	var failures []map[string]any
+	inspectionErr := readErr
+	if readErr != nil {
+		inspectionErr = fmt.Errorf("the processor log was not read whole: %w", readErr)
+	}
+	for _, row := range rows {
+		if msg, _ := row["msg"].(string); msg != crashReclaimFailedLine {
+			continue
+		}
+		text, _ := row["time"].(string)
+		at, err := time.Parse(time.RFC3339Nano, text)
+		if err != nil {
+			inspectionErr = errors.Join(inspectionErr, fmt.Errorf("a %q row of %v has no RFC 3339 time %q: %w", crashReclaimFailedLine, row["_log_file"], text, err))
+			continue
+		}
+		if !at.Before(pass.StartedAt) && !at.After(pass.FinishedAt) {
+			failures = append(failures, row)
+		}
+	}
+	return failures, inspectionErr
+}
+
+// awaitReclaimPassAfter waits until one complete body-reclaim pass that starts strictly after
+// afterTime ran with no failure, and answers it with each earlier pass after afterTime that
+// failed. A pass is complete once runReclaim moves on to ReclaimPending, which it does after a
+// failed body pass too, so each complete pass is judged by the log at logPath of the processor
+// generation that ran it (crashReclaimPassFailures): a pass with a failure logged within it is
+// rejected and the wait goes on to the next, and a pass whose log was not read whole is neither
+// accepted nor rejected, so its log is read again. At the bound the wait fails the test, naming
+// each rejected pass and the last inspection error.
+func (o *crashWireObserver) awaitReclaimPassAfter(t testing.TB, afterTime time.Time, timeout time.Duration, logPath string) (crashReclaimPass, []crashRejectedReclaimPass) {
 	t.Helper()
 	deadline := time.Now().Add(waitBound(t, timeout))
+	var rejected []crashRejectedReclaimPass
+	var inspectionErr error
 	for {
+		var candidates []crashReclaimPass
 		for _, pass := range o.snapshotReclaimPasses() {
 			if pass.StartedAt.After(afterTime) {
-				return pass
+				candidates = append(candidates, pass)
+			}
+		}
+		if len(candidates) > len(rejected) {
+			rows, readErr := crashReadFileJSONLogs(logPath)
+			inspectionErr = nil
+			for _, pass := range candidates[len(rejected):] {
+				failures, err := crashReclaimPassFailures(pass, rows, readErr)
+				if len(failures) > 0 {
+					rejected = append(rejected, crashRejectedReclaimPass{Pass: pass, Failures: failures})
+					continue
+				}
+				if err != nil {
+					inspectionErr = err
+					break
+				}
+				return pass, rejected
 			}
 		}
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
-			t.Fatalf("no complete processor reclaim pass started after %s within %s", afterTime.Format(time.RFC3339Nano), timeout)
+			t.Fatalf("no complete processor reclaim pass without a logged failure started after %s within %s: rejected passes %+v, last log inspection error: %v",
+				afterTime.Format(time.RFC3339Nano), timeout, rejected, inspectionErr)
 		}
 		wait := min(remaining, time.Second)
 		timer := time.NewTimer(wait)

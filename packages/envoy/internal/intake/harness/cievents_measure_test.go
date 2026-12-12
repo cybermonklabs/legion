@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -235,6 +236,77 @@ func TestIntakeCIEventsStoredBytes(t *testing.T) {
 	})
 }
 
+// The independent expectation reads a body as the CI lane's contract reads it: each member the
+// contract names matches in any case, spelled with a character that folds to one of its letters,
+// or with escapes, in the body, its repository, the event's object and its app; of several
+// matching members the last in its object counts, as a whole value with nothing of an earlier
+// one, whichever order the two come in; and the body stays strict JSON with int64 ids.
+func TestCIMeasureExpectationFoldsNamesAndTakesTheLastMember(t *testing.T) {
+	const repo = `"repository":{"id":1,"full_name":"owner/repo"}`
+	nested := func(levels int) string {
+		return `{"x":` + strings.Repeat("[", levels) + strings.Repeat("]", levels) + `,` + repo + `,"check_run":{"id":2}}`
+	}
+	for _, row := range []struct {
+		name, event, body string
+		projectable       bool
+		reason            string
+	}{
+		{"mixed-case names at every level", "check_run", `{"ACTION":"completed","Repository":{"Id":1,"FULL_NAME":"owner/repo"},"Check_Run":{"iD":2,"Status":"completed","APP":{"Id":3}}}`, true, ""},
+		{"a mixed-case member of the event's object is checked", "check_run", `{` + repo + `,"check_run":{"id":2,"STATUS":5}}`, false, "invalid_check_run_status"},
+		{"a mixed-case member of the app is checked", "check_run", `{` + repo + `,"check_run":{"id":2,"App":{"ID":"3"}}}`, false, "invalid_check_run_app_id"},
+		{"names spelled with characters that fold to their letters", "check_run", `{"repoſitory":{"id":1,"full_name":"owner/repo"},"chec\u212a_run":{"id":2}}`, true, ""},
+		{"a member named with a folding character is checked", "check_run", `{` + repo + `,"check_run":{"id":2,"ſtatus":5}}`, false, "invalid_check_run_status"},
+		{"escaped names", "workflow_job", `{"\u0061ction":"completed","\u0072epository":{"\u0069d":1,"full\u005fname":"owner/repo"},"workflow\u005Fjob":{"id":2,"l\u0061bels":["linux",null]}}`, true, ""},
+		{"a member with an escaped name is checked", "workflow_job", `{` + repo + `,"workflow_job":{"id":2,"l\u0061bels":[7]}}`, false, "invalid_workflow_job_label_element"},
+
+		{"a repeated repository, the object first", "check_run", `{"repository":{"id":1,"full_name":"owner/repo"},"REPOSITORY":null,"check_run":{"id":2}}`, false, "missing_repository_object"},
+		{"a repeated repository, the object last", "check_run", `{"REPOSITORY":null,"repository":{"id":1,"full_name":"owner/repo"},"check_run":{"id":2}}`, true, ""},
+		{"a repeated action, the string first", "check_run", `{"action":"completed","Action":7,` + repo + `,"check_run":{"id":2}}`, false, "non_string_action"},
+		{"a repeated action, the string last", "check_run", `{"Action":7,"action":"completed",` + repo + `,"check_run":{"id":2}}`, true, ""},
+		{"a repeated event object, the object first", "check_run", `{` + repo + `,"check_run":{"id":2},"CHECK_RUN":"queued"}`, false, "missing_check_run_object"},
+		{"a repeated event object, the object last", "check_run", `{` + repo + `,"CHECK_RUN":"queued","check_run":{"id":2}}`, true, ""},
+		{"a repeated repository id, the number first", "check_run", `{"repository":{"id":1,"full_name":"owner/repo","ID":"1"},"check_run":{"id":2}}`, false, "invalid_repository_id"},
+		{"a repeated repository id, the number last", "check_run", `{"repository":{"ID":"1","full_name":"owner/repo","id":1},"check_run":{"id":2}}`, true, ""},
+		{"a repeated full name, the owner and name first", "check_run", `{"repository":{"id":1,"full_name":"owner/repo","Full_Name":"repo"},"check_run":{"id":2}}`, false, "invalid_repository_full_name"},
+		{"a repeated full name, the owner and name last", "check_run", `{"repository":{"id":1,"Full_Name":"repo","full_name":"owner/repo"},"check_run":{"id":2}}`, true, ""},
+		{"a repeated event id, the positive one first", "check_run", `{` + repo + `,"check_run":{"id":2,"Id":0}}`, false, "invalid_check_run_id"},
+		{"a repeated event id, the positive one last", "check_run", `{` + repo + `,"check_run":{"Id":0,"id":2}}`, true, ""},
+		{"a repeated status, the string first", "check_run", `{` + repo + `,"check_run":{"id":2,"status":"completed","Status":5}}`, false, "invalid_check_run_status"},
+		{"a repeated status, the string last", "check_run", `{` + repo + `,"check_run":{"id":2,"Status":5,"status":"completed"}}`, true, ""},
+		{"a repeated app, the object first", "check_run", `{` + repo + `,"check_run":{"id":2,"app":{"id":3},"APP":7}}`, false, "invalid_check_run_app"},
+		{"a repeated app, the object last", "check_run", `{` + repo + `,"check_run":{"id":2,"APP":7,"app":{"id":3}}}`, true, ""},
+		{"a repeated app id, the integer first", "check_run", `{` + repo + `,"check_run":{"id":2,"app":{"id":3,"Id":1.5}}}`, false, "invalid_check_run_app_id"},
+		{"a repeated app id, the integer last", "check_run", `{` + repo + `,"check_run":{"id":2,"app":{"Id":1.5,"id":3}}}`, true, ""},
+		{"a repeated escaped run attempt, the integer first", "workflow_run", `{` + repo + `,"workflow_run":{"id":2,"run_attempt":1,"run\u005Fattempt":"1"}}`, false, "invalid_workflow_run_run_attempt"},
+		{"a repeated escaped run attempt, the integer last", "workflow_run", `{` + repo + `,"workflow_run":{"id":2,"run\u005Fattempt":"1","run_attempt":1}}`, true, ""},
+		{"repeated labels, the strings first", "workflow_job", `{` + repo + `,"workflow_job":{"id":2,"labels":["linux"],"Labels":[1]}}`, false, "invalid_workflow_job_label_element"},
+		{"repeated labels, the strings last", "workflow_job", `{` + repo + `,"workflow_job":{"id":2,"Labels":[1],"labels":["linux"]}}`, true, ""},
+		{"two repository objects, the complete one first", "check_run", `{"repository":{"id":1,"full_name":"owner/repo"},"Repository":{"full_name":"owner/repo"},"check_run":{"id":2}}`, false, "invalid_repository_id"},
+		{"two repository objects, the complete one last", "check_run", `{"Repository":{"full_name":"owner/repo"},"repository":{"id":1,"full_name":"owner/repo"},"check_run":{"id":2}}`, true, ""},
+		{"two event objects, the one with a bad app first", "check_run", `{` + repo + `,"check_run":{"id":2,"app":{"id":"3"}},"Check_Run":{"id":2}}`, true, ""},
+		{"two event objects, the one with a bad app last", "check_run", `{` + repo + `,"Check_Run":{"id":2},"check_run":{"id":2,"app":{"id":"3"}}}`, false, "invalid_check_run_app_id"},
+
+		{"an id above 2^53 stays an int64", "check_run", `{` + repo + `,"check_run":{"id":9007199254740993}}`, true, ""},
+		{"an id past int64", "check_run", `{` + repo + `,"check_run":{"id":9223372036854775808}}`, false, "invalid_check_run_id"},
+		{"a fractional id", "check_run", `{` + repo + `,"check_run":{"id":2.0}}`, false, "invalid_check_run_id"},
+		{"data after the object", "check_run", `{` + repo + `,"check_run":{"id":2}} {}`, false, "invalid_json_body"},
+		{"a trailing comma", "check_run", `{` + repo + `,"check_run":{"id":2},}`, false, "invalid_json_body"},
+		{"a missing comma", "check_run", `{` + repo + ` "check_run":{"id":2}}`, false, "invalid_json_body"},
+		{"an unclosed object", "check_run", `{` + repo + `,"check_run":{"id":2}`, false, "invalid_json_body"},
+		{"a null body", "check_run", `null`, false, "null_json_body"},
+		{"an array body", "check_run", `[]`, false, "invalid_json_body"},
+		{"nesting 10000 levels deep, the JSON decoder's bound", "check_run", nested(9999), true, ""},
+		{"nesting 10001 levels deep, past the JSON decoder's bound", "check_run", nested(10000), false, "invalid_json_body"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			projectable, reason := ciMeasureExpectation(row.event, []byte(row.body))
+			if projectable != row.projectable || reason != row.reason {
+				t.Fatalf("%s %.200s = (%t, %q), want (%t, %q)", row.event, row.body, projectable, reason, row.projectable, row.reason)
+			}
+		})
+	}
+}
+
 // ciMeasurePlanInput classifies one sent delivery independently of production projection code.
 func ciMeasurePlanInput(id, source, event, action string, body []byte) ciMeasureInput {
 	projectable, reason := ciMeasureExpectation(event, body)
@@ -360,37 +432,37 @@ func ciMeasureIsCIEvent(event string) bool {
 
 // ciMeasureExpectation independently decides whether a sent App-hook GitHub delivery
 // must produce a CI-lane publication under the compact CI observation contract, without
-// invoking production projection code.
+// invoking production projection code. It reads each member the contract names as the
+// contract does (ciMeasureObject.get): by a name that matches under Unicode case folding,
+// the last of several such members counting.
 func ciMeasureExpectation(event string, body []byte) (bool, string) {
 	if !ciMeasureIsCIEvent(event) {
 		return false, "event_not_ci_kind:" + event
 	}
-	dec := json.NewDecoder(bytes.NewReader(body))
-	dec.UseNumber()
-	var doc map[string]any
-	if err := dec.Decode(&doc); err != nil {
+	root, err := ciMeasureDecode(body)
+	if err != nil {
 		return false, "invalid_json_body"
 	}
-	var trailing any
-	if err := dec.Decode(&trailing); err != io.EOF {
-		return false, "invalid_json_body"
-	}
-	if doc == nil {
+	if root == nil {
 		return false, "null_json_body"
 	}
-	if action, present := doc["action"]; present && action != nil {
+	doc, ok := root.(ciMeasureObject)
+	if !ok {
+		return false, "invalid_json_body"
+	}
+	if action := doc.get("action"); action != nil {
 		if _, ok := action.(string); !ok {
 			return false, "non_string_action"
 		}
 	}
-	repoObj, ok := doc["repository"].(map[string]any)
-	if !ok || repoObj == nil {
+	repoObj, ok := doc.get("repository").(ciMeasureObject)
+	if !ok {
 		return false, "missing_repository_object"
 	}
-	if _, ok := ciMeasurePositiveInt64(repoObj["id"]); !ok {
+	if _, ok := ciMeasurePositiveInt64(repoObj.get("id")); !ok {
 		return false, "invalid_repository_id"
 	}
-	fullName, ok := repoObj["full_name"].(string)
+	fullName, ok := repoObj.get("full_name").(string)
 	if !ok {
 		return false, "invalid_repository_full_name"
 	}
@@ -402,11 +474,11 @@ func ciMeasureExpectation(event string, body []byte) (bool, string) {
 	if strings.ContainsAny(subject, " \t\r\n*>\x00") || strings.Contains(subject, "..") {
 		return false, "invalid_ci_subject"
 	}
-	kindObj, ok := doc[event].(map[string]any)
-	if !ok || kindObj == nil {
+	kindObj, ok := doc.get(event).(ciMeasureObject)
+	if !ok {
 		return false, "missing_" + event + "_object"
 	}
-	if _, ok := ciMeasurePositiveInt64(kindObj["id"]); !ok {
+	if _, ok := ciMeasurePositiveInt64(kindObj.get("id")); !ok {
 		return false, "invalid_" + event + "_id"
 	}
 	switch event {
@@ -417,7 +489,7 @@ func ciMeasureExpectation(event string, body []byte) (bool, string) {
 		if reason := ciMeasureOptionalStrings(kindObj, event, "check_run_url", "status", "conclusion", "created_at", "started_at", "completed_at", "runner_name", "runner_group_name"); reason != "" {
 			return false, reason
 		}
-		if labels, present := kindObj["labels"]; present && labels != nil {
+		if labels := kindObj.get("labels"); labels != nil {
 			items, ok := labels.([]any)
 			if !ok {
 				return false, "invalid_workflow_job_labels"
@@ -441,8 +513,8 @@ func ciMeasureExpectation(event string, body []byte) (bool, string) {
 		if reason := ciMeasureOptionalStrings(kindObj, event, "status", "completed_at"); reason != "" {
 			return false, reason
 		}
-		if app, present := kindObj["app"]; present && app != nil {
-			appObj, ok := app.(map[string]any)
+		if app := kindObj.get("app"); app != nil {
+			appObj, ok := app.(ciMeasureObject)
 			if !ok {
 				return false, "invalid_check_run_app"
 			}
@@ -454,6 +526,102 @@ func ciMeasureExpectation(event string, body []byte) (bool, string) {
 	return true, ""
 }
 
+// ciMeasureMaxDepth is encoding/json's bound on the nesting of arrays and objects: a body nested
+// deeper does not decode.
+const ciMeasureMaxDepth = 10000
+
+// ciMeasureObject is one JSON object as its source holds it: each member in source order, a
+// repeated name included, so a lookup takes the member the CI lane's contract takes.
+type ciMeasureObject []ciMeasureMember
+
+// ciMeasureMember is one member of a JSON object: its name with each escape decoded, and its
+// value as ciMeasureDecode decodes one.
+type ciMeasureMember struct {
+	name  string
+	value any
+}
+
+// get answers the value of the last member whose name equals name under Unicode case folding
+// (strings.EqualFold), and nil where no member's does or that member is null. The compact CI
+// observation contract reads each member it names that way, in the body, its repository, the
+// event's object and its app: a name in any case, or spelled with a character that folds to one
+// of its letters, matches, and of several matching members the last in the object counts, its
+// whole value and nothing of an earlier one.
+func (o ciMeasureObject) get(name string) any {
+	for i := len(o) - 1; i >= 0; i-- {
+		if strings.EqualFold(o[i].name, name) {
+			return o[i].value
+		}
+	}
+	return nil
+}
+
+// ciMeasureDecode decodes body as one JSON value with only white space after it: an object as a
+// ciMeasureObject, an array as []any, a number as its json.Number text, and a string, a boolean or
+// null as encoding/json decodes one into an any. It refuses a body that is not JSON, data after
+// the value, and nesting deeper than ciMeasureMaxDepth.
+func ciMeasureDecode(body []byte) (any, error) {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.UseNumber()
+	value, err := ciMeasureValue(dec, 0)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return nil, errors.New("data follows the JSON value")
+	}
+	return value, nil
+}
+
+// ciMeasureValue decodes the next JSON value of dec, which depth arrays and objects enclose.
+func ciMeasureValue(dec *json.Decoder, depth int) (any, error) {
+	token, err := dec.Token()
+	if err != nil {
+		return nil, err
+	}
+	delim, ok := token.(json.Delim)
+	if !ok {
+		return token, nil
+	}
+	if depth >= ciMeasureMaxDepth {
+		return nil, fmt.Errorf("the JSON value nests deeper than %d arrays and objects", ciMeasureMaxDepth)
+	}
+	if delim == '[' {
+		items := []any{}
+		for dec.More() {
+			item, err := ciMeasureValue(dec, depth+1)
+			if err != nil {
+				return nil, err
+			}
+			items = append(items, item)
+		}
+		if _, err := dec.Token(); err != nil {
+			return nil, err
+		}
+		return items, nil
+	}
+	object := ciMeasureObject{}
+	for dec.More() {
+		key, err := dec.Token()
+		if err != nil {
+			return nil, err
+		}
+		name, ok := key.(string)
+		if !ok {
+			return nil, fmt.Errorf("an object member's name is %v, not a string", key)
+		}
+		value, err := ciMeasureValue(dec, depth+1)
+		if err != nil {
+			return nil, err
+		}
+		object = append(object, ciMeasureMember{name: name, value: value})
+	}
+	if _, err := dec.Token(); err != nil {
+		return nil, err
+	}
+	return object, nil
+}
+
 func ciMeasurePositiveInt64(v any) (int64, bool) {
 	num, ok := v.(json.Number)
 	if !ok {
@@ -463,10 +631,10 @@ func ciMeasurePositiveInt64(v any) (int64, bool) {
 	return n, err == nil && n > 0
 }
 
-func ciMeasureOptionalInt64s(obj map[string]any, prefix string, fields ...string) string {
+func ciMeasureOptionalInt64s(obj ciMeasureObject, prefix string, fields ...string) string {
 	for _, field := range fields {
-		v, present := obj[field]
-		if !present || v == nil {
+		v := obj.get(field)
+		if v == nil {
 			continue
 		}
 		num, ok := v.(json.Number)
@@ -480,10 +648,10 @@ func ciMeasureOptionalInt64s(obj map[string]any, prefix string, fields ...string
 	return ""
 }
 
-func ciMeasureOptionalStrings(obj map[string]any, prefix string, fields ...string) string {
+func ciMeasureOptionalStrings(obj ciMeasureObject, prefix string, fields ...string) string {
 	for _, field := range fields {
-		v, present := obj[field]
-		if !present || v == nil {
+		v := obj.get(field)
+		if v == nil {
 			continue
 		}
 		if _, ok := v.(string); !ok {

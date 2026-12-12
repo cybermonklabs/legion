@@ -624,7 +624,10 @@ type crashHeadSettlementIdentity struct {
 
 // crashVerifyHeadSettlementIdentity requires at least one stored settlement envelope for a settled
 // CI head and verifies that every stored copy carries the exact same EventID, DedupeKey (matching
-// ciState.Generation), and Payload (including snapshot and generation).
+// ciState.Generation), and Payload (including snapshot and generation). Where the head's CI state
+// was read, each copy's snapshot must be that state's hash (cistore.State.Hash, which a
+// settlement's Summary.Snapshot carries): copies that agree with each other but name another
+// snapshot settled some other state of the head.
 func crashVerifyHeadSettlementIdentity(hk string, ciState cistore.State, hasCI bool, envs []crashStoredEnvelope) crashHeadSettlementIdentity {
 	result := crashHeadSettlementIdentity{StoredCopies: len(envs)}
 	if !hasCI || !ciState.SettledEmitted || ciState.Claim != nil {
@@ -638,7 +641,10 @@ func crashVerifyHeadSettlementIdentity(hk string, ciState cistore.State, hasCI b
 	first := envs[0]
 	result.EventID = first.Envelope.EventID
 	result.DedupeKey = first.Envelope.DedupeKey
-	var firstSnapshot string
+	var firstSnapshot, wantSnapshot string
+	if hasCI {
+		wantSnapshot = ciState.Hash()
+	}
 	for i, stored := range envs {
 		env := stored.Envelope
 		if env.EventID == "" {
@@ -666,6 +672,9 @@ func crashVerifyHeadSettlementIdentity(hk string, ciState cistore.State, hasCI b
 			}
 			if sum.Snapshot == "" {
 				result.Issues = append(result.Issues, fmt.Sprintf("%s copy[%d] seq=%d: empty payload snapshot", hk, i, stored.Sequence))
+			}
+			if hasCI && sum.Snapshot != wantSnapshot {
+				result.Issues = append(result.Issues, fmt.Sprintf("%s copy[%d] seq=%d: payload snapshot %q != ci state hash %q", hk, i, stored.Sequence, sum.Snapshot, wantSnapshot))
 			}
 			if i == 0 {
 				firstSnapshot = sum.Snapshot

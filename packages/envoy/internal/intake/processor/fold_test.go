@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -141,11 +142,81 @@ func (p *settlementStop) PublishEachWithin(ctx context.Context, item contracts.E
 	return ctx.Err()
 }
 
+// settlementWatch is a processor's publisher that publishes as the one under it does and keeps
+// each settled checks envelope whose publish the publisher under it answered without error. A row
+// reads from it the settlements that processor itself published, which no copy another processor
+// left on the stream can stand in for.
+type settlementWatch struct {
+	under   processor.Publisher
+	mu      sync.Mutex
+	settled []contracts.Envelope
+}
+
+func (p *settlementWatch) PublishEachWithin(ctx context.Context, item contracts.Envelope, published func(topic string, duplicate, resent bool)) error {
+	if err := p.under.PublishEachWithin(ctx, item, published); err != nil {
+		return err
+	}
+	if strings.HasSuffix(item.Topic, ".checks") {
+		p.mu.Lock()
+		p.settled = append(p.settled, item)
+		p.mu.Unlock()
+	}
+	return nil
+}
+
+// published is each settled checks envelope the publisher under the watch published, in order.
+func (p *settlementWatch) published() []contracts.Envelope {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.settled)
+}
+
+// crashAfterPublish runs the row "crash after publish" on rig up to the next processor's mark: a
+// processor that publishes the head's settlement and is killed before its mark, then a next
+// processor whose publisher next builds over a settlementWatch on the real publisher. It answers
+// the head, the one settlement the killed processor stored, and the watch.
+func crashAfterPublish(t *testing.T, rig *proctest.Rig, id string, next func(*settlementWatch) processor.Publisher) (head, contracts.Envelope, *settlementWatch) {
+	t.Helper()
+	d := githubDelivery{event: ciEvent, id: id, body: intaketest.GitHubFixture(t, ciFixture)}
+	h := ciHead(t, d)
+	requireStored(t, send(t, rig.StartReceiver(t, intaketest.ReceiverSetup{}), d), "the check run")
+	stop := &settlementStop{published: make(chan struct{})}
+	crashed := rig.StartProcessor(t, proctest.ProcessorSetup{Holder: "crashed", Fold: true, Publisher: func(under processor.Publisher) processor.Publisher {
+		stop.under = under
+		return stop
+	}})
+	testwait.Receive(t, "the settlement published and not marked", stop.published)
+	crashed.Kill(t)
+	first := settlementsOf(t, rig, h)
+	require.Len(t, first, 1)
+	watch := &settlementWatch{}
+	rig.StartProcessor(t, proctest.ProcessorSetup{Holder: "next", Fold: true, Publisher: func(under processor.Publisher) processor.Publisher {
+		watch.under = under
+		return next(watch)
+	}})
+	awaitRecordSettled(t, rig, h)
+	return h, first[0], watch
+}
+
+// requireSameSettlement requires that got carries want's settlement identity: its EventID,
+// DedupeKey and Payload.
+func requireSameSettlement(t *testing.T, want, got contracts.Envelope, what string) {
+	t.Helper()
+	require.Equal(t, want.EventID, got.EventID, "the EventID of %s", what)
+	require.Equal(t, want.DedupeKey, got.DedupeKey, "the DedupeKey of %s", what)
+	require.Equal(t, want.Payload, got.Payload, "the Payload of %s", what)
+}
+
 // The settlements the processor publishes from the fold it hosts on envoy_ci_state, one row for
 // each state of a head's settlement: a check run recorded, then settled once and marked; and its
 // row "crash after publish", a processor killed between its settlement's publish and its mark,
-// after which the next processor takes over the claim and settles the head under the same
-// identity, so every stored settlement carries the first's EventID, DedupeKey, and Payload.
+// after which the next processor takes over the claim and publishes the head's settlement itself
+// under the same identity, so its own publish and every stored settlement carry the first's
+// EventID, DedupeKey, and Payload. The stream may hold the settlement twice; each copy carries
+// that one identity, so a reader that drops a repeated dedupe key reads it once. A control row
+// gives the next processor a publisher that answers each settlement published without sending
+// it: the record is marked and the stream's one copy still carries the first's identity, so only
+// the watch on the real publisher tells that processor from one that published.
 func TestTheSettlementStateTable(t *testing.T) {
 	t.Parallel()
 
@@ -165,27 +236,40 @@ func TestTheSettlementStateTable(t *testing.T) {
 	t.Run("crash after publish: the next processor settles under the same identity", func(t *testing.T) {
 		t.Parallel()
 		rig := stateRig(t)
-		d := githubDelivery{event: ciEvent, id: "a1d2c3e4-0000-4000-8000-000000000402", body: intaketest.GitHubFixture(t, ciFixture)}
-		h := ciHead(t, d)
-		requireStored(t, send(t, rig.StartReceiver(t, intaketest.ReceiverSetup{}), d), "the check run")
-		stop := &settlementStop{published: make(chan struct{})}
-		crashed := rig.StartProcessor(t, proctest.ProcessorSetup{Holder: "crashed", Fold: true, Publisher: func(under processor.Publisher) processor.Publisher {
-			stop.under = under
-			return stop
-		}})
-		testwait.Receive(t, "the settlement published and not marked", stop.published)
-		crashed.Kill(t)
-		first := settlementsOf(t, rig, h)
-		require.Len(t, first, 1)
-		rig.StartProcessor(t, proctest.ProcessorSetup{Holder: "next", Fold: true})
-		awaitRecordSettled(t, rig, h)
+		h, first, watch := crashAfterPublish(t, rig, "a1d2c3e4-0000-4000-8000-000000000402", func(watch *settlementWatch) processor.Publisher {
+			return watch
+		})
+		// The next processor marks the record only after its publish returns, so the watch holds
+		// that publish by the time the mark is read.
+		own := watch.published()
+		require.NotEmpty(t, own, "the next processor marked the head's settlement with no successful publish of its own")
+		for _, env := range own {
+			requireSameSettlement(t, first, env, "the next processor's own settlement")
+		}
 		settled := settlementsOf(t, rig, h)
 		require.GreaterOrEqual(t, len(settled), 1, "the next processor left no stored settlement")
 		for _, env := range settled {
-			require.Equal(t, first[0].EventID, env.EventID)
-			require.Equal(t, first[0].DedupeKey, env.DedupeKey)
-			require.Equal(t, first[0].Payload, env.Payload)
+			requireSameSettlement(t, first, env, "a stored settlement")
 		}
+	})
+
+	t.Run("control: a next processor that marks with no publish of its own is caught", func(t *testing.T) {
+		t.Parallel()
+		rig := stateRig(t)
+		h, first, watch := crashAfterPublish(t, rig, "a1d2c3e4-0000-4000-8000-000000000403", func(watch *settlementWatch) processor.Publisher {
+			return publisherFunc(func(ctx context.Context, item contracts.Envelope, published func(string, bool, bool)) error {
+				if strings.HasSuffix(item.Topic, ".checks") {
+					return nil
+				}
+				return watch.PublishEachWithin(ctx, item, published)
+			})
+		})
+		// The stored-copy checks of the row above accept this stream: its one copy is the killed
+		// processor's. Only the watch shows that the next processor sent nothing.
+		settled := settlementsOf(t, rig, h)
+		require.Len(t, settled, 1, "a settlement reached the stream past the publisher that sends none")
+		requireSameSettlement(t, first, settled[0], "the killed processor's stored settlement")
+		require.Empty(t, watch.published(), "the watch counted a settlement the real publisher never received")
 	})
 }
 

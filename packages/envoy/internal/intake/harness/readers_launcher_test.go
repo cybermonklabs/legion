@@ -968,14 +968,8 @@ func (r *Readers) ReadDaemon(repo string, number int, eventID, sha string, gener
 	); err != nil {
 		return state, fmt.Errorf("read daemon pull_requests %s#%d: %w", repo, number, err)
 	}
-	if len(checkRunsRaw) > 0 {
-		_ = json.Unmarshal(checkRunsRaw, &state.CheckRuns)
-	}
-	if len(failingRaw) > 0 {
-		_ = json.Unmarshal(failingRaw, &state.Failing)
-	}
-	if len(cancelledRaw) > 0 {
-		_ = json.Unmarshal(cancelledRaw, &state.Cancelled)
+	if err := readersDecodeDaemonLists(&state, checkRunsRaw, failingRaw, cancelledRaw); err != nil {
+		return state, fmt.Errorf("read daemon pull_requests %s#%d: %w", repo, number, err)
 	}
 	if len(headRunRaw) > 0 {
 		var parsed struct {
@@ -1009,6 +1003,74 @@ func (r *Readers) ReadDaemon(repo string, number int, eventID, sha string, gener
 		return state, fmt.Errorf("read daemon consumer_positions: %w", err)
 	}
 	return state, nil
+}
+
+// readersDecodeDaemonLists decodes the daemon's pull_requests columns check_runs, failing and
+// cancelled into state. A column that is SQL NULL or empty leaves its field empty, and one that
+// holds JSON null leaves it nil, as json.Unmarshal does. A column that does not decode into its
+// field is an error naming the column, never an empty or partial list the daemon does not hold.
+func readersDecodeDaemonLists(state *ReadersDaemonState, checkRuns, failing, cancelled []byte) error {
+	for _, column := range []struct {
+		name string
+		raw  []byte
+		into any
+	}{
+		{"check_runs", checkRuns, &state.CheckRuns},
+		{"failing", failing, &state.Failing},
+		{"cancelled", cancelled, &state.Cancelled},
+	} {
+		if len(column.raw) == 0 {
+			continue
+		}
+		if err := json.Unmarshal(column.raw, column.into); err != nil {
+			return fmt.Errorf("decode daemon %s: %w", column.name, err)
+		}
+	}
+	return nil
+}
+
+// The daemon reader decodes check_runs, failing and cancelled as the daemon writes them, keeps a
+// NULL, empty or JSON null column empty, and refuses a column whose JSON is not a list of the
+// right element type, naming the column and keeping the decoder's error.
+func TestReadersDaemonListsRefuseAColumnThatDoesNotDecode(t *testing.T) {
+	var state ReadersDaemonState
+	if err := readersDecodeDaemonLists(&state, []byte(`[{"name":"build","id":910002,"head":"abc","conclusion":"failure"}]`), []byte(`["build"]`), []byte(`[]`)); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(state.CheckRuns, []ReadersDaemonCheckRun{{Name: "build", ID: 910002, Head: "abc", Conclusion: "failure"}}) ||
+		!slices.Equal(state.Failing, []string{"build"}) || state.Cancelled == nil || len(state.Cancelled) != 0 {
+		t.Fatalf("the daemon's lists decoded as %+v", state)
+	}
+	for _, empty := range [][]byte{nil, {}, []byte("null")} {
+		var state ReadersDaemonState
+		if err := readersDecodeDaemonLists(&state, empty, empty, empty); err != nil || state.CheckRuns != nil || state.Failing != nil || state.Cancelled != nil {
+			t.Fatalf("columns %q: state=%+v error=%v, want empty lists and no error", empty, state, err)
+		}
+	}
+	for _, row := range []struct {
+		name      string
+		checkRuns string
+		failing   string
+		cancelled string
+		column    string
+	}{
+		{"check_runs an object", `{"name":"build"}`, `[]`, `[]`, "check_runs"},
+		{"a check run's id a string", `[{"name":"build","id":"910002"}]`, `[]`, `[]`, "check_runs"},
+		{"failing a string", `[]`, `"build"`, `[]`, "failing"},
+		{"a failing check a number", `[]`, `[7]`, `[]`, "failing"},
+		{"cancelled an object", `[]`, `[]`, `{}`, "cancelled"},
+		{"cancelled not JSON", `[]`, `[]`, `[`, "cancelled"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var state ReadersDaemonState
+			err := readersDecodeDaemonLists(&state, []byte(row.checkRuns), []byte(row.failing), []byte(row.cancelled))
+			var typeErr *json.UnmarshalTypeError
+			var syntaxErr *json.SyntaxError
+			if err == nil || !strings.Contains(err.Error(), "decode daemon "+row.column+": ") || (!errors.As(err, &typeErr) && !errors.As(err, &syntaxErr)) {
+				t.Fatalf("error = %v, want one that names %s and keeps the decoder's error", err, row.column)
+			}
+		})
+	}
 }
 
 // ReadWindow queries pull_request_window_checks directly from Dispatch's

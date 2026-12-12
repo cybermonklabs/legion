@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"testing/iotest"
+	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -94,6 +96,107 @@ func TestCrashWireObserverDecodesReclaimListings(t *testing.T) {
 	if before.Load() < 9 || before.Load() != after.Load() {
 		t.Fatalf("barrier hooks did not receive all requests and replies: before=%d after=%d", before.Load(), after.Load())
 	}
+}
+
+// crashReclaimLogLine is one JSON line of the processor's log, as slog writes it: its time in
+// RFC 3339 with nanoseconds, here in a zone other than the pass's UTC times.
+func crashReclaimLogLine(msg string, at time.Time) string {
+	return fmt.Sprintf(`{"time":%q,"level":"WARN","msg":%q,"error":"intake reclaim: list bodies: timeout"}`+"\n",
+		at.In(time.FixedZone("UTC+2", 2*60*60)).Format(time.RFC3339Nano), msg)
+}
+
+// A complete reclaim pass counts only where the processor's log, read whole, holds no reclaim
+// failure within it: a failure logged within the pass, its two ends included, fails it; one logged
+// before or after it does not; and a log not read whole, or a failure line whose time does not
+// read, is an error, so it shows neither that the pass failed nor that it succeeded.
+func TestCrashReclaimPassFailuresRejectOnlyAFailureWithinThePass(t *testing.T) {
+	start := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+	pass := crashReclaimPass{StartedAt: start, FinishedAt: start.Add(2 * time.Second)}
+	other := crashReclaimLogLine("checks settlement published", start.Add(time.Second))
+	within := crashReclaimLogLine(crashReclaimFailedLine, start.Add(time.Second))
+	readErr := errors.New("log read interrupted")
+	for _, row := range []struct {
+		name     string
+		log      string
+		readErr  error
+		failures int
+		wantErr  bool
+	}{
+		{"no failure logged", other, nil, 0, false},
+		{"a failure logged within the pass", other + within, nil, 1, false},
+		{"a failure logged at the pass's start", crashReclaimLogLine(crashReclaimFailedLine, pass.StartedAt), nil, 1, false},
+		{"a failure logged at the pass's end", crashReclaimLogLine(crashReclaimFailedLine, pass.FinishedAt), nil, 1, false},
+		{"a failure logged before the pass", crashReclaimLogLine(crashReclaimFailedLine, pass.StartedAt.Add(-time.Nanosecond)), nil, 0, false},
+		{"a failure logged after the pass", crashReclaimLogLine(crashReclaimFailedLine, pass.FinishedAt.Add(time.Nanosecond)), nil, 0, false},
+		{"a log not read whole", other, readErr, 0, true},
+		{"a failure within the pass in a log not read whole", within, readErr, 1, true},
+		{"a failure line whose time does not read", `{"time":"later","level":"WARN","msg":"intake reclaim failed"}` + "\n", nil, 0, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			rows, err := crashScanJSONLogs(strings.NewReader(row.log), "processor-1.log")
+			if err != nil {
+				t.Fatal(err)
+			}
+			failures, err := crashReclaimPassFailures(pass, rows, row.readErr)
+			if len(failures) != row.failures || (err != nil) != row.wantErr {
+				t.Fatalf("failures=%v error=%v, want %d failures and an error %t", failures, err, row.failures, row.wantErr)
+			}
+			if row.readErr != nil && !errors.Is(err, row.readErr) {
+				t.Fatalf("the log's read error lost its cause: %v", err)
+			}
+		})
+	}
+}
+
+// The wait for a reclaim pass passes over a pass whose failure the processor logged within it and
+// answers the next pass, with the failed one as evidence; and it takes no pass while the
+// processor's log cannot be read, but reads the log again until it can.
+func TestCrashReclaimPassAwaitTakesOnlyAPassItsLogShowsSucceeded(t *testing.T) {
+	start := time.Now().UTC().Add(-time.Minute)
+	failed := crashReclaimPass{StartedAt: start, FinishedAt: start.Add(time.Second)}
+	succeeded := crashReclaimPass{StartedAt: start.Add(10 * time.Second), FinishedAt: start.Add(11 * time.Second)}
+	failureLog := crashReclaimLogLine(crashReclaimFailedLine, failed.StartedAt.Add(500*time.Millisecond))
+
+	t.Run("a failed pass is passed over for the next", func(t *testing.T) {
+		logPath := filepath.Join(t.TempDir(), "processor-1.log")
+		if err := os.WriteFile(logPath, []byte(failureLog), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		observer := &crashWireObserver{reclaimNotify: make(chan struct{}, 1), reclaimPasses: []crashReclaimPass{failed, succeeded}}
+		got, rejected := observer.awaitReclaimPassAfter(t, start.Add(-time.Second), time.Minute, logPath)
+		if !got.StartedAt.Equal(succeeded.StartedAt) || len(rejected) != 1 || !rejected[0].Pass.StartedAt.Equal(failed.StartedAt) || len(rejected[0].Failures) != 1 {
+			t.Fatalf("pass=%+v rejected=%+v, want the second pass and the first rejected with its one failure", got, rejected)
+		}
+	})
+
+	t.Run("no pass is taken before its log is read", func(t *testing.T) {
+		dir := t.TempDir()
+		logPath := filepath.Join(dir, "processor-1.log")
+		var written atomic.Bool
+		done := make(chan struct{})
+		t.Cleanup(func() { <-done })
+		go func() {
+			defer close(done)
+			time.Sleep(1500 * time.Millisecond)
+			staged := filepath.Join(dir, "staged.log")
+			if err := os.WriteFile(staged, []byte(failureLog), 0o600); err != nil {
+				t.Errorf("stage the processor log: %v", err)
+				return
+			}
+			written.Store(true)
+			if err := os.Rename(staged, logPath); err != nil {
+				t.Errorf("place the processor log: %v", err)
+			}
+		}()
+		observer := &crashWireObserver{reclaimNotify: make(chan struct{}, 1), reclaimPasses: []crashReclaimPass{succeeded}}
+		got, rejected := observer.awaitReclaimPassAfter(t, start.Add(-time.Second), time.Minute, logPath)
+		if !written.Load() {
+			t.Fatal("the wait took a pass while the processor log could not be read")
+		}
+		if !got.StartedAt.Equal(succeeded.StartedAt) || len(rejected) != 0 {
+			t.Fatalf("pass=%+v rejected=%+v, want the one pass with none rejected", got, rejected)
+		}
+	})
 }
 
 func TestCrashCIInspectionIncludesAcceptedCorpusHeads(t *testing.T) {
@@ -325,7 +428,8 @@ func TestCrashHeadSettlementIdentityAllowsIdenticalCopiesAndRejectsDivergentSeco
 		}
 		return string(raw)
 	}
-	payload := makePayload(3, "snap-1")
+	snapshot := ciState.Hash()
+	payload := makePayload(3, snapshot)
 	first := crashStoredEnvelope{
 		Sequence: 10,
 		Subject:  "notifications.github.acme.widgets.pr.7.checks",
@@ -352,6 +456,24 @@ func TestCrashHeadSettlementIdentityAllowsIdenticalCopiesAndRejectsDivergentSeco
 		t.Fatalf("zero copies = %+v, want issues and stored_copies=0", got)
 	}
 
+	// Copies that agree with each other but whose snapshot is not the hash of the head's CI state
+	// settled another state of the head: one such copy, or two identical ones, fail.
+	wrongFirst := first
+	wrongFirst.Envelope.Payload = makePayload(3, "snap-1")
+	wrongSecond := second
+	wrongSecond.Envelope.Payload = wrongFirst.Envelope.Payload
+	for _, copies := range [][]crashStoredEnvelope{{wrongFirst}, {wrongFirst, wrongSecond}} {
+		got := crashVerifyHeadSettlementIdentity(hk, ciState, true, copies)
+		if len(got.Issues) == 0 || got.StoredCopies != len(copies) || got.EventID != eventID || got.DedupeKey != dedupeKey {
+			t.Fatalf("%d equal copies whose snapshot is not the CI state's hash = %+v, want issues with stored_copies=%d", len(copies), got, len(copies))
+		}
+		for _, issue := range got.Issues {
+			if !strings.Contains(issue, "!= ci state hash") {
+				t.Fatalf("%d equal copies whose snapshot is not the CI state's hash failed for another reason: %q", len(copies), issue)
+			}
+		}
+	}
+
 	for _, row := range []struct {
 		name   string
 		mutate func(*crashStoredEnvelope)
@@ -360,13 +482,13 @@ func TestCrashHeadSettlementIdentityAllowsIdenticalCopiesAndRejectsDivergentSeco
 			name: "different generation",
 			mutate: func(e *crashStoredEnvelope) {
 				e.Envelope.DedupeKey = "github.checks.acme/widgets.pr.7." + sha + ".g4"
-				e.Envelope.Payload = makePayload(4, "snap-1")
+				e.Envelope.Payload = makePayload(4, snapshot)
 			},
 		},
 		{
 			name: "different payload generation only",
 			mutate: func(e *crashStoredEnvelope) {
-				e.Envelope.Payload = makePayload(4, "snap-1")
+				e.Envelope.Payload = makePayload(4, snapshot)
 			},
 		},
 		{
@@ -385,6 +507,12 @@ func TestCrashHeadSettlementIdentityAllowsIdenticalCopiesAndRejectsDivergentSeco
 			name: "different Payload",
 			mutate: func(e *crashStoredEnvelope) {
 				e.Envelope.Payload = makePayload(3, "snap-2")
+			},
+		},
+		{
+			name: "different Payload bytes with the state's snapshot",
+			mutate: func(e *crashStoredEnvelope) {
+				e.Envelope.Payload = payload + " "
 			},
 		},
 	} {
