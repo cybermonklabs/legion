@@ -200,7 +200,7 @@ func fallbackLines(t *testing.T) func() []string {
 			if json.Unmarshal(line, &entry) != nil || entry["msg"] != "tree lock: retrying transaction" {
 				continue
 			}
-			lines = append(lines, fmt.Sprintf("%v (%v)", entry["operation"], entry["reason"]))
+			lines = append(lines, fallbackName(entry))
 		}
 		return lines
 	}
@@ -496,7 +496,7 @@ func TestCrossTreeOperationsStayCorrect(t *testing.T) {
 		}
 		got := fallbacks()
 		slices.Sort(got)
-		if want := []string{"fact intake.DispatchIssue (fence)", "fact intake.DispatchIssue (fence)"}; !slices.Equal(got, want) {
+		if want := []string{"intake.DispatchIssue (fence)", "intake.DispatchIssue (fence)"}; !slices.Equal(got, want) {
 			t.Fatalf("fallbacks %v, want each fact's one, for the fence; takes %v and %v", got, takes.of("fact of "+queued), takes.of("fact of "+other))
 		}
 	})

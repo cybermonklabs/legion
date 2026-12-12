@@ -237,7 +237,7 @@ func TestALinkedHeadPushOfAnUnrecordedPullRequestRunsExclusive(t *testing.T) {
 	}
 	hold.let()
 	r.awaitApplied("github", push)
-	if got := r.fallbacks(); !slices.Equal(got, []string{"fact intake.Push (unrecorded)"}) {
+	if got := r.fallbacks(); !slices.Equal(got, []string{"intake.Push (unrecorded)"}) {
 		t.Fatalf("fallbacks %v; want the push's one, for an unrecorded head", got)
 	}
 }
@@ -300,7 +300,7 @@ func TestALinkedHeadPushWithAStackedPullRequestOfAnotherTreeRunsAgainExclusive(t
 	if moved := r.pullRequestBaseMoved(9); moved != after {
 		t.Fatalf("#9 records its base moved to %q, want %q: a write was lost", moved, after)
 	}
-	if got := r.fallbacks(); !slices.Equal(got, []string{"fact intake.Push (fence)"}) {
+	if got := r.fallbacks(); !slices.Equal(got, []string{"intake.Push (fence)"}) {
 		t.Fatalf("fallbacks %v; want the push's one, for the fence", got)
 	}
 }
