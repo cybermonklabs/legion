@@ -133,6 +133,20 @@ The runtime calls name the ended UID in `pod`, and the issue through `claim` (`R
 The absence call with no round names the ended UID in `pod`.
 Each sample is a one-entry array of `{jsonPayload}` with no export timestamp.
 
+The five samples of the daemon's conflict and delivery-rank decision lines were written from the source of cybermonklabs/legion#9028 at its head `4557a809` (`4557a809cfb5cf421b8e3c9c58cc96b7fa62d8d6`), which no release holds yet, and were read from no log store.
+Each holds its call's msg and attributes in the order the daemon's JSON handler writes them, with neutral keys, heads and base commits written as one digit forty times, and a moment of the fixtures' day; an absent value is a missing key, as the daemon writes it.
+The conflict rule's sample is the line of a merge-state read; the line of a phase entry carries its keys less `read`, `rules`, `green` and `reviewer`, which that evaluation never has.
+The rank state's sample at a start names an unread state, beside the decision the record keeps with it.
+Each is a one-entry array of `{jsonPayload}` with no export timestamp.
+
+| File | msg | Log call at `4557a809`, and the function that builds its attributes |
+|---|---|---|
+| `log/workflow-conflict-rule-evaluated.json` | `workflow: the conflict rule was evaluated` | `packages/daemon/internal/workflow/decision_lines.go:296` (`Engine.logConflictRule`), called by `review.go:378` (`Engine.mergeability`); `conflictRuleAttrs`, `decision_lines.go:126` |
+| `log/workflow-phase-entry-conflict-state.json` | `workflow: the conflict state at a phase entry` | `packages/daemon/internal/workflow/decision_lines.go:343` (`Engine.logPhaseEntry`); `phaseEntryConflictAttrs`, `decision_lines.go:192` |
+| `log/admission-rank-decision-taken.json` | `admission: a delivery rank decision was taken` | `packages/daemon/internal/admit/rank.go:373` (`Admission.applyRankRead`); `rankTakenAttrs`, `rank_lines.go:77` |
+| `log/admission-rank-unread.json` | `admission: the delivery rank is unread` | `packages/daemon/internal/admit/rank.go:147` (`Admission.putRankUnread`), and `:137` for an answer set aside that writes nothing; `rankUnreadAttrs`, `rank_lines.go:88` |
+| `log/admission-rank-state-at-start.json` | `admission: the delivery rank state at the daemon's start` | `packages/daemon/internal/admit/rank.go:300` (`Admission.observeRank`); `rankStartAttrs`, `rank_lines.go:102` |
+
 
 ## New: Dispatch
 

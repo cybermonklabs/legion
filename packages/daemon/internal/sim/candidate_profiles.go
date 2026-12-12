@@ -177,7 +177,8 @@ func (r *run) applyFrozenRank(p *Pass) {
 				Kind:    "rank-decision",
 				Subject: r.w.Project,
 				Reason:  "missing-rank-state",
-				Detail:  "no retained Dispatch delivery rank state covers " + r.now.Format(time.RFC3339Nano) + "; native logs do not emit successful rank-decision payloads",
+				Detail: "no retained Dispatch delivery rank state covers " + r.now.Format(time.RFC3339Nano) +
+					": it falls before a build that writes the delivery-rank lines, or between a process's start and its first rank line",
 			}
 		}
 		p.Line = nil
@@ -1255,7 +1256,8 @@ func (r *run) forgetFrozenHeads(iss *issueRun, at time.Time) {
 	}
 }
 
-// A nil task is only for an aggregate worker boundary with no retained task identity.
+// A nil task is for an aggregate worker boundary, or a move whose line names no task, with no
+// retained task identity: it matches held state of any task.
 func (iss *issueRun) needsFrozenEntry(in phase.Phase, at time.Time, task *string) bool {
 	stage := iss.current()
 	gen := frozenStageGeneration(stage, at)
@@ -1301,13 +1303,20 @@ func (r *run) frozenPhaseEntry(iss *issueRun, move *window.PhaseMove) bool {
 	in := phase.Phase(move.To)
 	entry := move.ConflictEntry
 	if entry == nil {
+		// A move whose own line names no task is of an unknown task: the daemon's phase line names a
+		// task only for a plan of several, so its task can be any held state's. Only a named task
+		// limits which held states it can stand for; a run with no plan rows holds states of task "".
+		var task *string
+		if move.Task != "" {
+			task = &move.Task
+		}
 		if in == phase.Implementing {
 			// Without a retained PR identity, only an unambiguous PR of this exact
 			// task/run can stand for PullRequestOfTask (native merge_forward.go:147).
 			var selected raw.PullKey
 			found := false
 			for key, held := range iss.frozenConflicts {
-				if held.task != move.Task {
+				if task != nil && held.task != *task {
 					continue
 				}
 				if found {
@@ -1327,7 +1336,7 @@ func (r *run) frozenPhaseEntry(iss *issueRun, move *window.PhaseMove) bool {
 			}
 			return false
 		}
-		if in != phase.Testing && in != phase.Reviewing && in != phase.Retro && iss.needsFrozenEntry(in, move.At, &move.Task) {
+		if in != phase.Testing && in != phase.Reviewing && in != phase.Retro && iss.needsFrozenEntry(in, move.At, task) {
 			r.frozenConflictInput(iss, "conflict-entry", "missing independently qualified current PR/task state at native entry")
 		}
 		return false

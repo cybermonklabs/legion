@@ -1,0 +1,16 @@
+[
+  {
+    "jsonPayload": {
+      "time": "2001-03-05T10:30:00.000004Z",
+      "level": "INFO",
+      "msg": "admission: the delivery rank is unread",
+      "project": "ACME",
+      "askId": 8,
+      "at": "2001-03-05T10:30:00Z",
+      "reason": "Dispatch has no delivery-rank route: it runs a release before the reader release",
+      "since": "2001-03-05T10:30:00Z",
+      "setAside": true,
+      "written": true
+    }
+  }
+]

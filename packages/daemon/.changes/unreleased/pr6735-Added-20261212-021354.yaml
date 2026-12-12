@@ -1,0 +1,21 @@
+kind: Added
+body: |-
+    `legion-sim` reads the daemon's conflict and delivery-rank decision lines, which no frozen
+    build writes, and the collector keeps them. `workflow: the conflict rule was evaluated` at a
+    read of GitHub's merge state fills the conflict input of the one read of the same pull
+    request, head, base commit and read time, at the line's generation, and names that read's
+    task; at a phase entry it fills nothing. `workflow: the conflict state at a phase entry` fills
+    the conflict entry of the one move of the same issue at the same commit moment, into the phase
+    the line names, and names that move's task, or names the task alone where the entered task has
+    no pull request. A line that names no read or move, or more than one, fills nothing, and a run
+    that needs the input still refuses with `missing-conflict-input`. `admission: a delivery rank
+    decision was taken`, `admission: the delivery rank is unread` and `admission: the delivery
+    rank state at the daemon's start` of the window's project make the window's rank states: each
+    starts at the moment its line names and ends at the next of these lines or at the start of
+    the next daemon process, and an unread line that wrote nothing changes nothing. An instant
+    before the first process that writes the lines, or in a process that writes no start line,
+    stands in no rank state, and a run that needs one there refuses with `missing-rank-state`. A
+    window whose log holds none of these lines reads as before.
+time: 2026-12-12T02:13:54.593207638Z
+custom:
+    Issue: pr6735

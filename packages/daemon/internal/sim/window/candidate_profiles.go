@@ -29,8 +29,10 @@ type RunRetroLine struct {
 
 // RankRead is independently retained native rank state whose currentness is established over
 // [From, To); zero To means open-ended. The interval includes event/read-set and boot fences, not just a read time.
-// The fca92741 native logs do not contain successful decision payloads. A fixture or a later
-// authorized state source can supply one; a build never fabricates one from grants or silence.
+// The fca92741 native logs do not contain successful decision payloads. The delivery-rank lines
+// of a later build do, and the raw reader reads each state from them (raw.RankTaken,
+// raw.RankUnread, raw.RankAtStart); a fixture can supply one too, and a build never fabricates one
+// from grants or silence.
 type RankRead struct {
 	From     time.Time     `json:"from"`
 	To       time.Time     `json:"to,omitzero"`

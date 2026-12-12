@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/sim/window"
 )
 
 // Phase is a phase of the workflow as a log line names it. A line is read as written, so a phase
@@ -496,6 +498,137 @@ type MergeStateRead struct {
 	ReadAt                time.Time
 }
 
+// The sites a `workflow: the conflict rule was evaluated` line names (ConflictRuleEvaluated.Site):
+// the read of GitHub's merge state that decides a confirmed conflict, and the phase entry that
+// reconsiders a recorded one.
+const (
+	conflictSiteMergeStateRead = "merge-state-read"
+	conflictSitePhaseEntry     = "phase-entry"
+)
+
+// ConflictRuleEvaluated is a `workflow: the conflict rule was evaluated` line: one evaluation of the
+// daemon's conflict rule (classify.ConflictNeedsMerge) whose fact committed, at Site. Its
+// ConflictSubject is the issue and the pull request as the evaluation held them. Read is the
+// merge-state answer it read, which only a merge-state read has; Rules the base's rules it was
+// passed, nil where it had none; HeadChecks what the read showed of the head's checks, "" where it
+// gave no rollup; CheckRuns and Statuses the record's check runs and commit statuses; Green the
+// contexts green on the head, which only a merge-state read computes; and Reviewer the reviewer's
+// row, nil where the evaluation read none, as it reads none outside reviewing. The reader takes no
+// other attribute of the line: its answer (`why`) decides no run.
+type ConflictRuleEvaluated struct {
+	LineHead
+	Site string
+	ConflictSubject
+	Read       *MergeStateAnswer
+	Rules      *window.ConflictRules
+	HeadChecks string
+	CheckRuns  []ConflictCheckRun
+	Statuses   []ConflictStatus
+	Green      []string
+	Reviewer   *window.ConflictReviewer
+}
+
+// PhaseEntryConflict is a `workflow: the conflict state at a phase entry` line: a write that changed
+// the phase of an issue a task of which has a pull request committed. The line carries the moment
+// of that commit, which the line of the move it made carries too, and its ConflictSubject names
+// the phase the issue entered (held where a hold stands) and the conflict state of the entered
+// task's pull request.
+type PhaseEntryConflict struct {
+	LineHead
+	ConflictSubject
+}
+
+// ConflictSubject is what both conflict lines name of an issue and its pull request, as the record
+// held them: the issue, its run's generation, the task of the plan the pull request is of ("" for
+// a run with no plan rows), the phase it stands in, the phase its hold is from ("" where it is not
+// held) and whether it is held for its children; the pull request, nil where a phase entry's task
+// has none while another task of the issue has one; the phases the task walks; where it stands on
+// them, nil where it stands at no act; and whether its tree lingers.
+type ConflictSubject struct {
+	Issue           string
+	Generation      uint64
+	Task            string
+	Phase           Phase
+	HeldFrom        Phase
+	HeldForChildren bool
+	PullRequest     *ConflictPullRequest
+	Line            []string
+	Place           *window.ConflictPlace
+	TreeLingers     bool
+}
+
+// ConflictPullRequest is the pull request a conflict line names, with the conflict state its record
+// holds: its repository, number, state and head; its base branch, "" where the record holds none;
+// the head held conflicting, "" where none is; the first conflicting read that waits for its
+// confirmation, nil where none waits; the merge forward asked, nil where none is on record; and
+// when GitHub's merge state was last read, zero where never.
+type ConflictPullRequest struct {
+	Repo            string
+	Number          int
+	State           string
+	Head            string
+	Base            string
+	ConflictingHead string
+	ConflictRead    *window.ConflictFirstRead
+	MergeForward    *window.ConflictAsk
+	StateReadAt     time.Time
+}
+
+// MergeStateAnswer is the merge-state answer a conflict rule line names (`read`): the head GitHub
+// answered for, the base commit it named and when the answer was read, each "" or the zero time
+// where the answer carried none.
+type MergeStateAnswer struct {
+	Head    string    `json:"head"`
+	BaseSHA string    `json:"baseSha"`
+	ReadAt  time.Time `json:"readAt"`
+}
+
+// ConflictCheckRun is one of the record's check runs a conflict rule line names: its name and the
+// head it ran on, "" for a run the record keeps no head of.
+type ConflictCheckRun struct {
+	Name string `json:"name"`
+	Head string `json:"head"`
+}
+
+// ConflictStatus is one of the record's commit statuses a conflict rule line names: its context and
+// the head whose settlement named it, "" for a status the record stamped with none.
+type ConflictStatus struct {
+	Context string `json:"context"`
+	Head    string `json:"head"`
+}
+
+// RankTaken is an `admission: a delivery rank decision was taken` line: the daemon of Project took
+// Dispatch's answer as its current decision at TakenAt, Decision as it stored it.
+type RankTaken struct {
+	LineHead
+	Project  string
+	TakenAt  time.Time
+	Decision window.RankDecision
+}
+
+// RankUnread is an `admission: the delivery rank is unread` line: at At the daemon of Project held
+// its delivery rank unread for Reason. Written is false for a line that changed no stored state:
+// an answer set aside for the reason that already stood.
+type RankUnread struct {
+	LineHead
+	Project string
+	At      time.Time
+	Reason  string
+	Written bool
+}
+
+// RankAtStart is an `admission: the delivery rank state at the daemon's start` line: the delivery
+// rank state the record of Project held at At, as an earlier daemon left it, before the start
+// writes it unread. Decision is a stored decision that stood with no unread state, and Unread the
+// reason of a stored unread state; neither is set where the record held neither.
+type RankAtStart struct {
+	LineHead
+	Project  string
+	At       time.Time
+	Decision *window.RankDecision
+	Unread   string
+}
+
 // ReconcileHolding is an `admission reconcile: holding roots for the Dispatch consumer to reach a
 // stream position` line: a boot's listing found Count issues ahead of the record while the
 // Dispatch consumer stood at AckFloor, below the stream's Target.
@@ -620,7 +753,9 @@ type PodGone struct {
 // not one JSON object, or has no time, is refused, and so is a line of a kind it keeps that lacks
 // an attribute its type reads or carries one of another JSON type. The attributes whose absence a
 // field's doc gives a meaning are the exceptions: TurnStarted.Delivery, TurnEnded.Outcome and
-// GuardKill.Cause, and ProcessEnded.DeathCause.
+// GuardKill.Cause, ProcessEnded.DeathCause, and each value the daemon's conflict and delivery-rank
+// lines leave out where the record holds none (ConflictRuleEvaluated, PhaseEntryConflict,
+// RankAtStart). A nested value is decoded by its own keys, and a key it lacks is an absent value.
 //
 // So are the other shapes of three kinds, each read as the release that wrote it meant it:
 //
@@ -875,6 +1010,19 @@ var logKinds = []logKind{
 			RecordedHead: a.str("recordedHead"), Base: a.str("base"), BaseSHA: a.str("baseSha"), Mergeable: a.str("mergeable"),
 			MergeState: a.str("mergeState"), ReadAt: a.at("readAt")}
 	}},
+	{msg: "workflow: the conflict rule was evaluated", read: readConflictRule},
+	{msg: "workflow: the conflict state at a phase entry", read: func(h LineHead, a *lineAttrs) LogLine {
+		return PhaseEntryConflict{LineHead: h, ConflictSubject: readConflictSubject(a, false)}
+	}},
+	{msg: "admission: a delivery rank decision was taken", read: func(h LineHead, a *lineAttrs) LogLine {
+		taken := RankTaken{LineHead: h, Project: a.str("project"), TakenAt: a.at("takenAt")}
+		a.read("decision", "a delivery rank decision", &taken.Decision)
+		return taken
+	}},
+	{msg: "admission: the delivery rank is unread", read: func(h LineHead, a *lineAttrs) LogLine {
+		return RankUnread{LineHead: h, Project: a.str("project"), At: a.at("at"), Reason: a.str("reason"), Written: a.flag("written")}
+	}},
+	{msg: "admission: the delivery rank state at the daemon's start", read: readRankAtStart},
 	{msg: "admission reconcile: holding roots for the Dispatch consumer to reach a stream position", read: func(h LineHead, a *lineAttrs) LogLine {
 		return ReconcileHolding{LineHead: h, Count: a.count("count"), Target: a.seq("target"), AckFloor: a.seq("ack_floor")}
 	}},
@@ -1003,6 +1151,91 @@ func readRoundPodGone(h LineHead, a *lineAttrs) LogLine {
 	return PodGone{LineHead: h, Issue: issue, Pod: uid}
 }
 
+// readConflictRule reads a `workflow: the conflict rule was evaluated` line (ConflictRuleEvaluated).
+// A merge-state read's line names the answer it read and the green contexts it computed, and a
+// phase entry's line names neither; a line of another site is refused.
+func readConflictRule(h LineHead, a *lineAttrs) LogLine {
+	rule := ConflictRuleEvaluated{LineHead: h, Site: a.str("site")}
+	rule.ConflictSubject = readConflictSubject(a, true)
+	switch rule.Site {
+	case conflictSiteMergeStateRead:
+		rule.Read = new(MergeStateAnswer)
+		a.read("read", "a merge-state answer", rule.Read)
+	case conflictSitePhaseEntry:
+	default:
+		if a.err == nil {
+			a.err = fmt.Errorf("has site %q, where %s or %s is read", rule.Site, conflictSiteMergeStateRead, conflictSitePhaseEntry)
+		}
+	}
+	rule.Rules = optionalObject[window.ConflictRules](a, "rules", "the base's rules")
+	rule.HeadChecks = a.str("headChecks")
+	a.read("checkRuns", "a list of check runs", &rule.CheckRuns)
+	a.read("statuses", "a list of commit statuses", &rule.Statuses)
+	if rule.Site == conflictSiteMergeStateRead {
+		rule.Green = a.strs("green")
+	}
+	if a.has("reviewer") {
+		var row struct {
+			HandoffRecord string `json:"handoffRecord"`
+			HandoffCommit string `json:"handoffCommit"`
+			Decision      *struct {
+				State string `json:"state"`
+			} `json:"decision"`
+		}
+		a.read("reviewer", "the reviewer's phase row", &row)
+		rule.Reviewer = &window.ConflictReviewer{HandoffRecord: row.HandoffRecord, HandoffCommit: row.HandoffCommit}
+		if row.Decision != nil {
+			rule.Reviewer.Decision = row.Decision.State
+		}
+	}
+	return rule
+}
+
+// readConflictSubject reads what both conflict lines name of an issue and its pull request
+// (ConflictSubject). A rule line names the pull request always, and a phase entry's line only where
+// the entered task has one, so there its keys are read where `repo` is.
+func readConflictSubject(a *lineAttrs, rule bool) ConflictSubject {
+	subject := ConflictSubject{Issue: a.str("issue"), Generation: a.generation("generation"), Task: a.optionalStr("task"),
+		Phase: Phase(a.str("phase")), HeldFrom: Phase(a.optionalStr("heldFrom")), HeldForChildren: a.flag("heldForChildren")}
+	if rule || a.has("repo") {
+		subject.PullRequest = &ConflictPullRequest{Repo: a.str("repo"), Number: a.count("pullRequest"), State: a.str("state"),
+			Head: a.str("head"), Base: a.optionalStr("base"), ConflictingHead: a.optionalStr("conflictingHead"),
+			ConflictRead: optionalObject[window.ConflictFirstRead](a, "conflictRead", "a conflicting read"),
+			MergeForward: optionalObject[window.ConflictAsk](a, "mergeForward", "a merge forward"), StateReadAt: a.optionalAt("stateReadAt")}
+	}
+	subject.Line = a.strs("line")
+	subject.Place = optionalObject[window.ConflictPlace](a, "place", "a place on the task's line")
+	subject.TreeLingers = a.flag("treeLingers")
+	return subject
+}
+
+// readRankAtStart reads an `admission: the delivery rank state at the daemon's start` line
+// (RankAtStart) by the state it names: `decision` names the stored decision, `unread` the stored
+// unread state, whose reason it takes, and `none` neither. A line of another state is refused.
+func readRankAtStart(h LineHead, a *lineAttrs) LogLine {
+	start := RankAtStart{LineHead: h, Project: a.str("project"), At: a.at("at")}
+	switch state := a.str("state"); state {
+	case "decision":
+		start.Decision = new(window.RankDecision)
+		a.read("decision", "a delivery rank decision", start.Decision)
+	case "unread":
+		var unread struct {
+			Reason string `json:"reason"`
+		}
+		a.read("unread", "an unread rank state", &unread)
+		if a.err == nil && unread.Reason == "" {
+			a.err = errors.New("names an unread rank state with no reason")
+		}
+		start.Unread = unread.Reason
+	case "none":
+	default:
+		if a.err == nil {
+			a.err = fmt.Errorf("has state %q, where decision, unread or none is read", state)
+		}
+	}
+	return start
+}
+
 // logKindOf is the kind of the lines of msg, nil for a msg the reader does not keep.
 func logKindOf(msg string) *logKind {
 	for i := range logKinds {
@@ -1056,6 +1289,25 @@ func (a *lineAttrs) optionalStr(name string) string {
 		return ""
 	}
 	return a.str(name)
+}
+
+// optionalAt is the time attribute name, the zero time where the line carries none.
+func (a *lineAttrs) optionalAt(name string) time.Time {
+	if !a.has(name) {
+		return time.Time{}
+	}
+	return a.at(name)
+}
+
+// optionalObject is the object attribute name decoded by its own keys, nil where the line carries
+// none; what names it for a refusal.
+func optionalObject[T any](a *lineAttrs, name, what string) *T {
+	if !a.has(name) {
+		return nil
+	}
+	value := new(T)
+	a.read(name, what, value)
+	return value
 }
 
 func (a *lineAttrs) strs(name string) (value []string) {

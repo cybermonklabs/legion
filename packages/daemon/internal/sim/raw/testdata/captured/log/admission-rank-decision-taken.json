@@ -1,0 +1,55 @@
+[
+  {
+    "jsonPayload": {
+      "time": "2001-03-05T09:30:00.000003Z",
+      "level": "INFO",
+      "msg": "admission: a delivery rank decision was taken",
+      "project": "ACME",
+      "askId": 7,
+      "takenAt": "2001-03-05T09:30:00Z",
+      "decision": {
+        "project": "ACME",
+        "rank_order": "priority_first",
+        "bands": [
+          {
+            "band": "P1",
+            "returned": [
+              "ACME-4"
+            ],
+            "starting": [
+              "ACME-2",
+              "ACME-1"
+            ]
+          }
+        ],
+        "first": "ACME-2",
+        "holders": [
+          {
+            "issue": "ACME-3",
+            "below_first": true
+          }
+        ],
+        "read_set": {
+          "issues": {
+            "ACME-1": 4,
+            "ACME-2": 9
+          },
+          "projects": {
+            "ACME": 2
+          }
+        },
+        "hidden_inputs": true,
+        "read_at": "2001-03-05T09:29:59Z",
+        "requested_at": "2001-03-05T09:29:58Z",
+        "waiting": [
+          "ACME-1",
+          "ACME-2"
+        ],
+        "returned": [
+          "ACME-4"
+        ]
+      },
+      "deadline": "2001-03-05T09:30:58Z"
+    }
+  }
+]

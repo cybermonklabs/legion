@@ -970,7 +970,9 @@ Actual phase entries (`timeline.moves[].conflictEntry`) clear only their own tas
 Entries into testing and reviewing withdraw open implementer asks even if still owed, subject to `TreeLingers`; other phases withdraw only unowed implementer asks and keep owed asks without repeating them.
 Merger asks are not withdrawn, and a confirmed conflict is reconsidered on an open ask or an entry into merging.
 `timeline.mergeStateReads[].task` must exactly equal `conflict.state.task`, and `timeline.moves[].task` must exactly equal `conflictEntry.state.task`.
-An empty or omitted task names the unnamed task, not a wildcard for all tasks; without retained PR identity, an implementing entry clears an ask only when that task's tracked PR is unambiguous.
+An empty or omitted task in a read, an entry's `state` or a move with an entry names the unnamed task, not a wildcard for all tasks.
+A move with no `conflictEntry` and no `task` is of an unknown task, since the daemon's phase line names a task only for a plan of several: whether it needs an entry, and which tracked PR an implementing entry clears, read every task's tracked state.
+Without retained PR identity, an implementing entry clears an ask only when that tracked PR is unambiguous, and refuses otherwise.
 In `legion-v26.39.2` and `legion-v26.108.2`, accepting waits for merging only when the first accepting phase on the retained task line is immediately followed by retro.
 In `legion-v26.112.0` and `legion-v26.134.1`, accepting waits when it is the last step after removing at most one trailing merging phase and then one trailing retro phase.
 Neither predicate removes retro or merging phases elsewhere on the line, and a missing task line remains incomplete.
@@ -983,7 +985,16 @@ Within a present `state`, omitted `first` or `ask` means proven native absence o
 Conflict scope uses the entry's effective generation at the recorded read, native phase-entry or current work coordinate, including membership changes within one entry.
 A known generation change expires earlier tracked conflict and ask state; an unknown or erroneous membership generation supplies no fallback to the entry's initial number.
 Absent or mismatched read or entry inputs refuse with `missing-conflict-input` only where the branch needs them; Actions workflow history is not a complete status-check rollup, and an elapsed worker segment or `MergeForwardRound` does not prove a native ask or entry.
-Ordinary collector filters and native merge-state log lines do not carry this full input set, so `build` leaves `conflict` and `conflictEntry` absent rather than manufacturing them.
+
+`build` fills both inputs from the daemon's two conflict lines, which no frozen build writes, and manufactures neither where no line names it.
+A `workflow: the conflict rule was evaluated` line at the site `merge-state-read` fills the `conflict` of the one read of the same issue and pull request whose head, base commit and read time equal its answer's (`read`), at the generation the line names, and sets that read's `task` to the line's.
+That `conflict` holds the answer's head, base commit and read time, the rules the evaluation was passed, the head's rollup, the green contexts, its `state`, the reviewer's row and the hold, and as `results` the names of the check runs at the pull request's head with the contexts of the commit statuses stamped with that head.
+A `workflow: the conflict state at a phase entry` line fills the `conflictEntry` of the one move of the same issue at the same commit moment, into the phase it names as the reader folds phases, of the task the move's own line names where it names one, at the generation the line names, and sets that move's `task` to the line's.
+Where the entered task has no pull request while another task has one, the line names none and sets the move's `task` alone: the frozen builds' `mergeForwardOnEntry` reads nothing at such an entry.
+A missing key is an absent value, filled from no default; outside reviewing, the absent `reviewer` is the empty row the daemon passed the rule, and a task that stands at no act has a `place` of no kind.
+No line's `why` decides a run.
+These inputs stay absent, and a run that needs one refuses with `missing-conflict-input`, at an instant before a build that writes the lines and at a line that names no read or move of the window, names more than one, names one another line names too, or names an answer with no head, base commit or read time.
+The rule line at the site `phase-entry` fills nothing either: what that evaluation read is the conflict state the entry's own line names.
 
 At `legion-v26.134.1`, rank coverage and ordering read the native post-release waiting line, not the list of due worker starts.
 Continuing slot holders stay out, except for the three native kinds that carry `Holds`: an answered root, a queued root awaiting promotion and an admitted first phase.
@@ -1015,6 +1026,16 @@ Wait-release entries, answered roots and an own root's first phase at its retain
 The simulator does not retain owed-start row IDs and does not assume zero when first-phase provenance is unestablished.
 If two positive-ID returns share an instant, or an unestablished ID category ties with another return, reading their order refuses with `unknown-returned-tie-order`, naming the keys and instant.
 The explicit no-route fallback uses this same returned order and refusal before ordering the starting part by board rank and stably grouping by priority.
+
+`build` fills `rankReads` from the daemon's three delivery-rank lines of the window's project, which no frozen build writes.
+Each line starts the state it names at the moment it names and ends the state standing there.
+`admission: a delivery rank decision was taken` starts its `decision` at `takenAt`.
+`admission: the delivery rank is unread` starts the unread state of its `reason` at `at`, and changes nothing where it wrote no state (`written: false`).
+`admission: the delivery rank state at the daemon's start` starts the stored state at `at`: its `decision`, the `reason` of its `unread` state, or none for `none`.
+The first line of the next daemon process ends the state standing too, since the process's own start line names the state anew and an older build writes none.
+Each state's `evidence` names its line, and a line of another project changes nothing.
+No state is read from a decision's `deadline`, which is its `requested_at` plus the frozen hidden-input lifetime under every build that writes it.
+So an instant before the first process that writes the lines, and each instant of a process that writes no start line, stands in no state, and a run that needs one there refuses with `missing-rank-state`.
 
 Under `main` a link wait gives the slot back and the work goes on, except in accepting, retro and merging, where no wait on another issue gives a slot back.
 Only a wait on open children stops the phase, and what is left of that phase starts again where it stopped when the issue comes back.

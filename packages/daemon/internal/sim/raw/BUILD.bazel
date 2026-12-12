@@ -45,6 +45,7 @@ go_test(
         "buildinputs_test.go",
         "candidate_profiles_test.go",
         "captured_test.go",
+        "decisionlines_test.go",
         "entrytree_test.go",
         "git_test.go",
         "handover_test.go",

@@ -1,0 +1,53 @@
+[
+  {
+    "jsonPayload": {
+      "time": "2001-03-05T11:00:00.000001Z",
+      "level": "INFO",
+      "msg": "workflow: the conflict state at a phase entry",
+      "project": "ACME",
+      "issue": "ACME-1",
+      "tree": "ACME-1",
+      "generation": 2,
+      "task": "a",
+      "phase": "merging",
+      "from": "retro",
+      "heldForChildren": false,
+      "entry": 4,
+      "entryRaisedAt": "2001-03-05T11:00:00Z",
+      "repo": "acme/repo-1",
+      "pullRequest": 10,
+      "state": "open",
+      "head": "1111111111111111111111111111111111111111",
+      "base": "main",
+      "conflictRead": {
+        "head": "1111111111111111111111111111111111111111",
+        "base": "main",
+        "at": "2001-03-05T10:40:00Z"
+      },
+      "mergeForward": {
+        "head": "3333333333333333333333333333333333333333",
+        "base": "main",
+        "role": "implementer",
+        "phase": "implementing",
+        "why": "base-requires-current",
+        "checks": [],
+        "askedAt": "2001-03-05T10:20:00Z",
+        "landed": "1111111111111111111111111111111111111111",
+        "earlier": [],
+        "withdrawn": true
+      },
+      "stateReadAt": "2001-03-05T10:40:00Z",
+      "line": [
+        "implementing",
+        "testing",
+        "reviewing",
+        "retro",
+        "merging"
+      ],
+      "place": {
+        "kind": "merge"
+      },
+      "treeLingers": true
+    }
+  }
+]

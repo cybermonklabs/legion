@@ -14,6 +14,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/sim/window"
 )
 
 // capturedDir holds samples of each system's output, each read once from the real system and
@@ -174,7 +176,11 @@ func capturedLineReadings(t *testing.T) map[string]LogLine {
 		idleRelease  = "outbox: released the idle pod of an issue, whose workspace held no unpushed commit on a working copy or a bookmark and no working-copy change; its roles resume in the same sessions at the next wake"
 		leakCheck    = "daemon: the deployment leak check is configured: role pods install it from the repository at the worker image's pin, and every role is held to its manifest digest"
 		childrenDone = "workflow: a parent's open children are finished, so it goes back to the step its return takes"
+		noRoute      = "Dispatch has no delivery-rank route: it runs a release before the reader release"
 	)
+	// The heads and the base commit of the conflict lines, and the line of phases their task walks.
+	headA, headB, baseCommit := strings.Repeat("1", 40), strings.Repeat("3", 40), strings.Repeat("4", 40)
+	walked := []string{"implementing", "testing", "reviewing", "retro", "merging"}
 	return map[string]LogLine{
 		"phase-changed-gate-opened.json": PhaseChanged{LineHead: moved("2026-11-21T00:19:37.742600039Z"),
 			Issue: "ACME-39", Tree: "ACME-32", From: "admitted", To: "planning", Trigger: "gate_opened", Status: "in_progress"},
@@ -361,6 +367,39 @@ func capturedLineReadings(t *testing.T) map[string]LogLine {
 			Issue: "LEGION-208", Repo: "cybermonklabs/legion", PullRequest: 42, HeadSHA: "3333333333333333333333333333333333333333",
 			RecordedHead: "1111111111111111111111111111111111111111", Base: "main", BaseSHA: "4444444444444444444444444444444444444444",
 			Mergeable: "MERGEABLE", MergeState: "clean", ReadAt: at(t, "2026-11-19T01:02:00Z")},
+		"workflow-conflict-rule-evaluated.json": ConflictRuleEvaluated{
+			LineHead: head("workflow: the conflict rule was evaluated", "2001-03-05T10:15:00.000002Z"), Site: "merge-state-read",
+			ConflictSubject: ConflictSubject{Issue: "ACME-1", Generation: 2, Task: "a", Phase: "reviewing",
+				PullRequest: &ConflictPullRequest{Repo: "acme/repo-1", Number: 10, State: "open", Head: headA, Base: "main", ConflictingHead: headA,
+					MergeForward: &window.ConflictAsk{Head: headB, Base: "main", Role: "implementer", Phase: "implementing",
+						AskedAt: at(t, "2001-03-05T09:30:00Z"), Landed: headA},
+					StateReadAt: at(t, "2001-03-05T10:15:00Z")},
+				Line: walked, Place: &window.ConflictPlace{Kind: "step", Position: 3}},
+			Read:  &MergeStateAnswer{Head: headA, BaseSHA: baseCommit, ReadAt: at(t, "2001-03-05T10:15:00Z")},
+			Rules: &window.ConflictRules{Required: []string{"ci"}}, HeadChecks: "concluded",
+			CheckRuns: []ConflictCheckRun{{Name: "ci", Head: headA}, {Name: "lint", Head: headB}},
+			Statuses:  []ConflictStatus{{Context: "deploy", Head: headA}}, Green: []string{"deploy"},
+			Reviewer: &window.ConflictReviewer{HandoffRecord: "review-1", HandoffCommit: headA, Decision: "changes_requested"}},
+		"workflow-phase-entry-conflict-state.json": PhaseEntryConflict{
+			LineHead: head("workflow: the conflict state at a phase entry", "2001-03-05T11:00:00.000001Z"),
+			ConflictSubject: ConflictSubject{Issue: "ACME-1", Generation: 2, Task: "a", Phase: "merging",
+				PullRequest: &ConflictPullRequest{Repo: "acme/repo-1", Number: 10, State: "open", Head: headA, Base: "main",
+					ConflictRead: &window.ConflictFirstRead{Head: headA, Base: "main", At: at(t, "2001-03-05T10:40:00Z")},
+					MergeForward: &window.ConflictAsk{Head: headB, Base: "main", Role: "implementer", Phase: "implementing",
+						AskedAt: at(t, "2001-03-05T10:20:00Z"), Landed: headA, Withdrawn: true},
+					StateReadAt: at(t, "2001-03-05T10:40:00Z")},
+				Line: walked, Place: &window.ConflictPlace{Kind: "merge"}, TreeLingers: true}},
+		"admission-rank-decision-taken.json": RankTaken{LineHead: head("admission: a delivery rank decision was taken", "2001-03-05T09:30:00.000003Z"),
+			Project: "ACME", TakenAt: at(t, "2001-03-05T09:30:00Z"), Decision: window.RankDecision{Project: "ACME", Setting: "priority_first",
+				Bands: []window.RankBand{{Band: "P1", Returned: []string{"ACME-4"}, Starting: []string{"ACME-2", "ACME-1"}}}, First: "ACME-2",
+				Holders:      []window.RankHolder{{Issue: "ACME-3", BelowFirst: true}},
+				ReadSet:      window.RankReadSet{Issues: map[string]int64{"ACME-1": 4, "ACME-2": 9}, Projects: map[string]int64{"ACME": 2}},
+				HiddenInputs: true, ReadAt: at(t, "2001-03-05T09:29:59Z"), RequestedAt: at(t, "2001-03-05T09:29:58Z"),
+				Waiting: []string{"ACME-1", "ACME-2"}, Returned: []string{"ACME-4"}}},
+		"admission-rank-unread.json": RankUnread{LineHead: head("admission: the delivery rank is unread", "2001-03-05T10:30:00.000004Z"),
+			Project: "ACME", At: at(t, "2001-03-05T10:30:00Z"), Reason: noRoute, Written: true},
+		"admission-rank-state-at-start.json": RankAtStart{LineHead: head("admission: the delivery rank state at the daemon's start", "2001-03-05T11:30:01.000005Z"),
+			Project: "ACME", At: at(t, "2001-03-05T11:30:01Z"), Unread: noRoute},
 	}
 }
 

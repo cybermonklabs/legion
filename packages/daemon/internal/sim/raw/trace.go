@@ -152,6 +152,13 @@ type move struct {
 	trigger                  Trigger
 	cause                    string
 	drop                     string
+	// task is the task the move's `workflow: phase changed` line names, "" where it names none, as a
+	// plan of one task and a run with no plan rows do. entryTask and conflictEntry are what the
+	// move's PhaseEntryConflict line gives it (readDecisionLines): the task the write stood for, and
+	// the conflict state of that task's pull request, nil where the line names none.
+	task          string
+	entryTask     string
+	conflictEntry *window.ConflictEntry
 }
 
 type launch struct {
@@ -218,6 +225,11 @@ type issueTrace struct {
 	linkUnread map[time.Time]string
 	// Slot evidence is kept per issue so admission notices never scan the project's history.
 	slotObservedAt time.Time
+	// conflictRules is each ConflictRuleEvaluated line of the issue at a read of GitHub's merge
+	// state, and phaseEntries each PhaseEntryConflict line of it, in log order; readDecisionLines
+	// gives each to the read or the move it names.
+	conflictRules []ConflictRuleEvaluated
+	phaseEntries  []PhaseEntryConflict
 }
 
 type traceResult struct {
@@ -232,6 +244,9 @@ type traceResult struct {
 	boots     []window.Boot
 	downSpans []window.Span
 	pauses    []window.PauseSpan
+	// rankReads is each delivery-rank state the daemon's rank lines of the project name, in time
+	// order (rankStateAt), the last one open while no later line or process start has ended it.
+	rankReads []window.RankRead
 	unplaced  []window.UnreadableInput
 	// agreedReadings is how many readings two or more candidate builds decided by agreeing on the
 	// answer (reentryHistory.agree).
@@ -1013,15 +1028,165 @@ func (t *traceResult) Issues(key string) (*issueTrace, bool) {
 }
 
 // canonicalRepos gives each issue of the trace the canonical name of the repository its events
-// name and of the repository each of its reads of a merge state names: a repository GitHub
-// renamed is one repository, and every reading of the window names it by the name it has now.
+// name and of the repository each of its reads of a merge state and its conflict lines name: a
+// repository GitHub renamed is one repository, and every reading of the window names it by the
+// name it has now.
 func (t *traceResult) canonicalRepos(renames repoRenames) {
 	for _, iss := range t.issues {
 		iss.repo = renames.canonical(iss.repo)
 		for i := range iss.mergeStateReads {
 			iss.mergeStateReads[i].Repo = renames.canonical(iss.mergeStateReads[i].Repo)
 		}
+		for i := range iss.conflictRules {
+			if pr := iss.conflictRules[i].PullRequest; pr != nil {
+				pr.Repo = renames.canonical(pr.Repo)
+			}
+		}
+		for i := range iss.phaseEntries {
+			if pr := iss.phaseEntries[i].PullRequest; pr != nil {
+				pr.Repo = renames.canonical(pr.Repo)
+			}
+		}
 	}
+}
+
+// readDecisionLines gives each of iss's conflict lines to the one read of a merge state or the
+// one phase move of iss it names, and to no other (pairLines): a ConflictRuleEvaluated line of a
+// merge-state read fills the Conflict of the read of the same pull request, head, base commit and
+// read time, at the issue's generation there, and sets the read's Task to the line's; a
+// PhaseEntryConflict line fills the conflictEntry of the move of the same commit moment, into the
+// phase the line names, of the task the move's own line names where it names one, at the issue's
+// generation there, and sets the move's task to the line's. A line whose entered task has no pull
+// request sets the move's task alone: the frozen builds' mergeForwardOnEntry reads nothing at such
+// an entry. A line that names no read or move, or more than one, or one another line names too,
+// fills nothing, and the read or the move stays without the input.
+func (iss *issueTrace) readDecisionLines() {
+	reads := iss.mergeStateReads
+	for at, line := range pairLines(len(iss.conflictRules), len(reads), func(line, read int) bool {
+		return iss.conflictRules[line].names(&reads[read], iss.entries)
+	}) {
+		if line >= 0 {
+			rule := &iss.conflictRules[line]
+			reads[at].Task, reads[at].Conflict = rule.Task, rule.conflictRead()
+		}
+	}
+	var moves []*move
+	for i := range iss.visits {
+		if out := iss.visits[i].out; out != nil {
+			moves = append(moves, out)
+		}
+	}
+	for at, line := range pairLines(len(iss.phaseEntries), len(moves), func(line, m int) bool {
+		return iss.phaseEntries[line].enters(moves[m], iss.entries)
+	}) {
+		if line >= 0 {
+			entry := &iss.phaseEntries[line]
+			moves[at].entryTask, moves[at].conflictEntry = entry.Task, entry.conflictEntry(moves[at])
+		}
+	}
+}
+
+// pairLines is, for each of targets targets (reads or moves), the line of lines lines that names it
+// (by names), or -1. A target no line names, a target two lines name and a target whose one line
+// names another target too pair with nothing, so a line is never given to a read or a move it
+// cannot tell from another.
+func pairLines(lines, targets int, names func(line, target int) bool) []int {
+	paired, namedBy := make([]int, targets), make([]int, targets)
+	for target := range paired {
+		paired[target] = -1
+	}
+	for line := range lines {
+		only, count := -1, 0
+		for target := range targets {
+			if names(line, target) {
+				namedBy[target]++
+				only, count = target, count+1
+			}
+		}
+		if count == 1 {
+			paired[only] = line
+		}
+	}
+	for target, count := range namedBy {
+		if count != 1 {
+			paired[target] = -1
+		}
+	}
+	return paired
+}
+
+// names says whether l is the evaluation of read: the same pull request, the head GitHub answered
+// for, the base commit it named and the moment its answer was read, each of which the line must
+// name, at the issue's generation at the read.
+func (l *ConflictRuleEvaluated) names(read *window.MergeStateRead, entries []window.Entry) bool {
+	answer, pr := l.Read, l.PullRequest
+	return answer.Head != "" && answer.BaseSHA != "" && !answer.ReadAt.IsZero() &&
+		read.Repo == pr.Repo && read.PullRequest == pr.Number && read.HeadSHA == answer.Head && read.BaseSHA == answer.BaseSHA &&
+		read.ReadAt.Equal(answer.ReadAt) && atGeneration(entries, read.At, l.Generation)
+}
+
+// enters says whether l is the conflict state at m: the same commit moment, which the daemon
+// stamps on both lines, into the phase the line names as the reader folds phases, of the task m's
+// own line names where it names one, at the issue's generation at the move.
+func (l *PhaseEntryConflict) enters(m *move, entries []window.Entry) bool {
+	return m.at.Equal(l.Time) && m.to == foldPhase(l.Phase) && (m.task == "" || m.task == l.Task) &&
+		atGeneration(entries, m.at, l.Generation)
+}
+
+// atGeneration says whether the issue's run, by entries, stands at generation at at: an entry
+// stands then and its generation there is known and is that one.
+func atGeneration(entries []window.Entry, at time.Time, generation uint64) bool {
+	entry := window.EntryAt(entries, at)
+	return entry != nil && entry.GenerationAt(at) != 0 && entry.GenerationAt(at) == generation
+}
+
+// conflictRead is the native input of the evaluation l names, as a read of the window holds it
+// (window.ConflictRead): the answer's head, base commit and read time, the rules as passed, the
+// head's rollup, its green contexts and the contexts with a result at the pull request's head, the
+// conflict state, the reviewer's row and the hold. Those contexts are classify's
+// hasCheckResultAtHead's: the name of each check run whose head is the pull request's, and the
+// context of each commit status stamped with that head. Every list is present, empty where the line
+// names none, so that the window keeps each as a fact the line established.
+func (l *ConflictRuleEvaluated) conflictRead() *window.ConflictRead {
+	head := l.PullRequest.Head
+	headChecks, green, results := l.HeadChecks, append([]string{}, l.Green...), []string{}
+	for _, run := range l.CheckRuns {
+		if run.Head == head {
+			results = append(results, run.Name)
+		}
+	}
+	for _, status := range l.Statuses {
+		if status.Head != "" && status.Head == head {
+			results = append(results, status.Context)
+		}
+	}
+	return &window.ConflictRead{Evidence: "native: " + l.Msg, ReadAt: l.Read.ReadAt, HeadSHA: l.Read.Head, BaseSHA: l.Read.BaseSHA,
+		Rules: l.Rules, HeadChecks: &headChecks, Green: &green, Results: &results, State: l.state(), Reviewer: l.Reviewer,
+		HeldFrom: string(l.HeldFrom), HeldForChildren: l.HeldForChildren}
+}
+
+// conflictEntry is the native entry l names at m (window.ConflictEntry), nil where the entered
+// task has no pull request.
+func (l *PhaseEntryConflict) conflictEntry(m *move) *window.ConflictEntry {
+	pr := l.PullRequest
+	if pr == nil {
+		return nil
+	}
+	return &window.ConflictEntry{Evidence: "native: " + l.Msg, At: m.at, Phase: string(m.to), Repo: pr.Repo, PullRequest: pr.Number,
+		State: l.state(), HeldFrom: string(l.HeldFrom), HeldForChildren: l.HeldForChildren}
+}
+
+// state is the conflict state s names (window.ConflictState), of a subject that names its pull
+// request. A task that stands at no act has no place on the line, which the window holds as a place
+// of no kind, and the task's line is present, empty where the line names none.
+func (s *ConflictSubject) state() *window.ConflictState {
+	pr, lingers, place := s.PullRequest, s.TreeLingers, s.Place
+	if place == nil {
+		place = &window.ConflictPlace{}
+	}
+	return &window.ConflictState{Issue: s.Issue, Generation: s.Generation, Task: s.Task, CurrentHead: pr.Head, Base: pr.Base,
+		PullState: pr.State, ConflictHead: pr.ConflictingHead, First: pr.ConflictRead, Ask: pr.MergeForward, StateReadAt: pr.StateReadAt,
+		TaskLine: append([]string{}, s.Line...), Place: place, Lingers: &lingers}
 }
 
 func (b *traceBuilder) unplaced(kind, issue, format string, args ...any) {
@@ -1530,6 +1695,37 @@ func (b *traceBuilder) boot(at time.Time) {
 		b.t.downSpans = append(b.t.downSpans, window.Span{From: from, To: at})
 	}
 	b.t.boots = append(b.t.boots, window.Boot{At: at})
+	b.endRankState(at)
+}
+
+// rankStateAt reads one delivery-rank line of project at at, the moment its state began, from msg:
+// it ends the state standing (endRankState) and starts read there, where read is not nil. A line of
+// another project changes nothing.
+func (b *traceBuilder) rankStateAt(project string, at time.Time, msg string, read *window.RankRead) {
+	if project != b.t.project {
+		return
+	}
+	b.endRankState(at)
+	if read != nil {
+		read.From, read.Evidence = at, "native: "+msg
+		b.t.rankReads = append(b.t.rankReads, *read)
+	}
+}
+
+// endRankState ends at at the delivery-rank state standing, the last one while it has no end: a
+// later rank line ends it, and so does the start of the next daemon process (boot), whose own start
+// line names the state anew and whose build may write no rank line at all. A state that would end
+// at or before its own start covers no moment, and is dropped.
+func (b *traceBuilder) endRankState(at time.Time) {
+	n := len(b.t.rankReads)
+	if n == 0 || !b.t.rankReads[n-1].To.IsZero() {
+		return
+	}
+	if !b.t.rankReads[n-1].From.Before(at) {
+		b.t.rankReads = b.t.rankReads[:n-1]
+		return
+	}
+	b.t.rankReads[n-1].To = at
 }
 
 // readBoot is the shared reading of a process's start and readiness. A zero trace start leaves
@@ -1775,6 +1971,32 @@ func (b *traceBuilder) onLine(line LogLine) {
 			b.issue(l.Claim.Issue).podLaunched(at, uid)
 		}
 	case ProcessStart, BootStage:
+	case ConflictRuleEvaluated:
+		// A phase entry's evaluation reads no merge state, and no frozen policy reads a fact of
+		// it that the entry's own conflict state does not name (PhaseEntryConflict).
+		if l.Site == conflictSiteMergeStateRead {
+			iss := b.issue(l.Issue)
+			iss.conflictRules = append(iss.conflictRules, l)
+		}
+	case PhaseEntryConflict:
+		iss := b.issue(l.Issue)
+		iss.phaseEntries = append(iss.phaseEntries, l)
+	case RankTaken:
+		decision := l.Decision
+		b.rankStateAt(l.Project, l.TakenAt, l.Msg, &window.RankRead{Decision: &decision})
+	case RankUnread:
+		if l.Written {
+			b.rankStateAt(l.Project, l.At, l.Msg, &window.RankRead{Unread: l.Reason})
+		}
+	case RankAtStart:
+		var read *window.RankRead
+		switch {
+		case l.Decision != nil:
+			read = &window.RankRead{Decision: l.Decision}
+		case l.Unread != "":
+			read = &window.RankRead{Unread: l.Unread}
+		}
+		b.rankStateAt(l.Project, l.At, l.Msg, read)
 	case NativeRunObservation:
 		b.candidateObservation(b.issue(l.Issue), l)
 	}
@@ -1849,7 +2071,7 @@ func (b *traceBuilder) moved(l PhaseChanged) {
 		iss.ready = append(iss.ready, at)
 		return
 	}
-	m := move{at: at, from: from, to: to, recordedFrom: l.From, recordedTo: l.To, trigger: l.Trigger}
+	m := move{at: at, from: from, to: to, recordedFrom: l.From, recordedTo: l.To, trigger: l.Trigger, task: l.Task}
 	if from == PhaseMerging {
 		for _, drop := range slices.Backward(iss.queueDrops) {
 			if !drop.At.Before(v.enter) && !drop.At.After(at) {

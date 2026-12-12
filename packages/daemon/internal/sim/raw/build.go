@@ -110,6 +110,7 @@ func Build(rawDir string, opts BuildOptions) (window.Window, error) {
 		Boots:           trace.boots,
 		DownSpans:       trace.downSpans,
 		Pauses:          trace.pauses,
+		RankReads:       trace.rankReads,
 		DefaultAssignee: manifest.DefaultAssignee,
 		Issues:          make(map[string]*window.Issue, len(trace.issues)),
 		RawFiles:        maps.Clone(manifest.Files),
@@ -445,10 +446,11 @@ func mergeCaps(configCaps, logCaps []window.CapAt) []window.CapAt {
 }
 
 // issueWork is the phase moves and the work segments of the issue's visits, as a window holds
-// them: one move for each visit the issue moved out of, and the work segment of each visit the
-// trace gave one. Two readings take them: the issue a window is built from (buildWindowIssue),
-// and the stretches of the issue's recorded work a collection reads before its git phase
-// (recordedWork).
+// them: one move for each visit the issue moved out of, with the task and the conflict entry its
+// phase-entry line gave it where buildWindowIssue read one (readDecisionLines), and the work
+// segment of each visit the trace gave one. Two readings take them: the issue a window is built
+// from (buildWindowIssue), and the stretches of the issue's recorded work a collection reads
+// before its git phase (recordedWork), which reads no conflict line.
 func issueWork(iss *issueTrace) ([]window.PhaseMove, []window.WorkSegment) {
 	var moves []window.PhaseMove
 	var segments []window.WorkSegment
@@ -471,14 +473,16 @@ func issueWork(iss *issueTrace) ([]window.PhaseMove, []window.WorkSegment) {
 	for _, v := range iss.visits {
 		if v.out != nil {
 			moves = append(moves, window.PhaseMove{
-				At:           v.out.at,
-				From:         string(v.out.from),
-				To:           string(v.out.to),
-				RecordedFrom: string(v.out.recordedFrom),
-				RecordedTo:   string(v.out.recordedTo),
-				Trigger:      string(v.out.trigger),
-				Cause:        v.out.cause,
-				Drop:         v.out.drop,
+				At:            v.out.at,
+				From:          string(v.out.from),
+				To:            string(v.out.to),
+				Task:          v.out.entryTask,
+				RecordedFrom:  string(v.out.recordedFrom),
+				RecordedTo:    string(v.out.recordedTo),
+				Trigger:       string(v.out.trigger),
+				Cause:         v.out.cause,
+				Drop:          v.out.drop,
+				ConflictEntry: v.out.conflictEntry,
 			})
 		}
 		if v.segment != nil {
@@ -489,6 +493,7 @@ func issueWork(iss *issueTrace) ([]window.PhaseMove, []window.WorkSegment) {
 }
 
 func buildWindowIssue(iss *issueTrace, priorities resolvedPriorities) *window.Issue {
+	iss.readDecisionLines()
 	wi := &window.Issue{
 		Key:              iss.key,
 		Project:          iss.project,

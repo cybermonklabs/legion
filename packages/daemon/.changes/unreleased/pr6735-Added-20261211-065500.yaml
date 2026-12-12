@@ -78,8 +78,9 @@ body: |-
     `unknown-returned-tie-order`, including on the no-route fallback.
     Unread or expired rank decisions hold promotion but not releases and do not read the
     tie order; only explicit no-route permits the frozen fallback. Missing rank,
-    conflict-state or entry inputs refuse rather than inventing history. Ordinary collector
-    filters are unchanged and do not acquire these absent native facts.
+    conflict-state or entry inputs refuse rather than inventing history. The collector now also
+    keeps the daemon's five conflict and delivery-rank decision lines; a window of a build that
+    writes none of them still holds none of these facts.
 time: 2026-12-11T06:55:00Z
 custom:
     Issue: pr6735

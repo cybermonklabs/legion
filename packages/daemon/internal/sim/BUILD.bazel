@@ -55,6 +55,7 @@ go_test(
         "candidate_profiles_test.go",
         "childrenfirst_test.go",
         "conflict_test.go",
+        "decisionlines_test.go",
         "dispatchdone_test.go",
         "downspan_test.go",
         "drawnturns_test.go",
