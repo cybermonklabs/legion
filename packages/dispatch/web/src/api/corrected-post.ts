@@ -552,12 +552,15 @@ const ownEditReads = new WeakMap<QueryClient, Set<OwnEditRead>>();
 
 /**
  * Reads again every query under `queryKey` (`invalidateQueries`) once Dispatch has answered this
- * page's save of comment `commentId`'s body, and answers once that read has. Dispatch answers the
- * save once the edit is committed, so the read reads the edit: while it is out, the edit's own
- * event, by the viewer, writes its mark over the queries the read reads without giving the read
- * up (`markCorrectedPost`), where giving it up would ask the same read again. Each host's save of
- * an edit reads the comments again through this, and so does the save's landing (`refreshAfter`
- * in `held-sends.ts`).
+ * page's save of comment `commentId`'s body, and with it each comment's read that holds that
+ * comment (`commentReadsHolding`), and answers once those reads have. A thread record the outline
+ * holds in part draws its whole thread from such a read (`wholeThreadRead` in `thread-lookup.ts`),
+ * which no read under the comments' key reaches, so the record would keep the old words until the
+ * edit's own event refreshed it. Dispatch answers the save once the edit is committed, so each
+ * read reads the edit: while it is out, the edit's own event, by the viewer, writes its mark over
+ * the queries the read reads without giving the read up (`markCorrectedPost`), where giving it up
+ * would ask the same read again. Each host's save of an edit reads the comments again through
+ * this, and so does the save's landing (`refreshAfter` in `held-sends.ts`).
  */
 export function readAfterOwnEdit(
   queryClient: QueryClient,
@@ -566,9 +569,33 @@ export function readAfterOwnEdit(
 ): Promise<void> {
   const reads = ownEditReads.get(queryClient) ?? new Set<OwnEditRead>();
   ownEditReads.set(queryClient, reads);
-  const read = { commentId, queryKey };
-  reads.add(read);
-  return queryClient.invalidateQueries({ queryKey }).finally(() => reads.delete(read));
+  const asked = [queryKey, ...commentReadsHolding(queryClient, commentId)].map((key) => ({
+    commentId,
+    queryKey: key,
+  }));
+  for (const read of asked) reads.add(read);
+  return Promise.all(
+    asked.map((read) =>
+      queryClient.invalidateQueries({ queryKey: read.queryKey }).finally(() => reads.delete(read))
+    )
+  ).then(() => undefined);
+}
+
+/** The key of each comment's read (`commentQuery`, `["comment", id]`) whose answer holds comment
+ *  `commentId`, as its root or as one of its replies. */
+function commentReadsHolding(queryClient: QueryClient, commentId: string): QueryKey[] {
+  return queryClient
+    .getQueryCache()
+    .findAll({ queryKey: ["comment"] })
+    .filter((query) => {
+      const read = query.state.data as CommentRead | undefined;
+      return (
+        query.queryKey.length === 2 &&
+        read !== undefined &&
+        (read.comment.id === commentId || (read.replies ?? []).some(({ id }) => id === commentId))
+      );
+    })
+    .map((query) => query.queryKey);
 }
 
 /** The family of `queryKey`, as `CORRECTED_POST_FAMILIES` names one: its first element, with its
