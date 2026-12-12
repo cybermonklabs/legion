@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"slices"
 	"strconv"
@@ -134,9 +135,11 @@ func (c asOfClient) message() string {
 	if c.plugin == nil {
 		return asOfUnnamedClientMessage
 	}
-	update := "update " + c.plugin.name + " with "
+	// fmt.Sprintf, not a + chain: a chain whose literal ends in "update " before a name reads to the
+	// item-row census as an UPDATE of a table it cannot spell (unspelledTableWrites).
+	update := fmt.Sprintf("update %s with ", c.plugin.name)
 	if c.plugin.reinstall {
-		update = "install " + c.plugin.name + " again with "
+		update = fmt.Sprintf("install %s again with ", c.plugin.name)
 	}
 	return asOfUnknownKind + ", which " + c.plugin.name + " reads right only from release " + c.plugin.release() +
 		" on, and this client names an older " + c.plugin.name + " or a build from source: " + update + c.plugin.commands
