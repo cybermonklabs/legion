@@ -106,8 +106,9 @@ type memoryProofReading struct {
 	// system CPU time it has spent.
 	CPUs int
 	CPU  time.Duration
-	// Waited is how long an "await-indexed" command waited for its count.
-	Waited                             time.Duration
+	// Waited is how long an "await-indexed" or "await-scan-end" command waited, and ScanSpan the
+	// span an "await-scan-end" command read from its scan's first key to its last.
+	Waited, ScanSpan                   time.Duration
 	Count, Decodes                     int
 	Baseline, Retained                 int64
 	Layout                             held.IndexMemoryLayout
@@ -196,6 +197,45 @@ func memoryProofHeadKeys(count int) []string {
 		}
 	}
 	return append(slack, github...)
+}
+
+// memoryProofScanKeys are, of the fill's GitHub records with ids below stored, the first key a scan
+// reads in the keys' sorted order, the second last and the last. The occupancy reads id 0's record
+// later, so neither of the last two is id 0's.
+func memoryProofScanKeys(stored int) (first, secondLast, last string) {
+	for i := range stored {
+		if i < 8*held.RefreshReadsPerRoute && i%2 != 0 {
+			continue
+		}
+		key := string(delivery.GitHub) + "." + bus.SenderToken(memoryProofID(0, i))
+		if first == "" || key < first {
+			first = key
+		}
+		if i == 0 {
+			continue
+		}
+		switch {
+		case key > last:
+			secondLast, last = last, key
+		case key > secondLast:
+			secondLast = key
+		}
+	}
+	return first, secondLast, last
+}
+
+// memoryProofPeerID is the id of the peer subtest's new GitHub record: of round 9's first 65,536
+// ids, the one whose key sorts last before last, so a scan reaches it at its end.
+func memoryProofPeerID(last string) string {
+	var id, key string
+	for i := range 1 << 16 {
+		candidate := memoryProofID(9, i)
+		k := string(delivery.GitHub) + "." + bus.SenderToken(candidate)
+		if k < last && k > key {
+			id, key = candidate, k
+		}
+	}
+	return id
 }
 
 func memoryProofWire(ctx context.Context, op string, sample bool) error {
@@ -795,10 +835,16 @@ func memoryProofEncode(t *testing.T, r held.Record) []byte {
 	return out.Bytes()
 }
 
+// memoryProofReceived is when the driver's run began, the receipt time of every record it writes.
+// A processor on a fake clock from the proof's first moment reads such a record as received in its
+// future, and one on the real clock as received within the run, far inside processor.LateCopyAge,
+// so neither counts it as a late copy.
+var memoryProofReceived = time.Now().UTC().Truncate(time.Second)
+
 func memoryProofRecord(route delivery.Route, id, event string, body []byte, due time.Time) held.Record {
 	d := intaketest.Delivery(route, id, body)
 	d.Event, d.Hook, d.Attempt = event, intaketest.FirstAppHookID, "a"
-	d.Received = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	d.Received = memoryProofReceived
 	if d.Object != "" {
 		identity, err := delivery.NewIdentity(d.Route, d.SenderID, d.Digest)
 		if err != nil {
@@ -1041,17 +1087,25 @@ type memoryProofComponent struct {
 	// there, so a time that a stopped processor wrote, such as its released lease's deadline, is
 	// never ahead of the next processor's clock, as on a real clock.
 	clockAt time.Time
-	// own is the client of a processor that bootProduction started, closed when it stops.
-	own *bus.Client
+	// own is the client of a processor that bootProduction started, closed when it stops, and scan
+	// times that processor's periodic scans (memoryProofScanWatch).
+	own  *bus.Client
+	scan *memoryProofScanWatch
 }
 
-// bootProduction starts a processor as production runs it: on the real clock, through a client of
-// its own straight to NATS with the production bucket read bound, with no admission pause,
-// materialization barrier, refresh gate or publisher barrier. Its held store's leader reads are
-// counted (memoryProofLeaderReads), and nothing else of it is observed.
-func (c *memoryProofComponent) bootProduction(ctx context.Context) error {
+// bootProduction starts a processor as production runs its held timer: on the real clock,
+// through a client of its own straight to NATS with the production bucket read bound, with no
+// admission pause, materialization barrier, refresh gate or publisher barrier. It has the proof's
+// hook list and no service client or grant of a deployed processor. Its held store's leader reads
+// are counted (memoryProofLeaderReads) and timed at the two keys of scanKeys, "first,last"
+// (memoryProofScanWatch), and nothing else of it is observed.
+func (c *memoryProofComponent) bootProduction(ctx context.Context, scanKeys string) error {
 	if c.p != nil {
 		return errors.New("processor already running")
+	}
+	first, last, ok := strings.Cut(scanKeys, ",")
+	if !ok || first == "" || last == "" {
+		return fmt.Errorf("scan keys %q are not \"first,last\"", scanKeys)
 	}
 	logger := logging.NewWithWriter("memory-proof-production", memoryProofStderr)
 	client, err := bus.Connect([]string{os.Getenv("ENVOY_MEMORY_PROOF_NATS")}, bus.WithName("production memory proof"), bus.WithStreamMessageReads(), bus.WithLogger(slog.New(slog.NewJSONHandler(memoryProofStderr, nil))), bus.WithEnvironment(func(string) (string, bool) { return "", false }))
@@ -1066,12 +1120,73 @@ func (c *memoryProofComponent) bootProduction(ctx context.Context) error {
 		return err
 	}
 	c.p, c.own = p, client
-	reads := &memoryProofLeaderReads{}
-	c.leaderReads = reads
-	memoryProofAccess.ReadHooks(processor.HeldStoreForTest(p), func(_ context.Context, route delivery.Route, _, point string, encoded uint64) {
+	reads, scan := &memoryProofLeaderReads{}, &memoryProofScanWatch{first: first, last: last}
+	c.leaderReads, c.scan = reads, scan
+	memoryProofAccess.ReadHooks(processor.HeldStoreForTest(p), func(_ context.Context, route delivery.Route, key, point string, encoded uint64) {
 		reads.observe(route, point, encoded)
+		scan.observe(key, point)
 	})
 	return c.start(ctx)
+}
+
+// memoryProofScanWatch times a held scan by the leader reads of two keys: the first and the last
+// a scan of one route reads, in the keys' sorted order. A waiter armed before a scan reads the last
+// key learns when that read began and how long after the same scan's read of the first key.
+type memoryProofScanWatch struct {
+	first, last string
+	mu          sync.Mutex
+	firstAt     time.Time
+	waiting     chan [2]time.Time
+}
+
+func (w *memoryProofScanWatch) observe(key, point string) {
+	if point != "request" {
+		return
+	}
+	switch key {
+	case w.first:
+		w.mu.Lock()
+		w.firstAt = time.Now()
+		w.mu.Unlock()
+	case w.last:
+		w.mu.Lock()
+		waiting, firstAt := w.waiting, w.firstAt
+		w.waiting = nil
+		w.mu.Unlock()
+		if waiting != nil {
+			waiting <- [2]time.Time{firstAt, time.Now()}
+		}
+	}
+}
+
+// awaitScanEnd waits, within the proof's wait bound, for the next scan of the processor that
+// bootProduction started to read its last key, and answers how long it waited (Waited) and the
+// span from that scan's read of its first key to its read of the last (ScanSpan).
+func (c *memoryProofComponent) awaitScanEnd(ctx context.Context) (memoryProofReading, error) {
+	var read memoryProofReading
+	if c.p == nil || c.scan == nil {
+		return read, errors.New("no processor that bootProduction started is running")
+	}
+	ended := make(chan [2]time.Time, 1)
+	c.scan.mu.Lock()
+	c.scan.waiting = ended
+	c.scan.mu.Unlock()
+	began := time.Now()
+	bound := time.NewTimer(memoryProofWaitBound)
+	defer bound.Stop()
+	select {
+	case at := <-ended:
+		read.Waited = time.Since(began)
+		if !at[0].IsZero() {
+			read.ScanSpan = at[1].Sub(at[0])
+		}
+		return read, nil
+	case <-bound.C:
+		read.Waited = time.Since(began)
+		return read, fmt.Errorf("no scan read its last key within %s", read.Waited)
+	case <-ctx.Done():
+		return read, ctx.Err()
+	}
 }
 
 // awaitIndexed waits, without stopping the processor's world as a status reading does, until its
@@ -1295,9 +1410,11 @@ func memoryProofRunHelper(role string) error {
 		case "all-due":
 			read, err = c.allDue(context.Background(), cmd.Count)
 		case "boot-production":
-			err = c.bootProduction(context.Background())
+			err = c.bootProduction(context.Background(), cmd.Point)
 		case "await-indexed":
 			read, err = c.awaitIndexed(context.Background(), cmd.Count)
+		case "await-scan-end":
+			read, err = c.awaitScanEnd(context.Background())
 		case "refresh-start":
 			if c.p == nil {
 				err = errors.New("refresh occupancy needs a running processor")
@@ -1583,7 +1700,7 @@ func (c *memoryProofComponent) shutdown() error {
 	if c.own != nil {
 		c.own.Close()
 	}
-	c.p, c.admin, c.own = nil, nil, nil
+	c.p, c.admin, c.own, c.scan = nil, nil, nil, nil
 	return err
 }
 
@@ -2103,36 +2220,48 @@ func memoryProofLiveKeys(t *testing.T, kv nats.KeyValue) string {
 	}
 }
 
-// memoryProofPeerWrites runs the processor as production runs it (bootProduction) over the full
-// bucket on the processor's CPUs. Once its startup scan has indexed every stored record, this
-// driver, another process, writes a new held record due now and moves a stored record's next try
-// to now. The timer reads the set of held records again at least once a minute, so that such a
-// record is in its queue within one minute of its due time (dispatch://INFRA-8421/spec): each must
-// be started, and leave the bucket with its successful publication, within that minute.
+// memoryProofPeerWrites runs the held timer as production runs it (bootProduction) over the full
+// bucket on the processor's CPUs. Once its startup scan has indexed every stored record, it waits
+// for a periodic scan to read the GitHub route's last key, so the scan's listing has passed every
+// other key. This driver, another process, then writes a new held record due now whose key sorts
+// just before that last key, and moves the next try of the stored record whose key sorts second
+// last to now: the scan that passed them misses both, and only a later scan finds them. The timer
+// reads the set of held records again at least once a minute, so that such a record is in its
+// queue within one minute of its due time (dispatch://INFRA-8421/spec): each must be started, and
+// leave the bucket with its successful publication, within that minute while the workers are
+// free. It also logs the boot, the startup scan, and the periodic scan's span from its first key
+// to its last.
 func memoryProofPeerWrites(t *testing.T, rig *proctest.Rig, child *memoryProofChild, population int) {
 	t.Helper()
 	kv, err := rig.JS.KeyValue(bus.IntakeHeldBucket)
 	require.NoError(t, err)
 	// The full bucket holds no further record: three of the keys the occupancy purges later make
 	// room for the other process's write.
-	for i := population - 3; i < population; i++ {
+	stored := population - 3
+	for i := stored; i < population; i++ {
 		require.NoError(t, kv.Purge("github."+bus.SenderToken(memoryProofID(0, i))))
 	}
+	first, moved, last := memoryProofScanKeys(stored)
 	booting := time.Now()
-	started := child.ask(t, memoryProofCommand{Op: "boot-production"})
-	indexed := child.ask(t, memoryProofCommand{Op: "await-indexed", Count: population - 3})
-	t.Logf("production startup scan: %s from boot until %d records were indexed, on %d CPUs (GOMAXPROCS %d), child CPU %s",
-		time.Since(booting), indexed.Count, indexed.CPUs, indexed.Processors, indexed.CPU-started.CPU)
+	started := child.ask(t, memoryProofCommand{Op: "boot-production", Point: first + "," + last})
+	boot := time.Since(booting)
+	indexed := child.ask(t, memoryProofCommand{Op: "await-indexed", Count: stored})
+	t.Logf("production boot: %s until the processor started, %s more until its startup scan indexed %d records; on %d CPUs (GOMAXPROCS %d), child CPU %s",
+		boot, indexed.Waited, indexed.Count, indexed.CPUs, indexed.Processors, indexed.CPU-started.CPU)
 	if indexed.Error != "" {
+		return
+	}
+	scan := child.ask(t, memoryProofCommand{Op: "await-scan-end"})
+	t.Logf("production periodic scan: read the GitHub route's last key %s after the startup scan ended, %s after the same scan read its first key; child CPU %s since the startup scan ended",
+		scan.Waited, scan.ScanSpan, scan.CPU-indexed.CPU)
+	if scan.Error != "" {
 		return
 	}
 	event, body := memoryProofSmallest(t)
 	due := time.Now()
-	peer := memoryProofRecord(delivery.GitHub, memoryProofID(9, 0), event, body, due)
-	peer.Delivery.Received = due
+	peer := memoryProofRecord(delivery.GitHub, memoryProofPeerID(last), event, body, due)
 	peerKey := held.Key(intaketest.Identity(t, peer.Delivery.Route, peer.Delivery.SenderID, peer.Delivery.Digest))
 	memoryProofPut(t, rig, peer, body)
-	moved := "github." + bus.SenderToken(memoryProofID(0, population-4))
 	entry, err := kv.Get(moved)
 	require.NoError(t, err)
 	var record held.Record
@@ -2165,7 +2294,7 @@ func memoryProofPeerWrites(t *testing.T, rig *proctest.Rig, child *memoryProofCh
 	}
 	final := child.ask(t, memoryProofCommand{Op: "status"})
 	t.Logf("production peer writes: written %s, published after due: %v; child CPU %s since the scan ended; leader reads %v",
-		due.UTC().Format(time.RFC3339Nano), gone, final.CPU-indexed.CPU, final.LeaderReads)
+		due.UTC().Format(time.RFC3339Nano), gone, final.CPU-scan.CPU, final.LeaderReads)
 	for _, key := range keys {
 		took, ok := gone[key]
 		switch {
