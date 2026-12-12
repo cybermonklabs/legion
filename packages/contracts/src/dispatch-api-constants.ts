@@ -72,6 +72,8 @@ export const DISPATCH_SCOPES = [
   "issue-create",
 ] as const;
 
+export type DispatchSignInScope = "person" | "p0";
+
 /** The broker's consentable input words for a Dispatch sign-in, separate from `DispatchScope`.
  *  `person` grants the ten resource permissions and issue creation, not a Dispatch OAuth scope.
  *  `p0` lets the sign-in make work P0 as `DISPATCH_SCOPES` says: set P0, or move, clear or file
@@ -80,8 +82,10 @@ export const DISPATCH_SCOPES = [
  *  The broker (`oauthwire.ConsentableScopes`), the clients and the machine-login page each read
  *  this writer list; `scripts/gen-go.ts` emits it as `contracts.DispatchSignInScopes`.
  *  Token readers also retain `issue-create` before a consent flow can grant that word. */
-export const DISPATCH_SIGN_IN_SCOPES = ["person", "p0"] as const;
-export type DispatchSignInScope = (typeof DISPATCH_SIGN_IN_SCOPES)[number];
+export const DISPATCH_SIGN_IN_SCOPES = [
+  "person",
+  "p0",
+] as const satisfies readonly DispatchSignInScope[];
 
 /** The scope words the personal-token mint and edit inputs accept, with `read` for mints alone.
  *  Stored-word readers also retain `issue-create` before these inputs can grant it. Neither

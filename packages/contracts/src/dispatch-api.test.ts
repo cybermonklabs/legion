@@ -33,7 +33,9 @@ import {
   type CreateProjectInput,
   DELIVERY_CAPABILITIES,
   type DeliveryCapability,
+  DISPATCH_SCOPES,
   DISPATCH_SERVER_STARTED_SUBJECT,
+  DISPATCH_TOKEN_SCOPES,
   type DispatchEvent,
   DispatchEventSchema,
   DispatchServerStartedPayloadSchema,
@@ -382,6 +384,43 @@ test("reads the proven mark of an actor and of its act's session, only as true",
   expect(
     ActorSchema.safeParse({ kind: "system", id: "architecture-importer", proven: true }).success
   ).toBe(false);
+});
+
+// Supported stored words and accepted token inputs are separate from default grants.
+test("DISPATCH_SCOPES lists the scopes of B1, then p0 and issue-create", () => {
+  expect([...DISPATCH_SCOPES]).toEqual([
+    "inbox",
+    "asks",
+    "messages",
+    "people",
+    "subscribers",
+    "documents",
+    "comments",
+    "credentials",
+    "claims",
+    "results",
+    "approve",
+    "p0",
+    "issue-create",
+  ]);
+});
+
+test("DISPATCH_TOKEN_SCOPES is the token input vocabulary", () => {
+  expect([...DISPATCH_TOKEN_SCOPES]).toEqual([
+    "inbox",
+    "asks",
+    "messages",
+    "people",
+    "subscribers",
+    "documents",
+    "comments",
+    "credentials",
+    "claims",
+    "results",
+    "approve",
+    "p0",
+    "read",
+  ]);
 });
 
 test("ActorActSchema reads a stored act whose scopes are person and approve", () => {
