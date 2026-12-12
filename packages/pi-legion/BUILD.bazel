@@ -111,6 +111,14 @@ _LANE_DATA = _PACK_DATA + _GUARD_DATA + _COMPILED + _SUITE_GO + glob(["**/*.test
 # (packages/contracts/schemas/dispatch-openapi*.json), which the install's postinstall assembles
 # from the committed entries, so the copy assembles them after its commit (GEN_API; git ignores
 # both).
+# The four rows of extensions/controller-start-omp.test.ts that run on a real Dispatch server build
+# it with the host go and make its database on the Postgres DISPATCH_TEST_DATABASE_URL names, and
+# run only where LEGION_E2E_DISPATCH_STACK is 1 (`dispatchStackEnabled`): the target sets it, since
+# every leg that runs the target (test-x86_64) starts that Postgres and the NATS server and names
+# them in DISPATCH_TEST_DATABASE_URL and LEGION_TEST_NATS_URL, which .bazelrc's test:ci passes. Bun
+# passes a run whose rows skipped, so the check reads the run's report and fails, naming each, when
+# one of the four is absent, failed or, in CI, did not run (scripts/dispatch-stack-rows-check.py);
+# it is spelt as _PACKAGE's glob spells it, so data names the file once.
 bun_test(
     name = "bun_test",
     timeout = "eternal",
@@ -120,9 +128,10 @@ bun_test(
     ),
     before = _LANES_BEFORE + "\n" + GEN_API + "\n",
     bun_args = ["--update-timings"],
+    check = "scripts/dispatch-stack-rows-check.py",
     data = _LANE_DATA,
     deadline = 3600,
-    env_inherit = ["LEGION_E2E_DISPATCH_STACK"],
+    env = {"LEGION_E2E_DISPATCH_STACK": "1"},
     git_index = True,
     output_files = ["test-timings.json"],
     script = "test:main",
@@ -144,13 +153,26 @@ bun_test(
     before = _LANES_BEFORE,
     data = _LANE_DATA,
     deadline = 3600,
-    env_inherit = ["LEGION_E2E_DISPATCH_STACK"],
     git_index = True,
     script = "test:score",
     tags = [
         "no-sandbox",
         "requires-network",
         "x86_64",
+    ],
+)
+
+# Job test-arm64: the harness of bun_test's check (scripts/dispatch-stack-rows-check.py), over Bun
+# reports it writes: a report whose four rows all ran passes, and one where a row skipped (in CI),
+# is to do, failed, is absent or is written twice fails, naming it; and through
+# //bazel/bun:runner.sh --check with a stand-in command, a passing command whose check fails fails
+# with the check's status, a failing command runs no check, and a run with no check is unchanged.
+harness_test(
+    name = "dispatch_stack_rows_check_test",
+    src = "scripts/dispatch-stack-rows-check.test.sh",
+    data = [
+        "scripts/dispatch-stack-rows-check.py",
+        "//bazel/bun:runner.sh",
     ],
 )
 

@@ -4,7 +4,8 @@ bun_test: one `bun test` run of a workspace package (or of one test directory ou
   workspace). The package's main run is named bun_test; a second run a job reports on its own is
   bun_test_<lane>. Its srcs are the test files it runs; the macro puts them in the sh_test's data,
   where bazel/test-inventory.sh finds them.
-  The runner passes Bun's JUnit reporter, so Bazel's test.xml holds each test file's results.
+  The runner passes Bun's JUnit reporter, so Bazel's test.xml holds each test file's results; a
+  check (an executable given as `check`) runs over that report once the run has passed.
 bun_script_test: one other step of a package that a job runs (typecheck, build, lint, pack, ...),
   as `bun run <script>` or as its own command, named after the step.
 
@@ -58,10 +59,14 @@ if [ "$got" != '{want}' ]; then
 fi
 """.format(package = package, want = want)
 
-def _runner_test(name, command, data, install, directory, junit, before, tmpdir_left_empty, env, tags, checkout = False, git_index = False, store_in_copy = False, output_files = [], deadline = None, **kwargs):
+def _runner_test(name, command, data, install, directory, junit, before, tmpdir_left_empty, env, tags, checkout = False, git_index = False, store_in_copy = False, output_files = [], deadline = None, check = None, **kwargs):
     options = []
     if junit:
         options.append("--junit")
+    if check:
+        if not junit:
+            fail("%s: a check reads the run's JUnit report, which only bun_test writes" % name)
+        options += ["--check", "$(rlocationpath %s)" % check]
     if tmpdir_left_empty:
         options.append("--tmpdir-left-empty")
     if checkout:
@@ -93,7 +98,7 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
         deadline = deadline,
         # A file a target names twice (a package glob and a shared list both holding it) is
         # named once: Bazel refuses a label given twice in one attribute.
-        data = {label: None for label in data + _PINS + (_INSTALL if install else [])}.keys(),
+        data = {label: None for label in data + _PINS + (_INSTALL if install else []) + ([check] if check else [])}.keys(),
         args = [
             "$(rlocationpath @bun//:bun)",
             "$(rlocationpath @bun_deps//:package.json)" if install else "-",
@@ -122,6 +127,7 @@ def bun_test(
         tags = None,
         deadline = None,
         output_files = [],
+        check = None,
         **kwargs):
     """One `bun test` run: the test files srcs.
 
@@ -151,10 +157,13 @@ def bun_test(
         outputs, under the same paths, after the command, pass or fail. Paths must be relative
         with no .. component. A missing, unreadable or uncopied file fails an otherwise
         successful command; a command's own nonzero status is preserved. Empty keeps no files.
+      check: the label of an executable the runner runs once the run has passed, over its JUnit
+        report: `<check> $XML_OUTPUT_FILE`, from the run's directory with its environment. The test
+        fails with the check's status when the check fails. The check joins data.
       **kwargs: passed to sh_test.
     """
     command = ["bun", "run", script] if script else ["bun", "test"]
-    _runner_test(name, command + bun_args, srcs + data, install, directory, True, before, tmpdir_left_empty, env, tags, checkout = checkout, git_index = git_index, store_in_copy = store_in_copy, output_files = output_files, deadline = deadline, **kwargs)
+    _runner_test(name, command + bun_args, srcs + data, install, directory, True, before, tmpdir_left_empty, env, tags, checkout = checkout, git_index = git_index, store_in_copy = store_in_copy, output_files = output_files, deadline = deadline, check = check, **kwargs)
 
 def bun_script_test(
         name,

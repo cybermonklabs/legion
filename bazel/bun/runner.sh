@@ -15,6 +15,11 @@
 #                         command (one `bun test`, or a `bun run` of a script that is one `bun
 #                         test`: Bun gives the flags to the script's last command), as
 #                         .github/scripts/bun_test_run.py appends it in CI's steps today
+#   --check PATH          once the command has passed, run PATH (a runfiles path, as the Bun's)
+#                         over that report, `PATH $XML_OUTPUT_FILE`, from the command's directory
+#                         with the command's environment; the test fails with the check's status
+#                         when the check fails, and the check never runs after a failed command.
+#                         Takes --junit
 #   --tmpdir-left-empty   fail when the command leaves anything in its own $TMPDIR
 #   --output-file PATH    keep this file, relative to the command's directory, in Bazel's
 #                         $TEST_UNDECLARED_OUTPUTS_DIR after the command, pass or fail; repeatable
@@ -38,6 +43,7 @@ deps_manifest=$2
 directory=$3
 shift 3
 junit=false
+check=
 tmpdir_left_empty=false
 checkout=false
 git_index=false
@@ -46,6 +52,11 @@ output_files=()
 while [ "$#" -gt 0 ] && [ "$1" != -- ]; do
   case "$1" in
     --junit) junit=true ;;
+    --check)
+      [ "$#" -gt 1 ] && [ -n "$2" ] || { echo "runner.sh: --check needs a runfiles path" >&2; exit 2; }
+      shift
+      check=$TEST_SRCDIR/$1
+      ;;
     --tmpdir-left-empty) tmpdir_left_empty=true ;;
     --output-file)
       [ "$#" -gt 1 ] || { echo "runner.sh: --output-file needs a path" >&2; exit 2; }
@@ -64,6 +75,10 @@ while [ "$#" -gt 0 ] && [ "$1" != -- ]; do
   shift
 done
 [ "$#" -gt 1 ] || { echo "runner.sh: no command after --" >&2; exit 2; }
+if [ -n "$check" ] && [ "$junit" != true ]; then
+  echo "runner.sh: --check reads the run's JUnit report, so it takes --junit" >&2
+  exit 2
+fi
 shift
 
 if [ "$checkout" = true ]; then
@@ -162,6 +177,13 @@ fi
 cd "$ws/$directory"
 status=0
 "${command[@]}" || status=$?
+
+if [ "$status" -eq 0 ] && [ -n "$check" ]; then
+  "$check" "$XML_OUTPUT_FILE" || status=$?
+  if [ "$status" -ne 0 ]; then
+    echo "runner.sh: the command passed, and its check $check failed (status $status) over $XML_OUTPUT_FILE" >&2
+  fi
+fi
 
 for output_file in "${output_files[@]}"; do
   if [ -z "${TEST_UNDECLARED_OUTPUTS_DIR:-}" ]; then
