@@ -85,7 +85,9 @@ func newLiveRig(t *testing.T, service bool, settings ...string) *liveRig {
 		ResponseThreshold: time.Minute,
 		SessionIDs:        []string{liveSession, peerSession},
 		NativeSessions: []testnats.NativeSession{
-			{SessionID: liveSession, Contexts: []string{ctx}, ClientInstanceID: liveInstance, Sends: []string{liveSendSubject}},
+			// The one user also holds the rows of the contexts the tests move to, standing in for
+			// the grant of each context's own connection, which names that context alone.
+			{SessionID: liveSession, Contexts: []string{ctx, contextOf(t, "DOCS", "INFRA"), contextOf(t, "DOCS")}, ClientInstanceID: liveInstance, Sends: []string{liveSendSubject}},
 			{SessionID: peerSession, Contexts: []string{peerCtx}},
 		},
 	})

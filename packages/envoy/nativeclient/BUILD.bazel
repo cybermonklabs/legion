@@ -51,6 +51,7 @@ go_test(
         "parallel_rule_test.go",
         "session_cases_live_test.go",
         "session_live_test.go",
+        "session_protocol_live_test.go",
         "session_rig_test.go",
         "session_send_live_test.go",
         "session_send_test.go",
@@ -59,6 +60,7 @@ go_test(
     embed = [":nativeclient"],
     deps = [
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/catchup",
         "//packages/envoy/internal/catchup/catchuptest",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",

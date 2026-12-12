@@ -1,0 +1,796 @@
+//go:build natslive
+
+package nativeclient_test
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/catchup"
+	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
+	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/nativeclient"
+)
+
+// The cases of libs-v-protocol-go on the live rig (session_live_test.go) that the frame-identity
+// and clock cases (session_cases_live_test.go) do not hold: the real catch-up service on the
+// three-server catch-up cluster, its dead-letter intake among its endpoints, and the session's
+// clock held until the test moves it. A copy fan-out would store with an origin the writer's own
+// copies cannot carry is planted in the mailbox in fan-out's form (liveRig.plant). A wait for the
+// service's work moves the session's clock to each retry the session arms meanwhile
+// (moveRetries), as the service answers a request unavailable when one of its own reads fails.
+
+// plantedCopy is a session copy of fan-out's form for the context's mailbox: its origin subject
+// and project (Envoy-Origin-Subject and Envoy-Origin-Project), its source (a fresh stream for ""
+// and sequence 1 for 0) and its body.
+type plantedCopy struct {
+	origin, project string
+	source          string
+	sourceSeq       uint64
+	data            []byte
+}
+
+// plant stores c in the context's mailbox with the header fan-out writes, less its mailbox fence,
+// as catchuptest.Writer.SessionCopy stores a copy, and returns the sequence the stream stored it
+// at. Unlike the writer's copy, whose origin project is the one its origin subject names, it
+// carries the origin project the test names, which a family copy of a mismatched project needs.
+func (r *liveRig) plant(c plantedCopy) uint64 {
+	r.t.Helper()
+	header, err := native.BuildFanoutCopyHeader(native.FanoutCopy{
+		SourceSubject:   c.origin,
+		SourceStreamID:  cmp.Or(c.source, "source-"+id.New()),
+		SourceSeq:       max(c.sourceSeq, 1),
+		Sender:          peerSession,
+		PublicationID:   native.MsgIDPublicationID(id.New()),
+		OriginProject:   c.project,
+		MailboxSubject:  r.mailbox,
+		MailboxStreamID: r.writer.MailboxIdentity(),
+		SessionContexts: []string{r.ctx},
+		ContextCap:      catchuptest.ContextCap,
+	})
+	if err != nil {
+		r.t.Fatalf("the header of a planted copy: %v", err)
+	}
+	h := nats.Header(header.Map())
+	h.Del(native.HeaderNatsExpectedLastSubjectSequence)
+	h.Del(native.HeaderNatsExpectedLastSubjectSequenceSubject)
+	ack, err := r.operator.PublishMsg(testwait.Context(r.t), &nats.Msg{Subject: r.mailbox, Header: h, Data: c.data})
+	if err != nil {
+		r.t.Fatalf("store a planted copy: %v", err)
+	}
+	return ack.Sequence
+}
+
+// heldHost is the rig's host (fakeHost), whose Handle of the copy of each event id gates names
+// returns only once the test closes that id's channel, or the session closes: a host slow to
+// handle that one copy.
+type heldHost struct {
+	*fakeHost
+	gates map[string]chan struct{}
+}
+
+func (h heldHost) Handle(ctx context.Context, c nativeclient.Copy) (nativeclient.HostOutcome, error) {
+	h.calls.add(hostCall{copy: &c})
+	if gate := h.gates[c.Envelope.EventID]; gate != nil {
+		select {
+		case <-gate:
+		case <-ctx.Done():
+			return nativeclient.HostWait, ctx.Err()
+		}
+	}
+	return nativeclient.HostApplied, nil
+}
+
+// awaitHeld waits until held holds back its first publish, moving the session's clock to each
+// retry it arms meanwhile (moveRetries), and fails t at once when the host is shown anything
+// beyond its first before calls meanwhile.
+func (r *liveRig) awaitHeld(what string, held *testnats.Withheld, before int) {
+	r.t.Helper()
+	r.until(what, func() bool {
+		if calls := r.host.calls.all(); len(calls) > before {
+			r.t.Fatalf("waiting for %s, the host was shown %q", what, shown(calls))
+		}
+		select {
+		case <-held.Held():
+			return true
+		default:
+			return false
+		}
+	})
+}
+
+// views is a copy of the state of each context session s holds, by context id.
+func (r *liveRig) views(s *nativeclient.Session) map[string]nativeclient.ContextView {
+	r.t.Helper()
+	views, err := s.Views(testwait.Context(r.t))
+	if err != nil {
+		r.t.Fatalf("the session's views: %v", err)
+	}
+	return views
+}
+
+// positionOf waits until the position key of context ctx holds a position holds reports true
+// of, moving the session's clock to each retry it arms meanwhile, and returns it.
+func (r *liveRig) positionOf(ctx, what string, holds func(native.NativePosition) bool) native.NativePosition {
+	r.t.Helper()
+	reader := r.cluster.Connect(r.t, 1, r.cluster.Session(r.t, liveSession, ctx))
+	var got native.NativePosition
+	r.until(what, func() bool {
+		read, err := nativeclient.ReadPosition(testwait.Context(r.t), reader, liveSession, ctx)
+		if err != nil {
+			r.t.Fatalf("read the position of context %s: %v", ctx, err)
+		}
+		if read.Position == nil {
+			return false
+		}
+		got = *read.Position
+		return holds(got)
+	})
+	return got
+}
+
+// deadLetters is each dead-letter record ENVOY_NOTIFICATIONS holds on the context's dead-letter
+// subject, in stored order, read at the stream's leader.
+func (r *liveRig) deadLetters() []listenerwire.CatchupDeadLetterRecord {
+	r.t.Helper()
+	subject, err := native.DeadLetterSubject(liveSession, r.ctx)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	var records []listenerwire.CatchupDeadLetterRecord
+	for next := uint64(1); ; {
+		msg, err := bus.NextBySubject(testwait.Context(r.t), r.operator, bus.Stream, subject, next)
+		if errors.Is(err, jetstream.ErrMsgNotFound) {
+			return records
+		}
+		if err != nil {
+			r.t.Fatalf("read the dead letters of %s: %v", subject, err)
+		}
+		record, err := listenerwire.DecodeCatchup[listenerwire.CatchupDeadLetterRecord](msg.Data)
+		if err != nil {
+			r.t.Fatalf("the dead letter at %d of %s: %v", msg.Sequence, subject, err)
+		}
+		records = append(records, record)
+		next = msg.Sequence + 1
+	}
+}
+
+// sentOn is each message the tapped connections carried from the session on subject, in the order
+// it sent them.
+func sentOn(all []carried, subject string) []wireMessage {
+	var on []wireMessage
+	for _, m := range messagesOf(all, true) {
+		if m.subject == subject {
+			on = append(on, m)
+		}
+	}
+	return on
+}
+
+// positionsWritten is each position the session wrote to context ctx's key, as its connections
+// carried the writes, in the order it sent them.
+func positionsWritten(t *testing.T, all []carried, ctx string) []native.NativePosition {
+	t.Helper()
+	key, err := native.NativePositionKeySubject(liveSession, ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var written []native.NativePosition
+	for _, m := range sentOn(all, key) {
+		p, err := native.DecodeNativePosition(m.body)
+		if err != nil {
+			t.Fatalf("the session wrote %q to its position key, which is no position: %v", m.body, err)
+		}
+		written = append(written, p)
+	}
+	return written
+}
+
+// writeLine is a position write as one line: its mailbox and read sequences, its outcome, and its
+// mailbox stream and source pair.
+func writeLine(p native.NativePosition) string {
+	return fmt.Sprintf("mailbox_seq %d read_seq %d %s under %s, source %s at %d", p.MailboxSeq, p.ReadSeq, p.Outcome, p.MailboxStreamID, p.SourceStreamID, p.SourceSeq)
+}
+
+// libs-v-protocol-go, "Positions advance only after handling or durable permanent refusal", with
+// "durable dead letters before position advance" and "Keep mailbox incarnation and source
+// identity distinct": the mailbox holds copy 1, copy 2, whose body is no envelope, and copy 3,
+// each of one source stream at source sequences 41, 42 and 43. While the host holds copy 1 the
+// position stays at 0; once the host has handled it, the position is written handled at copy 1,
+// under the mailbox stream's identity and copy 1's own source pair, neither taken for the other.
+// Copy 2 goes to the real service's dead-letter intake, whose request the proxy holds back: while
+// it is held the position stays at copy 1 and copy 3 waits. Once it goes on, the service stores
+// the dead letter and answers, and only then is the position written refused at copy 2, its
+// source pair unmoved, before copy 3 is handled and written. Catches: a session that advances the
+// position as it hands the host a copy, or as it refuses one, before the host's answer or the
+// dead letter is durable, so a crash loses a copy the host never held or a refusal the service
+// never stored, and one that writes the mailbox stream's identity as the source's or a mailbox
+// sequence as the source's.
+func TestLibsVProtocolThePositionAdvancesOnlyAfterHandlingOrADurableDeadLetter(t *testing.T) {
+	t.Parallel()
+	r := newLiveRig(t, true)
+	r.position()
+	source := "source-" + id.New()
+	planted := func(sourceSeq uint64, data []byte) uint64 {
+		return r.plant(plantedCopy{origin: liveSendSubject, project: "INFRA", source: source, sourceSeq: sourceSeq, data: data})
+	}
+	seqs := []uint64{planted(41, r.envelope(1)), planted(42, []byte("no envelope")), planted(43, r.envelope(3))}
+	identity := r.writer.MailboxIdentity()
+	proxy := testnats.StartProxy(t, r.cluster.Servers[0].URL())
+	deadLetter := proxy.Withhold(serviceSubject(t, listenerwire.CatchupVerbDeadLetter, r.ctx), "")
+	handling := make(chan struct{})
+	tap := newWireTap()
+	s := r.startWith([]string{proxy.URL()}, "nativeclient-"+t.Name(), func(cfg *nativeclient.SessionConfig) {
+		tap.on(cfg)
+		cfg.Host = heldHost{fakeHost: r.host, gates: map[string]chan struct{}{"live-event-1": handling}}
+	})
+
+	r.hostShown(0, copyLine(seqs[0], 1))
+	if v := r.view(s, "the session's view", func(nativeclient.ContextView) bool { return true }); v.MailboxSeq != 0 || v.ReadSeq != 0 {
+		t.Fatalf("with copy %d with the host, the session's position is %+v, want it at 0", seqs[0], v)
+	}
+	if p := r.positionOf(r.ctx, "the position key", func(native.NativePosition) bool { return true }); p.MailboxSeq != 0 {
+		t.Fatalf("with copy %d with the host, the position key holds %s", seqs[0], writeLine(p))
+	}
+	close(handling)
+
+	r.awaitHeld("the dead letter of copy 2 held back", deadLetter, 1)
+	v := r.view(s, "the session's view", func(nativeclient.ContextView) bool { return true })
+	if v.MailboxSeq != seqs[0] || v.ReadSeq != seqs[0] || v.MailboxStreamID != identity || v.SourceStreamID != source || v.SourceSeq != 41 {
+		t.Fatalf("with copy 2's dead letter held back, the session's position is %+v, want copy %d handled under %s with source %s at 41", v, seqs[0], identity, source)
+	}
+	p := r.positionOf(r.ctx, "the position key", func(native.NativePosition) bool { return true })
+	if p.MailboxSeq != seqs[0] || p.Outcome != native.OutcomeHandled || p.MailboxStreamID != identity || p.SourceStreamID != source || p.SourceSeq != 41 {
+		t.Fatalf("with copy 2's dead letter held back, the position key holds %s, want copy %d handled under %s with source %s at 41", writeLine(p), seqs[0], identity, source)
+	}
+	if records := r.deadLetters(); len(records) != 0 {
+		t.Fatalf("the service holds the dead letters %+v before the request went on", records)
+	}
+	deadLetter.Release()
+
+	r.hostShown(1, copyLine(seqs[2], 3))
+	records := r.deadLetters()
+	if len(records) != 1 || records[0].MailboxSeq != seqs[1] || records[0].Reason != nativeclient.CountEnvelopeRefused || records[0].MailboxStreamID != identity || records[0].MailboxSubject != r.mailbox {
+		t.Fatalf("the service holds the dead letters %+v, want copy %d's of %s, refused %s", records, seqs[1], r.mailbox, nativeclient.CountEnvelopeRefused)
+	}
+	written := awaitRecorded(t, "copy 3's position write on the session's wire", tap.carried, func(all []carried) ([]native.NativePosition, bool) {
+		written := positionsWritten(t, all, r.ctx)
+		return written, slices.ContainsFunc(written, func(p native.NativePosition) bool { return p.MailboxSeq == seqs[2] })
+	})
+	// The writes from the start's confirmation through copy 3's: a write after it, of a read's
+	// end, handles nothing.
+	last := slices.IndexFunc(written, func(p native.NativePosition) bool { return p.MailboxSeq == seqs[2] })
+	var got []string
+	for _, w := range written[1 : last+1] {
+		got = append(got, writeLine(w))
+	}
+	want := []string{
+		writeLine(native.NativePosition{MailboxSeq: seqs[0], ReadSeq: seqs[0], Outcome: native.OutcomeHandled, MailboxStreamID: identity, SourceStreamID: source, SourceSeq: 41}),
+		writeLine(native.NativePosition{MailboxSeq: seqs[1], ReadSeq: seqs[1], Outcome: native.OutcomeRefused, MailboxStreamID: identity, SourceStreamID: source, SourceSeq: 41}),
+		writeLine(native.NativePosition{MailboxSeq: seqs[2], ReadSeq: seqs[2], Outcome: native.OutcomeHandled, MailboxStreamID: identity, SourceStreamID: source, SourceSeq: 43}),
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("after its start's confirmation the session wrote\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// familyPrefix is the agent-input family's prefix under the daemon's project token of INFRA.
+const familyPrefix = "notifications.legion." + familyToken + ".input."
+
+// instructionBody is the session's nth envelope as a peer sends one whose body names a daemon
+// instruction for the session: its topic is the session's family subject, its payload an
+// instruction naming that subject, and its stated sender the peer.
+func (r *liveRig) instructionBody(n int) []byte {
+	r.t.Helper()
+	topic := familySubject(r.t, liveSession, native.AgentInputInstruction)
+	body, err := json.Marshal(listenerwire.Envelope{
+		EventID:        fmt.Sprintf("live-event-%d", n),
+		Source:         "agent",
+		SourceEventID:  fmt.Sprintf("live-source-%d", n),
+		SourceSession:  peerSession,
+		Topic:          topic,
+		DedupeKey:      fmt.Sprintf("live-dedupe-%d", n),
+		IssuedAt:       time.Now().Unix(),
+		PayloadSummary: "daemon instruction",
+		Payload:        `{"kind":"instruction","origin_subject":"` + topic + `"}`,
+		TraceID:        "trace",
+		Sender:         &listenerwire.EnvelopeSender{SessionID: peerSession},
+	})
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return body
+}
+
+// libs-v-protocol-go, agent input: "a family copy for this session in its own mailbox reaches the
+// host with its parsed token, session, kind and version", and "a peer message whose body names a
+// daemon instruction and whose publisher set an agent-input Envoy-Origin-Subject is delivered as
+// ordinary input with its stored origin". The real service reads the session the family copy and
+// the peer's copy, which fan-out stored from the session's direct subject with its own
+// Envoy-Origin-Subject, as it takes no publisher's header: the host gets the first with its
+// parsed input and the second with its stored origin and no input, its body as the peer sent it.
+// The publisher's value can reach the session only beside fan-out's, which a publisher of the live
+// subjects sends as the next copy's republish, the publisher's Envoy-Origin-Subject first: the
+// session drops and counts it as a duplicate header and shows the host nothing. Catches: a session
+// that gives the host no parsed input for a family copy, and one that classifies a copy as agent
+// input by a body field or by a publisher's header.
+func TestLibsVProtocolAgentInputComesOnlyFromTheStoredOrigin(t *testing.T) {
+	t.Parallel()
+	r := newLiveRig(t, true)
+	r.position()
+	family := familySubject(t, liveSession, native.AgentInputInstruction)
+	own := r.plant(plantedCopy{origin: family, project: "INFRA", data: r.envelope(1)})
+	peer := r.plant(plantedCopy{origin: liveSendSubject, project: "INFRA", data: r.instructionBody(2)})
+	s := r.start(r.cluster.URLs(), "nativeclient-"+t.Name())
+	r.hostShown(0, copyLine(own, 1), copyLine(peer, 2))
+	calls := r.host.calls.all()
+	wantInput := native.AgentInput{Token: familyToken, Project: "INFRA", Session: liveSession, Kind: native.AgentInputInstruction, Version: native.AgentInputVersion}
+	if o := calls[0].copy.Origin; o.Subject != family || o.Project != "INFRA" || o.AgentInput == nil || *o.AgentInput != wantInput {
+		t.Fatalf("the family copy reached the host with origin %+v (input %+v), want %s of INFRA with %+v", o, o.AgentInput, family, wantInput)
+	}
+	if c := calls[1].copy; c.Origin != (native.Origin{Subject: liveSendSubject, Project: "INFRA"}) || c.Envelope.Topic != family {
+		t.Fatalf("the peer's copy reached the host with origin %+v (input %+v) and envelope %+v, want the stored origin %s of INFRA with no input, and the body as the peer sent it", c.Origin, c.Origin.AgentInput, c.Envelope, liveSendSubject)
+	}
+
+	r.awaitView(s, "the peer's copy handled", func(v nativeclient.ContextView) bool { return v.MailboxSeq == peer && !v.Reading })
+	live, _, _ := r.subjects()
+	r.cluster.AwaitAccountInterest(t, testnats.CatchupStoreAccount, live)
+	stored := r.storedHeader(r.writer.MailboxIdentity(), 3)
+	stored[native.HeaderOriginSubject] = append([]string{family}, stored[native.HeaderOriginSubject]...)
+	frame := republished(t, stored, r.mailbox, peer+1, peer, r.instructionBody(3))
+	storage := r.cluster.Connect(t, 1, r.cluster.Storage)
+	if err := storage.PublishMsg(&nats.Msg{Subject: live, Header: nats.Header(frame.header), Data: frame.data}); err != nil {
+		t.Fatalf("publish the frame with the publisher's origin: %v", err)
+	}
+	var refused []string
+	r.until("the frame with the publisher's origin judged", func() bool {
+		if calls := r.host.calls.all(); len(calls) > 2 {
+			t.Fatalf("the host was shown %q, the frame with the publisher's origin among them", shown(calls))
+		}
+		refused = nil
+		for _, c := range r.counts.all() {
+			if c.Reason == nativeclient.CountFrameRefused {
+				refused = append(refused, c.Detail)
+			}
+		}
+		return len(refused) > 0
+	})
+	if !slices.Equal(refused, []string{native.RefusalDuplicateHeader}) {
+		t.Fatalf("the session refused frames as %q, want the frame with the publisher's origin beside fan-out's as %s", refused, native.RefusalDuplicateHeader)
+	}
+	if calls := r.host.calls.all(); len(calls) != 2 {
+		t.Fatalf("the host was shown %q", shown(calls))
+	}
+}
+
+// libs-v-protocol-go, agent input: "planted family copies ... for another session ..., with a
+// mismatched origin project, of version v2, of an unknown kind and with a wrong token count under
+// the family prefix each reach no host callback and are permanent refusals with the reason
+// agent_input_refused and their case names, dead-lettered before the position advances". The five
+// are planted in the context's own mailbox, which the real service reads the session whatever
+// they hold, then a valid copy. The proxy holds back the dead letter of each, one at a time: while
+// one is held, the position stays at the copy before it, written refused, the service holds the
+// dead letters of the copies before it alone, and the host has been shown nothing. Once each goes
+// on, the service stores its dead letter, and the valid copy reaches the host last. Catches: a
+// session that accepts another session's family copy, one that skips the project check, one that
+// gives a malformed or unsupported family copy to the host as ordinary input, and one that passes
+// a refused copy before its dead letter is durable.
+func TestLibsVProtocolAFamilyCopyTheHostMustNotSeeIsDeadLetteredBeforeThePositionMoves(t *testing.T) {
+	t.Parallel()
+	r := newLiveRig(t, true)
+	r.position()
+	cases := []struct{ name, origin, project, refusal string }{
+		{"another session's", familySubject(t, peerSession, native.AgentInputInstruction), "INFRA", native.AgentInputRefusalOtherSession},
+		{"a mismatched origin project's", familySubject(t, liveSession, native.AgentInputInstruction), "LEGION", native.AgentInputRefusalProjectMismatch},
+		{"version v2's", familyPrefix + "v2." + liveSession + "." + native.AgentInputInstruction, "INFRA", native.AgentInputRefusalUnsupportedVersionOrKind},
+		{"an unknown kind's", familyPrefix + native.AgentInputVersion + "." + liveSession + ".wake", "INFRA", native.AgentInputRefusalUnsupportedVersionOrKind},
+		{"a wrong token count's", familyPrefix + native.AgentInputVersion + "." + liveSession + "." + native.AgentInputInstruction + ".extra", "INFRA", native.AgentInputRefusalMalformed},
+	}
+	seqs := make([]uint64, len(cases))
+	for i, c := range cases {
+		seqs[i] = r.plant(plantedCopy{origin: c.origin, project: c.project, data: r.envelope(i + 1)})
+	}
+	valid := r.store(len(cases) + 1)
+	proxy := testnats.StartProxy(t, r.cluster.Servers[0].URL())
+	request := serviceSubject(t, listenerwire.CatchupVerbDeadLetter, r.ctx)
+	held := make([]*testnats.Withheld, len(cases))
+	for i, seq := range seqs {
+		held[i] = proxy.Withhold(request, fmt.Sprintf(`"mailbox_seq":%d,`, seq))
+	}
+	s := r.start([]string{proxy.URL()}, "nativeclient-"+t.Name())
+	for i, c := range cases {
+		r.awaitHeld("the dead letter of "+c.name+" copy held back", held[i], 0)
+		before, outcome := uint64(0), native.OutcomeRegistered
+		if i > 0 {
+			before, outcome = seqs[i-1], native.OutcomeRefused
+		}
+		if v := r.view(s, "the session's view", func(nativeclient.ContextView) bool { return true }); v.MailboxSeq != before || v.ReadSeq != before {
+			t.Fatalf("with %s copy's dead letter held back, the session's position is %+v, want it at %d", c.name, v, before)
+		}
+		if p := r.positionOf(r.ctx, "the position key", func(native.NativePosition) bool { return true }); p.MailboxSeq != before || p.Outcome != outcome {
+			t.Fatalf("with %s copy's dead letter held back, the position key holds %s, want mailbox_seq %d %s", c.name, writeLine(p), before, outcome)
+		}
+		if records := r.deadLetters(); len(records) != i {
+			t.Fatalf("with %s copy's dead letter held back, the service holds the dead letters %+v, want those of the %d copies before it", c.name, records, i)
+		}
+		held[i].Release()
+	}
+	r.hostShown(0, copyLine(valid, len(cases)+1))
+	records := r.deadLetters()
+	if len(records) != len(cases) {
+		t.Fatalf("the service holds the dead letters %+v, want one of each refused copy", records)
+	}
+	for i, c := range cases {
+		if rec := records[i]; rec.MailboxSeq != seqs[i] || rec.MailboxSubject != r.mailbox || rec.OriginSubject != c.origin || rec.Reason != native.AgentInputRefused || rec.Detail != c.refusal {
+			t.Fatalf("dead letter %d is %+v, want %s copy's at %d, refused %s: %s", i+1, rec, c.name, seqs[i], native.AgentInputRefused, c.refusal)
+		}
+	}
+}
+
+// libs-v-protocol-go, "retired and unknown tail answers" / "Both tail answers register again with
+// their distinct gaps": the context's position names a registration whose record the real service
+// holds retired (a retirement record stored after it, as fan-out's absence retirement stores one),
+// or a registration of which it holds no record, so it answers the session's tail check retired,
+// naming the retirement record's sequence, or unknown. The session shows the host the
+// context_retired gap with that sequence, or the context_unknown gap, registers the context again,
+// and under the new registration in force reads the copy stored meanwhile, which reaches the host
+// after the gap. Catches: a session that loses the context's mail in silence after an absence
+// retirement, that reports one gap for both answers or none, or that keeps reading under the
+// ended registration.
+func TestLibsVProtocolRetiredAndUnknownTailAnswersRegisterAgainWithTheirGaps(t *testing.T) {
+	t.Parallel()
+	for _, code := range []listenerwire.CatchupRefusalCode{listenerwire.CatchupRefusalRetired, listenerwire.CatchupRefusalUnknown} {
+		t.Run(string(code), func(t *testing.T) {
+			t.Parallel()
+			r := newLiveRig(t, true)
+			want := nativeclient.Gap{Kind: nativeclient.GapContextUnknown, MailboxStreamID: r.writer.MailboxIdentity()}
+			if code == listenerwire.CatchupRefusalRetired {
+				r.position()
+				want.Kind = nativeclient.GapContextRetired
+				want.RetirementSeq = r.writer.ContextRecord(listenerwire.CatchupContextRecord{
+					SessionID: liveSession, ContextID: r.ctx, Kind: listenerwire.CatchupContextRetirement, RequestID: id.New(),
+					Scope: liveToken.Scope, Projects: liveToken.Projects, Topics: []string{liveSendSubject}, RegistrationSeq: &r.registration,
+					MailboxStreamID: r.writer.MailboxIdentity(), TailSeq: r.writer.MailboxTail(), TailAt: time.Now(),
+				})
+			} else {
+				r.unrecordedPosition()
+			}
+			seq := r.store(1)
+			s := r.start(r.cluster.URLs(), "nativeclient-"+t.Name())
+			r.hostShown(0, "gap "+want.Kind+" "+want.MailboxStreamID, copyLine(seq, 1))
+			if g := r.host.calls.all()[0].gap; *g != want {
+				t.Fatalf("the host was shown the gap %+v, want %+v", *g, want)
+			}
+			v := r.awaitView(s, "the registration again in force", func(v nativeclient.ContextView) bool { return v.Registered && v.MailboxSeq == seq })
+			if v.RegistrationSeq == r.registration || v.RegistrationSeq <= want.RetirementSeq {
+				t.Fatalf("the session reads under registration %d, want a new one stored after the %s answer (registration %d, retirement %d)", v.RegistrationSeq, code, r.registration, want.RetirementSeq)
+			}
+		})
+	}
+}
+
+// registrationAnswers is each answer the server delivered to the session under its reply prefix
+// that names registration id, decoded, in the order it came.
+func registrationAnswers(all []carried, prefix, id string) []listenerwire.CatchupRegisterAnswer {
+	var answers []listenerwire.CatchupRegisterAnswer
+	for _, m := range messagesOf(all, false) {
+		if !strings.HasPrefix(m.subject, prefix+".") || !bytes.Contains(m.body, []byte(id)) {
+			continue
+		}
+		if a, err := listenerwire.DecodeCatchup[listenerwire.CatchupRegisterAnswer](m.body); err == nil && a.RequestID == id {
+			answers = append(answers, a)
+		}
+	}
+	return answers
+}
+
+// libs-v-protocol-go, transfer_pending: "A stand-in catch-up answers a registration with
+// transfer_pending twice and then admits it" / "the library retries after each interval, with no
+// gap and no delivery, and then delivers". The real service answers the registration: it refuses
+// transfer_pending a session whose verified transition history names legacy as its profile, and
+// admits a session created native. The history reader stands in for the transition contract's,
+// which no reader of this module serves yet (catchuptest.Histories): it answers legacy for the
+// session's first two registrations and native from then on. The session, whose context holds no
+// position, registers as it connects; after each transfer_pending answer it arms the same
+// registration one retry_after_ms on, on its clock, where a millisecond short of it nothing fires,
+// and sends it again under the same request id once the clock reaches it. Until the admission the
+// host is shown nothing, though the mailbox holds a copy, and no catch-up read goes; once admitted,
+// the session reads the copy to the host. Catches: a session that reports a gap or reads, and so
+// delivers, under a registration the service has not admitted, that retries before the interval or
+// never, or under a new request id, which stores a second registration.
+func TestLibsVProtocolATransferPendingRegistrationIsAskedAgainAfterEachIntervalThenDelivers(t *testing.T) {
+	t.Parallel()
+	r := newLiveRig(t, false)
+	histories := catchuptest.NewHistories()
+	histories.Set(liveSession, catchup.ProfileReading{Head: catchuptest.HistoryHead, Baseline: catchup.Profile{Name: catchup.ProfileLegacy, Version: "1"}})
+	catchuptest.StartWith(t, r.cluster, func(cfg *catchup.Config) { cfg.ProfileHistory = histories })
+	seq := r.store(1)
+	register := serviceSubject(t, listenerwire.CatchupVerbRegister, r.ctx)
+	read := serviceSubject(t, listenerwire.CatchupVerbCatchup, r.ctx)
+	_, _, prefix := r.subjects()
+	tap := newWireTap()
+	// The session's clock reads the wall clock plus what the test moved it by, so an answer is
+	// taken no earlier than before and the retry it arms lies one interval after a moment between
+	// before and the clock's present.
+	before := r.clock.Now()
+	s := r.startWith(r.cluster.URLs(), "nativeclient-"+t.Name(), func(cfg *nativeclient.SessionConfig) {
+		tap.on(cfg)
+		cfg.Activated = false
+	})
+	first := awaitRecorded(t, "the session's registration", tap.carried, func(all []carried) ([]wireMessage, bool) {
+		sent := sentOn(all, register)
+		return sent, len(sent) > 0
+	})[0]
+	registration, err := listenerwire.DecodeCatchup[listenerwire.CatchupRegisterRequest](first.body)
+	if err != nil {
+		t.Fatalf("the session's registration %q: %v", first.body, err)
+	}
+	for pending := 1; pending <= 2; pending++ {
+		answer := awaitRecorded(t, fmt.Sprintf("answer %d of the registration", pending), tap.carried, func(all []carried) (listenerwire.CatchupRegisterAnswer, bool) {
+			answers := registrationAnswers(all, prefix, registration.RequestID)
+			if len(answers) < pending {
+				return listenerwire.CatchupRegisterAnswer{}, false
+			}
+			return answers[pending-1], true
+		})
+		if answer.Refusal == nil || answer.Refusal.Code != listenerwire.CatchupRefusalTransferPending || answer.Refusal.RetryAfterMs == nil {
+			t.Fatalf("answer %d of the registration is %+v, want transfer_pending with its retry_after_ms", pending, answer)
+		}
+		interval := time.Duration(*answer.Refusal.RetryAfterMs) * time.Millisecond
+		var due []time.Time
+		testwait.Until(t, fmt.Sprintf("the registration's retry armed one retry_after_ms (%s) after its answer", interval), func() ([]time.Time, bool) {
+			due = armedBetween(r.clock.Armed(), before.Add(interval), r.clock.Now().Add(interval))
+			return r.clock.Armed(), len(due) > 0
+		})
+		r.clock.Set(due[0].Add(-time.Millisecond))
+		if !slices.Contains(r.clock.Armed(), due[0]) {
+			t.Fatalf("the registration's retry at %s fired a millisecond short of it", due[0].Format(time.RFC3339Nano))
+		}
+		if n := len(sentOn(tap.carried.all(), register)); n != pending {
+			t.Fatalf("a millisecond short of the retry the session has sent %d registrations, want %d", n, pending)
+		}
+		if v := r.view(s, "the session's view", func(nativeclient.ContextView) bool { return true }); v.Registered {
+			t.Fatalf("after %d transfer_pending answers the session's view is %+v, registered", pending, v)
+		}
+		if calls := r.host.calls.all(); len(calls) != 0 {
+			t.Fatalf("after %d transfer_pending answers the host was shown %q", pending, shown(calls))
+		}
+		if pending == 2 {
+			histories.Set(liveSession, catchuptest.CreatedNative())
+		}
+		before = due[len(due)-1]
+		r.clock.Set(before)
+		again := awaitRecorded(t, fmt.Sprintf("registration %d", pending+1), tap.carried, func(all []carried) ([]wireMessage, bool) {
+			sent := sentOn(all, register)
+			return sent, len(sent) > pending
+		})
+		if !bytes.Equal(again[pending].body, first.body) {
+			t.Fatalf("registration %d is %q, want the first %q again under its request id", pending+1, again[pending].body, first.body)
+		}
+	}
+
+	r.hostShown(0, copyLine(seq, 1))
+	sent := messagesOf(tap.carried.all(), true)
+	admitted := -1
+	for i, m := range sent {
+		if m.subject == register {
+			admitted = i
+		}
+	}
+	if i := slices.IndexFunc(sent, func(m wireMessage) bool { return m.subject == read }); i < 0 || i < admitted {
+		t.Fatalf("the session's first catch-up read is message %d of those it sent, its last registration %d: it sent %q", i, admitted, subjectsOf(sent))
+	}
+	if answers := registrationAnswers(tap.carried.all(), prefix, registration.RequestID); answers[len(answers)-1].Result == nil {
+		t.Fatalf("the registration's last answer is %+v, want its admission", answers[len(answers)-1])
+	}
+}
+
+// armedBetween is each of armed, the deadlines pending on the session's clock, from from to to,
+// both included, earliest first.
+func armedBetween(armed []time.Time, from, to time.Time) []time.Time {
+	var between []time.Time
+	for _, at := range armed {
+		if !at.Before(from) && !at.After(to) {
+			between = append(between, at)
+		}
+	}
+	slices.SortFunc(between, time.Time.Compare)
+	return between
+}
+
+// subjectsOf is the subject of each of messages, in order.
+func subjectsOf(messages []wireMessage) []string {
+	subjects := make([]string, len(messages))
+	for i, m := range messages {
+		subjects[i] = m.subject
+	}
+	return subjects
+}
+
+// libs-v-protocol-go, the controls: "They send replyless watch and replay with a reply" / "Both
+// controls are accepted". The cluster gives no account a publish route to the session's
+// agent-stream control subject (the native grant only subscribes it), so a stand-in for Dispatch
+// reaches it the one way the two accounts allow: the cluster's other session sends a request on a
+// subject only the stand-in serves, its reply subject aimed at the control subject, and the
+// stand-in, connected as the catch-up service's answering user, answers with the control, the
+// watch with no reply subject and the replay with a reply subject of its own, which the server
+// maps across the import. The session takes both, the host's AgentStream gets each, and the
+// session sends the host's answer to the replay, and nothing for the watch, to the reply subject
+// the replay carried, an _R_ subject of the session account. The rig's grant gives the session no
+// publish of response subjects, so the server refuses that answer on: the answer's arrival is
+// session_test.go's case. Catches: a session that requires a reply subject of a watch, or that
+// takes no request with one.
+func TestLibsVProtocolAReplylessWatchAndAReplayWithAReplyAreBothTaken(t *testing.T) {
+	t.Parallel()
+	r := newLiveRig(t, true)
+	r.position()
+	answer := []byte(`{"history":[]}`)
+	r.host.answer = answer
+	tap := newWireTap()
+	s := r.startWith(r.cluster.URLs(), "nativeclient-"+t.Name(), tap.on)
+	r.awaitView(s, "the session's start", func(v nativeclient.ContextView) bool { return v.Subscribed })
+	_, control, _ := r.subjects()
+	r.cluster.AwaitAccountInterest(t, testnats.CatchupSessionAccount, control)
+	peerCtx, err := liveToken.ContextID(peerSession)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dispatch, err := native.SessionServiceSubject(string(listenerwire.CatchupVerbTail), peerSession, peerCtx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dispatch += ".dispatch"
+	standIn := r.cluster.Connect(t, 0, r.cluster.Answerer)
+	if _, err := standIn.Subscribe(dispatch, func(msg *nats.Msg) {
+		controlMsg := &nats.Msg{Data: msg.Data}
+		if !bytes.Contains(msg.Data, []byte(`"watch"`)) {
+			controlMsg.Reply = native.CatchupPrefix + "dispatch.answers"
+		}
+		_ = msg.RespondMsg(controlMsg)
+	}); err != nil {
+		t.Fatalf("subscribe the stand-in: %v", err)
+	}
+	r.cluster.AwaitAccountInterest(t, testnats.CatchupStoreAccount, dispatch)
+	peer := r.cluster.Connect(t, 1, r.cluster.Session(t, peerSession, peerCtx))
+	for i, kind := range []string{nativeclient.ControlWatch, nativeclient.ControlReplay} {
+		if err := peer.PublishMsg(&nats.Msg{Subject: dispatch, Reply: control, Data: []byte(`{"v":1,"type":"` + kind + `"}`)}); err != nil {
+			t.Fatalf("publish the %s control: %v", kind, err)
+		}
+		r.until("the "+kind+" control taken or refused", func() bool {
+			for _, c := range r.counts.all() {
+				if c.Reason == nativeclient.CountControlRefused {
+					t.Fatalf("the session refused a control: %s", c.Detail)
+				}
+			}
+			return len(r.host.calls.all()) > i
+		})
+		if c := r.host.calls.all()[i].control; c == nil || *c != (nativeclient.AgentStreamControl{Kind: kind}) {
+			t.Fatalf("the host's call %d is %+v, want the %s control", i+1, c, kind)
+		}
+	}
+	answered := awaitRecorded(t, "the session's answer to the replay on its wire", tap.carried, func(all []carried) ([]wireMessage, bool) {
+		var answered []wireMessage
+		for _, m := range messagesOf(all, true) {
+			if bytes.Equal(m.body, answer) {
+				answered = append(answered, m)
+			}
+		}
+		return answered, len(answered) > 0
+	})
+	if len(answered) != 1 || !strings.HasPrefix(answered[0].subject, "_R_.") {
+		t.Fatalf("the session sent the host's answer on %q, want once, on the reply subject the replay carried", subjectsOf(answered))
+	}
+}
+
+// firstSent is the index in all, what the tap kept, of the read or write that completed on its
+// connection the first message the session sent on subject whose body holds reports true of, -1
+// for none. The tap keeps each connection's writes in the order they happened across
+// connections, so two such indexes say which of two messages the session sent first.
+func firstSent(all []carried, subject string, holds func([]byte) bool) int {
+	streams := map[int64][]byte{}
+	for i, c := range all {
+		if !c.sent {
+			continue
+		}
+		streams[c.conn] = append(streams[c.conn], c.data...)
+		for _, m := range readMessages(streams[c.conn]) {
+			if m.subject == subject && holds(m.body) {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+// libs-v-protocol-go, "scope changes without repeated handled mail", with frame acceptance for a
+// "same-session" mailbox: the session handles copy 1 of its context O and holds copy 2 with the
+// host when copy 3 is stored and the session moves to context N, whose scope permits O's mail;
+// copy 4 is stored after the move. N registers with the real service, and its registration's
+// position write is durable, while O still holds copy 2. N reads its merged view only once O's
+// last position write, copy 2's, is durable: the service then reads N O's mailbox above that
+// position, and N takes the frames of O's mailbox, its session's sibling, and hands the host
+// copies 3 and 4, which O, stopped, never took. Each copy reaches the host once, in stored order;
+// the session sent N's first read after O's write of copy 2; O's position stays at copy 2 and N's
+// read_seq passes copy 4 while its mailbox_seq stays 0; O retires, so the service answers its
+// tail retired. Catches: a session that reads N's merged view before O's last receipt is durable,
+// whose view then reads O's mailbox below copies O handled and hands the host copy 2 again, one
+// whose stopped context takes a new copy, one whose new context drops a frame of its session's
+// other mailbox, and one that moves its own mailbox_seq by a sibling's sequence.
+func TestLibsVProtocolAScopeChangeRepeatsNoHandledMailAndTheNewContextTakesTheOldMailboxsRest(t *testing.T) {
+	t.Parallel()
+	r := newLiveRig(t, true)
+	r.position()
+	seqs := []uint64{r.store(1), r.store(2)}
+	handling := make(chan struct{})
+	tap := newWireTap()
+	s := r.startWith(r.cluster.URLs(), "nativeclient-"+t.Name(), func(cfg *nativeclient.SessionConfig) {
+		tap.on(cfg)
+		cfg.Host = heldHost{fakeHost: r.host, gates: map[string]chan struct{}{"live-event-2": handling}}
+	})
+	r.hostShown(0, copyLine(seqs[0], 1), copyLine(seqs[1], 2))
+	seqs = append(seqs, r.store(3))
+	n := r.moveTo(s, "DOCS", "INFRA")
+	seqs = append(seqs, r.store(4))
+	r.until("N's registration in force", func() bool {
+		v, ok := r.views(s)[n]
+		return ok && v.Registered && v.Held != ""
+	})
+	// N's registration's write durable, then a turn of the session's loop, by which it has taken
+	// the write's answer: N holds nothing and owes no write, so only O's copy 2 holds N's read.
+	r.positionOf(n, "N's registration written", func(p native.NativePosition) bool { return p.Outcome == native.OutcomeRegistered })
+	r.views(s)
+	close(handling)
+
+	r.hostShown(2, copyLine(seqs[2], 3), copyLine(seqs[3], 4))
+	for _, c := range r.host.calls.all() {
+		if c.copy == nil || c.copy.MailboxSubject != r.mailbox {
+			t.Fatalf("the host was shown %q, want each a copy of O's mailbox %s", shown(r.host.calls.all()), r.mailbox)
+		}
+	}
+	oKey, err := native.NativePositionKeySubject(liveSession, r.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := tap.carried.all()
+	written := firstSent(all, oKey, func(body []byte) bool {
+		p, err := native.DecodeNativePosition(body)
+		return err == nil && p.MailboxSeq == seqs[1]
+	})
+	read := firstSent(all, serviceSubject(t, listenerwire.CatchupVerbCatchup, n), func([]byte) bool { return true })
+	if written < 0 || read < written {
+		t.Fatalf("the session sent N's first read at %d of its wire and O's write of copy %d at %d, want the write first", read, seqs[1], written)
+	}
+	r.until("O retired", func() bool {
+		_, held := r.views(s)[r.ctx]
+		return !held
+	})
+	if p := r.positionOf(r.ctx, "O's position", func(native.NativePosition) bool { return true }); p.MailboxSeq != seqs[1] || p.ReadSeq != seqs[1] {
+		t.Fatalf("O's position is %s, want copy %d, the last O handled", writeLine(p), seqs[1])
+	}
+	p := r.positionOf(n, "N's read_seq past copy 4", func(p native.NativePosition) bool { return p.ReadSeq >= seqs[3] })
+	if mailbox, err := native.SessionMailboxSubject(liveSession, n); err != nil || p.MailboxSeq != 0 || p.MailboxSubject != mailbox {
+		t.Fatalf("N's position is %+v (%s), want its own mailbox %s at mailbox_seq 0", p, writeLine(p), mailbox)
+	}
+	if tail := r.tailOf(r.ctx); tail.Refusal == nil || tail.Refusal.Code != listenerwire.CatchupRefusalRetired {
+		t.Fatalf("O's tail answers %+v, want retired", tail)
+	}
+	if calls := shown(r.host.calls.all()); len(calls) != 4 {
+		t.Fatalf("the host was shown %q, want each copy once", calls)
+	}
+}
