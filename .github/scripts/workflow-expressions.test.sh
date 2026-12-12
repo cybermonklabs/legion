@@ -687,7 +687,6 @@ class RetainedStepGates(unittest.TestCase):
             ctx = called_context("merge_group", {"ci-ok-changes": changes_input("success")})
             ctx["needs"] = {"daemon-go-legs": {"result": "success", "outputs": {"workflow_regression": state}}}
             self.assertEqual(runs(consumer, Evaluator(ctx), "unit-workflow-regression"), expected, state)
-        # Broken copy: a plan step without the success term reads a plan after a failed changes.
         broken = broken_workflow("ci-job-daemon-go.yaml",
                                  "        if: ${{ !cancelled() && fromJSON(inputs.ci-ok-changes || '{}').result == 'success' }}\n"
                                  "        uses: ./.github/actions/ci-unit-result\n        with:\n          proof: workflow-regression",

@@ -316,7 +316,6 @@ func sameReadOtherUnknown(t *testing.T) {
 	}
 }
 
-// sameReadUnreadOutcome asserts J09's outcome with Unread shown.
 func sameReadUnreadOutcome(t *testing.T, rig *waitRig, before record.Issue, original defectSeen) {
 	t.Helper()
 	sameReadUnreadHeld(t, rig, before, original)
@@ -325,8 +324,6 @@ func sameReadUnreadOutcome(t *testing.T, rig *waitRig, before record.Issue, orig
 	}
 }
 
-// sameReadUnreadHeld asserts what every J09 read keeps: the open change stands at its generation
-// with only its original reason, and no new check reason or resolution is inferred.
 func sameReadUnreadHeld(t *testing.T, rig *waitRig, before record.Issue, original defectSeen) {
 	t.Helper()
 	sameReadOpen(t, rig, before)
