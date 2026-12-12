@@ -151,9 +151,9 @@ func (s *SessionConsumers) ReadMarker(ctx context.Context) error {
 
 // GateOnMarker gives the session consumers' connection, in the fixed mode, its gate on the
 // selection bucket's cutover marker (Client.GateOnMarker): every consumer call of theirs (Ensure,
-// UpdateFilter, RestartAtFloor, Delete, Info and the listing), and KeepListed, is refused with
-// ErrMarkerUnread until a read of the marker on the connection it would go out on answers that the
-// cutover did not convert the store. It does nothing in the fresh mode.
+// UpdateFilter, RestartAtFloor, RestartAtFloorDroppingRequests, Delete, Info and the listing), and
+// KeepListed, is refused with ErrMarkerUnread until a read of the marker on the connection it would
+// go out on answers that the cutover did not convert the store. It does nothing in the fresh mode.
 func (s *SessionConsumers) GateOnMarker(converted func(error)) {
 	if s.fresh == nil {
 		s.client.GateOnMarker(converted)
@@ -461,10 +461,13 @@ func (s *SessionConsumers) freshInfo(ctx context.Context, sessionID string) (*je
 	return sel.Info, nil
 }
 
-// freshRestartAtFloor is RestartAtFloor in the fresh mode. A current with nothing awaiting an ack
-// is kept as keepAtFloor keeps it; any other is replaced by a fresh consumer at the sequence after
-// its floor, which Names saves before anything is deleted, and the predecessor is deleted only
-// after the replacement is published. A session whose record selects no current, or whose current
+// freshRestartAtFloor is RestartAtFloor in the fresh mode, and with dropRequests
+// RestartAtFloorDroppingRequests. A current the restart may keep (mayKeepAtFloor: nothing awaits
+// an ack and, with dropRequests, the server reports no waiting pull request for it in the info
+// Names read) is kept as keepAtFloor keeps it; any other is replaced by a fresh consumer at the
+// sequence after its floor, which Names saves before anything is deleted, and the predecessor is
+// deleted only after the replacement is published, its waiting pull requests with it
+// (RestartAtFloorDroppingRequests). A session whose record selects no current, or whose current
 // the server no longer holds, is ErrSessionConsumerNotFound, and the restart creates nothing: the
 // session's next registration creates it (freshEnsure), as the fixed mode's restart leaves a
 // consumer it finds missing with no pending start. The fresh mode's pending start is an open
@@ -480,7 +483,7 @@ func (s *SessionConsumers) freshInfo(ctx context.Context, sessionID string) (*je
 // predecessor's delete did after. A replace that failed before its publish reports nothing, since
 // the predecessor is still the current, and a round the record's conflict sends back counts again
 // from the info that round reads, so one restart reports once.
-func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID string, subjects []string) (SessionConsumerStart, error) {
+func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID string, subjects []string, dropRequests bool) (SessionConsumerStart, error) {
 	filters, err := freshTarget(sessionID, subjects)
 	if err != nil {
 		return SessionConsumerStart{}, err
@@ -500,7 +503,7 @@ func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID st
 			return s.published(ctx, sel, result, filters)
 		}
 		name, info := sel.Record.Current, sel.Info
-		if info.NumAckPending == 0 {
+		if mayKeepAtFloor(info, dropRequests) {
 			start, kept, err := s.keepAtFloor(ctx, sessionID, name, info, filters, stream)
 			if err != nil || kept {
 				start.Name = name
