@@ -149,9 +149,12 @@ func searchBM25Top(p searchBM25Params) string {
 // searchOwnKeyLead), at their place in the body list. Each arm rechecks the live
 // owner's access, including the named-key arm, because the read and page are
 // separate statements. A deleted or missing candidate drops out as well.
-// UUID casts and the ask's document address are computed behind OFFSET 0 before their joins,
-// so the indexed comparisons see plain UUID columns under row security. Each issue reread is
-// a keyed lateral probe, not a join the planner can turn into a whole-issues scan.
+// UUID casts and the ask's document address are computed behind OFFSET 0 before the reads that
+// compare them, so those comparisons see plain UUID columns under row security. Each item row
+// and each issue reread is a keyed lateral probe, not a join the planner can turn into a
+// whole-table scan: a join leaves the planner free to fold the cast back into the join's
+// condition, and under row security a condition that passes a column to a function that is not
+// leakproof cannot become an index condition, so the key reaches each probe as a parameter.
 func searchBM25Legs(projects searchProjectScope, window searchWindow, kinds searchKinds) string {
 	issue := `
   select 'issue' as kind, b.list as list, i.key as issue_key, null::uuid as owner_artifact_id, null::uuid as artifact_id, i.key as id, null::text as block_id,
@@ -179,7 +182,7 @@ func searchBM25Legs(projects searchProjectScope, window searchWindow, kinds sear
          false, b.r
     from keyword_top b
     cross join lateral (select ` + store.CastableUUID("b.id") + ` as id offset 0) item_key
-    join artifacts a on a.id = item_key.id
+    join lateral (select * from artifacts a where a.id = item_key.id offset 0) a on true
     left join lateral (select * from issues i where i.key = a.issue_key offset 0) i on true
     join projects p on p.key = a.project_key
    where b.kind = 'document' and a.kind = 'doc' and ` + projects.ofReadable("a.project_key")
@@ -191,7 +194,7 @@ func searchBM25Legs(projects searchProjectScope, window searchWindow, kinds sear
          false, b.r
     from keyword_top b
     cross join lateral (select ` + store.CastableUUID("b.id") + ` as id offset 0) item_key
-    join comments c on c.id = item_key.id
+    join lateral (select * from comments c where c.id = item_key.id offset 0) c on true
     left join lateral (select * from issues i where i.key = c.issue_key offset 0) i on true
     left join artifacts a on a.id = c.artifact_id
     left join projects p on p.key = a.project_key
@@ -204,7 +207,7 @@ func searchBM25Legs(projects searchProjectScope, window searchWindow, kinds sear
          false, b.r
     from keyword_top b
     cross join lateral (select ` + store.CastableUUID("b.id") + ` as id offset 0) item_key
-    join asks k on k.id = item_key.id
+    join lateral (select * from asks k where k.id = item_key.id offset 0) k on true
     left join lateral (select * from issues i where i.key = k.issue_key offset 0) i on true
     cross join lateral (select coalesce(k.artifact_id, k.block_artifact_id) as id offset 0) document_address
     left join artifacts a on a.id = document_address.id
@@ -217,7 +220,7 @@ func searchBM25Legs(projects searchProjectScope, window searchWindow, kinds sear
          false, b.r
     from keyword_top b
     cross join lateral (select ` + store.CastableUUID("b.id") + ` as id offset 0) item_key
-    join messages m on m.id = item_key.id
+    join lateral (select * from messages m where m.id = item_key.id offset 0) m on true
     join lateral (select * from issues i where i.key = m.issue_key offset 0) i on true
    where b.kind = 'message' and m.deleted_at is null and ` + projects.ofReadable("i.project_key")
 	return joinKeywordSearchArms(kinds, [...]string{issue, "\n" + document, comment, ask, message})

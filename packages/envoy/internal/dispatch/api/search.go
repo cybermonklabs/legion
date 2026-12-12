@@ -2065,13 +2065,13 @@ func searchOwnWindowLeg(own searchOwnWindowKind, visible string) string {
 // Postgres runs once, before either branch, and the branch it refuses reads nothing.
 //
 // Why the join moved. The arm walks embeddings_cosine_issue (migration 20261206023335), and the
-// planner takes that walk only while it believes the limit cuts it short. Inside the select, the
-// join `i.key = e.id` is priced by the distinct ids of the whole of embeddings, every kind's, so
+// planner takes that walk only while it believes the limit cuts it short. Inside the select, a
+// plain join `i.key = e.id` is priced by the distinct ids of the whole of embeddings, every kind's, so
 // the planner counts a few dozen issues where every issue qualifies, prices a walk of the whole
 // index to fill $7, and sorts every issue vector instead: on production on 2026-12-06 it planned
 // 25 rows for 21,947 issues and sorted them all (dispatch://INFRA-6601/artifact/infra6601-meaning-plans-out-txt),
 // and on a seeded copy with the index present it planned 349 for 10,000 and did the same. Above
-// the limit the join reads $7 issues by their key. Nothing it could drop takes a place in the
+// the limit a keyed probe reads $7 issues by their key. Nothing it could drop takes a place in the
 // limit: an issue vector's id is its issue's key, and no path deletes an issue row. The project
 // predicate stays inside, on the vector's own column (meaningProjectScope.candidateProject), as
 // does the visibility predicate, over the issue key the vector's id is, so neither another
@@ -2080,7 +2080,7 @@ func searchOwnWindowLeg(own searchOwnWindowKind, visible string) string {
 // The caller's project access is a predicate on the same column, which the walk can test only of
 // a labelled vector: the walk takes labelled vectors of projects the caller may read alone
 // (searchLabelReadable with unlabelledPasses false), and the vectors the label fill has not reached
-// are a branch of their own, meaning_issue_unlabelled, which joins each one's issue and tests its project before
+// are a branch of their own, meaning_issue_unlabelled, which probes each one's issue and tests its project before
 // its own limit of $7. Those vectors are few - none once the fill is done, and the branch reads
 // them through embeddings_kind_project's `kind = 'issue' and project_key is null` - so it sorts
 // them exactly, and it reads them only where some may exist or the walk may have missed some: the
@@ -2094,10 +2094,15 @@ func searchOwnWindowLeg(own searchOwnWindowKind, visible string) string {
 // the limit tests the issue's own project once more, over the $7 issues it reads by key, so an
 // answer never rests on the label alone.
 //
-// The filtered branch keeps the join inside for its filters' sake. A search a person sends with a
+// The filtered branch keeps its probe inside for its filters' sake. A search a person sends with a
 // filter runs the joined statement in any case (meaningStatementFor); this branch is for a caller
 // that runs an unjoined statement with one, which answers as it did before the walk
 // (TestSearchAnswersMainsRowsOrderTotalAndReachable).
+//
+// Each read of issues in the arm, and in searchMeaningIssueArmJoined, is a keyed lateral probe
+// behind OFFSET 0, as searchBM25Legs' are: a plain join leaves the planner free to read issues
+// whole through issues_pkey under row security and test the key in the join's filter, where
+// inside the probe the key is a parameter that issues_pkey serves as an index condition.
 func searchMeaningIssueArm(scope meaningProjectScope, window searchWindow, seen int) string {
 	if scope.joined() {
 		return searchMeaningIssueArmJoined(scope, window, seen)
@@ -2113,7 +2118,7 @@ func searchMeaningIssueArm(scope meaningProjectScope, window searchWindow, seen 
 		`meaning_issue_unlabelled as materialized (
   select e.id as issue_key, e.embedding <=> $9::vector as distance
     from embeddings e
-    join issues i on i.key = e.id
+    join lateral (select * from issues i where i.key = e.id offset 0) i on true
    where e.kind = 'issue' and e.project_key is null and e.embedding is not null and e.model = $11` + scope.candidateProject("i.project_key") + `
      and ` + searchReadable("i.project_key") + `
      and ` + refs.VisibleKind("issue", "e.id", searchParam(seen)) + `
@@ -2135,7 +2140,7 @@ meaning_issue_nearest as (
   select i.key as issue_key, i.title as issue_title, i.status as issue_status, i.updated_at,
          e.embedding <=> $9::vector as distance
     from embeddings e
-    join issues i on i.key = e.id, q
+    join lateral (select * from issues i where i.key = e.id offset 0) i on true, q
    where e.kind = 'issue' and e.embedding is not null and e.model = $11`+scope.candidateProject("i.project_key")+`
      and `+searchJoinedReadable("i.project_key")+`
      and `+refs.VisibleKind("issue", "i.key", searchParam(seen))+
@@ -2147,7 +2152,7 @@ meaning_issue_nearest as (
          i.title as issue_title, i.status as issue_status, null::text as owner_project, null::text as owner_slug, null::text as owner_name, i.updated_at,
          false as own, ` + searchMeaningSimilarity + ` as r
     from meaning_issue_nearest
-    join issues i on i.key = meaning_issue_nearest.issue_key
+    join lateral (select * from issues i where i.key = meaning_issue_nearest.issue_key offset 0) i on true
    where ` + searchMeaningSimilarity + ` >= $10
      and ` + searchReadable("i.project_key") + `
   union all
@@ -2170,14 +2175,15 @@ func searchUnfiltered(window searchWindow) string {
 	return test
 }
 
-// searchMeaningIssueArmJoined is the issue arm that joins issues inside its candidate limit, where
-// the joined scopes read the project off the issue and apply q's three filters.
+// searchMeaningIssueArmJoined is the issue arm that reads issues inside its candidate limit, each
+// by a keyed lateral probe (searchMeaningIssueArm), where the joined scopes read the project off
+// the issue and apply q's three filters.
 func searchMeaningIssueArmJoined(scope meaningProjectScope, window searchWindow, seen int) string {
 	return searchMeaningCandidates("meaning_issue", `
   select i.key as issue_key, i.key as id, i.title as issue_title, i.status as issue_status, i.updated_at,
          e.embedding <=> $9::vector as distance
     from embeddings e
-    join issues i on i.key = e.id, q
+    join lateral (select * from issues i where i.key = e.id offset 0) i on true, q
    where e.kind = 'issue' and e.embedding is not null and e.model = $11`+scope.candidateProject("i.project_key")+`
      and `+searchJoinedReadable("i.project_key")+`
      and `+refs.VisibleKind("issue", "i.key", searchParam(seen))+
