@@ -21,15 +21,13 @@ import { createRunEnds, turnGoesOn } from "./turn-end";
  * a refusal the host went on from.
  *
  * A run with no assistant reply of its own (`createRunEnds`) reports as clean, unless Oh My Pi
- * ended it before its first provider request. Oh My Pi ends a run so when its router lets no
- * route serve the turn (the route stops `no_route`, `model_cooldown` and `context_overflow`), and
- * when its cost cap or its `--max-time` deadline stops the run (`packages/agent/src/agent-loop.ts`
- * 1666-1670, 1790-1820 and 2128-2187 of cybermonklabs/oh-my-pi at the pinned tag
- * `v18.18.6-sami.20261212-024039`). Each such run did none of the turn's work, and a clean report
- * of it ended the daemon's run of provider errors, so the daemon sent the task again with no
- * notice at six. Such a run is reported refused: a terminal end, with no reply of its own, whose
- * run sent no provider request since its `agent_start` (`requestSent`, the host's
- * `before_provider_request`), and that an abort did not end. The host gives an abort's end neither
+ * ended it before its first provider request with recorded input or an unanswered tool call. Its
+ * router, cost cap or `--max-time` deadline can stop a run before that request
+ * (`packages/agent/src/agent-loop.ts:1666-1670, 1790-1820, 2128-2187` at the pinned tag).
+ * Reporting such a stop clean ended the daemon's run of provider errors, so the daemon sent the
+ * task again with no notice at six. This plugin reports it refused: a terminal end with work owed,
+ * no reply of its own, no provider request since its `agent_start` (`before_provider_request`),
+ * and no abort. The host gives an abort's end neither
  * a `session_stop` pass nor a wait on a background job (`AgentSession.#settleStoppedAgentEnd` and
  * `#emitSessionStopEvent`, `agent-session.ts:8967-8981, 9098-9106` there), so an end with either
  * is no abort's. Its message is this plugin's own (`STOPPED_BEFORE_REQUEST`) and it
@@ -42,12 +40,11 @@ import { createRunEnds, turnGoesOn } from "./turn-end";
  * A run with nothing to answer is no refusal, and reports clean. The pinned host sends no request
  * for a run whose context, once it took its input, closes on an assistant reply with no tool call
  * left to answer, or holds nothing (`firstTurnOwed` and `owesModelCall` in `agent-loop.ts` at the
- * pinned tag): it ends at its stop poll, as a model-return continuation does whose adopted input
- * was all taken back while its route was chosen. Every stop before the first request records the
- * run's input first (the route stop, the cost cap's gate, the deadline), and a retry drops the
- * failed reply before it runs (`turn-recovery.ts`), so the context of a run stopped with work owed
- * closes on that input, or on a reply whose tool call is unanswered. So an end whose context closes
- * otherwise had nothing to answer, whatever stopped it, and reports clean (`owed`, below).
+ * pinned tag). A deadline that stops a queue continuation while adopted input is outside the
+ * queues also reports clean: the extension's end carries no stop code, and the host restores the
+ * batch to the queue rather than losing it. Legion does not set an Agent deadline by convention,
+ * not enforcement. A launch that adds `--max-time` must first expose the stop code to extensions.
+ * The context's tail distinguishes input already recorded and unanswered tool calls (`owed`).
  *
  * A refused turn's report carries the HTTP status the provider answered, where the host recorded
  * one (`errorStatus` on the assistant message that ended the turn, the field the host's own
@@ -219,16 +216,6 @@ export function createTurnOutcomeReporter(deps: TurnOutcomeReporterDeps): TurnOu
       const claim = deps.claim(sessionID);
       if (claim === undefined) return;
       const end = runEnds.ended(event);
-      // The host accepts a "stop" reply containing a tool call as a resumable tail as well as a
-      // "toolUse" reply. Treat a toolUse stop as owing work even if its content is unavailable,
-      // and conservatively count every toolCall block: the host may mark one as already executed.
-      // An end with no messages read is also taken as owing a request.
-      const tail = event.messages?.at(-1);
-      const stopWithToolCall = tail?.stopReason === "stop" && assistantRanTool(tail);
-      const owed =
-        event.messages === undefined ||
-        (tail !== undefined &&
-          (tail.role !== "assistant" || tail.stopReason === "toolUse" || stopWithToolCall));
       const passCame = passed;
       passed = false;
       const goesOn = turnGoesOn(event);
@@ -245,6 +232,14 @@ export function createTurnOutcomeReporter(deps: TurnOutcomeReporterDeps): TurnOu
       // A run Oh My Pi ended before its first provider request, with no reply of its own and no
       // abort (an abort's end has neither a pass nor a wait on a background job): refused, in this
       // plugin's words, since its end names no stop (the header above).
+      // Conservatively count a toolUse stop without a call block, and a Cursor exec-resolved block
+      // that the host would not run again. An end with no messages read is also taken as owing one.
+      const tail = event.messages?.at(-1);
+      const stopWithToolCall = tail?.stopReason === "stop" && assistantRanTool(tail);
+      const owed =
+        event.messages === undefined ||
+        (tail !== undefined &&
+          (tail.role !== "assistant" || tail.stopReason === "toolUse" || stopWithToolCall));
       const stoppedBeforeRequest =
         last === undefined &&
         !goesOn &&
