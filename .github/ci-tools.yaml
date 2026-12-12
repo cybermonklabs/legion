@@ -693,9 +693,10 @@ tools:
     mirror_from: https://github.com/bazelbuild/bazel/releases/download/8.9.0/bazel-8.9.0-linux-arm64
     mirror_member: ""
 
-  # bazel-diff, which bazel/affected.sh runs in ci.yaml's first job to ask which targets a change
-  # reaches: the Rust binary of Tinder/bazel-diff's release. .github/actions/setup-bazel installs
-  # it where a job asks for it. The digest is the one GitHub records for this release asset.
+  # bazel-diff, which tools/bazelci/cmd/bazel-shards runs in ci.yaml's first job to ask which
+  # targets a pull-request change reaches: the Rust binary of Tinder/bazel-diff's release.
+  # .github/actions/setup-bazel installs it where a job asks for it. The digest is the one GitHub
+  # records for this release asset.
   - name: bazel-diff
     version: 81.1.0
     digest: 49fcf45491240eb414503f43fda673ffb310b05043dbf52b629f96bb1a57151e

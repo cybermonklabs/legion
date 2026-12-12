@@ -88,6 +88,7 @@ go_test(
         "main_test.go",
         "mergefiles_test.go",
         "objects_test.go",
+        "origin_test.go",
         "parent_held_test.go",
         "parent_read_test.go",
         "prepush_census_test.go",
