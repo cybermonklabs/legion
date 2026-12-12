@@ -1,5 +1,5 @@
 import type { AskThread, IssueAskRow, MyReplyRow, MyReplySession } from "./dispatch-api.generated";
-import type { INBOX_THREAD_KINDS } from "./dispatch-api-constants";
+import type { INBOX_THREAD_KINDS, INBOX_THREAD_TYPES } from "./dispatch-api-constants";
 
 /**
  * What a person and a session each have waiting: the narrowings the Inbox reads its rows
@@ -49,6 +49,8 @@ export const INBOX_LIST_STATES = ["unread", "inbox", "dismissed"] as const;
 export type InboxListState = (typeof INBOX_LIST_STATES)[number];
 
 export type InboxThreadKind = (typeof INBOX_THREAD_KINDS)[number];
+
+export type InboxThreadType = (typeof INBOX_THREAD_TYPES)[number];
 
 /** A priority the Inbox's Mark all read narrows to: `P0` to `P3` as the Inbox's filter writes
  *  them, or `none` for a thread whose issue carries no priority, a thread on a project document,

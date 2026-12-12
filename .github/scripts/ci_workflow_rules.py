@@ -33,8 +33,8 @@ from pathlib import Path
 
 import yaml
 
-from ci_router_outputs import (STRING, Evaluator, Refused, Unknown, Unresolved, embedded_expressions, input_enabled,
-                               interpolate, resolved_matrix, runs, substitute_embedded, text_of, workflow_inputs)
+from workflow_expressions import (STRING, Evaluator, Refused, Unknown, Unresolved, embedded_expressions, input_enabled,
+                                  interpolate, resolved_matrix, runs, substitute_embedded, text_of, workflow_inputs)
 
 from workflow_paths import (MERGE_GROUP_CHECK_JOB_IF, MERGE_GROUP_CHECKS, REQUIRED_CHECKS, UniqueKeyLoader, events,
                             merge_group_check_name, one_line)
@@ -42,12 +42,7 @@ from workflow_paths import (MERGE_GROUP_CHECK_JOB_IF, MERGE_GROUP_CHECKS, REQUIR
 WORKFLOW = ".github/workflows/ci.yaml"
 # The workflow that fills, on a push to main, the Go and Bazel cache families WORKFLOW's jobs restore.
 CACHE_WORKFLOW = ".github/workflows/ci-caches.yaml"
-# The fill workflows rule 14 (check_cache_round_trip) holds to WORKFLOW's restores: CACHE_WORKFLOW,
-# one run at a time, and the changes job's changes-git entry, one run per commit, so that no
-# commit's entry waits for the Go fills or is lost to a newer push that replaced its run
-# (.github/ci-notes/ci-caches.md#the-entry-the-changes-job-restores). Not every workflow that fills
-# a cache on a push: docs-pages.yaml saves go-docs from the build job it shares with the docs job.
-CACHE_WORKFLOWS = (CACHE_WORKFLOW, ".github/workflows/ci-caches-changes.yaml")
+CACHE_WORKFLOWS = (CACHE_WORKFLOW,)
 REPO = Path.cwd().resolve()
 # The job of WORKFLOW that says which jobs a run selects, which every job but pr-title,
 # private-names and cancel-started needs, and which makes it the router: a ci.yaml without it (a
@@ -380,10 +375,10 @@ def comparison(left: str, right: str) -> str:
 PUSH_EVENT = re.compile(comparison(r"github\.event_name", "'push'"))
 PUSH_CONDITION = re.compile("|".join((PUSH_EVENT.pattern, comparison(r"github\.ref", r"'refs/heads/[^']*'"))))
 # Where the work such a condition would gate belongs.
-PUSH_INSTEAD = (f"a cache that must be filled on a push to main belongs in {CACHE_WORKFLOW}, and ci-caches-changes.yaml "
-                f"holds only the changes job's changes-git entry, which must land once per commit; a job that must "
-                f"run at main's tip runs in the workflow_dispatch .github/workflows/main-bypass-check.yaml sends "
-                f"and in the daily scheduled run, which both select every job")
+PUSH_INSTEAD = (f"a cache that must be filled on a push to main belongs in {CACHE_WORKFLOW}; "
+                f"a job that must run at main's tip runs in the workflow_dispatch "
+                f".github/workflows/main-bypass-check.yaml sends and in the daily scheduled run, "
+                f"which both select every job")
 # The one `on:` a workflow this rule reads beyond ci.yaml may declare, and the directory and the
 # two suffixes GitHub reads it in, which this rule and the merge-group rule at the foot of this
 # module both walk.
@@ -735,7 +730,7 @@ def resolved(text: str, values: dict) -> str:
 # Only the two read-only verbs of the existing fill producer can supply a dynamic cache matrix.
 # Its units reader also supplies the selector; this check never derives a second list of jobs.
 CACHE_MATRIX_PROGRAM = "bazel/cache-fill.sh"
-UNIT_PROGRAM = "bazel/bazel-select.sh"
+UNIT_PROGRAM = ".github/ci/configurations.json"
 MATRIX_READ = re.compile(r"(?<![\w.'\"-])matrix(?![\w-])", re.I)
 
 
@@ -809,17 +804,17 @@ def workflow_cache_inputs(path: str, seen: tuple = ()) -> list:
 
 @cache
 def cache_unit_runs() -> dict:
-    """The unit reader's concrete run shapes, including each evaluated setup-bazel call. A
-    workflow fixture with no unit declares no dependency on that producer."""
-    if not any(any(str(key) == "BAZEL_UNIT" or str(key).startswith("BAZEL_UNIT_")
+    """Concrete catalog executor shapes for the retained cache-key obligation."""
+    if not any(any(str(key) == "CONFIGURED_GROUP" or str(key).startswith("CONFIGURED_GROUP_")
                    for key in ((job or {}).get("env") or {}))
                for document in directory_workflows().values()
                for job in (document.get("jobs") or {}).values()):
         return {}
     try:
-        done = subprocess.run(["bash", UNIT_PROGRAM, "units"], cwd=REPO,
-                              capture_output=True, text=True, check=True)
-        units = json.loads(done.stdout)
+        import sys
+        sys.path.insert(0, str(REPO / "bazel"))
+        from bazel_patterns import configured_units
+        units = configured_units(REPO)
         found = defaultdict(list)
         for by_unit in units.values():
             for unit in by_unit.values():
@@ -830,9 +825,8 @@ def cache_unit_runs() -> dict:
                     if run not in found[key]:
                         found[key].append(run)
         return found
-    except (OSError, subprocess.CalledProcessError, ValueError, KeyError, TypeError) as failure:
-        detail = failure.stderr if isinstance(failure, subprocess.CalledProcessError) else str(failure)
-        raise RepositoryInputError(UNIT_PROGRAM, ValueError(f"units: {detail}")) from failure
+    except Exception as failure:
+        raise RepositoryInputError(UNIT_PROGRAM, ValueError(f"configurations: {failure}")) from failure
 
 
 def cache_text(value, inputs: dict, matrix):
@@ -1034,8 +1028,7 @@ def saves_of(caches: dict, where: str, problems: list) -> list:
 
 
 def check_cache_round_trip(documents: dict, problems: list) -> None:
-    """The fill workflows (CACHE_WORKFLOWS: ci-caches.yaml, and ci-caches-changes.yaml, which fills
-    the changes job's changes-git entry in a concurrency group of its own) fill on a push to main the entries
+    """The fill workflow (CACHE_WORKFLOWS: ci-caches.yaml) fills on a push to main the entries
     ci.yaml's run restores - its own jobs' restores, and those of the local workflows they call -
     so each family's save must carry
     exactly the key and the paths its restores name, or for the key, that key followed by
@@ -2472,8 +2465,9 @@ OLD_CLASS_LISTS = ("CI_OK_SELECTED_BY", "CI_OK_PULL_REQUEST_ONLY", "CI_OK_MERGE_
 # The program every reader of ci-ok's classes runs (ci_ok_classes.py), whose unclassified jobs this
 # rule refuses. Read from the tree checked, as every other input of the check is.
 CLASSES_PROGRAM = ".github/scripts/ci-ok-classes.jq"
-# Self-reporting jobs end with this action. A read-only callee uses caller_reports instead.
-# The action posts a decisive merge-group failure, so its inputs are fixed.
+# The step every job but `changes` and the exempt ones ends with (.github/actions/ci-ok-report):
+# it posts the failing ci-ok of a merge-group run its own job's result decides, so its inputs are
+# fixed.
 REPORT_ACTION = "./.github/actions/ci-ok-report"
 REPORT_CHANGES = "${{ toJSON(needs.changes) }}"
 REPORT_STATUS = "${{ job.status }}"
@@ -2565,37 +2559,9 @@ def quoted_names(named: str) -> set:
     return set(re.findall(r"'([^']*)'", named)) if "${{" in named else set()
 
 
-def caller_reports(jobs: dict, job_id: str, exempt: list) -> bool:
-    """Whether an accounted CI-only job reports the completed read-only callee's result.
-
-    The reporter preserves the callee's selection, runs after failure or cancellation, and
-    skips only when the callee skipped. Its own final report and verdict dependency are checked
-    as for every other accounted job.
-    """
-    condition = squash(str((jobs[job_id] or {}).get("if", "")))
-    want_if = f"always() && needs.{job_id}.result != 'skipped' && ({condition})"
-    for reporter_id, reporter in jobs.items():
-        reporter = reporter or {}
-        if reporter_id == job_id or reporter_id in exempt or "uses" in reporter:
-            continue
-        needed = reporter.get("needs") or []
-        needed = [needed] if isinstance(needed, str) else needed
-        if (not {"changes", job_id}.issubset(needed)
-                or squash(str(reporter.get("if", ""))) != want_if):
-            continue
-        for step in reporter.get("steps") or []:
-            given = (step or {}).get("with") or {}
-            if ((step or {}).get("uses") == REPORT_ACTION and str(step.get("if", "")) == "always()"
-                    and str(given.get("job", "")) == job_id
-                    and str(given.get("changes", "")) == REPORT_CHANGES
-                    and str(given.get("job-status", "")) == f"${{{{ needs.{job_id}.result }}}}"):
-                return True
-    return False
-
-
 # A job that can be named ci-ok must not keep always() true after the whole run is cancelled.
 # Only job conditions are read: the verdict's reconcile step still needs always(). A
-# single-quoted string calls nothing; ci_router_outputs.STRING reads one ('' is a quote inside it).
+# single-quoted string calls nothing; workflow_expressions.STRING reads one ('' is a quote inside it).
 STRING_LITERAL = re.compile(STRING)
 ALWAYS_FUNCTION = re.compile(r"\balways\s*\(\s*\)", re.I)
 
@@ -2624,10 +2590,10 @@ def check_ci_ok(documents: dict, problems: list) -> None:
     """Rule 16. ci-ok-classes.jq leaves unclassified a job CI_OK_EXEMPT does not name whose if:
     tests two outputs of changes, or one for not 'true', since ci-ok.sh judges a job by one output
     and fails a job in no class; this rule refuses each such job, and works no class out again.
-    The env binds no list of those classes (OLD_CLASS_LISTS). Each accounted job must self-report
-    or use a CI-only reporter for its callee (caller_reports). A self-reporting callee takes
-    `ci-ok-changes` from its caller. Without either report, a decisive failure waits for every
-    other job. Each REQUIRED_CHECKS name is a job of this
+    The env binds no list of those classes (OLD_CLASS_LISTS). Every job but `changes` must end
+    with the report step, or a merge-group run that job's failure decides posts no ci-ok until
+    the verdict job has waited for every other job, and a job that calls a workflow must hand that
+    workflow `ci-ok-changes` for its job's report step. Each REQUIRED_CHECKS name is a job of this
     file that carries the name dispatch_name gives it, or for a MERGE_GROUP_CHECKS name the one
     merge_group_check_name gives it, no other job carries it or a name expression that can
     evaluate to it, VERDICT_JOB's reconcile step (RECONCILE_STEP) carries reconcile_condition, and
@@ -2806,8 +2772,6 @@ def check_ci_ok(documents: dict, problems: list) -> None:
                                                 f"{EXEMPT_LIST}"))
             continue
         if "uses" in job:
-            if caller_reports(jobs, job_id, exempt):
-                continue
             if str((job.get("with") or {}).get("ci-ok-changes", "")) != REPORT_CHANGES:
                 problems.append(error(WORKFLOW, f"job {job_id} calls {job['uses']} without "
                                                 f"`ci-ok-changes: {REPORT_CHANGES}`, so the called job cannot report to ci-ok"))

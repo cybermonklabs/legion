@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  Every session uses one canonical task-agent set. Role discovery gives each role its current
+  skill row and keeps other skill sources visible. Both controller launch forms enable inbound
+  filtering, notice read-back, startup-turn ordering, open-record refresh and tool-call bounds.
+  The controller also receives its default repository's skill references. Historical launch
+  metadata selects no runtime. The `legion` tool's `ready_for_update` description no longer
+  tells the reviewer that it creates no commit: every role pushes the commits it wants kept.
+time: 2026-12-06T16:05:16Z

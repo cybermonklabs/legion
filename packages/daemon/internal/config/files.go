@@ -559,8 +559,9 @@ func RolePromptCopy(stateDir string, name claim.Role) string {
 }
 
 // WriteRolePrompt writes the words read from a role's prompt file at RolePromptCopy, with a
-// blank line before them and a newline after. The blank line starts a new paragraph after
-// mechanics/headless.md when a launch joins the parts byte for byte (runtime.ComposePrompt).
+// blank line before them and a newline after. The blank line starts a new paragraph after the
+// part before the copy, mechanics/headless.md or the pod guidance, when a launch joins the parts
+// byte for byte (runtime.ComposePrompt).
 // Boot writes the copy before the first pane opens, and the daemon writes it again whenever a
 // launch reads an edited file. The copy is replaced whole (writeAtomically), so a launch composing
 // its prompt while it is written reads the old copy or the new one, never half of one. A failure

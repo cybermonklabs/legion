@@ -6,7 +6,7 @@ import {
   registerAskCard,
   useAskCardKeys,
 } from "../inbox/ask-card-keys";
-import { appKeymap } from "../shell/keymap";
+import { appKeymap, DIALOG_SCOPE } from "../shell/keymap";
 
 /**
  * The card's keys for the ask body whose root is `root` (`inbox/ask-card-keys.ts`): the root
@@ -14,10 +14,17 @@ import { appKeymap } from "../shell/keymap";
  * (`registerAskCard`), and none while `actions` is null; and the card in hand pushes the `ask`
  * scope above the page's. Answers the card the keys act in: the `AskCard` around the body where
  * one stands, else the root itself (Dashboard's bodies).
+ *
+ * Inside a modal dialog - the phone's Details sheet over a document - only the dialog's scope is
+ * consulted, so the card's keys go on that scope there, and act while the focus is in the card and
+ * in that dialog, not in one drawn inside the card (its Decline to answer). An Inbox binds the keys
+ * of the cards it holds itself, its drawer's among them (`heldByInbox`), so a card of an Inbox
+ * binds none in a dialog: one key never has two bindings acting at once.
  */
 export function useAskCardScope(
   root: HTMLElement | null,
-  actions: AskCardActions | null
+  actions: AskCardActions | null,
+  heldByInbox: boolean
 ): HTMLElement | null {
   // Registered again on every commit, so the keys always reach this render's state.
   useLayoutEffect(() => {
@@ -52,10 +59,13 @@ export function useAskCardScope(
       askScope.current = null;
     };
   }, [keyRoot]);
+  const modal = heldByInbox ? null : (keyRoot?.closest<HTMLElement>('[aria-modal="true"]') ?? null);
   const cardInHand = () =>
-    askScope.current !== null && keyRoot?.contains(document.activeElement) === true
+    askScope.current !== null &&
+    keyRoot?.contains(document.activeElement) === true &&
+    (modal === null || document.activeElement?.closest('[aria-modal="true"]') === modal)
       ? keyRoot
       : null;
-  useAskCardKeys(cardInHand, askCardLeadKeys(cardInHand));
+  useAskCardKeys(cardInHand, askCardLeadKeys(cardInHand), modal === null ? "ask" : DIALOG_SCOPE);
   return keyRoot;
 }
