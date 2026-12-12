@@ -140,6 +140,9 @@ func Observe(sql string, args ...any) Statement {
 // the registry does not hold is refused with ErrUnknownKey, a session key (merge_read, daemon) and
 // a count of parameters other than the key's are refused too, each before anything is sent.
 func Lock(key Key, params ...any) Statement {
+	if key.keyData != nil && !registered(key) {
+		return Statement{kind: KindLock, send: textSender(key.sql, params)}
+	}
 	if !registered(key) {
 		return Statement{kind: KindLock, err: fmt.Errorf("%w: %q", ErrUnknownKey, key.Name())}
 	}
