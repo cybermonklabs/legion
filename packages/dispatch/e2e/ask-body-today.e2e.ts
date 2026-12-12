@@ -255,6 +255,48 @@ const SURFACES: readonly Surface[] = [
   },
 ];
 
+for (const surface of SURFACES) {
+  // SLOW(>=2s): seed the real records and observe the whole cold host mount and a text update.
+  test(`Markdown reading does not request Dashboard: ${surface.name}`, async ({ page }) => {
+    test.skip(inventoryMode, "The inventory run reads the legacy layout as well");
+    const entries: string[] = [];
+    // Playwright gives each row a fresh browser context. Start before navigation, so neither
+    // the module cache nor a load during the host's mount can hide an unwanted entry request.
+    page.on("request", (request) => {
+      const path = new URL(request.url()).pathname;
+      if (
+        request.resourceType() === "script" &&
+        (path.startsWith("/assets/DashboardTab-") ||
+          path.endsWith("/src/features/dashboard/DashboardTab.tsx"))
+      ) {
+        entries.push(path);
+      }
+    });
+    const traffic = watchApiRequests(page);
+    const data = await seed();
+    const card = await surface.open(page, data);
+    const body = card.locator(BODY);
+    await expect(body, surface.name).toBeVisible();
+    await expect(card).toHaveAttribute("data-ask-card", surface.id(data));
+    if (!surface.block) {
+      await expect(body.locator("[data-ask-question]")).toContainText(surface.question);
+    }
+    await expect(body.locator(OPTION)).toHaveCount(ASK_TODAY.options.length);
+    const answer = body.locator(ANSWER);
+    await expect(answer).toBeVisible();
+    await expectLoadSettled(traffic);
+    expect(entries, `${surface.name} loaded Dashboard while mounting its Markdown reading`).toEqual(
+      []
+    );
+    await answer.fill("Batch order notes");
+    await expect(answer).toHaveValue("Batch order notes");
+    await expectLoadSettled(traffic);
+    expect(entries, `${surface.name} loaded Dashboard while updating its Markdown reading`).toEqual(
+      []
+    );
+  });
+}
+
 const KIND = /^question$/i;
 
 interface Box {

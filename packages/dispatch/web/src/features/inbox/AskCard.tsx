@@ -20,7 +20,6 @@ import { pageHairBorder, pagePaperBg } from "../../theme/classes";
 import { AskBody, answerTakesQuote } from "../ask-body/AskBody";
 import { AskEditHistory, type AskFrame } from "../ask-body/AskCompletionCard";
 import { ASK_CARD_WORDS, ASK_SHARED_WORDS } from "../ask-body/ask-body-words";
-import { markdownText } from "../ask-body/ask-text";
 import { type AskAnswered, getAskThread, rewriteAsk } from "../ask-body/ask-writes";
 import { ReferencedBy, ReferencedByToggle } from "../refs/ReferencedBy";
 import { buildDispatchReference, type DocumentOwner, itemRoute } from "../refs/routes";
@@ -310,7 +309,7 @@ export function AskCard({
       onAnswered={onAnswered}
       owner={askOwner}
       quote={{ answer: answerQuoteKey, record: settledRef }}
-      renderText={markdownText}
+      textReading="markdown"
       rewrite={rewriteAsk}
     >
       {completed === null ? threadNode : undefined}
@@ -361,7 +360,7 @@ export function AskCard({
       {readNotice}
       {/* A rewrite is an edit of the ask, which its badge already marks. */}
       {displayedAsk.rewrite?.state === "rewritten" ? null : (
-        <AskEditHistory ask={displayedAsk} edits={edits} renderText={markdownText} />
+        <AskEditHistory ask={displayedAsk} edits={edits} textReading="markdown" />
       )}
       {referencedByNode}
     </article>

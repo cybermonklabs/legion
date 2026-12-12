@@ -12,7 +12,7 @@ import { pageHairBorder, pageInkBorder, pageMarkBg, pageRowHoverBg } from "../..
 import { pageInkText, pageMutedText } from "../../theme/shell-classes";
 import type { TextSource } from "../refs/text-references";
 import { ASK_RECORD_WORDS } from "./ask-body-words";
-import type { AskPalette, AskTextRenderer } from "./ask-text";
+import { type AskPalette, AskText, type TextReading } from "./ask-text";
 
 /** Each choice keeps its mark beside the complete label and description in one tap target. */
 const ROW_SHAPE = "flex min-h-11 items-start gap-3 rounded-control border px-3 py-3 type-body";
@@ -52,39 +52,45 @@ const TONES = {
  *  shrinks to the row and `MarkdownBody`'s own `break-words` folds a long word. The row's parent
  *  `<fieldset>` needs `min-w-0` too: its UA default `min-inline-size: min-content` would let the
  *  longest unbroken word widen the fieldset past a narrow card before anything here applies. The
- *  label and the description are drawn inline through the caller's renderer (R17). */
+ *  label and the description are drawn inline in the host's reading (R17). */
 function OptionText({
   option,
   palette,
-  renderText,
+  textReading,
   source,
 }: {
   option: AskOptionWithTrees;
   palette: AskPalette;
-  renderText: AskTextRenderer;
+  textReading: TextReading;
   source?: TextSource;
 }): ReactNode {
   const tones = TONES[palette];
   return (
     <span className="min-w-0">
       <span className={`font-medium ${tones.label}`}>
-        {renderText({
-          markdown: option.label,
-          source,
-          surface: "ask-option-text",
-          tree: option.label_tree,
-          variant: "inline",
-        })}
+        <AskText
+          textReading={textReading}
+          text={{
+            markdown: option.label,
+            source,
+            surface: "ask-option-text",
+            tree: option.label_tree,
+            variant: "inline",
+          }}
+        />
       </span>
       {option.description === undefined ? null : (
         <span className={`mt-1 block type-body ${tones.description}`}>
-          {renderText({
-            markdown: option.description,
-            source,
-            surface: "ask-option-text",
-            tree: option.description_tree,
-            variant: "inline",
-          })}
+          <AskText
+            textReading={textReading}
+            text={{
+              markdown: option.description,
+              source,
+              surface: "ask-option-text",
+              tree: option.description_tree,
+              variant: "inline",
+            }}
+          />
         </span>
       )}
     </span>
@@ -103,7 +109,7 @@ export function AskChoiceRow({
   onChange,
   option,
   palette = "main",
-  renderText,
+  textReading,
   source,
 }: {
   checked: boolean;
@@ -116,7 +122,7 @@ export function AskChoiceRow({
   /** The palette the row draws in (`TONES`): `main`'s, unless the ask body's host hands the
    *  page's. */
   palette?: AskPalette;
-  renderText: AskTextRenderer;
+  textReading: TextReading;
   /** The ask whose option this is (`TextSource`), so a `#id` in its label resolves against the
    *  document that ask is scoped to; none where the option is a document block's own
    *  attribute, which no ask row stands behind. */
@@ -134,7 +140,7 @@ export function AskChoiceRow({
           checked={checked}
           data-ask-option={hotkey ? "" : undefined}
           label={
-            <OptionText option={option} palette={palette} renderText={renderText} source={source} />
+            <OptionText option={option} palette={palette} textReading={textReading} source={source} />
           }
           name={name}
           onCheckedChange={onChange}
@@ -143,7 +149,7 @@ export function AskChoiceRow({
         <Radio
           data-ask-option={hotkey ? "" : undefined}
           label={
-            <OptionText option={option} palette={palette} renderText={renderText} source={source} />
+            <OptionText option={option} palette={palette} textReading={textReading} source={source} />
           }
           value={option.label}
         />
@@ -157,7 +163,7 @@ export function AskRecordRow({
   className = "",
   option,
   palette = "main",
-  renderText,
+  textReading,
   selected,
   source,
 }: {
@@ -165,7 +171,7 @@ export function AskRecordRow({
   option: AskOptionWithTrees;
   /** The palette the row draws in (`TONES`), as `AskChoiceRow`'s. */
   palette?: AskPalette;
-  renderText: AskTextRenderer;
+  textReading: TextReading;
   selected: boolean;
   /** The ask whose option this is (`TextSource`); see `AskChoiceRow`. */
   source?: TextSource;
@@ -187,7 +193,7 @@ export function AskRecordRow({
       ) : (
         <span aria-hidden className="w-3" />
       )}
-      <OptionText option={option} palette={palette} renderText={renderText} source={source} />
+      <OptionText option={option} palette={palette} textReading={textReading} source={source} />
     </li>
   );
 }

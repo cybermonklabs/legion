@@ -26,6 +26,7 @@ import { ApiError } from "../../api/client";
 import { issueCoverageQuery } from "../../api/queries";
 import type { Artifact, IssuePriority } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
+import { DashboardTab } from "../../lib/dashboard-entry";
 import { ActivityTab } from "../activity/ActivityTab";
 import { ArtifactDocument } from "../artifacts/ArtifactDocument";
 import { ArtifactRoutePanel } from "../artifacts/ArtifactRoutePanel";
@@ -59,11 +60,6 @@ import { SpecToolbar } from "./SpecToolbar";
 import { useIssueDetail } from "./useIssueDetail";
 import { useIssuePriority } from "./useIssuePriority";
 import { type ItemLanding, type ItemRoute, isItemRoute, useItemLanding } from "./useItemLanding";
-
-/** Dashboard, today's first tab, in a chunk of its own that the browser fetches only when the
- *  reader opens the tab (dispatch://INFRA-5702/spec#b-r-today-tab): this is the one import of
- *  today's page that reaches it (R14). */
-const DashboardTab = React.lazy(() => import("../dashboard/DashboardTab"));
 
 export function IssuePage(): ReactNode {
   const { pathname, search } = useLocation();

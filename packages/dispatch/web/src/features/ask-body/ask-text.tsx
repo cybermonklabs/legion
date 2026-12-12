@@ -1,7 +1,8 @@
-import type { ReactNode } from "react";
+import { type ReactNode, Suspense } from "react";
 
 import type { DisplayTree } from "../../api/types";
 import type { PageWords } from "../../components/tooltips";
+import { DashboardAskText } from "../../lib/dashboard-entry";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import type { TextSource } from "../refs/text-references";
 
@@ -18,7 +19,7 @@ export type AskTextSurface =
   | "resolved-ask";
 
 /**
- * A text of an ask as the ask body hands it to its caller's renderer (R17): the question, an
+ * A text of an ask drawn in its host's chosen reading (R17): the question, an
  * option's label and its description, the answer, an earlier answer, the reason a question was
  * closed, and a question's earlier wording. Each is its markdown, the reading the server made of
  * it where it stored one, the record where a `#id` in it resolves where the text links one
@@ -37,15 +38,26 @@ export interface AskText {
   readonly variant?: "block" | "inline";
 }
 
-/** Draws a text of an ask. The ask body, its record and its option rows draw every text of the
- *  ask only through the renderer its caller hands them (R17). */
-export type AskTextRenderer = (text: AskText) => ReactNode;
+/** The host's closed choice of reading for every text of an ask. */
+export type TextReading = "markdown" | "row";
 
-/** The renderer of today's surfaces and the Inbox: `MarkdownBody`, handed each text's fields as
- *  they are, so it is drawn with the props `main` draws that text with. Each row is a mount of
- *  its own, which is how the reading list's unit test ties it to this file
- *  (`features/refs/surface-lists.test.ts`). */
-export const markdownText: AskTextRenderer = (text) => {
+/** Draws the host's reading without a renderer handoff. A cold row load suspends only this
+ *  text, never the surrounding form or record. The ready Dashboard path is synchronous.
+ *  Markdown keeps each named reading-list mount and never requests the Dashboard entry. */
+export function AskText({
+  text,
+  textReading,
+}: {
+  text: AskText;
+  textReading: TextReading;
+}): ReactNode {
+  if (textReading === "row") {
+    return (
+      <Suspense fallback={<span data-ask-text-fallback="" />}>
+        <DashboardAskText text={text} />
+      </Suspense>
+    );
+  }
   switch (text.surface) {
     case "answered-ask":
       return <MarkdownBody {...text} surface="answered-ask" />;
@@ -62,7 +74,7 @@ export const markdownText: AskTextRenderer = (text) => {
     case "resolved-ask":
       return <MarkdownBody {...text} surface="resolved-ask" />;
   }
-};
+}
 
 /** The two marks a host that divides its own words from what a person or an agent wrote hands
  *  the ask body (`AskBodyProps.marks`): the mark of the body's own words and the mark of a

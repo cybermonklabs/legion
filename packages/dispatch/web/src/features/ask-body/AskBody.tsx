@@ -55,7 +55,7 @@ import { AskHeader } from "./AskHeader";
 import { AskChoiceRow } from "./AskOptionRow";
 import { AskTurnLine } from "./AskTurnLine";
 import { ASK_CARD_WORDS, ASK_FORM_WORDS } from "./ask-body-words";
-import type { AskPalette, AskTextRenderer, TextMarks } from "./ask-text";
+import { type AskPalette, AskText, type TextMarks, type TextReading } from "./ask-text";
 import { EarlierApproval } from "./EarlierApproval";
 import { useAnswerQuote } from "./useAnswerQuote";
 import { useAskCardMenu } from "./useAskCardMenu";
@@ -174,10 +174,10 @@ export interface AskBodyProps {
    *  Without it the question and options still quote into the answer box, and the record quotes
    *  nowhere. */
   quote?: { readonly answer: MutationKey; readonly record: QuoteRef };
-  /** The caller's renderer of every text of the ask the body draws (R17, `AskText`): the
-   *  question, the options' labels and descriptions, and in the record the answer, the earlier
-   *  answers, the reason a question was closed and the question's earlier wordings. */
-  renderText: AskTextRenderer;
+  /** The host's reading of every text of the ask (`AskText`): the question, the options' labels
+   *  and descriptions, and in the record the answer, earlier answers, the reason a question
+   *  was closed and its earlier wordings. */
+  textReading: TextReading;
   /** Rewrite's write (`ask-writes.ts`'s `rewriteAsk`): the card's menu and its `r` press it. */
   rewrite: (id: string, bounds: WriteBounds) => Promise<AskRewriteAnswer>;
   /** Whether the body draws, beside the ask's kind on the first line, the words a card leaves
@@ -241,7 +241,7 @@ export function AskBody({
   owner,
   palette = "main",
   quote,
-  renderText,
+  textReading,
   rewrite,
   children,
 }: AskBodyProps): ReactNode {
@@ -644,7 +644,7 @@ export function AskBody({
           owner={askOwner}
           palette={palette}
           quoteRef={quote?.record}
-          renderText={renderText}
+          textReading={textReading}
         />
         {unsentAnswer === "" ? null : (
           <UnsentBox
@@ -710,7 +710,7 @@ export function AskBody({
           }}
           option={original === undefined ? option : originalOption(option, original)}
           palette={palette}
-          renderText={renderText}
+          textReading={textReading}
           source={source}
         />
       ))}
@@ -724,7 +724,7 @@ export function AskBody({
           }}
           option={{ label: ASK_FORM_WORDS.other }}
           palette={palette}
-          renderText={renderText}
+          textReading={textReading}
           source={source}
         />
       )}
@@ -854,12 +854,15 @@ export function AskBody({
         {inBlock ? (
           original === undefined ? null : (
             <div className={`min-w-0 basis-full ${questionClass}`} data-ask-question="">
-              {renderText({
-                markdown: original.body,
-                source,
-                surface: "ask-card-question",
-                tree: undefined,
-              })}
+              <AskText
+                textReading={textReading}
+                text={{
+                  markdown: original.body,
+                  source,
+                  surface: "ask-card-question",
+                  tree: undefined,
+                }}
+              />
             </div>
           )
         ) : (
@@ -868,15 +871,18 @@ export function AskBody({
             data-ask-card-words=""
             data-ask-question=""
           >
-            {renderText({
-              markdown: original?.body ?? blockQuestion ?? displayedAsk.question,
-              source,
-              surface: "ask-card-question",
-              tree:
-                original === undefined && blockQuestion === undefined
-                  ? displayedAsk.question_tree
-                  : undefined,
-            })}
+            <AskText
+              textReading={textReading}
+              text={{
+                markdown: original?.body ?? blockQuestion ?? displayedAsk.question,
+                source,
+                surface: "ask-card-question",
+                tree:
+                  original === undefined && blockQuestion === undefined
+                    ? displayedAsk.question_tree
+                    : undefined,
+              }}
+            />
           </div>
         )}
       </AskHeader>
