@@ -1334,6 +1334,7 @@ exports_files(
         "tool-fallback-row-call-sites.sh",
         "worker-image-keep-tag.sh",
         "workflow_paths.py",
+        "writer_hold_forced_order.py",
     ],
     visibility = [
         "//.github/ci/jobs:__pkg__",

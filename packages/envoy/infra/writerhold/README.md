@@ -383,17 +383,46 @@ If its member leads meta, the fixture stops it until the other two elect a leade
 The row verifies both leaders before arming holds; its production half still runs `MetaBarrier.Run`, including the real create request.
 The setup depends on neither stream placement order nor a system-account stepdown grant.
 
-## CI proof shards
+## CI proof groups and shards
 
-The writer-hold CI unit runs `writerhold_test` and `writerhold_buckets_2153_race_test` in four shards each.
+The producer `envoy-infra-hold / envoy-infra-hold` owns two configured groups: `envoy-infra-hold/writer-hold` and `envoy-infra-hold/runtime-exclusion`.
+It uses the same Bazel plan as the other CI jobs, with no label, path filter or separate selector.
+`.github/ci/configurations.json` declares their populations, race flags, disabled test-result cache and 900-second test timeout.
+Both groups use one executor with a 32-minute job timeout.
+That limit is not a measured timing or capacity result.
+`envoy-infra-build` retains its other tests, vets and component-input proof, excluding the hold-owned subtrees.
+`envoy-infra-go` retains its live-test group.
+
+The writer-hold group covers the `writerhold` and `buckets` subtrees, except `holddriver_test`.
+It runs `writerhold_test` and `writerhold_buckets_2153_race_test` in four shards each.
 `writerhold_test` uses the rules_go shard runner, which assigns each top-level test to one shard.
 `run_2153_race.sh` lists the top-level tests of `./writerhold/` and `./buckets/` with the same temporary module, server version, replacement and race flags that it runs.
 It sorts the names, assigns each one to one shard and acknowledges Bazel's shard status file.
 A skipped test in the run fails the target.
-The writer-hold and runtime-exclusion units of `envoy-infra-build` run when Bazel reaches their targets.
-The forced-order steps run when the writer-hold unit is planned.
-A head whose change reaches none of them has no result for these proofs.
-A skipped test fails the job's skip step.
+The runtime-exclusion group contains `holddriver_test` alone.
+Its runtime proof has one parent and 26 bounded parallel cases, with at most four cases active, not runtime Bazel shards.
+It covers each of these 13 cases on both deployed releases, 2.15.1 and 2.15.3:
+
+- `existing-client`, `new-client`, `reconnect`, `new-ordinary-credential`;
+- `operator-auth-only`, `queued-work`, `server-originated-write`, `unknown-row`;
+- `unenforcing-replica`, `incomplete-restart`, `unsupported-topology`, `release`, `abort`.
+
+When the writer-hold group is planned, one step runs the existing forced-order commands concurrently.
+The profiles are linked (no `-server` flag), 2.15.3 and 2.10.29, each over `./writerhold/ ./streams/` in `packages/envoy/infra`.
+Each child has private temporary work and event directories.
+The commands retain every forced row and its control:
+
+- `TestForcedOrderHoldACreateAcrossTheRestart`;
+- `TestForcedOrderHoldTheMetaBarrierListsOnceItsStreamIsGone`;
+- `TestForcedOrderHoldAKVWriteAcrossTheRestart`;
+- `TestForcedOrderHoldBucketBarrierWithinOneTerm`;
+- `TestForcedOrderHoldBucketBarrierAcrossTheRestart`;
+- `TestForcedOrderHoldBucketBarrierLeaderChange`;
+- `TestForcedOrderCensusBarrier`.
+
+A head whose change reaches none of the required targets has no result for these proofs.
+The job refuses a planned group with missing or empty action labels or target lists.
+It also refuses missing test logs and skipped selected tests.
 
 ## Reading the CI proofs
 
@@ -420,27 +449,42 @@ Use `--evidence <directory>` to choose a new or empty evidence directory.
 Without it, online mode creates a `writer-hold-proofs-*` directory under nonempty `$TMPDIR`, or under `/legion/scratch/tmp` otherwise.
 On other hosts, use `--evidence` to select a suitable storage path.
 
-The reader requires the named targets and rows, complete shard coverage, and executed race results with no skipped test.
-It binds forced-order event files to the producing job's step times.
-A missing, failed, skipped or cached result exits nonzero.
+The reader requires the named targets and rows, complete writer shard coverage, and executed race results with no skipped test.
+It reads `configured-plan/configured-plan.json` and its digest-bound label files.
+The runner records each forced-order invocation in `go-test-events/writer-hold-forced-order.json`.
+That manifest binds the head, run and attempt to the actual argv, child exit code, UTC start and completion times, and event-file SHA256.
+Each invocation owns exactly one flat `forced-order-XXXXXX.jsonl` file, with its original basename.
+The reader checks each invocation against the common job step and every Go event against its invocation's time window.
+A missing, duplicate, mixed, failed, skipped or cached result exits nonzero.
 Exit 0 is the only pass.
 Each command prints its verdict as one JSON object on standard output and a one-line summary on standard error.
 
 A job's success is insufficient when Bazel reaches only some required targets.
 `writer-hold` needs all four targets: `writerhold_test`, `writerhold_buckets_2153_race_test`, `buckets_test` and `holdnative_test`.
 The native writer and 2.15.3 wrapper each need all four shards.
-`runtime-exclusion` also needs `writerhold_test`'s five error-path controls, so a driver-only run is insufficient.
-`streams-operator-made` reads the writer-hold unit's Bazel record and the linked census-barrier row.
+Both must pass the five error-path controls:
+
+- `TestHoldStopsWhenAnOrdinaryClientIsAdmittedDuringTheHold`;
+- `TestHoldStopsWhenAServerRestartIsSkipped`;
+- `TestHoldStopsWhenAStreamBarrierIsSkipped`;
+- `TestHoldRunsNoCallbackAfterAFailedProof`;
+- `TestHoldStopsOnAnAllowedServerOriginatedWrite`.
+
+`writer-hold` also requires the create, KV-write and three bucket-barrier forced rows on all three profiles.
+The meta-barrier row still runs in each profile.
+`runtime-exclusion` needs its parent and all 26 version/case rows exactly once, plus the five native error-path controls.
+A driver-only run is insufficient.
+`streams-operator-made` reads the writer-hold group's Bazel record and the linked census-barrier row.
 It adds no fixed target population and does not replace the owning packages' mandatory suite checks.
-Both forced-order modes require all three forced-order steps.
+Both forced-order modes require all three invocations of the common step.
 
 `--offline <directory>` judges retained evidence without a GitHub read.
 It expects the layout written by online mode:
 
 - `run.json` and `job.json`;
-- `bazel-reached/`;
-- each planned leg's `bazel-bep-<job>-<unit>-<leg>/` artifact;
-- the `go-test-events-<check-run-id>/` artifact when the mode requires forced-order evidence.
+- `configured-plan/`, containing `configured-plan.json` and its digest-bound label files;
+- each planned leg's `bazel-bep-envoy-infra-hold-<unit>-<leg>/` artifact;
+- the `go-test-events-<check-run-id>/` artifact, including the forced-order manifest when the mode requires it.
 
 An altered or synthetic evidence directory is a parser test, not CI proof.
 

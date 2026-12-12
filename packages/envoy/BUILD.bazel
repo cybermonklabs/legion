@@ -1350,8 +1350,8 @@ go_srcs(
     ],
 )
 
-# The writerhold and streams tests the three forced-order steps run with the host go
-# (//.github/ci/jobs:envoy-infra-build-writer-hold_steps). The sources, compiling nothing.
+# The writerhold and streams tests the three forced-order profiles run with the host go
+# (//.github/ci/jobs:envoy-infra-hold_steps). The sources, compiling nothing.
 # keep
 go_srcs(
     name = "writer_hold_proof_go_srcs",

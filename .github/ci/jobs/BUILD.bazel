@@ -927,9 +927,8 @@ job_steps_test(
     ],
 )
 
-# envoy-infra-build: .github/workflows/ci-job-envoy-infra-go.yaml. Its three units run through
-# bazel-test. The forced-order script stays here because the job's steps name it directly;
-# the writer-hold unit's own step target holds the sources and hooks those steps use.
+# envoy-infra-build: .github/workflows/ci-job-envoy-infra-go.yaml. Its one configured group
+# runs through bazel-test; the quoted-path controls remain native steps.
 job_steps_test(
     name = "envoy-infra-build_steps",
     data = [
@@ -938,7 +937,6 @@ job_steps_test(
         ":action_ci_unit_result",
         ":action_go_test_events_upload",
         ":action_setup_bazel",
-        ":postgres_service_settings",
         "//:.github/ci-images.yaml",
         "//:.github/workflows/ci-job-envoy-infra-go.yaml",
         "//:go_work",
@@ -950,20 +948,36 @@ job_steps_test(
         "//packages/envoy/infra:go.sum",
         "//packages/envoy/infra/scripts:quoted-path-control.jq",
         "//packages/envoy/infra/scripts:quoted-path-control.sh",
-        "//packages/envoy/scripts:forced-order.sh",
         "//tools:go.mod",
         "//tools:go.sum",
     ],
 )
 
-# The writer-hold unit's own step files: the sources the three forced-order steps compile with
-# the host go and the hooks forced-order.sh patches nats-server with. A change to them runs
-# the unit whole (bazel/bazel-select.sh).
+# envoy-infra-hold: the two configured proof groups and their Postgres service. The writer-hold
+# group holds the forced-order runner, its host-Go source closure and the hooks it applies.
 job_steps_test(
-    name = "envoy-infra-build-writer-hold_steps",
+    name = "envoy-infra-hold_steps",
     data = [
+        ":action_bazel_test",
+        ":action_ci_ok_report",
+        ":action_go_test_events_upload",
+        ":action_setup_bazel",
+        ":postgres_service_settings",
+        "//:.github/ci-images.yaml",
+        "//:.github/workflows/ci-job-envoy-infra-go.yaml",
+        "//:go_work",
+        "//.github/scripts:writer_hold_forced_order.py",
+        "//packages/daemon:go.mod",
+        "//packages/daemon:go.sum",
+        "//packages/envoy:go.mod",
+        "//packages/envoy:go.sum",
         "//packages/envoy:writer_hold_proof_go_srcs",
+        "//packages/envoy/infra:go.mod",
+        "//packages/envoy/infra:go.sum",
         "//packages/envoy/internal/testnats:all_files",
+        "//packages/envoy/scripts:forced-order.sh",
+        "//tools:go.mod",
+        "//tools:go.sum",
     ],
 )
 
