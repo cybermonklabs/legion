@@ -18,9 +18,9 @@ import (
 
 // The laterals and resolution rules below freeze main's SQL rather than reading the package's
 // constants: building the oracle from those would make both sides agree however the rule changed.
-// The listing projection independently includes the creator, the creation time and the closing
-// time now required by the summary contract; the inherited joins, filters and ordering stay
-// unchanged.
+// The listing projection independently includes the creator, the creation time, the closing
+// time and the delivery-rank revision (0 for an issue with no revision row) now required by the
+// summary contract; the inherited joins, filters and ordering stay unchanged.
 // parentDepthCap is written as the 32 main spliced into them for the same reason.
 const mainIssueComponentsLateral = `
 	left join lateral (
@@ -93,7 +93,9 @@ const mainIssueStatusCase = `case i.status
 const mainIssueSummaryHead = `
 	select i.key, i.title, i.status, i.priority, i.rank, i.labels, i.parent_key,
 	       coalesce((select array_agg(l.target_key order by l.target_key) from issue_links l where l.issue_key = i.key and l.kind = 'blocked_by'), '{}'),
-	       i.assignee, i.route, i.updated_at, i.last_seq, i.created_by, i.created_at,
+	       i.assignee, i.route, i.updated_at, i.last_seq,
+	       coalesce((select r.revision from delivery_rank_issue_revisions r where r.issue_key = i.key), 0),
+	       i.created_by, i.created_at,
 	       coalesce((select a.id::text from artifacts a where a.issue_key = i.key and a.is_primary), ''),
 	       i.claimed_by, i.claimed_at,
 	       count(a.id) filter (where i.closed_at is null),

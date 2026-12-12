@@ -23,6 +23,7 @@ var shadows = [...]shadow{
 	// before the cut to count a topic in published_destinations.
 	{Table: "events", Definition: createdByTheCut("events")},
 	{Table: "issues", Definition: issuesShadow},
+	{Table: "delivery_rank_issue_revisions", Definition: deliveryRankIssueRevisionsShadow},
 	{Table: "issue_links", Definition: issueLinksShadow},
 	{Table: "issue_external_links", Definition: issueExternalLinksShadow},
 	{Table: "issue_components", Definition: issueComponentsShadow},
