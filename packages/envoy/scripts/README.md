@@ -1863,9 +1863,9 @@ The install runs no lifecycle hook; the later commands generate and build their 
 `bun run build:web` is stamped with `DISPATCH_BUILD=<sha>`, so each commit builds the same web app wherever it runs.
 
 ```bash
-packages/envoy/scripts/build-dispatch-build.sh --previous-release --out "$TMPDIR/dispatch-previous"
-packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> --out <dir>
-packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> --web-only [--repo <git-dir>] --out <dir>
+packages/envoy/scripts/build-dispatch-build.sh --previous-release --out "$TMPDIR/dispatch-previous" [--receipt <file>]
+packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> --out <dir> [--receipt <file>]
+packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> --web-only [--repo <git-dir>] --out <dir> [--receipt <file>]
 ```
 
 `--previous-release` builds the newest `legion-envoy-v*` tag that is an ancestor of
@@ -1888,6 +1888,15 @@ Point `DISPATCH_PREVIOUS_BUILD` at `<dir>` to run the two-build test.
 `--repo <git-dir>` requires `--web-only` and archives `--commit` from that repository instead of the checkout, bypassing the ancestor-of-`HEAD` check.
 For a shallow scratch repository, fetch the requested SHA into it before running the script.
 `COMMIT` marks completion only for the requested mode: web-only can reuse a full build's web output, but a full request refuses web-only output as nonempty and incomplete.
+
+`--receipt <file>` writes the final receipt line, including its newline, to exactly `<file>` before printing the same line to standard error.
+The receipt says that the script built the commit into `<dir>`, or that `<dir>` already held that build.
+The run fails without printing a success receipt if the file cannot be written; it creates no parent directory.
+Without `--receipt`, it writes no receipt file, even when `TEST_UNDECLARED_OUTPUTS_DIR` is set, so parallel browser callers do not share a receipt.
+The `dispatch_previous_build` and `dispatch_first_rollout_build` Bazel targets pass `--receipt "$TEST_UNDECLARED_OUTPUTS_DIR/build-dispatch-build-receipt"`.
+Bazel's compact execution log records that undeclared output with its digest but does not record the test's log.
+The script's usual standard error is unchanged.
+`--resolve` rejects `--receipt`.
 
 `--resolve` in place of `--out <dir>` builds nothing: it makes the same refusals and prints the full
 sha the script would build, which CI's `dispatch-two-builds` job (`.github/workflows/ci.yaml`) keys

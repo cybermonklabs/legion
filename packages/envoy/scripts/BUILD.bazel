@@ -86,6 +86,14 @@ harness_test(
     ],
 )
 
+# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the receipt test for
+# build-dispatch-build.sh (a fixture repository and stand-in bun and go; no install or compile).
+harness_test(
+    name = "build_dispatch_build_test",
+    src = "build-dispatch-build.test.sh",
+    data = [":files"],
+)
+
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the verdict test for callout-check.sh
 # (fakes natsprobe and curl; no stack).
 harness_test(
@@ -755,6 +763,8 @@ exports_files(
 # server, which //.github/ci/jobs:dispatch-two-builds-same_steps, the same-build unit's step
 # target, holds instead. The job's unit runs these before the two-build tests that read the
 # directories.
+# Each explicitly captures its receipt among Bazel's undeclared outputs, whose digest the compact
+# execution log records; other callers of the script write no receipt file.
 [
     step_test(
         name = name,
@@ -765,6 +775,8 @@ exports_files(
             "$${%s}" % commit,
             "--out",
             "$${%s}" % out,
+            "--receipt",
+            "$${TEST_UNDECLARED_OUTPUTS_DIR}/build-dispatch-build-receipt",
         ],
         data = ["build-dispatch-build.sh"],
         tags = [
