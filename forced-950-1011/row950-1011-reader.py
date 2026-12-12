@@ -28,6 +28,10 @@ Outcomes:
               diagnostic, or a forcing line count other than the row's. The "# <package>" lines
               that GODEBUG=checkfinalizers=1 makes the go command print before each compiler's
               output are no build failure.
+
+The hook's marker lines ("I8446-FORCING armed", "I8446-HELD", "I8446-RELEASED", "I8446-ANSWERED")
+count at the start of a line, or where the only text before them on the line is the start of the
+runtime's checkfinalizers line (marker_line).
 """
 
 import argparse
@@ -47,6 +51,12 @@ ARMED = "I8446-FORCING armed"
 HELD = re.compile(r"^I8446-HELD topic=\S+$")
 RELEASED = re.compile(r"^I8446-RELEASED topic=\S+ err=(.*)$")
 ANSWERED = re.compile(r"^I8446-ANSWERED topic=\S+ held_reads=(\d+)$")
+# The runtime writes its checkfinalizers line, println("checkfinalizers: queue:", fn,
+# "finalizers +", cn, "cleanups") (runtime/mgc.go), to stderr one piece at a time, while the hook
+# writes each marker line to stdout in one write; with both in one log, a marker line can land
+# after any of those pieces, and the rest of the runtime's line then starts the next line.
+RUNTIME_PIECES = re.compile(r"checkfinalizers: queue:(?: (?:\d+(?: (?:finalizers \+(?: (?:\d+(?: (?:cleanups)?)?)?)?)?)?)?)?")
+MARKER = "I8446-"
 NO_OUTCOME_MARKS = (
     ("--- SKIP:", "a test was skipped"),
     ("(cached)", "a cached result"),
@@ -68,6 +78,22 @@ KINDS = {
 
 def kind_of(invocation_id):
     return invocation_id.rsplit("-", 1)[0]
+
+
+def marker_line(line):
+    """The hook marker line that line holds, or line itself.
+
+    A line that starts with MARKER is a marker line as it stands. A line that starts with pieces of
+    the runtime's checkfinalizers line (RUNTIME_PIECES) and holds nothing else before MARKER is
+    that marker line. Any other line, one with other text before MARKER among them, is returned
+    unchanged, so no pattern of a marker matches it.
+    """
+    if line.startswith(MARKER):
+        return line
+    pieces = RUNTIME_PIECES.match(line)
+    if pieces and line.startswith(MARKER, pieces.end()):
+        return line[pieces.end():]
+    return line
 
 
 def subtest_diagnostics(lines, test):
@@ -94,7 +120,7 @@ def read_one(art, invocation_id):
     if spec is None:
         return "no-outcome", "an invocation id of no known kind"
     text = log_path.read_text(errors="replace")
-    lines = text.splitlines()
+    lines = [marker_line(line) for line in text.splitlines()]
     try:
         code = int(exit_path.read_text().strip())
     except ValueError:

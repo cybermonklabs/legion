@@ -166,6 +166,52 @@ class Variants(unittest.TestCase):
             self.assertEqual(reader.read_one(pathlib.Path(art), "fixed-forced-1")[0], "no-outcome")
 
 
+# The line the builds Job's reverted-forced-1.log holds at 34499, where the hook's send hold line
+# landed after a piece of the runtime's checkfinalizers line; the rest of that line came next.
+MIXED_HOLD = "checkfinalizers: queue: I8446-HELD topic=notifications.agent.ses_target\n"
+MIXED_REST = "0 finalizers + 0 cleanups\n"
+SEND_HOLD = "I8446-HELD topic=notifications.agent.ses_target\n"
+
+
+class MarkerPlacement(unittest.TestCase):
+    def test_the_stored_mixed_line_counts_as_one_hold(self):
+        log, code = capture("reverted-forced")
+        varied = replacing(log, SEND_HOLD, MIXED_HOLD + MIXED_REST)
+        self.assertNotIn("\n" + SEND_HOLD, varied)
+        self.assertEqual(outcome("reverted-forced-1", varied, code)[0], "negative")
+
+    def test_each_marker_counts_after_any_piece_of_the_runtime_line(self):
+        log, code = capture("reverted-forced")
+        pieces = ("checkfinalizers: queue:", "checkfinalizers: queue: ", "checkfinalizers: queue: 0",
+                  "checkfinalizers: queue: 0 finalizers +", "checkfinalizers: queue: 0 finalizers + ",
+                  "checkfinalizers: queue: 0 finalizers + 0", "checkfinalizers: queue: 0 finalizers + 0 cleanups")
+        markers = [reader.ARMED + "\n", SEND_HOLD]
+        markers += [line for line in log.splitlines(keepends=True)
+                    if reader.RELEASED.match(line.rstrip("\n")) or reader.ANSWERED.match(line.rstrip("\n"))][:2]
+        self.assertEqual(len(markers), 4)
+        for piece in pieces:
+            for marker in markers:
+                with self.subTest(piece=piece, marker=marker.strip()):
+                    varied = replacing(log, marker, piece + marker)
+                    self.assertEqual(outcome("reverted-forced-1", varied, code)[0], "negative")
+
+    def test_a_marker_after_any_other_text_does_not_count(self):
+        log, code = capture("reverted-forced")
+        for before in ("x", " ", "# golang.org/x/sync/semaphore", "checkfinalizers: queue: 0 finalizers + 0 cleanups ",
+                       "checkfinalizers: queue: 0 fin", "checkfinalizers queue: ", "listener: "):
+            with self.subTest(before=before):
+                varied = replacing(log, SEND_HOLD, before + SEND_HOLD)
+                self.assertEqual(outcome("reverted-forced-1", varied, code)[0], "no-outcome")
+        log, code = capture("fixed-forced")
+        varied = replacing(log, reader.ARMED + "\n", "x" + reader.ARMED + "\n")
+        self.assertEqual(outcome("fixed-forced-1", varied, code)[0], "no-outcome")
+
+    def test_a_log_missing_the_marker_is_still_no_outcome(self):
+        log, code = capture("reverted-forced")
+        varied = replacing(log, SEND_HOLD, "checkfinalizers: queue: " + MIXED_REST)
+        self.assertEqual(outcome("reverted-forced-1", varied, code)[0], "no-outcome")
+
+
 if __name__ == "__main__":
     FIXTURES = pathlib.Path(sys.argv.pop(1)).resolve()
     unittest.main(verbosity=2)
