@@ -326,7 +326,9 @@ func (p *Pool) BeginRaw(ctx context.Context, options pgx.TxOptions) (pgx.Tx, err
 		}
 		tx, err := conn.BeginTx(writing, options)
 		if err == nil {
-			return &storeTx{Tx: tx, conn: conn, unmark: unmark, handedOut: handedOut, readOnly: options.AccessMode == pgx.ReadOnly}, nil
+			counter := p.counts.of(ClassOf(ctx))
+			counter.inUse.Add(-1)
+			return &storeTx{Tx: tx, conn: conn, unmark: unmark, handedOut: handedOut, readOnly: options.AccessMode == pgx.ReadOnly, controlCounter: counter}, nil
 		}
 		closed := conn.Conn().IsClosed()
 		// pgxpool destroys a connection given back closed, and pools again one that a non-fatal
@@ -365,10 +367,11 @@ func (p *Pool) BeginRaw(ctx context.Context, options pgx.TxOptions) (pgx.Tx, err
 // transaction over it (FromRaw) refuses a write before it sends it.
 type storeTx struct {
 	pgx.Tx
-	conn      *pgxpool.Conn
-	unmark    func()
-	handedOut time.Time
-	readOnly  bool
+	conn           *pgxpool.Conn
+	unmark         func()
+	handedOut      time.Time
+	readOnly       bool
+	controlCounter *classCounter
 }
 
 func (t *storeTx) Begin(ctx context.Context) (pgx.Tx, error) {
@@ -390,11 +393,17 @@ func (t *storeTx) release() {
 }
 
 func (t *storeTx) Commit(ctx context.Context) error {
+	if t.controlCounter != nil {
+		t.controlCounter.inUse.Add(1)
+	}
 	defer t.release()
 	return t.Tx.Commit(ctx)
 }
 
 func (t *storeTx) Rollback(ctx context.Context) error {
+	if t.controlCounter != nil {
+		t.controlCounter.inUse.Add(1)
+	}
 	defer t.release()
 	return t.Tx.Rollback(ctx)
 }
