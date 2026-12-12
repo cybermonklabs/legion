@@ -3375,6 +3375,12 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_merge_bot_shadow",
+    label: {
+      kind: "read",
+      verb: "read",
+      present: "Reading the merge bot's comparison for {repo} on {day}",
+      past: "Read the merge bot's comparison for {repo} on {day}",
+    },
     example: { repo: "cybermonklabs/legion", day: "2026-12-07" },
     description:
       "Print the merge bot's print-only day of a repository beside GitHub's merge-group runs " +

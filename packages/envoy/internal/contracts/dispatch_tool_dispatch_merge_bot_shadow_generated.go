@@ -15,6 +15,8 @@ var tool_dispatch_merge_bot_shadow = dispatchToolEntry{
 			{Name: "day", Kind: ToolFieldString, Required: true, Description: "The UTC day to read, YYYY-MM-DD."},
 			{Name: "json", Kind: ToolFieldBoolean, Description: "Print the complete wire answer as JSON."},
 		},
-		Example: json.RawMessage("{\"repo\":\"cybermonklabs/legion\",\"day\":\"2026-12-07\"}"),
+		Example:    json.RawMessage("{\"repo\":\"cybermonklabs/legion\",\"day\":\"2026-12-07\"}"),
+		Validation: "repo must be owner/repo and day a UTC date, YYYY-MM-DD",
+		Label:      ToolLabel{Kind: "read", Verb: "read", Present: "Reading the merge bot's comparison for {repo} on {day}", Past: "Read the merge bot's comparison for {repo} on {day}"},
 	},
 }
