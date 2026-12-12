@@ -90,10 +90,10 @@ func (e *Engine) basePush(ctx context.Context, tx pgx.Tx, fact intake.BasePush) 
 		}
 		// A base that moved is what takes a head from clean to behind, which holds an approved
 		// issue in reviewing, or to conflicting, which needs a merge forward once the issue's
-		// review is over (dispatch://INFRA-4374 R0) and leaves a record in testing or reviewing
-		// reading a state GitHub no longer answers (R4). So every pull request this push moved is
-		// read for an active issue with an open pull request. An issue in merging is read once
-		// rather than by a ladder (classify.MergeStateReadOnce).
+		// review is over (dispatch://INFRA-4374 R0) and leaves a record in testing, reviewing or
+		// step reading a state GitHub no longer answers (R4). So every pull request this push
+		// moved is read for an active issue with an open pull request. An issue in merging is
+		// read once rather than by a ladder (classify.MergeStateReadOnce).
 		// Apply does not schedule a second read: the write
 		// above has just overwritten what tells a redelivery from a first delivery: a second walk
 		// after the handler would find every pull request on the base recorded at this push's

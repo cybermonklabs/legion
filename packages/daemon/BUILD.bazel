@@ -187,6 +187,7 @@ exports_files(
 # keep
 exports_files(
     [
+        "docker/githooks/prepush-check",
         "docker/jj",
     ],
     visibility = [

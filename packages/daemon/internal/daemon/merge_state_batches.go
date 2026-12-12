@@ -625,22 +625,16 @@ type chunkOutcome struct {
 // (queryChunk), applies each answer, and has each pull request leave the batch, move to another
 // base's batch or go on along its climb or its ladder:
 //
-// A merged answer records GitHub's actual merge and leaves the batch without following a head
-// or applying mergeability. Each other answer follows an open newer head, then goes through
-// applyMergeabilityAnswer, its CONFLICTING answer reading the base's rules. The fact is stamped
-// when its query was answered, so an older answer is dropped (workflow's mergeability).
-// A pull request a climb of its own, or another batch, took while the query ran has no answer
-// applied. A pull request GitHub answers a state for, or answers closed, leaves the batch;
-// one it answers `unknown` for on another base moves to that base's batch (moveBase), by GitHub's
-// word alone, so no stale record sends it back; and one it answers `unknown` for here goes on along
-// its climb or its ladder. A pull request the answer left out (a GitHub error for that pull
-// request alone) goes on along its climb or its ladder too, as does one whose answer the record
-// did not take because its apply failed, whatever GitHub answered: the record holds what it held before, so
-// the pull request is owed a read still, and leaving the batch would leave it unread until its next
-// event. A pull request owed one read (baseOwed.once) leaves the batch
-// after its read whatever GitHub answered, an `unknown`, a `blocked` answer missing part of what
-// the round decides it on, or an answer on another base among them, and so does one whose answer
-// the record did not take or GitHub left out (missed): its one read was made.
+// A merged or closed answer records GitHub's observation and leaves the batch without following a
+// head or applying mergeability. A failed merge or close apply keeps its place, a one-read place
+// included (missed with keep). An open answer follows a newer head, then goes through
+// applyMergeabilityAnswer; its CONFLICTING answer reads the base's rules. The fact is stamped when
+// its query was answered, so an older answer is dropped (workflow's mergeability). A pull request a
+// climb of its own, or another batch, took while the query ran has no answer applied. An open pull
+// request answered a decidable state leaves the batch. One answered `unknown` on another base moves
+// to that base's batch (moveBase); one answered `unknown` here goes on along its climb or its
+// ladder. An unanswered pull request, or one whose mergeability apply failed, goes on too, except
+// that a one-read place leaves after such an answer.
 //
 // A query that failed has none of part touched, and its outcome says how it failed, which its
 // caller acts on (readBase).
@@ -675,11 +669,15 @@ func (w *workflowRuntime) readChunk(ctx context.Context, key string, repo ghrepo
 			continue
 		}
 		answer := node.githubPullRequest()
-		if answer.Merged {
-			if err := w.recordReadMerge(ctx, r.pr, answer, "merged:"+w.mergeabilityEventID(r.pr, got.readAt)); err != nil {
-				w.log.Warn("github: record the merge read from a base's batch; the pull request is read again",
+		if ended, err := w.recordReadEnd(ctx, r.pr, answer, got.readAt); ended {
+			if err != nil {
+				what := "close"
+				if answer.Merged {
+					what = "merge"
+				}
+				w.log.Warn("github: record the "+what+" read from a base's batch; the pull request is read again",
 					"issue", r.pr.Issue, "repo", r.pr.Repo, "pullRequest", r.pr.Number, "error", err)
-				w.missed(key, r.pull, &r.pr, r.owed, 0, false, false)
+				w.missed(key, r.pull, &r.pr, r.owed, 0, false, true)
 			} else {
 				w.leaveBase(key, r.pull, r.owed.asked)
 			}
@@ -762,11 +760,12 @@ func (w *workflowRuntime) nextPlace(place baseOwed, head string, at time.Time, a
 // when alone says so, and logs that read when it was on its ladder, naming the issue of pr, the
 // record's row of the pull request, where the caller read one. A place owed one read
 // (baseOwed.once) leaves the batch instead, logged: that read was its one, and the record stands as
-// it was until the pull request's next read. If unread is true, no GitHub read was made. The place
-// keeps its one read and goes on along its climb or its ladder until a query of the batch is
-// answered.
-func (w *workflowRuntime) missed(key string, pull pullRead, pr *record.PullRequest, place baseOwed, after time.Duration, alone, unread bool) {
-	if place.once && !unread {
+// it was until the pull request's next read. When keep is true, the place keeps its one read and
+// goes on along its climb or its ladder: no GitHub read was made, or GitHub answered and the record
+// did not take the answer (a failed merge or close apply), so the pull request is owed the read
+// still.
+func (w *workflowRuntime) missed(key string, pull pullRead, pr *record.PullRequest, place baseOwed, after time.Duration, alone, keep bool) {
+	if place.once && !keep {
 		w.log.Warn(onceMissedLine, pullAttributes(pull, pr)...)
 		w.leaveBase(key, pull, place.asked)
 		return

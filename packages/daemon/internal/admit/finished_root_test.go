@@ -514,7 +514,7 @@ func TestACarriedRootResumesFromTheApprovedHeadAndTheHold(t *testing.T) {
 	}
 }
 
-// roleStarts is every start of role on issue the outbox holds, in order.
+// roleStarts is each start of role on issue that effects retains, in order.
 func roleStarts(t *testing.T, pool *pgxpool.Pool, issue string, role claim.Role) []record.SuperviseRequest {
 	t.Helper()
 	var starts []record.SuperviseRequest
