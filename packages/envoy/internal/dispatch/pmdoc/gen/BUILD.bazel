@@ -2,9 +2,8 @@ load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/sh:defs.bzl", "harness_test", "step_test")
 
-# Job envoy-go-build (unit envoy-go-build/envoy-go-build): `bun run check` (gen.ts renders the
-# corpus through the proof editor and compares each fixture and schema copy it writes with the
-# committed one in the pmdoc package).
+# Job test-x86_64: `bun run check` (gen.ts renders the corpus through the proof editor and compares
+# each fixture and schema copy it writes with the committed one in the pmdoc package).
 bun_script_test(
     name = "check",
     data = glob(["**"]) + [
@@ -15,14 +14,13 @@ bun_script_test(
     tags = ["x86_64"],
 )
 
-# Job envoy-go-build (unit envoy-go-build/envoy-go-build): `bunx tsc --noEmit -p
-# internal/dispatch/pmdoc/gen` from packages/envoy, which checks every generator script, those
-# the fixture check does not run among them. gen/engine.ts and gen/gen.ts import the proof
-# editor's headless and reading entry points, whose sources import @legion/contracts and its
-# Dispatch API modules. The root postinstall writes them, and the install of
-# bazel/bun/repositories.bzl does not run it (--ignore-scripts), so GEN_API writes them in the
-# copy first. tsconfig.json maps no path of a package it resolves through that package's
-# manifest, so the proof editor's sources are read through its exports.
+# Job test-x86_64: `bunx tsc --noEmit -p internal/dispatch/pmdoc/gen` from packages/envoy, which
+# checks every generator script, those the fixture check does not run among them. gen/engine.ts and
+# gen/gen.ts import the proof editor's headless and reading entry points, whose sources import
+# @legion/contracts and its Dispatch API modules. The root postinstall writes them, and the install
+# of bazel/bun/repositories.bzl does not run it (--ignore-scripts), so GEN_API writes them in the
+# copy first. tsconfig.json maps no path of a package it resolves through that package's manifest,
+# so the proof editor's sources are read through its exports.
 bun_script_test(
     name = "typecheck",
     before = GEN_API,
@@ -57,17 +55,9 @@ exports_files(
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
-# envoy-go-build's fixed differential step runs differential.sh
-# (//.github/ci/jobs:envoy-go-build_steps).
-# keep
-exports_files(
-    ["differential.sh"],
-    visibility = ["//.github/ci/jobs:__pkg__"],
-)
-
-# Job envoy-go-build (unit envoy-go-build/envoy-go-build): differential.sh's refusals of the
-# no-base fact. The script asks git for the repository before it reads its arguments, so the
-# harness runs the checkout's copy of it, outside the sandbox.
+# Job test-x86_64: differential.sh's refusals of the no-base fact. The script asks git for the
+# repository before it reads its arguments, so the harness runs the checkout's copy of it, outside
+# the sandbox.
 harness_test(
     name = "differential_test",
     src = "differential.test.sh",
@@ -80,13 +70,13 @@ harness_test(
     ],
 )
 
-# Job envoy-go-build: its step "Compare pmdoc's reading with the browser editor's"
-# (.github/workflows/ci-job-envoy-go-build.yaml), as the step runs it from the pmdoc package:
-# `bash gen/differential.sh --base <base> --out <dir> --rendering-reported`, the base the commit the
-# change lands onto (LEGION_BASE_SHA), under the step's 3-minute bound. It builds pmdoc at the base
-# from git and at the head with the host go (GOWORK=off) and reads the corpus with bun through the
-# checkout's node_modules (`bun install`), so it runs in the checkout. Its data are what it reads:
-# the envoy module (pmdoc, its corpus and gen/), the proof editor's sources and the Bun install.
+# Job test-x86_64: "Compare pmdoc's reading with the browser editor's", as the step runs it from the
+# pmdoc package: `bash gen/differential.sh --base <base> --out <dir> --rendering-reported`, the base
+# the commit the change lands onto (LEGION_BASE_SHA), under the step's 3-minute bound. It builds
+# pmdoc at the base from git and at the head with the host go (GOWORK=off) and reads the corpus with
+# bun through the checkout's node_modules (`bun install`), so it runs in the checkout. Its data are
+# what it reads: the envoy module (pmdoc, its corpus and gen/), the proof editor's sources and the
+# Bun install.
 step_test(
     name = "differential",
     command = [

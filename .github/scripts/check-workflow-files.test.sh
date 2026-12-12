@@ -698,20 +698,19 @@ check "names the file and says it is not valid YAML" \
 check "and that rule 11 could not read it" "$(has_text "$out" "rule 11 cannot read its text for an expression")"
 
 # The shared loader refuses what the runner's own action reader refuses (a repeated key, a merge
-# key written as an alias). The router rules read an action only where ci.yaml holds the router
-# job, so the fixture's workflow does, and fails on its own.
+# key written as an alias). The fixture holds a ci.yaml and a ci-caches.yaml, as the repository
+# does, so the rules over ci.yaml run too; its ci.yaml fails on its own (a push condition).
 cat > "$root/.github/workflows/ci.yaml" <<'YAML'
 name: CI
 on: pull_request
 jobs:
-  changes:
+  build:
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     steps:
-      - run: echo changes
+      - run: echo build
 YAML
 printf 'name: Caches\non: push\njobs: {}\n' > "$root/.github/workflows/ci-caches.yaml"
-ln -s "$script_dir/ci-ok-classes.jq" "$root/.github/scripts/ci-ok-classes.jq"
 
 echo "case: an action that repeats a key, or writes a merge key as an alias, is refused as that action"
 for fault in repeated-key aliased-merge-key; do

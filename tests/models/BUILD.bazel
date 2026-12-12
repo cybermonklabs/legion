@@ -14,8 +14,7 @@ _MANIFEST_READS = [
     "//tools/models/cmd/models",
 ]
 
-# Job formal-models: its step "Validate the model manifest"
-# (.github/workflows/ci-job-formal-models.yaml), as the step runs it from the root: `models
+# Job test-arm64: "Validate the model manifest", as the step runs it from the root: `models
 # validate`. `env` runs the command by its runfiles path, which checkout.sh expands.
 step_test(
     name = "formal_models_validate",
@@ -28,10 +27,9 @@ step_test(
     tags = ["no-sandbox"],
 )
 
-# Job formal-models: its step "Select models" (.github/workflows/ci-job-formal-models.yaml) gave
-# the legs' matrix; each leg is now a target of its own (matrix-leg.sh run), whose ids this list
-# names. This target fails, naming each, unless `models select --depth ci` gives exactly these
-# ids, so a model or leg added to the manifest without its target fails here.
+# Job test-arm64: each model `models select --depth ci` gives is a target of its own (matrix-leg.sh
+# run), whose ids this list names. This target fails, naming each, unless `models select --depth
+# ci` gives exactly these ids, so a model added to the manifest without its target fails here.
 step_test(
     name = "formal_models_listed",
     command = [
@@ -76,8 +74,8 @@ filegroup(
 )
 
 # The all_files of every package under this directory, for the tests that read the whole tree:
-# bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
-# .github/scripts/ci-bazel-jobs.test.sh holds it to the packages under this directory.
+# bazel/tree-aggregates.sh writes the list, and bazel/test-inventory.sh holds it to the packages
+# under this directory.
 # keep
 filegroup(
     name = "tree",

@@ -323,8 +323,8 @@ go_tagged_test(
     ],
 )
 
-# The NATS image pin the jobs' pull-test-images steps read (its consts input), for their step
-# targets (//.github/ci/jobs).
+# The NATS image pin the envoy-go legs' pull-test-images step reads (its consts input), for their
+# step target (//.github/ci/jobs:envoy-go_steps).
 # keep
 exports_files(
     [

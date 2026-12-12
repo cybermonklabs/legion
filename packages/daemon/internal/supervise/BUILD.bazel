@@ -1,6 +1,6 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
-# The two pins of the supervision table that text-checks runs (supervise_table_pins_test).
+# The two pins of the supervision table (supervise_table_pins_test).
 # keep
 TABLE_PINS = [
     "TestNoTwoEventTypesShareAKind",
@@ -279,7 +279,7 @@ go_test_part(
     # LEGION_RUN_FUZZ_ITERS. So its cache key does not change when either variable does from one
     # event to the next.
     env_inherit = [],
-    # Its own tags, not supervise_test's: the arm64 text-checks job runs it, so no x86_64.
+    # Its own tags, not supervise_test's: no x86_64, so it runs in test-arm64.
     tags = [
         "no-sandbox",
         "requires-network",

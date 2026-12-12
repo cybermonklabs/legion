@@ -198,7 +198,7 @@ go_test(
     }),
 )
 
-# The one test the race build cannot run (//go:build !race), for daemon-go's plain legs.
+# The one test the race build cannot run (//go:build !race), in a build without the race detector.
 # keep
 go_test_part(
     name = "launcher_norace_test",

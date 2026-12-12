@@ -39,9 +39,8 @@ go_test(
     ],
 )
 
-# Job envoy-go-build: its steps "Check this repository's architecture notes with the composite
-# action" and "Read the note count the action hands to the job"
-# (.github/workflows/ci-job-envoy-go-build.yaml), as they run (architecture-notes.sh): the action's
+# Job test-x86_64: "Check this repository's architecture notes with the composite action" and "Read
+# the note count the action hands to the job", as they run (architecture-notes.sh): the action's
 # check.sh in its run mode with this command as its binary, over .dispatch/architecture without
 # allow-empty, then the count it hands the job, which must be a positive whole number. harness.sh
 # runs it from the root of a copy of the runfiles, which hold the action and every note.

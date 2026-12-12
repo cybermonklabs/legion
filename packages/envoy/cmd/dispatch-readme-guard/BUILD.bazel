@@ -30,14 +30,13 @@ go_test(
     deps = ["//packages/envoy/testcheckout"],
 )
 
-# Job envoy-go-build: its job readme-guard (.github/workflows/ci-job-envoy-go-build.yaml): this
-# command with `--base`, the commit the change lands onto (LEGION_BASE_SHA), from packages/envoy.
-# Where the server README is unchanged since the base, which the job's step "Read whether this
-# change edits the server README" read first, the command passes without building a server;
-# otherwise it builds the server at the base (a git worktree) and at the head with the host go and
-# refuses a README edit beside a new setting, route or mounted path, exiting 2 where it could not
-# judge. It runs in the checkout, for git and the host go; its data are the README and the server's
-# module. `env` runs the command by its runfiles path, which checkout.sh expands. arm64, as the job.
+# Job test-arm64: the server README guard: this command with `--base`, the commit the change lands
+# onto (LEGION_BASE_SHA), from packages/envoy. Where the server README is unchanged since the base,
+# the command passes without building a server; otherwise it builds the server at the base (a git
+# worktree) and at the head with the host go and refuses a README edit beside a new setting, route
+# or mounted path, exiting 2 where it could not judge. It runs in the checkout, for git and the host
+# go; its data are the README and the server's module. `env` runs the command by its runfiles path,
+# which checkout.sh expands.
 # keep
 step_test(
     name = "readme_guard",
