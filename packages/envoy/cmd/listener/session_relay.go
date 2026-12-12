@@ -548,8 +548,9 @@ type relayRun struct {
 	lockedAt, heardAt time.Time
 	sentFrame         bool
 	// restartedAt is the mark (sessionDelivery.mark) the run's last successful restart at the ack
-	// floor took before it read the session's topics and consumer, 0 before the first one
-	// (relayRun.restartedBefore).
+	// floor took before it read the session's topics and consumer, 0 before the first one. The
+	// restart records it before it releases the session's lock, so the loop reads it for every
+	// registration that takes that lock after the restart (relayRun.restartedBefore).
 	restartedAt atomic.Uint64
 	// resume carries, at most one at a time, the wakes the loop sent for the session's registrations
 	// and edge role claims, as the highest of their marks (sessionDelivery.mark) not taken yet
@@ -643,7 +644,10 @@ func (r *relayRun) exit() (uint64, bool) {
 // both after, and so does one whose restart took its mark after heard, which every run that
 // registration's own entry write started does: the loop can hear the registration only after such
 // a run has restarted and sent frames, and a second restart would send the session every unacked
-// message again and forget the frames it is answering.
+// message again and forget the frames it is answering. A run with no mark recorded when the loop
+// reads it had not restarted when the registration took the session's lock: a restart records its
+// mark before it releases that lock, and the registration took heard under it
+// (sessionRelays.restart).
 func (r *relayRun) restartedBefore(heard uint64) bool {
 	at := r.restartedAt.Load()
 	return at != 0 && at < heard
@@ -1210,15 +1214,22 @@ func (m *sessionRelays) relay(ctx context.Context, run *relayRun) {
 // and the filter it writes is the row as the bucket held it when it read it under that lock. The
 // lock orders only this listener's calls, so the write is fenced on the row it was built from
 // against a registration made on another listener (storedFilter, settleFilter). The restart takes
-// its mark (sessionDelivery.mark) first, under the lock, and records it once it succeeds
-// (relayRun.restartedAt).
+// its mark (sessionDelivery.mark) first, under the lock, and once it succeeds records it
+// (relayRun.restartedAt) before it releases that lock. A registration takes its own mark under the
+// same lock (sessionDelivery.consumerFor), so one that takes the lock after the restart has a
+// later mark, and the loop that hears it already reads this restart's mark: a new epoch it
+// registered restarts the run (relayRun.restartedBefore). Recorded after the release instead, the
+// mark could still be missing when the loop hears a registration that took the lock in between; on
+// the run's first restart that registration's new epoch would then only wake the run, and the
+// restart's pull would drop the wake (relayRun.dropWake).
 // Each branch starts its call budget (relayRestartCallBudget) on the relay's clock after taking
 // the session's lock.
 //
 // The first restart of a run the burst of gaining the durable binding started has the session's
 // consumer as that burst listed it (relayRun.listed): when the restart would keep it unchanged
 // (bus.SessionConsumers.KeepListed), the relay takes no turn and sends no call before it pulls,
-// and its mark is the one taken before that list (relayRun.listedAt).
+// and its mark is the one taken before that list (relayRun.listedAt), recorded before the release
+// as well.
 func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.SessionConsumerStart, *bus.SessionPull, relayOutcome) {
 	sessionID := run.sessionID
 	if listed := run.listed; listed != nil {
@@ -1236,9 +1247,12 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 		// lands on the server, so there is nothing for a fence to hold. A restart the row moved
 		// under is the one below.
 		start, kept, err := m.delivery.consumers.KeepListed(callCtx, sessionID, filter, listed)
-		unlock()
+		// Recorded before the unlock (relayRun.restartedAt).
 		if err == nil && kept {
 			run.restartedAt.Store(run.listedAt)
+		}
+		unlock()
+		if err == nil && kept {
 			var pull *bus.SessionPull
 			if pull, err = m.delivery.consumers.Pull(callCtx, sessionID, start.Name); err == nil {
 				m.recordLastFloor(callCtx, sessionID, start)
@@ -1301,9 +1315,12 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	if err == nil || !consumerCallAnswered(err) {
 		m.settleFilter(callCtx, sessionID, revision)
 	}
-	unlock()
+	// The mark is recorded before the unlock, as after the keep above.
 	if err == nil {
 		run.restartedAt.Store(at)
+	}
+	unlock()
+	if err == nil {
 		var pull *bus.SessionPull
 		if pull, err = m.delivery.consumers.Pull(callCtx, sessionID, start.Name); err == nil {
 			m.recordLastFloor(callCtx, sessionID, start)
