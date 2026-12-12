@@ -38,9 +38,10 @@ import (
 //     event contracts place (maskDeliveryEvents, deliverymask.MaskPayloadActors), and a frame
 //     Dispatch sends a session itself (frameEvent);
 //   - a keyed write's answer, which the key keeps whole and sends reduced from the typed value
-//     (WriteJSON, keyedAnswer.writeReduced); each replay reduces the kept bytes along the Go types
-//     its route declares for that status (maskStoredAnswer), and words a kept claim refusal again
-//     from the typed claim it holds (unseenKeptRefusal), never by reading its kept words.
+//     (WriteJSON, writeRecipientWriter.writeKept, keyedAnswer.writeReduced); each replay reduces
+//     the kept bytes along the Go types its route declares for that status (maskStoredAnswer), and
+//     words a kept claim refusal again from the typed claim it holds (unseenKeptRefusal), never by
+//     reading its kept words.
 // No stored row, event, kept answer or published value is written: each reduction makes a copy.
 //
 // The sight is the delivery mask's (hiddenDeliverySessions): one statement for the sessions an

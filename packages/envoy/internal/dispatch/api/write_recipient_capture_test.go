@@ -388,6 +388,92 @@ func TestWriteRecipientsNameNoHiddenSessionPersonOrRole(t *testing.T) {
 	}
 }
 
+// A kept answer keeps the write's own record, so a replay by its caller, who has come to see the
+// project of an event of the write he could not read when he wrote, names that event's recipients
+// and its id, and reads known: true. The route is a test route behind the production chain
+// (keyedWrites, nameWriteRecipients) whose write makes two events of the world, one of OPEN's
+// issue and one of HUSH, since the one handler whose write makes an event its caller may not read,
+// a stop, always answers an unknown audience (partialWriteRecipients). The selector stub routes
+// HUSH's event alone to rlsOwner, a person PersonClause passes to rlsMember, a full member, so
+// only whether he may read that event decides whether she is named.
+func TestWriteRecipientsReplayAfterGainedSightNamesTheWholeRecord(t *testing.T) {
+	t.Parallel()
+	world := newActorSightWorld(t)
+	world.hush(t)
+	var open, hushed int64
+	if err := world.database.Pool.QueryRow(t.Context(), `
+		select (select min(id) from events where issue_key = $1), (select min(id) from events where project_key = $2)
+	`, world.issue, rlsHush).Scan(&open, &hushed); err != nil {
+		t.Fatalf("read an event of %s and one of %s: %v", world.issue, rlsHush, err)
+	}
+	world.served.deps.ResolveWriteDestinations = func(_ context.Context, _ *store.Store, ids []int64) ([]model.WriteEventDestinations, error) {
+		selected := make([]model.WriteEventDestinations, 0, len(ids))
+		for _, id := range ids {
+			destinations := model.WriteEventDestinations{Event: model.Event{ID: id}}
+			if id == hushed {
+				destinations.Items = []model.WriteRecipient{{Kind: "person", ID: rlsOwner, State: "inbox"}}
+			}
+			selected = append(selected, destinations)
+		}
+		return selected, nil
+	}
+	const pattern = "/test/{thing}/two-project-writes"
+	mux := http.NewServeMux()
+	mux.HandleFunc(http.MethodPost+" "+pattern, routeContext(viewed(world.served, world.served.keyedWrites(
+		v1Route(world.served, routeDecl{Method: http.MethodPost, Pattern: pattern}, nil),
+		world.served.nameWriteRecipients(func(w http.ResponseWriter, r *http.Request) {
+			events.ObserveCommitted(r.Context(), model.Event{ID: open}, model.Event{ID: hushed})
+			WriteJSON(w, http.StatusCreated, map[string]string{"made": "two events"})
+		}),
+	))))
+	const key = "gained-sight"
+	send := func() (*httptest.ResponseRecorder, model.WriteRecipients) {
+		t.Helper()
+		response := keyedRequest(t, mux, http.MethodPost, "/test/thing/two-project-writes", map[string]string{}, rlsMember, key)
+		if response.Code != http.StatusCreated {
+			t.Fatalf("rlsMember's write: %d %s, want 201", response.Code, response.Body)
+		}
+		audience := decodeBody[writeRecipientFields](t, response).Recipients
+		if audience == nil {
+			t.Fatalf("rlsMember's write named no audience: %s", response.Body)
+		}
+		return response, *audience
+	}
+	names := func(audience model.WriteRecipients) bool {
+		return slices.ContainsFunc(audience.Items, func(item model.WriteRecipient) bool {
+			return item.Kind == "person" && item.ID == rlsOwner
+		})
+	}
+	// rlsMember may not read HUSH's event: his answer keeps OPEN's id alone, leaves out rlsOwner,
+	// whom only HUSH's event reached, and reads unknown.
+	if _, first := send(); !slices.Equal(first.EventIDs, []int64{open}) || names(first) || first.Known {
+		t.Fatalf("rlsMember's answer before he sees %s = %+v, want event ids [%d], %s left out and known false", rlsHush, first, open, rlsOwner)
+	}
+	var kept []byte
+	if err := world.database.Pool.QueryRow(t.Context(), `
+		select response from request_keys where login = $1 and idempotency_key = $2
+	`, rlsMember, key).Scan(&kept); err != nil {
+		t.Fatalf("read the kept answer: %v", err)
+	}
+	var record struct {
+		Recipients model.WriteRecipients `json:"write_recipients"`
+	}
+	if err := json.Unmarshal(kept, &record); err != nil {
+		t.Fatalf("decode the kept answer %s: %v", kept, err)
+	}
+	if !slices.Equal(record.Recipients.EventIDs, []int64{open, hushed}) || !names(record.Recipients) || !record.Recipients.Known {
+		t.Errorf("the kept answer's audience = %+v, want the write's own record: event ids [%d %d], %s named and known true", record.Recipients, open, hushed, rlsOwner)
+	}
+	listOnProject(t, world.database, rlsHush, "person", rlsMember)
+	response, replay := send()
+	if !replayed(response) {
+		t.Fatalf("rlsMember's repeat was run again, want it replayed: %s", response.Body)
+	}
+	if !slices.Equal(replay.EventIDs, []int64{open, hushed}) || !names(replay) || !replay.Known {
+		t.Errorf("rlsMember's replay once he sees %s = %+v, want event ids [%d %d], %s named and known true", rlsHush, replay, open, hushed, rlsOwner)
+	}
+}
+
 func writeRecipientFieldValues(audience model.WriteRecipients, field string) []string {
 	var values []string
 	for _, item := range audience.Items {
@@ -435,8 +521,8 @@ func TestWriteRecipientSessionSightFailureNamesNoSession(t *testing.T) {
 	if answer.Known || strings.Contains(string(raw), sightSeen) || strings.Contains(string(raw), sightHidden) {
 		t.Fatalf("a failed postcommit sight read disclosed a supplied session or a known smaller audience: %s", raw)
 	}
-	if !slices.Equal(answer.EventIDs, []int64{1}) {
-		t.Fatalf("masking changed the write's event identities: %+v", answer)
+	if answer.EventIDs == nil || len(answer.EventIDs) != 0 {
+		t.Fatalf("a failed postcommit event read left event identities %v, want an empty list: %+v", answer.EventIDs, answer)
 	}
 }
 
@@ -444,8 +530,10 @@ func TestWriteRecipientSessionSightFailureNamesNoSession(t *testing.T) {
 // (rereadMessageReply), so once the viewer loses the thread's private source_project the HTTP
 // replay answers 404 before building an audience. This test proves both: the HTTP replay returns
 // 404 without naming the root author, and replayedWriteRecipients on the real message.answered
-// event under the post-loss full-member viewer still names alice (whom PersonClause passes via
-// its open arm) with known: true, failing on the missing person under the request-pool control.
+// event under the post-loss full-member viewer, who may no longer read that event, keeps no event
+// id and leaves out alice, whom only that event reached, though PersonClause's open arm still
+// passes her, with known: false. The baseline names alice alone and the selector names nobody, so
+// under the request-pool control the replay has no recipient to leave out and fails on known.
 func TestWriteRecipientsDirectThreadRootAuthorReplay(t *testing.T) {
 	t.Parallel()
 	const (
@@ -581,16 +669,16 @@ func TestWriteRecipientsDirectThreadRootAuthorReplay(t *testing.T) {
 	}
 
 	replayed := rig.served.replayedWriteRecipients(postLossCtx, &baseline)
-	if !slices.Equal(baseline.EventIDs, replayed.EventIDs) {
-		t.Fatalf("row %s, recipient %s: want event ids %v, got %v", rowName, rootAuthor, baseline.EventIDs, replayed.EventIDs)
+	if replayed.EventIDs == nil || len(replayed.EventIDs) != 0 {
+		t.Fatalf("row %s, recipient %s: want no event id of %v left once the viewer may not read it, got %v", rowName, rootAuthor, baseline.EventIDs, replayed.EventIDs)
 	}
-	if !replayed.Known {
-		t.Errorf("row %s, recipient %s: replayed known = false, want true: %#v", rowName, rootAuthor, replayed)
+	if replayed.Known {
+		t.Errorf("row %s, recipient %s: replayed known = true, want false once its one event is unreadable: %#v", rowName, rootAuthor, replayed)
 	}
 	named := slices.ContainsFunc(replayed.Items, func(item model.WriteRecipient) bool {
 		return item.Kind == "person" && item.ID == rootAuthor
 	})
-	if !named {
-		t.Errorf("row %s, recipient %s: replayed items omit root author %s, want it named: %#v", rowName, rootAuthor, rootAuthor, replayed)
+	if named {
+		t.Errorf("row %s, recipient %s: replayed items name root author %s, whom only an event the viewer may not read reached, want it left out: %#v", rowName, rootAuthor, rootAuthor, replayed)
 	}
 }

@@ -22,6 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/deliverymask"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/keyordertest"
 )
 
@@ -107,6 +109,28 @@ func answerStopped(t *testing.T, stream *agentstream.Memory, session string, ids
 		t.Fatalf("encode the stop answer: %v", err)
 	}
 	stream.SetInterrupt(session, body)
+}
+
+// stopRecipients is the write_recipients member of a stop's answer whose stopper may read the
+// message.withdrawn events of the messages ids and no other event the stop stored: unknown, since a
+// stop reaches its session with no event (partialWriteRecipients), naming no recipient, since no
+// source names one for a message.withdrawn (outbox.SelectWriteDestinations) and a server with no
+// selector names none (Deps.ResolveWriteDestinations), and naming those events, read as the owner,
+// in id order.
+func (w *sendsWorld) stopRecipients(t *testing.T, ids ...string) string {
+	t.Helper()
+	var events []int64
+	if err := w.database.Pool.QueryRow(context.Background(), `
+		select coalesce(array_agg(id order by id), '{}') from events
+		where type = 'message.withdrawn' and payload->>'message_id' = any($1::text[])
+	`, ids).Scan(&events); err != nil {
+		t.Fatalf("read the message.withdrawn events of %v: %v", ids, err)
+	}
+	encoded, err := json.Marshal(events)
+	if err != nil {
+		t.Fatalf("encode the event ids %v: %v", events, err)
+	}
+	return `{"known":false,"items":[],"event_ids":` + string(encoded) + `}`
 }
 
 // retitle renames project's issue as rlsOwner (retitleIssue).
@@ -884,6 +908,18 @@ func TestADeliveryToAHiddenSessionReadsAsAMissingOne(t *testing.T) {
 		// his answer names only the messages he sees.
 		stream := agentstream.NewMemory()
 		w := newStopWorld(t, stream)
+		// The stops' write answers read their events through the selector production runs. The
+		// row's session S is sendsOutside: tied to rlsMember, its credential's list names rlsHush,
+		// and it has acted in rlsOpen alone, so rlsMember, who does not see rlsHush, still sees it.
+		// No source names a recipient of a message.withdrawn, S included, so this row is a
+		// regression row for the two stops' alike answers and no witness of the rule that leaves
+		// out a recipient only an event its reader may not read reached.
+		w.served.deps.ResolveWriteDestinations = func(ctx context.Context, system *store.Store, ids []int64) ([]model.WriteEventDestinations, error) {
+			return outbox.SelectWriteDestinations(ctx, outbox.Deps{Store: system}, ids)
+		}
+		if !w.agentsListed(t, rlsMember, sendsOutside) {
+			t.Fatalf("rlsMember's agents list leaves out %s while %s is private: the row proves nothing", sendsOutside, rlsHush)
+		}
 		open := w.messageTo(t, rlsOwner, rlsOpen, "session:"+stopSeen)
 		direct := decodeBody[model.Message](t, w.asOK(t, rlsOwner, http.MethodPost, "/api/v1/agents/"+stopSeen+"/messages",
 			map[string]any{"body": "A note for the open agent alone.", "delivery": "btw"}, http.StatusCreated)).ID
@@ -906,8 +942,11 @@ func TestADeliveryToAHiddenSessionReadsAsAMissingOne(t *testing.T) {
 		// The stop whose session withdraws the hidden message answers as the one whose session
 		// withdraws an id no message holds.
 		sameReads(t, "the stop that withdraws the message", hushed, missing, []string{withdraw(hushed)}, []string{withdraw(missing)}, asIDOf)
-		if got, want := withdraw(open, hushed, direct, missing), fmt.Sprintf(`200 {"turn_id":%q,"outcome":"stopped","withdrawn":[%q,%q]}`, turn, open, direct); got != want {
-			t.Errorf("rlsMember's stop answers\n  %s\nwant the two messages he sees withdrawn\n  %s", got, want)
+		// The stop of all four answers the two messages he sees, and its write_recipients names their
+		// withdrawals alone.
+		got := withdraw(open, hushed, direct, missing)
+		if want := fmt.Sprintf(`200 {"turn_id":%q,"outcome":"stopped","withdrawn":[%q,%q],"write_recipients":%s}`, turn, open, direct, w.stopRecipients(t, open, direct)); got != want {
+			t.Errorf("rlsMember's stop answers\n  %s\nwant the two messages he sees withdrawn, and their withdrawals alone named\n  %s", got, want)
 		}
 		// The rows as they are stored, read as the owner: a withdrawal on the latest attempt to the
 		// session of each message the session withdrew, the hidden one included, and one quiet
@@ -1000,8 +1039,8 @@ func TestADeliveryToAHiddenSessionReadsAsAMissingOne(t *testing.T) {
 		answerStopped(t, stream, stopSeen, open, hushed)
 		stopped := tokens.serve(t, caller.presenting(t, http.MethodPost, "/api/v1/agents/"+stopSeen+"/interrupts", token, map[string]string{"turn_id": turn}))
 		if got, want := fmt.Sprintf("%d %s", stopped.Code, strings.TrimSpace(stopped.Body.String())),
-			fmt.Sprintf(`200 {"turn_id":%q,"outcome":"stopped","withdrawn":[%q]}`, turn, open); got != want {
-			t.Fatalf("rlsMember's stop through his broker-issued token answers\n  %s\nwant the message he sees withdrawn\n  %s", got, want)
+			fmt.Sprintf(`200 {"turn_id":%q,"outcome":"stopped","withdrawn":[%q],"write_recipients":%s}`, turn, open, w.stopRecipients(t, open)); got != want {
+			t.Fatalf("rlsMember's stop through his broker-issued token answers\n  %s\nwant the message he sees withdrawn, and its withdrawal alone named\n  %s", got, want)
 		}
 		tokens.awaitWork(t)
 		var withdrawn bool
@@ -1037,7 +1076,8 @@ func TestADeliveryToAHiddenSessionReadsAsAMissingOne(t *testing.T) {
 		hidden := w.messageTo(t, rlsOwner, rlsOpen, "session:"+stopHidden)
 		missing := w.messageTo(t, rlsOwner, rlsOpen, "session:"+stopUnknown)
 		answerStopped(t, stream, stopHidden, hidden)
-		if answer, want := w.stopAnswer(t, rlsOwner, "/api/v1", stopHidden, "turn"), `200 {"turn_id":"turn","outcome":"stopped","withdrawn":["`+hidden+`"]}`; answer != want {
+		answer := w.stopAnswer(t, rlsOwner, "/api/v1", stopHidden, "turn")
+		if want := `200 {"turn_id":"turn","outcome":"stopped","withdrawn":["` + hidden + `"],"write_recipients":` + w.stopRecipients(t, hidden) + `}`; answer != want {
 			t.Fatalf("rlsOwner's stop of %s answers %s, want %s: the row proves nothing", stopHidden, answer, want)
 		}
 		if read := w.messageDeliveriesRead(t, rlsOwner, hidden); len(read) != 1 || read[0].WithdrawnAt == nil {

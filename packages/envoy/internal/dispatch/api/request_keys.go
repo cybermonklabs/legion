@@ -2006,9 +2006,10 @@ func replayKeptOrRecovered[T recoveryPoint](
 // every header the first answer did (a Location as much as a Content-Type); they reach the client
 // with the answer.
 //
-// The key keeps the handler's unreduced bytes. WriteJSON uses sight to encode a separate answer
-// only when the reader's sight changes it (writeReduced). The first encoding enters a bounded
-// retention writer; the second is held within that bound or written straight to the client.
+// The key keeps the handler's unreduced bytes. WriteJSON and a write answer's audience
+// (writeRecipientWriter.writeKept) use sight to encode a separate answer only when the reader's
+// sight changes it (writeReduced). The first encoding enters a bounded retention writer; the
+// second is held within that bound or written straight to the client.
 // A replay reduces the stored answer for its own reader (maskStoredAnswer).
 //
 // It has no Flush, Hijack or Unwrap: a handler cannot force a held answer out before its key is

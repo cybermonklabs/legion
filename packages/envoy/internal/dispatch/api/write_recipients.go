@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -186,12 +188,16 @@ func (w *writeRecipientWriter) writeJSON(status int, body any) {
 		}
 		return
 	}
-	recipients := w.server.writeRecipients(w.request.Context(), ids)
+	// The key keeps the write's own record, and its reader is answered that record masked
+	// (writeKept), so a replay reads the audience again from every event the write made.
+	record, reached := w.server.writeRecipients(w.request.Context(), ids)
 	if !w.capture.complete {
-		recipients.Known = false
+		record.Known = false
 	}
+	shown, masked := w.server.shownWriteRecipients(w.request.Context(), record, reached)
 	if object {
-		WriteJSON(w.ResponseWriter, status, recipientJSON{body: encoded, source: body, recipients: recipients})
+		w.writeKept(status, recipientJSON{body: encoded, source: body, recipients: record},
+			recipientJSON{body: encoded, source: body, recipients: shown}, masked)
 		return
 	}
 	w.Header().Add("Vary", "Prefer")
@@ -204,7 +210,35 @@ func (w *writeRecipientWriter) writeJSON(status int, body any) {
 	if status == http.StatusNoContent {
 		status = http.StatusOK
 	}
-	WriteJSON(w.ResponseWriter, status, writeValueResponse{Value: body, writeRecipientFields: writeRecipientFields{Recipients: recipients}})
+	w.writeKept(status, writeValueResponse{Value: body, writeRecipientFields: writeRecipientFields{Recipients: record}},
+		writeValueResponse{Value: body, writeRecipientFields: writeRecipientFields{Recipients: shown}}, masked)
+}
+
+// writeKept writes shown, the answer its reader may read. Where masked says the mask changed the
+// audience and the key keeps the answer (keyedAnswer), the key keeps kept, the same answer with the
+// write's own record (writeRecipients), and its reader is sent shown (keyedAnswer.writeReduced), so
+// a replay reads that audience again from every event the write made and masks it for its own
+// reader (replayedWriteRecipients). Any other answer is written, and kept, as WriteJSON writes it.
+func (w *writeRecipientWriter) writeKept(status int, kept, shown any, masked bool) {
+	keyed := keyedAnswerOf(w.ResponseWriter)
+	if !masked || keyed == nil {
+		WriteJSON(w.ResponseWriter, status, shown)
+		return
+	}
+	delivered := shown
+	if sight := keyed.keyedSight(); sight != nil {
+		reduced, _, err := sight.mask(shown)
+		if err != nil {
+			w.server.writeHandlerError(w.ResponseWriter, w.request, fmt.Errorf("read which sessions the answer's reader sees: %w", err))
+			return
+		}
+		delivered = reduced
+	}
+	w.ResponseWriter.Header().Set("Content-Type", "application/json")
+	w.ResponseWriter.WriteHeader(status)
+	if err := keyed.writeReduced(kept, delivered); err != nil {
+		slog.Warn("dispatch: write reduced json failed", "error", err)
+	}
 }
 
 type recipientJSON struct {
@@ -238,28 +272,53 @@ func (answer recipientJSON) MarshalJSON() ([]byte, error) {
 	return slices.Concat(answer.body[:len(answer.body)-1], []byte(key), encoded, []byte("}")), nil
 }
 
-func (s *server) writeRecipients(ctx context.Context, ids []int64) *model.WriteRecipients {
+// writeOrigins is, for each item of a write's audience by its key (writeRecipientKey), the ids of
+// the events that reached it, gathered as each event's recipients are added and merged as the
+// items are: the mask leaves out an item that only events its reader may not read reached
+// (maskWriteAudience). It is read for each request and never kept, since every replay reads the
+// audience again from the kept event ids (replayedWriteRecipients).
+type writeOrigins map[string][]int64
+
+// writeRecipientKey is the key that names item once in an audience: its kind and its id.
+func writeRecipientKey(item model.WriteRecipient) string { return item.Kind + ":" + item.ID }
+
+// reachedBy is events with event added, once.
+func reachedBy(events []int64, event int64) []int64 {
+	if slices.Contains(events, event) {
+		return events
+	}
+	return append(events, event)
+}
+
+// writeRecipients is the record of the write that made the events ids: every recipient each event
+// reaches by routing as it stands now, unmasked, known false only where that routing could not be
+// read whole, and ids whole, with the events that reached each item (writeOrigins). The key keeps
+// it (writeKept), and every exit masks it for its own reader (maskedWriteRecipients,
+// shownWriteRecipients).
+func (s *server) writeRecipients(ctx context.Context, ids []int64) (*model.WriteRecipients, writeOrigins) {
 	answer := &model.WriteRecipients{Known: true, Items: []model.WriteRecipient{}, EventIDs: ids}
 	if answer.EventIDs == nil {
 		answer.EventIDs = []int64{}
 	}
+	reached := writeOrigins{}
 	if len(ids) == 0 {
-		return answer
+		return answer, reached
 	}
 	if s.deps.ResolveWriteDestinations == nil {
 		answer.Known = false
-		return answer
+		return answer, reached
 	}
 	selected, err := s.deps.ResolveWriteDestinations(ctx, s.deps.System, ids)
 	answer.Known = err == nil
 	seen := map[string]int{}
-	add := func(item model.WriteRecipient) {
+	addFrom := func(event int64, item model.WriteRecipient) {
 		for _, attempt := range item.Attempts {
 			if item.Kind == "role" && attempt.SessionID == nil && !attempt.Kept {
 				answer.Known = false
 			}
 		}
-		key := item.Kind + ":" + item.ID
+		key := writeRecipientKey(item)
+		reached[key] = reachedBy(reached[key], event)
 		if index, exists := seen[key]; exists {
 			answer.Items[index].Attempts = mergeWriteRecipientAttempts(answer.Items[index].Attempts, item.Attempts)
 			return
@@ -268,6 +327,7 @@ func (s *server) writeRecipients(ctx context.Context, ids []int64) *model.WriteR
 		answer.Items = append(answer.Items, item)
 	}
 	for _, event := range selected {
+		add := func(item model.WriteRecipient) { addFrom(event.Event.ID, item) }
 		for _, item := range event.Items {
 			add(item)
 		}
@@ -322,22 +382,76 @@ func (s *server) writeRecipients(ctx context.Context, ids []int64) *model.WriteR
 			if role.State == "attempted" && (item.State == "routed" || item.State == "subscribed") {
 				role.State = item.State
 			}
+			roleKey := writeRecipientKey(*role)
+			for _, event := range reached[writeRecipientKey(item)] {
+				reached[roleKey] = reachedBy(reached[roleKey], event)
+			}
 		}
 	}
 	answer.Items = slices.DeleteFunc(answer.Items, func(item model.WriteRecipient) bool {
 		_, held := holders[item.ID]
 		return item.Kind == "session" && held
 	})
-	s.maskWriteRecipients(ctx, answer)
+	return answer, reached
+}
+
+// maskedWriteRecipients is the record of the write that made the events ids (writeRecipients),
+// masked for the viewer ctx carries: the audience a replay answers (replayedWriteRecipients,
+// recoveredPostRecipients).
+func (s *server) maskedWriteRecipients(ctx context.Context, ids []int64) *model.WriteRecipients {
+	answer, reached := s.writeRecipients(ctx, ids)
+	s.maskWriteAudience(ctx, answer, reached)
 	return answer
 }
 
-// maskWriteRecipients uses the same reader as delivered posts for every session-bearing field.
-// Unlike a post's echo of a mention target, an audience must never name a hidden session.
-// Removing a recipient or holder makes the audience incomplete, not a known smaller audience.
+// shownWriteRecipients is record, a fresh write's own record (writeRecipients), as the viewer ctx
+// carries may read it (maskWriteAudience), on a copy, and whether the mask changed it. record stays
+// whole for the key to keep (writeKept).
+func (s *server) shownWriteRecipients(ctx context.Context, record *model.WriteRecipients, reached writeOrigins) (*model.WriteRecipients, bool) {
+	if viewer, viewed := store.ViewerFrom(ctx); !viewed || viewer.SeesEveryProject() {
+		return record, false
+	}
+	shown := *record
+	shown.Items = slices.Clone(record.Items)
+	for index := range shown.Items {
+		shown.Items[index].Attempts = slices.Clone(shown.Items[index].Attempts)
+	}
+	s.maskWriteAudience(ctx, &shown, reached)
+	return &shown, !reflect.DeepEqual(*record, shown)
+}
+
+// maskWriteRecipients is maskWriteAudience for an audience whose events' reach this request did not
+// read: a replay's hydrated answer, which the exit that read it again has masked already
+// (writeRefreshed), so its items are judged by the recipient rule alone.
 func (s *server) maskWriteRecipients(ctx context.Context, answer *model.WriteRecipients) {
+	s.maskWriteAudience(ctx, answer, nil)
+}
+
+// maskWriteAudience masks answer for the viewer ctx carries. EventIDs keeps only the events the
+// viewer may read (readableWriteEvents), and an item that only events the viewer may not read
+// reached, by reached (writeOrigins), is left out, since an event's audience is part of the event.
+// Every session-bearing field uses the same reader as delivered posts: unlike a post's echo of a
+// mention target, an audience must never name a hidden session. Removing a recipient or holder
+// makes the audience incomplete, not a known smaller audience; removing an event id alone does not.
+func (s *server) maskWriteAudience(ctx context.Context, answer *model.WriteRecipients, reached writeOrigins) {
 	viewer, viewed := store.ViewerFrom(ctx)
-	if !viewed || viewer.SeesEveryProject() || len(answer.Items) == 0 {
+	if !viewed || viewer.SeesEveryProject() {
+		return
+	}
+	readable := s.readableWriteEvents(ctx, answer)
+	if reached != nil {
+		answer.Items = slices.DeleteFunc(answer.Items, func(item model.WriteRecipient) bool {
+			if slices.ContainsFunc(reached[writeRecipientKey(item)], func(event int64) bool {
+				_, found := slices.BinarySearch(readable, event)
+				return found
+			}) {
+				return false
+			}
+			answer.Known = false
+			return true
+		})
+	}
+	if len(answer.Items) == 0 {
 		return
 	}
 	var sessions, people, roles []string
@@ -435,6 +549,41 @@ func (s *server) maskWriteRecipients(ctx context.Context, answer *model.WriteRec
 	answer.Items = items
 }
 
+// readableWriteEvents keeps in answer.EventIDs, in their order, the ids of the events the viewer
+// ctx carries may read, by row security on events on the request store, and returns those ids in
+// id order. A read that fails keeps no id, returns none and makes the audience unknown, as a failed
+// sight read hides every session. It never writes into the array answer.EventIDs holds, which a
+// fresh answer shares with the record the key keeps (shownWriteRecipients).
+func (s *server) readableWriteEvents(ctx context.Context, answer *model.WriteRecipients) []int64 {
+	if len(answer.EventIDs) == 0 {
+		return nil
+	}
+	rows, err := s.deps.Store.Pool.Query(ctx, writeRecipientEventsQuery, answer.EventIDs)
+	var readable []int64
+	if err == nil {
+		readable, err = pgx.CollectRows(rows, pgx.RowTo[int64])
+	}
+	if err != nil {
+		slog.Warn("dispatch: a write answer could not read which of its events its writer may read", "error", err)
+		answer.EventIDs, answer.Known = []int64{}, false
+		return nil
+	}
+	// The capture lists each id once (writeEventCapture.observe), so as many rows as ids is every id.
+	if len(readable) < len(answer.EventIDs) {
+		kept := make([]int64, 0, len(readable))
+		for _, id := range answer.EventIDs {
+			if _, found := slices.BinarySearch(readable, id); found {
+				kept = append(kept, id)
+			}
+		}
+		answer.EventIDs = kept
+	}
+	return readable
+}
+
+// writeRecipientEventsQuery is the ids of $1 whose events the viewer may read, in id order.
+const writeRecipientEventsQuery = `select id from events where id = any($1::bigint[]) order by id`
+
 // These are the existing person and role rules. The role function reads its holders as owner,
 // so row security cannot turn a hidden holder into an apparently unheld, visible role.
 // PersonClause uses listed for project access, so keep the person alias distinct.
@@ -444,7 +593,7 @@ var writeRecipientPartiesQuery = `select 'person', recipient_person.id from unne
 	select 'role', listed.id from unnest($2::text[]) as listed(id)
 	where public.dispatch_role_visible(listed.id)`
 
-// Recorded sources are read whole on the system store, as routing is. maskWriteRecipients then
+// Recorded sources are read whole on the system store, as routing is. maskWriteAudience then
 // judges every returned session, role and person on the request store before the answer is sent.
 func (s *server) addRecordedWriteRecipients(ctx context.Context, event model.Event, add func(model.WriteRecipient)) error {
 	payload, _ := event.Payload.(map[string]any)
@@ -609,13 +758,16 @@ func (s *server) refreshWriteRecipients(ctx context.Context, body []byte) []byte
 
 // replayedWriteRecipients is the audience a replay of an answer answers, where that answer stored
 // the audience stored: read again from the event ids stored names against the routing as it stands
-// now (writeRecipients), and unknown where stored called it unknown, since those ids need not name
-// every event the write reaches its audience through (partialWriteRecipients). Every replay that
-// reads a stored audience again reads it here: a kept answer's (refreshWriteRecipients) and a
-// recovered create's (writeRefreshed). A replay that runs the write again seeds its capture with
-// the stored audience instead, since it can observe more events (nameWriteRecipients).
+// now, and masked for the replay's own viewer (maskedWriteRecipients), and unknown where stored
+// called it unknown, since those ids need not name every event the write reaches its audience
+// through (partialWriteRecipients). A kept answer stores the write's own record, its ids whole and
+// its known unmasked (writeKept), so a viewer who has come to see more since reads more. Every
+// replay that reads a stored audience again reads it here: a kept answer's
+// (refreshWriteRecipients) and a recovered create's (writeRefreshed). A replay that runs the write
+// again seeds its capture with the stored audience instead, since it can observe more events
+// (nameWriteRecipients).
 func (s *server) replayedWriteRecipients(ctx context.Context, stored *model.WriteRecipients) *model.WriteRecipients {
-	recipients := s.writeRecipients(ctx, stored.EventIDs)
+	recipients := s.maskedWriteRecipients(ctx, stored.EventIDs)
 	if !stored.Known {
 		recipients.Known = false
 	}
@@ -664,7 +816,7 @@ func (s *server) recoveredPostRecipients(ctx context.Context, fresh any, current
 	if err != nil {
 		return &model.WriteRecipients{Known: false, Items: []model.WriteRecipient{}, EventIDs: []int64{}}
 	}
-	return s.writeRecipients(ctx, []int64{eventID})
+	return s.maskedWriteRecipients(ctx, []int64{eventID})
 }
 
 // The lookup applies the existing event rule and returns a key alone; the event is read again
@@ -675,7 +827,7 @@ const recoveredPostEventQuery = `
 	where e.issue_key is not distinct from $2 and e.artifact_id is not distinct from $3::uuid
 	  and e.type = $4`
 
-// The system store retains the complete Inbox and direct-thread audience; maskWriteRecipients
+// The system store retains the complete Inbox and direct-thread audience; maskWriteAudience
 // applies the viewer's person rule on the request store after these people have been collected.
 func (s *server) addHumanWriteRecipients(ctx context.Context, event model.Event, payload map[string]any, add func(model.WriteRecipient)) error {
 	id, _ := payload["id"].(string)

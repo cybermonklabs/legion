@@ -849,9 +849,12 @@ func TestWriteRecipientsKeepAnExpiredListenerListUnread(t *testing.T) {
 	}
 }
 
-// Each source supplies its recipient without a route or listener subscription. The session rows
-// lose their recipient when the viewer loses RECIP. The person rows keep alice: the viewer is a
-// full member, so PersonClause's open arm passes her even without a shared project.
+// Each source supplies its recipient without a route or listener subscription. Once the viewer
+// loses RECIP, it may read no event of the write, so every row's replay keeps no event id, leaves
+// its recipient out and reads unknown: the session rows' recipient, which the session rule hides
+// too, and the person rows' alice, whom PersonClause's open arm still passes, since only those
+// events reached her. The baseline names the recorded recipient alone, so under the request-pool
+// control the replay has no recipient to leave out and fails on known.
 func TestWriteRecipientsReplayReadsCompleteRecordedSources(t *testing.T) {
 	t.Parallel()
 	const viewer = "recorded-viewer@example.com"
@@ -1027,8 +1030,9 @@ func TestWriteRecipientsReplayReadsCompleteRecordedSources(t *testing.T) {
 			if hidden.Code != http.StatusNotFound {
 				t.Fatalf("row %s, recipient %s: want the viewer's private issue hidden after removal, got %d %s", row.name, row.recipient, hidden.Code, hidden.Body)
 			}
-			wantVisible := row.kind == "person"
-			recipientSeen(wantVisible)
+			// The mask's recipient rule still passes alice to the full-member viewer and no longer passes
+			// the session; the events decide the answer below.
+			recipientSeen(row.kind == "person")
 			replayResponse := submit()
 			replay := readAudience(replayResponse)
 			if replayResponse.Code != firstResponse.Code || replayResponse.Header().Get(contracts.IdempotencyReplayedHeader) != "?1" {
@@ -1037,14 +1041,14 @@ func TestWriteRecipientsReplayReadsCompleteRecordedSources(t *testing.T) {
 			if !bytes.Equal(withoutAudience(firstResponse.Body.Bytes()), withoutAudience(replayResponse.Body.Bytes())) {
 				t.Fatalf("row %s, recipient %s: want every kept byte outside write_recipients unchanged:\nfirst %s\nreplay %s", row.name, row.recipient, firstResponse.Body, replayResponse.Body)
 			}
-			if !slices.Equal(first.EventIDs, replay.EventIDs) {
-				t.Fatalf("row %s, recipient %s: want the same recorded event ids, got %v then %v", row.name, row.recipient, first.EventIDs, replay.EventIDs)
+			if replay.EventIDs == nil || len(replay.EventIDs) != 0 {
+				t.Fatalf("row %s, recipient %s: want no recorded event id of %v left once the viewer may read none, got %v", row.name, row.recipient, first.EventIDs, replay.EventIDs)
 			}
-			if replay.Known != wantVisible {
-				t.Errorf("row %s, recipient %s: replay known = %v, want %v after project loss: %#v", row.name, row.recipient, replay.Known, wantVisible, replay)
+			if replay.Known {
+				t.Errorf("row %s, recipient %s: replay known = true, want false once every event of the write is unreadable: %#v", row.name, row.recipient, replay)
 			}
-			if namesRecipient(replay.Items) != wantVisible {
-				t.Errorf("row %s, recipient %s: replay names it = %v, want %v in every item, attempt and holder: %#v", row.name, row.recipient, namesRecipient(replay.Items), wantVisible, replay)
+			if namesRecipient(replay.Items) {
+				t.Errorf("row %s, recipient %s: replay names it, want it in no item, attempt or holder once every event that reached it is unreadable: %#v", row.name, row.recipient, replay)
 			}
 			var kept []byte
 			if err := f.db.Pool.QueryRow(ctx, `select response from request_keys where login = $1 and idempotency_key = $2`, viewer, key).Scan(&kept); err != nil {
