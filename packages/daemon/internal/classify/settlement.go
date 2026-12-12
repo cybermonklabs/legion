@@ -1,6 +1,7 @@
 package classify
 
 import (
+	"slices"
 	"sort"
 	"time"
 
@@ -55,6 +56,14 @@ type SettlementCandidate struct {
 	Snapshot   string              `json:"snapshot"`
 	Failing    []string            `json:"failing"`
 	Cancelled  []string            `json:"cancelled"`
+	// Concluded is, for a check whose run in CheckRuns GitHub concluded skipped, the newest run of
+	// that name the listener's record holds that concluded otherwise, with an id below the skipped
+	// run's (the settlement's concluded_runs): its conclusion read from the group the listener put
+	// it in, and GitHub's word for it. A skipped run ran nothing on the head, so that run is what
+	// the check came to in the failing and cancelled lists the roles read (EffectiveOutcome). It
+	// is no run of the fence: the fence keeps the skipped run, its name's highest id, and nothing
+	// the merge gate reads changes. A listener of an earlier release sends none.
+	Concluded []record.AttemptRun `json:"concluded,omitempty"`
 	// Statuses are the commit statuses the settlement names for Head, in context order, each with
 	// GitHub's created_at and with no stamp (record.CommitStatus): the whole list the head's CI
 	// record holds, which can be fewer than GitHub holds (record.PullRequest.Statuses says why).
@@ -157,6 +166,16 @@ func statusNews(pr record.PullRequest, in SettlementCandidate) bool {
 // omits: a check the stored settlement names failing or cancelled that the new one does not report
 // at all stays as it was.
 //
+// A check the new settlement reports only by a run GitHub concluded skipped (ranNothing) is not
+// reported by that run: the run ran nothing on the head, so it says nothing of what the check came
+// to. With graph-only CI a pull_request run skips a job that a dispatched run of the same head
+// runs, and the skipped run can have the higher id; the listener then keeps the skipped run as the
+// name's latest run and reports the dispatched run's failure no more. What the check came to is
+// then the newest run of it that concluded otherwise: the one the settlement names in Concluded
+// where the listener's record kept it (failed or cancelled as its group says, and neither where it
+// passed or was neutral), and otherwise what the stored lists say, which an earlier settlement of
+// the head gave. A check the settlements never named failing or cancelled stays neither.
+//
 // Each name the fence holds a run for is decided by that run's own conclusion (concludedBy, which
 // ApplySettlement layers over this), and this stays apart from it. The two
 // answer different questions and only one of them could be folded into the other: a settlement
@@ -166,8 +185,28 @@ func statusNews(pr record.PullRequest, in SettlementCandidate) bool {
 // the recorded contract fixtures replay by name (contracts/fixtures/classification).
 func EffectiveOutcome(pr record.PullRequest, in SettlementCandidate) CiOutcome {
 	reported := make(map[string]struct{}, len(in.CheckRuns)+len(in.Failing)+len(in.Cancelled))
+	ranNothingAt := make(map[string]int64)
 	for _, run := range in.CheckRuns {
+		if ranNothing(run) {
+			ranNothingAt[run.Name] = run.ID
+			continue
+		}
 		reported[run.Name] = struct{}{}
+	}
+	failing, cancelled := slices.Clip(in.Failing), slices.Clip(in.Cancelled)
+	for _, run := range in.Concluded {
+		// A concluded run stands in only for a skipped run of its name above it, which is the one
+		// case the listener sends it for.
+		if skippedAt, skipped := ranNothingAt[run.Name]; !skipped || run.ID >= skippedAt {
+			continue
+		}
+		reported[run.Name] = struct{}{}
+		switch run.Conclusion {
+		case record.RunFailed:
+			failing = append(failing, run.Name)
+		case record.RunCancelled:
+			cancelled = append(cancelled, run.Name)
+		}
 	}
 	for _, names := range [][]string{in.Failing, in.Cancelled} {
 		for _, name := range names {
@@ -183,7 +222,22 @@ func EffectiveOutcome(pr record.PullRequest, in SettlementCandidate) CiOutcome {
 		}
 		return names
 	}
-	return CiOutcome{Failing: kept(in.Failing, pr.Failing), Cancelled: kept(in.Cancelled, pr.Cancelled)}
+	return CiOutcome{Failing: kept(failing, pr.Failing), Cancelled: kept(cancelled, pr.Cancelled)}
+}
+
+// skippedWord is the word GitHub gives a check run it concluded skipped
+// (record.AttemptRun.GitHubConclusion).
+const skippedWord = "skipped"
+
+// ranNothing reports whether run says nothing of what its check came to, for the failing and
+// cancelled lists the roles read (EffectiveOutcome, concludedBy): GitHub concluded it skipped, by
+// its word, so it ran nothing on the head, and no list of the settlement that reported it named it
+// failed or cancelled. A neutral run is a conclusion the job chose and decides as it did before,
+// as Dispatch's reader takes it too, and so does a run whose word the settlement did not carry.
+// Every other reader takes a skipped run as a succeeded one (record.RunConclusion): the fence
+// keeps it as its name's newest run and the merge gate reads it green (GreenContexts).
+func ranNothing(run record.AttemptRun) bool {
+	return run.GitHubConclusion == skippedWord && run.Conclusion != record.RunFailed && run.Conclusion != record.RunCancelled
 }
 
 // stampedRuns is in's check runs with the two facts the listener's report leaves implicit: the
@@ -265,11 +319,16 @@ func mergedStatuses(pr record.PullRequest, in SettlementCandidate, classified Se
 // A name with no run in the fence at all keeps outcome's reading: a settlement can name a check
 // failing and report no run of it (EffectiveOutcome), and there is no conclusion to read for
 // such a name. So does a name whose newest run is a row stored before runs carried a conclusion,
-// which says nothing and so decides nothing (record.AttemptRun).
+// which says nothing and so decides nothing (record.AttemptRun), and so does a name whose newest
+// run GitHub concluded skipped (ranNothing): that run ran nothing on the head, so the failure or
+// the cancellation of an older run of the name that outcome carries stands, and a name outcome
+// names neither stays neither. The fence keeps the skipped run all the same, as the name's
+// highest id, and the merge gate reads it green (GreenContexts); only these lists, which the roles
+// read, keep the older run's verdict.
 func concludedBy(fence []record.AttemptRun, outcome CiOutcome) CiOutcome {
 	decided := make(map[string]record.RunConclusion, len(fence))
 	for _, run := range fence {
-		if run.Conclusion != "" {
+		if run.Conclusion != "" && !ranNothing(run) {
 			decided[run.Name] = run.Conclusion
 		}
 	}

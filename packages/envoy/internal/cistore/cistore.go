@@ -104,6 +104,24 @@ type Check struct {
 	Conclusion  string `json:"conclusion"` // success|failure|... ("" until completed)
 	// ObservedAt orders observations of this run (completion, else start).
 	ObservedAt string `json:"observed_at"`
+	// Concluded is the newest run of this name below CheckRunID that concluded (concludes), kept
+	// while the check's own run has not: with graph-only CI a pull_request workflow run skips a job
+	// that a workflow_dispatch run of the same head runs, and the skipped job's check run can have
+	// the higher id, which alone would hide the dispatched run's failure. It decides no group and
+	// no check_runs entry; the settlement names it in concluded_runs while the check's own run is
+	// skipped (SummaryOf). The zero value is none. A listener of the release before ignores it on
+	// read and drops it at its next write, as an earlier writer drops AppID.
+	Concluded ConcludedRun `json:"concluded,omitzero"`
+}
+
+// ConcludedRun is the run a check keeps below its own (Check.Concluded): its id, GitHub's
+// conclusion word of it, its link and when it concluded. It is a value, so two checks still
+// compare whole (applyCheckRun).
+type ConcludedRun struct {
+	CheckRunID checkRunID `json:"check_run_id"`
+	Conclusion string     `json:"conclusion"`
+	URL        string     `json:"url"`
+	ObservedAt string     `json:"observed_at"`
 }
 
 // UnmarshalJSON reads records written by deployed listeners: their checks
@@ -352,7 +370,10 @@ func Key(owner, repo, number, sha string) string {
 // commit status's context and state alone, as a status's own entry beside the
 // checks', so a new context or a changed state moves the snapshot, a new time,
 // link or description does not, and a record with no status hashes as it did
-// before the record held statuses.
+// before the record held statuses. It includes a check's concluded run
+// (Check.Concluded), its id and conclusion, only where the check keeps one, so a
+// new concluded run moves the snapshot and a record that keeps none hashes as it
+// did before checks kept one.
 func (s State) Hash() string {
 	snapshot := s.snapshot()
 	return hex.EncodeToString(snapshot[:])
@@ -370,6 +391,9 @@ func (s State) snapshot() [sha256.Size]byte {
 	for _, name := range checkNames {
 		check := s.Checks[name]
 		h.Write([]byte("check\x00" + name + "\x00" + strconv.FormatUint(uint64(check.CheckRunID), 10) + "\x00" + check.Status + "\x00" + check.Conclusion + "\x01"))
+		if check.Concluded != (ConcludedRun{}) {
+			h.Write([]byte("concluded\x00" + name + "\x00" + strconv.FormatUint(uint64(check.Concluded.CheckRunID), 10) + "\x00" + check.Concluded.Conclusion + "\x01"))
+		}
 	}
 	suiteIDs := make([]string, 0, len(s.Suites))
 	for id := range s.Suites {
@@ -1219,26 +1243,24 @@ func (s *Store) recordRuns(ctx context.Context, observations []contracts.CIObser
 	}))
 }
 
-// applyCheckRun folds one check run into st and reports whether that changed it. A run older than
-// the one st holds of its name (checkRunIDIsOlder), and an observation of the same run that may
-// not replace the held one (observationMayReplace, which ranks a finished run over a running or
-// queued one), change nothing, and neither does one st already holds. A run keeps its MergeWindow
-// mark only at the same CheckRunID. A change re-arms the head, clears SettledHash and stamps
-// LastEventAt on the store's clock, except when only AppID changed: an earlier writer drops it
-// at each write, and a run's App is no new fact of the head's CI, so restoring it must neither
-// take a claim away nor restart the quiet period.
+// applyCheckRun folds one check run into st and reports whether that changed it. An observation of
+// the same run that may not replace the held one (observationMayReplace, which ranks a finished run
+// over a running or queued one) changes nothing, and neither does one st already holds. A run older
+// than the one st holds of its name (checkRunIDIsOlder) changes nothing either, unless it concludes
+// (concludes) while the held run does not and may replace the check's concluded run
+// (concludedMayReplace): it is then that concluded run (Check.Concluded). A newer run keeps the
+// held run as its concluded run where the held run concludes, and the held run's concluded run
+// where it does not; a run that concludes keeps none, since it decides its check alone. A run
+// keeps its MergeWindow mark only at the same CheckRunID. A change re-arms the head, clears
+// SettledHash and stamps LastEventAt on the store's clock, except when only AppID changed: an
+// earlier writer drops it at each write, and a run's App is no new fact of the head's CI, so
+// restoring it must neither take a claim away nor restart the quiet period.
 func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) bool {
 	if st.Checks == nil {
 		st.Checks = map[string]Check{}
 	}
 	key := observation.CheckName
 	current, held := st.Checks[key]
-	if held {
-		if checkRunIDIsOlder(observation.CheckRunID, uint64(current.CheckRunID)) ||
-			(observation.CheckRunID == uint64(current.CheckRunID) && !observationMayReplace(observation.ObservedAt, current.ObservedAt, observation.Status, current.Status)) {
-			return false
-		}
-	}
 	next := Check{
 		Name:       observation.CheckName,
 		CheckRunID: checkRunID(observation.CheckRunID),
@@ -1249,8 +1271,27 @@ func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) bo
 		ObservedAt: observation.ObservedAt,
 	}
 	if held {
-		if current.CheckRunID == next.CheckRunID {
+		switch {
+		case checkRunIDIsOlder(observation.CheckRunID, uint64(current.CheckRunID)):
+			run := next
+			if !concludes(run) || concludes(current) || !concludedMayReplace(run, current.Concluded) {
+				return false
+			}
+			next = current
+			next.Concluded = run.concludedRun()
+		case observation.CheckRunID == uint64(current.CheckRunID):
+			if !observationMayReplace(observation.ObservedAt, current.ObservedAt, observation.Status, current.Status) {
+				return false
+			}
 			next.MergeWindow = current.MergeWindow
+			next.Concluded = current.Concluded
+		case concludes(current):
+			next.Concluded = current.concludedRun()
+		default:
+			next.Concluded = current.Concluded
+		}
+		if concludes(next) {
+			next.Concluded = ConcludedRun{}
 		}
 		if current == next {
 			return false
@@ -1267,6 +1308,31 @@ func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) bo
 	st.SettledHash = ""
 	st.LastEventAt = s.clock.Now().UnixMilli()
 	return true
+}
+
+// concludes reports whether c is a run that concluded with a word other than skipped: completed,
+// with a conclusion classify reads as an end (a completed run with none is still running), and
+// with a run id. Without an id nothing orders the run below a newer one of its name, and the record
+// writes a concluded run's id even when it is 0, which checkRunID refuses to read back. A neutral
+// run concludes: its job chose that conclusion, where a skipped job ran nothing.
+func concludes(c Check) bool {
+	return c.CheckRunID > 0 && c.Status == "completed" && c.Conclusion != string(cievidence.ConclusionSkipped) && classify(c) != catRunning
+}
+
+// concludedRun is c as the concluded run of a newer run of its name (Check.Concluded).
+func (c Check) concludedRun() ConcludedRun {
+	return ConcludedRun{CheckRunID: c.CheckRunID, Conclusion: c.Conclusion, URL: c.URL, ObservedAt: c.ObservedAt}
+}
+
+// concludedMayReplace reports whether run, which concludes, may replace kept, the concluded run its
+// check keeps: a run with a higher id may, as may the same run observed no earlier, ordered as two
+// finished observations of one run are (observationMayReplace). The zero kept, none, has no id, so
+// any run may replace it.
+func concludedMayReplace(run Check, kept ConcludedRun) bool {
+	if run.CheckRunID != kept.CheckRunID {
+		return run.CheckRunID > kept.CheckRunID
+	}
+	return observationMayReplace(run.ObservedAt, kept.ObservedAt, run.Status, "completed")
 }
 
 // RecordSuite folds a check_suite observation of a webhook into the per-commit state, waiting for
