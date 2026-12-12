@@ -93,11 +93,19 @@ type Anchored struct {
 
 // MarkQuote marks one matching quote and returns what the new mark anchors to. A comment mark
 // made under WithCommentMarks is written on a closed issue's document too; a suggestion's is not.
+// An unreadable starting tree is checked for an omitted body before it is used as anchor text.
 func (s *Service) MarkQuote(ctx context.Context, artifactID string, mark MarkSpec, quote string, occurrence *int) (Anchored, error) {
 	if mark.Kind == MarkComment {
 		ctx = commentMarkOperation(ctx)
 	}
 	err := s.applyLive(ctx, artifactID, mark.By, func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
+		// Distinguish an omitted body from invalid Proof text while the fork's document lock is
+		// held. A readable fork needs no additional availability read.
+		if current.Node() == nil {
+			if err := s.requireMarkableBody(ctx, artifactID); err != nil {
+				return err
+			}
+		}
 		fragment := doc.GetXmlFragment(fragmentName)
 		valid, err := startTree(current, doc)
 		if err != nil {
@@ -124,6 +132,23 @@ func (s *Service) MarkQuote(ctx context.Context, artifactID string, mark MarkSpe
 		return Anchored{}, err
 	}
 	return anchored, nil
+}
+
+// requireMarkableBody applies the readers' absent-body rule (requireDocumentBody) to anchors when
+// no durable update exists. A joined ledger's queued updates count too. The check belongs to
+// anchors, not every fork: uploads can repair unreadable trees, and lifecycle writes skip them.
+func (s *Service) requireMarkableBody(ctx context.Context, artifactID string) error {
+	var head int64
+	var err error
+	if tx, joined := txFromContext(ctx); joined {
+		head, err = transactionHead(ctx, tx, artifactID)
+	} else {
+		head, err = s.readStoredHead(ctx, artifactID)
+	}
+	if err != nil || head != 0 {
+		return err
+	}
+	return s.requireDocumentBody(ctx, artifactID)
 }
 
 // readAnchored reads a persisted mark's covered text, as an anchor stores it (anchorQuote), and
@@ -186,8 +211,13 @@ func markQuoteInTxn(txn *crdt.Transaction, fragment *crdt.YXmlFragment, doc *pmd
 // ErrAnchorMissing, which the browser's margin recovers from (closedIssueCommentAnchor says
 // how). A mark whose append is still in flight - one the room took inside closeMargin, which the
 // gate admits - is found by the same wait as any other, from the store it lands in; the version
-// pinned after it holds it, since this read comes first and the store only grows.
+// pinned after it holds it, since this read comes first and the store only grows. A document whose
+// body was never stored is refused as absent before any room or stored copy of it is read
+// (requireMarkableBody), so no empty room is loaded for it.
 func (s *Service) VerifyMark(ctx context.Context, artifactID string, kind MarkKind, id string) (Anchored, error) {
+	if err := s.requireMarkableBody(ctx, artifactID); err != nil {
+		return Anchored{}, err
+	}
 	if kind == MarkComment {
 		ctx = commentMarkOperation(ctx)
 	}

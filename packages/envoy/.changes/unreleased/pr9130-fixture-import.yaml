@@ -5,8 +5,13 @@ body: |-
   A fixture issue-create hook creates an empty primary scaffold with its mapped UUID and source
   provenance at its first graph node insertion; the existing artifact importer then replaces only
   its pristine version history. The issue retains the caller's attribution and ordinary creation
-  rules. Ordinary issue creation gains no primary metadata overrides, and both fixture hooks
-  remain unavailable without the test-hook switches.
+  rules. A fixture comment-import hook creates issue- or document-owned comments under their
+  preassigned UUIDs with source authors and creation times at the initial node and row write.
+  It checks source body digests before deriving references from the whole map and reports source
+  and stored digests separately. It reuses ordinary comment creation, thread, anchor, event and
+  mention behavior; resolution remains a separate ordinary operation. Anchors refuse an omitted
+  current document body as absent rather than invalid Proof text. Ordinary issue and comment
+  creation accept no fixture provenance overrides. All fixture hooks require both test-hook switches.
 time: 2026-12-12T04:13:43Z
 custom:
     Issue: pr9130

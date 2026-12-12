@@ -140,6 +140,7 @@ type FixtureImport struct {
 // or a message that the import left as the source wrote it: unresolved, where the map names no
 // copy of its target, or protected, where it stands inside an ask block (Block), whose words are
 // the ask's and stay unchanged. Offset is where the reference's id starts in the source's bytes.
+// Version is zero for a fixture item's body, which has no document version.
 type ImportedReference struct {
 	Version int    `json:"version"`
 	Kind    string `json:"kind"`
@@ -602,6 +603,26 @@ func importedIdentities(entries []ImportedIdentity) (map[string]string, error) {
 	return identities, nil
 }
 
+// DeriveFixtureItemBody verifies an item's original source bytes before reading references, then
+// derives its body from the whole preassigned map. Item bodies admit no ask cards, so they have no
+// protected ask wording; documents alone supply those spans through deriveImportedMarkdown.
+func DeriveFixtureItemBody(source, digest string, entries []ImportedIdentity, origins text.Origins) (string, []ImportedReference, error) {
+	if got := sha256Hex([]byte(source)); got != digest {
+		return "", nil, importRefusal("the source body's SHA-256 is %s, not %s", got, digest)
+	}
+	identities, err := importedIdentities(entries)
+	if err != nil {
+		return "", nil, err
+	}
+	body, unresolved, _ := deriveImportedReferences(0, source, identities, origins, nil)
+	return body, unresolved, nil
+}
+
+type importedAskSpan struct {
+	from, to int
+	block    string
+}
+
 // deriveImportedMarkdown is the copy's text of source, version number's verified Markdown: each
 // reference to a comment, an ask or a message the map names (identities, importedIdentities) has
 // its id replaced by the copy's, which is as long, so the text keeps its length. A reference the map
@@ -615,16 +636,19 @@ func deriveImportedMarkdown(number int, source string, identities map[string]str
 	if err != nil {
 		return "", nil, nil, err
 	}
-	type askSpan struct {
-		from, to int
-		block    string
-	}
-	var askSpans []askSpan
+	var askSpans []importedAskSpan
 	for _, block := range listed {
 		if block.Typed != nil && pmdoc.TypeWaitsOnPerson(block.Type) {
-			askSpans = append(askSpans, askSpan{from: block.Typed.From, to: block.Typed.To, block: block.SavedID})
+			askSpans = append(askSpans, importedAskSpan{from: block.Typed.From, to: block.Typed.To, block: block.SavedID})
 		}
 	}
+	derived, unresolved, protected := deriveImportedReferences(number, source, identities, origins, askSpans)
+	return derived, unresolved, protected, nil
+}
+
+// deriveImportedReferences replaces only ids at spans read from the original bytes, never text a
+// previous replacement produced. Documents pass their protected ask spans; items pass none.
+func deriveImportedReferences(number int, source string, identities map[string]string, origins text.Origins, askSpans []importedAskSpan) (string, []ImportedReference, []ImportedReference) {
 	derived := []byte(source)
 	var unresolved, protected []ImportedReference
 	for _, span := range text.ReferenceSpans(source) {
@@ -667,7 +691,7 @@ func deriveImportedMarkdown(number int, source string, identities map[string]str
 		}
 		copy(derived[reference.Offset:reference.Offset+len(ref.ID)], target)
 	}
-	return string(derived), unresolved, protected, nil
+	return string(derived), unresolved, protected
 }
 
 // importedAskBlocks is each ask block of the latest selected text that a settlement of it would

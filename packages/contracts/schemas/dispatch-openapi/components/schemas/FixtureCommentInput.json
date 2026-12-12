@@ -1,0 +1,33 @@
+{
+  "properties": {
+    "artifact": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "comment": {
+      "$ref": "#/components/schemas/FixtureCommentRecord"
+    },
+    "ids": {
+      "items": {
+        "$ref": "#/components/schemas/FixtureImportIdentity"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "issue": {
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "comment",
+    "ids"
+  ],
+  "type": "object"
+}

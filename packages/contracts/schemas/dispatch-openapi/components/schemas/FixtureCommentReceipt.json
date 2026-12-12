@@ -1,0 +1,77 @@
+{
+  "properties": {
+    "allocated": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "allocated_not_created": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "comment": {
+      "$ref": "#/components/schemas/Comment"
+    },
+    "created": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "id": {
+      "type": "string"
+    },
+    "protected": {
+      "items": {
+        "$ref": "#/components/schemas/ImportedReference"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "source_id": {
+      "type": "string"
+    },
+    "source_sha256": {
+      "type": "string"
+    },
+    "stored_sha256": {
+      "type": "string"
+    },
+    "unresolved": {
+      "items": {
+        "$ref": "#/components/schemas/ImportedReference"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "source_id",
+    "id",
+    "comment",
+    "allocated",
+    "created",
+    "allocated_not_created",
+    "source_sha256",
+    "stored_sha256",
+    "unresolved",
+    "protected"
+  ],
+  "type": "object"
+}

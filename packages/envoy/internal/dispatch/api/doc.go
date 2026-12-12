@@ -394,6 +394,31 @@
 // hooks, and where the server holds a file store, since the import keeps every body in its
 // version's row. It returns 400 ARTIFACT_INPUT for a request whose content it refuses.
 //
+// POST /api/v1/comments/_test/import creates one mapped comment on an issue or an unlinked
+// project document. Its strict body names exactly one owner (issue or artifact), comment
+// {source_id, id, author, created_at, source_body, source_sha256}, and the whole preassigned ids
+// map. The chosen id must match that source comment's map entry. Optional reply_to, answers and
+// ask_id name source identities in that map; the server checks the copied thread under the ordinary
+// owner lock. Optional turn and anchor use ordinary creation rules. An anchor names the copied
+// document and selects its quote or an existing mark; a new quote mark takes the chosen comment id.
+// A quote or mark-id anchor on an omitted current body returns 409 DOCUMENT_BODY_ABSENT rather
+// than treating the missing text as an empty or invalid Proof document.
+//
+// The source body is checked against its fixed digest before any reference is parsed or rewritten.
+// The server derives the stored body from those bytes and the whole map, including targets not yet
+// created, preserving and reporting unmapped references. Item bodies admit no ask cards and have
+// no protected ask wording. The shared comment writer applies ordinary line-feed and block rules.
+// The initial node, row, index, references and mark all take the mapped id and source author/time;
+// there is no later identity, creation-time or body patch. An occupied row or graph address, an
+// unorderable historical clock or a dependency mismatch commits nothing.
+//
+// Both test-hook switches and authentication are required before body decoding. The hook returns
+// 201 with the created comment, source/target identities, allocation/create lists, source and stored
+// body digests and unresolved references. It retains ordinary creation events and mention
+// deliveries, as the copier's ordinary comment creation does. It imports creation only: resolution
+// still uses the ordinary resolve operation and its clock. It accepts no historical resolution,
+// edit, deletion or suggestion metadata and adds no new event or delivery policy.
+//
 // GET /api/v1/artifacts/_test/rooms reads the current process.
 //
 // It returns {"rooms": [artifact id, ...]} for the rooms this process holds.

@@ -242,7 +242,13 @@ func (s *server) importArtifactFixture(w http.ResponseWriter, r *http.Request) {
 // the hook, so a member it does not take is a mistake of the caller, refused by name rather than
 // dropped.
 func decodeFixtureImport(r *http.Request, input *fixtureImportInput) error {
-	body, err := readJSONBody(r, input, fixtureImportBodyMax, errFixtureImportTooLarge)
+	return decodeFixtureJSON(r, input, fixtureImportBodyMax, errFixtureImportTooLarge)
+}
+
+// decodeFixtureJSON applies the fixture-only strict member rules at the caller's body bound.
+// The second decode uses a fresh value, retaining the original decode's handling of every type.
+func decodeFixtureJSON[T any](r *http.Request, input *T, limit int64, tooLarge *apiError) error {
+	body, err := readJSONBody(r, input, limit, tooLarge)
 	if err != nil {
 		return err
 	}
@@ -251,7 +257,7 @@ func decodeFixtureImport(r *http.Request, input *fixtureImportInput) error {
 	}
 	strict := json.NewDecoder(bytes.NewReader(body))
 	strict.DisallowUnknownFields()
-	var nested fixtureImportInput
+	var nested T
 	if err := strict.Decode(&nested); err != nil {
 		return errorf(apicode.InvalidJSON, "the hook does not take: %v", err)
 	}

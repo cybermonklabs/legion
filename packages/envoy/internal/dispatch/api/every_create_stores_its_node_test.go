@@ -310,7 +310,8 @@ func settledAskBlocks(t *testing.T, rig *storeWriterRig, blocks []string) map[st
 // of Dispatch's system actor on the child and one on the issue it names; every other route
 // creates none.
 var postCalls = map[string]postCall{
-	"POST /api/v1/issues": {succeeds: true, body: map[string]any{"project": "LOCK", "title": "Every create stores its node", "spec": "A spec.\n"}},
+	"POST /api/v1/comments/_test/import": {succeeds: true, body: fixtureCommentBody("LOCK-1", "A mapped comment for the creation census.")},
+	"POST /api/v1/issues":                {succeeds: true, body: map[string]any{"project": "LOCK", "title": "Every create stores its node", "spec": "A spec.\n"}},
 	"POST /api/v1/issues/_test/create": {succeeds: true, body: fixtureIssueInput{
 		Project: "LOCK", Title: "Mapped primary scaffold for the creation census",
 		Primary: fixtureIssuePrimary{ID: "61971d60-b6bf-4ed4-84db-d4a4b80aab18", CreatedBy: fixtureBob, CreatedAt: importTime(1, 0)},

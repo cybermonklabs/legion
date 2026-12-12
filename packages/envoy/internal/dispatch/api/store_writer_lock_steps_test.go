@@ -111,6 +111,8 @@ func TestEveryApiStoreWriterTakesTheStoreLockOrder(t *testing.T) {
 			ownerLockStep(store.IssueOwner(rig.issue))),
 		rig.commentCreate("createCommentFor on a project document", "/api/v1/artifacts/"+rig.document+"/comments",
 			ownerLockStep(store.ArtifactOwner(rig.document))),
+		rig.fixtureCommentCreate(issueOwner(rig.issue)),
+		rig.fixtureCommentCreate(documentOwner(rig.document)),
 		rig.mentionReply(), rig.commentDeliverySettle(), rig.messageDeliverySettle(),
 		rig.goingRecord(), rig.goingFrame(), rig.goingFrameOfARunWithNoNode(), rig.goingRunGone(),
 		rig.issuePatchForRun(), rig.askEditForRun(), rig.commentEditForRun(),
@@ -322,6 +324,29 @@ func (r *storeWriterRig) commentCreate(name, route string, owner storeStep) stor
 			}
 		},
 	}
+}
+
+// fixtureCommentCreate drives the same steps through the strict mapped boundary, using its
+// historical author rather than the authenticating person for the authorship-node hold.
+func (r *storeWriterRig) fixtureCommentCreate(target owner) storeWriter {
+	ownerStep := ownerLockStep(store.IssueOwner(deref(target.IssueKey)))
+	if target.ArtifactID != nil {
+		ownerStep = ownerLockStep(store.ArtifactOwner(*target.ArtifactID))
+	}
+	writer := r.commentCreate("fixture comment on "+deref(target.IssueKey)+deref(target.ArtifactID), "/api/v1/comments/_test/import", ownerStep)
+	writer.ready = func(t *testing.T, _ context.Context) storeWriterRun {
+		input := fixtureCommentBody(deref(target.IssueKey), "A mapped remark the lock steps hold.")
+		input.Issue, input.Artifact = target.IssueKey, target.ArtifactID
+		author := model.Actor{Kind: "user", ID: r.fresh("fixture-author")}
+		input.Comment.Author = author
+		return storeWriterRun{
+			made: graphstore.PersonNode(author.ID, author, input.Comment.CreatedAt, graphstore.NoEvent),
+			write: func() error {
+				return statusOrError(dispatchRequest(t, r.call, http.MethodPost, "/api/v1/comments/_test/import", input, "alice"), http.StatusCreated)
+			},
+		}
+	}
+	return writer
 }
 
 // mentionReply is a session's reply to a mention, through its route. It takes its owner's lock

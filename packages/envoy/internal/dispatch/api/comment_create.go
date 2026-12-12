@@ -870,7 +870,7 @@ func (s *server) createCommentFor(w http.ResponseWriter, r *http.Request, owner 
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.writeComment(w, r, owner, input)
+	s.writeComment(w, r, owner, input, nil)
 }
 
 // writeComment writes the comment input asks on owner, once the route has read its body, and
@@ -878,7 +878,9 @@ func (s *server) createCommentFor(w http.ResponseWriter, r *http.Request, owner 
 // /api/v1/issues/{key}/comments and /api/v1/artifacts/{id}/comments (createCommentFor) and POST
 // /api/v2/issues/{key}/comments and /api/v2/artifacts/{id}/comments (createIssueCommentV2,
 // createArtifactCommentV2).
-func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owner, input commentInput) {
+// Only the authenticated fixture hook supplies fixture; ordinary routes cannot set identities,
+// source authors or historical creation clocks.
+func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owner, input commentInput, fixture *fixtureCommentWrite) {
 	// A comment's body and its suggestion are markdown a reader is shown, so both reach the store
 	// the way text written into a document reaches it (pmdoc.LineFeeds): the row, the event, the
 	// mention delivery and the tree the display read makes of the body all see one line ending.
@@ -886,9 +888,15 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	if input.Suggestion != nil {
 		input.Suggestion.ReplaceWith = pmdoc.LineFeeds(input.Suggestion.ReplaceWith)
 	}
-	actor, ok := s.requireActor(w, r, input.Actor)
-	if !ok {
-		return
+	var actor model.Actor
+	if fixture == nil {
+		var ok bool
+		actor, ok = s.requireActor(w, r, input.Actor)
+		if !ok {
+			return
+		}
+	} else {
+		actor = fixture.Author
 	}
 	// The visibility the request asks for is decided by the credential that proved the caller, as
 	// the reasoning write decides it (writeReasoningNodes), and never by the session a bearer's
@@ -974,6 +982,12 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 		})
 	}
 	defer tx.Rollback(r.Context())
+	if fixture != nil {
+		if err := fixture.validate(r.Context(), tx); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
 	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
 	// The owner lock above decided this comment is written, a closed issue's included, so its
@@ -985,6 +999,10 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	threadTarget, err := s.normalizeCommentThreadTarget(r.Context(), tx, ledger, actor, owner, input)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
+		return
+	}
+	if fixture != nil && (deref(threadTarget.ReplyTo) != deref(fixture.ReplyTo) || deref(threadTarget.AskID) != deref(fixture.AskID)) {
+		writeError(w, r, apicode.ArtifactInput, "the comment's source dependencies do not describe the copied thread")
 		return
 	}
 	if input.Turn != nil {
@@ -1001,10 +1019,16 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	input.AskID = threadTarget.AskID
 	replyRoot := threadTarget.ReplyRoot
 	turn := threadTarget.replyTurn(actor, input.Turn)
-	rowID, err := commentRowID(r.Context(), tx)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+	var rowID string
+	var createdAt time.Time
+	if fixture == nil {
+		rowID, err = commentRowID(r.Context(), tx)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	} else {
+		rowID, createdAt = fixture.ID, fixture.CreatedAt
 	}
 	markKind := docs.MarkComment
 	if input.Suggestion != nil {
@@ -1055,20 +1079,20 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 		}
 		comment.ReplyBlock = threadTarget.ReplyBlock.replyBlock(issueKey, project, slug)
 	}
-	stored, err := queueCommentRow(r.Context(), tx, ledger, &comment, visibility, projectionKind)
+	stored, err := queueCommentRow(r.Context(), tx, ledger, &comment, visibility, projectionKind, createdAt)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// The recovery point in the comment's own transaction, queued right after its insert: a repeat
-	// under the key is answered with this comment, its owed mentions queued behind the answer
-	// (replayComment), however this request ends; a repeat that took the key over meanwhile
-	// refuses it, and the comment rolls back.
-	if err := ledger.Queue(func(b *store.WriteBatch) error {
-		return queueRequestKeyRecovery(r.Context(), b, commentRecovery{CommentID: rowID})
-	}); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+	// Ordinary comment routes recover their live comment and owed mentions. Fixture hooks keep
+	// their own receipt through the generic keyed transport, as the artifact import does.
+	if fixture == nil {
+		if err := ledger.Queue(func(b *store.WriteBatch) error {
+			return queueRequestKeyRecovery(r.Context(), b, commentRecovery{CommentID: rowID})
+		}); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	waitingOn := threadTarget.waitingOnAfter(turn)
 	if comment.Anchor != nil {
@@ -1230,6 +1254,10 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 		}
 	}
 	if err := ledger.Commit(r.Context()); err != nil {
+		if fixture != nil && isUniqueViolation(err) {
+			writeError(w, r, apicode.ArtifactInput, "the comment's mapped identity is already occupied")
+			return
+		}
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -1256,6 +1284,10 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	// The answer carries each attempt as it committed, pending: the mention sender settles it
 	// after this response, and its comment.delivery receipt says how it ended.
 	comment.Deliveries = attempts
+	if fixture != nil {
+		WriteJSON(w, http.StatusCreated, fixture.receipt(comment))
+		return
+	}
 	WriteJSON(w, http.StatusCreated, withAdvice(commentWriteResponse{shapedComment: newShapedComment(comment, wantsDisplayTrees(r)), AskWaitingOn: waitingOn}, advice))
 }
 
@@ -1306,7 +1338,7 @@ func (s *server) queueIssueComment(
 		ID: id, IssueKey: owner.IssueKey, Author: author, Body: body,
 		Mentions: []model.Mention{}, Deliveries: []model.CommentDelivery{},
 	}
-	stored, err := queueCommentRow(ctx, tx, ledger, &comment, graphstore.VisibilityProject, "")
+	stored, err := queueCommentRow(ctx, tx, ledger, &comment, graphstore.VisibilityProject, "", time.Time{})
 	if err != nil {
 		return nil, "", err
 	}
@@ -1352,8 +1384,11 @@ func commentRowID(ctx context.Context, tx pgx.Tx) (string, error) {
 // row, its node and the facts it projects carry that one time: the store's census digests the
 // row's created_at against its node's made_at, and graph_edges answers a comment's edges from the
 // row before its kind's cutover and from the tuples after it.
+// A fixture supplies createdAt after checking freshness and OrdersAt under that same owner lock;
+// every ordinary caller supplies zero, retaining the insert clock above.
 func queueCommentRow(
 	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, comment *model.Comment, visibility, suggestionKind string,
+	createdAt time.Time,
 ) (commentStoreWrite, error) {
 	author, err := encodeJSON(comment.Author)
 	if err != nil {
@@ -1371,8 +1406,12 @@ func queueCommentRow(
 			return commentStoreWrite{}, err
 		}
 	}
-	if err := tx.QueryRow(ctx, `select clock_timestamp()`).Scan(&comment.CreatedAt); err != nil {
-		return commentStoreWrite{}, err
+	if createdAt.IsZero() {
+		if err := tx.QueryRow(ctx, `select clock_timestamp()`).Scan(&comment.CreatedAt); err != nil {
+			return commentStoreWrite{}, err
+		}
+	} else {
+		comment.CreatedAt = createdAt
 	}
 	// What this comment is in the node and tuple store: its node, queued before the row that names
 	// it, in the project of the issue or the document it belongs to, and the facts the row is the

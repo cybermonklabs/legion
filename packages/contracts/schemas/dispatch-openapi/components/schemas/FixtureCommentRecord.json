@@ -1,0 +1,69 @@
+{
+  "properties": {
+    "anchor": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/AnchorInput"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "answers": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "ask_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "author": {
+      "$ref": "#/components/schemas/Actor"
+    },
+    "created_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "id": {
+      "type": "string"
+    },
+    "reply_to": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "source_body": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "source_id": {
+      "type": "string"
+    },
+    "source_sha256": {
+      "type": "string"
+    },
+    "turn": {
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "source_id",
+    "id",
+    "author",
+    "created_at",
+    "source_body",
+    "source_sha256"
+  ],
+  "type": "object"
+}
