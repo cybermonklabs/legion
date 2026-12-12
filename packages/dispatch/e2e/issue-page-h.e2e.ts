@@ -41,7 +41,7 @@ import {
   putIssueState,
   putProjectDefaultRepository,
 } from "./api";
-import { listTrigger } from "./filters";
+import { listOf, listTrigger } from "./filters";
 import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
 import { issueReferencedBy } from "./issue-details";
 import {
@@ -954,6 +954,50 @@ test("every property with a value is visible in Details at every width @phone", 
       .include("aside[data-details]")
       .analyze();
     expect(axe.violations.map((violation) => violation.id)).toEqual([]);
+  });
+});
+
+// The sidebar's Assignee control where it draws Unassigned: the row above reads it on ONE, which
+// alice holds, and TWO is created with no assignee. A press opens the shared list with the focus
+// in its search box and the people who have signed in offered; a pick writes at once, and Escape
+// closes a list opened again with nothing picked.
+test("the sidebar's Assignee control on an issue with no assignee opens its list, saves bob and closes on Escape @phone", async ({
+  browser,
+}) => {
+  await phase(browser, seedDetailsIssue, async (page, seeded) => {
+    const { two } = seeded.keys;
+    expect((await getIssue(two)).assignee, `${two} has an assignee`).toBeNull();
+    await page.setViewportSize(viewportAt(test.info().project.name === "iphone" ? 390 : 1440));
+    await gotoIssue(page, `/issues/${two}/conversation`);
+    await openDetails(page);
+    const assignee = listTrigger(
+      detailsRow(page, PROPERTY_LABELS.assignee),
+      assigneeControlName(two)
+    );
+    await expect(assignee).toHaveAccessibleName(
+      `${assigneeControlName(two)} ${CONTROL_LABELS.unassigned}`
+    );
+    await assignee.click();
+    const people = listOf(assignee);
+    await expect(people, "a press on the Assignee control opened no list").toBeVisible();
+    await expect(
+      people.getByRole("combobox", { exact: true, name: "Search people" }),
+      "the opened list did not take the focus into Search people"
+    ).toBeFocused();
+    const bob = people.getByRole("option", { exact: true, name: "bob" });
+    await expect(bob, "the list does not offer bob").toBeVisible();
+    await bob.click();
+    await expect(people, "the pick left the list open").toHaveCount(0);
+    await expect.poll(async () => (await getIssue(two)).assignee).toBe("bob");
+    // Read back: a fresh load of TWO draws bob on the control.
+    await gotoIssue(page, `/issues/${two}/conversation`);
+    await openDetails(page);
+    await expect(assignee).toHaveAccessibleName(`${assigneeControlName(two)} bob`);
+    await assignee.click();
+    await expect(people, "a press on the Assignee control opened no list").toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(people, "Escape left the reopened list open").toHaveCount(0);
+    expect((await getIssue(two)).assignee, "Escape changed the assignee").toBe("bob");
   });
 });
 
