@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Tests for .github/scripts/leg-evidence.sh, the evidence a test leg keeps beside a run's BEP: each
 # result's provenance in test-results.jsonl, each target's testlogs directory found by the test.log
-# URI the BEP names, a run that left no BEP, a cut-off BEP, a directory that is gone or a URI that
-# is no file path, and a usage it does not know.
+# URI the BEP names, the test2json events of each executed result of a Go test leg/go-tests lists
+# (a wrapper's among them, a reused result's and an unlisted shell harness's not), a leg with no
+# such list, a run that left no BEP, a cut-off BEP, a directory that is gone or a URI that is no
+# file path, and a usage it does not know.
 #
 # The fixture BEPs are Bazel's own, captured with --nobuild_event_json_file_path_conversion
 # (tools/bazelci/testdata/bazel/<shape>/command.txt): cold, three targets that ran (one of an
@@ -115,6 +117,65 @@ check "exits 0" "$(is "$status" 0)"
 check "keeps both attempts written before the cut" "$(is "$(wc -l < "$temp/leg/ordinary/test-results.jsonl" | tr -d ' ')" 2)"
 check "still copies the directory" "$(is "$(test -f "$temp/leg/ordinary/testlogs/flaky_test/test.log" && echo yes)" yes)"
 
+# The Go cases run a copy of the script in a scratch checkout that holds a Go module, pkg/
+# (example.com/m/pkg), since the script finds a package's module from its own place. In the cold
+# shape, //:pass_test's result is relabelled //pkg:wrapped_test, a Go wrapper (an sh_test that runs
+# its inner go_test), its test.log the inner's -test.v output, and leg/go-tests lists it, as
+# ci-leg.sh prepare does; //:reports_test, which it does not list, is a shell harness.
+checkout="$work/checkout"
+mkdir -p "$checkout/.github/scripts" "$checkout/pkg"
+cp "$tool" "$checkout/.github/scripts/"
+printf 'module example.com/m/pkg\n' > "$checkout/pkg/go.mod"
+# stage_go <runner temp> [<jq edit>]: the cold shape so changed, and leg/go-tests.
+stage_go() {
+  stage cold "$1" ordinary "if .id.testResult[\"label\"] == \"//:pass_test\" then .id.testResult[\"label\"] = \"//pkg:wrapped_test\" else . end | ${2:-.}"
+  printf '%s\n' 'exec ${PAGER:-/usr/bin/less} "$0" || exit 1' 'Executing tests from //pkg:wrapped_test' \
+    '-----------------------------------------------------------------------------' \
+    '=== RUN   TestOne' '--- PASS: TestOne (0.01s)' 'PASS' > "$1/bazel-out/k8-fastbuild/testlogs/pass_test/test.log"
+  printf '%s\n' //pkg:wrapped_test > "$1/leg/go-tests"
+}
+# run_copy <runner temp> <argument>...: run_tool over the scratch checkout's copy.
+run_copy() {
+  local tool="$checkout/.github/scripts/leg-evidence.sh"
+  run_tool "$@"
+}
+
+echo "case: an executed result of a wrapped Go test becomes its test2json events, and a shell harness's none"
+temp="$work/go"
+stage_go "$temp"
+run_copy "$temp" test-arm64 1 ordinary
+events="$temp/leg/ordinary/go-test-events"
+file=bazel-test-arm64-1-pkg-wrapped_test-1-1-1.jsonl
+check "exits 0" "$(is "$status" 0)"
+check "one events file, the wrapper's, named as the bazel-test action named it" \
+  "$(is "$(cd "$events" && ls -- *.jsonl)" "$file")"
+check "its events are the inner's test, under the module's import path" \
+  "$(is "$(jq -r 'select(.Test == "TestOne" and .Action == "pass") | .Package' "$events/$file")" example.com/m/pkg)"
+check "no event keeps a conversion time" "$(is "$(jq -s 'any(.[]; has("Time"))' "$events/$file")" false)"
+check "the package's Elapsed is the BEP attempt's duration" \
+  "$(is "$(jq -c 'select(.Test == null and .Action == "pass") | .Elapsed' "$events/$file")" 0.288)"
+check "the index names the file by the result's BEP id" \
+  "$(is "$(jq -c '[.id["label"], .id.run, .id.shard, .id.attempt, .events]' "$events/bazel/test-arm64-1/executed.jsonl")" \
+    "[\"//pkg:wrapped_test\",1,1,1,\"$file\"]")"
+check "says it kept one" "$(contains "$out" "and 1 Go test events file(s)")"
+
+echo "case: a reused result of a Go test has no events"
+temp="$work/go-cached"
+stage_go "$temp" 'if .id.testResult["label"] == "//pkg:wrapped_test" then .testResult.cachedLocally = true else . end'
+run_copy "$temp" test-arm64 1 ordinary
+check "exits 0" "$(is "$status" 0)"
+check "writes no events" "$(is "$(test -e "$temp/leg/ordinary/go-test-events" && echo yes || echo no)" no)"
+
+echo "case: a leg with no list of its Go tests says so and converts nothing"
+temp="$work/go-unlisted"
+stage_go "$temp"
+rm "$temp/leg/go-tests"
+run_copy "$temp" test-arm64 1 ordinary
+check "exits 0" "$(is "$status" 0)"
+check "names the missing list" "$(contains "$err" "no $temp/leg/go-tests (ci-leg.sh prepare writes it)")"
+check "writes no events" "$(is "$(test -e "$temp/leg/ordinary/go-test-events" && echo yes || echo no)" no)"
+check "still keeps every result" "$(is "$(wc -l < "$temp/leg/ordinary/test-results.jsonl" | tr -d ' ')" 3)"
+
 echo "case: a run that left no BEP has nothing to keep"
 temp="$work/none"
 mkdir -p "$temp"
@@ -130,4 +191,4 @@ check "names the usage" "$(contains "$err" "usage: leg-evidence.sh <job> <leg> <
 run_tool "$temp" test-arm64 1
 check "two arguments exit 2" "$(is "$status" 2)"
 
-summary "leg-evidence.sh keeps each result's provenance and each target's testlogs beside a run's BEP"
+summary "leg-evidence.sh keeps each result's provenance, each target's testlogs and each executed Go test result's test2json events beside a run's BEP"
