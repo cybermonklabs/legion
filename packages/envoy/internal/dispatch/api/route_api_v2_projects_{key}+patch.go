@@ -15,7 +15,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"the session that credential proved or the session query parameter names, and its actor is ignored. " +
 			"default_assignee, default_repository and proven_sessions " +
 			"are settings, so a body naming any of them at all, null included, needs the settings scope (403 " +
-			"OAUTH_SCOPE_REQUIRED otherwise). default_assignee moves " + projectDefaultAssigneeText + " to another " +
+			"OAUTH_SCOPE_REQUIRED otherwise). The project's registered Legion controller writes default_assignee and " +
+			"proven_sessions without the settings scope, on a broker credential that proves the controller's session, " +
+			"for its own project alone; a controller replaced or cleared before the write commits is refused 403 " +
+			"OAUTH_SCOPE_REQUIRED and nothing is written. default_assignee moves " + projectDefaultAssigneeText + " to another " +
 			"person, the email of a person who has signed in (400 ASSIGNEE_NOT_ALLOWED otherwise), and appends " +
 			"settings.project_default_assignee.updated naming the people; since a project always names a " +
 			"person, the default cannot be cleared (null leaves it as it stands). gated_steps publishes the " +
