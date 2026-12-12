@@ -3,6 +3,7 @@ package main
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -240,5 +241,97 @@ func TestGithubGroupsRefusesProductionBeforeAnyWrite(t *testing.T) {
 		if code := run(t.Context(), args, &stdout, &stderr); code != 2 {
 			t.Fatalf("args=%v exit=%d: %s", args, code, &stderr)
 		}
+	}
+}
+
+func TestWriterLiveTimelineReadsEveryPage(t *testing.T) {
+	for _, tc := range []struct {
+		name, message string
+		code          int
+	}{
+		{"unmatched_removal", "remove MANUAL has no matching dequeue", 1},
+		{"nonadvancing_cursor", "no advancing cursor", 3},
+		{"second_page_failure", "503", 3},
+		{"matched_control", "", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := readFixture[writerRecord](t, "writer", "group-sha-not-head")
+			if tc.name != "matched_control" {
+				fixture.Journal = fixture.Journal[:1]
+			}
+			var pages atomic.Int64
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch r.URL.Path {
+				case "/repos/acme/widgets/rulesets/12331919":
+					_ = json.NewEncoder(w).Encode(fixture.Ruleset)
+				case "/api/v2/merge-bot/journal":
+					_ = json.NewEncoder(w).Encode(map[string]any{"entries": fixture.Journal})
+				case "/api/v2/merge-bot/shadow":
+					_ = json.NewEncoder(w).Encode(map[string]any{"queue_reads": fixture.QueueReads})
+				case "/search/issues":
+					_, _ = fmt.Fprint(w, `{"total_count":1,"incomplete_results":false,"items":[{"number":8338}]}`)
+				case "/graphql":
+					var request struct {
+						Variables struct{ After *string }
+					}
+					if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+						t.Error(err)
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					page := pages.Add(1)
+					next, cursor := true, "after-add"
+					node := map[string]any{"__typename": "AddedToMergeQueueEvent", "createdAt": fixture.Events[0].At}
+					if page == 1 {
+						if request.Variables.After != nil {
+							t.Errorf("first page carried cursor %q", *request.Variables.After)
+						}
+					} else {
+						if request.Variables.After == nil || *request.Variables.After != "after-add" {
+							t.Errorf("second page did not carry the first page's cursor: %+v", request.Variables)
+						}
+						if tc.name == "second_page_failure" {
+							http.Error(w, "second page unavailable", http.StatusServiceUnavailable)
+							return
+						}
+						next = tc.name == "nonadvancing_cursor"
+						node = map[string]any{"__typename": "RemovedFromMergeQueueEvent", "createdAt": fixture.Events[1].At, "reason": "manual", "beforeCommit": map[string]any{"oid": fixture.Events[1].BeforeCommit}}
+					}
+					_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"repository": map[string]any{"pullRequest": map[string]any{"timelineItems": map[string]any{
+						"pageInfo": map[string]any{"hasNextPage": next, "endCursor": cursor}, "nodes": []any{node},
+					}}}}})
+				default:
+					t.Errorf("unexpected paginated writer read %s", r.URL)
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			t.Setenv("DISPATCH_URL", server.URL)
+			record := filepath.Join(t.TempDir(), "timeline.json")
+			var stdout, stderr bytes.Buffer
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			code := run(ctx, []string{"writer", "--repo", "acme/widgets", "--day", fixture.Day, "--github-api", server.URL, "--record", record}, &stdout, &stderr)
+			if output := stdout.String() + stderr.String(); code != tc.code || !strings.Contains(output, tc.message) {
+				t.Fatalf("two-page writer exit=%d, want %d with %q: %s", code, tc.code, tc.message, output)
+			}
+			if pages.Load() < 2 {
+				t.Fatal("the audit never read the second timeline page")
+			}
+			if tc.code != 3 {
+				data, err := os.ReadFile(record)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var collected writerRecord
+				if err := json.Unmarshal(data, &collected); err != nil {
+					t.Fatal(err)
+				}
+				if len(collected.Events) != 2 || collected.Events[1].Action != "remove" {
+					t.Fatalf("recorded audit omitted the second-page removal: %+v", collected.Events)
+				}
+			}
+		})
 	}
 }
