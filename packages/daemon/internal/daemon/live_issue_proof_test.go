@@ -466,7 +466,10 @@ func (c *liveClaimant) endTurn() {
 // query of pull requests by number (the daemon's chunkQuery) with each it serves, as GraphQL
 // spells the same answer (liveBatchNode), null for any other, and every other query as knowing no
 // pull request. It also answers what a launch and a disarm read: any repository, with
-// the proof's base as its default branch. Anything else is answered 404 unless the proof's also
+// the proof's base as its default branch, and each branch of the proof's repository its also does
+// not answer at a commit (the issue's branch at the pull request's head, any other at
+// liveBaseSHA), at which no role file stands (404), which a launch reads before it composes the
+// role (repositoryRoles.fetch). Anything else is answered 404 unless the proof's also
 // answers it, so a read the proof did not foresee fails the step that waited on it rather than
 // reaching github.com. A liveIssueProof starts it with serveGitHub; late_completion_live_test.go,
 // whose panes are real, starts one of its own.
@@ -581,7 +584,7 @@ func (g *liveGitHub) answer(w http.ResponseWriter, path string) bool {
 	case rest == fmt.Sprintf("/pulls/%d", g.number):
 		pull := map[string]any{
 			"number": g.number, "state": "open", "mergeable": !g.conflicting,
-			"base": map[string]string{"ref": g.base, "sha": "123456789abcdef0123456789abcdef012345678"},
+			"base": map[string]string{"ref": g.base, "sha": liveBaseSHA},
 			"head": map[string]string{"ref": "legion/" + g.key, "sha": g.sha},
 		}
 		if g.mergeState != "" {
@@ -589,14 +592,26 @@ func (g *liveGitHub) answer(w http.ResponseWriter, path string) bool {
 		}
 		g.write(w, pull)
 	default:
-		answer, answered := g.also[rest]
-		if !answered {
+		if answer, answered := g.also[rest]; answered {
+			g.write(w, answer)
+			return true
+		}
+		branch, isBranch := strings.CutPrefix(rest, "/git/ref/heads/")
+		if !isBranch {
 			return false
 		}
-		g.write(w, answer)
+		sha := liveBaseSHA
+		if branch == "legion/"+g.key {
+			sha = g.sha
+		}
+		g.write(w, map[string]any{"ref": "refs/heads/" + branch, "object": map[string]string{"sha": sha}})
 	}
 	return true
 }
+
+// liveBaseSHA is the commit the stand-in names for the base of its pull request and for every
+// branch of its repository but the issue's.
+const liveBaseSHA = "123456789abcdef0123456789abcdef012345678"
 
 // write encodes value as the answer.
 func (g *liveGitHub) write(w http.ResponseWriter, value any) {
