@@ -110,9 +110,11 @@ func TestBlockTextContentReadsEveryShape(t *testing.T) {
 		{"an item's text that is no typed block", item, "",
 			"Not a typed block.",
 			"Not a typed block."},
+		// The server takes the browser editor's reading, which ends a line at a CR LF, so the block
+		// is one callout and its content keeps the CR LF its line holds.
 		{"an item's block with CRLF line ends", item, "",
 			":::callout{}\r\nCRLF.\r\n:::",
-			":::callout{}\r\nCRLF.\r\n:::"},
+			"CRLF.\r\n"},
 		{"an item's block holding `:::` in a fenced code block", item, "",
 			"::::callout{}\n```\n:::\n```\n::::",
 			"```\n:::\n```\n"},
