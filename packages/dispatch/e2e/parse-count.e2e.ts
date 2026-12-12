@@ -7,6 +7,11 @@
  * `e2e/parse-counting.ts` installs, which say how that count reaches a built page. The last row
  * is the control: the same pages, served with every tree stripped from their answers, draw the
  * same texts by parsing the markdown themselves, and the counter sees those parses.
+ *
+ * @stack real every row counts what the browser parsed while the page drew a text the live server
+ * stored, which is the whole claim: a recording would answer the trees a recording holds rather
+ * than the trees this server sends, and its first row seeds the texts the rest of the file counts
+ * over, which only a live server does
  */
 import { type BrowserContext, expect, type Locator, type Page, test } from "@playwright/test";
 
@@ -37,6 +42,7 @@ import {
   rewrittenParseCallSites,
 } from "./parse-counting";
 import { sql } from "./psql";
+import { searchable } from "./search";
 import { resetDatabase } from "./seed";
 import { serveWithoutDisplayTrees } from "./strip-trees";
 import { asUser } from "./users";
@@ -235,12 +241,12 @@ async function seedStoredTexts(): Promise<Seeded> {
     name: "logbook.md",
   });
 
-  // The issue's decisions.md, which the Decisions tab draws block by block: its one decision
-  // holds a paragraph of its own so the tab has a stored text to draw, and it links no spec
-  // block, so the issue page above draws no margin card for it.
+  // A decision of the issue, which the Decisions tab draws block by block: a `decision` block of
+  // a document of its own, holding a paragraph so the tab has a stored text to draw. It shapes
+  // no spec block, so the issue page above draws no margin card for it.
   await createIssueArtifact(issue.key, {
-    content: "## Store the notices\n\nA **decided** thing.\n",
-    name: "decisions.md",
+    content: ":::decision{#d1}\n### Store the notices\n\nA **decided** thing.\n:::\n",
+    name: "choices.md",
   });
 
   // An answered ask on an issue of its own, which the related-item check behind the create
@@ -262,6 +268,10 @@ async function seedStoredTexts(): Promise<Seeded> {
     selected: ["North"],
     text: "The **northern** one, which holds them all winter.",
   });
+  // The palette's hits for the term are the document and the ask that chose it, so each is
+  // searchable before the palette's row types the term.
+  await searchable(searchTerm, "document", document.artifact.id);
+  await searchable(searchTerm, "ask", instrument.id);
 
   return {
     commentID: beside.id,

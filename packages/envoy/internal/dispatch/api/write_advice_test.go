@@ -19,10 +19,12 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -39,7 +41,6 @@ type testWriteAdvice struct {
 	DecisionBlocksAdded     *int                  `json:"decision_blocks_added"`
 	SupersededApproval      *supersededApproval   `json:"superseded_approval"`
 	MovedApprovalRequest    *movedApprovalRequest `json:"moved_approval_request"`
-	StandingReview          *standingReview       `json:"standing_review"`
 	LegionManagedStatus     *bool                 `json:"legion_managed_status"`
 	UnparsedOpeners         *struct {
 		Count    int      `json:"count"`
@@ -163,7 +164,7 @@ Which transport?
 		t.Fatalf("project decision_blocks = %d err=%v", projectCount, err)
 	}
 	issueUpload := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+with.Key+"/artifacts", map[string]string{
-		"name": "decisions.md", "content": withBlocks,
+		"name": "questions.md", "content": withBlocks,
 	}, "alice")
 	issueUploadAdvice := adviceFromResponse(t, issueUpload.Code, issueUpload.Body.String())
 	if issueUploadAdvice.DecisionBlocks == nil || *issueUploadAdvice.DecisionBlocks != 2 {
@@ -273,7 +274,7 @@ func TestWriteAdviceReportsTypedBlockOpeningsStoredAsText(t *testing.T) {
 	asBlock := "Context\n\n:::ask{urgency=\"med\"}\nShip it?\n:::\n\nThe syntax is `:::ask{urgency=\"med\"}`.\n"
 	parsed := createAdviceIssue(t, handler, "OPENERS", "Opening as a block", &asBlock)
 	if parsed.Advice == nil || parsed.Advice.DecisionBlocks == nil || *parsed.Advice.DecisionBlocks != 1 || parsed.Advice.UnparsedOpeners != nil {
-		t.Fatalf("advice = %#v, want one decision block and no unparsed_openers", parsed.Advice)
+		t.Fatalf("advice = %#v, want one ask block and no unparsed_openers", parsed.Advice)
 	}
 
 	projectUpload := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects/OPENERS/artifacts", map[string]string{
@@ -756,7 +757,7 @@ func TestDocumentEditAdviceCountsTheAskBlocksTheEditAdded(t *testing.T) {
 				if test.asks == nil {
 					return
 				}
-				// The spec's own decision block stands first, and the insert lands at its end.
+				// The spec's own ask block stands first, and the insert lands at its end.
 				want := append([]string{"decision"}, test.asks...)
 				var asks []string
 				for _, block := range decodeBody[[]model.ArtifactBlock](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks", nil, "alice")) {
@@ -835,10 +836,13 @@ func TestWriteAdviceOnIdempotentExternalIssueCreate(t *testing.T) {
 	}
 }
 
-// A session's write reports all 5,001 writes even with a long issue history. The count's
-// savepoint must carry the 500 ms statement_timeout. Separately, the count must read only
-// this issue's event range, not the whole log. Read the setting before disabling it for the
-// count and its EXPLAIN, so the result depends on the work done, not on how fast Postgres ran.
+// A session's write reports its 5,001 writes as the cap, contracts.SessionWritesSinceHumanMax,
+// even with a long issue history. The count's savepoint must carry the 500 ms statement_timeout.
+// Separately, the count's plan must read events through its two indexes alone, and no more of
+// their rows than the cap's writes and the person's last event
+// (requireAdviceCountThroughItsIndexes), not the issue's events or the whole log. Read the setting
+// before disabling it for the count and its EXPLAIN, so the result depends on the work done, not
+// on how fast Postgres ran.
 func TestWriteAdviceStaysBoundedOnLongIssueHistory(t *testing.T) {
 	t.Parallel()
 	probe := &adviceCountProbe{}
@@ -901,13 +905,13 @@ func TestWriteAdviceStaysBoundedOnLongIssueHistory(t *testing.T) {
 		t.Fatalf("the advice counted the session's writes under statement_timeout %q, want the %s writeAdvice sets", setting, statementTimeout)
 	}
 	advice := adviceFromResponse(t, response.Code, response.Body.String())
-	if advice.SessionWritesSinceHuman != seededEvents+1 {
-		t.Fatalf("session write count = %d, want %d", advice.SessionWritesSinceHuman, seededEvents+1)
+	if advice.SessionWritesSinceHuman != contracts.SessionWritesSinceHumanMax {
+		t.Fatalf("session write count = %d after %d writes, want the cap, %d", advice.SessionWritesSinceHuman, seededEvents+1, contracts.SessionWritesSinceHumanMax)
 	}
 	if len(plan) == 0 {
 		t.Fatal("the advice answered without checking its session-write count's plan")
 	}
-	requireIssueScopedAdviceCount(t, plan, seededEvents+1) // The human issue creation is also in range.
+	requireAdviceCountThroughItsIndexes(t, explaintest.NewIndexKeys(database.Pool), explaintest.OnePlan(t, plan), "the count a session's write sends")
 }
 
 // adviceCountProbe records the first statement the count hook's connection sends after the
@@ -925,28 +929,6 @@ func (p *adviceCountProbe) TraceQueryStart(ctx context.Context, conn *pgx.Conn, 
 }
 
 func (*adviceCountProbe) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
-
-func requireIssueScopedAdviceCount(t *testing.T, plan []byte, issueEvents int) {
-	t.Helper()
-	root := explaintest.OnePlan(t, plan)
-	var eventRows, bitmapEntries float64
-	for _, node := range explaintest.Nodes(t, root) {
-		visited := node.Loops * (node.Rows + node.RowsRemovedByFilter + node.RowsRemovedByIndexRecheck)
-		switch {
-		case node.Relation == "events":
-			eventRows += visited
-		case node.Type == "Bitmap Index Scan":
-			bitmapEntries += visited
-		}
-	}
-	// One pass can find the last human event and one can count session events. Sum the
-	// visits across scans and loops, including rows subsequently discarded by a filter.
-	// Count bitmap index entries separately so fetching their heap rows does not double count.
-	if maxRows := float64(2 * issueEvents); eventRows == 0 || eventRows > maxRows || bitmapEntries > maxRows {
-		t.Fatalf("the count visited %.0f event rows and %.0f bitmap entries, want at most %.0f of each (two passes over the issue's history):\n%s",
-			eventRows, bitmapEntries, maxRows, plan)
-	}
-}
 
 func seedAdviceHistory(t *testing.T, database *store.Store, issueKey, actor string, count int) {
 	t.Helper()
@@ -1031,7 +1013,7 @@ func TestDocumentEditAdviceKeepsCountWhenIssueAdviceFails(t *testing.T) {
 	})
 	advice := adviceFromResponse(t, edited.Code, edited.Body.String())
 	if advice.DecisionBlocksAdded == nil || *advice.DecisionBlocksAdded != 1 {
-		t.Fatalf("edit advice = %#v, want one added decision block: %s", advice, edited.Body.String())
+		t.Fatalf("edit advice = %#v, want one added ask block: %s", advice, edited.Body.String())
 	}
 	var body map[string]json.RawMessage
 	if err := json.Unmarshal(edited.Body.Bytes(), &body); err != nil {
@@ -1071,15 +1053,15 @@ func newFailingAdviceHandler(t *testing.T, query string, suggestionTimeout time.
 			t.Errorf("release advice lock: %v", err)
 		}
 	})
-	t.Cleanup(release)
+	testcleanup.Add(t, release)
 	if _, err := holder.Exec(ctx, "select pg_advisory_xact_lock($1)", lockKey); err != nil {
 		t.Fatalf("hold advice lock: %v", err)
 	}
 	stopRelease := context.AfterFunc(ctx, release)
-	t.Cleanup(func() { stopRelease() })
+	testcleanup.Add(t, func() { stopRelease() })
 
 	var reached atomic.Bool
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		if !reached.Load() {
 			t.Errorf("the %s advice read never reached the held lock", query)
 		}

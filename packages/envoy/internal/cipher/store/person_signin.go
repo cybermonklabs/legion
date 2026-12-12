@@ -226,7 +226,8 @@ func RecordPersonSignIn(ctx context.Context, tx pgx.Tx, in SignInTrade) (SignInS
 
 // endSignInTokensSQL ends every live access token of person $1 bound to box key $2: the tokens
 // whose stored session names that person and that key, which together are one sign-in and no
-// other, as RevokePersonSignInTx selects them.
+// other. Both ends of a sign-in run it: RecordPersonSignIn when a trade ends a row that recorded no
+// account (SignInTrade.EndUnrecorded), and RevokePersonSignInTx when the person revokes one.
 const endSignInTokensSQL = `update oauth_access_tokens set active = false
 	where active and (request #>> '{session,extra,person}', request #>> '{session,jwk_thumbprint}') = ($1, $2)`
 
@@ -275,14 +276,24 @@ func SubjectSignInsTx(ctx context.Context, tx pgx.Tx, person string, account Iss
 // credential that sign-in's trades mint is ended in the same transaction
 // (enroll.Service.RevokePersonSignIn), and the thumbprint answered here is what names it.
 //
-// Its own half is one statement, and that is the point. Revoking the sign-in alone would leave
-// every token already minted under it writing for up to BROKER_ACCESS_TOKEN_SECONDS, and a
-// resource server's affirmative introspection answer for as long again, so the tokens are ended
-// here, exactly as revoking a machine login ends the tokens its credential holds
-// (oauthstore.EndCredential). Which tokens those are is written in each row's stored session:
-// the person it names and the key it is bound to, which together are this sign-in and no other,
-// so the person's sign-ins on their other boxes keep every token they hold. Only access tokens
-// are ended, because an exchanged trade is answered no refresh token at all.
+// Revoking the sign-in alone would leave every token already minted under it writing for up to
+// BROKER_ACCESS_TOKEN_SECONDS, and a resource server's affirmative introspection answer for as
+// long again, so the tokens are ended here, exactly as revoking a machine login ends the tokens
+// its credential holds (oauthstore.EndCredential). Which tokens those are is written in each row's
+// stored session: the person it names and the key it is bound to, which together are this sign-in
+// and no other (endSignInTokensSQL), so the person's sign-ins on their other boxes keep every
+// token they hold. Only access tokens are ended, because an exchanged trade is answered no refresh
+// token at all.
+//
+// The row is locked and revoked in one statement, and the tokens are counted and ended in the
+// statement after it, and that is the point. Under READ COMMITTED, the broker's level, a
+// statement reads the snapshot it took when it began. A trade holds the row's lock from
+// RecordPersonSignIn until it commits, and its transaction writes the token it mints in that time,
+// so one statement that both waited on that lock and ended the tokens would read them as they
+// stood before the trade committed, and would leave that trade's token live. That second
+// statement takes its snapshot once the row's lock is held, which is after any trade that held it
+// has committed, so it ends that token too. A trade that comes after the lock waits on it and is
+// then refused (ErrSignInRevoked), minting nothing.
 //
 // The revoke is dated clock_timestamp(), the statement's own moment, not now(), its
 // transaction's start. A transaction that waited for a trade to commit, as the revoke of a
@@ -293,29 +304,23 @@ func SubjectSignInsTx(ctx context.Context, tx pgx.Tx, person string, account Iss
 // box key, and names the launcher credential on the box key instead: it is live only while that
 // credential is, so it ends when the caller revokes the credential, and nothing here writes it.
 // The count takes in each such token that is live now, read through oauthstore.NarrowedLive, the
-// rule introspection ends it by, so it is every token the revoke ends: the ones this statement
-// ends, and the read tokens that end with the credential.
+// rule introspection ends it by, so it is every token the revoke ends: the access tokens ended
+// here, and the read tokens that end with the credential. One traded from one of those access
+// tokens (oauthstore.ExchangeSession.SubjectSignature) reads as live only until that token ends,
+// and it ends with the revoke all the same. NarrowedLive still reads that access token as live,
+// because every part of the WITH statement that ends the access tokens reads the same snapshot,
+// the one from before its update.
 func RevokePersonSignInTx(ctx context.Context, tx pgx.Tx, id, person string) (string, int, error) {
-	var found, ended int
+	var found int
 	var thumbprint *string
 	err := tx.QueryRow(ctx, `with target as (
 			select id from person_signins where id = $1 and person = $2 for no key update
 		), revoked as (
 			update person_signins set revoked_at = clock_timestamp()
 			where id in (select id from target) and revoked_at is null
-			returning person, thumbprint
-		), tokens as (
-			update oauth_access_tokens set active = false
-			where active and (request #>> '{session,extra,person}', request #>> '{session,jwk_thumbprint}')
-				in (select person, thumbprint from revoked)
-			returning 1
-		), narrowed as (
-			select 1 from oauth_narrowed_access_tokens n
-			join launcher_credentials credential on credential.id = n.credential_id
-			where credential.key_thumbprint in (select thumbprint from revoked) and `+oauthstore.NarrowedLive+`
+			returning thumbprint
 		)
-		select (select count(*) from target), (select count(*) from tokens) + (select count(*) from narrowed),
-			(select thumbprint from revoked)`, id, person).Scan(&found, &ended, &thumbprint)
+		select (select count(*) from target), (select thumbprint from revoked)`, id, person).Scan(&found, &thumbprint)
 	if err != nil {
 		return "", 0, err
 	}
@@ -324,6 +329,15 @@ func RevokePersonSignInTx(ctx context.Context, tx pgx.Tx, id, person string) (st
 	}
 	if thumbprint == nil {
 		return "", 0, nil
+	}
+	// This statement takes its snapshot with the row's lock held, so it sees the token of a trade
+	// that held that lock and has since committed, which the statement above does not.
+	var ended int
+	if err := tx.QueryRow(ctx, `with tokens as (`+endSignInTokensSQL+` returning 1)
+		select (select count(*) from tokens) + (select count(*) from oauth_narrowed_access_tokens n
+			join launcher_credentials credential on credential.id = n.credential_id
+			where credential.key_thumbprint = $2 and `+oauthstore.NarrowedLive+`)`, person, *thumbprint).Scan(&ended); err != nil {
+		return "", 0, err
 	}
 	return *thumbprint, ended, nil
 }

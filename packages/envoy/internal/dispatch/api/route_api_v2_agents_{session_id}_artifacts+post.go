@@ -23,6 +23,7 @@ var _ = declareRow(func(s *server) routeRow {
 			Refusals: uploadPreconditionRefusalAnswers(),
 		},
 		Scope: scopeSession, SessionPath: "session_id",
+		Replay:   replayKeptOrRecovered(s, s.replayUpload(s.uploadBodyV2)),
 		Refusals: uploadBodyRefusals(sessionIDMalformedRefusal, documentPreconditionRefusal),
 	}
 })

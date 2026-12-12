@@ -13,9 +13,9 @@
 -- in `"C"`, and the predicate the block kinds of to_kind, as refs_to_block_range's are.
 --
 -- It is built `concurrently`, outside the runner's transaction, because block_refs is written by
--- every index of a document's version, and a table past the census limit takes a new index only
--- this way (store/README.md, "A table past the census limit still takes a new index"), as
--- refs_to_block_range is. A failed build leaves an INVALID index of this name on block_refs, which
--- the runner drops with DROP INDEX CONCURRENTLY and builds again on its next attempt or boot.
+-- every index of a document's version (store/README.md, "An index on a large table can be built
+-- concurrently"), as refs_to_block_range is. A failed build leaves an INVALID index of this name on
+-- block_refs, which the runner drops with DROP INDEX CONCURRENTLY and builds again on its next
+-- attempt or boot.
 create index concurrently if not exists block_refs_to_block_range on block_refs (to_kind, to_id collate "C")
     where to_kind in ('block', 'comment_block', 'message_block', 'ask_block');

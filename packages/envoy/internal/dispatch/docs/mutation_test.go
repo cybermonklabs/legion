@@ -572,7 +572,7 @@ func TestSnapshotVersionWritesNoVersionForAnotherRendererVersionsSpellingOfTheSa
 	}
 	seedServiceText(t, service, artifactID, looseList)
 	settleCurrentGeneration(t, service, artifactID)
-	approved := respellLatestVersion(t, service.store, artifactID, respelledLooseList)
+	approved := respellLatestVersion(t, service.store, artifactID, respelledLooseList, pmdoc.RendererVersion-1)
 	approveStoredVersion(t, service.store, artifactID, approved, "alice")
 	typeAndUndo(t, service, artifactID)
 
@@ -1045,7 +1045,7 @@ func TestRefreshAnchorsClosesRowsBeforeUpdating(t *testing.T) {
 		IssueKey: new("DOC-1"),
 		Type:     "ask.opened",
 		Actor:    model.Actor{Kind: "user", ID: "alice"},
-		Payload:  model.NewAskEventPayload(model.Ask{ID: askID}, model.ReferenceChanges{}),
+		Payload:  model.NewAskEventPayload(model.Ask{ID: askID}, model.ReferenceChanges{}, ""),
 	}); err != nil {
 		t.Fatalf("record opened ask event: %v", err)
 	}

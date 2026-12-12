@@ -5,6 +5,7 @@ import { memoryRoot, temporaryDirectory } from "@legion/test-fixtures/temporary-
 import { ENTRY_HEADER } from "./fetch-spec-sources";
 import { answerTurn, judgeRun } from "./judge";
 import { FAULT_ROWS } from "./judge-prompts";
+import { worldIssueKey } from "./rig-world";
 import { sharedRuns } from "./score";
 import { fileRowLimit } from "./test-limit";
 
@@ -130,7 +131,7 @@ const answered = (at: string, id: string, tool: string, text: string, details: o
 /** A doc-edit of the run's spec, answered as Dispatch answers one that made a version. */
 const docEdit = (at: string, id: string, version: number) => [
   call(at, id, "bash", {
-    command: "dispatch doc-edit --issue LWEVAL-7 --artifact spec --ops-json-file ops.json",
+    command: `dispatch doc-edit --issue ${worldIssueKey(7)} --artifact spec --ops-json-file ops.json`,
   }),
   answered(at, id, "bash", `Applied 1 ops (version ${version})\nDocument token: sha256:abc`, {
     exitCode: 0,
@@ -203,7 +204,7 @@ function runDir(name: string, extra: Record<string, string> = {}, entries = tran
   const files: Record<string, string> = {
     "out.txt": "exit=0\n",
     "source.txt": "acme-1\n",
-    "fixture.json": JSON.stringify({ issue: "LWEVAL-7", spec_artifact: "art-spec" }),
+    "fixture.json": JSON.stringify({ issue: worldIssueKey(7), spec_artifact: "art-spec" }),
     "seeded.json": JSON.stringify(["seeded-1"]),
     "turns.txt": "1 first exit=0\n2 answered exit=0\n3 approved exit=0\n",
     "spec.md": v3,

@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/transform"
 )
 
-func init() { afterMerge = append(afterMerge, settle) }
-
 // settle applies the settle rules a file_split map declares to each per-entry file of that map
 // that the merge left in conflict: a path under the map's destinations, never its skeleton. The
 // map that owns a path is the first of the moves, in their order, whose destinations hold it.

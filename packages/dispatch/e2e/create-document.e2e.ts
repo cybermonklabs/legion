@@ -1,3 +1,6 @@
+/** @stack real makes a document and then reads its own write - the versions it holds, the list it
+ *  is listed in and the line typed into its live editor after a reload; the double press is
+ *  answered by the server's idempotency key */
 import { expect, type Locator, type Page, test } from "@playwright/test";
 
 import {

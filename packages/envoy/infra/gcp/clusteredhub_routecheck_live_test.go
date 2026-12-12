@@ -80,17 +80,11 @@ import (
 // Every row's reload onto authorization waits as a rollout's applies do (beforeAuthorization), more
 // than 10 s after each server's start; the check's window opens at that reload's hangup.
 //
-// Each row runs beside the others (t.Parallel). A row's time is almost all that 11 s wait: of the
-// 19, eighteen took 10.9 to 13.0 s and one 0.9 s, 204.8 s in all, while the package kept 0.66 of
-// one core of CI's four busy. The wait is the product's own bound and no row shortens it; the
-// rows pay it at the same time instead of one after another. What keeps one row from another:
-// its servers and its peers' client and monitoring listeners are at loopback addresses of their
-// own (testport.LoopbackIP); a route listener, a hub's or a peer's, is at the address the row
-// names, often one another row names too, on a port reserved for the row on every address
-// (reservePort) until the row ends; and every reading a row makes is of its own servers' /routez,
-// /varz and output. What the rows do share is read-only: the renders, the installed nats-server
-// and the password below.
+// Each row's client and monitoring listeners use a test-local loopback address (testport.LoopbackIP).
+// On Linux, clients left dialing 127.0.0.1 cannot reach that address.
+// Peers name route ports before startup, so those endpoints must stay reserved.
 func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
+	t.Parallel()
 	keys := newLiveHubKeys(t)
 	renders := map[string]*clusteredHubRender{}
 	for _, stage := range gcp.ClusteredHubRouteStages {
@@ -488,11 +482,12 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 			require.True(t, findingNames(report, routes.Unknown, s.name, "authorization is not in force: its route port took a route login with the user route and no password"),
 				"%s: findings: %v", s.name, report.Findings)
 		}
-		drawn := reservePorts(t, 3)
-		startReady(t, "stranger", exec.Command(natsServer, "-n", "stranger", "-a", "127.0.0.7", "-p", strconv.Itoa(drawn[0]), "-m", strconv.Itoa(drawn[1]),
-			"--cluster_name", "envoy-nats", "--cluster", "nats://"+net.JoinHostPort("127.0.0.7", strconv.Itoa(drawn[2])),
-			"--cluster_advertise", net.JoinHostPort("127.0.0.7", strconv.Itoa(drawn[2])),
-			"--routes", fmt.Sprintf("nats://%s:@127.0.0.1:%d", "route", h.servers[0].route)), listeningForRoutesOn("127.0.0.7", drawn[2]))
+		startRoutePeer(t, "stranger", "127.0.0.7", func(route int) *exec.Cmd {
+			return exec.Command(natsServer, "-n", "stranger", "-a", "127.0.0.7", "-p", "-1", "-m", "-1",
+				"--cluster_name", "envoy-nats", "--cluster", "nats://"+net.JoinHostPort("127.0.0.7", strconv.Itoa(route)),
+				"--cluster_advertise", net.JoinHostPort("127.0.0.7", strconv.Itoa(route)),
+				"--routes", fmt.Sprintf("nats://%s:@127.0.0.1:%d", "route", h.servers[0].route))
+		})
 		within(t, 30*time.Second, "the stranger in the hub's routes", func() error {
 			if ok, err := routedTo(h, "127.0.0.7", ""); err != nil || !ok {
 				return fmt.Errorf("no hub server holds the stranger yet (%v)", err)

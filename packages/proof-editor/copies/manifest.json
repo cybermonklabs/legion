@@ -1,0 +1,315 @@
+{
+  "version": 1,
+  "copies": [
+    {
+      "copy": "src/block-schema.ts",
+      "sourcePackage": "sjawhar/proof-sdk",
+      "revision": "24a5fc94915cda5704897c497af6312c140db40d",
+      "sources": [
+        {
+          "upstreamPath": "src/block-schema.ts",
+          "snapshotPath": "sources/proof-sdk-24a5fc94/src/block-schema.ts.txt",
+          "sha256": "e5eba6397480b2ede3c435aea75f6504ce89b317642a74636dac16466f519b9b"
+        }
+      ],
+      "diff": "diffs/src/block-schema.ts.patch"
+    },
+    {
+      "copy": "src/dispatch-action-bar.ts",
+      "sourcePackage": "sjawhar/proof-sdk",
+      "revision": "24a5fc94915cda5704897c497af6312c140db40d",
+      "sources": [
+        {
+          "upstreamPath": "src/dispatch-action-bar.ts",
+          "snapshotPath": "sources/proof-sdk-24a5fc94/src/dispatch-action-bar.ts.txt",
+          "sha256": "04f624b1449499f3eba642adedbbc1124c3411274d90ea20d101552b83509de9"
+        }
+      ],
+      "diff": "diffs/src/dispatch-action-bar.ts.patch"
+    },
+    {
+      "copy": "src/dispatch-links.ts",
+      "sourcePackage": "sjawhar/proof-sdk",
+      "revision": "24a5fc94915cda5704897c497af6312c140db40d",
+      "sources": [
+        {
+          "upstreamPath": "src/dispatch-links.ts",
+          "snapshotPath": "sources/proof-sdk-24a5fc94/src/dispatch-links.ts.txt",
+          "sha256": "59a1974d5ecafe67292aa517ac4ef00fd670a89316da6f14d921f1ed3928e222"
+        }
+      ],
+      "diff": "diffs/src/dispatch-links.ts.patch"
+    },
+    {
+      "copy": "src/dispatch-mark-events.ts",
+      "sourcePackage": "sjawhar/proof-sdk",
+      "revision": "24a5fc94915cda5704897c497af6312c140db40d",
+      "sources": [
+        {
+          "upstreamPath": "src/dispatch-mark-events.ts",
+          "snapshotPath": "sources/proof-sdk-24a5fc94/src/dispatch-mark-events.ts.txt",
+          "sha256": "ab0c7e9d588f9b6c1e9457e330e20071ca21a2ae2543099e8ae7f3bbecfbac4e"
+        }
+      ],
+      "diff": "diffs/src/dispatch-mark-events.ts.patch"
+    },
+    {
+      "copy": "src/dispatch-marks.ts",
+      "sourcePackage": "sjawhar/proof-sdk",
+      "revision": "24a5fc94915cda5704897c497af6312c140db40d",
+      "sources": [
+        {
+          "upstreamPath": "src/dispatch-marks.ts",
+          "snapshotPath": "sources/proof-sdk-24a5fc94/src/dispatch-marks.ts.txt",
+          "sha256": "acd8e7f052716b92232a005506d2c361ebf78e2a31715a21a2ecbc9ae53af1df"
+        }
+      ],
+      "diff": "diffs/src/dispatch-marks.ts.patch"
+    },
+    {
+      "copy": "src/dispatch-popover-hook.ts",
+      "sourcePackage": "sjawhar/proof-sdk",
+      "revision": "24a5fc94915cda5704897c497af6312c140db40d",
+      "sources": [
+        {
+          "upstreamPath": "src/dispatch-popover-hook.ts",
+          "snapshotPath": "sources/proof-sdk-24a5fc94/src/dispatch-popover-hook.ts.txt",
+          "sha256": "04959aeaf638ceb9dacdc43c478dea06368c0d07b3551a670247b4b9a9acfa76"
+        }
+      ],
+      "diff": "diffs/src/dispatch-popover-hook.ts.patch"
+    },
+    {
+      "copy": "src/dispatch-soft-breaks.ts",
+      "sourcePackage": "sjawhar/proof-sdk",
+      "revision": "24a5fc94915cda5704897c497af6312c140db40d",
+      "sources": [
+        {
+          "upstreamPath": "src/dispatch-soft-breaks.ts",
+          "snapshotPath": "sources/proof-sdk-24a5fc94/src/dispatch-soft-breaks.ts.txt",
+          "sha256": "52724c4545b02b3a0e4c7ae447b17e013ad5fb9b7e156838b6d896d5e7458880"
+        }
+      ],
+      "diff": "diffs/src/dispatch-soft-breaks.ts.patch"
+    },
+    {
+      "copy": "src/editor/schema/block-ids.ts",
+      "sourcePackage": "sjawhar/proof-sdk",
+      "revision": "24a5fc94915cda5704897c497af6312c140db40d",
+      "sources": [
+        {
+          "upstreamPath": "src/editor/schema/block-ids.ts",
+          "snapshotPath": "sources/proof-sdk-24a5fc94/src/editor/schema/block-ids.ts.txt",
+          "sha256": "845c1a4b845d8de0c3c408dac5aa575fb3ad1b999557f1159849b5ddfd4c8707"
+        }
+      ],
+      "diff": "diffs/src/editor/schema/block-ids.ts.patch"
+    },
+    {
+      "copy": "src/lib-headless.ts",
+      "sourcePackage": "sjawhar/proof-sdk",
+      "revision": "24a5fc94915cda5704897c497af6312c140db40d",
+      "sources": [
+        {
+          "upstreamPath": "src/lib-headless.ts",
+          "snapshotPath": "sources/proof-sdk-24a5fc94/src/lib-headless.ts.txt",
+          "sha256": "1ebb3b81fe389b9e574f318ef20e10cbdd4b658c3f068eee30c47984c78f5e3c"
+        }
+      ],
+      "diff": "diffs/src/lib-headless.ts.patch"
+    },
+    {
+      "copy": "src/lib-remark-directive-plugin.ts",
+      "sourcePackage": "sjawhar/proof-sdk",
+      "revision": "24a5fc94915cda5704897c497af6312c140db40d",
+      "sources": [
+        {
+          "upstreamPath": "src/lib-remark-directive-plugin.ts",
+          "snapshotPath": "sources/proof-sdk-24a5fc94/src/lib-remark-directive-plugin.ts.txt",
+          "sha256": "f38871a9cadfd33c5e0e26646ac78c3eaa838097a6688318e8c2c2462ca83626"
+        }
+      ],
+      "diff": "diffs/src/lib-remark-directive-plugin.ts.patch"
+    },
+    {
+      "copy": "src/lib-remark-frontmatter-plugin.ts",
+      "sourcePackage": "sjawhar/proof-sdk",
+      "revision": "24a5fc94915cda5704897c497af6312c140db40d",
+      "sources": [
+        {
+          "upstreamPath": "src/lib-remark-frontmatter-plugin.ts",
+          "snapshotPath": "sources/proof-sdk-24a5fc94/src/lib-remark-frontmatter-plugin.ts.txt",
+          "sha256": "f958d62787018d81fc46284e74e00c5d6338d3f71ad3ee4cb56ff7452bc53575"
+        }
+      ],
+      "diff": "diffs/src/lib-remark-frontmatter-plugin.ts.patch"
+    },
+    {
+      "copy": "src/lib.css",
+      "sourcePackage": "sjawhar/proof-sdk",
+      "revision": "24a5fc94915cda5704897c497af6312c140db40d",
+      "sources": [
+        {
+          "upstreamPath": "src/lib.css",
+          "snapshotPath": "sources/proof-sdk-24a5fc94/src/lib.css.txt",
+          "sha256": "19666e840a73408df81abd3a39b075c4ca7aa9ff5977364e594d50baa41a1952"
+        }
+      ],
+      "diff": "diffs/src/lib.css.patch"
+    },
+    {
+      "copy": "src/lib.ts",
+      "sourcePackage": "sjawhar/proof-sdk",
+      "revision": "24a5fc94915cda5704897c497af6312c140db40d",
+      "sources": [
+        {
+          "upstreamPath": "src/lib.ts",
+          "snapshotPath": "sources/proof-sdk-24a5fc94/src/lib.ts.txt",
+          "sha256": "89079d498c50e054c4eeb6b7d53f85837ca9cf9c56cbf3cdf7a89505997319ab"
+        }
+      ],
+      "diff": "diffs/src/lib.ts.patch"
+    },
+    {
+      "copy": "src/tests/block-ids.test.ts",
+      "sourcePackage": "sjawhar/proof-sdk",
+      "revision": "24a5fc94915cda5704897c497af6312c140db40d",
+      "sources": [
+        {
+          "upstreamPath": "src/tests/block-ids.test.ts",
+          "snapshotPath": "sources/proof-sdk-24a5fc94/src/tests/block-ids.test.ts.txt",
+          "sha256": "0793dc8adda0a625f4ff852a8cd47bf54aa0571030adb59c04f03aedccca99e7"
+        }
+      ],
+      "diff": "diffs/src/tests/block-ids.test.ts.patch"
+    },
+    {
+      "copy": "src/tests/block-schema.test.ts",
+      "sourcePackage": "sjawhar/proof-sdk",
+      "revision": "24a5fc94915cda5704897c497af6312c140db40d",
+      "sources": [
+        {
+          "upstreamPath": "src/tests/block-schema.test.ts",
+          "snapshotPath": "sources/proof-sdk-24a5fc94/src/tests/block-schema.test.ts.txt",
+          "sha256": "5cccd052069fdd5297bfc1fc77a0d2c43761ae1cefd4048c5f1f332e0280c5ab"
+        }
+      ],
+      "diff": "diffs/src/tests/block-schema.test.ts.patch"
+    },
+    {
+      "copy": "src/tests/dispatch-action-bar-position.test.ts",
+      "sourcePackage": "sjawhar/proof-sdk",
+      "revision": "24a5fc94915cda5704897c497af6312c140db40d",
+      "sources": [
+        {
+          "upstreamPath": "src/tests/dispatch-action-bar-position.test.ts",
+          "snapshotPath": "sources/proof-sdk-24a5fc94/src/tests/dispatch-action-bar-position.test.ts.txt",
+          "sha256": "fce8beae1b2b6ef0da05469b12d8a4f7a010cf75c398e6201668d59013b0fb43"
+        }
+      ],
+      "diff": "diffs/src/tests/dispatch-action-bar-position.test.ts.patch"
+    },
+    {
+      "copy": "src/tests/dispatch-links.test.ts",
+      "sourcePackage": "sjawhar/proof-sdk",
+      "revision": "24a5fc94915cda5704897c497af6312c140db40d",
+      "sources": [
+        {
+          "upstreamPath": "src/tests/dispatch-links.test.ts",
+          "snapshotPath": "sources/proof-sdk-24a5fc94/src/tests/dispatch-links.test.ts.txt",
+          "sha256": "36b4fbd3f158d7523922ea07f18ea4e5c6fa26534f97604ca92f0dc9b37bfda3"
+        }
+      ],
+      "diff": "diffs/src/tests/dispatch-links.test.ts.patch"
+    },
+    {
+      "copy": "src/tests/headless-no-dom.test.ts",
+      "sourcePackage": "sjawhar/proof-sdk",
+      "revision": "24a5fc94915cda5704897c497af6312c140db40d",
+      "sources": [
+        {
+          "upstreamPath": "src/tests/headless-no-dom.test.ts",
+          "snapshotPath": "sources/proof-sdk-24a5fc94/src/tests/headless-no-dom.test.ts.txt",
+          "sha256": "e13c97f9dd590ffc16a22033c915d2429b35f30ef561b7f543270a98aeae694c"
+        }
+      ],
+      "diff": "diffs/src/tests/headless-no-dom.test.ts.patch"
+    },
+    {
+      "copy": "src/tests/soft-break-import.test.ts",
+      "sourcePackage": "sjawhar/proof-sdk",
+      "revision": "24a5fc94915cda5704897c497af6312c140db40d",
+      "sources": [
+        {
+          "upstreamPath": "src/tests/soft-break-import.test.ts",
+          "snapshotPath": "sources/proof-sdk-24a5fc94/src/tests/soft-break-import.test.ts.txt",
+          "sha256": "d8ab55b4905d911158a281f1732b5b733954d12bd3cebd812ec4730fac217bfa"
+        }
+      ],
+      "diff": "diffs/src/tests/soft-break-import.test.ts.patch"
+    },
+    {
+      "copy": "src/tests/typed-block-commands.test.ts",
+      "sourcePackage": "sjawhar/proof-sdk",
+      "revision": "24a5fc94915cda5704897c497af6312c140db40d",
+      "sources": [
+        {
+          "upstreamPath": "src/tests/typed-block-commands.test.ts",
+          "snapshotPath": "sources/proof-sdk-24a5fc94/src/tests/typed-block-commands.test.ts.txt",
+          "sha256": "64364ea189e8819b8ef6f603a547112705dc28853c3dabb702653bf1f993abf3"
+        }
+      ],
+      "diff": "diffs/src/tests/typed-block-commands.test.ts.patch"
+    },
+    {
+      "copy": "src/typed-block-commands.ts",
+      "sourcePackage": "sjawhar/proof-sdk",
+      "revision": "24a5fc94915cda5704897c497af6312c140db40d",
+      "sources": [
+        {
+          "upstreamPath": "src/typed-block-commands.ts",
+          "snapshotPath": "sources/proof-sdk-24a5fc94/src/typed-block-commands.ts.txt",
+          "sha256": "8d936f37cbb1f63b5375537136b06384f1007e13cfe7e180b55ffe15d979aacd"
+        }
+      ],
+      "diff": "diffs/src/typed-block-commands.ts.patch"
+    },
+    {
+      "copy": "src/html-flow.ts",
+      "sourcePackage": "micromark-core-commonmark",
+      "revision": "2.0.3",
+      "sources": [
+        {
+          "upstreamPath": "dev/lib/html-flow.js",
+          "snapshotPath": "sources/micromark-core-commonmark-2.0.3/dev/lib/html-flow.js.txt",
+          "sha256": "f85f903670d8fd070a56fd2b7af44d0c83d5edaf682ca10c5237026425f0e8b2"
+        }
+      ],
+      "diff": "diffs/src/html-flow.ts.patch"
+    },
+    {
+      "copy": "src/directive-factories.ts",
+      "sourcePackage": "micromark-extension-directive",
+      "revision": "4.0.0",
+      "sources": [
+        {
+          "upstreamPath": "lib/factory-name.js",
+          "snapshotPath": "sources/micromark-extension-directive-4.0.0/lib/factory-name.js.txt",
+          "sha256": "673b0da6a91b0f110b16d43bfc219eb4fc9a6be30996d657bd6c226e5bb33a2a"
+        },
+        {
+          "upstreamPath": "lib/factory-label.js",
+          "snapshotPath": "sources/micromark-extension-directive-4.0.0/lib/factory-label.js.txt",
+          "sha256": "2c311d09f5442ca51af0f4c4d5b43627bb29f2ff708fb13552db583cf87051e7"
+        },
+        {
+          "upstreamPath": "lib/factory-attributes.js",
+          "snapshotPath": "sources/micromark-extension-directive-4.0.0/lib/factory-attributes.js.txt",
+          "sha256": "a93072b0e81b17f01caed52104af82ae433180fa5d4c64822e65e267383dc599"
+        }
+      ],
+      "joinHeader": "\n\n// <upstreamPath>\n\n",
+      "diff": "diffs/src/directive-factories.ts.patch"
+    }
+  ]
+}

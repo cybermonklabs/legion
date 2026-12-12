@@ -31,12 +31,11 @@
 -- written today either.
 --
 -- It is built `concurrently`, outside the runner's transaction, because refs is written by every
--- write that states a reference, and a table past the census limit takes a new index only this
--- way (store/README.md, "A table past the census limit still takes a new index"). A plain build
--- holds SHARE on it for one read of the table, which blocks every one of those writes until it
--- ends. A concurrent build takes SHARE UPDATE EXCLUSIVE, which no ordinary read or write waits on,
--- at the cost of two passes over the table and a wait for the transactions already open. A failed
--- build leaves an INVALID index of this name on refs, which the runner drops with
--- DROP INDEX CONCURRENTLY and builds again on its next attempt or boot.
+-- write that states a reference (store/README.md, "An index on a large table can be built
+-- concurrently"). A plain build holds SHARE on it for one read of the table, which blocks every one
+-- of those writes until it ends. A concurrent build takes SHARE UPDATE EXCLUSIVE, which no ordinary
+-- read or write waits on, at the cost of two passes over the table and a wait for the transactions
+-- already open. A failed build leaves an INVALID index of this name on refs, which the runner
+-- drops with DROP INDEX CONCURRENTLY and builds again on its next attempt or boot.
 create index concurrently if not exists refs_to_block_range on refs (to_kind, to_id collate "C")
     where to_kind in ('block', 'comment_block', 'message_block', 'ask_block');

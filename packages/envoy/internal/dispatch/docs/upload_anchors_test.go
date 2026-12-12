@@ -27,7 +27,7 @@ type placedAnchor struct {
 	id     string
 	table  string
 	range_ pmdoc.Range
-	attrs  pmdoc.Attrs
+	attrs  pmdoc.MarkAttrs
 }
 
 func uploadCommentID(index int) string {
@@ -66,7 +66,7 @@ func readPlacedUploadAnchors(t *testing.T, service *Service, artifactID string, 
 		if !found || quote != anchor.quote {
 			t.Fatalf("%s %s before the upload covers %q found=%t, want %q", anchor.kind, anchor.id, quote, found, anchor.quote)
 		}
-		attrs, found := pmdoc.MarkAttrs(before, string(anchor.kind), anchor.id)
+		attrs, found := pmdoc.FindMarkAttrs(before, string(anchor.kind), anchor.id)
 		if !found {
 			t.Fatalf("%s %s before the upload has no attributes", anchor.kind, anchor.id)
 		}
@@ -123,17 +123,17 @@ func treeMarkdown(tree *pmdoc.Node) string {
 	return markdown
 }
 
-func sameAttrs(t *testing.T, got, want pmdoc.Attrs) bool {
+func sameMarkAttrs(t *testing.T, markType string, got, want pmdoc.MarkAttrs) bool {
 	t.Helper()
-	gotJSON, err := json.Marshal(got)
-	if err != nil {
-		t.Fatalf("encode attributes: %v", err)
+	encoded := func(attrs pmdoc.MarkAttrs) string {
+		node := pmdoc.Node{Type: "text", Marks: []pmdoc.Mark{{Type: markType, Attrs: attrs}}}
+		raw, err := node.JSON()
+		if err != nil {
+			t.Fatalf("encode mark attributes: %v", err)
+		}
+		return string(raw)
 	}
-	wantJSON, err := json.Marshal(want)
-	if err != nil {
-		t.Fatalf("encode attributes: %v", err)
-	}
-	return string(gotJSON) == string(wantJSON)
+	return encoded(got) == encoded(want)
 }
 
 // An upload over open anchors leaves the room the text it uploaded with each anchor on the text
@@ -238,7 +238,7 @@ func TestAnUploadLeavesTheAnchorsOnTheTextItKeeps(t *testing.T) {
 				if !found || got != want {
 					t.Errorf("%s %s over %q after the upload = %+v found=%t, want %+v", anchor.kind, anchor.id, anchor.quote, got, found, want)
 				}
-				if attrs, found := pmdoc.MarkAttrs(after, string(anchor.kind), anchor.id); !found || !sameAttrs(t, attrs, anchor.attrs) {
+				if attrs, found := pmdoc.FindMarkAttrs(after, string(anchor.kind), anchor.id); !found || !sameMarkAttrs(t, string(anchor.kind), attrs, anchor.attrs) {
 					t.Errorf("%s %s attributes after the upload = %v, want %v", anchor.kind, anchor.id, attrs, anchor.attrs)
 				}
 			}

@@ -1,4 +1,5 @@
 import type { DispatchReadingSurface } from "@legion/contracts";
+import { parseGitHubAddress } from "@legion/contracts/github-addresses";
 import { referenceSpans, trimReference } from "@legion/contracts/reference-spans";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useMemo } from "react";
@@ -129,22 +130,9 @@ function DispatchUnfurl({ card }: { card: DispatchCard }): ReactNode {
   );
 }
 
-/** The one reader this change does not fold: a GitHub issue or pull-request URL, matched here
- *  and read from GitHub's own API. Why it is drawn this way is the reading list's
- *  `github-reference-card` (`DISPATCH_READING_SURFACES`). */
-function githubReference(value: string): string | undefined {
-  try {
-    const url = new URL(value);
-    if (url.hostname !== "github.com") {
-      return undefined;
-    }
-    const match = url.pathname.match(/^\/([^/]+)\/([^/]+)\/(?:issues|pull)\/(\d+)$/);
-    return match === null ? undefined : `/repos/${match[1]}/${match[2]}/issues/${match[3]}`;
-  } catch {
-    return undefined;
-  }
-}
-
+/** The card of a GitHub issue or pull-request URL the body wrote, `href`, read from GitHub's own
+ *  API at `path`. Why it is drawn this way is the reading list's `github-reference-card`
+ *  (`DISPATCH_READING_SURFACES`). */
 function GitHubUnfurl({ href, path }: { href: string; path: string }): ReactNode {
   const issue = useQuery({
     ...GITHUB,
@@ -207,12 +195,19 @@ function referenceWords(body: string, references: readonly TextReference[]): Ref
     reference,
     start: reference.start,
   }));
-  for (const span of referenceSpans(body, "https://github.com/")) {
-    const path = githubReference(span.value);
-    if (path !== undefined) {
+  // Every URL span, `http://` and `https://` alike (a span that is no `dispatch://` one starts
+  // with `http`), is read by the web app's one reading of a GitHub address, so a plain `http://`
+  // address and a host in another case card as the issue page reads them. The card asks
+  // GitHub's issues endpoint, which answers for a pull request too.
+  for (const span of referenceSpans(body, "http")) {
+    const address = parseGitHubAddress(span.value);
+    if (address !== undefined) {
       words.push({
         end: span.start + span.value.length,
-        github: { href: span.value, path },
+        github: {
+          href: span.value,
+          path: `/repos/${address.owner}/${address.name}/issues/${address.number}`,
+        },
         start: span.start,
       });
     }

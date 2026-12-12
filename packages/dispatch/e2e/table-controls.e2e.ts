@@ -4,6 +4,13 @@
  *  window is a range of dates. The rows that read only what a page draws over one fixed answer
  *  are in `table-controls.stub.e2e.ts`. The interaction rows added alongside these are in
  *  `table-controls-interactions.e2e.ts`.
+ *
+ *  @stack real the Agents page folds a session by its last_seen against the clock and the
+ *  Delivery page reads a window of dates, both of which a recording freezes; the rest count
+ *  seeded rows against each other - a filter's count beside each of its values, the number
+ *  waiting on the reader, the pager's total - and write before they read: a column resize, a
+ *  reorder and a visibility kept for the reader, a Board disclosure and an Artifacts narrowing
+ *  read back after a reload, and Mark all read
  */
 
 import type { APIResponse, Locator, Route } from "@playwright/test";
@@ -52,6 +59,7 @@ import {
   putStep,
   replyToMessageDelivery,
 } from "./api";
+import { openAskRecipients } from "./ask-card";
 import { recordClipboard } from "./clipboard";
 import {
   FIXTURE_WINDOW,
@@ -105,7 +113,7 @@ import {
   readingView,
   readingViewOf,
 } from "./inbox-pane";
-import { isThreadRow, seedAgentThread, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
+import { seedAgentThread, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
 import {
   bandHeadings,
   bandLabel,
@@ -123,6 +131,7 @@ import { modKey } from "./keyboard-palette";
 import { seedLegionDaemon } from "./legion-seed";
 import { isLiveSocketUrl } from "./live-socket-watch";
 import { sql } from "./psql";
+import { searchable } from "./search";
 import { sessionIds } from "./session-ids";
 import { expandedState, settledState, settledValue } from "./settled";
 import {
@@ -754,9 +763,10 @@ test("each page's own parameters open the rows they name", async ({ page }) => {
       const plural = {
         agent: "Agent messages",
         approval: "Approvals",
+        comment: "Comments",
         decision: "Decisions",
+        message: "Messages",
         question: "Questions",
-        reply: "Replies",
       }[value];
       return `${plural} (${rows.filter((row) => row.type === value).length})`;
     })
@@ -1081,7 +1091,7 @@ const INBOX_FIELD_OPTIONS = {
   assignee: ["unassigned", "alice", "bob", "carol"],
   priority: ["P0", "P1", "P2", "P3", "none"],
   project: ["CORE", "MIRROR", "none"],
-  type: ["question", "decision", "approval", "reply", "agent"],
+  type: ["question", "decision", "approval", "comment", "message", "agent"],
   urgency: ["blocking", "high", "med", "low", "none"],
 } as const;
 
@@ -1339,7 +1349,7 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
   ).toBeChecked();
   await escapeToRow(decision);
   await walkRowRange(page, rowOf, order, control(page, CONTROL.selectionBar));
-  const thread = rowOf(seeded((row) => row.type === "reply").id);
+  const thread = rowOf(seeded((row) => row.type === "comment").id);
   await thread.focus();
   await page.keyboard.press("e");
   await expect(thread, "the e key").toHaveCount(0);
@@ -2447,17 +2457,27 @@ async function seedKeptSearch(): Promise<{ documentSlug: string; rollout: string
   await createProject({ key: "CORE", name: "Core" });
   await createProject({ key: "OPS", name: "Ops" }, { login: "bob" });
   const rollout = await createIssue({ project: "CORE", title: "Harbour rollout" });
-  await createComment(rollout.key, { body: "The harbour tide decides the day." });
+  const tide = await createComment(rollout.key, { body: "The harbour tide decides the day." });
   const lights = await createIssue({ project: "CORE", title: "Harbour lights" });
   await patchIssue(lights.key, { status: "in_progress" });
-  await createIssue({ project: "CORE", title: "Harbour pilot" }, { login: "bob" });
-  await createIssue({ project: "OPS", title: "Harbour crane" }, { login: "bob" });
+  const pilot = await createIssue({ project: "CORE", title: "Harbour pilot" }, { login: "bob" });
+  const crane = await createIssue({ project: "OPS", title: "Harbour crane" }, { login: "bob" });
   const document = await createProjectDocument("CORE", {
     content: "# Harbour notes\n\nThe sextant sights the horizon.\n",
     name: "Harbour notes",
   });
+  const beacons: string[] = [];
   for (let index = 1; index <= 22; index++) {
-    await createIssue({ project: "CORE", title: `Beacon ${index}` });
+    beacons.push((await createIssue({ project: "CORE", title: `Beacon ${index}` })).key);
+  }
+  // The row finds each of these by its words, so each is searchable before the row types them.
+  for (const key of [rollout.key, lights.key, pilot.key, crane.key]) {
+    await searchable("harbour", "issue", key);
+  }
+  await searchable("harbour", "comment", tide.id);
+  await searchable("harbour", "document", document.artifact.id);
+  for (const key of beacons) {
+    await searchable("beacon", "issue", key);
   }
   return { documentSlug: document.artifact.slug, rollout: rollout.key };
 }
@@ -2984,8 +3004,8 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
 
   // The selection bar: two marks, Select all, Clear selection.
   const clock = seeded((row) => row.type === "question" && row.priority === "P3");
-  const comment = seeded((row) => row.type === "reply" && row.priority === "P3");
-  const message = seeded((row) => row.type === "reply" && row.project === "MIRROR");
+  const comment = seeded((row) => row.type === "comment" && row.priority === "P3");
+  const message = seeded((row) => row.type === "message" && row.project === "MIRROR");
   await rowOf(clock.id).getByRole("checkbox").first().check();
   await rowOf(comment.id).getByRole("checkbox").first().check();
   await expect(bar, "two marks").toContainText("2 selected");
@@ -3901,11 +3921,6 @@ const ITEMS_AT_THE_BASE: Partial<Record<string, Record<ItemList, readonly ItemAt
   },
 };
 
-/** An ask card's "Asked of" line from `md`, at the base: the 32 px of its badge's wrapper
- *  (`badgeSelectWrapper`'s `md:min-h-8`), with the hand-on laid over the badge taking no room -
- *  a native select then, a button now whose 44 px below 1280 px (styles.css) overhangs it. */
-const ASKED_OF_LINE = 32;
-
 /** The issue header's Assignee badge from `md`, at the base: its wrapper, the badge's own item in
  *  the header's wrapping row, 32 px (`badgeSelectWrapper`'s `md:min-h-8`), with the native
  *  select laid over the badge taking no room - the list's 44 px trigger now, which overhangs it
@@ -3937,8 +3952,8 @@ function priorityAtTheHead(parts: string): string {
 // (`ITEMS_AT_THE_BASE`), item by item: the same parts, in the same order, save the priority's,
 // which is the shared list's trigger now (`priorityAtTheHead`), in a box of the same
 // size, where a height the fonts decide is the one its lines and the base's classes give it
-// (`linedHeights`). It holds an ask card's "Asked of" line and the issue header's Assignee badge
-// to their heights at the base too, and the Repository row's value in the header's Details to the
+// (`linedHeights`). It holds the issue header's Assignee badge to its height at the base too,
+// and the Repository row's value in the header's Details to the
 // box of the shared trigger that replaces the base's text box (`REPOSITORY_LINE`), at 1024x768,
 // between `md` and `xl`. With touch the trigger reaches 44 px without enlarging its wrapper.
 // The Delivery list draws clock times in the browser's own zone and words, so both are pinned to
@@ -4068,47 +4083,13 @@ test.describe("R8's rows and cards", () => {
       changed.push(...found);
     }
 
-    // Below the reading column's width the Inbox lists short rows and draws a question's card
-    // only in the reading view its row opens (INFRA-5200), so each question the list draws is
-    // opened in turn and its card's "Asked of" line read there. A thread's row opens no card.
+    // An ask card draws no "Asked of" line to hold: who a question waits on is its turn line,
+    // drawn only where the turn is not the reader's, and its hand-on is an action of its menu, so
+    // the issue header's lines are the ones read at 1024x768.
     await page.setViewportSize({ height: 768, width: 1024 });
-    await page.goto("/?assignee=everyone");
-    const rows = inboxList(page).locator("[data-inbox-row]");
-    /** The questions the list draws, by their rows' ids, in the list's order. */
-    const listedAsks = async () =>
-      (
-        await rows.evaluateAll((nodes) =>
-          nodes
-            .filter((node) => node.getClientRects().length > 0)
-            .map((node) => node.getAttribute("data-inbox-row") ?? "")
-        )
-      ).filter((id) => id !== "" && !isThreadRow(id));
-    await expect
-      .poll(async () => (await listedAsks()).length, {
-        message: "the Inbox draws no ask card at 1024x768",
-      })
-      .toBeGreaterThan(0);
-    const askedOf: number[] = [];
-    for (const ask of await listedAsks()) {
-      const handOn = (await askCard(page, ask)).locator("[data-ask-hand-on]");
-      await expect(handOn, `the Inbox's card of ${ask} draws no "Asked of" line`).toBeVisible();
-      askedOf.push(
-        await handOn.evaluate(
-          (wrapper) =>
-            Math.round((wrapper.parentElement?.getBoundingClientRect().height ?? 0) * 100) / 100
-        )
-      );
-    }
     /** Each line read at 1024x768: what it is, its height now, the height it is held to, and
      *  where that height was read. */
-    const lines: [line: string, height: number, held: number, from: string][] = askedOf.map(
-      (height, index) => [
-        `the Inbox's ask card ${index + 1}'s "Asked of" line`,
-        height,
-        ASKED_OF_LINE,
-        "at the base",
-      ]
-    );
+    const lines: [line: string, height: number, held: number, from: string][] = [];
 
     // The issue header's two controls, read once CORE has a default repository, so its
     // Repository names one: the Assignee's wrapper, the control's parent at the base as now and
@@ -4329,8 +4310,8 @@ test("with a field narrowing and a search on, choosing Blocked on you lists exac
 // press was on that row: a press is the cause only of the update that answers it, and the
 // reader's two clicks on the row's checkbox have been answered, the selection bar drawn and gone
 // again, before the second person's close arrives. `@firefox` and `@webkit`: a focused row taken
-// away fires no `focusout` in these engines, the clause of `playwright.config.ts` on a focused
-// control taken away.
+// away fires no `focusout` in these engines, the clause of `e2e/README.md`, "The Playwright
+// configuration", on a focused control taken away.
 test("a row a live update removes while it holds the focus hands the focus to no other row and scrolls nothing @firefox @webkit", async ({
   page,
 }) => {
@@ -4408,7 +4389,7 @@ test("a row a live update removes while it holds the focus hands the focus to no
 // the reader's press left on it once the write has landed, at 1440 and 390 px
 // (`features/delivery/SessionGroupsEditor.tsx`). A control held under the reader's press, which a
 // native `disabled` takes the focus from: the clause of the `webkit` and `firefox` projects that
-// names the page-own focus row (e2e/playwright.config.ts).
+// names the page-own focus row (e2e/README.md, "The Playwright configuration").
 test("a group card's Rename by Enter keeps the keyboard focus once its write lands, in the Session groups dialog @firefox @webkit", async ({
   page,
 }) => {
@@ -4470,7 +4451,7 @@ test("a group card's Rename by Enter keeps the keyboard focus once its write lan
 // shows it whole. With the select wholly in sight the focus lands on it and nothing scrolls. A
 // focused control taken away, for which Firefox and WebKit fire no `focusout`, and each engine's
 // own scroll of a focused control into view: the clause of the `webkit` and `firefox` projects
-// that names the page-own focus row (e2e/playwright.config.ts).
+// that names the page-own focus row (e2e/README.md, "The Playwright configuration").
 test("clear brush window pressed with the Window control scrolled out of sight scrolls the Delivery page nothing and hands the focus to no control out of sight @firefox @webkit", async ({
   page,
 }) => {
@@ -4660,7 +4641,7 @@ test("clear brush window pressed with the Window control scrolled out of sight s
 // else to the nearest row in sight before it, else to the list's own stop. It never scrolls and
 // never goes to the body. A focused control taken away, for which Firefox and WebKit fire no
 // `focusout`: the clause of the `webkit` and `firefox` projects that names the page-own focus
-// row (e2e/playwright.config.ts).
+// row (e2e/README.md, "The Playwright configuration").
 test("a bulk action that takes the marked rows out of the project List's view hands the focus to the row now at their place, never the body or the pager @firefox @webkit", async ({
   page,
 }) => {
@@ -4933,7 +4914,7 @@ test("the Delivery page's measures table keeps the height of its rows from befor
 // main's page means the focus to follow the row to where it lands (AgentsPage.tsx,
 // `focusAfterPin`). A focused control taken away, for which Firefox and WebKit fire no
 // `focusout` (React moves the row's node): the clause of the `webkit` and `firefox` projects that
-// names the page-own focus row (e2e/playwright.config.ts).
+// names the page-own focus row (e2e/README.md, "The Playwright configuration").
 test("Unpin on a pinned agent keeps the keyboard focus on a control in sight, on the Agents page at 1440 and 390 @firefox @webkit", async ({
   page,
 }) => {
@@ -5052,7 +5033,7 @@ test("Unpin on a pinned agent keeps the keyboard focus on a control in sight, on
 // out is held through components/held-press.ts, never natively disabled, so it keeps the keyboard
 // focus (its own doc comment). A focused control disabled under the press, which each engine
 // moves to the body at its own time: the clause of the `webkit` and `firefox` projects that names
-// the page-own focus row (e2e/playwright.config.ts).
+// the page-own focus row (e2e/README.md, "The Playwright configuration").
 test("a references Retry on the Artifacts tab keeps the keyboard focus while its read is out @firefox @webkit", async ({
   page,
 }) => {
@@ -5181,7 +5162,7 @@ declare global {
 // the bar went. Whichever way the bar goes, the row holds the same rule and its message names the
 // way. A focused control taken away with its bar, for which Firefox and WebKit fire no
 // `focusout`: the clause of the `webkit` and `firefox` projects that names the page-own focus row
-// (e2e/playwright.config.ts).
+// (e2e/README.md, "The Playwright configuration").
 test("offline, Take out of epic hands the focus to the marked row's checkbox in the render the bar goes, never the body or the pager @firefox @webkit", async ({
   page,
 }) => {
@@ -5486,7 +5467,7 @@ test("offline, Take out of epic hands the focus to the marked row's checkbox in 
 // With the socket open the same fixture reads value 1, rework 1, deployed 1, waiting 1 and
 // not tracked 0, which this row reads too, so it can tell a count from a placeholder.
 // Its engines: the clause of the `webkit` and `firefox` projects that names the rows
-// INFRA-3135's round-25 tester pinned (e2e/playwright.config.ts).
+// INFRA-3135's round-25 tester pinned (e2e/README.md, "The Playwright configuration").
 test("the Delivery page's Filter panel draws no count beside a verdict before the timeline answers, nor after its socket fails @firefox @webkit", async ({
   page,
 }) => {
@@ -5543,14 +5524,15 @@ test("the Delivery page's Filter panel draws no count beside a verdict before th
 // "not read yet" (B2 of dispatch://INFRA-3135/artifact/t23-class-search-md, moved into this pull
 // request). Measured in builds Job infra-3135-b2-h-lrxq6 (head 683f1fdf), in Chromium, Firefox and
 // WebKit at 1440x900: with the reader's thread read (/api/v1/me/replies?state=inbox) held or
-// answered 500, the Filter panel's Type list reads "Reply, 0 rows" and "Agent message, 0 rows"
-// while two reply threads wait, because the counts are taken over the rows read so far
-// (Inbox.tsx:2051-2052, `counts.get(value) ?? 0`). With the read answered it reads "Reply, 2 rows",
-// which this row reads too, so it can tell a count from a placeholder. The questions' count comes
-// from the Inbox's own read, which answered, so it stands throughout.
+// answered 500, the Filter panel's Type list read "Reply, 0 rows" and "Agent message, 0 rows"
+// while two reply threads waited, because the counts were taken over the rows read so far. A
+// thread row takes the type of the item its thread starts from, so every Type value counts
+// threads - an answered question's thread is a Question - and while the thread read is out or
+// refused no value carries a count, the questions' included. With the read answered the list
+// reads "Comment, 2 rows", which this row reads too, so it can tell a count from a placeholder.
 // Its engines: the clause of the `webkit` and `firefox` projects that names the rows
-// INFRA-3135's round-25 tester pinned (e2e/playwright.config.ts).
-test("the Inbox's Type list draws no count for the thread kinds while the thread read is out or refused @firefox @webkit", async ({
+// INFRA-3135's round-25 tester pinned (e2e/README.md, "The Playwright configuration").
+test("the Inbox's Type list draws no count for any type while the thread read is out or refused @firefox @webkit", async ({
   page,
 }) => {
   await page.setViewportSize({ height: 900, width: 1440 });
@@ -5569,14 +5551,17 @@ test("the Inbox's Type list draws no count for the thread kinds while the thread
   }
   const main = page.getByTestId("main-content");
   const rows = main.locator("[data-inbox-row]");
-  /** Each option of the Type list, by its accessible name, read once the list holds all five. */
+  /** Each option of the Type list, by its accessible name, read once the list holds all six. */
   const typeOptions = async (): Promise<string[]> => {
     await openFilterPanel(page, main);
     await page.getByRole("button", { name: "Filter by type" }).click();
     const options = page.getByRole("listbox", { name: "Type options" }).getByRole("option");
-    await expect(options).toHaveCount(5);
+    await expect(options).toHaveCount(6);
+    // An option with a count is named by its label; one with none by its own text.
     const names = await options.evaluateAll((elements) =>
-      elements.map((element) => element.getAttribute("aria-label") ?? "")
+      elements.map(
+        (element) => element.getAttribute("aria-label") ?? element.textContent?.trim() ?? ""
+      )
     );
     await page.keyboard.press("Escape");
     await closeControlPanel(main);
@@ -5603,16 +5588,18 @@ test("the Inbox's Type list draws no count for the thread kinds while the thread
       const names = await typeOptions();
       wrong.push(
         ...names
-          .filter((name) => /^(Reply|Agent message), \d+ rows?$/u.test(name))
+          .filter((name) => /, \d+ rows?$/u.test(name))
           .map((name) => `thread read ${how}: the Type list offers "${name}"`)
       );
-      expect(names, `thread read ${how}: the questions' count`).toContain("Question, 2 rows");
       await page.unrouteAll({ behavior: "ignoreErrors" });
     }
-    // The control: the same Inbox with its thread read answered counts both reply threads.
+    // The control: the same Inbox with its thread read answered counts both comment threads and
+    // both questions.
     await page.goto("/");
     await expect(rows).toHaveCount(4);
-    expect(await typeOptions()).toContain("Reply, 2 rows");
+    expect(await typeOptions()).toEqual(
+      expect.arrayContaining(["Question, 2 rows", "Comment, 2 rows"])
+    );
   } finally {
     await page.unrouteAll({ behavior: "ignoreErrors" });
   }
@@ -5645,7 +5632,7 @@ test("the Inbox's Type list draws no count for the thread kinds while the thread
 // The refused Move is the control: the row asserts that the closed-issues path ends where the
 // refused path ends, so it pins no landing of its own.
 // Its engines: the clause of the `webkit` and `firefox` projects that names the rows
-// INFRA-3135's round-25 tester pinned (e2e/playwright.config.ts).
+// INFRA-3135's round-25 tester pinned (e2e/README.md, "The Playwright configuration").
 test("a Move with only closed issues marked keeps no press live: a live update that empties the List's bar then lands the focus where it lands after a refused Move, at 1440 and 390 @firefox @webkit", async ({
   page,
 }) => {
@@ -5795,7 +5782,7 @@ test("a Move with only closed issues marked keeps no press live: a live update t
 // (`showOption`). The rule (the architect's ruling of 2026-11-24 08:07Z on round 25's Status row):
 // the shared list shows the option it marks active, on every list it draws.
 // Its engines: the clause of the `webkit` and `firefox` projects that names the rows
-// INFRA-3135's round-26 tester pinned (e2e/playwright.config.ts).
+// INFRA-3135's round-26 tester pinned (e2e/README.md, "The Playwright configuration").
 test("Enter on a value of the shared multi-select keeps the option the list marks active wholly inside its box once the list has redrawn, in the project List's Labels filter and the Delivery page's Repository list, at 1440 and 390 @firefox @webkit", async ({
   page,
 }) => {
@@ -5975,7 +5962,7 @@ test("Enter on a value of the shared multi-select keeps the option the list mark
 // answers, the editor lists that window's own sessions and counts, which this row reads too, so it
 // can tell a count from a placeholder.
 // Its engines: the clause of the `webkit` and `firefox` projects that names the rows
-// INFRA-3135's round-26 tester pinned (e2e/playwright.config.ts).
+// INFRA-3135's round-26 tester pinned (e2e/README.md, "The Playwright configuration").
 test("the Delivery page's session-groups editor draws no count from the previous window while a new window's answer is held @firefox @webkit", async ({
   page,
 }) => {
@@ -6060,7 +6047,7 @@ test("the Delivery page's session-groups editor draws no count from the previous
 // table hands its header filters the counts with no gate (`filterCounts={openFacets}`, no
 // `filterCounted`, IssuesTable.tsx:596).
 // Its engines: the clause of the `webkit` and `firefox` projects that names the rows
-// INFRA-3135's round-26 tester pinned (e2e/playwright.config.ts).
+// INFRA-3135's round-26 tester pinned (e2e/README.md, "The Playwright configuration").
 test("the project List's Claimed by filter draws no count of the lapsed claims before the agent list answers @firefox @webkit", async ({
   page,
 }) => {
@@ -6131,7 +6118,7 @@ test("the project List's Claimed by filter draws no count of the lapsed claims b
 // (`filterCounts={openFacets}`, :596, with no `filterCounted`; the `counted` of :249 gates the
 // Showing chip alone).
 // Its engines: the clause of the `webkit` and `firefox` projects that names the rows
-// INFRA-3135's round-26 tester pinned (e2e/playwright.config.ts).
+// INFRA-3135's round-26 tester pinned (e2e/README.md, "The Playwright configuration").
 test("the project List's header filters draw no count while the closed issues they count are out @firefox @webkit", async ({
   page,
 }) => {
@@ -6221,9 +6208,10 @@ test("the project List's header filters draw no count while the closed issues th
 // the subscriber read's rows as none while it has no answer
 // (`subscribersQuery.data ?? EMPTY_SUBSCRIBERS`, features/inbox/AskRecipients.tsx:276) and holds
 // the count back only on a failure (`const counted = !subscribersQuery.isError`, :288), so the
-// toggle draws `reachLabel` (:372) over the followers alone.
+// heading draws `reachLabel` over the followers alone. The Recipients list stands in the popover
+// the card's asker chevron opens (`openAskRecipients`), under that `Reaches N` heading.
 // Its engines: the clause of the `webkit` and `firefox` projects that names the rows
-// INFRA-3135's round-26 tester pinned (e2e/playwright.config.ts).
+// INFRA-3135's round-26 tester pinned (e2e/README.md, "The Playwright configuration").
 test("an Inbox card's Reaches draws no count while the subscribers it counts are out @firefox @webkit", async ({
   page,
 }) => {
@@ -6277,13 +6265,13 @@ test("an Inbox card's Reaches draws no count while the subscribers it counts are
     await page.goto("/");
     await expect(inboxRow(page, ask.id)).toBeVisible();
     const card = await askCard(page, ask.id);
-    const toggle = card
-      .getByRole("region", { name: "Recipients" })
-      .getByRole("button", { name: /^(?:Reaches|Recipients)\b/u });
-    await expect(toggle).toBeVisible();
+    const heading = (await openAskRecipients(card)).getByRole("heading", {
+      name: /^(?:Reaches|Recipients)\b/u,
+    });
+    await expect(heading).toBeVisible();
     await expect.poll(() => held.length).toBeGreaterThan(0);
-    // The subscriber read is held, so what the toggle names now is the unanswered state.
-    const whileOut = (await toggle.textContent()) ?? "";
+    // The subscriber read is held, so what the heading names now is the unanswered state.
+    const whileOut = (await heading.textContent()) ?? "";
     wrong.push(
       ...[whileOut]
         .filter((label) => /^Reaches \d/u.test(label))
@@ -6295,7 +6283,7 @@ test("an Inbox card's Reaches draws no count while the subscribers it counts are
     holding = false;
     for (const route of held.splice(0)) await route.continue();
     // The control: once the subscribers answer, the card counts all three.
-    await expect(toggle).toHaveText(/^Reaches 3\b/u);
+    await expect(heading).toHaveText(/^Reaches 3\b/u);
   }
   expect(wrong, wrong.join("; ")).toEqual([]);
 });
@@ -6317,7 +6305,7 @@ test("an Inbox card's Reaches draws no count while the subscribers it counts are
 // Safari's click leaves it, 8e7e463a lands on the row after the marked two and 34dc6a07 on the
 // body, so 1946cb1c holds the press; it is the landing that is missing.
 // Its engines: the clause of the `webkit` and `firefox` projects that names the rows
-// INFRA-3135's round-26 tester pinned (e2e/playwright.config.ts).
+// INFRA-3135's round-26 tester pinned (e2e/README.md, "The Playwright configuration").
 // SLOW(>=2s): two projects of thirteen issues, and six Take out of epic presses with held writes.
 test("a double click or two clicks on a marked row's held Start next while Take out of epic's writes are out leave the focus where Take out of epic alone puts it once the bar goes, at 1440 and 390 @firefox @webkit", async ({
   page,
@@ -6455,7 +6443,7 @@ test("a double click or two clicks on a marked row's held Start next while Take 
 // sight whole at its nearest edge (components/focus-place.ts:486-503). This row makes the same cut
 // at 1440x900 too.
 // Its engines: the clause of the `webkit` and `firefox` projects that names the rows
-// INFRA-3135's round-26 tester pinned (e2e/playwright.config.ts).
+// INFRA-3135's round-26 tester pinned (e2e/README.md, "The Playwright configuration").
 // SLOW(>=2s): forty-five seeded issues, and two Take out of epic presses read once the box settles.
 test("Take out of epic with the row marked last cut by the table box's bottom edge hands the focus to a control wholly inside every box that clips it, on the project List at 390 and 1440 @firefox @webkit", async ({
   page,
@@ -6635,7 +6623,7 @@ test("Take out of epic with the row marked last cut by the table box's bottom ed
 // the reader's own click from the card's going. Firefox kept the focus on the card at the click
 // the first Jobs sent, so the row runs in Chromium and WebKit, as the ruling asks.
 // Its engines: the clause of the `webkit` project that names the rows INFRA-3135's round-26
-// tester pinned (e2e/playwright.config.ts).
+// tester pinned (e2e/README.md, "The Playwright configuration").
 // SLOW(>=2s): two projects of three issues on the Board, and two keyboard moves with held dry runs.
 test("a click that puts the focus on the body while a Board move's dry run is out keeps it there once the move lands, where the same move with no click takes it to the moved card, at 390 @webkit", async ({
   page,
@@ -6764,7 +6752,7 @@ test("a click that puts the focus on the body while a Board move's dry run is ou
 // registry decides to none while it is refused. The control: with the agent list answered, the
 // same pages draw every count, Nobody or lapsed and a holder's among them.
 // Its engines: the clause of the `webkit` and `firefox` projects that names the rows
-// INFRA-3135's round-27 tester pinned (e2e/playwright.config.ts).
+// INFRA-3135's round-27 tester pinned (e2e/README.md, "The Playwright configuration").
 // SLOW(>=2s): two projects on the List, each read with the agent list refused and then answered.
 test("with the agent list refused, the project List's header filters draw each count the list does not decide once the issues answer, and none that it decides @firefox @webkit", async ({
   page,
@@ -6952,7 +6940,7 @@ test("with the agent list refused, the project List's header filters draw each c
 // took it from the card itself (features/project/IssueBoard.tsx:644, 1cb2c03e), and a focus on a
 // control inside the card is neither, so the effect at :551 has no plan to run.
 // Its engines: the clause of the `webkit` and `firefox` projects that names the rows
-// INFRA-3135's round-27 tester pinned (e2e/playwright.config.ts).
+// INFRA-3135's round-27 tester pinned (e2e/README.md, "The Playwright configuration").
 // SLOW(>=2s): eight projects of three issues on the Board, and eight keyboard moves with held dry runs.
 test("a Tab onto the moving card's own link while a Board move's dry run is out leaves the focus on the moved card once the move lands, as the same move with the focus left on the card does, at 1440 and 390 @firefox @webkit", async ({
   page,
@@ -7068,7 +7056,7 @@ test("a Tab onto the moving card's own link while a Board move's dry run is out 
 // while the box draws the sticky header row above them (:651), so a row aligned to the box's end
 // stands one header row below it.
 // Its engines: the clause of the `webkit` and `firefox` projects that names the rows
-// INFRA-3135's round-27 tester pinned (e2e/playwright.config.ts).
+// INFRA-3135's round-27 tester pinned (e2e/README.md, "The Playwright configuration").
 // SLOW(>=2s): ninety seeded issues, and two Clear selection presses read once the box settles.
 test("Clear selection with the row marked last below the view and not drawn by the project List's table hands the focus to its checkbox wholly inside the box under the sticky header, at 1440 and 390 @firefox @webkit", async ({
   page,
@@ -7185,7 +7173,7 @@ test("Clear selection with the row marked last below the view and not drawn by t
 // edge, stands over the centre of a mark cut by 70%, so the row at the place is passed over for
 // the nearest row before it in sight (:278) and else the list's own stop (:155).
 // Its engines: the clause of the `webkit` and `firefox` projects that names the rows
-// INFRA-3135's round-27 tester pinned (e2e/playwright.config.ts).
+// INFRA-3135's round-27 tester pinned (e2e/README.md, "The Playwright configuration").
 // SLOW(>=2s): sixty seeded issues, and eight Take out of epic presses read once the box settles.
 test("Take out of epic with the row now at the place of the row marked last cut by 70% at the table box's bottom edge or under its sticky header hands the focus to that row's checkbox at its nearest edge, as a cut of 30% does, on the project List at 1440 and 390 @firefox @webkit", async ({
   page,
@@ -7367,7 +7355,7 @@ test("Take out of epic with the row now at the place of the row marked last cut 
 // read has answered. The control: before the poll, with the list's first read settled on its
 // error, the same filters draw these counts.
 // Its engines: the clause of the `webkit` and `firefox` projects that names the rows
-// INFRA-3135's round-28 tester pinned (e2e/playwright.config.ts).
+// INFRA-3135's round-28 tester pinned (e2e/README.md, "The Playwright configuration").
 // SLOW(>=2s): one project on the List, read with the agent list refused, and one poll of the list held.
 test("with the agent list refused, the project List's header filters keep each count the list does not decide while a later poll of the list is out @firefox @webkit", async ({
   page,
@@ -7488,7 +7476,7 @@ test.describe("with touch on, as on a phone", () => {
   // wholly below the box's edge. The landing measures the box before the bar's going has changed it,
   // and does not read the checkbox again once it has.
   // Its engines: the clause of the `webkit` and `firefox` projects that names the rows
-  // INFRA-3135's round-28 tester pinned (e2e/playwright.config.ts).
+  // INFRA-3135's round-28 tester pinned (e2e/README.md, "The Playwright configuration").
   // SLOW(>=2s): ninety issues of an epic seeded, and one Take out of epic read once the box settles.
   test("at 390 Take out of epic with the rows marked last far below the view and not drawn lands the focus on a checkbox wholly in the box's sight, or on the table, by no more than the least scroll @firefox @webkit", async ({
     page,
@@ -7614,7 +7602,7 @@ test.describe("with touch on, as on a phone", () => {
 // notice while a poll is held, in the first minute and five minutes on. The control: in the first
 // minute the notice names the agent list refilling.
 // Its engines: the clause of the `webkit` and `firefox` projects that names the rows
-// INFRA-3135's round-29 tester pinned (e2e/playwright.config.ts).
+// INFRA-3135's round-29 tester pinned (e2e/README.md, "The Playwright configuration").
 // SLOW(>=2s): one project on the List, its clock moved five minutes, and two polls held.
 test("with the agent list refilling from the start, the project List still says the list is refilling while a poll is out five minutes on, as it does in the first minute @firefox @webkit", async ({
   page,
@@ -7710,7 +7698,7 @@ test("with the agent list refilling from the start, the project List still says 
 // table; a run whose focus never stands on one once the bar has gone fails here, as one whose box
 // moves after the landing does.
 // Its engines: the clause of the `webkit` and `firefox` projects that names the rows
-// INFRA-3135's round-29 tester pinned (e2e/playwright.config.ts).
+// INFRA-3135's round-29 tester pinned (e2e/README.md, "The Playwright configuration").
 // SLOW(>=2s): ninety issues of an epic seeded, and one Take out of epic read for a second after it lands.
 test("after Take out of epic with the rows marked last far above the view lands, the project List's box keeps the frame it had when the focus landed @firefox @webkit", async ({
   page,
@@ -7851,7 +7839,7 @@ test("after Take out of epic with the rows marked last far above the view lands,
 // is marked, by the keyboard: the focus on the mark, then Space, which leaves the focus on the
 // mark in every engine, as the measurement above reads it.
 // Its engines: the clause of the `webkit` and `firefox` projects that names the rows
-// INFRA-3135's round-29 tester pinned (e2e/playwright.config.ts).
+// INFRA-3135's round-29 tester pinned (e2e/README.md, "The Playwright configuration").
 // SLOW(>=2s): forty issues of an epic seeded, and two Take out of epic presses with their writes held.
 test("with Take out of epic's writes held and both marks then unticked, the project List leaves the focus on a control of the list, never the page body, once the rows leave, at 1440 and 390 @firefox @webkit", async ({
   page,

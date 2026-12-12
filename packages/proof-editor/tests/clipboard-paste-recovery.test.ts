@@ -4,7 +4,7 @@ import { pastePlainText, withHTMLElementGlobal } from "./paste";
 
 // LEGION-566. Milkdown's own `parser` plugin builds `parserCtx`'s ParserState once, at boot, and
 // never rebuilds it (@milkdown/core: `ctx.set(parserCtx, ParserState.create(schema, remark))`).
-// `@milkdown/plugin-clipboard` reads that same singleton for every text/plain paste
+// `parsePlainText` (src/clipboard-paste.ts) reads that same singleton for every text/plain paste
 // (`ctx.get(parserCtx)(text)`, uncaught), so a parse it refuses - a mark span of a kind this
 // schema has no parser for, exactly markdown-engine.test.ts's LEGION-540 fixture - leaves its
 // stack open and poisons every later paste in the same editor, for the rest of the session.

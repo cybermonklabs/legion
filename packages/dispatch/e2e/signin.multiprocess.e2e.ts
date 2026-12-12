@@ -1,3 +1,6 @@
+/** @stack real a sign-in started through the dev OIDC issuer on Dispatch A must complete on
+ *  Dispatch B, so the sign-in in flight must travel with the browser between two server
+ *  processes */
 import { baseUrl } from "./api";
 import { type DispatchProcess, pinnedTo, processPinCookie } from "./harness-processes";
 import { oidcSignIn } from "./harness-signin";

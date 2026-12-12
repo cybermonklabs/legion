@@ -238,7 +238,7 @@ func queryParameters(of reflect.Type) []queryParameter {
 	return parameters
 }
 
-// edgeStatementRecorder is a refs.Queryer that records each statement and answers none, so a read
+// edgeStatementRecorder is a store.Queryer that records each statement and answers none, so a read
 // stops at its first statement and a test reads what it would have sent.
 type edgeStatementRecorder struct{ sent []string }
 
@@ -326,6 +326,13 @@ var referencesQuerySamples = map[string]string{
 	"message":       "dispatch://CORE-1/message/00000000-0000-4000-8000-000000000000",
 	"message_block": "dispatch://CORE-1/message/00000000-0000-4000-8000-000000000000#b-b1",
 	"component":     "dispatch://CORE/component/web",
+	"constraint":    "dispatch://constraint/00000000-0000-4000-8000-000000000000",
+	"interaction":   "dispatch://interaction/00000000-0000-4000-8000-000000000000",
+	"lens":          "dispatch://lens/00000000-0000-4000-8000-000000000000",
+	"lens_block":    "dispatch://lens/00000000-0000-4000-8000-000000000000#b-b1",
+	"lens_kind":     "dispatch://lens_kind/pre-mortem",
+	"result":        "dispatch://result/00000000-0000-4000-8000-000000000000",
+	"risk":          "dispatch://risk/00000000-0000-4000-8000-000000000000",
 }
 
 // requireTheRoutesQueries holds the queries TestTheReferenceReadsAnswerAsTheBaseAnswers builds

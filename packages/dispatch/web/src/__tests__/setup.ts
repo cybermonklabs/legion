@@ -2,10 +2,12 @@
 // one: Bun's preload list is the one order that holds, and an import written first inside a file
 // is not (`register-dom.ts` and package.json's `test:web` script say why).
 import { afterAll, afterEach, beforeEach, expect, jest } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { timeLeft } from "@legion/test-fixtures/wait";
 import { configure, getConfig } from "@testing-library/react";
-// happy-dom has no IndexedDB; the store of a document's unsent edits (`pending-edits.ts`) runs on
-// this in-memory one, which keeps IndexedDB's transaction ordering.
+// happy-dom has no IndexedDB; the store of a document's unsent edits (`@legion/proof-editor`'s
+// `pending-edits.ts`) runs on this in-memory one, which keeps IndexedDB's transaction ordering.
 import "fake-indexeddb/auto";
 import { notifyManager } from "@tanstack/react-query";
 import { resetPageGoing } from "../api/client";
@@ -20,8 +22,10 @@ import { resetPinState } from "../features/issue/pin-write";
 import { resetRowReferenceReadings } from "../features/issue-page/row-references";
 import { resetTimestampTick } from "../features/refs/Timestamp";
 import { resetOpenedHits } from "../features/search/opened-hits";
+import { resetQuotes } from "../features/threads/quote-reply";
 import { resetWriteStorage } from "../features/writes/write-storage";
 import { type Writes, watchWriteStores } from "../features/writes/write-store";
+import { themeTokenDeclarations } from "../theme/built-css-tokens";
 import {
   failOnActMessages,
   installActMessageRecorder,
@@ -81,10 +85,8 @@ expect.extend(reportableJestDomMatchers());
 // exploration that takes minutes, and wait on nothing else (that file and the note say why). In
 // `e2e/__tests__` a row's or a hook's own limit is a call of `rowLimit` of
 // `e2e/__tests__/bounded-subprocess.ts`, read from the bounds of the children and the polls it
-// waits for, or a number with its reason on the line directly above it: `e2e/row-limits.ts`
-// holds every test file of that directory to that rule, and `e2e/__tests__/row-limits.test.ts`
-// runs it on that lane. What lowering a flag would cut is every row of its command that sets
-// none.
+// waits for, or a number with its reason on the line directly above it. What lowering a flag
+// would cut is every row of its command that sets none.
 //
 // The wait budget is set as each wait starts, from the row's own deadline. Every `waitFor` and
 // `findBy*` runs inside Testing Library's `asyncWrapper` and reads `asyncUtilTimeout` as the wait
@@ -193,6 +195,27 @@ class WebSocketStub {
 
 globalThis.WebSocket = WebSocketStub as unknown as typeof WebSocket;
 
+// happy-dom loads no style sheet, so a script that reads a colour token's value off the root
+// element (`theme/color-tokens.ts`: a collaborator's presence colour, the delivery charts) would
+// read "" in every unit test. The tokens such a script reads are those of `styles.css`'s
+// `@theme static` block, so each of them is set on the root element's own style, with the light
+// scheme's value as that block declares it: read from the style sheet itself, so no test keeps a
+// copy of a value. They are set as this file loads, for what a test file's module scope reads,
+// and again before each row, since a row may set one of its own or remove one. Only a token
+// whose value differs is written: each write rewrites the root element's `style` attribute.
+const STATIC_COLOR_TOKENS: readonly (readonly [property: string, value: string])[] =
+  themeTokenDeclarations(readFileSync(join(import.meta.dir, "..", "styles.css"), "utf8"))
+    .filter(({ block }) => block === "@theme static")
+    .map(({ property, value }) => [property, value] as const);
+function setStaticColorTokens(): void {
+  const style = document.documentElement.style;
+  for (const [property, value] of STATIC_COLOR_TOKENS) {
+    if (style.getPropertyValue(property) !== value) style.setProperty(property, value);
+  }
+}
+setStaticColorTokens();
+beforeEach(setStaticColorTokens);
+
 // A failing assertion prints the values it compared, and happy-dom's DOM nodes print as their
 // whole object graph - megabytes for one element, which buries or replaces the failure. Nodes
 // print as their own markup instead. Bun asks a value for this only when a single-value matcher
@@ -269,6 +292,10 @@ afterEach(resetTimestampTick);
 // the page holds only while it is mounted - the reader's scroll and press - is let go by that part
 // as it unmounts, and needs nothing here.
 afterEach(resetWhereThePageLeftIt);
+// A quote no reply box has taken yet (`quote-reply.ts`) is kept by the name of the box's send,
+// which a thread's id names. Rows draw their threads under the same ids, so a quote one row handed
+// to a box that never mounted would land in the next row's box of that name.
+afterEach(resetQuotes);
 // Each text a row reads is kept in one module-level cache (`row-references.ts`), and so is the id of
 // each list of keys it was read against. A rerun of the file keeps both with the module: a row that
 // counts the readings it makes found its texts read by the run before and counted fewer reads than

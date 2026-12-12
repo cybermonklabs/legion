@@ -22,12 +22,18 @@ import (
 // server checks against its own origin plus the request's path, so a caller that sends a request
 // to another address than that origin signs the origin's URL, never the one it dials.
 func Sign(key *ecdsa.PrivateKey, htm, htu, nonce, ath string) (string, error) {
+	return SignAt(key, htm, htu, nonce, ath, time.Now())
+}
+
+// SignAt is Sign with at as the proof's time (iat): the moment of a caller's own clock, which a
+// test holds, where Sign takes the wall clock's.
+func SignAt(key *ecdsa.PrivateKey, htm, htu, nonce, ath string, at time.Time) (string, error) {
 	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.ES256, Key: key},
 		(&jose.SignerOptions{EmbedJWK: true}).WithType("dpop+jwt"))
 	if err != nil {
 		return "", err
 	}
-	claims := map[string]any{"jti": uuid.NewString(), "htm": htm, "htu": htu, "iat": time.Now().Unix()}
+	claims := map[string]any{"jti": uuid.NewString(), "htm": htm, "htu": htu, "iat": at.Unix()}
 	if nonce != "" {
 		claims["nonce"] = nonce
 	}

@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useCallback, useEffect, useMemo, useRef } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { type ReactNode, useEffect, useMemo, useRef } from "react";
+import { Link } from "react-router-dom";
 
 import { api } from "../../api/client";
 import { architectureSourcesQuery } from "../../api/queries";
@@ -13,7 +13,17 @@ import { Chip } from "../../components/Chip";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { QueryError } from "../../components/QueryError";
 import { TruncatedText } from "../../components/TruncatedText";
-import { addressPath } from "../../lib/page-address";
+import {
+  addressPath,
+  choiceParam,
+  copyAddress,
+  textParam,
+  useAddressFields,
+  useAddressNavigate,
+  useAddressParams,
+  usePageAddress,
+  withAddressFields,
+} from "../../lib/page-address";
 import {
   badgeHigh,
   badgeLow,
@@ -27,25 +37,27 @@ import {
   trustWarningBorder,
 } from "../../theme/classes";
 import {
+  borderDefault,
   borderStrong,
   calloutDangerBg,
   calloutDangerBorder,
-  card,
   dangerText,
   focusVisibleRing,
   linkHoverText,
   linkText,
+  surfaceBg,
   textMutedOnSurface,
   textSecondaryOnCanvas,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
+import { isPlainClick } from "../refs/picture-lightbox";
 import { ARCHITECTURE_COMPONENT_PARAM } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { closestMatching, roveFocus } from "../shell/roving";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { AttachmentLists, type AttachmentView } from "./AttachmentLists";
-import { ComponentDetails } from "./ComponentDetails";
+import { ComponentDetails, type ComponentLinkProps } from "./ComponentDetails";
 import {
   type ComponentIndex,
   type ComponentTone,
@@ -68,37 +80,81 @@ type PaneView = AttachmentView | "no-work";
 
 const VIEWS: readonly PaneView[] = ["none", "no-work", "retired", "unassigned"];
 
-/** Rewrites the pane's URL state; `null` deletes a parameter, `undefined` leaves it alone. */
-type UpdatePaneState = (changes: { component?: string | null; view?: PaneView | null }) => void;
+/** The pane's address: `?component=<id>` names the level and the details, `?view=` a side list
+ *  or the no-tracked-work filter. Each is absent while it names nothing, and a view this build
+ *  does not know reads as none. */
+const PANE_ADDRESS = {
+  [ARCHITECTURE_COMPONENT_PARAM]: textParam(),
+  view: choiceParam<PaneView | "">(["", ...VIEWS], ""),
+};
 
-/** The pane's URL state: `?component=<id>` (the level and the details), `?view=` (a side list
- *  or the no-tracked-work filter). */
-function usePaneState(): {
-  component: string | null;
-  update: UpdatePaneState;
-  view: PaneView | null;
-} {
-  const [searchParams, setSearchParams] = useSearchParams();
-  const component = searchParams.get(ARCHITECTURE_COMPONENT_PARAM);
-  const viewParam = searchParams.get("view");
-  const view = VIEWS.find((one) => one === viewParam) ?? null;
-  const update: UpdatePaneState = useCallback(
-    (changes) => {
-      setSearchParams((current) => {
-        const next = new URLSearchParams(current.toString());
-        for (const [name, value] of Object.entries(changes)) {
-          if (value === null) {
-            next.delete(name);
-          } else if (value !== undefined) {
-            next.set(name, value);
-          }
-        }
-        return next;
-      });
+/** The pane's address as the page reads it, and the ways the page changes it. */
+interface PaneState {
+  /** The component `?component=` names, or null while it names none. */
+  readonly component: string | null;
+  /** The props of a link to `component`, "" for the roots (`usePaneState`). */
+  readonly componentLink: (component: string) => ComponentLinkProps;
+  /** A key's move to the level of `component`, "" for the roots: every other parameter of the
+   *  address stays, and the view goes. */
+  readonly moveTo: (component: string) => void;
+  /** Turns the view to `view`, or off with null, and leaves the component as it is. */
+  readonly setView: (view: PaneView | null) => void;
+  /** The side list or the filter `?view=` names, or null while it names none. */
+  readonly view: PaneView | null;
+}
+
+/**
+ * The pane's address (`PANE_ADDRESS`), read and moved through `lib/page-address.ts`. A change of
+ * the view alone is a filter, so `setView` replaces the history entry, as every write of that
+ * module does. A move to another component is navigation: it pushes one entry
+ * through `useAddressNavigate`, so Back goes up to the level the reader came from, as the
+ * breadcrumb does. `go` decides it once for a key's move and a link's click alike: a move to the
+ * component the address names already changes only the view, and replaces the entry.
+ *
+ * A key's move (`moveTo`) keeps every other parameter of the address. A link (`componentLink`)
+ * goes to the address of its component alone, which is its `href`: a plain click moves the page
+ * through `go`, and a click with a modifier key or another button is left to the browser (a new
+ * tab, say).
+ */
+function usePaneState(): PaneState {
+  const [fields, setFields] = useAddressFields(PANE_ADDRESS);
+  const params = useAddressParams();
+  const { pathname } = usePageAddress();
+  const navigate = useAddressNavigate();
+  const named = fields[ARCHITECTURE_COMPONENT_PARAM];
+  const go = (to: string, component: string) => navigate(to, { replace: component === named });
+  return {
+    component: named === "" ? null : named,
+    componentLink: (component) => {
+      const to = addressPath(
+        pathname,
+        withAddressFields(copyAddress(), PANE_ADDRESS, {
+          [ARCHITECTURE_COMPONENT_PARAM]: component,
+        })
+      );
+      return {
+        onClick: (event) => {
+          if (event.defaultPrevented || !isPlainClick(event.nativeEvent)) return;
+          event.preventDefault();
+          go(to, component);
+        },
+        to,
+      };
     },
-    [setSearchParams]
-  );
-  return { component, update, view };
+    moveTo: (component) =>
+      go(
+        addressPath(
+          pathname,
+          withAddressFields(params, PANE_ADDRESS, {
+            [ARCHITECTURE_COMPONENT_PARAM]: component,
+            view: "",
+          })
+        ),
+        component
+      ),
+    setView: (view) => setFields({ view: view ?? "" }),
+    view: fields.view === "" ? null : fields.view,
+  };
 }
 
 /**
@@ -131,7 +187,6 @@ export function ArchitecturePage({ project }: { project: string }): ReactNode {
       void queryClient.invalidateQueries({ queryKey: architectureSourcesQuery().queryKey });
     },
   });
-  const { component: selectedId, update, view } = usePaneState();
 
   if (tree.isPending) {
     return <LoadingSkeleton label="Loading architecture" />;
@@ -158,10 +213,7 @@ export function ArchitecturePage({ project }: { project: string }): ReactNode {
             }
           : null
       }
-      selectedId={selectedId}
       tree={tree.data}
-      update={update}
-      view={view}
     />
   );
 }
@@ -178,19 +230,14 @@ function ArchitectureTreeView({
   onRefresh,
   project,
   refresh,
-  selectedId,
   tree,
-  update,
-  view,
 }: {
   onRefresh: (repo: string) => void;
   project: string;
   refresh: RefreshState | null;
-  selectedId: string | null;
   tree: ArchitectureTree;
-  update: UpdatePaneState;
-  view: PaneView | null;
 }): ReactNode {
+  const { component: selectedId, componentLink, moveTo, setView, view } = usePaneState();
   // Go marshals an empty slice as `null`, so each of the tree's lists is read as the empty list
   // it means.
   const components = useMemo(() => tree.components ?? [], [tree]);
@@ -250,14 +297,14 @@ function ArchitectureTreeView({
       return;
     }
     pendingFocus.current = "";
-    update({ component: id, view: null });
+    moveTo(id);
   };
   const ascend = () => {
     if (level === undefined) {
       return;
     }
     pendingFocus.current = level.id;
-    update({ component: level.parent, view: null });
+    moveTo(level.parent ?? "");
   };
   useKeymapScope("architecture");
   useKeymap("architecture", [
@@ -348,8 +395,6 @@ function ArchitectureTreeView({
   ]);
 
   const path = levelId === null ? [] : componentPath(index, levelId);
-  const rowSearch = (id: string) =>
-    addressPath("", new URLSearchParams({ [ARCHITECTURE_COMPONENT_PARAM]: id }));
   return (
     <div className="space-y-4" data-testid="architecture-pane">
       <header className={`space-y-1 text-sm ${textSecondaryOnCanvas}`}>
@@ -375,27 +420,27 @@ function ArchitectureTreeView({
                 ? "component with no tracked work"
                 : "components with no tracked work"
             }
-            onToggle={() => update({ view: view === "no-work" ? null : "no-work" })}
+            onToggle={() => setView(view === "no-work" ? null : "no-work")}
           />
           <span aria-hidden="true">·</span>
           <ScopeLink
             active={view === "unassigned"}
             count={tree.totals.unassigned}
             label="unassigned"
-            onToggle={() => update({ view: view === "unassigned" ? null : "unassigned" })}
+            onToggle={() => setView(view === "unassigned" ? null : "unassigned")}
           />
           <span aria-hidden="true">·</span>
           <ScopeLink
             active={view === "none"}
             count={tree.totals.not_architectural}
             label="not architectural"
-            onToggle={() => update({ view: view === "none" ? null : "none" })}
+            onToggle={() => setView(view === "none" ? null : "none")}
           />
           {tree.totals.retired_links === 0 ? null : (
             <>
               <span aria-hidden="true">·</span>
               <Chip
-                onClick={() => update({ view: view === "retired" ? null : "retired" })}
+                onClick={() => setView(view === "retired" ? null : "retired")}
                 selected={view === "retired"}
                 size="compact"
                 tone="high"
@@ -418,7 +463,7 @@ function ArchitectureTreeView({
             <span className="font-medium">Components with no tracked work</span>
             <button
               className={`ml-2 min-h-11 text-xs font-medium md:min-h-0 ${linkText} ${linkHoverText}`}
-              onClick={() => update({ view: null })}
+              onClick={() => setView(null)}
               type="button"
             >
               Clear filter
@@ -431,7 +476,7 @@ function ArchitectureTreeView({
             ) : (
               <Link
                 className={`min-h-11 md:min-h-0 ${linkText} ${linkHoverText}`}
-                to={{ search: "" }}
+                {...componentLink("")}
               >
                 All components
               </Link>
@@ -442,10 +487,7 @@ function ArchitectureTreeView({
                 {position === path.length - 1 ? (
                   <span className="font-medium">{crumb.title}</span>
                 ) : (
-                  <Link
-                    className={`${linkText} ${linkHoverText}`}
-                    to={{ search: rowSearch(crumb.id) }}
-                  >
+                  <Link className={`${linkText} ${linkHoverText}`} {...componentLink(crumb.id)}>
                     {crumb.title}
                   </Link>
                 )}
@@ -475,12 +517,12 @@ function ArchitectureTreeView({
           {rows.map((component) => (
             <ComponentRow
               component={component}
+              componentLink={componentLink}
               components={components}
               distrusted={distrusted.has(component.source)}
               hasChildren={hasChildren(component.id)}
               index={index}
               key={component.id}
-              rowSearch={rowSearch}
               selected={component.id === selectedId}
               showPath={view === "no-work"}
             />
@@ -493,9 +535,9 @@ function ArchitectureTreeView({
       ) : selected !== undefined ? (
         <ComponentDetails
           component={selected}
+          componentLink={componentLink}
           key={selected.id}
           project={project}
-          rowSearch={rowSearch}
           tree={tree}
         />
       ) : null}
@@ -608,20 +650,20 @@ const TONE_LABEL: Record<ComponentTone, string> = {
 
 function ComponentRow({
   component,
+  componentLink,
   components,
   distrusted,
   hasChildren,
   index,
-  rowSearch,
   selected,
   showPath,
 }: {
   component: ArchitectureTreeComponent;
+  componentLink: (id: string) => ComponentLinkProps;
   components: readonly ArchitectureTreeComponent[];
   distrusted: boolean;
   hasChildren: boolean;
   index: ComponentIndex;
-  rowSearch: (id: string) => string;
   selected: boolean;
   showPath: boolean;
 }): ReactNode {
@@ -633,8 +675,12 @@ function ComponentRow({
       <article
         aria-current={selected ? "true" : undefined}
         aria-label={`${component.title}, ${tone === "external" ? "external" : tone === "no-work" ? "no tracked work" : `${component.done}/${component.total} issues done`}`}
-        className={`rounded-xl border p-3 ${card} ${cardHoverBorder} ${rowFocusRing} ${
-          distrusted ? `border-dashed ${trustWarningBorder}` : selected ? borderStrong : ""
+        className={`rounded-xl border p-3 ${surfaceBg} ${cardHoverBorder} ${rowFocusRing} ${
+          distrusted
+            ? `border-dashed ${trustWarningBorder}`
+            : selected
+              ? borderStrong
+              : borderDefault
         }`}
         data-component-row={component.id}
         tabIndex={-1}
@@ -645,7 +691,7 @@ function ComponentRow({
               <Link
                 aria-label={`Open the components inside ${component.title}`}
                 className={`grid size-11 shrink-0 place-items-center rounded-lg md:size-8 ${textSecondaryOnSurface}`}
-                to={{ search: rowSearch(component.id) }}
+                {...componentLink(component.id)}
               >
                 <svg aria-hidden="true" className="h-4 w-4" fill="none" viewBox="0 0 16 16">
                   <path
@@ -675,7 +721,7 @@ function ComponentRow({
               <div className="flex min-w-0">
                 <Link
                   className={`flex min-h-11 min-w-0 flex-1 items-center py-2 font-medium md:min-h-0 md:py-0 ${textPrimaryOnSurface} ${linkHoverText}`}
-                  to={{ search: rowSearch(component.id) }}
+                  {...componentLink(component.id)}
                 >
                   <TruncatedText className="min-w-0 flex-1" title={component.title}>
                     {component.title}

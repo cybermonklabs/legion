@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  A person's revoke of a machine's sign-in (`store.RevokePersonSignInTx`) now ends the access
+  token of a trade that committed while the revoke waited on the sign-in's row. The revoke ended
+  the tokens in the statement that waited, which read them from a snapshot taken before the wait,
+  so it left that token live, and the token can carry the person's `approve` scope. The Settings
+  route then ended it through the launcher credential the sign-in holds when the token named that
+  credential; one naming none stayed live until it expired, up to `BROKER_ACCESS_TOKEN_SECONDS`
+  (900 seconds by default). The revoke now ends the tokens in a statement after the one that locks
+  the row.
+time: 2026-12-04T08:52:11Z
+custom:
+    Issue: INFRA-7795

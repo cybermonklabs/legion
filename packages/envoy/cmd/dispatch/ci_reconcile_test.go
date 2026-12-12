@@ -15,6 +15,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -49,6 +51,7 @@ const (
 // verdict and the head's check suite all write. The stand-in serves no listing of open pull
 // requests: a pass that asked for one would read GitHub's 404. The bucket holds no record of the
 // head before the process starts, so the record read is a write of this process.
+// Under -timeout 0, the pass has no deadline of its own.
 func TestTheCIReconcilePassRunsInTheDispatchProcess(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -71,8 +74,9 @@ func TestTheCIReconcilePassRunsInTheDispatchProcess(t *testing.T) {
 			"DISPATCH_GITHUB_API_BASE": github.URL,
 			"DISPATCH_REVIEWER_APP_ID": ciReconcileReviewerApp,
 			// Five minutes is longer than any test may wait for a pass.
-			"DISPATCH_TEST_CI_RECONCILE_INTERVAL": "1s",
-			"DISPATCH_TEST_CI_RECONCILE_AT_START": "1",
+			"DISPATCH_TEST_CI_RECONCILE_INTERVAL":      "1s",
+			"DISPATCH_TEST_CI_RECONCILE_AT_START":      "1",
+			"DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE": clock.DeadlineAt(testwait.GiveUpAt(t)).String(),
 		},
 	})
 	process.waitHealthy(t)
@@ -191,7 +195,7 @@ func makeCIStateBucket(t *testing.T, natsURL string) *cistore.Store {
 	t.Helper()
 	conn := testnats.Connect(t, natsURL)
 	t.Cleanup(conn.Close)
-	ci, err := cistore.Open(t.Context(), conn, logging.New("ci-reconcile-test"), cistore.WithTTL(time.Hour))
+	ci, err := cistore.Open(t.Context(), conn, logging.New("ci-reconcile-test"), cistore.WithTTL(time.Hour), cistore.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 	if err != nil {
 		t.Fatalf("make the CI state bucket: %v", err)
 	}

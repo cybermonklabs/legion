@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/podsafety"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // ImageEnv are the variables the worker image's final stage sets (packages/daemon/docker/
@@ -93,17 +94,21 @@ func exchangeOf(agentSecrets *AgentSecrets, broker bool) PodExchange {
 // store's two variables named apart, since they are Legion's under either store, the controller's
 // Slack channel list, which the runtime sets in the controller's pod alone, the image probe's own
 // (probeOwned: LEGION_IMAGE_PROBE_RUN, which it sets in the image probe's pod alone, to tell
-// `legion probe-image` it is the daemon's boot run), Claude Code's three
+// `legion probe-image` it is the daemon's boot run), the pod launcher's own (launcherOwned: the
+// bytecode pair of the shared leak check its install built, which it sets on every role it
+// starts), Claude Code's three
 // (claudelaunch.Environment) and the session its launcher keeps (claudelaunch.SessionVariable),
 // which it tells a Claude role alone, in its start command, what holds a resumed Oh My Pi to the
 // session it resumes (runtime.SessionExclusiveVariable), which it tells a launch that resumes a
 // recorded Oh My Pi session alone, in its start command, and the name the
 // providers volume mounts the session database's URL under, ompsessions.DSNFileName), the worker
 // image (ImageEnv), every launch's spec (the role App's git identity, the table of every role's
-// identity, runtime.RoleIdentitiesVariable, which a workflow role's launch alone carries, and each
-// launch secret's `<NAME>_FILE` pointer), the pod baseline, the names this runtime composes for
-// each role out of the operator's own value (roleOperatorEnv builds each value; composed holds the
-// names, each with the text that names its setter here), and the operator's own pod env. The
+// identity, runtime.RoleIdentitiesVariable, which a workflow role's launch alone carries, the git
+// base URL, runtime.GitBaseURLVariable, which a launch of a daemon with git_base_url alone
+// carries, and each launch secret's `<NAME>_FILE` pointer), the pod baseline, the names this
+// runtime composes for each role out of the operator's own value (roleOperatorEnv builds each
+// value; composed holds the names, each with the text that names its setter here), and the
+// operator's own pod env. The
 // exchange identity's two variables (exchangeOwned) are the runtime's only where exchange carries
 // that identity (ExchangeIdentity or ExchangeAndBroker); otherwise nothing of Legion's sets them,
 // and the operator's pod env may, as it could before the key existed. DISPATCH_TOKEN_BROKER
@@ -112,7 +117,12 @@ func exchangeOf(agentSecrets *AgentSecrets, broker bool) PodExchange {
 // operator's, as it was before the setting existed. OMP_CONFIG_ROOT (ompdirs.ConfigRootVariable)
 // is named beside the session store's variables though nothing of Legion's sets it: from the
 // pinned Oh My Pi on it replaces the config root the agent directory and a session's path key sit
-// under, so it is refused like them. The first setter of a name is the one named.
+// under, so it is refused like them. runtime.GitBaseURLVariable is refused whether or not the
+// daemon has a base, as runtime.PaneVariableRefusal refuses it in a pane: a role's leak guard and a
+// pod reviewer's role-init read it, so an operator's value would name an origin the daemon was not
+// configured with, or reach a role beside the daemon's own (mainEnvironment puts the operator's
+// env before the spec's). It stays out of runtimeOwned and specOwned, as RoleIdentitiesVariable
+// does, since the daemon's own spec carries it. The first setter of a name is the one named.
 func podVariables(pod Pod, launchSecrets []string, exchange PodExchange) map[string]setter {
 	set := map[string]setter{}
 	add := func(name, who string, operatorMay bool) {
@@ -147,6 +157,9 @@ func podVariables(pod Pod, launchSecrets []string, exchange PodExchange) map[str
 	for _, name := range slices.Sorted(maps.Keys(probeOwned)) {
 		add(name, "Legion's runtime sets in the image probe's pod, to tell legion probe-image it is the daemon's boot run", false)
 	}
+	for _, name := range slices.Sorted(maps.Keys(launcherOwned)) {
+		add(name, "Legion's pod launcher sets on every role it starts, to name the bytecode of the shared leak check its install built", false)
+	}
 	if exchange != NoExchange {
 		for _, name := range slices.Sorted(maps.Keys(exchangeOwned)) {
 			add(name, "Legion's runtime sets in every enrolled pod under runtime.kubernetes.agent_secrets.exchange_audience", false)
@@ -164,6 +177,8 @@ func podVariables(pod Pod, launchSecrets []string, exchange PodExchange) map[str
 		add(name, "every launch sets (the git identity the role's GitHub App commits as)", false)
 	}
 	add(runtime.RoleIdentitiesVariable, "every launch sets (the identities of the issue's roles, which the push step reads)", false)
+	add(runtime.GitBaseURLVariable, "every launch sets where legion.yaml names git_base_url (the git origin's base URL, which a role's leak guard and a pod reviewer's role-init read)", false)
+	add(workspace.GitOriginCAFileVariable, "every launch sets where legion.yaml names git_ca_file (the file holding the git origin's CA bundle)", false)
 	for _, name := range launchSecrets {
 		add(name+"_FILE", "every launch sets (the pointer to the launch secret "+name+")", false)
 	}

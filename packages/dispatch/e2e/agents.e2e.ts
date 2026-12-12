@@ -1,3 +1,5 @@
+/** @stack real sends a BTW message and asserts the exchange; Clear is a write re-read after a
+ *  reload; needs a session reply delivered live */
 import { setTimeout as sleep } from "node:timers/promises";
 
 import type { CreateBroadcastInput, Message } from "../web/src/api/types";
@@ -276,6 +278,7 @@ test("Agents puts who needs you first, groups the rest by what each is doing, sh
 
     const plannerToggle = plannerCard.getByRole("button", { exact: true, name: "Planner" });
     await plannerToggle.click();
+    await page.mouse.move(0, 0);
     await expect(plannerCard.getByRole("form", { name: "Comment composer" })).toBeVisible();
     // Until a message is typed the hint's line says why Send waits; then it says how to send.
     await expect(plannerCard).toContainText("Type a message first.");
@@ -381,6 +384,7 @@ test("a message to an agent no store knows any more is queued for it, and its ca
     await page.goto("/agents");
     const card = agentRow(page, planner.session_id);
     await card.getByRole("button", { exact: true, name: "Planner" }).click();
+    await page.mouse.move(0, 0);
     const composer = card.getByRole("textbox", { name: "Comment" });
     await expect(composer).toBeVisible();
     // The session ends after the page listed it, with no record left in the registry or the
@@ -624,6 +628,13 @@ test("opening a row marks read the newer of two replies written in one milliseco
     body: "Question A",
     delivery: "aside",
   });
+  // Write Alice's follow-up before any session reply exists, so it marks no reply read.
+  // Its assigned time still puts A first, where the page meets the older session reply.
+  const followUp = await createAgentMessage(planner.session_id, {
+    body: "Follow-up on A",
+    delivery: "aside",
+    in_reply_to: askA.id,
+  });
   const answerA = (await replyToMessageDelivery(
     askA.id,
     { attempt: 1, body: "Answer A" },
@@ -638,13 +649,6 @@ test("opening a row marks read the newer of two replies written in one milliseco
     { attempt: 1, body: "Answer B" },
     plannerActor
   )) as Message;
-  // Alice's follow-up moves exchange A above B in the server's order, so the page meets the older
-  // reply first: a comparison to the millisecond would keep it.
-  const followUp = await createAgentMessage(planner.session_id, {
-    body: "Follow-up on A",
-    delivery: "aside",
-    in_reply_to: answerA.id,
-  });
   const second = Math.floor((Date.now() - 120_000) / 1000) * 1000;
   const at = (offsetSeconds: number, fraction = "") =>
     `${new Date(second + offsetSeconds * 1000).toISOString().slice(0, 19)}${fraction}Z`;
@@ -835,6 +839,7 @@ test("the header checkbox selects and clears only the rows the filters match, by
     await expect(chips).toHaveText(["Reviewer ✕", "Planner A ✕", "Planner B ✕"]);
 
     await row("Planner B").uncheck();
+    await page.mouse.move(0, 0);
     await expect(header).toBeChecked({ indeterminate: true });
     await expect(header).toHaveJSProperty("indeterminate", true);
     await count("1 of 2 matching selected · 1 more selected outside the filter");
@@ -1083,11 +1088,17 @@ function wholeAbove(box: { y: number; height: number } | null, composerTop: numb
   return box !== null && box.y >= 0 && box.y + box.height <= composerTop;
 }
 
-/** Whole cards above the composer, of the rows a reader sees. */
+/** Measure the elements from one query, not indexed locators, because scrolling redraws the
+ *  window. Detached or undrawn rows have no layout box and must not count as zero-sized cards
+ *  above the composer. */
 async function wholeCardsAbove(agents: Locator, composer: Locator): Promise<number> {
   const composerTop = (await composer.boundingBox())?.y ?? 0;
-  const boxes = await Promise.all(
-    (await shownAgentRows(agents.page()).all()).map((card) => card.boundingBox())
+  const boxes = await shownAgentRows(agents.page()).evaluateAll((cards) =>
+    cards.map((card) => {
+      if (card.getClientRects().length === 0) return null;
+      const { height, y } = card.getBoundingClientRect();
+      return { height, y };
+    })
   );
   return boxes.filter((box) => wholeAbove(box, composerTop)).length;
 }

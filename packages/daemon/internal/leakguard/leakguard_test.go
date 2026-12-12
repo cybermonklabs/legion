@@ -15,6 +15,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
@@ -670,6 +671,7 @@ func TestAGuardOfADeploymentThatNamesNoCheckRunsTheRulesAlone(t *testing.T) {
 			home, repo := t.TempDir(), filepath.Join(t.TempDir(), "repo")
 			fixture := fixturegit.Isolated(t, home)
 			fixture.Run(filepath.Dir(repo), fixturegit.InitWorkTree(repo, "main")...)
+			noAutoMaintenance(fixture, "git", repo)
 			fixture.Run(repo, "git", "commit", "--allow-empty", "--quiet", "-m", message)
 			head := fixture.Run(repo, "git", "rev-parse", "HEAD")
 			return noCheck(t, "PATH="+filepath.Dir(git)).Push(bound(t), PushRequest{
@@ -799,6 +801,7 @@ func TestAGuardOfADeploymentThatNamesNoCheckRunsTheRulesAlone(t *testing.T) {
 			home, repo := t.TempDir(), filepath.Join(t.TempDir(), "repo")
 			fixture := fixturegit.Isolated(t, home)
 			fixture.Run(filepath.Dir(repo), fixturegit.InitWorkTree(repo, "main")...)
+			noAutoMaintenance(fixture, "git", repo)
 			fixture.Run(repo, "git", "commit", "--allow-empty", "--quiet", "-m", "a commit of nothing in particular")
 			head := fixture.Run(repo, "git", "rev-parse", "HEAD")
 			err = guard.Push(bound(t), PushRequest{
@@ -950,7 +953,7 @@ func TestAGuardUnderACheckerRunsOnlyTheCheckItNames(t *testing.T) {
 			leakguardtest.Write(t, copies, launcher)
 			leakguardtest.Companions(t, copies, leakguardtest.Program)
 			pass := filepath.Join(copies, "pass.sh")
-			if err := os.WriteFile(pass, []byte(leakguardtest.Recording("exit 0\n")), 0o755); err != nil {
+			if err := testexec.WriteFile(pass, []byte(leakguardtest.Recording("exit 0\n")), 0o755); err != nil {
 				t.Fatal(err)
 			}
 			link := filepath.Join(t.TempDir(), checkName)
@@ -964,7 +967,7 @@ func TestAGuardUnderACheckerRunsOnlyTheCheckItNames(t *testing.T) {
 			leakguardtest.Write(t, copies, launcher)
 			leakguardtest.Companions(t, copies, leakguardtest.Program)
 			other := filepath.Join(copies, "other.sh")
-			if err := os.WriteFile(other, []byte(leakguardtest.Recording("exit 0\n")), 0o755); err != nil {
+			if err := testexec.WriteFile(other, []byte(leakguardtest.Recording("exit 0\n")), 0o755); err != nil {
 				t.Fatal(err)
 			}
 			return other
@@ -1048,6 +1051,13 @@ func sha256sumLineDigest(t *testing.T, dir string, files []string) string {
 	}
 	sum := sha256.Sum256([]byte(lines.String()))
 	return fmt.Sprintf("%x", sum)
+}
+
+// manifestSHA256 is the manifest digest (Manifest) of the check that runs at check: of the four
+// files in its directory (runningCheckDir), each read as readManifestFile reads it.
+func manifestSHA256(check string) (string, error) {
+	held, err := readHeldCheck(check)
+	return held.digest, err
 }
 
 // A refusal written to a log or a terminal writes no character of a path that a terminal could act

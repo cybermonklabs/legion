@@ -1,5 +1,4 @@
-import type { BlockWidget, TextDecoration } from "@legion/proof-editor";
-import type { Node as ProseMirrorNode } from "prosemirror-model";
+import type { BlockWidget, ProseMirrorNode, TextDecoration } from "@legion/proof-editor/display";
 
 import type { DisplayTree } from "../../api/types";
 import { loadedEngine } from "../refs/markdown-engine";

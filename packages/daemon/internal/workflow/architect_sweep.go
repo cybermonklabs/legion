@@ -118,7 +118,7 @@ func resumeOwed(root record.Issue, entry record.PhaseEntry, run record.RoleRun) 
 // clears it.
 func ArchitectCarried(ctx context.Context, tx pgx.Tx, store record.Store, root record.Issue) (*record.HandedOverRoot, error) {
 	handed, err := store.HandedOverRoot(ctx, tx, root.Key)
-	if err != nil || handed == nil || handed.Generation != root.Generation {
+	if err != nil || handed == nil || handed.Generation != root.TreeRun() {
 		return nil, err
 	}
 	return handed, nil
@@ -161,7 +161,7 @@ func ArchitectStartPending(root record.Issue, entry int64, run record.RoleRun) (
 		}
 		return "", false
 	}
-	if p := run.Claim.Pending; p != nil && p.SupersededBy(root.Generation, entry) {
+	if p := run.Claim.Pending; p != nil && p.SupersededBy(root.TreeRun(), entry) {
 		held := *run.Claim
 		held.Pending = nil
 		run.Claim = &held
@@ -286,7 +286,7 @@ func ArchitectRelaunchOf(run record.RoleRun, root record.Issue, floor, now time.
 func (e *Engine) SendArchitectStart(ctx context.Context, tx pgx.Tx, root record.Issue, row record.PhaseRow) error {
 	if row.EntryAwaiting != nil {
 		return e.enqueue(ctx, tx, root.Key, record.SuperviseRequest{
-			Op: "start", Tree: root.Tree, Role: claim.RoleArchitect, Generation: root.Generation, Awaiting: row.EntryAwaiting, Entry: row.Entry,
+			Op: "start", Tree: root.Tree, Role: claim.RoleArchitect, Generation: root.GenerationOf("start", claim.RoleArchitect), Awaiting: row.EntryAwaiting, Entry: row.Entry,
 		})
 	}
 	task, kept, err := e.architectStartWork(ctx, tx, root)
@@ -325,22 +325,22 @@ func (e *Engine) StartArchitect(ctx context.Context, tx pgx.Tx, root record.Issu
 	return e.startArchitect(ctx, tx, root, false)
 }
 
-// StartPromotedArchitect is StartArchitect for admission's promotion of a queued root, whose start
-// is marked decided (record.SuperviseRequest.Decided). A root reaches the line only by a person's
-// or the controller's todo on it, which hands it to Legion or opens its tree again — the
+// StartPromotedArchitect is StartArchitect for admission's promotion of a queued root, whose start,
+// where a re-admission opened the root's generation, names that re-admission
+// (record.SuperviseRequest.Readmission, record.Issue.Readmitted). A root reaches the line only by a
+// person's or the controller's todo on it, which hands it to Legion or opens its tree again — the
 // controller's restart of a tree, a backlog and then a todo on its root, among them — so the start
-// of its architect is theirs, as the held phase's retry is (restart). It is the one start that
-// brings back a root architect held for OpenAI's cyber-policy refusal, which it starts in a new
-// session (supervise's freshSession): an ordinary restart of the tree, which asks nothing of the
-// agent that makes it but the restart. A root admitted for the first time has no claim, and the
-// mark changes nothing for it.
+// of its architect is theirs, as the held phase's retry is (restart), and the re-admission starts
+// the hour of the architect's failed launches over, once, as a person's retry does. A root
+// admitted for the first time has no claim and names no
+// re-admission.
 func (e *Engine) StartPromotedArchitect(ctx context.Context, tx pgx.Tx, root record.Issue) error {
 	return e.startArchitect(ctx, tx, root, true)
 }
 
-// startArchitect is StartArchitect's and StartPromotedArchitect's one body, decided being the mark
-// the start carries.
-func (e *Engine) startArchitect(ctx context.Context, tx pgx.Tx, root record.Issue, decided bool) error {
+// startArchitect is StartArchitect's and StartPromotedArchitect's one body, promoted being whether
+// the start names the root's re-admission.
+func (e *Engine) startArchitect(ctx context.Context, tx pgx.Tx, root record.Issue, promoted bool) error {
 	task, kept, err := e.architectStartWork(ctx, tx, root)
 	if err != nil {
 		return err
@@ -351,7 +351,7 @@ func (e *Engine) startArchitect(ctx context.Context, tx pgx.Tx, root record.Issu
 			return err
 		}
 	}
-	return e.enqueueArchitectStart(ctx, tx, root, task, kept, entry, decided)
+	return e.enqueueArchitectStart(ctx, tx, root, task, kept, entry, promoted)
 }
 
 // architectStartWork is the task a root architect's start carries, derived from the record as it
@@ -363,7 +363,7 @@ func (e *Engine) architectStartWork(ctx context.Context, tx pgx.Tx, root record.
 	if err != nil {
 		return "", nil, err
 	}
-	start, err := ArchitectStartOf(ctx, tx, e.store, e.cfg.Steps, root)
+	start, err := ArchitectStartOf(ctx, tx, e.store, e.cfg.RepositoryRenames, e.cfg.Steps, root)
 	if err != nil {
 		return "", nil, err
 	}
@@ -372,11 +372,17 @@ func (e *Engine) architectStartWork(ctx context.Context, tx pgx.Tx, root record.
 }
 
 // enqueueArchitectStart writes the start row of root's architect for entry, carrying task and
-// claiming the kept decisions that task names in this same transaction, marked decided where a
-// person or the controller asked for it (StartPromotedArchitect).
+// claiming the kept decisions that task names in this same transaction, naming the root's
+// re-admission where it is the promotion's, which a person's or the controller's todo brings
+// (StartPromotedArchitect).
 func (e *Engine) enqueueArchitectStart(ctx context.Context, tx pgx.Tx, root record.Issue, task string,
-	kept *record.KeptDecisions, entry int64, decided bool,
+	kept *record.KeptDecisions, entry int64, promoted bool,
 ) error {
+	var readmission *record.Readmission
+	if promoted {
+		readmission = root.Readmitted()
+	}
 	return e.EnqueueNaming(ctx, tx, root.Key, root.Tree, record.SuperviseRequest{Op: "start", Tree: root.Tree,
-		Role: claim.RoleArchitect, Generation: root.Generation, Task: task, Entry: entry, Kept: kept, Decided: decided}, kept, e.now())
+		Role: claim.RoleArchitect, Generation: root.GenerationOf("start", claim.RoleArchitect), Task: task, Entry: entry, Kept: kept,
+		Readmission: readmission}, kept, e.now())
 }

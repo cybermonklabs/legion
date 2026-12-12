@@ -11,6 +11,10 @@
  * `html-block`. A parse the engine refuses leaves the body as its own literal text under
  * `data-markdown-fallback` (`useRenderedMarkdown.tsx`), which is what this comment showed before
  * the server sent its reading with the text.
+ *
+ * @stack real each row reads a body the live server stored and drew as its own tree, and the
+ * server's reading is what the row compares against the browser's: a recording would answer a tree
+ * recorded elsewhere rather than the one this server sends for those bytes
  */
 import { readFileSync } from "node:fs";
 import { expect, test } from "@playwright/test";

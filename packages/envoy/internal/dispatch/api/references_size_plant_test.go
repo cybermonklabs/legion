@@ -64,13 +64,18 @@ const (
 	plantHeavyMessageBlocksEnv = "DISPATCH_BENCH_PLANT_HEAVY_MESSAGE_BLOCKS"
 )
 
-// Step A's heavy tail: at scale 1 and above, plantHeavyIssues issues each linked into as
-// seedLinkedInto's issue is, and below scale 1 one, of at least plantHeavyMinOwnBlocks own blocks
-// and plantHeavyMinLinks links, so a smoke run on a small seed still plants a whole one.
+// Step A's heavy tail: at scale 1 and above, plantHeavyIssues issues each linked into as the large
+// issue of TestTheReferencesReadAnswersAnIssueLinkedIntoByTenThousandBlocks is, by
+// seedLinkedIntoIssue with plantHeavyOwnDocuments documents of its own and
+// plantHeavyLinkingDocuments that link into them, and below scale 1 one, of at least
+// plantHeavyMinOwnBlocks own blocks and plantHeavyMinLinks links, so a smoke run on a small seed
+// still plants a whole one.
 const (
-	plantHeavyIssues       = 5
-	plantHeavyMinOwnBlocks = 10
-	plantHeavyMinLinks     = 20
+	plantHeavyIssues           = 5
+	plantHeavyOwnDocuments     = 40
+	plantHeavyLinkingDocuments = 500
+	plantHeavyMinOwnBlocks     = 10
+	plantHeavyMinLinks         = 20
 )
 
 // A planted document of step B holds plantLinks paragraph blocks, each with one link: the first
@@ -139,10 +144,12 @@ var plantCensusTables = []string{
 // planted document (a slug that starts plant-), unless it is adding links (plantExtraLinksEnv) or
 // heavy issues (plantHeavyKeysEnv).
 //
-// Step A, the heavy tail: plantHeavyIssues new issues in SEED1, each linked into as seedLinkedInto
-// links its issue (seedIssueLinkedInto): 40 documents of its own of 50 blocks, and 500 documents of
-// another seed project of 20 blocks, each block mentioning one of the issue's 2,000, so 10,000
-// links reach each issue, about the most production's worst issue has.
+// Step A, the heavy tail: plantHeavyIssues new issues in SEED1, each linked into as
+// seedLinkedIntoIssue links the large issue of
+// TestTheReferencesReadAnswersAnIssueLinkedIntoByTenThousandBlocks (seedIssueLinkedInto): 40
+// documents of its own of 50 blocks, and 500 documents of another seed project of 20 blocks, each
+// block mentioning one of the issue's 2,000, so 10,000 links reach each issue, about the most
+// production's worst issue has.
 //
 // Step B, the density: as many documents of plantLinks links as bring block_refs to production's
 // count. The issue each link targets is a Zipf draw over the database's issues, which are ordered
@@ -450,13 +457,14 @@ func (p *plant) random(stream uint64) *rand.Rand {
 	return rand.New(rand.NewPCG(plantSeed, stream<<32|p.run))
 }
 
-// plantHeavyLayout is step A's shape at scale: how many issues, and seedLinkedInto's layout with
-// its own blocks and its links scaled. A document holds as many blocks as seedLinkedInto's do, or
-// all of a side's where it has fewer.
+// plantHeavyLayout is step A's shape at scale: how many issues, and the layout of the large issue
+// seedLinkedIntoIssue seeds with its own blocks and its links scaled. A document holds as many
+// blocks as seedLinkedIntoIssue's do (linkedIntoOwnBlocks, linkedIntoLinkingBlocks), or all of a
+// side's where it has fewer.
 func plantHeavyLayout(scale float64) (int, linkedIntoLayout) {
 	issues := plantHeavyIssues
-	ownBlocks := int(math.Round(linkedIntoOwnDocuments * linkedIntoOwnBlocks * scale))
-	links := int(math.Round(linkedIntoLinkingDocuments * linkedIntoLinkingBlocks * scale))
+	ownBlocks := int(math.Round(plantHeavyOwnDocuments * linkedIntoOwnBlocks * scale))
+	links := int(math.Round(plantHeavyLinkingDocuments * linkedIntoLinkingBlocks * scale))
 	if scale < 1 {
 		issues = 1
 		ownBlocks = max(ownBlocks, plantHeavyMinOwnBlocks)

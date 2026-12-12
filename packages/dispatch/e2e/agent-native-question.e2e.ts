@@ -1,4 +1,4 @@
-/**
+/** @stack real
  * Ask tool frames come from a fixture, not an Oh My Pi host, and reach the browser through
  * the real Dispatch stream. Dispatch stores the chat reply and delivers it to the same
  * session through the listener fixture.

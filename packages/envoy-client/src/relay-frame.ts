@@ -1,6 +1,6 @@
-// The frames a session's relay subject carries and how a session reads them: a relay frame, one
-// stored message of the session's durable consumer, and a task frame, the claim's task value the
-// listener's task relay publishes there. Consumer delivery (`./consumer-delivery`) takes both.
+// The frames a session's relay subject carries and how a session reads them: a relay frame is one
+// stored message of the session's durable consumer, which consumer delivery (`./consumer-delivery`)
+// takes.
 
 /** The headers of a relay frame, and of the listener's connection probe. */
 export const RelayHeader = {
@@ -25,56 +25,6 @@ export const RelayHeader = {
    */
   probe: "Envoy-Probe",
 } as const;
-
-/**
- * The headers of a task frame: the core message the listener publishes on a session's relay
- * subject for each put and delete of the Legion task bucket's key of the claim whose role that
- * session holds (the listener's task relay; the names are `legiontasks.Header*` in
- * `packages/envoy/legiontasks`). A frame carrying `claim` is a task frame, whatever else it
- * carries: it is no stored message of the session's consumer, so it has none of the relay
- * headers above.
- */
-export const TaskHeader = {
-  /** The bucket's key the frame relays: the claim's token. */
-  claim: "Envoy-Task-Claim",
-  /** The bucket's epoch the revision belongs to: its stream's creation time, compared only. */
-  epoch: "Envoy-Task-Epoch",
-  /** The key's revision in the bucket, decimal. */
-  revision: "Envoy-Task-Revision",
-  /** What happened to the key at that revision: `put` or `delete`. */
-  op: "Envoy-Task-Op",
-} as const;
-
-/**
- * A claim's task value as a task frame relays it: the claim, the bucket's epoch and the key's
- * revision in it, and what happened to the key there. A `put` names the number of the claim's
- * current task (`task`), the one thing the bucket holds for a claim; a `delete` names none, the
- * claim having no current task.
- */
-export type RelayTaskValue =
-  | {
-      readonly claim: string;
-      readonly epoch: string;
-      readonly revision: number;
-      readonly op: "put";
-      readonly task: number;
-    }
-  | {
-      readonly claim: string;
-      readonly epoch: string;
-      readonly revision: number;
-      readonly op: "delete";
-    };
-
-type DecodedTaskFrame = { readonly value: RelayTaskValue } | { readonly error: string };
-
-// A put's data as the daemon writes it (`legiontasks.Value.Encode`), with JSON's insignificant
-// whitespace around each token: one object holding the one member `task`, a positive integer with
-// no sign, fraction or exponent. It is narrower than `legiontasks.Decode` on two points: the member
-// name must be written `"task"`, with no escape, and the number must be a safe integer
-// (`positiveInteger`), where `Decode` takes any uint64.
-const TASK_VALUE =
-  /^[ \t\r\n]*\{[ \t\r\n]*"task"[ \t\r\n]*:[ \t\r\n]*([1-9][0-9]*)[ \t\r\n]*\}[ \t\r\n]*$/;
 
 /** What `decodeRelayFrame` reads headers through; a NATS message's `headers` is one. */
 export interface RelayHeaders {
@@ -160,23 +110,4 @@ export function decodeRelayFrame(message: RelayMessage): DecodedRelayFrame {
       reply,
     },
   };
-}
-
-/** Reads a task frame; any header missing or malformed, or a put whose data is no task value, is
- * an error. A delete's data is not read: the bucket holds nothing at a delete. */
-export function decodeTaskFrame(message: RelayMessage): DecodedTaskFrame {
-  const headers = message.headers;
-  const claim = headers?.get(TaskHeader.claim) ?? "";
-  if (headers === undefined || claim === "") return { error: `no ${TaskHeader.claim}` };
-  const epoch = headers.get(TaskHeader.epoch) ?? "";
-  if (epoch === "") return { error: `no ${TaskHeader.epoch}` };
-  const revision = positiveInteger(headers.get(TaskHeader.revision));
-  if (revision === undefined) return { error: `bad ${TaskHeader.revision}` };
-  const op = headers.get(TaskHeader.op);
-  if (op === "delete") return { value: { claim, epoch, revision, op } };
-  if (op !== "put") return { error: `bad ${TaskHeader.op}` };
-  const data = typeof message.data === "string" ? message.data : decoder.decode(message.data);
-  const task = positiveInteger(TASK_VALUE.exec(data)?.[1]);
-  if (task === undefined) return { error: "a put whose data is no task value" };
-  return { value: { claim, epoch, revision, op, task } };
 }

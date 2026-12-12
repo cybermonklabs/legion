@@ -56,7 +56,8 @@ func (s *server) issueStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reading := dispatch.Issue{Key: req.Issue, LastSeq: req.ExpectedSequence}
-	if written, ok := s.setDispatchStatus(w, r, setStatusRoute, callerOf(grant), reading, req.Status); ok && s.applyOwnStatusWrite(w, r, written) {
+	requester, person := ownWriteAsker(grant)
+	if written, ok := s.setDispatchStatus(w, r, setStatusRoute, callerOf(grant), reading, req.Status); ok && s.applyOwnStatusWrite(w, r, written, requester, person) {
 		s.writeAnswer(w, r, AnswerEmptyObject, http.StatusOK, IssueStatusResponse{})
 	}
 }

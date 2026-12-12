@@ -658,7 +658,7 @@ func backlinksReads(ctx context.Context, q *sizeRecorder, reads []string, key st
 	return nil
 }
 
-// sizeRecorder is the transaction a recorded read runs in, as refs.Queryer and api's queryer: it
+// sizeRecorder is the transaction a recorded read runs in, as store.Queryer and api's queryer: it
 // passes every statement on and records it with its family.
 type sizeRecorder struct {
 	tx         pgx.Tx

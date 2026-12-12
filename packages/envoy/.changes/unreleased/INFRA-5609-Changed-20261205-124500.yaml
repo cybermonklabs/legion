@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  A priority's issue list (`GET /api/v1/issues?advances=<id>` and its `/api/v2` and paged forms)
+  reads each listed issue's resolved repository, priority and component owner from a new stored
+  table, `issue_resolved`, in place of walking every listed issue's parent chain. Deferred
+  triggers on `issues` and `issue_components` keep it, whichever build writes, and a fill writes
+  the issues stored before the migration; until the fill records itself done the list keeps the
+  text of the release before. On production's counts the open list and the whole list take about
+  three quarters of the time they took, and read half the buffers, with the same answer. An edit of
+  an issue's components to `explicit` or `none` now updates its row in place, and its rows end the
+  same as the delete and insert before left them.
+time: 2026-12-05T12:45:00Z
+custom:
+    Issue: INFRA-5609

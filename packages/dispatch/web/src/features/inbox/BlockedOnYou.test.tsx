@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 
 import type { CredentialPendingRow, InboxRow } from "../../api/types";
 import { blockedOnYouText, needsYou } from "./BlockedOnYou";
@@ -63,6 +63,21 @@ function ask(id: string, overrides: Partial<InboxRow> = {}): InboxRow {
   };
   return withWaitingOnPerson(row);
 }
+
+test("the control shows 1h when the oldest blocking ask opened ninety minutes ago", () => {
+  const now = spyOn(Date, "now").mockReturnValue(Date.parse("2026-09-11T01:30:00Z"));
+  const asks = [
+    ask("ask-newer", { created_at: "2026-09-11T01:10:00Z" }),
+    ask("ask-oldest", { created_at: "2026-09-11T00:00:00Z" }),
+  ];
+  try {
+    expect(blockedOnYouText(needsYou(asks, [], "alice"))).toBe(
+      "Blocked on you: 2 items, oldest 1h"
+    );
+  } finally {
+    now.mockRestore();
+  }
+});
 
 // The broker's `requested_at` reaches the SPA verbatim, and the count this rule gives also drives
 // the shell's Inbox badges, outside every page's error boundary.

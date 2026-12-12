@@ -162,7 +162,7 @@ func TestATodoOnAStoppedRootStartsItsTaskAtStepOne(t *testing.T) {
 		// beside the board's move: the issues the retro waits for. The architect's rules for
 		// ending a child stay in the architect's retro-held notice, which this text is not.
 		why := root.Key + " waits before its retro while these issues beneath it are still in the workflow: " + heldBeneath + ". " + retroHeldStarts
-		if notice := retroHeldNotice(root.Key, acceptanceHold{code: signOffChildInWorkflow, names: heldBeneath}, false).Reason; !strings.Contains(notice, record.EndChildRule) || !strings.Contains(notice, record.StatusNotTakenYet) {
+		if notice := retroHeldNotice(root.Key, acceptanceHold{code: signOffChildInWorkflow, names: heldBeneath}, false, phase.Retro).Reason; !strings.Contains(notice, record.EndChildRule) || !strings.Contains(notice, record.StatusNotTakenYet) {
 			t.Fatalf("the architect's retro-held notice = %q, want it carrying the rules for ending a child and the sentence on a status not taken yet", notice)
 		}
 		if got, writes := outboxRowsOf(t, pool, root.Key), statusWrites(t, pool, root.Key); got != outbox+1 || len(writes) != statuses+1 ||
@@ -372,14 +372,14 @@ func TestARestartDoesWhatAMoveDoesAfterItsStart(t *testing.T) {
 // recorded, which that start cannot carry. The three releases are the restart of a stopped task
 // at step 1 (startAtFirstStep); the retry of any other hold back into the phase it is from
 // (retryPhase), here a person's todo on a root with no plan rows that a failed claim holds; and
-// the start of a parent's retro once nothing beneath it is in the workflow (StartHeldRetro), for
-// a parent walking `implementer reviewer`. Each is crossed with its control, a holder that took
-// the approved version, which is owed nothing and queues no reconcile. The holder each release
-// starts is the implementer, and what it took is its own record: the restart and the retro bring it
-// back to its task, where it keeps the record its first entry wrote and is owed what that record
-// lacks, and the retry, with no record of its own, starts from the issue's. The deployment gates
-// the spec of each root, and no reconcile stands queued before the release, so the count is the
-// release's own.
+// the start of a parent's retro once nothing beneath it has work still to happen (StartHeldRetro,
+// record.WorkBeneath), for a parent walking `implementer reviewer`. Each is crossed with its
+// control, a holder that took the approved version, which is owed nothing and queues no
+// reconcile. The holder each release starts is the implementer, and what it took is its own
+// record: the restart and the retro bring it back to its task, where it keeps the record its first
+// entry wrote and is owed what that record lacks, and the retry, with no record of its own, starts
+// from the issue's. The deployment gates the spec of each root, and no reconcile stands queued
+// before the release, so the count is the release's own.
 func TestEachReleaseOutOfHeldQueuesTheReconcileOfNewsItsHoldOwedNothing(t *testing.T) {
 	t.Parallel()
 	for _, release := range []struct {
@@ -418,6 +418,7 @@ func TestEachReleaseOutOfHeldQueuesTheReconcileOfNewsItsHoldOwedNothing(t *testi
 				seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
 				stepChild(t, pool, heldParentChild, phase.Implementing, nil)
 				move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+				walksTodaysLine(t, pool, root.Key, root.Generation)
 				move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 				approveReview(t, pool, engine)
 				held := issueOf(t, pool, engine, root.Key)

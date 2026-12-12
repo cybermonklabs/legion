@@ -22,15 +22,16 @@ import (
 
 // The references read's in statement (refs' linksInQuery) leaves the issue's own nodes out of the
 // nodes that link into them by an anti-join, under each plan-cache mode (explaintest's
-// PlanCacheModes), and that anti-join reads only the own nodes that are no block. Over the seed of
-// TestTheReferencesReadAnswersAnIssueLinkedIntoByTenThousandBlocks (seedLinkedInto), its plan,
-// read by EXPLAIN (ANALYZE, BUFFERS), holds a join node of join type Anti whose condition names
-// the own relation's columns, x.kind and x.id, and no node whose filter holds
-// `ROW(...) <> ALL ((InitPlan n).col1)`: a test of each row against an array of the own nodes.
-// Each such anti-join reads targets under alias x, the own relation, through a scan whose Filter
-// names every block kind (ownBlockKinds), and no Sort and no Hash between that scan and the join,
-// the join's inner side, holds more rows than the issue's own nodes that are no block
-// (ownNonBlockNodes): here the issue and its 41 documents, 42 of the 2,042 targets.
+// PlanCacheModes), and that anti-join reads only the own nodes that are no block. Over the large
+// issue of TestTheReferencesReadAnswersAnIssueLinkedIntoByTenThousandBlocks (seedLinkedIntoIssue
+// with 40 documents of its own and 500 that link into them), its plan, read by EXPLAIN (ANALYZE,
+// BUFFERS), holds a join node of join type Anti whose condition names the own relation's columns,
+// x.kind and x.id, and no node whose filter holds `ROW(...) <> ALL ((InitPlan n).col1)`: a test of
+// each row against an array of the own nodes. Each such anti-join reads targets under alias x, the
+// own relation, through a scan whose Filter names every block kind (ownBlockKinds), and no Sort
+// and no Hash between that scan and the join, the join's inner side, holds more rows than the
+// issue's own nodes that are no block (ownNonBlockNodes): here the issue and its 41 documents, 42
+// of the 2,042 targets.
 //
 // That test costs rows × own nodes: Postgres does not hash an array an InitPlan reads, so it
 // compares each row with the own nodes in turn, here each of the 500 rows the statement groups its
@@ -58,15 +59,15 @@ import (
 func TestTheReferencesInStatementLeavesTheIssuesOwnNodesOutByAnAntiJoin(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	seed := seedLinkedInto(t)
+	seed := seedLinkedIntoIssue(t, 40, 500)
 	in := referencesInStatement(t, ctx, seed)
 	nonBlock := ownNonBlockNodes(t, ctx, seed)
 	t.Logf("the issue's own nodes that are no block: %d", nonBlock)
 	for _, mode := range explaintest.PlanCacheModes {
-		t.Logf("the in statement's plan under %s:\n%s", mode, explaintest.ExplainBuffered(t, ctx, seed.store.Pool, in, mode, "text"))
+		t.Logf("the in statement's plan under %s:\n%s", mode, explaintest.ExplainBuffered(t, ctx, seed.served.Pool, in, mode, "text"))
 		var antiJoins int
 		var arrayFilters, innerSides []string
-		nodes := explaintest.Nodes(t, explaintest.ExplainBuffered(t, ctx, seed.store.Pool, in, mode, "json"))
+		nodes := explaintest.Nodes(t, explaintest.ExplainBuffered(t, ctx, seed.served.Pool, in, mode, "json"))
 		for at, node := range nodes {
 			conditions := node.HashCond + " " + node.MergeCond + " " + node.JoinFilter
 			if node.JoinType == "Anti" && ownKind.MatchString(conditions) && ownID.MatchString(conditions) {
@@ -134,16 +135,16 @@ func ownSideFaults(nodes []explaintest.Node, at int, nonBlock int64) []string {
 // ownNonBlockNodes is how many of the own nodes of seed's issue are no block: the issue, and its
 // documents, comments, messages and asks, which bound the targets of the in statement that are no
 // block, those the acting reader may see.
-func ownNonBlockNodes(t *testing.T, ctx context.Context, seed linkedIntoSeed) int64 {
+func ownNonBlockNodes(t *testing.T, ctx context.Context, seed linkedIntoIssue) int64 {
 	t.Helper()
 	var count int64
-	if err := seed.store.Pool.QueryRow(ctx, `
+	if err := seed.served.Pool.QueryRow(ctx, `
 		select 1 + (select count(*) from artifacts a where a.issue_key = $1)
 		         + (select count(*) from comments c where c.issue_key = $1)
 		         + (select count(*) from messages m where m.issue_key = $1)
 		         + (select count(*) from asks k where k.issue_key = $1)
-	`, seed.issue.Key).Scan(&count); err != nil {
-		t.Fatalf("count the own nodes of %s that are no block: %v", seed.issue.Key, err)
+	`, seed.key).Scan(&count); err != nil {
+		t.Fatalf("count the own nodes of %s that are no block: %v", seed.key, err)
 	}
 	return count
 }
@@ -152,8 +153,9 @@ func ownNonBlockNodes(t *testing.T, ctx context.Context, seed linkedIntoSeed) in
 // own mention of a target a block of that same source holds by an anti-join against its
 // block_links CTE, under each plan-cache mode (explaintest's PlanCacheModes), and not by a
 // correlated SubPlan probe of block_refs or ask_block_refs for each mention (heldByABlock). Over
-// the seed of TestTheReferencesReadAnswersAnIssueLinkedIntoByTenThousandBlocks (seedLinkedInto),
-// whose own documents are given blocks that mention other documents (so the out statement's refs
+// the large issue of TestTheReferencesReadAnswersAnIssueLinkedIntoByTenThousandBlocks
+// (seedLinkedIntoIssue with 40 documents of its own and 500 that link into them), whose own
+// documents are given blocks that mention other documents (so the out statement's refs
 // arm reads held mentions of the issue's own documents and its block_links CTE holds them), its
 // plan, read by EXPLAIN (ANALYZE, BUFFERS), holds a join node of join type Anti whose condition
 // names the block_links relation's columns, h.from_kind, h.from_id, h.to_kind and h.to_id, and
@@ -178,11 +180,11 @@ func ownNonBlockNodes(t *testing.T, ctx context.Context, seed linkedIntoSeed) in
 func TestTheReferencesOutStatementLeavesHeldMentionsOutByAnAntiJoin(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	seed := seedLinkedInto(t)
+	seed := seedLinkedIntoIssue(t, 40, 500)
 	// Give the issue's own documents held mentions of the linking documents (a refs row and a
 	// block_refs row each), so the out statement's refs arm reads held mentions and block_links
 	// holds them, as on a real issue whose documents cite other documents.
-	if _, err := seed.store.Pool.Exec(ctx, `
+	if _, err := seed.served.Pool.Exec(ctx, `
 		with own_docs as (
 			select a.id, a.ref_key, row_number() over (order by a.id) as n
 			from artifacts a where a.issue_key = $1
@@ -210,18 +212,18 @@ func TestTheReferencesOutStatementLeavesHeldMentionsOutByAnAntiJoin(t *testing.T
 		insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version)
 		select artifact_id, block_id, node_id, 'artifact', to_id, 'mentions', 1 from pairs
 		on conflict do nothing
-	`, seed.issue.Key); err != nil {
-		t.Fatalf("seed held mentions on the own documents of %s: %v", seed.issue.Key, err)
+	`, seed.key); err != nil {
+		t.Fatalf("seed held mentions on the own documents of %s: %v", seed.key, err)
 	}
-	if _, err := seed.store.Pool.Exec(ctx, `analyze refs, block_refs`); err != nil {
+	if _, err := seed.served.Pool.Exec(ctx, `analyze refs, block_refs`); err != nil {
 		t.Fatalf("analyze refs and block_refs: %v", err)
 	}
 	out := referencesOutStatement(t, ctx, seed)
 	for _, mode := range explaintest.PlanCacheModes {
-		t.Logf("the out statement's plan under %s:\n%s", mode, explaintest.ExplainBuffered(t, ctx, seed.store.Pool, out, mode, "text"))
+		t.Logf("the out statement's plan under %s:\n%s", mode, explaintest.ExplainBuffered(t, ctx, seed.served.Pool, out, mode, "text"))
 		var antiJoins int
 		var subplanScans, targetIndexScans []string
-		nodes := explaintest.Nodes(t, explaintest.ExplainBuffered(t, ctx, seed.store.Pool, out, mode, "json"))
+		nodes := explaintest.Nodes(t, explaintest.ExplainBuffered(t, ctx, seed.served.Pool, out, mode, "json"))
 		for _, node := range nodes {
 			conditions := node.HashCond + " " + node.MergeCond + " " + node.JoinFilter
 			if node.JoinType == "Anti" &&
@@ -250,128 +252,59 @@ func TestTheReferencesOutStatementLeavesHeldMentionsOutByAnAntiJoin(t *testing.T
 	}
 }
 
-// The references reads probe the nodes reserved for their author (refs' visibleReservedWhere)
-// through the partial index graph_nodes_reserved, keyed by the node's kind and id, under each
-// plan-cache mode (explaintest's PlanCacheModes): the closure's out and in statements (refs'
-// linksOutQuery and linksInQuery), which GET /api/v1/issues/{key}/references sends, and
-// readEdgeRows' statement as refs.ReferencedBy sends it for GET /api/v1/artifacts/{id}/references,
-// read for a document of the issue that blocks of other documents link into. Over the seed of
-// TestTheReferencesReadAnswersAnIssueLinkedIntoByTenThousandBlocks (seedLinkedInto), whose
-// graph_nodes holds a node for each of its documents and blocks and reserves none, each plan,
-// read by EXPLAIN (ANALYZE, BUFFERS), holds a scan of graph_nodes under the probe's alias,
-// reserved_node (reservedProbeAlias), and every such scan is an index scan of graph_nodes_reserved
-// whose Index Cond names kind, the index's first key column, and id.
-//
-// graph_nodes_pkey keys (kind, id) too, so a probe that reads it answers alike and is a keyed read
-// to every other plan test, while it reads, for each end of each link, the row of a node every
-// reader sees: the read the partial index removes. The generic plan is the one that loses the
-// index where the probe's `visibility = 'author'` reaches the planner through a parameter, since
-// the planner proves an index's predicate from what it knows when it plans, and a generic plan
-// knows no parameter's value.
-//
-// Each statement is the one the server builds and binds (recordedReferencesReads), explained as the
-// planner plans it for the server, with no setting of its own (explaintest.ExplainBuffered).
-//
-// Negative controls: with graph_nodes_reserved dropped after the reads and before their plans are
-// read, every probe of each statement reads graph_nodes_pkey under each mode, so the test fails
-// naming each statement, each mode and that index. With `'author'` bound as a parameter of each
-// statement in place of the probe's literal, each custom plan still reads graph_nodes_reserved and
-// each generic plan reads graph_nodes_pkey, so the test fails under force_generic_plan alone.
-func TestTheReferencesReadsProbeTheReservedNodesThroughTheirPartialIndex(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	seed := seedLinkedInto(t)
-	var document string
-	if err := seed.store.Pool.QueryRow(ctx, `
-		select a.ref_key from artifacts a
-		where a.issue_key = $1 and exists (
-			select 1 from document_blocks d join block_refs r on r.to_kind = 'block' and r.to_id = d.node_id
-			where d.artifact_id = a.id)
-		order by a.ref_key limit 1`, seed.issue.Key).Scan(&document); err != nil {
-		t.Fatalf("read a document of %s that blocks link into: %v", seed.issue.Key, err)
-	}
-	recorded := recordedReferencesReads(t, ctx, seed, document)
-	keys := explaintest.NewIndexKeys(seed.store.Pool)
-	for _, read := range []struct {
-		name      string
-		statement explaintest.Statement
-	}{
-		{"the closure's out statement", recorded.Holding(t, "own (kind, id)")},
-		{"the closure's in statement", recorded.Holding(t, "targets (kind, id)")},
-		{"readEdgeRows' statement as ReferencedBy sends it for " + document, recorded.Holding(t, refs.EdgesTag)},
-	} {
-		for _, mode := range explaintest.PlanCacheModes {
-			plan := explaintest.ExplainBuffered(t, ctx, seed.store.Pool, read.statement, mode, "json")
-			var probes, keyed int
-			var unkeyed []string
-			for _, node := range explaintest.Nodes(t, plan) {
-				if node.Relation != "graph_nodes" || !reservedProbeAlias.MatchString(node.Alias) {
-					continue
-				}
-				probes++
-				if (node.Type == "Index Scan" || node.Type == "Index Only Scan") && node.Index == reservedIndex &&
-					explaintest.CondNamesFirstKey(node.IndexCond, keys.FirstKey(t, reservedIndex)) &&
-					explaintest.CondNamesFirstKey(node.IndexCond, "id") {
-					keyed++
-					continue
-				}
-				unkeyed = append(unkeyed, "  "+node.Alias+": "+node.String()+", Index Cond `"+node.IndexCond+"`")
-			}
-			t.Logf("under %s, %s probes the reserved nodes %d times, %d of them through %s by kind and id", mode, read.name, probes, keyed, reservedIndex)
-			if probes == 0 {
-				t.Errorf("under %s, %s holds no probe of the reserved nodes: no scan of graph_nodes as reserved_node", mode, read.name)
-			}
-			if len(unkeyed) > 0 {
-				t.Errorf("under %s, %s probes the reserved nodes otherwise than through %s by kind and id:\n%s",
-					mode, read.name, reservedIndex, strings.Join(unkeyed, "\n"))
-			}
-		}
-	}
-}
-
 // The in-direction edge read of a node of every kind the graph resolves reads the tuple log
 // through graph_tuples_current_in (currentInIndex, migration 20261202194346), keyed by the far
 // end's kind and id, under each plan-cache mode (explaintest's PlanCacheModes): readEdgeRows'
 // statement as refs.Edges sends it for the in read of one node of each kind, and for a document
 // also as GET /api/v1/references?to=<document> sends it with no ?kind= (referencesQueryFor's
 // Query) and as refs.ReferencedBy sends it for GET /api/v1/artifacts/{id}/references. Each reads
-// graph_edges by to_kind and to_id, and the view's tuple arm then picks the newest tuple of each
-// relation into the node by `distinct on (to_kind, to_id, kind, from_kind, from_id)`, ordered by
-// those columns and `seq desc`: the index's own key, so the arm walks the node's range of it and
-// sorts nothing.
+// graph_edges by to_kind and to_id, and each of the view's two tuple arms, the tuple arm and the
+// arm of a lens's findings, then picks the newest tuple of each relation into the node by
+// `distinct on (to_kind, to_id, kind, from_kind, from_id)`, ordered by those columns and
+// `seq desc`: the index's own key, so the arm walks the node's range of it and sorts nothing.
 //
 // The kinds are the registry's (refs.VisibilityKinds) for which readEdgeRows sends a statement,
 // which are refs' nodeKinds, the kinds whose nodes a loader resolves; the test fails unless they
 // are the kinds the graph counts links into (refstest.BacklinkKinds), so no kind's read is left
-// out in silence. The index is partial on two lists of literals and on the rest of the arm's own
-// test of kinds (migration 20261125163554): the three kinds the arm's test names as a tuple's
-// from_kind (block, comment and ask), those kinds of node as the tuple's to_kind, any kind but
-// part_of, and for a tuple that is no block's one of the four kinds the arm reads of a comment's
-// or an ask's. readEdgeRows writes the kind of the node it reads into its statement as a literal,
-// and the arm writes its test of kinds as literals, so the planner proves the predicate from the
-// statement's text, under the generic plan too, while a read that states `to_kind <> 'value'`
-// alone, binds the kind or names no from_kind cannot and so cannot read the index
-// (heldDocumentBlocks' read of each block's links in refs, graphstore's CurrentIn and AsOfIn). So
-// a build whose registry resolves a kind the index's list lacks fails this test for the reads of
-// that kind, as its second control shows, and a migration that gives the arm's test a kind the
-// predicate leaves out fails it for every read: either change carries an index of a new name,
-// since `create index concurrently if not exists` keeps this one as it stands.
+// out in silence. The index is partial on a list of literals, every kind the graph resolves as
+// the tuple's to_kind, and on the two arms' own tests of kinds word for word (migration
+// 20261126050007): the tuple arm's seven alternatives and the findings arm's one, and the planner
+// proves an OR from a clause that equals one of its alternatives. readEdgeRows writes the kind of
+// the node it reads into its statement as a literal, and each arm writes its test of kinds as
+// literals, so the planner proves the predicate from the statement's text, under the generic plan
+// too, while a read that states `to_kind <> 'value'` alone, binds the kind or names none of the
+// arms' tests cannot and so cannot read the index (heldDocumentBlocks' read of each block's links
+// in refs, graphstore's CurrentIn and AsOfIn). So a build whose registry resolves a kind the
+// index's list lacks fails this test for the reads of that kind, as its second control shows, and
+// a migration that restates either arm's test of kinds fails it for every read: either change
+// carries an index of a new name, since `create index concurrently if not exists` keeps this one
+// as it stands.
 //
-// Over the seed of TestTheReferencesReadAnswersAnIssueLinkedIntoByTenThousandBlocks
-// (seedLinkedInto). The document is one of the issue's, into which each of its blocks states its
-// tuples, among the tuples of every other document and block of the seed, and the test fails
-// where the index holds no tuple into it, since a read of an empty range says nothing of the
-// index a read of the document's tuples takes; the block is one of that document's, which blocks
-// of other documents mention, and the issue is the seed's. The seed holds no node of the other
-// kinds, whose read is planned for an address nothing holds: the planner picks its index from the
-// statement and the table's statistics, which count no tuple into such a kind. Each plan, read
-// by EXPLAIN (ANALYZE, BUFFERS), holds a scan of graph_tuples, and every such scan is an Index
-// Only Scan of graph_tuples_current_in whose Index Cond names to_kind, the index's first key
-// column, and to_id, which fetches no row from the table (its Heap Fetches is 0), and over which
-// no Sort or Incremental Sort stands below the Unique that picks the arm's newest tuple of each
-// relation. The index keys the five columns of the relation and seq and includes at,
-// legacy_source_seq and asserted, which is every column of graph_tuples the arm reads, so an arm
-// that comes to read a column outside them, or a key out of the arm's order, fails here.
+// Over the large issue of TestTheReferencesReadAnswersAnIssueLinkedIntoByTenThousandBlocks
+// (seedLinkedIntoIssue with 40 documents of its own and 500 that link into them). The document is
+// one of the issue's, into which each of its blocks states its tuples, among the tuples of every
+// other document and block of the seed, and the test fails where the index holds no tuple into
+// it, since a read of an empty range says nothing of the index a read of the document's tuples
+// takes; the block is one of that document's, which blocks of other documents mention, and the
+// issue is the seed's. The seed holds no node of the other kinds, whose read is planned for an
+// address nothing holds: the planner picks its index from the statement and the table's
+// statistics, which count no tuple into such a kind. Each plan, read by EXPLAIN (ANALYZE,
+// BUFFERS), holds a scan of graph_tuples under the alias the view's two tuple arms give it, tuple
+// (tupleArmAlias), and every such scan is an Index Only Scan of graph_tuples_current_in whose
+// Index Cond names to_kind, the index's first key column, and to_id, which fetches no row from the
+// table (its Heap Fetches is 0), and over which no Sort or Incremental Sort stands below the
+// Unique that picks an arm's newest tuple of each relation. The index keys the five columns of the
+// relation and seq and includes at, legacy_source_seq and asserted, which is every column of
+// graph_tuples either arm reads, so an arm that comes to read a column outside them, or a key out
+// of the arm's order, fails here.
+//
+// The statement reads graph_tuples in two other ways, which the test logs and does not judge. The
+// visibility of a source of a standing kind tests its staleness (refs' StaleSQL), a walk up its
+// part_of tuples keyed on the near end, (from_kind, from_id, kind), through graph_tuples_current,
+// in every read. And the read of a document or an item reads the links into each of its blocks
+// that the view's tuple arms answer by the block, through graph_tuples_as_of_in (refs'
+// keyedTupleArm, by each block_refs row's relation, and keyedStoreArm, by the block and the kinds
+// of the store's own relations), not through the view.
 //
 // An index-only scan reads a tuple's row from the table wherever the visibility map does not mark
 // its page all-visible. A vacuum marks a page so once every row on it is visible to every
@@ -391,32 +324,44 @@ func TestTheReferencesReadsProbeTheReservedNodesThroughTheirPartialIndex(t *test
 // plans it for the server, with no setting of its own (explaintest.ExplainBuffered).
 //
 // Negative controls: with graph_tuples_current_in dropped after the reads and before their plans
-// are read, each statement reads its node's tuples through graph_tuples_as_of_in under each mode,
-// so the test fails naming each kind, each statement, each mode and that index. With the index
-// built again with one kind left out of its to_kind list, the reads of a node of that kind read
-// graph_tuples_as_of_in under each mode and every other read keeps the index, so the test fails
-// naming that kind alone. With the index built again with asserted left out of its INCLUDE list,
-// every read reads graph_tuples_current_in by an Index Scan under each mode, since the arm reads
-// asserted from the table, so the test fails naming each statement, each mode and that node type.
+// are read, each statement's tuple arms read its node's tuples through graph_tuples_as_of_in under
+// each mode, so the test fails naming each kind, each statement, each mode and that index. With
+// the index built again with one kind left out of its to_kind list, the tuple arms of the reads of
+// a node of that kind read graph_tuples_as_of_in under each mode and every other read keeps the
+// index, so the test fails naming that kind alone. With the index built again with asserted left
+// out of its INCLUDE list, every read's tuple arms read graph_tuples_current_in by an Index Scan
+// under each mode, since each arm reads asserted from the table, so the test fails naming each
+// statement, each mode and that node type.
 func TestTheEdgeReadIntoANodeOfEveryKindReadsTheTupleLogThroughItsInDirectionIndex(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	seed := seedLinkedInto(t)
+	seed := seedLinkedIntoIssue(t, 40, 500)
 	var document, slug, block string
 	var into int
-	if err := seed.store.Pool.QueryRow(ctx, `
+	if err := seed.served.Pool.QueryRow(ctx, `
 		select a.ref_key, a.slug,
 		       (select min(d.node_id) from document_blocks d
 		        where d.artifact_id = a.id and exists (select 1 from block_refs r where r.to_kind = 'block' and r.to_id = d.node_id)),
 		       (select count(*) from graph_tuples g
-		        where g.to_kind = 'artifact' and g.to_id = a.ref_key and g.from_kind in ('block', 'comment', 'ask')
-		          and g.kind <> 'part_of' and (g.from_kind = 'block' or g.kind in ('anchored_to', 'owned_by', 'followed_by', 'shaped')))
+		        where g.to_kind = 'artifact' and g.to_id = a.ref_key
+		          and ((not (g.from_kind = 'block' and g.from_id like 'lens/%')
+		                and (g.kind in ('changed_by_run', 'has_kind', 'triggered_by', 'constrained_by', 'prevented_by')
+		                     or (g.kind in ('part_of', 'authored_by')
+		                         and g.from_kind in ('interaction', 'lens', 'risk', 'constraint'))))
+		               or (g.from_kind = 'block' and g.kind = 'in_document')
+		               or (g.from_kind = 'block' and g.kind <> 'part_of')
+		               or (g.from_kind = 'comment' and g.kind in ('anchored_to', 'owned_by'))
+		               or (g.from_kind = 'ask' and g.kind in ('anchored_to', 'owned_by'))
+		               or (g.from_kind = 'ask' and g.kind = 'followed_by')
+		               or (g.from_kind = 'ask' and g.kind = 'shaped')
+		               or (g.from_kind = 'block' and g.from_id like 'lens/%'
+		                   and g.kind in ('part_of', 'authored_by', 'changed_by_run', 'has_kind', 'triggered_by', 'constrained_by', 'prevented_by'))))
 		from artifacts a
 		where a.issue_key = $1 and exists (
 			select 1 from document_blocks d join block_refs r on r.to_kind = 'block' and r.to_id = d.node_id
 			where d.artifact_id = a.id)
-		order by a.ref_key limit 1`, seed.issue.Key).Scan(&document, &slug, &block, &into); err != nil {
-		t.Fatalf("read a document of %s that blocks link into, and one of those blocks: %v", seed.issue.Key, err)
+		order by a.ref_key limit 1`, seed.key).Scan(&document, &slug, &block, &into); err != nil {
+		t.Fatalf("read a document of %s that blocks link into, and one of those blocks: %v", seed.key, err)
 	}
 	if into == 0 {
 		t.Fatalf("no tuple of %s's predicate ends at %s, so its in read reads an empty range of it", currentInIndex, document)
@@ -430,7 +375,7 @@ func TestTheEdgeReadIntoANodeOfEveryKindReadsTheTupleLogThroughItsInDirectionInd
 	// held is the node of each kind the seed holds, and absent the address of no node: a uuid, as
 	// an ask, a comment and a message are addressed, so the read of one is the read of an item
 	// with its blocks' arm.
-	held := map[string]string{"artifact": document, "block": block, "issue": seed.issue.Key}
+	held := map[string]string{"artifact": document, "block": block, "issue": seed.key}
 	absent := uuid.NewString()
 	var reads []edgeRead
 	var resolved, unresolved []string
@@ -468,7 +413,7 @@ func TestTheEdgeReadIntoANodeOfEveryKindReadsTheTupleLogThroughItsInDirectionInd
 	}
 	t.Logf("readEdgeRows reads into a node of %d kinds, %v, and sends no statement for %v", len(resolved), resolved, unresolved)
 
-	query, _, _, err := referencesQueryFor("dispatch://"+seed.issue.Key+"/artifact/"+slug, "", "", text.Origins{})
+	query, _, _, err := referencesQueryFor("dispatch://"+seed.key+"/artifact/"+slug, "", "", text.Origins{})
 	if err != nil {
 		t.Fatalf("build the Query of GET /api/v1/references?to= for %s: %v", document, err)
 	}
@@ -487,25 +432,29 @@ func TestTheEdgeReadIntoANodeOfEveryKindReadsTheTupleLogThroughItsInDirectionInd
 	// Every page of graph_tuples all-visible, so an index-only scan reads no row of the table: a
 	// plain vacuum, which gathers no statistics, again until pg_class counts every page so.
 	testwait.Until(t, "every page of graph_tuples all-visible", func() (string, bool) {
-		if _, err := seed.store.Pool.Exec(ctx, `vacuum graph_tuples`); err != nil {
+		if _, err := seed.served.Pool.Exec(ctx, `vacuum graph_tuples`); err != nil {
 			t.Fatalf("vacuum graph_tuples: %v", err)
 		}
 		var pages, visible int
-		if err := seed.store.Pool.QueryRow(ctx, `select relpages, relallvisible from pg_class where oid = 'graph_tuples'::regclass`).Scan(&pages, &visible); err != nil {
+		if err := seed.served.Pool.QueryRow(ctx, `select relpages, relallvisible from pg_class where oid = 'graph_tuples'::regclass`).Scan(&pages, &visible); err != nil {
 			t.Fatalf("read the visibility of graph_tuples: %v", err)
 		}
 		return fmt.Sprintf("%d of %d pages all-visible", visible, pages), pages > 0 && visible == pages
 	})
 
-	keys := explaintest.NewIndexKeys(seed.store.Pool)
+	keys := explaintest.NewIndexKeys(seed.served.Pool)
 	for _, read := range reads {
 		for _, mode := range explaintest.PlanCacheModes {
-			plan := explaintest.ExplainBuffered(t, ctx, seed.store.Pool, read.statement, mode, "json")
+			plan := explaintest.ExplainBuffered(t, ctx, seed.served.Pool, read.statement, mode, "json")
 			nodes := explaintest.Nodes(t, plan)
 			var keyed int
-			var scans, unkeyed, fetching, sorted []string
+			var scans, unjudged, unkeyed, fetching, sorted []string
 			for at, node := range nodes {
 				if node.Relation != "graph_tuples" {
+					continue
+				}
+				if !tupleArmAlias.MatchString(node.Alias) {
+					unjudged = append(unjudged, node.Alias+": "+indexRead(node))
 					continue
 				}
 				scans = append(scans, fmt.Sprintf("%s, %g heap fetches", node, node.HeapFetches))
@@ -533,13 +482,13 @@ func TestTheEdgeReadIntoANodeOfEveryKindReadsTheTupleLogThroughItsInDirectionInd
 				}
 				unkeyed = append(unkeyed, "  "+node.Alias+": "+strings.Join(described, "; "))
 			}
-			t.Logf("under %s, %s reads graph_tuples %d times, %d of them through %s by to_kind and to_id: %s",
-				mode, read.name, len(scans), keyed, currentInIndex, strings.Join(scans, "; "))
+			t.Logf("under %s, %s reads graph_tuples %d times in the view's tuple arms, %d of them through %s by to_kind and to_id: %s; and %d times elsewhere, unjudged: %s",
+				mode, read.name, len(scans), keyed, currentInIndex, strings.Join(scans, "; "), len(unjudged), strings.Join(unjudged, "; "))
 			if len(scans) == 0 {
-				t.Errorf("under %s, %s holds no scan of graph_tuples", mode, read.name)
+				t.Errorf("under %s, %s holds no scan of graph_tuples in the view's tuple arms (alias tuple)", mode, read.name)
 			}
 			if len(unkeyed) > 0 {
-				t.Errorf("under %s, %s reads graph_tuples otherwise than through %s by to_kind and to_id:\n%s",
+				t.Errorf("under %s, %s reads graph_tuples in the view's tuple arms otherwise than through %s by to_kind and to_id:\n%s",
 					mode, read.name, currentInIndex, strings.Join(unkeyed, "\n"))
 			}
 			if len(fetching) > 0 {
@@ -574,11 +523,11 @@ func sortsBelowThePick(nodes []explaintest.Node, at int) (sorts []string, picked
 // for the acting reader recordedReads resolves: refs.Closure of seed's issue and, where document
 // is a ref_key, refs.ReferencedBy of that document. It answers the recorder, which holds every
 // statement they sent.
-func recordedReferencesReads(t *testing.T, ctx context.Context, seed linkedIntoSeed, document string) *explaintest.RecordedTx {
+func recordedReferencesReads(t *testing.T, ctx context.Context, seed linkedIntoIssue, document string) *explaintest.RecordedTx {
 	t.Helper()
 	return recordedReads(t, ctx, seed, func(recorded *explaintest.RecordedTx, who model.Actor) {
-		if _, err := refs.Closure(ctx, recorded, who, seed.issue.Key, text.Origins{}); err != nil {
-			t.Fatalf("read the references of %s: %v", seed.issue.Key, err)
+		if _, err := refs.Closure(ctx, recorded, who, seed.key, text.Origins{}); err != nil {
+			t.Fatalf("read the references of %s: %v", seed.key, err)
 		}
 		if document != "" {
 			if _, err := refs.ReferencedBy(ctx, recorded, who, document, text.Origins{}); err != nil {
@@ -594,16 +543,16 @@ func recordedReferencesReads(t *testing.T, ctx context.Context, seed linkedIntoS
 // GET /api/v1/artifacts/{id}/references resolve too, on seed's store through
 // explaintest.RecordedTx, in a transaction it rolls back. It answers the recorder, which holds
 // every statement read sent.
-func recordedReads(t *testing.T, ctx context.Context, seed linkedIntoSeed, read func(recorded *explaintest.RecordedTx, who model.Actor)) *explaintest.RecordedTx {
+func recordedReads(t *testing.T, ctx context.Context, seed linkedIntoIssue, read func(recorded *explaintest.RecordedTx, who model.Actor)) *explaintest.RecordedTx {
 	t.Helper()
-	request := httptest.NewRequest(http.MethodGet, "/api/v1/issues/"+seed.issue.Key+"/references", nil)
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/issues/"+seed.key+"/references", nil)
 	request.Header.Set("X-Dispatch-User", "alice")
 	refused := httptest.NewRecorder()
 	who, ok := seed.server.actingReader(refused, request)
 	if !ok {
 		t.Fatalf("resolve the reader of the references request: status=%d body=%s", refused.Code, refused.Body.String())
 	}
-	tx, err := seed.store.Pool.Begin(ctx)
+	tx, err := seed.served.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the references read: %v", err)
 	}
@@ -616,7 +565,7 @@ func recordedReads(t *testing.T, ctx context.Context, seed linkedIntoSeed, read 
 // referencesInStatement is the in statement of the references read of seed's issue as the server
 // builds and binds it (recordedReferencesReads): the one statement refs.Closure sent that holds
 // `targets (kind, id)`.
-func referencesInStatement(t *testing.T, ctx context.Context, seed linkedIntoSeed) explaintest.Statement {
+func referencesInStatement(t *testing.T, ctx context.Context, seed linkedIntoIssue) explaintest.Statement {
 	t.Helper()
 	return recordedReferencesReads(t, ctx, seed, "").Holding(t, "targets (kind, id)")
 }
@@ -624,7 +573,7 @@ func referencesInStatement(t *testing.T, ctx context.Context, seed linkedIntoSee
 // referencesOutStatement is the out statement of the references read of seed's issue as the server
 // builds and binds it (recordedReferencesReads): the one statement refs.Closure sent that holds
 // `own (kind, id)`.
-func referencesOutStatement(t *testing.T, ctx context.Context, seed linkedIntoSeed) explaintest.Statement {
+func referencesOutStatement(t *testing.T, ctx context.Context, seed linkedIntoIssue) explaintest.Statement {
 	t.Helper()
 	return recordedReferencesReads(t, ctx, seed, "").Holding(t, "own (kind, id)")
 }
@@ -642,25 +591,22 @@ func indexRead(node explaintest.Node) string {
 // the alias oneRowPerNode gives their relation; arrayOfOwnNodes matches the test of a row against
 // the array an InitPlan reads, which is how the statement left the own nodes out before.
 // ownBlockKinds is every kind a block node is stored under, a document's and each item kind's
-// (refs' blockNodeKinds), which the anti-join's scan of the own nodes filters out.
-// reservedProbeAlias matches the alias of graph_nodes in the probe of the reserved nodes (refs'
-// visibleReservedWhere), as EXPLAIN names each of the statement's probes: reserved_node, then
-// reserved_node_1 and on. reservedIndex is the partial index that probe reads (migration
-// 20261202103750), and currentInIndex the index the tuple arm of graph_edges reads the tuples
+// (refs' blockNodeKinds), which the anti-join's scan of the own nodes filters out. heldFromKind,
+// heldFromID, heldToKind and heldToID match a column of the out statement's block_links as its
+// anti-join names it, by the alias h. tupleArmAlias matches the alias graph_edges' tuple arm and
+// findings arm give graph_tuples (migration 20261126050007), as EXPLAIN names each scan of the
+// view's arms: tuple, then tuple_1 and on. currentInIndex is the index those arms read the tuples
 // into one node through (migration 20261202194346).
 var (
-	ownKind            = regexp.MustCompile(`\bx\.kind\b`)
-	ownID              = regexp.MustCompile(`\bx\.id\b`)
-	heldFromKind       = regexp.MustCompile(`\bh\.from_kind\b`)
-	heldFromID         = regexp.MustCompile(`\bh\.from_id\b`)
-	heldToKind         = regexp.MustCompile(`\bh\.to_kind\b`)
-	heldToID           = regexp.MustCompile(`\bh\.to_id\b`)
-	arrayOfOwnNodes    = regexp.MustCompile(`ROW\(.*\) <> ALL \(\(InitPlan \d+\)\.col\d+\)`)
-	ownBlockKinds      = []string{"block", refs.ItemComment.BlockKind(), refs.ItemMessage.BlockKind(), refs.ItemAsk.BlockKind()}
-	reservedProbeAlias = regexp.MustCompile(`^reserved_node(?:_\d+)?$`)
+	ownKind         = regexp.MustCompile(`\bx\.kind\b`)
+	ownID           = regexp.MustCompile(`\bx\.id\b`)
+	heldFromKind    = regexp.MustCompile(`\bh\.from_kind\b`)
+	heldFromID      = regexp.MustCompile(`\bh\.from_id\b`)
+	heldToKind      = regexp.MustCompile(`\bh\.to_kind\b`)
+	heldToID        = regexp.MustCompile(`\bh\.to_id\b`)
+	arrayOfOwnNodes = regexp.MustCompile(`ROW\(.*\) <> ALL \(\(InitPlan \d+\)\.col\d+\)`)
+	ownBlockKinds   = []string{"block", refs.ItemComment.BlockKind(), refs.ItemMessage.BlockKind(), refs.ItemAsk.BlockKind()}
+	tupleArmAlias   = regexp.MustCompile(`^tuple(?:_\d+)?$`)
 )
 
-const (
-	reservedIndex  = "graph_nodes_reserved"
-	currentInIndex = "graph_tuples_current_in"
-)
+const currentInIndex = "graph_tuples_current_in"

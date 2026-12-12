@@ -62,8 +62,18 @@ var baseAnswerFormTable = []string{
 	"edges out comment_block", "edges out comment_block since", "edges out comment_block kind=mentions", "edges out comment_block kind=replies_to", "edges out comment_block since kind=mentions", "edges out comment_block since kind=replies_to",
 	"edges in component", "edges in component since", "edges in component kind=mentions", "edges in component kind=replies_to", "edges in component since kind=mentions", "edges in component since kind=replies_to",
 	"edges out component", "edges out component since", "edges out component kind=mentions", "edges out component kind=replies_to", "edges out component since kind=mentions", "edges out component since kind=replies_to",
+	"edges in constraint", "edges in constraint since", "edges in constraint kind=mentions", "edges in constraint kind=replies_to", "edges in constraint since kind=mentions", "edges in constraint since kind=replies_to",
+	"edges out constraint", "edges out constraint since", "edges out constraint kind=mentions", "edges out constraint kind=replies_to", "edges out constraint since kind=mentions", "edges out constraint since kind=replies_to",
+	"edges in interaction", "edges in interaction since", "edges in interaction kind=mentions", "edges in interaction kind=replies_to", "edges in interaction since kind=mentions", "edges in interaction since kind=replies_to",
+	"edges out interaction", "edges out interaction since", "edges out interaction kind=mentions", "edges out interaction kind=replies_to", "edges out interaction since kind=mentions", "edges out interaction since kind=replies_to",
 	"edges in issue", "edges in issue since", "edges in issue kind=mentions", "edges in issue kind=replies_to", "edges in issue since kind=mentions", "edges in issue since kind=replies_to",
 	"edges out issue", "edges out issue since", "edges out issue kind=mentions", "edges out issue kind=replies_to", "edges out issue since kind=mentions", "edges out issue since kind=replies_to",
+	"edges in lens", "edges in lens since", "edges in lens kind=mentions", "edges in lens kind=replies_to", "edges in lens since kind=mentions", "edges in lens since kind=replies_to",
+	"edges out lens", "edges out lens since", "edges out lens kind=mentions", "edges out lens kind=replies_to", "edges out lens since kind=mentions", "edges out lens since kind=replies_to",
+	"edges in lens_block", "edges in lens_block since", "edges in lens_block kind=mentions", "edges in lens_block kind=replies_to", "edges in lens_block since kind=mentions", "edges in lens_block since kind=replies_to",
+	"edges out lens_block", "edges out lens_block since", "edges out lens_block kind=mentions", "edges out lens_block kind=replies_to", "edges out lens_block since kind=mentions", "edges out lens_block since kind=replies_to",
+	"edges in lens_kind", "edges in lens_kind since", "edges in lens_kind kind=mentions", "edges in lens_kind kind=replies_to", "edges in lens_kind since kind=mentions", "edges in lens_kind since kind=replies_to",
+	"edges out lens_kind", "edges out lens_kind since", "edges out lens_kind kind=mentions", "edges out lens_kind kind=replies_to", "edges out lens_kind since kind=mentions", "edges out lens_kind since kind=replies_to",
 	"edges in message", "edges in message since", "edges in message kind=mentions", "edges in message kind=replies_to", "edges in message since kind=mentions", "edges in message since kind=replies_to",
 	"edges out message", "edges out message since", "edges out message kind=mentions", "edges out message kind=replies_to", "edges out message since kind=mentions", "edges out message since kind=replies_to",
 	"edges in message_block", "edges in message_block since", "edges in message_block kind=mentions", "edges in message_block kind=replies_to", "edges in message_block since kind=mentions", "edges in message_block since kind=replies_to",
@@ -72,6 +82,10 @@ var baseAnswerFormTable = []string{
 	"edges out page", "edges out page since", "edges out page kind=mentions", "edges out page kind=replies_to", "edges out page since kind=mentions", "edges out page since kind=replies_to",
 	"edges in person", "edges in person since", "edges in person kind=mentions", "edges in person kind=replies_to", "edges in person since kind=mentions", "edges in person since kind=replies_to",
 	"edges out person", "edges out person since", "edges out person kind=mentions", "edges out person kind=replies_to", "edges out person since kind=mentions", "edges out person since kind=replies_to",
+	"edges in result", "edges in result since", "edges in result kind=mentions", "edges in result kind=replies_to", "edges in result since kind=mentions", "edges in result since kind=replies_to",
+	"edges out result", "edges out result since", "edges out result kind=mentions", "edges out result kind=replies_to", "edges out result since kind=mentions", "edges out result since kind=replies_to",
+	"edges in risk", "edges in risk since", "edges in risk kind=mentions", "edges in risk kind=replies_to", "edges in risk since kind=mentions", "edges in risk since kind=replies_to",
+	"edges out risk", "edges out risk since", "edges out risk kind=mentions", "edges out risk kind=replies_to", "edges out risk since kind=mentions", "edges out risk since kind=replies_to",
 	"edges in role", "edges in role since", "edges in role kind=mentions", "edges in role kind=replies_to", "edges in role since kind=mentions", "edges in role since kind=replies_to",
 	"edges out role", "edges out role since", "edges out role kind=mentions", "edges out role kind=replies_to", "edges out role since kind=mentions", "edges out role since kind=replies_to",
 	"edges in session", "edges in session since", "edges in session kind=mentions", "edges in session kind=replies_to", "edges in session since kind=mentions", "edges in session since kind=replies_to",
@@ -252,9 +266,11 @@ type baseAnswerGroup struct {
 
 func (g baseAnswerGroup) label() string { return strings.Join(g.names, "; ") }
 
-// proves reports whether the group's credential proves the person login.
+// proves reports whether the group's credential proves the person login, by the one author rule
+// (graphstore.SameAuthor): a person's personal token proves her as her cookie does, though the two
+// bind different refs.VisibilityArg values.
 func (g baseAnswerGroup) proves(login string) bool {
-	return bytes.Equal(visibilityArgBytes(g.who), visibilityArgBytes(model.Actor{Kind: "user", ID: login}))
+	return graphstore.SameAuthor(model.Actor{Kind: "user", ID: login}, g.who)
 }
 
 func visibilityArgBytes(who model.Actor) []byte {
@@ -545,7 +561,7 @@ func (f *baseAnswerFixture) resolveReaders(t *testing.T, rig *brokerTokenRig) {
 // horizon the route bounds a since read at (readReferences) on a database no other writer holds.
 type baseAnswerWindow struct{ since, through int64 }
 
-func (f *baseAnswerFixture) window(t *testing.T, q refs.Queryer) baseAnswerWindow {
+func (f *baseAnswerFixture) window(t *testing.T, q store.Queryer) baseAnswerWindow {
 	t.Helper()
 	var window baseAnswerWindow
 	if err := q.QueryRow(context.Background(), `
@@ -564,14 +580,14 @@ type baseAnswerTask struct {
 	mode          baseShimMode
 	key           string
 	query         func(window baseAnswerWindow) refs.Query
-	read          func(ctx context.Context, q refs.Queryer, who model.Actor, query refs.Query) (any, error)
+	read          func(ctx context.Context, q store.Queryer, who model.Actor, query refs.Query) (any, error)
 }
 
 // baseAnswerSubjects is every node of the fixture, by the direction it is read in and its kind:
 // each end graph_edges names, every row of each table a node kind is read from, and every node
 // of the store's own kinds, each by the id an edge carries on that end (a document by its ref_key
 // on the to end and its uuid on the from end).
-func (f *baseAnswerFixture) subjects(t *testing.T, q refs.Queryer) map[string]map[string][]string {
+func (f *baseAnswerFixture) subjects(t *testing.T, q store.Queryer) map[string]map[string][]string {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `
 		with directions (direction) as (values ('in'), ('out')),
@@ -610,7 +626,7 @@ func (f *baseAnswerFixture) subjects(t *testing.T, q refs.Queryer) map[string]ma
 }
 
 // documents is every document of the fixture, by uuid and ref_key.
-func (f *baseAnswerFixture) documents(t *testing.T, q refs.Queryer) [][2]string {
+func (f *baseAnswerFixture) documents(t *testing.T, q store.Queryer) [][2]string {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `select id::text, ref_key from artifacts order by ref_key`)
 	if err != nil {
@@ -658,7 +674,7 @@ func edgeFormQuery(t testing.TB, form, id string, window baseAnswerWindow) refs.
 // tasks is every read of baseAnswerFormTable, each for each subject of its form: the backlinks
 // read of each issue once for every backlinks form, each edge form for every node of its kind,
 // and the two reads of a document's references for every document.
-func (f *baseAnswerFixture) tasks(t *testing.T, q refs.Queryer) []baseAnswerTask {
+func (f *baseAnswerFixture) tasks(t *testing.T, q store.Queryer) []baseAnswerTask {
 	t.Helper()
 	subjects, documents := f.subjects(t, q), f.documents(t, q)
 	var tasks []baseAnswerTask
@@ -672,7 +688,7 @@ func (f *baseAnswerFixture) tasks(t *testing.T, q refs.Queryer) []baseAnswerTask
 				id := document[0]
 				tasks = append(tasks, baseAnswerTask{form: form, subject: document[1], mode: baseShimPassThrough,
 					query: func(baseAnswerWindow) refs.Query { return refs.Query{} },
-					read: func(ctx context.Context, q refs.Queryer, who model.Actor, _ refs.Query) (any, error) {
+					read: func(ctx context.Context, q store.Queryer, who model.Actor, _ refs.Query) (any, error) {
 						return refs.Outgoing(ctx, q, who, id)
 					}})
 			}
@@ -683,7 +699,7 @@ func (f *baseAnswerFixture) tasks(t *testing.T, q refs.Queryer) []baseAnswerTask
 				refKey := document[1]
 				tasks = append(tasks, baseAnswerTask{form: form, subject: refKey, mode: baseShimEdges,
 					query: func(window baseAnswerWindow) refs.Query { return edgeFormQuery(t, form, refKey, window) },
-					read: func(ctx context.Context, q refs.Queryer, who model.Actor, _ refs.Query) (any, error) {
+					read: func(ctx context.Context, q store.Queryer, who model.Actor, _ refs.Query) (any, error) {
 						return refs.ReferencedBy(ctx, q, who, refKey, testOrigins)
 					}})
 			}
@@ -692,7 +708,7 @@ func (f *baseAnswerFixture) tasks(t *testing.T, q refs.Queryer) []baseAnswerTask
 			for _, id := range subjects[fields[1]][fields[2]] {
 				tasks = append(tasks, baseAnswerTask{form: form, subject: fields[2] + " " + id, mode: baseShimEdges,
 					query: func(window baseAnswerWindow) refs.Query { return edgeFormQuery(t, form, id, window) },
-					read: func(ctx context.Context, q refs.Queryer, who model.Actor, query refs.Query) (any, error) {
+					read: func(ctx context.Context, q store.Queryer, who model.Actor, query refs.Query) (any, error) {
 						return refs.Edges(ctx, q, who, query)
 					}})
 			}
@@ -702,7 +718,7 @@ func (f *baseAnswerFixture) tasks(t *testing.T, q refs.Queryer) []baseAnswerTask
 		for _, key := range f.issues {
 			tasks = append(tasks, baseAnswerTask{form: strings.Join(backlinks, "; "), subject: "issue " + key, mode: baseShimClosure, key: key,
 				query: func(baseAnswerWindow) refs.Query { return refs.Query{} },
-				read: func(ctx context.Context, q refs.Queryer, who model.Actor, _ refs.Query) (any, error) {
+				read: func(ctx context.Context, q store.Queryer, who model.Actor, _ refs.Query) (any, error) {
 					return refs.Closure(ctx, q, who, key, testOrigins)
 				}})
 		}
@@ -717,7 +733,7 @@ type baseAnswerPair struct {
 }
 
 // answer reads task as group through q at the head and through the base's statements.
-func (f *baseAnswerFixture) answer(t *testing.T, q refs.Queryer, group baseAnswerGroup, task baseAnswerTask, window baseAnswerWindow, stage string) baseAnswerPair {
+func (f *baseAnswerFixture) answer(t *testing.T, q store.Queryer, group baseAnswerGroup, task baseAnswerTask, window baseAnswerWindow, stage string) baseAnswerPair {
 	ctx := context.Background()
 	query := task.query(window)
 	label := stage + ": " + group.label() + " reads " + task.form + " of " + task.subject
@@ -745,7 +761,7 @@ func (f *baseAnswerFixture) answer(t *testing.T, q refs.Queryer, group baseAnswe
 }
 
 // answerAll reads every task as group through q, one after another, as a transaction reads.
-func (f *baseAnswerFixture) answerAll(t *testing.T, q refs.Queryer, group baseAnswerGroup, tasks []baseAnswerTask, window baseAnswerWindow, stage string) []baseAnswerPair {
+func (f *baseAnswerFixture) answerAll(t *testing.T, q store.Queryer, group baseAnswerGroup, tasks []baseAnswerTask, window baseAnswerWindow, stage string) []baseAnswerPair {
 	answers := make([]baseAnswerPair, len(tasks))
 	for index, task := range tasks {
 		answers[index] = f.answer(t, q, group, task, window, stage)
@@ -919,7 +935,7 @@ func (f *baseAnswerFixture) plantedTasks(t *testing.T) []baseAnswerTask {
 const baseAnswerPlanted = 4
 
 // edgeCount is how many edges refs.Edges answers login through q for query, at the head.
-func (f *baseAnswerFixture) edgeCount(t *testing.T, q refs.Queryer, login string, query refs.Query) int {
+func (f *baseAnswerFixture) edgeCount(t *testing.T, q store.Queryer, login string, query refs.Query) int {
 	edges, err := refs.Edges(context.Background(), q, model.Actor{Kind: "user", ID: login}, query)
 	if err != nil {
 		t.Errorf("read %s %s %s as %s: %v", query.Direction, query.Kind, query.ID, login, err)

@@ -1,3 +1,4 @@
+/** @stack real it asserts the counts and the titles the server groups a workspace into */
 import { shownAgentRows } from "./agents";
 import { expectTimeout } from "./expect-timeout";
 import { askCard, inboxRow } from "./inbox-pane";

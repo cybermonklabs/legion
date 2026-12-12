@@ -8,6 +8,7 @@
 // reconciled and event rows say Live, aged by the last change it applied, and the read rows are
 // current; a source Dispatch's verdict names stale, or a reconcile error, keeps today's red row.
 // No React.
+import { ageText } from "@legion/contracts/elapsed-text";
 import type { LiveSocketState } from "../../../api/live-socket";
 import type { DeliveryTimelineWithMeasures } from "../../../api/types";
 
@@ -45,12 +46,6 @@ export interface FreshnessRow {
   detail: string;
 }
 
-export function formatAge(seconds: number): string {
-  if (seconds < 60) return `${Math.floor(seconds)} s ago`;
-  if (seconds < 3600) return `${Math.floor(seconds / 60)} min ago`;
-  return `${Math.floor(seconds / 3600)} h ago`;
-}
-
 function reconciledRow(
   name: (typeof RECONCILED)[number]["name"],
   label: string,
@@ -74,8 +69,8 @@ function reconciledRow(
       detail: `${label}: no check recorded yet`,
     };
   }
-  const ageSeconds = Math.max(0, (nowMs - Date.parse(at)) / 1000);
-  const age = formatAge(ageSeconds);
+  const elapsedMs = nowMs - Date.parse(at);
+  const age = ageText(elapsedMs, "seconds");
   const checked = `${label}: last checked ${new Date(at).toLocaleString()} by the reconcile`;
   // A named failure always shows: last_reconcile_at does not advance on a failed pass, so the age
   // alone cannot tell "nothing happened" from "every pass has failed the same way".
@@ -88,7 +83,7 @@ function reconciledRow(
     };
   }
   const limit = STALE_INTERVALS * RECONCILE_INTERVAL_SECONDS;
-  if (ageSeconds > limit) {
+  if (elapsedMs > limit * 1000) {
     return {
       name,
       red: true,
@@ -111,11 +106,10 @@ function eventsRow(lastEventAt: string | null, nowMs: number): FreshnessRow {
   // Live events arrive irregularly (a push on merge, a workflow run per job) rather than on a
   // fixed interval, so there is no "stale past N minutes" rule here: the reconcile rows say
   // whether the data is current.
-  const ageSeconds = Math.max(0, (nowMs - Date.parse(lastEventAt)) / 1000);
   return {
     name: "events",
     red: false,
-    text: `Events ${formatAge(ageSeconds)}`,
+    text: `Events ${ageText(nowMs - Date.parse(lastEventAt), "seconds")}`,
     detail: `Events: last GitHub event processed ${new Date(lastEventAt).toLocaleString()}`,
   };
 }
@@ -127,12 +121,12 @@ function liveText(
   nowMs: number
 ): { text: string; red: boolean } | undefined {
   if (live.state === "reconnecting") {
-    const lost = Math.floor(Math.max(0, nowMs - (live.since ?? nowMs)) / 1000);
-    return { red: true, text: `Reconnecting, ${lost} s` };
+    const lost = ageText(nowMs - (live.since ?? nowMs), "seconds");
+    return { red: true, text: `Reconnecting · lost ${lost}` };
   }
   if (live.state !== "open") return undefined;
   if (live.changedAt === null) return { red: false, text: "Live" };
-  const age = formatAge(Math.max(0, (nowMs - Date.parse(live.changedAt)) / 1000));
+  const age = ageText(nowMs - Date.parse(live.changedAt), "seconds");
   return { red: false, text: `Live · last change ${age}` };
 }
 
@@ -182,7 +176,7 @@ export function sourceFreshness(
       : live.state === "reconnecting"
         ? (live.since ?? readAtMs)
         : readAtMs;
-  const readAge = formatAge(Math.max(0, (nowMs - readMs) / 1000));
+  const readAge = ageText(nowMs - readMs, "seconds");
   const rows: FreshnessRow[] = [
     ...RECONCILED.map(({ name, label }) =>
       asLive(reconciledRow(name, label, freshness, nowMs), label, liveRow, stale.has(name))

@@ -1,3 +1,4 @@
+/** @stack real the server must revoke the session */
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { EVENT_HEAD_RETRY_CEILING_MS } from "../web/src/api/query-client";
@@ -157,7 +158,7 @@ test("a chunk that fails after a Download link was followed reloads the page @pr
   const page = await context.newPage();
   // The spec's document transport is still downloading when the reader opens the Artifacts tab
   // and follows a Download link; the chunk fails only after that.
-  const transportCode = await holdFirstRequest(page, /\/assets\/yjs-[^/]+\.js$/u);
+  const transportCode = await holdFirstRequest(page, /\/assets\/transport-[^/]+\.js$/u);
   await page.addInitScript(() => {
     const seen: Array<{
       download?: unknown;

@@ -1,4 +1,5 @@
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
+import { cutText } from "@legion/contracts/text-cut";
 import type {
   ColumnFiltersState,
   GroupingState,
@@ -20,18 +21,17 @@ import {
  *
  * Every page keeps its own parameter names - the Inbox's `?assignee=`, the project's `?label=`,
  * the Agents page's `?machine=`, the Delivery page's facets, the priorities page's `?p.sort=` -
- * but the pages this module serves do not reach for the address themselves. In the seven
+ * but the pages this module serves do not reach for the address themselves. In the eight
  * features `components/one-definition.test.ts` names in `ADDRESS_FEATURES` - `agents`,
- * `artifacts`, `delivery`, `inbox`, `priorities`, `project` and `search` - that test refuses
- * `useSearchParams`, `useLocation`, React Router's own `<Navigate>` (a page there redirects
- * through `AddressRedirect`), a hand-built `URLSearchParams`, a `navigate` or a `<Link>` to a
- * query of the page's own, the browser's own location (`window.location`, the bare `location`
- * and its other names), and `history.pushState` or `history.replaceState`, so for those pages
- * the address is read and written here alone and there is one rule for how a parameter is read,
- * how it is written, and what happens to the browser's history when it changes.
- * `features/architecture/` is outside that list and still reads the router itself
- * (`ArchitecturePage.tsx`'s own `useSearchParams`); a page moved onto this module joins the
- * list, and the next one is held to it from its first line.
+ * `architecture`, `artifacts`, `delivery`, `inbox`, `priorities`, `project` and `search` - that
+ * test refuses `useSearchParams`, `useLocation`, React Router's own `<Navigate>` (a page there
+ * redirects through `AddressRedirect`), a hand-built `URLSearchParams`, a `navigate` or a
+ * `<Link>` to a query of the page's own, the browser's own location (`window.location`, the bare
+ * `location` and its other names), and `history.pushState` or `history.replaceState`, so for
+ * those pages the address is read and written here alone and there is one rule for how a
+ * parameter is read, how it is written, and what happens to the browser's history when it
+ * changes. A page moved onto this module joins the list, and the next one is held to it from its
+ * first line.
  *
  * This module is the machinery every page shares, and it imports nothing from `features/`. A
  * page's own grammar - its parameter names and the words they take - lives beside the page,
@@ -48,8 +48,10 @@ import {
  *   `useAddressNavigate`'s explicit `{ replace: false }`, for a move that has always pushed:
  *   picking an artifact's version, so Back returns to the version the reader came from, the
  *   move off a document the reader has just removed, taking off the List's chip of the issues a
- *   link names (`only=`), so Back gives that narrowing back, and taking off the Inbox's agent
- *   chip, so Back gives the agent's asks back. A whole page load (`loadWholePage`) leaves an
+ *   link names (`only=`), so Back gives that narrowing back, taking off the Inbox's agent chip,
+ *   so Back gives the agent's asks back, and the Architecture page's move to another component,
+ *   by a key or a link, so Back returns to the level the reader came from (its change of
+ *   `?view=` alone is a filter, and replaces). A whole page load (`loadWholePage`) leaves an
  *   entry behind as following a link does, so Back returns to the page the reader left.
  * - **A parameter is absent until the reader sets it.** A control at its default writes nothing,
  *   so a shared link carries only what was changed and an address that arrives naming nothing is
@@ -195,7 +197,7 @@ export interface AddressRedirectProps {
  * whole id a short one stood for. Like every write here that does not ask to push, it replaces
  * the history entry, so Back leaves for the page the reader came from instead of returning to an
  * address that only sends them on again. It is React Router's `<Navigate>`, which no page of the
- * seven features draws for itself.
+ * eight features draws for itself.
  */
 export function AddressRedirect({ keepQuery = false, to }: AddressRedirectProps): ReactElement {
   const { search } = usePageAddress();
@@ -228,15 +230,13 @@ export function addressWithParam(location: PageAddress, name: string, value: str
 }
 
 /**
- * The address's cut: at most `SEARCH_QUERY_MAX` characters, ending on a whole code point. A cut
- * that lands between the halves of a surrogate pair would leave a lone high surrogate, so that
- * half is dropped rather than written. Shared rather than copied because the Inbox's own search
- * box applies the same cut in its change handler before it navigates, and two cuts worded apart
- * would drift into two rules for how long an address may be.
+ * The address's cut: at most `SEARCH_QUERY_MAX` UTF-16 units, ending on a whole character
+ * (`cutText`), so no half of a surrogate pair is written last, whatever the query's length: a
+ * box's `maxlength` can already have cut inside a pair. Every page's query takes this one cut,
+ * the Inbox's own search box too, in its change handler before it navigates (`Inbox.tsx`).
  */
 export function capSearchQuery(next: string): string {
-  const capped = next.slice(0, SEARCH_QUERY_MAX);
-  return /[\uD800-\uDBFF]$/.test(capped) ? capped.slice(0, -1) : capped;
+  return cutText(next, SEARCH_QUERY_MAX);
 }
 
 /**
@@ -375,7 +375,8 @@ export type AddressValues<S extends AddressSpec> = {
 /** Writes each field `values` holds into `params` through its own parameter's `write`, under the
  *  name `spec` gives it, and hands `params` back; a parameter whose field `values` leaves out is
  *  left as it stands. The one way a spec's fields reach a query: `useAddressFields`'s setter
- *  writes through it, and so does `fieldsAddress`, the link to a page. */
+ *  writes through it, and so do `withAddressFields`, the address a move goes to, and
+ *  `fieldsAddress`, the link to a page. */
 function writeAddressFields<S extends AddressSpec>(
   params: URLSearchParams,
   spec: S,
@@ -386,6 +387,18 @@ function writeAddressFields<S extends AddressSpec>(
     if (name in written) param.write(params, name, written[name]);
   }
   return params;
+}
+
+/** A copy of `params` with each field `values` holds written through `spec`, and every other
+ *  parameter kept as it stands: the address of a move that keeps the rest of the page's address,
+ *  as the Architecture page's move from a key to another component does. `params` itself is left
+ *  as it was, so a caller hands in the live address. */
+export function withAddressFields<S extends AddressSpec>(
+  params: URLSearchParams,
+  spec: S,
+  values: Partial<AddressValues<S>>
+): URLSearchParams {
+  return writeAddressFields(copyAddress(params), spec, values);
 }
 
 /** The address of `pathname` narrowed by `values` and by nothing else, written through `spec`:
@@ -513,17 +526,43 @@ export interface TableAddressGrammar<V extends TableAddressView = TableAddressVi
   write(params: URLSearchParams, view: V): URLSearchParams;
 }
 
-/** How the default grammar spells one table's parameters. */
-export interface TableAddressNames {
+/** One column of a table that gives its grammar its columns (`TableAddressOptions.columns`): its
+ *  id, whether the table can be grouped by it, and the filter it takes - typed text, which the
+ *  address holds as one value, picked values, which it holds as a list, or none at all. */
+export interface TableAddressColumn {
+  readonly id: string;
+  readonly groups: boolean;
+  readonly filter: "text" | "values" | "none";
+}
+
+/** How the default grammar spells one table's parameters, and what it knows of the table's own
+ *  view. Each option changes only the rules its own comment names; without it, those rules are
+ *  an ordinary table's. */
+export interface TableAddressOptions {
   /** What every one of this table's parameters is named under, so two tables on one page keep
    *  their own: `sends` makes `?sends.sort=`, `?sends.q=`, `?sends.f.status=`. With no prefix
    *  the names are the bare ones a single-table page has always written. */
   prefix?: string;
   /** The page size the table opens with, which is left out of the address. */
   pageSize?: number;
+  /** The page sizes the table offers: a `size` that is none of them reads as `pageSize`.
+   *  Without them a `size` reads as the whole number it names, and one below 1 as 1. */
+  pageSizes?: readonly number[];
+  /** The sort the table opens with, which is left out of the address: a link with no sort, or
+   *  with a sort that names no column the read keeps, reads as this one. Taking every sort off
+   *  then writes an empty `sort=`, which reads as no sort at all. Without it the table opens
+   *  unsorted. */
+  defaultSorting?: SortingState;
+  /** The table's own columns, so the table reads what they can hold and nothing else: a sort
+   *  part naming another column is dropped, a group reads only for a column that groups, and a
+   *  filter only for a column that has one, in the order of the columns - a typed filter as its
+   *  first value, a picked one as its list. A write rewrites these columns' `f.` parameters
+   *  alone, so the one of a column they do not name, another table's or an older link's, stays
+   *  where it is, and it writes no empty filter value. Without them every `f.` parameter is a
+   *  filter, read as its whole list and written back as it was read. */
+  columns?: readonly TableAddressColumn[];
 }
 
-const TABLE_SORT = textParam();
 const TABLE_GROUP = textParam();
 /** Written as it was read, not cut: `setSearch` below cuts what the reader types, and every
  *  write rewrites the whole view, so a cut here would shorten a longer `?q=` a link carried as
@@ -531,22 +570,27 @@ const TABLE_GROUP = textParam();
 const TABLE_SEARCH = textParam();
 const TABLE_FILTER = repeatedParam();
 
+function sortingText(sorting: SortingState): string {
+  return sorting.map(({ id, desc }) => `${desc ? "-" : ""}${id}`).join(",");
+}
+
 /**
- * The address grammar of an ordinary `DataTable`: `sort` (the sorted columns, `-` for
- * descending), `group`, `q`, `page` (counted from 1), `size`, and one repeatable `f.<columnId>`
- * per column filter - each under `prefix` where the page gives one. Every one is absent while
- * it holds its default.
- *
- * A page whose table has a vocabulary of its own writes its own grammar and hands it to
- * `useTableAddress` instead: the project's issue table does, because its `?status=`,
- * `?unclaimed=` and `?nofilter=` are the project's own words and its open statuses are a
- * default a link leaves out (`features/project/issues-table-model.ts`), and so does the
- * priorities table, which opens in its one order and leaves that sort out of a link
+ * The address grammar of a `DataTable`: `sort` (the sorted columns, `-` for descending),
+ * `group`, `q`, `page` (counted from 1), `size`, and one repeatable `f.<columnId>` per column
+ * filter - each under `prefix` where the page gives one. Every one is absent while it holds its
+ * default. A table that knows its own columns, the sort it opens in or the page sizes it offers
+ * gives them as options (`TableAddressOptions`): the priorities table gives all three
  * (`features/priorities/priority-table-view.ts`).
+ *
+ * The project's issue table is the one table that writes its own grammar and hands it to
+ * `useTableAddress` instead, because its `?status=`, `?unclaimed=` and `?nofilter=` are the
+ * project's own words and its open statuses are a default a link leaves out
+ * (`features/project/issues-table-model.ts`).
  */
-export function tableAddressGrammar(names: TableAddressNames = {}): TableAddressGrammar {
-  const prefix = names.prefix === undefined || names.prefix === "" ? "" : `${names.prefix}.`;
-  const defaultPageSize = names.pageSize ?? 25;
+export function tableAddressGrammar(options: TableAddressOptions = {}): TableAddressGrammar {
+  const { columns, defaultSorting = [], pageSizes } = options;
+  const prefix = options.prefix === undefined || options.prefix === "" ? "" : `${options.prefix}.`;
+  const defaultPageSize = options.pageSize ?? 25;
   const sortName = `${prefix}sort`;
   const groupName = `${prefix}group`;
   const searchName = `${prefix}q`;
@@ -555,37 +599,62 @@ export function tableAddressGrammar(names: TableAddressNames = {}): TableAddress
   const filterPrefix = `${prefix}f.`;
   const page = numberParam(1);
   const size = numberParam(defaultPageSize);
+  const defaultSort = sortingText(defaultSorting);
+  const named = columns === undefined ? undefined : new Set(columns.map(({ id }) => id));
+  const grouped =
+    columns === undefined
+      ? undefined
+      : new Set(columns.filter((column) => column.groups).map(({ id }) => id));
   return {
-    read: (params) => ({
-      sorting: TABLE_SORT.read(params, sortName)
+    read: (params) => {
+      const sort = params.get(sortName);
+      const sorting = (sort ?? "")
         .split(",")
         .filter((part) => part !== "" && part !== "-")
-        .map((part) => ({ id: part.replace(/^-/, ""), desc: part.startsWith("-") })),
-      grouping: TABLE_GROUP.read(params, groupName) === "" ? [] : [params.get(groupName) ?? ""],
-      filters: [...new Set(params.keys())]
-        .filter((key) => key.startsWith(filterPrefix))
-        .map((key) => ({ id: key.slice(filterPrefix.length), value: params.getAll(key) })),
-      search: TABLE_SEARCH.read(params, searchName),
-      page: Math.max(page.read(params, pageName) - 1, 0),
-      pageSize: Math.max(size.read(params, sizeName), 1),
-    }),
+        .map((part) => ({ id: part.replace(/^-/, ""), desc: part.startsWith("-") }))
+        .filter(({ id }) => named === undefined || named.has(id));
+      const group = TABLE_GROUP.read(params, groupName);
+      const pageSize = size.read(params, sizeName);
+      return {
+        sorting: sort === "" ? [] : sorting.length > 0 ? sorting : defaultSorting,
+        grouping: group !== "" && (grouped === undefined || grouped.has(group)) ? [group] : [],
+        filters:
+          columns === undefined
+            ? [...new Set(params.keys())]
+                .filter((key) => key.startsWith(filterPrefix))
+                .map((key) => ({ id: key.slice(filterPrefix.length), value: params.getAll(key) }))
+            : columns.flatMap(({ id, filter }) => {
+                const values = TABLE_FILTER.read(params, `${filterPrefix}${id}`);
+                if (filter === "none" || values.length === 0) return [];
+                return [{ id, value: filter === "text" ? values[0] : values }];
+              }),
+        search: TABLE_SEARCH.read(params, searchName),
+        page: Math.max(page.read(params, pageName) - 1, 0),
+        pageSize:
+          pageSizes === undefined
+            ? Math.max(pageSize, 1)
+            : pageSizes.includes(pageSize)
+              ? pageSize
+              : defaultPageSize,
+      };
+    },
     write: (params, view) => {
       const next = copyAddress(params);
       for (const key of [...next.keys()]) {
-        if (key.startsWith(filterPrefix)) next.delete(key);
+        if (!key.startsWith(filterPrefix)) continue;
+        if (named === undefined || named.has(key.slice(filterPrefix.length))) next.delete(key);
       }
-      TABLE_SORT.write(
-        next,
-        sortName,
-        view.sorting.map(({ id, desc }) => `${desc ? "-" : ""}${id}`).join(",")
-      );
+      const sort = sortingText(view.sorting);
+      if (sort === defaultSort) next.delete(sortName);
+      else next.set(sortName, sort);
       TABLE_GROUP.write(next, groupName, view.grouping[0] ?? "");
       for (const filter of view.filters) {
         const values = Array.isArray(filter.value) ? filter.value : [filter.value];
+        const written = values.map((value) => String(value));
         TABLE_FILTER.write(
           next,
           `${filterPrefix}${filter.id}`,
-          values.map((value) => String(value))
+          columns === undefined ? written : written.filter((value) => value !== "")
         );
       }
       TABLE_SEARCH.write(next, searchName, view.search);

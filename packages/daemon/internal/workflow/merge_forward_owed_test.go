@@ -66,7 +66,7 @@ func TestAnAskOfImplementingThatNoPhaseAsksAgainIsWithdrawn(t *testing.T) {
 		t.Fatalf("after the move back the issue is in %s, want planning", got)
 	}
 	why := record.ConflictCheckNotGreen
-	want := []record.MergeForwardMessage{implementerAsked(phase.Implementing, why), withdrawnIn(phase.Planning, why)}
+	want := []record.MergeForwardMessage{withChecks(implementerAsked(phase.Implementing, why), "ci"), withdrawnIn(phase.Planning, why)}
 	if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, want) {
 		t.Errorf("the merge-forward messages are %+v, want %+v: the implementer is told once, and the planner is not held", got, want)
 	}
@@ -208,11 +208,11 @@ func TestAnAskOwedToAFailedClaimIsSentAgainAtItsNextLaunch(t *testing.T) {
 
 // The worker-died notice of a role whose claim failed outside its issue's phase, while the merge
 // of the head is owed to it, names that merge after what main's notice says of the role
-// (owedAskClause after joinReason): that the role does not work the phase, that nothing is held,
-// and, for a claim OpenAI's cyber-policy refusal failed, that it does not start again by itself.
-// So each "it" of the role's own clauses still names the role, and the worker the merge holds is
-// named last. The case is the implementer asked in testing, with the tester held for its merge, by
-// a daemon before this one (legacyRoundAsk).
+// (owedAskClause): that the role does not work the phase and that nothing is held, for a claim
+// OpenAI's cyber-policy refusal failed as for any other, since the role starts again at the
+// phase's next start whatever failed it. So each "it" of the role's own clauses still names the
+// role, and the worker the merge holds is named last. The case is the implementer asked in testing,
+// with the tester held for its merge, by a daemon before this one (legacyRoundAsk).
 func TestTheWorkerDiedOfARoleTheMergeIsOwedToNamesTheMergeLast(t *testing.T) {
 	t.Parallel()
 	owed := ". The merge of main forward onto head " + conflictHead + " is owed to the implementer, and its ask is sent again " +
@@ -224,7 +224,7 @@ func TestTheWorkerDiedOfARoleTheMergeIsOwedToNamesTheMergeLast(t *testing.T) {
 	}{
 		{"a claim that died", supervise.CauseDied, "the implementer does not work LEGION-208's phase testing; nothing is held" + owed},
 		{"a claim the cyber-policy refusal failed", supervise.CauseCyberPolicy,
-			"the implementer does not work LEGION-208's phase testing; nothing is held; it does not start again by itself" + owed},
+			"the implementer does not work LEGION-208's phase testing; nothing is held" + owed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -353,7 +353,7 @@ func TestAReadyAsksAgainOnlyWhileTheMergeIsOwed(t *testing.T) {
 			before := len(mergeForwardMessages(t, pool))
 			applyRefusingNothing(t, pool, readsAfter(5*time.Minute), implementerReady(2))
 			got := mergeForwardMessages(t, pool)[before:]
-			if !slices.Equal(got, tc.again) {
+			if !slices.EqualFunc(got, tc.again, func(x, y record.MergeForwardMessage) bool { return reflect.DeepEqual(x, y) }) {
 				t.Errorf("the ready of the implementer's launch 2 queued %+v, want %+v", got, tc.again)
 			}
 		})
@@ -413,7 +413,7 @@ func TestABranchBackAtTheHeadALandedMergeReplacedIsTheMergersToMergeForward(t *t
 	why := record.ConflictRequiresCurrent
 	before := []record.MergeForwardMessage{implementerAsked(phase.Testing, why), heldIn(claim.RoleTester, phase.Testing, why),
 		{Role: claim.RoleTester, Step: record.MergeForwardLanded, Head: conflictHead, Landed: forwardHead, Base: "main",
-			Phase: phase.Testing, PullRequest: 42, Why: why}}
+			Phase: phase.Testing, Repo: "sjawhar/legion", PullRequest: 42, Why: why}}
 	if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, before) {
 		t.Errorf("after the branch moved back the merge-forward messages are %+v, want %+v", got, before)
 	}

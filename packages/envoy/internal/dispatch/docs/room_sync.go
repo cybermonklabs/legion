@@ -95,7 +95,7 @@ const roomSyncMembersStatement = `
 // through q, so a caller inside a transaction passes that transaction and takes no second
 // connection of the pool. A process whose hub is redialing is not a member until its next
 // LISTEN stands.
-func roomSyncMembers(ctx context.Context, q Queryer) ([]string, error) {
+func roomSyncMembers(ctx context.Context, q store.Queryer) ([]string, error) {
 	rows, err := q.Query(ctx, roomSyncMembersStatement)
 	if err != nil {
 		return nil, fmt.Errorf("read the room-sync members: %w", err)
@@ -182,8 +182,9 @@ func (s *Service) RegisterRoomSync(hub *pglisten.Hub) (run func(ctx context.Cont
 // close or a reopen notified while the hub had no connection reached nobody. The removal lane is
 // its own, because closing a room of a row that has gone (Service.documentRemoved) must not wait
 // behind a catch-up reading another document's stored history; it reads the rows of this
-// process's rooms after each LISTEN too (Service.recheckRemovedRooms), since a removal notified
-// while the hub had no connection reached nobody and nothing announces it again.
+// process's rooms after each LISTEN too (Service.recheckRemovedRooms), since a removal or a
+// retirement notified while the hub had no connection reached nobody and nothing announces it
+// again.
 func (r *roomSync) handlers() []roomSyncHandler {
 	catchUps := r.service.catchUps
 	return []roomSyncHandler{
@@ -481,8 +482,8 @@ var announceDocumentChangeStatement = `select ` + announceDocumentHead(
 // transaction wrote, never one before it.
 //
 // It is a statement, not a trigger on doc_updates, and there is no queue table: a trigger or a
-// table would need a migration, and Dispatch's pre-deploy census refuses a migration touching a
-// table at or above 1 GiB, which doc_updates is. Nothing durable is wanted either. What a process
+// table would need a migration that locks doc_updates, a table at or above 1 GiB. Nothing durable
+// is wanted either. What a process
 // does with this - catch up the room it holds - is worth nothing once that process is gone, so
 // rows nobody would ever read back are the whole cost of a table.
 func announceDocumentChange(ctx context.Context, tx pgx.Tx, room, processID string) error {
@@ -504,7 +505,8 @@ func queueAnnounceDocumentChange(b *store.WriteBatch, room, processID string) {
 const announceDocumentRemovedStatement = `select pg_notify('` + documentRemovedChannel + `', $1::text)`
 
 // AnnounceDocumentRemoved tells every envoy-dispatch process to close its room of artifactID, the
-// document whose row tx has just deleted. The removal's transaction is package api's
+// document whose row tx has just deleted, or just retired (RetireDocument), whose row stays and
+// whose socket is refused from then on. The removal's transaction is package api's
 // (removeArtifact), so this is the seam it sends through: a package function taking that
 // transaction, as the other document work a removal or an upload runs inside its own transaction
 // is (MoveApprovalAsk, WriteAskResolution, RecordTaskProgress). It needs no room and no state of

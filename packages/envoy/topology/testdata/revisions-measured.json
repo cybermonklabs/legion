@@ -1,0 +1,41 @@
+{
+  "stream": "KV_envoy_ci_state",
+  "readings": [
+    {
+      "name": "size",
+      "takenByLimit": true,
+      "meaning": "the largest mean value size of KV_envoy_ci_state, in bytes, in the 7 days before the reading",
+      "query": "max by (stream_name) (max_over_time((nats_stream_total_bytes{namespace=\"envoy\",stream_name=\"KV_envoy_ci_state\"} / nats_stream_total_messages{namespace=\"envoy\",stream_name=\"KV_envoy_ci_state\"})[7d:1h]))",
+      "evaluatedAtUnix": 1796845598,
+      "evaluatedAt": "2026-12-09T19:46:38Z",
+      "value": "11652.436880503144"
+    },
+    {
+      "name": "rate",
+      "takenByLimit": true,
+      "meaning": "the busiest hour's write rate of KV_envoy_ci_state, in writes a second, in the 7 days before the reading",
+      "query": "max by (stream_name) (max_over_time(rate(nats_stream_last_seq{namespace=\"envoy\",stream_name=\"KV_envoy_ci_state\"}[1h])[7d:1h]))",
+      "evaluatedAtUnix": 1796845598,
+      "evaluatedAt": "2026-12-09T19:46:38Z",
+      "value": "84.73025210084033"
+    },
+    {
+      "name": "meanRate",
+      "takenByLimit": false,
+      "meaning": "the mean write rate of KV_envoy_ci_state, in writes a second, over the 7 days before the reading",
+      "query": "rate((max by (stream_name) (nats_stream_last_seq{namespace=\"envoy\",stream_name=\"KV_envoy_ci_state\"}))[7d:5m])",
+      "evaluatedAtUnix": 1796845598,
+      "evaluatedAt": "2026-12-09T19:46:38Z",
+      "value": "18.241171215880893"
+    },
+    {
+      "name": "meanSize",
+      "takenByLimit": false,
+      "meaning": "the mean value size of KV_envoy_ci_state over time, in bytes, over the 7 days before the reading",
+      "query": "avg_over_time((max by (stream_name) (nats_stream_total_bytes{namespace=\"envoy\",stream_name=\"KV_envoy_ci_state\"}) / max by (stream_name) (nats_stream_total_messages{namespace=\"envoy\",stream_name=\"KV_envoy_ci_state\"}))[7d:5m])",
+      "evaluatedAtUnix": 1796845598,
+      "evaluatedAt": "2026-12-09T19:46:38Z",
+      "value": "11264.800263874817"
+    }
+  ]
+}

@@ -1,11 +1,13 @@
+/** @stack real collaborator cursors over `/ws/doc` */
 import { createIssue, createProject, getArtifactText } from "./api";
 import { connectedDot, documentEditor, placeCaret } from "./editor";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
-// Every row here carries `@webkit`, the tag the `webkit` project selects by
-// (`playwright.config.ts`): a caret drawn beside a collaborator's caret is where the two engines,
-// and only they, drop or misplace typing.
+// Each row that types or reads where a caret lands carries `@webkit`, the tag the `webkit`
+// project selects by (`playwright.config.ts`): a caret drawn beside a collaborator's caret is where
+// the two engines, and only they, drop or misplace typing. The row that reads a caret's colour
+// carries no tag: its colour is no engine's decision, so `chromium` alone runs it.
 const spec = "## Database\n\n```ts\nconst x = 1;\nlet y = 2;\n```\n\nEnd of spec.\n";
 
 function bobsCursorInCode(page: Page) {
@@ -105,6 +107,45 @@ test("a reader outside the editor sees a collaborator's cursor even where their 
     await documentEditor(alicePage).evaluate((editor) => (editor as HTMLElement).blur());
     await placeCaret(bobPage, "after", "End of spec.");
     await expect(bobsCursor(alicePage)).toBeVisible();
+  } finally {
+    await bob.close();
+    await alice.close();
+  }
+});
+
+// A collaborator's caret is drawn in the presence colour `colorForLogin` gives their login
+// (`connection.ts`), which reads it from a `--color-presence-*` token of `styles.css`: bob's
+// login hashes to the second slot, `--color-presence-2`, the violet `#7c3aed`. The caret names
+// the colour in its class, which a rule of the editor's own style sheet sets its colour by, and
+// that colour paints the caret's left border.
+test("a collaborator's cursor is drawn in the exact presence colour of their login", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", spec, title: "Shared cursor" });
+  const alice = await asUser(browser, "alice");
+  const bob = await asUser(browser, "bob");
+
+  try {
+    const [alicePage, bobPage] = await Promise.all([alice.newPage(), bob.newPage()]);
+    // The two readers' loads overlap: neither waits on the other to mount its editor.
+    await Promise.all([
+      alicePage.goto(`/issues/${issue.key}/spec`),
+      bobPage.goto(`/issues/${issue.key}/spec`),
+    ]);
+    await expect(connectedDot(alicePage)).toHaveText("connected");
+    await expect(connectedDot(bobPage)).toHaveText("connected");
+
+    await placeCaret(bobPage, "after", "End of spec.");
+    // Bob's caret itself, the widget that holds his name's label: the element its colour is on.
+    const caret = documentEditor(alicePage).locator(".proof-collab-cursor", {
+      has: alicePage.locator(".proof-collab-cursor__label", { hasText: "bob" }),
+    });
+    await expect(caret).toHaveCount(1);
+    await expect(caret).toHaveClass(/(?:^|\s)proof-collab-cursor--7c3aed(?:\s|$)/);
+    await expect
+      .poll(() => caret.evaluate((element) => getComputedStyle(element).borderLeftColor))
+      .toBe("rgb(124, 58, 237)");
   } finally {
     await bob.close();
     await alice.close();

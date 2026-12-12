@@ -1,3 +1,4 @@
+/** @stack real device grants decided on the real broker */
 import type { Browser } from "@playwright/test";
 import type { RecordResponse } from "../web/src/api/types";
 import type { FakeMachineLogin, FakeSignIn } from "./fake-broker";

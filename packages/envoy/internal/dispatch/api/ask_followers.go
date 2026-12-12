@@ -34,16 +34,33 @@ func parseAskID(r *http.Request) (string, error) {
 	return id, nil
 }
 
+const (
+	askOwnerColumns = `a.issue_key, a.artifact_id::text`
+	askOwnerByID    = `from asks a where a.id = $1`
+)
+
 // loadAskOwner returns the owner of an ask (its issue or unlinked document) or
 // pgx.ErrNoRows when the ask does not exist.
 func (s *server) loadAskOwner(ctx context.Context, q queryer, askID string) (owner, error) {
 	var issueKey, artifactID *string
 	if err := q.QueryRow(ctx, `
-		select issue_key, artifact_id::text from asks where id = $1
-	`, askID).Scan(&issueKey, &artifactID); err != nil {
+		select `+askOwnerColumns+`
+		`+askOwnerByID, askID).Scan(&issueKey, &artifactID); err != nil {
 		return owner{}, err
 	}
 	return ownerOf(issueKey, artifactID), nil
+}
+
+// loadAskOwnerAndScope is loadAskOwner with the ask's scope (askScopeColumn), which a follower
+// event names, read in the same statement.
+func (s *server) loadAskOwnerAndScope(ctx context.Context, q queryer, askID string) (owner, string, error) {
+	var issueKey, artifactID, scope *string
+	if err := q.QueryRow(ctx, `
+		select a.issue_key, a.artifact_id::text, `+askScopeColumn+` from asks a`+askScopeJoin+` where a.id = $1
+	`, askID).Scan(&issueKey, &artifactID, &scope); err != nil {
+		return owner{}, "", err
+	}
+	return ownerOf(issueKey, artifactID), deref(scope), nil
 }
 
 // askFollowersRead is the body GET /api/v1/asks/{id}/followers answers.
@@ -89,9 +106,8 @@ func (s *server) changeAskFollower(w http.ResponseWriter, r *http.Request, follo
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	sessionID := strings.TrimSpace(r.PathValue("session_id"))
-	if sessionID == "" {
-		writeError(w, r, apicode.FollowerInput, "follower session id is required")
+	sessionID, ok := followerPathSession(w, r)
+	if !ok {
 		return
 	}
 	actor, ok := s.followerActor(w, r, sessionID)
@@ -102,6 +118,23 @@ func (s *server) changeAskFollower(w http.ResponseWriter, r *http.Request, follo
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// followerPathSession is the session a follower route's path names ({session_id}), trimmed: the id
+// the route compares with the caller's own session, and the exact key it follows, unfollows or
+// records a comment thread's choice under, in the row and in the event. A blank id is 400
+// FOLLOWER_INPUT. An id that holds a lone carriage return is warned of (warnOfALoneCR), read before
+// the trim could remove one. ok is false once it has written the refusal. The ask follower routes
+// of both versions and the comment thread's read it here.
+func followerPathSession(w http.ResponseWriter, r *http.Request) (string, bool) {
+	sent := r.PathValue("session_id")
+	warnOfALoneCR(r, "session_id", sent)
+	sessionID := strings.TrimSpace(sent)
+	if sessionID == "" {
+		writeError(w, r, apicode.FollowerInput, "follower session id is required")
+		return "", false
+	}
+	return sessionID, true
 }
 
 // askFollowerActor is whom a follower write by a credential that is no person at a browser is
@@ -162,7 +195,7 @@ func (s *server) writeAskFollower(
 		return false
 	}
 	defer tx.Rollback(r.Context())
-	own, err := s.loadAskOwner(r.Context(), tx, askID)
+	own, scope, err := s.loadAskOwnerAndScope(r.Context(), tx, askID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return false
@@ -202,7 +235,7 @@ func (s *server) writeAskFollower(
 	// The change's node facts wait for the event that records it: the two are one batch, the
 	// facts appended right after the event, under its id (appendCausingEvent).
 	event, err := s.appendCausingEvent(r.Context(), tx, own.event(eventType, actor, model.AskFollowerEventPayload{
-		AskID: askID, SessionID: sessionID, By: actor,
+		AskID: askID, SessionID: sessionID, By: actor, ScopeArtifactID: scope,
 	}), held)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

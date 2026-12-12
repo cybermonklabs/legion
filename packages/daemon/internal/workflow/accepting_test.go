@@ -118,7 +118,7 @@ func TestSignOffInAcceptingStartsRetro(t *testing.T) {
 		t.Fatalf("status write = %q, %v; want retro", written, err)
 	}
 	task := startTask(t, pool, claim.RoleImplementer)
-	for _, want := range []string{"Phase: retro.", "Pull request: #42."} {
+	for _, want := range []string{"Phase: retro.", "Pull request: sjawhar/legion#42."} {
 		if !strings.Contains(task, want) {
 			t.Fatalf("the implementer's retro task %q does not carry %q", task, want)
 		}
@@ -188,7 +188,7 @@ func TestTheArchitectsBackwardMoveFromAcceptingStartsThePhaseAndCountsAPass(t *t
 				t.Fatalf("the status write posts %q on the issue, want %q", posted, want)
 			}
 			task := startTask(t, pool, tc.role)
-			for _, want := range []string{"Phase: " + string(tc.to) + ".", "Reason: the evidence does not cover the migration.", "Pull request: #42."} {
+			for _, want := range []string{"Phase: " + string(tc.to) + ".", "Reason: the evidence does not cover the migration.", "Pull request: sjawhar/legion#42."} {
 				if !strings.Contains(task, want) {
 					t.Fatalf("the %s's task %q does not carry %q", tc.role, task, want)
 				}
@@ -297,10 +297,10 @@ func seedAcceptingChild(t *testing.T, pool *pgxpool.Pool, key, parent string, at
 // A sign-off of an issue with nothing beneath it is taken whatever the rest of the tree does: a
 // child done, a child parked, a sibling elsewhere. The rule that nothing beneath an issue held
 // its acceptance is gone (dispatch://INFRA-980, "A parent is accepted after its children"): an
-// issue beneath that is still in the workflow now refuses the sign-off
-// (TestSignOffIsRefusedWhileAnIssueBeneathIsInTheWorkflow), since a parent is accepted only once
-// no issue beneath it is still in the workflow, and once its checks pass on a base commit that
-// carries its children's merges.
+// issue beneath whose work has still to happen now refuses the sign-off
+// (TestSignOffIsRefusedWhileAnIssueBeneathIsInTheWorkflow, record.WorkBeneath), since a parent is
+// accepted only once the work of every issue beneath it has happened, and once its checks pass on
+// a base commit that carries its children's merges.
 func TestSignOffIsAcceptedWhenNothingBeneathIsInTheWorkflow(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

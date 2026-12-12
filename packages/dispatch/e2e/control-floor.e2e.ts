@@ -1,4 +1,4 @@
-/**
+/** @stack real
  * The 44 px floor of `styles.css` below 1280 px holds only where a pointer of the device is coarse.
  * With a mouse alone each control takes the size its own classes give it, as at 1280 px.
  * With touch the floor holds, and from 1280 px nothing changes.

@@ -22,10 +22,12 @@ import (
 // with component attachments of every kind (attachListCorpusComponents), each request below is
 // made of the server, and the listing statement it sends is run again with the same arguments
 // twice: in main's text of the same statement at 8d354c25, the commit this change is built on
-// (mainListingText, frozen in testdata letter for letter, so no part of this change is on both
+// (mainListing, frozen in testdata letter for letter, so no part of this change is on both
 // sides), on a connection that plans each run for its arguments, and in its own text on one
 // generic plan. The answer the server wrote, and the generic plan's answer encoded as the server
-// encodes it, must each be the bytes of main's answer.
+// encodes it, must each be the bytes of main's answer. Both fills are done, so a request that
+// names an `advances` key sends the resolved text, which reads each row's repository, priority
+// and component owner from issue_resolved (listingResolved).
 //
 // The requests are the `advances` filter in every form the route takes (one id, two, none, any, a
 // keyword beside an id, the id of a priority that is gone and one no priority carries) and every
@@ -36,57 +38,87 @@ import (
 // of them open, listCorpusAdvancing under any and the rest under none.
 //
 // /api/v2's texts are written over its own filters, which main's frozen texts do not cover, so
-// its requests' stored text is held to its walking text on the same arguments instead. Last, an
-// issue parentDepthCap+1 links below an issue that states the same priority is added to the
-// corpus (seedOriginPastTheCap), which `own=true` must keep as main's text does.
+// its requests' stored and resolved texts are held to its walking text on the same arguments
+// instead. Last, an issue parentDepthCap+1 links below an issue that states the same priority is
+// added to the corpus (seedOriginPastTheCap), which `own=true` must keep as main's text does, and a
+// chain of parentDepthCap+2 issues whose root alone holds a priority, a repository and a component
+// attachment (seedValuesPastTheCap), whose issue parentDepthCap links below the root takes all
+// three from it and whose issue one link deeper takes none, as main's walk answers.
 func TestAPriorityListAnswersAsTheMergeBaseAnswers(t *testing.T) {
 	t.Parallel()
-	listAnswersAsTheMergeBaseAnswers(t, true)
+	listAnswersAsTheMergeBaseAnswers(t, listingResolved)
+}
+
+// TestAPriorityListAnswersAsTheMergeBaseAnswersBeforeTheResolvedFill is the same comparison over a
+// deployment whose fill of priority_members has recorded itself done and whose fill of
+// issue_resolved has not, so a request that names an `advances` key sends the stored text, which
+// takes the membership from priority_members and walks each row's chain for its other values: the
+// listing must answer the same bytes on either side of the second fill.
+func TestAPriorityListAnswersAsTheMergeBaseAnswersBeforeTheResolvedFill(t *testing.T) {
+	t.Parallel()
+	listAnswersAsTheMergeBaseAnswers(t, listingStored)
 }
 
 // TestAPriorityListAnswersAsTheMergeBaseAnswersBeforeTheFill is the same comparison over a
-// deployment whose fill of priority_members has not recorded itself done, so the server sends the
-// walking texts: the listing must answer the same bytes on either side of the fill.
+// deployment whose fills have not recorded themselves done, so the server sends the walking texts:
+// the listing must answer the same bytes on either side of the fills.
 func TestAPriorityListAnswersAsTheMergeBaseAnswersBeforeTheFill(t *testing.T) {
 	t.Parallel()
-	listAnswersAsTheMergeBaseAnswers(t, false)
+	listAnswersAsTheMergeBaseAnswers(t, listingWalk)
 }
 
-// listAnswersAsTheMergeBaseAnswers is the comparison of both, with the fill's record written to
-// filled before the server's first read. It holds the statement the server sends to a text only
-// for the requests it checks explicitly: of those that name an `advances` key, to the stored text
-// where filled is set and to the walking one where it is not, and of those that name none, to the
-// walking text on either side of the fill. The comparison loop's requests take whichever of the
-// two texts the server sends, and are held to the answer of main's text on it
-// (compareWithMergeBase).
-func listAnswersAsTheMergeBaseAnswers(t *testing.T, filled bool) {
+// listAnswersAsTheMergeBaseAnswers is the comparison of all three, with the fills' records written
+// before the server's first read as a deployment's stand where a request that names an `advances`
+// key sends source's texts (server.listingSource): neither fill done for the walking texts,
+// priority_members' alone for the stored ones, and both for the resolved ones. It holds the
+// statement the server sends to a text only for the requests it checks explicitly: of those that
+// name an `advances` key, to source's text, and of those that name none, to the walking text at
+// every state of the fills. The comparison loop's requests take whichever of the texts the server
+// sends, and are held to the answer of main's text on it (compareWithMergeBase).
+func listAnswersAsTheMergeBaseAnswers(t *testing.T, source issueListingSource) {
 	t.Helper()
 	corpus := seedListCorpus(t)
 	ctx := context.Background()
-	if _, err := corpus.database.Pool.Exec(ctx, `update priority_members_fill set done = $1`, filled); err != nil {
-		t.Fatalf("write the fill of priority_members done = %t: %v", filled, err)
+	membersDone, resolvedDone := source != listingWalk, source == listingResolved
+	if _, err := corpus.database.Pool.Exec(ctx, `update priority_members_fill set done = $1`, membersDone); err != nil {
+		t.Fatalf("write the fill of priority_members done = %t: %v", membersDone, err)
+	}
+	if _, err := corpus.database.Pool.Exec(ctx, `update issue_resolved_fill set done = $1`, resolvedDone); err != nil {
+		t.Fatalf("write the fill of issue_resolved done = %t: %v", resolvedDone, err)
 	}
 	attachListCorpusComponents(t, corpus)
 	t.Log(corpus.String())
 	trace := &speedTrace{}
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: corpus.database, tracer: trace, identity: headerIdentity(corpus.database)})
-	if got := served.priorityMembersFilled(ctx); got != filled {
-		t.Fatalf("the server reads the fill of priority_members done = %t, want %t", got, filled)
+	if got := served.priorityMembersFilled(ctx); got != membersDone {
+		t.Fatalf("the server reads the fill of priority_members done = %t, want %t", got, membersDone)
 	}
-	path, wantText, wantPagedText, wantPagedTextV2 := "walking", listIssuesQuery, listIssuesPageQuery, listIssuesV2PageQuery
-	if filled {
-		path, wantText, wantPagedText, wantPagedTextV2 = "stored", listIssuesStoredQuery, listIssuesPageStoredQuery, listIssuesV2PageStoredQuery
+	if got := served.issueResolvedFilled(ctx); got != resolvedDone {
+		t.Fatalf("the server reads the fill of issue_resolved done = %t, want %t", got, resolvedDone)
 	}
-	for _, check := range []struct{ target, path, text string }{
-		{"/api/v1/issues?advances=" + corpus.priorities[0], path, wantText},
-		{"/api/v1/issues?advances=" + corpus.priorities[0] + "&limit=50", path, wantPagedText},
+	wantPagedTextV2 := listingTextsV2.selectText(false, true, source)
+	// Single-priority listings share the indexed builder wherever membership is stored
+	// (priorityPageSource: the corpus's fields and order fills are done), complete or paged.
+	priorityList := listingTextsV1.selectText(false, false, source)
+	priorityPage := listingTextsV1.selectText(false, true, source)
+	if source != listingWalk {
+		priorityList = priorityPageTexts.of(source).unpaged
+		priorityPage = priorityPageTexts.of(source).atOffset
+	}
+	for _, check := range []struct {
+		target string
+		source issueListingSource
+		text   string
+	}{
+		{"/api/v1/issues?advances=" + corpus.priorities[0], source, priorityList},
+		{"/api/v1/issues?advances=" + corpus.priorities[0] + "&limit=50", source, priorityPage},
 		// A request that names no `advances` key, `own=true` alone among them, filters nothing by
-		// the membership, so it sends the walking text on either side of the fill.
-		{"/api/v1/issues?limit=50", "walking", listIssuesPageQuery},
-		{"/api/v1/issues?own=true&limit=50", "walking", listIssuesPageQuery},
+		// the membership, so it sends the walking text at every state of the fills.
+		{"/api/v1/issues?limit=50", listingWalk, listingTextsV1.selectText(false, true, listingWalk)},
+		{"/api/v1/issues?own=true&limit=50", listingWalk, listingTextsV1.selectText(false, true, listingWalk)},
 	} {
 		if _, sent := listingRequest(t, handler, trace, check.target); sent.sql != check.text {
-			t.Fatalf("%s sent a statement that is not the %s text it must send with the fill done = %t", check.target, check.path, filled)
+			t.Fatalf("%s sent a statement that is not the text of source %d it must send where a request that names an `advances` key sends source %d's", check.target, check.source, source)
 		}
 	}
 	mergeBase := &server{deps: Deps{Store: planCacheStore(t, corpus.database, "force_custom_plan", 4)}}
@@ -119,6 +151,10 @@ func listAnswersAsTheMergeBaseAnswers(t *testing.T, filled bool) {
 		{query: "closed_since=" + moment(listCorpusIssues/3) + "&closed_before=" + moment(2*listCorpusIssues/3)},
 		{query: "advances=" + largest, total: listCorpusLargest},
 		{query: "advances=" + largest + "&open=true", total: listCorpusLargestOpen},
+		{query: "advances=" + second},
+		{query: "advances=" + second + "&open=true"},
+		{query: "advances=" + third},
+		{query: "advances=" + third + "&open=true"},
 		{query: "advances=" + largest + "&advances=" + second},
 		{query: "advances=none", total: listCorpusIssues - listCorpusAdvancing},
 		{query: "advances=any", total: listCorpusAdvancing},
@@ -165,24 +201,92 @@ func listAnswersAsTheMergeBaseAnswers(t *testing.T, filled bool) {
 		t.Errorf("a page past the end answers %d issues of %d in the merge base's text, want none of %d", len(want.keys), want.total, listCorpusLargest)
 	}
 
-	for _, target := range []string{
-		"/api/v2/issues?advances=" + largest + "&limit=50",
-		"/api/v2/issues?advances=" + largest + "&own=true&limit=50",
-		"/api/v2/issues?advances=none&limit=50&offset=100",
+	// Direct database writes can leave statuses outside the lifecycle. The complete listing
+	// must keep their place after every lifecycle status, on both plans and in every fill phase.
+	archivePriorityMembers(t, corpus.database, third, true)
+	thirdTotal := 0
+	for _, priority := range corpus.priorities[:3] {
+		for _, open := range []bool{false, true} {
+			target := fmt.Sprintf("/api/v1/issues?advances=%s&open=%t", priority, open)
+			want, _ := compareWithMergeBase(t, handler, trace, mergeBase, generic, target)
+			if want.total == 0 {
+				t.Fatalf("%s answers no issue, so its complete-listing comparison proves nothing", target)
+			}
+			if priority == third && !open {
+				thirdTotal = want.total
+			}
+		}
+	}
+
+	generalHandler, generalTrace := newGeneralListingServer(t, corpus.database)
+	for _, check := range []struct {
+		target  string
+		indexed bool
+	}{
+		{"/api/v2/issues?advances=" + largest + "&limit=50", true},
+		{"/api/v2/issues?advances=" + largest + "&open=true&limit=50", true},
+		{"/api/v2/issues?advances=" + largest, true},
+		{"/api/v2/issues?advances=" + second + "&limit=50", true},
+		{"/api/v2/issues?advances=" + second + "&open=true&limit=50", true},
+		{"/api/v2/issues?advances=" + third + "&limit=50", true},
+		{"/api/v2/issues?advances=" + third + "&open=true&limit=50", true},
+		{fmt.Sprintf("/api/v2/issues?advances=%s&limit=50&offset=%d", third, max(0, thirdTotal-4)), true},
+		// Every named filter keeps the general statement, even when its decoded value is zero.
+		{"/api/v2/issues?advances=" + largest + "&status=in_progress&limit=50", false},
+		{"/api/v2/issues?advances=" + largest + "&status=&limit=50", false},
+		{"/api/v2/issues?advances=" + largest + "&parent=" + corpus.parents[0] + "&limit=50", false},
+		{"/api/v2/issues?advances=" + largest + "&parent=&limit=50", false},
+		{"/api/v2/issues?advances=" + largest + "&label=alpha&limit=50", false},
+		{"/api/v2/issues?advances=" + largest + "&priority=1&limit=50", false},
+		{"/api/v2/issues?advances=" + largest + "&moved=true&limit=50", false},
+		{"/api/v2/issues?advances=" + largest + "&moved=false&limit=50", false},
+		{"/api/v2/issues?advances=" + largest + "&own=false&limit=50", false},
+		{"/api/v2/issues?advances=" + largest + "&pinned=false&limit=50", false},
+		{"/api/v2/issues?advances=" + largest + "&updated_from=" + moment(listCorpusIssues/2) + "&limit=50", false},
+		{"/api/v2/issues?advances=" + largest + "&updated_to=" + moment(listCorpusIssues/2) + "&limit=50", false},
+		{"/api/v2/issues?advances=" + largest + "&closed_from=" + moment(listCorpusIssues/3) + "&limit=50", false},
+		{"/api/v2/issues?advances=" + largest + "&closed_to=" + moment(2*listCorpusIssues/3) + "&limit=50", false},
+		{"/api/v2/issues?advances=" + largest + "&project=PRD02&limit=50", false},
+		{"/api/v2/issues?advances=" + largest + "&ref=" + corpus.parents[0] + "&limit=50", false},
+		{"/api/v2/issues?advances=" + largest + "&session=&limit=50", false},
+		{"/api/v2/issues?advances=" + largest + "&own=true&limit=50", false},
+		{"/api/v2/issues?advances=none&limit=50&offset=100", false},
+		{"/api/v2/issues?advances=" + largest + "&advances=" + second + "&limit=50", false},
 	} {
-		_, sent := listingRequest(t, handler, trace, target)
-		if sent.sql != wantPagedTextV2 {
-			t.Fatalf("%s sent a statement that is not the %s /api/v2 text it must send with the fill done = %t", target, path, filled)
+		target := check.target
+		response, sent := listingRequest(t, handler, trace, target)
+		generalResponse, general := listingRequest(t, generalHandler, generalTrace, target)
+		if general.sql != wantPagedTextV2 {
+			t.Fatalf("%s sent a statement that is not the general /api/v2 text of source %d", target, source)
+		}
+		expected := wantPagedTextV2
+		if source != listingWalk && check.indexed {
+			expected = priorityPage
+		}
+		if sent.sql != expected {
+			t.Fatalf("%s sent a statement that is not the /api/v2 listing of source %d", target, source)
+		}
+		if !bytes.Equal(response.Body.Bytes(), generalResponse.Body.Bytes()) {
+			t.Fatalf("%s answered other bytes than the general /api/v2 listing", target)
 		}
 		page := &issuePage{}
-		walked := listStatementAnswer(t, mergeBase, listIssuesV2PageQuery, sent.arguments, page)
+		walked := listStatementAnswer(t, mergeBase, listingTextsV2.walk.paged, general.arguments, page, false)
 		if walked.total == 0 {
 			t.Errorf("%s answers no issue in the walking text, so its comparison proves nothing", target)
 		}
-		holdToAnswer(t, target, "the stored text's answer", "the walking text's",
-			listStatementAnswer(t, mergeBase, listIssuesV2PageStoredQuery, sent.arguments, page), walked)
-		holdToAnswer(t, target, "the stored text's answer under the generic plan", "the walking text's",
-			listStatementAnswer(t, generic, listIssuesV2PageStoredQuery, sent.arguments, page), walked)
+		for _, plan := range []*server{mergeBase, generic} {
+			holdToAnswer(t, target, "the server's statement answer", "the walking text's",
+				listStatementAnswer(t, plan, sent.sql, sent.arguments, page, false), walked)
+		}
+		for _, text := range []struct{ name, sql string }{
+			{"stored", listingTextsV2.stored.paged},
+			{"resolved", listingTextsV2.resolved.paged},
+		} {
+			holdToAnswer(t, target, "the "+text.name+" text's answer", "the walking text's",
+				listStatementAnswer(t, mergeBase, text.sql, general.arguments, page, false), walked)
+			holdToAnswer(t, target, "the "+text.name+" text's answer under the generic plan", "the walking text's",
+				listStatementAnswer(t, generic, text.sql, general.arguments, page, false), walked)
+		}
 	}
 
 	deepest, parent := seedOriginPastTheCap(t, corpus, third)
@@ -192,6 +296,129 @@ func listAnswersAsTheMergeBaseAnswers(t *testing.T, filled bool) {
 	} {
 		if want, _ := compareWithMergeBase(t, handler, trace, mergeBase, generic, target); !slices.Equal(want.keys, []string{deepest}) {
 			t.Errorf("%s answers %v in the merge base's text, want %s, which originates %s %d links below its root", target, want.keys, deepest, third, parentDepthCap+1)
+		}
+	}
+
+	chain := seedValuesPastTheCap(t, corpus, second)
+	for _, paging := range []string{"", "&limit=50"} {
+		target := "/api/v1/issues?advances=any&advances=none&project=" + valuesPastTheCapProject + paging
+		want, _ := compareWithMergeBase(t, handler, trace, mergeBase, generic, target)
+		if len(want.keys) != len(chain) {
+			t.Fatalf("%s answers %d issues in the merge base's text, want the chain's %d", target, len(want.keys), len(chain))
+		}
+		var issues []model.IssueSummary
+		if paging == "" {
+			if err := json.Unmarshal(want.body, &issues); err != nil {
+				t.Fatalf("decode %s: %v", target, err)
+			}
+		} else {
+			var page model.IssueSummaryPage
+			if err := json.Unmarshal(want.body, &page); err != nil {
+				t.Fatalf("decode %s: %v", target, err)
+			}
+			issues = page.Issues
+		}
+		holdValuesPastTheCap(t, target, chain, issues)
+	}
+	refuseRepoPastTheCap(t, handler, trace, mergeBase, generic, chain)
+}
+
+// valuesPastTheCapProject is the project of the chain seedValuesPastTheCap writes.
+const valuesPastTheCapProject = "DEEPV"
+
+// seedValuesPastTheCap writes into the corpus's database a project DEEPV of parentDepthCap+2
+// issues in one chain, each DEEPV-n one link below DEEPV-(n-1), and answers their keys, the root
+// first. The root alone holds a priority (1), a repository (acme/deepv-root) and a component
+// attachment (`none`, with its reason), and states priority, so each issue of the chain is listed
+// under `advances=any` or `advances=none`. Every walk stops parentDepthCap links up, so each issue
+// down to the one parentDepthCap links below the root takes all three from the root, and the
+// deepest, one link further, takes none of them: it names a repository of its own, so its
+// repository walk answers rather than refusing the chain (repoScan.resolve). No write builds a
+// chain that deep (refuseParentTooDeep), so the rows go in as SQL, as a direct database write
+// leaves them, and the triggers of issue_resolved keep that table as each write commits.
+func seedValuesPastTheCap(t *testing.T, corpus listCorpus, priority string) []string {
+	t.Helper()
+	ctx := context.Background()
+	length := parentDepthCap + 2
+	copySeededRows(t, corpus.database, "projects", seededProjectColumns, [][]any{seededProject(valuesPastTheCapProject, length, corpus.start)})
+	if _, err := corpus.database.Pool.Exec(ctx, `
+		insert into issues (key, project_key, number, title, parent_key, repo, priority, created_by, rank)
+		select $1::text || '-' || n, $1::text, n, 'Deep value ' || n, case when n > 1 then $1::text || '-' || (n - 1) end,
+		       case when n = 1 then 'acme/deepv-root' when n = $2::int then 'acme/deepv-deepest' end,
+		       case when n = 1 then 1 end, $3::jsonb, lpad(n::text, 8, '0')
+		from generate_series(1, $2::int) n
+		order by n`, valuesPastTheCapProject, length, seededWriter); err != nil {
+		t.Fatalf("insert a chain of %d links: %v", length-1, err)
+	}
+	chain := make([]string, 0, length)
+	for n := 1; n <= length; n++ {
+		chain = append(chain, seededIssueKey(valuesPastTheCapProject, n))
+	}
+	if _, err := corpus.database.Pool.Exec(ctx, `insert into issue_components (issue_key, mode, reason) values ($1, 'none', 'The root of a chain past the cap')`, chain[0]); err != nil {
+		t.Fatalf("attach the chain's root to no component: %v", err)
+	}
+	copySeededRows(t, corpus.database, "priority_tuples", seededTupleColumns, [][]any{seededAdvancesTuple(chain[0], priority, corpus.start)})
+	return chain
+}
+
+// holdValuesPastTheCap fails the test unless each issue of chain that issues lists takes the
+// root's priority, repository and component attachment exactly when it sits at most
+// parentDepthCap links below the root, which is what main's walk answers the rows of
+// seedValuesPastTheCap.
+func holdValuesPastTheCap(t *testing.T, target string, chain []string, issues []model.IssueSummary) {
+	t.Helper()
+	for _, issue := range issues {
+		depth := slices.Index(chain, issue.Key)
+		if depth < 0 {
+			t.Fatalf("%s lists %s, which is not of the chain", target, issue.Key)
+		}
+		reaches := depth <= parentDepthCap
+		gotPriority := issue.ResolvedPriority != nil && *issue.ResolvedPriority == 1
+		gotRepo := issue.ResolvedRepo != nil && *issue.ResolvedRepo == "acme/deepv-root"
+		gotComponents := issue.Components.Mode == "none"
+		if gotPriority != reaches || gotRepo != reaches || gotComponents != reaches {
+			t.Errorf("%s: %s, %d links below the root, takes the root's priority %t, repository %t, components %t; want %t for each",
+				target, issue.Key, depth, gotPriority, gotRepo, gotComponents, reaches)
+		}
+	}
+}
+
+// refuseRepoPastTheCap holds the listing to refusing a chain its repository walk cannot finish, as
+// main's walk refuses it: once the deepest issue of seedValuesPastTheCap names no repository of
+// its own, its walk reaches parentDepthCap links up with no repository and a parent still above,
+// and the listing of it must fail as main's text fails (repoScan.resolve), on either plan, rather
+// than answer the project's default. The write that clears the repository fires the trigger that
+// recomputes the deepest issue's row, which now holds too_deep.
+func refuseRepoPastTheCap(t *testing.T, handler http.Handler, trace *speedTrace, mergeBase, generic *server, chain []string) {
+	t.Helper()
+	ctx := context.Background()
+	deepest := chain[len(chain)-1]
+	if _, err := mergeBase.deps.Store.Pool.Exec(ctx, `update issues set repo = null where key = $1`, deepest); err != nil {
+		t.Fatalf("clear %s's repository: %v", deepest, err)
+	}
+	target := "/api/v1/issues?advances=none&project=" + valuesPastTheCapProject
+	trace.take()
+	request := httptest.NewRequestWithContext(context.WithValue(ctx, countedRead{}, true), http.MethodGet, target, nil)
+	request.Header.Set("X-Dispatch-User", "alice")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	sent, _ := trace.take()
+	listings := slices.DeleteFunc(sent, func(statement speedStatement) bool { return !slices.Contains(listingStatements, statement.sql) })
+	if response.Code != http.StatusInternalServerError || len(listings) != 1 {
+		t.Fatalf("%s answered %d after sending %d listing statements, want 500 after one: the walk of %s cannot finish", target, response.Code, len(listings), deepest)
+	}
+	mainErr := func() error {
+		main := mainListing(t, listings[0])
+		_, err := mergeBase.scanIssueSummaries(ctx, main.sql, main.arguments)
+		return err
+	}()
+	for _, run := range []struct {
+		what string
+		s    *server
+	}{{"its text", mergeBase}, {"its text under the generic plan", generic}} {
+		_, err := run.s.scanIssueSummaries(ctx, listings[0].sql, listings[0].arguments)
+		if mainErr == nil || err == nil || err.Error() != mainErr.Error() {
+			t.Errorf("%s: %s refuses with %v, and main's text with %v; want both to refuse alike", target, run.what, err, mainErr)
 		}
 	}
 }
@@ -235,7 +462,7 @@ func seedOriginPastTheCap(t *testing.T, corpus listCorpus, priority string) (dee
 
 // TestListIssuesOrderMatchesEnUSOnKeysAndRanksThatSortApart holds that over issue keys, ranks and
 // priority ids that glibc en_US and byte order ("C") sort apart, the listing's order matches
-// main's text byte for byte on both plans, unpaged and paged, walking and stored. Specifically:
+// main's text byte for byte on both plans, unpaged and paged, walking and resolved. Specifically:
 //   - Keys `AB-2` and `AB1-1` sort `AB-2 < AB1-1` in byte order (`-` < `1`) and `AB1-1 < AB-2`
 //     under en_US (punctuation ignored on the primary pass: `AB11` < `AB2`);
 //   - Ranks `a-b` and `ab`, and `U` and `u`, sort differently under en_US vs byte order (`issues.rank`
@@ -243,8 +470,9 @@ func seedOriginPastTheCap(t *testing.T, corpus listCorpus, priority string) (dee
 //   - Priority ids `ci-fixes` and `cicd` sort `ci-fixes < cicd` in byte order and `cicd < ci-fixes`
 //     under en_US, and a row's own and inherited `advances` ids come back in byte order.
 //
-// The fill of priority_members has run, so a request that names an `advances` key sends the
-// stored text and one that names none the walking text, and each is held to main's.
+// The fills of priority_members and issue_resolved have run, so a request that names an
+// `advances` key sends the resolved text and one that names none the walking text, and each is
+// held to main's.
 func TestListIssuesOrderMatchesEnUSOnKeysAndRanksThatSortApart(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -310,6 +538,7 @@ func TestListIssuesOrderMatchesEnUSOnKeysAndRanksThatSortApart(t *testing.T) {
 		}
 	}
 	fillPriorityMembers(t, database)
+	fillIssueResolved(t, database)
 
 	trace := &speedTrace{}
 	tracedHandler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: database, tracer: trace, identity: headerIdentity(database)})
@@ -326,8 +555,12 @@ func TestListIssuesOrderMatchesEnUSOnKeysAndRanksThatSortApart(t *testing.T) {
 				target += "?" + both
 			}
 			want, sent := compareWithMergeBase(t, tracedHandler, trace, mergeBase, generic, target)
-			if text := listingTextsV1.selectText(false, paging != "", query != ""); sent.sql != text {
-				t.Fatalf("%s sent a statement that is not the text it must send with the fill done (stored = %t)", target, query != "")
+			source := listingWalk
+			if query != "" {
+				source = listingResolved
+			}
+			if text := listingTextsV1.selectText(false, paging != "", source); sent.sql != text {
+				t.Fatalf("%s sent a statement that is not the text it must send with both fills done (source %d)", target, source)
 			}
 			if (paging == "" || paging == "limit=50") && !slices.Equal(want.keys, wantOrder) {
 				t.Fatalf("%s answered keys %v, want %v (en_US tie-break AB1-1 before AB-2, C-order ranks)", target, want.keys, wantOrder)
@@ -349,7 +582,9 @@ func TestListIssuesOrderMatchesEnUSOnKeysAndRanksThatSortApart(t *testing.T) {
 // wrong order shows. It first reads how the corpus's database sorts the pair, and fails, naming the
 // server's collation, where webapp does not sort first: there the pair cannot show an array sorted
 // in byte order. It vacuums and analyzes the five tables it writes, which seedListCorpus settled
-// empty, as settleSpeedCorpus does every table.
+// empty, as settleSpeedCorpus does every table, and issue_resolved, whose rows the attachments'
+// triggers rewrite: left to autovacuum, a table analyzed in the middle of a reading changes the
+// plan that reading counts.
 func attachListCorpusComponents(t *testing.T, corpus listCorpus) {
 	t.Helper()
 	var weighsPunctuationLast bool
@@ -389,7 +624,7 @@ func attachListCorpusComponents(t *testing.T, corpus listCorpus) {
 		}
 	}
 	if _, err := corpus.database.Pool.Exec(context.Background(),
-		"vacuum (analyze) architecture_sources, architecture_snapshots, components, issue_components, issue_component_members"); err != nil {
+		"vacuum (analyze) architecture_sources, architecture_snapshots, components, issue_components, issue_component_members, issue_resolved"); err != nil {
 		t.Fatalf("vacuum and analyze the corpus's component tables: %v", err)
 	}
 }
@@ -402,10 +637,13 @@ type listAnswer struct {
 	total int
 }
 
-// compareWithMergeBase makes one request of the server, runs the listing statement it sent in
-// main's text at 8d354c25 (mainListingText, on mergeBase's connections) and in its own text under
-// the generic plan (on generic's), and holds the server's answer and the generic plan's to main's,
-// byte for byte. It answers main's answer, and the statement the server sent with its arguments.
+// compareWithMergeBase makes one request of the server, runs main's text at 8d354c25 of the listing
+// statement it sent (mainListing, on mergeBase's connections) and the statement it sent under the
+// generic plan (on generic's), and holds the server's answer and the generic plan's to main's,
+// byte for byte. Where the server sent a page of one priority's issues (priorityPageQuery), main's
+// answer carries the next_after the server's must: the cursor of its last row where more rows
+// follow it (listStatementAnswer). It answers main's answer, and the statement the server sent with
+// its arguments.
 func compareWithMergeBase(t *testing.T, handler http.Handler, trace *speedTrace, mergeBase, generic *server, target string) (listAnswer, speedStatement) {
 	t.Helper()
 	response, listing := listingRequest(t, handler, trace, target)
@@ -417,27 +655,36 @@ func compareWithMergeBase(t *testing.T, handler http.Handler, trace *speedTrace,
 	if err != nil {
 		t.Fatalf("read the page of %s: %v", target, err)
 	}
-	want := listStatementAnswer(t, mergeBase, mainListingText(t, listing.sql), listing.arguments, page)
-	served := listAnswer{body: response.Body.Bytes()}
-	served.keys, served.total = listAnswerKeys(t, served.body, page != nil)
+	main, priorityPage := mainListing(t, listing), isPriorityListingText(listing.sql)
+	want := listStatementAnswer(t, mergeBase, main.sql, main.arguments, page, priorityPage)
+	served := answerOf(t, response.Body.Bytes(), page != nil)
 	holdToAnswer(t, target, "the server's answer", "the merge base's", served, want)
-	holdToAnswer(t, target, "the answer of its text under the generic plan", "the merge base's", listStatementAnswer(t, generic, listing.sql, listing.arguments, page), want)
+	holdToAnswer(t, target, "the answer of its text under the generic plan", "the merge base's",
+		listStatementAnswer(t, generic, listing.sql, listing.arguments, page, priorityPage), want)
 	return want, listing
 }
 
 // listStatementAnswer runs one listing statement on s's connections, through the scan the route
 // reads it with, and encodes the rows as the route writes them: the page it cut beside its count,
-// or every row.
-func listStatementAnswer(t *testing.T, s *server, statement string, arguments []any, page *issuePage) listAnswer {
+// or every row. A page of one priority's issues (nextAfter) carries the cursor of its last row as
+// next_after where more rows follow: where the statement is that page's own (priorityPageQuery),
+// as it answers, and where it is a listing text read from the same page's offset, where the page
+// ends before the count does.
+func listStatementAnswer(t *testing.T, s *server, statement string, arguments []any, page *issuePage, nextAfter bool) listAnswer {
 	t.Helper()
 	var (
 		issues []model.IssueSummary
 		total  int
+		more   bool
 		err    error
 	)
-	if page != nil {
+	switch {
+	case isPriorityListingText(statement):
+		issues, total, more, err = s.scanPriorityPage(context.Background(), statement, arguments, page)
+	case page != nil:
 		issues, total, err = s.scanIssuePage(context.Background(), statement, arguments)
-	} else {
+		more = page.offset+len(issues) < total
+	default:
 		issues, err = s.scanIssueSummaries(context.Background(), statement, arguments)
 		total = len(issues)
 	}
@@ -446,7 +693,11 @@ func listStatementAnswer(t *testing.T, s *server, statement string, arguments []
 	}
 	response := httptest.NewRecorder()
 	if page != nil {
-		WriteJSON(response, http.StatusOK, page.holding(issues, total))
+		answer := page.holding(issues, total)
+		if nextAfter && more && len(issues) > 0 {
+			answer.NextAfter = priorityPageCursorOf(issues[len(issues)-1])
+		}
+		WriteJSON(response, http.StatusOK, answer)
 	} else {
 		WriteJSON(response, http.StatusOK, issues)
 	}
@@ -457,8 +708,8 @@ func listStatementAnswer(t *testing.T, s *server, statement string, arguments []
 	return answer
 }
 
-// listAnswerKeys reads the keys and the count out of an answer the route wrote.
-func listAnswerKeys(t *testing.T, body []byte, paged bool) ([]string, int) {
+// answerOf reads the bytes, keys and count of an answer the route wrote.
+func answerOf(t *testing.T, body []byte, paged bool) listAnswer {
 	t.Helper()
 	var issues []model.IssueSummary
 	total := 0
@@ -478,7 +729,7 @@ func listAnswerKeys(t *testing.T, body []byte, paged bool) ([]string, int) {
 	for _, issue := range issues {
 		keys = append(keys, issue.Key)
 	}
-	return keys, total
+	return listAnswer{body: body, keys: keys, total: total}
 }
 
 // holdToAnswer fails the test when got is not want's bytes, naming the issues one answers and

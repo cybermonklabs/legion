@@ -23,14 +23,10 @@ func init() {
 	readsWithoutAViewer["NextExcerptRetryAt"] = serverWork
 }
 
-// driftAt is what DriftedExcerptsAt lists at the moment at.
+// driftAt is what DriftedExcerptsAt lists at the moment at, at most 20 documents (driftOf).
 func driftAt(t *testing.T, database *store.Store, at time.Time) []ExcerptDrift {
 	t.Helper()
-	drifted, err := DriftedExcerptsAt(context.Background(), database.Pool, 20, &at)
-	if err != nil {
-		t.Fatalf("list the drift at %v: %v", at, err)
-	}
-	return drifted
+	return driftOf(t, database.Pool, 20, &at)
 }
 
 // A deferral stamped at a fake's moment (DeferExcerptsAt) counts its backoff from that moment,
@@ -160,10 +156,12 @@ func TestWithNoMomentTheFormsJudgeABackoffOnTheDatabasesClock(t *testing.T) {
 
 // With sequential scans priced out, the drift query (driftedExcerptsAtQuery), the one the
 // reconciliation lists owed documents by, must still have a plan, and it must read refs through
-// refs_excerpt_drift alone, never every document's mentions.
+// refs_excerpt_drift, for the null rows, and through refs_pkey, for the mention of each document
+// owed whole, alone, never every document's mentions.
 // The query's parameters are the limit ($1) and the moment a backoff is judged at ($2, a
 // timestamptz), written into the query's text ($1 as 20, $2 as now()) so EXPLAIN can plan it.
-func TestTheDriftQueryAtAMomentReadsRefsThroughTheDriftIndexAlone(t *testing.T) {
+// TestTheDriftQueryReadsTheOwedRowsAndRefsThroughAnIndex holds each of those reads to its key.
+func TestTheDriftQueryAtAMomentReadsRefsThroughItsIndexesAlone(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -197,8 +195,9 @@ func TestTheDriftQueryAtAMomentReadsRefsThroughTheDriftIndexAlone(t *testing.T) 
 		}
 		return plan.String()
 	}()
-	if strings.Count(plan, " on refs") == 0 || strings.Count(plan, " on refs") != strings.Count(plan, "refs_excerpt_drift on refs") {
-		t.Fatalf("the drift plan at a moment does not read refs through refs_excerpt_drift alone:\n%s", plan)
+	reads, drift, probes := strings.Count(plan, " on refs"), strings.Count(plan, "refs_excerpt_drift on refs"), strings.Count(plan, "refs_pkey on refs")
+	if drift == 0 || reads != drift+probes {
+		t.Fatalf("the drift plan at a moment does not read refs through refs_excerpt_drift and refs_pkey alone:\n%s", plan)
 	}
 }
 

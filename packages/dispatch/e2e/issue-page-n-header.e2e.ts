@@ -1,4 +1,5 @@
-/** the rows write `pull_request_heads` rows into the database and read the issue the server
+/** @stack real
+ *  the rows write `pull_request_heads` rows into the database and read the issue the server
  *  builds from them, and time the header on a copy the server's block index has taken in */
 
 /*

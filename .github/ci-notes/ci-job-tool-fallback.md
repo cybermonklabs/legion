@@ -18,8 +18,9 @@ own. The notes on that job,
 .github/ci-notes/ci.md#the-tool-fallback-proof-what-it-drives-what-it-only-reasons-about-and-how-to-read-it-when-it-is-red,
 say what the proof is and why it is permanent.
 
-The split is for the filters. The tool_fallback filter names this file beside ci.yaml, so a
-change to these steps selects this job alone, where a change to ci.yaml selects every job.
+The split keeps this job's steps out of ci.yaml: on a pull request a change to this file runs
+this job whole, beside tool-fallback-arm and the jobs whose targets read every workflow file
+(test, ci-filters, envoy-go-build), while a change to ci.yaml runs every job whole.
 
 The job id here is the one ci.yaml calls this file under, and it has to stay: a composite
 action reads `github.job` as the id of the job that called it, and .github/actions/setup-bun
@@ -30,7 +31,8 @@ case of this job a reading of an install rather than of the Actions cache.
 
 The budget, added up from the slowest run this job can have, the way the
 tool-fallback-arm job of .github/workflows/ci-job-tool-fallback-arm.yaml adds up its own:
-the job's set-up, the two checkouts and the runner's download of the actions (1), the two
+the job's set-up, the two checkouts, the runner's download of the actions and, on a merge group,
+the step that finds the base for the second checkout (1), the two
 steps that read the package and the manifest, and `stage`, which fetches about 323 MB over
 the real sources while the network is whole and so keeps the pinned ladder (2), the
 jj-primary case, which runs before the fault (1), the fault and its probe, whose two
@@ -45,10 +47,17 @@ ladder: the kept case's own fetch at 63 s, the probe's reserved control name, an
 honest fetches of the package, npm, PyPI, get.pulumi.com and the local origin, none of
 which took more than a second (1), the bytes the installs and the twenty cases move,
 over npm, PyPI, get.pulumi.com, the package and loopback, the two 107 MB Bun tarballs
-among them (3), and the readings, the `ladder-report` step, the stop-fault step and the
-report (1).
-That is 12, and a job its own limit cuts off reports `cancelled`, which ci-ok fails, so the
-limit carries ten minutes over the sum.
+and the Bazel rows' 89 MB (below) among them (4), and the readings, the `ladder-report`
+step, the stop-fault step and the report (1).
+That is 13, and a job its own limit cuts off reports `cancelled`, which ci-ok fails, so the
+limit of 22 carries nine minutes over the sum.
+The first item's minute holds the base step. The set-up and the two checkouts take about 13 s.
+The base step's fetch, the first pass of edited-migrations-base.sh's, took 9 s to 20 s where the
+changes and text-checks jobs ran that pass on dispatches of four branches, the slowest in
+text-checks, whose checkout restores no cache of `.git`, as this job's restores none. A merge
+group's base needs that one pass, since the group is a few commits above main, so the item's work
+takes about half a minute. The step's own bound is one minute, three times the slowest pass, and a
+fetch that bound ends fails the step and the job there, rather than run on into the job's limit.
 This budget replaces 65 minutes with a limit of 75, and 45 of those 65 were the twenty-one
 steps whose primary the fault holds, allowed at 126 s each. That 126 s is what a negative
 control costs, because it drives two ladders; the other fourteen of those steps drive one
@@ -80,8 +89,19 @@ second, as the other shortened fetches of that item do.
 The gotestsum row adds a faulted install, a timed install with nowhere to go and two
 corrupted-payload cases. Its tarball is 2,622,918 bytes: `stage`, the faulted install
 and the two corrupted cases move about 10.5 MB in all. The arranged network failures
-use the shortened ladder. The extra work fits the same budget: 12 minutes plus 10
-minutes of headroom, for a 22-minute limit.
+use the shortened ladder. The extra work fits the same budget and its 22-minute limit.
+
+The bazelisk, bazel and bazel-diff rows add one faulted install, the head's own
+`setup-bazel`, which fetches all three: bazelisk's binary of about 7.8 MB, Bazel's of about
+65 MB and bazel-diff's of about 16 MB (the x86-64 builds of the rows'
+versions), about 89 MB from the package, under the fault.
+Each primary is a GitHub release asset the fault refuses and the stand-in shortens, so the
+cost is those bytes, less than one of the two Bun tarballs: with them the bytes item is 4
+minutes and the sum 13.
+The limit is 22, which no change raises, so the headroom over the
+sum is nine minutes.
+The action restores no Bazel cache here: the job runs no Bazel build or test, so its step
+passes `restore-cache: "false"`, and .github/workflows/ci-caches.yaml fills none for it.
 
 EVERY INSTALL STEP OF THIS JOB AND OF tool-fallback-arm DECLARES `timeout-minutes: 11`,
 and the twenty-nine installs whose control accepts a failure are timed as well, against
@@ -93,7 +113,7 @@ The eleven minutes is derived from the installs as they ran before the ladders s
 sleeping: over the green runs of these two jobs between 2026-11-09T19:38Z and
 2026-11-10T10:51Z, 2422 install steps — the sixteen-install shape this job carried for
 part of that window counted as well as the thirty-two-install shape it carried for the
-rest; it carries thirty-nine now — gave a median of
+rest; it carries forty now — gave a median of
 64 s, a 99th percentile of 128 s and a maximum of 326 s, which is `install-jj` on five
 slow runs. Eleven minutes is twice that maximum, rounded up to the minute the key takes,
 so no step that would have finished is ended by it. Since the ladders stopped sleeping
@@ -119,6 +139,11 @@ The merge base, for the negative control the seven `base-*` steps run: a second 
 whose seven installs that control drives with nowhere left to go.
 .github/ci-notes/ci-job-tool-fallback.md#the-negative-control-and-why-it-does-not-expire
 says what keeps this checkout here.
+On a pull request it is the event's `base.sha`.
+On a merge group it is main's commit under the group, which the step before the checkout finds
+with .github/scripts/edited-migrations-base.sh, and not the event's `base_sha`, the head of the
+group ahead: every step that checks a merge group's change against a base reads that one commit
+(.github/ci-notes/ci.md#the-commit-a-change-is-measured-against).
 
 ## Why the package's blob is read for every mirrored row
 
@@ -288,8 +313,8 @@ on one of them is otherwise silent: each carries `continue-on-error` and the con
 accepts a step whose `outcome` is `failure`, which is exactly what the runner leaves
 behind when it ends a step at its bound. The clock is the one signal that tells the two
 apart, since GitHub gives a later step nothing that says an earlier one was cut.
-$GITHUB_OUTPUT rather than $GITHUB_ENV: a step of a job that writes $GITHUB_ENV or
-$GITHUB_PATH makes ci_filter_coverage.py's job_reason non-empty for the whole job.
+$GITHUB_OUTPUT rather than $GITHUB_ENV: each mark step passes its timestamp straight to the control
+step without mutating the job's environment.
 
 ## Why elan is taken away before the control installs
 

@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -227,7 +228,7 @@ func newWiredFleetRig(t *testing.T, wire fleetWiring, issues ...fleetIssue) *fle
 		wire(sup)
 	}
 	t.Cleanup(sup.stop)
-	stored, err := sup.Claims(ctx)
+	stored, err := sup.EveryClaimOfProject(ctx)
 	if err != nil {
 		t.Fatalf("read the seeded claims: %v", err)
 	}
@@ -284,7 +285,7 @@ func (r *fleetRig) driftsBy(issue string, reasons ...runtime.DriftReason) {
 // letGo).
 func (r *fleetRig) tick() {
 	r.t.Helper()
-	claims, err := r.sup.Claims(r.ctx)
+	claims, err := r.sup.EveryClaimOfProject(r.ctx)
 	if err != nil {
 		r.t.Fatalf("read the claims for the sweep: %v", err)
 	}
@@ -385,7 +386,7 @@ func (r *fleetRig) restart() *fleetRig {
 		r.wire(sup)
 	}
 	r.t.Cleanup(sup.stop)
-	stored, err := sup.Claims(r.ctx)
+	stored, err := sup.EveryClaimOfProject(r.ctx)
 	if err != nil {
 		r.t.Fatalf("read the stored claims: %v", err)
 	}
@@ -510,6 +511,9 @@ type fleetHandoffs struct {
 	noArtifacts
 	mu       sync.Mutex
 	handoffs map[string]dispatch.Handoff
+	// t is the test IssueEvent fails, since the fake serves no stored Dispatch event
+	// (dispatchtest.NoStoredEvents); a rig that hands the fake to a consumer sets it.
+	t testing.TB
 }
 
 // write is one worker writing version 1 of its phase's handoff under its own session, and
@@ -549,6 +553,9 @@ func (d *fleetHandoffs) SetStatusAt(context.Context, dispatch.Issue, string) (di
 func (d *fleetHandoffs) SetAcceptanceStatus(context.Context, dispatch.AcceptanceWrite) (dispatch.Issue, error) {
 	return dispatch.Issue{}, nil
 }
+func (d *fleetHandoffs) SetStatusMarked(ctx context.Context, issue dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
+	return d.SetStatusAt(ctx, issue, status)
+}
 func (d *fleetHandoffs) HandOver(context.Context, dispatch.Issue, string) error    { return nil }
 func (d *fleetHandoffs) ReleaseClaim(context.Context, string) error                { return nil }
 func (d *fleetHandoffs) PostMessage(context.Context, string, string) error         { return nil }
@@ -556,8 +563,8 @@ func (d *fleetHandoffs) WebhookAppInstalled(context.Context, string) (bool, erro
 func (d *fleetHandoffs) ArtifactChanges(context.Context, string, int, int) (dispatch.ArtifactChanges, error) {
 	return dispatch.ArtifactChanges{}, nil
 }
-func (d *fleetHandoffs) ApprovedVersionBefore(context.Context, string, int) (int, error) {
-	return 0, nil
+func (d *fleetHandoffs) ApprovedVersionBefore(context.Context, string, int) (int, []dispatch.Review, error) {
+	return 0, nil, nil
 }
 func (d *fleetHandoffs) PutGatedSteps(context.Context, string, []string) error { return nil }
 func (d *fleetHandoffs) PutStep(context.Context, string, string, dispatch.StepWrite) error {
@@ -580,6 +587,12 @@ func (d *fleetHandoffs) MessageBodiesSince(context.Context, string, time.Time) (
 }
 func (d *fleetHandoffs) EventsAfter(context.Context, string, int64) ([]json.RawMessage, error) {
 	return nil, nil
+}
+func (d *fleetHandoffs) IssueEvent(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
+	return dispatchtest.NoStoredEvents(d.t, "fleetHandoffs", key, id)
+}
+func (d *fleetHandoffs) ProjectEvent(_ context.Context, project string, id int64) (json.RawMessage, bool, error) {
+	return dispatchtest.NoStoredEvents(d.t, "fleetHandoffs", project, id)
 }
 func (d *fleetHandoffs) Approval(context.Context, string) (dispatch.Approval, error) {
 	return dispatch.Approval{}, nil

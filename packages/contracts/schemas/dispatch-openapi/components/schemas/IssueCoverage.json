@@ -1,0 +1,39 @@
+{
+  "properties": {
+    "gaps": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "has_plan": {
+      "type": "boolean"
+    },
+    "issue": {
+      "type": "string"
+    },
+    "requirements": {
+      "items": {
+        "$ref": "#/components/schemas/RequirementCoverage"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "spec_artifact_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "issue",
+    "spec_artifact_id",
+    "has_plan",
+    "requirements",
+    "gaps"
+  ],
+  "type": "object"
+}

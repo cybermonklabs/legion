@@ -1,0 +1,14 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "ompdirs",
+    srcs = ["ompdirs.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/ompdirs",
+    visibility = ["//packages/daemon:__subpackages__"],
+)
+
+go_test(
+    name = "ompdirs_test",
+    srcs = ["ompdirs_test.go"],
+    embed = [":ompdirs"],
+)

@@ -15,5 +15,5 @@ var _ = declareRoute(routeDecl{
 	Successor:   successorIs(http.MethodGet, "/agents/{session_id}/messages"),
 	OAuthScopes: routeScopeSet{model.ScopePerson},
 	Read:        readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
-	Shape:       routeShape{Status: http.StatusOK, Response: []messageRead{}},
+	Shape:       routeShape{Status: http.StatusOK, Response: []agentConversationRead{}},
 })

@@ -1,3 +1,6 @@
+/** @stack real the test seeds comment, message and ask replies and read marks on the server, then
+ *  drives the Inbox over its live thread list and reply reads, which no committed recording
+ *  holds */
 import { setLiveSessions } from "./agents";
 import {
   createAsk,
@@ -320,10 +323,11 @@ test("the thread order switch reorders the open thread with no reload", async ({
       [
         seeded.askId,
         {
-          box: paneCard.getByRole("textbox", { name: "Your answer" }),
+          box: paneCard.getByRole("textbox", { name: "Ask a question back" }),
           folded: 1,
           name: "the open ask's thread",
           replies: replyLines("Ask", 3),
+          root: ASK_QUESTION,
           scope: paneCard,
         },
       ],

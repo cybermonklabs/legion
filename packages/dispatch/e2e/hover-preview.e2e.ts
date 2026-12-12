@@ -1,3 +1,5 @@
+/** @stack real the row it keeps is a phone gesture read in the iphone configuration, which no stub
+ *  project repeats */
 import { seedReference } from "./hover-preview";
 import { expect, test } from "./test";
 import { asUser } from "./users";

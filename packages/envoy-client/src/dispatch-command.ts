@@ -29,9 +29,9 @@ import { goSpaceAtEnds, pathNamesNothingPattern } from "./go-space";
  * - boolean: `--<field>` (true) and `--no-<field>` (false);
  * - nullable: `--clear-<field>` sends null;
  * - array of scalars: the singular flag, repeated (`--label a --label b`), and `--clear-<field>`
- *   sends an empty list; in an array of numbers that admits null, `none` is null; an `--image`
- *   item names a local picture file, so `/dev/stdin`, `/dev/fd/0` and `/proc/self/fd/0` there
- *   count as a stdin reader too, while `-` names the local file `-`;
+ *   sends an empty list; in an array of numbers that admits null, `none` or `null` is null; an
+ *   `--image` item names a local picture file, so `/dev/stdin`, `/dev/fd/0` and `/proc/self/fd/0`
+ *   there count as a stdin reader too, while `-` names the local file `-`;
  * - `options`: `--option "Label: description"`, repeated, split at the first ": "; and
  *   `--options-json <json>` for a list whose labels hold ": " themselves, which `commandLine`
  *   writes for such a list so every list round-trips;
@@ -115,7 +115,10 @@ const PREFIXED_FLAGS = [
       "role:<name> in mentions, in the order given among the --mention values. Dispatch " +
       "delivers the comment to the session that holds the role, whichever session that is, " +
       "retries a send that does not go through, and records every attempt on the comment. One " +
-      "role per flag, repeated; an empty name is refused before anything is sent.",
+      "role per flag, repeated; an empty name is refused before anything is sent. The result " +
+      "reports each attempt's recorded state, holder and kept copy. Its audience is a write-time " +
+      "snapshot, not a delivery receipt. Claims and routes can change before publication. " +
+      "Unknown never means nobody. An older server sends no recipient field and prints no recipient line.",
   },
 ] as const;
 
@@ -774,7 +777,9 @@ function appendedItem(
     };
   }
   if (typeof kind !== "object" || kind.array === "string") return { value };
-  if (kind.array === "number-or-null" && value === "none") return { value: null };
+  if (kind.array === "number-or-null" && (value === "none" || value === "null")) {
+    return { value: null };
+  }
   const parsed = number(flag, value);
   return parsed === undefined ? undefined : { value: parsed };
 }

@@ -105,6 +105,9 @@ type Options struct {
 	// as LEGION_GH_PATH: the `legion gh` wrapper first on the pane's PATH runs it with the gh
 	// directory of the repository a command names, or of its owner. Required with GitHubBundles.
 	GH string
+	// GitHubSessionRESTBudget is every pane's hourly REST allowance per agent session, including
+	// the controller's. Zero uses ghconfig.DefaultSessionRESTBudget.
+	GitHubSessionRESTBudget int
 	// ClaimRepository is the repository a claim's issue works, from the daemon's own state (its
 	// claims, then the issue's record, or the project's default repository for an issue the
 	// workflow does not record): the repository a pane's gh bundle is built for, whose directory
@@ -240,6 +243,8 @@ type Runtime struct {
 	takeOver string
 	// leakCheckManifestSHA256 is Options.LeakCheckManifestSHA256, the digest every pane is told.
 	leakCheckManifestSHA256 string
+	// gitHubSessionRESTBudget is Options.GitHubSessionRESTBudget, rendered by panePairs.
+	gitHubSessionRESTBudget int
 
 	// run executes one tmux argv. A field so an in-package test can record every argv the
 	// runtime hands tmux; New sets it to runTmux.
@@ -405,6 +410,7 @@ func New(opts Options) (*Runtime, error) {
 		roleConfigFiles:         opts.RoleConfigFiles,
 		takeOver:                takeOver,
 		leakCheckManifestSHA256: opts.LeakCheckManifestSHA256,
+		gitHubSessionRESTBudget: opts.GitHubSessionRESTBudget,
 		readProc:                os.ReadFile,
 		writeBundle:             ghconfig.WriteBundle,
 		tracked:                 map[string]*trackedProcess{},

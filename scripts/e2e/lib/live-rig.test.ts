@@ -34,7 +34,7 @@ const fn = scriptFunctions(lib);
 const assigned = scriptAssignments(lib);
 
 // Every row's bound (rowWaits sets it), registered before the hooks of temporaryDirectories, whose
-// removals run under it (run-processes.test.ts says why).
+// removals run under it.
 const waits = rowWaits(libRowBoundMs);
 const scratch = temporaryDirectories("live-rig-test");
 // perl: the row that starts a process starts it in a group of its own (ownGroup, lib/own-group.ts).

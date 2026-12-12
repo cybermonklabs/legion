@@ -154,7 +154,7 @@ func readAloneBeforeABlankLine(node ast.Node) bool {
 // column on, where nothing holds it off - ast.HTMLBlockType1 to ast.HTMLBlockType7, as CommonMark
 // numbers the seven kinds - or 0 where it opens none. Four columns of indentation stop it, and
 // then, read from the `<`: a raw text opening
-// (`<script`, `<pre`, `<style`, `<textarea`, the name ended by a space, a tab, `/`, `>` or the
+// (`<script`, `<pre`, `<style`, `<textarea`, the name ended by a space, a tab, `>` or the
 // line's end) is kind 1, `<!--` kind 2, `<?` kind 3, `<!` and a letter of either case kind 4
 // (opensDeclaration), `<![CDATA[` kind 5, an opening or closing tag of a block-level name
 // (htmlBlockNames) ended so, or by `/>`, kind 6, and one complete opening or closing tag of any

@@ -20,15 +20,18 @@ export type LegionRole = (typeof LEGION_ROLES)[number];
 /** A phase worker's claim role. This is a string; `isStepRole` checks the grammar at runtime. */
 export type LegionStepRole = string;
 
-/** The design-gate steps a Legion deployment can gate, each naming one document of a root issue
- * a person must approve before the tree's work runs: `decisions` names the issue's decisions
- * document, `criteria` its Verification document, `spec` its primary document.
- *
- * One tuple serves both wire contracts that carry these words — the daemon's own API
- * (`legion-api.ts`) and the list it publishes onto its Dispatch project row
- * (`dispatch-api.ts`) — so a step added here reaches both schemas and every message built from
- * them rather than two lists kept in step by hand. */
-export const GATED_STEPS = ["decisions", "criteria", "spec"] as const;
+/** The design-gate steps a Legion deployment gates, each naming one document of a root issue a
+ * person must approve before the tree's work runs: `criteria` its Verification document, `spec`
+ * its primary document. The daemon's own API (`legion-api.ts`) and pi-legion's `register_gate`
+ * take this list. The `decisions` step is gone: decisions are nodes of the spec. */
+export const DESIGN_GATE_STEPS = ["criteria", "spec"] as const;
+
+/** The steps a Dispatch project row's `gated_steps` may hold as this build reads it: the
+ * design-gate steps and `decisions`, which a Dispatch server of the release before still
+ * answers. This build writes `decisions` nowhere.
+ */
+// kept for one release: contract-read-side
+export const GATED_STEPS = ["decisions", ...DESIGN_GATE_STEPS] as const;
 
 /** The scale of a plan's rating, `planRating`: the whole numbers from 1 (the plan cost the work)
  * to 5 (the plan fit the work). This is its one definition. The plugin's `plan_rating`, the
@@ -56,10 +59,11 @@ const PROJECT_TOKEN = /^[a-z0-9]+$/;
 /** A Dispatch issue key: uppercase project, then a numeric suffix — `IssueKey`'s sole shape. */
 export const DISPATCH_KEY_PATTERN = /^([A-Z][A-Z0-9]*)-([0-9]+)$/;
 /** The issue part of a claim token, `<issue project>-<number>`, and the agent's name after it, the
- * role of the agent's first step. Neither part of the issue holds a `-`, so the name is everything
- * after the second one, and may hold a `-` of its own (`code-checker`); the Go daemon's
- * `claim.Token.Cut` reads it by the same fields. */
-const DISPATCH_ROLE_PART = /^([a-z0-9]+)-([0-9]+)-(.+)$/;
+ * role of the agent's first step. The issue project starts with a letter (`DISPATCH_KEY_PATTERN`
+ * lowercased, as the Go daemon's `agentToken` reads it), and neither part of the issue holds a `-`, so
+ * the name is everything after the second one and may hold a `-` of its own (`code-checker`); `Cut`
+ * reads it by the same fields. `parseRoleToken` and `tokenAgent` share it. */
+const DISPATCH_ROLE_PART = /^([a-z][a-z0-9]*)-([0-9]+)-(.+)$/;
 /** The role grammar of Dispatch's step record, which each of Legion's six matches; the Go daemon's
  * `claim.IsRole` reads the same. */
 const STEP_ROLE = /^[a-z][a-z0-9-]{0,31}$/;
@@ -173,4 +177,21 @@ export function parseRoleToken(
     issue: `${dispatchProject.toUpperCase()}-${numberPart}`,
     role,
   };
+}
+
+/** The name the Go daemon reserves for a task's sub-owner, which `claim.IsRole` refuses, so a token
+ * ends in it only by a fault; `tokenAgent` refuses it to match `claim.Token.Cut`. */
+const SUB_OWNER = "sub-owner";
+
+/** The agent a claim token names — everything after `legion-<project>-<issue project>-<number>-` — as
+ * the Go daemon's `claim.Token.Cut` reads it, needing no project: `undefined` for a token of any other
+ * shape (the controller's among them) and for one ending in a name no agent may take, which `Cut`
+ * refuses through `claim.IsRole` — the sub-owner's and `POD_NAMES` included. It shares
+ * `parseRoleToken`'s issue grammar (`DISPATCH_ROLE_PART`). The agent is the role of its first step,
+ * which a keyed or numbered agent (`implementer-2`) ends in whatever role its step runs now, so a
+ * reader compares it with the step's role to tell them apart. */
+export function tokenAgent(token: string): string | undefined {
+  const rest = /^legion-[a-z0-9]+-(.+)$/.exec(token)?.[1];
+  const agent = rest === undefined ? undefined : DISPATCH_ROLE_PART.exec(rest)?.[3];
+  return agent !== undefined && agent !== SUB_OWNER && isStepRole(agent) ? agent : undefined;
 }

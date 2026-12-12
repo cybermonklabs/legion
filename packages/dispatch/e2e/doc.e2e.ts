@@ -1,3 +1,4 @@
+/** @stack real every row lives in the live document room, its connections and versions */
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -326,8 +327,7 @@ test("named versions, the version picker, and the diff stay current across users
   }
 });
 
-// @pr: The live document: an agent's edit has to land in every open editor.
-test("an agent edit lands live in every open editor @pr", async ({ browser }) => {
+test("an agent edit lands live in every open editor", async ({ browser }) => {
   await createProject({ key: "LIVE", name: "Live updates" });
   const issue = await createIssue({
     project: "LIVE",
@@ -505,8 +505,7 @@ test("moving between issue documents leaves one open document connection, not on
 // end its session.
 // SLOW(>=2s): two browser contexts and the provider's own reconnect after the drop, which no
 // page clock can bring forward: the socket it reopens is a real one.
-// @pr: The live document: a dropped transport reconnects the mounted editor and leaves one connection, not one per drop.
-test("a dropped document transport reconnects the mounted editor and leaves one connection @pr", async ({
+test("a dropped document transport reconnects the mounted editor and leaves one connection", async ({
   browser,
 }) => {
   await createProject({ key: "BLIP", name: "Blip" });
@@ -552,7 +551,7 @@ test("a dropped document transport reconnects the mounted editor and leaves one 
 
 /** How long a document socket that has delivered nothing is given before its provider closes it:
  *  `messageReconnectTimeout`, the HocuspocusProviderWebsocket default the editor's connection
- *  keeps (`web/src/features/doc/connection.ts`). */
+ *  keeps (`packages/proof-editor/src/transport.ts`, `createDocumentConnection`). */
 const DOCUMENT_RECEIVE_TIMEOUT_MS = 30_000;
 /** How far past that timeout the rows below take an idle document, so the provider has had every
  *  chance to close its socket. */

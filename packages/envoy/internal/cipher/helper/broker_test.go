@@ -775,7 +775,7 @@ func moveTo(fake *clocktest.Fake, at time.Time) []time.Time {
 // Each reading takes fake's deadlines first and done's reading second. The code arms its later
 // waits only once the fact done reads holds: installCredential records the issued login before
 // watchExpiry arms its timers, and setEnrolledAt sets a session enrolled
-// before renewLoop arms its renew (registry.go:358-369, server.go:1564-1580). So a wait the
+// before renewLoop arms its renew. So a wait the
 // reading finds armed before done is read is one whose fact done then reads. done runs on the
 // test goroutine (testwait.Until), so it may fail the row itself.
 func awaitOnFake(t *testing.T, fake *clocktest.Fake, what string, before []time.Time, expected func(at time.Time) bool, done func() (string, bool)) string {

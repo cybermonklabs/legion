@@ -157,7 +157,9 @@ func githubDefaultBranchWorkflowCopy(input GithubEnvelopeInput, item Envelope) (
 
 // IsCIResultsPath reports whether path, a workflow run's path as GitHub names it, is CIResultsPath or
 // CIResultsPushPath, compared exactly as GitHub names a path. GithubEnvelopes relays a run of such a
-// path whatever pull requests it names, so a reader of CI-results runs gets each one.
+// path whatever pull requests it names, and Dispatch's intake (package delivery's Intake) hands a
+// completed one to the reader of CI-results runs, so the runs the listener relays and the runs the
+// intake reads are told by one test.
 func IsCIResultsPath(path string) bool {
 	return path == CIResultsPath || path == CIResultsPushPath
 }
@@ -1211,8 +1213,10 @@ func githubPayload(event string, body map[string]any) string {
 			data["stack_size"] = nestedNumberString(body, "pull_request", "stack", "size")
 		}
 	case "merge_group":
-		// A merge group GitHub asks checks of, or destroys, for Dispatch's merge window; its other
-		// actions are published nowhere.
+		// A merge group GitHub asks checks of, or destroys, for Dispatch's merge window and the merge
+		// queue's webhook cancel; its other actions are published nowhere. A destroyed group carries
+		// GitHub's reason (dequeued, invalidated or merged); GitHub sends none with checks_requested,
+		// and payloadJSON drops the empty value.
 		if action != "checks_requested" && action != "destroyed" {
 			return ""
 		}
@@ -1224,6 +1228,7 @@ func githubPayload(event string, body map[string]any) string {
 			"head_ref": nestedString(body, "merge_group", "head_ref"),
 			"base_sha": nestedString(body, "merge_group", "base_sha"),
 			"base_ref": nestedString(body, "merge_group", "base_ref"),
+			"reason":   nestedString(body, "reason"),
 		}
 	case "issues":
 		issueBody := nestedString(body, "issue", "body")

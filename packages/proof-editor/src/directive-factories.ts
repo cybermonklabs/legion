@@ -34,10 +34,16 @@
  * SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
 
-import type { Code, Effects, State, Token, TokenizeContext, TokenType } from 'micromark-util-types';
-import { factorySpace } from 'micromark-factory-space';
-import { factoryWhitespace } from 'micromark-factory-whitespace';
-import { markdownLineEnding, markdownLineEndingOrSpace, markdownSpace, unicodePunctuation, unicodeWhitespace } from 'micromark-util-character';
+import { factorySpace } from "micromark-factory-space";
+import { factoryWhitespace } from "micromark-factory-whitespace";
+import {
+  markdownLineEnding,
+  markdownLineEndingOrSpace,
+  markdownSpace,
+  unicodePunctuation,
+  unicodeWhitespace,
+} from "micromark-util-character";
+import type { Code, Effects, State, Token, TokenizeContext, TokenType } from "micromark-util-types";
 
 // lib/factory-name.js
 
@@ -48,13 +54,24 @@ import { markdownLineEnding, markdownLineEndingOrSpace, markdownSpace, unicodePu
  * @param {State} nok
  * @param {TokenType} type
  */
-export function factoryName(this: TokenizeContext, effects: Effects, ok: State, nok: State, type: TokenType): State {
+export function factoryName(
+  this: TokenizeContext,
+  effects: Effects,
+  ok: State,
+  nok: State,
+  type: TokenType
+): State {
   const self = this;
   return start;
 
   /** @type {State} */
   function start(code: Code): State | undefined {
-    if (code === null || markdownLineEnding(code) || unicodePunctuation(code) || unicodeWhitespace(code)) {
+    if (
+      code === null ||
+      markdownLineEnding(code) ||
+      unicodePunctuation(code) ||
+      unicodeWhitespace(code)
+    ) {
       return nok(code);
     }
     effects.enter(type);
@@ -64,7 +81,12 @@ export function factoryName(this: TokenizeContext, effects: Effects, ok: State, 
 
   /** @type {State} */
   function name(code: Code): State | undefined {
-    if (code === null || markdownLineEnding(code) || unicodeWhitespace(code) || unicodePunctuation(code) && code !== 45 && code !== 95) {
+    if (
+      code === null ||
+      markdownLineEnding(code) ||
+      unicodeWhitespace(code) ||
+      (unicodePunctuation(code) && code !== 45 && code !== 95)
+    ) {
       effects.exit(type);
       return self.previous === 45 || self.previous === 95 ? nok(code) : ok(code);
     }
@@ -89,7 +111,15 @@ export function factoryName(this: TokenizeContext, effects: Effects, ok: State, 
  * @param {TokenType} stringType
  * @param {boolean | undefined} [disallowEol=false]
  */
-export function factoryLabel(effects: Effects, ok: State, nok: State, type: TokenType, markerType: TokenType, stringType: TokenType, disallowEol?: boolean | undefined): State {
+export function factoryLabel(
+  effects: Effects,
+  ok: State,
+  nok: State,
+  type: TokenType,
+  markerType: TokenType,
+  stringType: TokenType,
+  disallowEol?: boolean | undefined
+): State {
   let size = 0;
   let balance = 0;
   /** @type {Token | undefined} */
@@ -126,7 +156,7 @@ export function factoryLabel(effects: Effects, ok: State, nok: State, type: Toke
     const token = effects.enter("chunkText", {
       _contentTypeTextTrailing: true,
       contentType: "text",
-      previous
+      previous,
     });
     if (previous) previous.next = token;
     previous = token;
@@ -197,7 +227,23 @@ export function factoryLabel(effects: Effects, ok: State, nok: State, type: Toke
  * @param {TokenType} attributeValueData
  * @param {boolean | undefined} [disallowEol=false]
  */
-export function factoryAttributes(effects: Effects, ok: State, nok: State, attributesType: TokenType, attributesMarkerType: TokenType, attributeType: TokenType, attributeIdType: TokenType, attributeClassType: TokenType, attributeNameType: TokenType, attributeInitializerType: TokenType, attributeValueLiteralType: TokenType, attributeValueType: TokenType, attributeValueMarker: TokenType, attributeValueData: TokenType, disallowEol?: boolean | undefined): State {
+export function factoryAttributes(
+  effects: Effects,
+  ok: State,
+  nok: State,
+  attributesType: TokenType,
+  attributesMarkerType: TokenType,
+  attributeType: TokenType,
+  attributeIdType: TokenType,
+  attributeClassType: TokenType,
+  attributeNameType: TokenType,
+  attributeInitializerType: TokenType,
+  attributeValueLiteralType: TokenType,
+  attributeValueType: TokenType,
+  attributeValueMarker: TokenType,
+  attributeValueData: TokenType,
+  disallowEol?: boolean | undefined
+): State {
   /** @type {TokenType} */
   let type: TokenType;
   /** @type {Code | undefined} */
@@ -229,7 +275,12 @@ export function factoryAttributes(effects: Effects, ok: State, nok: State, attri
     if (!disallowEol && markdownLineEndingOrSpace(code)) {
       return factoryWhitespace(effects, between)(code);
     }
-    if (code === null || markdownLineEnding(code) || unicodeWhitespace(code) || unicodePunctuation(code) && code !== 45 && code !== 95) {
+    if (
+      code === null ||
+      markdownLineEnding(code) ||
+      unicodeWhitespace(code) ||
+      (unicodePunctuation(code) && code !== 45 && code !== 95)
+    ) {
       return end(code);
     }
     effects.enter(attributeType);
@@ -241,7 +292,7 @@ export function factoryAttributes(effects: Effects, ok: State, nok: State, attri
   /** @type {State} */
   function shortcutStart(code: Code): State | undefined {
     // Assume it’s registered.
-    const markerType = (type + 'Marker') as TokenType;
+    const markerType = (type + "Marker") as TokenType;
     effects.enter(attributeType);
     effects.enter(type);
     effects.enter(markerType);
@@ -252,12 +303,24 @@ export function factoryAttributes(effects: Effects, ok: State, nok: State, attri
 
   /** @type {State} */
   function shortcutStartAfter(code: Code): State | undefined {
-    if (code === null || code === 34 || code === 35 || code === 39 || code === 46 || code === 60 || code === 61 || code === 62 || code === 96 || code === 125 || markdownLineEndingOrSpace(code)) {
+    if (
+      code === null ||
+      code === 34 ||
+      code === 35 ||
+      code === 39 ||
+      code === 46 ||
+      code === 60 ||
+      code === 61 ||
+      code === 62 ||
+      code === 96 ||
+      code === 125 ||
+      markdownLineEndingOrSpace(code)
+    ) {
       return nok(code);
     }
 
     // Assume it’s registered.
-    const valueType = (type + 'Value') as TokenType;
+    const valueType = (type + "Value") as TokenType;
     effects.enter(valueType);
     effects.consume(code);
     return shortcut;
@@ -265,12 +328,20 @@ export function factoryAttributes(effects: Effects, ok: State, nok: State, attri
 
   /** @type {State} */
   function shortcut(code: Code): State | undefined {
-    if (code === null || code === 34 || code === 39 || code === 60 || code === 61 || code === 62 || code === 96) {
+    if (
+      code === null ||
+      code === 34 ||
+      code === 39 ||
+      code === 60 ||
+      code === 61 ||
+      code === 62 ||
+      code === 96
+    ) {
       return nok(code);
     }
     if (code === 35 || code === 46 || code === 125 || markdownLineEndingOrSpace(code)) {
       // Assume it’s registered.
-      const valueType = (type + 'Value') as TokenType;
+      const valueType = (type + "Value") as TokenType;
       effects.exit(valueType);
       effects.exit(type);
       effects.exit(attributeType);
@@ -282,7 +353,12 @@ export function factoryAttributes(effects: Effects, ok: State, nok: State, attri
 
   /** @type {State} */
   function name(code: Code): State | undefined {
-    if (code === null || markdownLineEnding(code) || unicodeWhitespace(code) || unicodePunctuation(code) && code !== 45 && code !== 46 && code !== 58 && code !== 95) {
+    if (
+      code === null ||
+      markdownLineEnding(code) ||
+      unicodeWhitespace(code) ||
+      (unicodePunctuation(code) && code !== 45 && code !== 46 && code !== 58 && code !== 95)
+    ) {
       effects.exit(attributeNameType);
       if (disallowEol && markdownSpace(code)) {
         return factorySpace(effects, nameAfter, "whitespace")(code);
@@ -312,7 +388,15 @@ export function factoryAttributes(effects: Effects, ok: State, nok: State, attri
 
   /** @type {State} */
   function valueBefore(code: Code): State | undefined {
-    if (code === null || code === 60 || code === 61 || code === 62 || code === 96 || code === 125 || disallowEol && markdownLineEnding(code)) {
+    if (
+      code === null ||
+      code === 60 ||
+      code === 61 ||
+      code === 62 ||
+      code === 96 ||
+      code === 125 ||
+      (disallowEol && markdownLineEnding(code))
+    ) {
       return nok(code);
     }
     if (code === 34 || code === 39) {
@@ -336,9 +420,18 @@ export function factoryAttributes(effects: Effects, ok: State, nok: State, attri
     return valueUnquoted;
   }
 
+  // jscpd:ignore-start: micromark repeats `shortcut` here, and check:copies holds this file to it
   /** @type {State} */
   function valueUnquoted(code: Code): State | undefined {
-    if (code === null || code === 34 || code === 39 || code === 60 || code === 61 || code === 62 || code === 96) {
+    if (
+      code === null ||
+      code === 34 ||
+      code === 39 ||
+      code === 60 ||
+      code === 61 ||
+      code === 62 ||
+      code === 96
+    ) {
       return nok(code);
     }
     if (code === 125 || markdownLineEndingOrSpace(code)) {
@@ -350,6 +443,7 @@ export function factoryAttributes(effects: Effects, ok: State, nok: State, attri
     effects.consume(code);
     return valueUnquoted;
   }
+  // jscpd:ignore-end
 
   /** @type {State} */
   function valueQuotedStart(code: Code): State | undefined {

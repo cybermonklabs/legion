@@ -1,3 +1,5 @@
+import { cutText } from "@legion/contracts/text-cut";
+
 import type { DispatchReferenceRoute } from "../refs/routes";
 import { referenceTargetKind } from "../refs/target-id";
 import { chipWords } from "./node-row-chip";
@@ -170,9 +172,7 @@ export function firstLineOf(
   if (lastSpace > head.length) {
     return { cut: true, line: window.slice(0, lastSpace), sentence: false };
   }
-  const last = whole.charCodeAt(FIRST_LINE_LIMIT - 1);
-  const end = last >= 0xd800 && last <= 0xdbff ? FIRST_LINE_LIMIT - 1 : FIRST_LINE_LIMIT;
-  return { cut: true, line: whole.slice(0, end), sentence: false };
+  return { cut: true, line: cutText(whole, FIRST_LINE_LIMIT), sentence: false };
 }
 
 /**

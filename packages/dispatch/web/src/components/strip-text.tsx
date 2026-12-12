@@ -1,3 +1,4 @@
+import { firstGrapheme } from "@legion/contracts/text-cut";
 import type { ReactNode } from "react";
 
 import { TruncatedText } from "./TruncatedText";
@@ -17,13 +18,6 @@ export function StripMeasure({ className, text }: { className: string; text: str
       data-strip-size={text}
     />
   );
-}
-
-const graphemes = new Intl.Segmenter();
-
-/** A text's first grapheme, whole: an accent or an emoji is never split from its letter. */
-export function firstGrapheme(text: string): string {
-  return graphemes.segment(text).containing(0)?.segment ?? "";
 }
 
 /** Two invisible measurements set the minimum to the first letter plus an ellipsis and the
