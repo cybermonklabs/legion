@@ -1774,6 +1774,7 @@ go_test(
         "rule_project_resolvers_test.go",
         "rule_project_side_effects_test.go",
         "rule_project_snapshot_test.go",
+        "rule_project_source_cache_test.go",
         "rule_project_source_drives_test.go",
         "rule_project_source_races_test.go",
         "rule_project_source_test.go",

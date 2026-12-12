@@ -30,7 +30,10 @@ go_library(
 
 go_test(
     name = "sourcetest_test",
-    srcs = ["rule_project_migrations_test.go"],
+    srcs = [
+        "routes_test.go",
+        "rule_project_migrations_test.go",
+    ],
     data = glob(["testdata/**"]),
     embed = [":sourcetest"],
     deps = ["//packages/envoy/internal/pgmigrate"],
