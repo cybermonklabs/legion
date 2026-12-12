@@ -3,16 +3,24 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/deliverymask"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -281,6 +289,84 @@ func TestAConnectedOnlySendToAKeptRoleIsNotKept(t *testing.T) {
 	if outcome.failure != "no holder for role planner" || outcome.refused != &kept.redirect.listenerAnswer ||
 		outcome.envelopeID != nil || outcome.queued {
 		t.Fatalf("sendResolvedDelivery = %+v, want the listener's no-holder answer refused, with nothing kept", outcome)
+	}
+}
+
+// statementFailer is a tracer that, armed, fails the next statement whose SQL is sql before it is
+// sent, as a dropped connection would, by handing pgx a context that is already done; every other
+// statement passes. failed counts the statements it failed.
+type statementFailer struct {
+	sql    string
+	armed  atomic.Bool
+	failed atomic.Int32
+}
+
+func (f *statementFailer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if data.SQL != f.sql || !f.armed.CompareAndSwap(true, false) {
+		return ctx
+	}
+	f.failed.Add(1)
+	done, cancel := context.WithCancelCause(ctx)
+	cancel(errors.New("the statement fails"))
+	return done
+}
+
+func (f *statementFailer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// A role kept for its next holder is published only once Dispatch has read that no sight rule could
+// refuse a session its post (sightMayRefuse), so a read of that which fails publishes nothing: the
+// read of whether the post's project is closing or private, and, while another project is private
+// (deliverymask.Limits), the read of whether its project could withhold a session
+// (postSightMayWithholdQuery). Either answers as a withheld publish does, the listener's no-holder
+// answer refused with roleNotKept, so the attempt waits for the role's holder and the delivery
+// sweep reads again. The control is the same publish once the read answers: no project row holds
+// TEST and no person is a limited member, so it is published, and the listener keeps it.
+func TestAPublishForARoleWhoseSightReadFailsIsWithheld(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		sql    string
+		limits deliverymask.Limits
+	}{
+		{name: "the read of whether its project is closing or private",
+			sql: `select ` + access.ClosedToDeveloperBoxesSQL("p") + ` from projects p where p.key = $1`},
+		{name: "the read of whether its project could withhold a session, another project private",
+			sql: postSightMayWithholdQuery, limits: deliverymask.Limits{Private: true, Hides: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var publishes atomic.Int32
+			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost || r.URL.Path != "/v1/messages/publish" {
+					t.Errorf("unexpected request %s %s, want the role publish", r.Method, r.URL.Path)
+				}
+				publishes.Add(1)
+				w.WriteHeader(http.StatusAccepted)
+				_, _ = w.Write([]byte(`{"event_id":"kept-1","kept":true,"kept_reason":"unclaimed","kept_until":1793003600000}`))
+			}))
+			testcleanup.Add(t, listener.Close)
+			failer := &statementFailer{sql: tc.sql}
+			s := &server{deps: Deps{
+				Envoy:  envoy.New(listener.URL, envoy.WithTimeout(pastTheRun), envoy.WithAccountTokenFile(testEnvoyAccountTokenFile(t, listener.URL))),
+				System: storetest.TracedStore(t, storetest.Open(t), failer),
+			}}
+			kept := keptForPlanner()
+			delivery := testDelivery(kept, "role:planner")
+			delivery.project, delivery.limits = "TEST", tc.limits
+			ctx := store.WithSystemWork(t.Context())
+
+			failer.armed.Store(true)
+			withheld := s.sendResolvedDelivery(ctx, delivery)
+			if withheld.failure != "no holder for role planner" || withheld.refused != &kept.redirect.listenerAnswer ||
+				!withheld.roleNotKept || withheld.envelopeID != nil || withheld.queued || failer.failed.Load() != 1 || publishes.Load() != 0 {
+				t.Fatalf("sendResolvedDelivery with %d failed reads and %d publishes = %+v, want one failed read, nothing published and the listener's no-holder answer refused with roleNotKept",
+					failer.failed.Load(), publishes.Load(), withheld)
+			}
+			published := s.sendResolvedDelivery(ctx, delivery)
+			if published.failure != "" || published.roleNotKept || published.envelopeID == nil || !published.queued || publishes.Load() != 1 {
+				t.Fatalf("sendResolvedDelivery once the read answers = %+v after %d publishes, want it published once and kept", published, publishes.Load())
+			}
+		})
 	}
 }
 

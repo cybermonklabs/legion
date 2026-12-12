@@ -503,8 +503,17 @@ attempt records what the listener's answer names: `sent` to the session a `200` 
 stopped session the listener handed the message to (`recipient`) or a live session that took the
 role meanwhile (`holder`), or `queued` with no session for a `202`, while the listener keeps the
 copy for the role's first holder. Dispatch chooses no stopped session itself, and names the
-session the listener returns by its own record of session titles. When the listener's expiry
-notice of a kept copy reaches Dispatch, Dispatch records each attempt the copy carried that no
+session the listener returns by its own record of session titles. A publish names no session, so
+no session's sight judges the session that takes it. A post's project is its issue's or its
+document's, or, for a message on no issue, the project whose text it carries, as a Rewrite's side
+question and its thread do. While the post's project is closing or private, or the post has a
+project and a person is a limited member, Dispatch publishes nothing for the role, and the
+attempt stays `pending` while it waits for a session to hold the role. The delivery sweep tries it
+again about once a minute for an hour: a holder that sees the project is sent it, one that does
+not is withheld it (`failed`, `withheld: `), and once the hour ends with no holder the attempt is
+`failed` with the listener's no-holder answer. A post with no project is published as before.
+When the listener's expiry notice of a kept copy reaches Dispatch, Dispatch records each attempt
+the copy carried that no
 session answered as `failed`, with no envelope, so a person can retry it. When the notice says
 `forward_unconfirmed`, the attempt's error says the holder may already have the message, and the
 targeted message's card warns beside its Retry that sending it in a different mode delivers it

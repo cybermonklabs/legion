@@ -1610,6 +1610,8 @@ Each item below names an answer a write or a read about a session can get, then 
   A mention's or a message's later send, by its sender's lane, a Retry or the delivery sweep, the send to a role's holder the send's resolution names (a reply that takes its thread's role target, a message to a role nobody held when it was written), and the copy Dispatch queues for a session no listener knows, go only to a session that sees the project:
   any other attempt settles failed with a reason that starts `withheld: `, which no later try outlasts;
   a send whose session's sight Dispatch could not read sends nothing and is tried again, and settles under `sight unread: `, or under `envoy listener: ` when the listener did not answer a read of the expired record, only once its tries have run out.
+  A mention of or a message to a role no live session holds, which Dispatch publishes for the role's next holder where the role's lookup says its project answers ([Topics and subscriptions](/legion/dispatch/envoy/#topics-and-subscriptions)), names no session whose sight a send could judge, so while its project (its issue's or its document's, or, for a message on no issue, the project whose text it carries) is closing or private, or it has a project and a person is a limited member, nothing is published: the attempt stays pending until a session holds the role, and the delivery sweep then sends it to that session, judged as above, or fails it with the listener's no-holder answer once an hour passes with none.
+  A post with no project is published as before.
 
   The outbox applies this same rule to every event copy bound for a session, including role-holder forwards and held fallback copies.
   It records nothing for a copy it withholds.

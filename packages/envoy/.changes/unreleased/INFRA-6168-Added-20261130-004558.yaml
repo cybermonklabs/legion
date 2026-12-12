@@ -77,6 +77,13 @@ body: |-
   private project and no limited member, masking adds no statement, including for a
   session-authored issue mention or direct message; stored events, attempts and frame bytes stay
   as before.
+  A message or mention for a role that no live session holds is not published to the role's kept
+  lane while its project (its issue's or document's, or for a message on no issue the project
+  whose text it carries) is closing or private, while it has a project and a person is a limited
+  member, or while that read fails: the attempt stays pending, and the delivery sweep sends it to
+  the session that holds the role within the hour, judged by that session's sight, else it fails
+  with the no-holder answer. A post with no project, and every post while no project is private
+  and no person is a limited member, is published as before.
   When a session creates a lens, risk, constraint or finding, or converts a pre-mortem, the write
   records who made it even while another project is private: the session's node, the person node
   of the owner a credential proved for that session where there is one, each new node's

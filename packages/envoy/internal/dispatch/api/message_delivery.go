@@ -1194,18 +1194,22 @@ func (s *server) holdMessageDeliveryClaim(
 	return next, true, nil
 }
 
-// roleHolderWait bounds retries after a refused send to a role with no live holder. It uses
-// the same hour as a kept role copy, from the attempt's creation rather than a stream write.
+// roleHolderWait bounds retries after a send to a role with no live holder that the listener
+// refused, or that Dispatch withheld from the role's kept lane (publishForRole). It uses the same
+// hour as a kept role copy, from the attempt's creation rather than a stream write.
 const roleHolderWait = roleholder.KeptRoleWindow
 
-// awaitRoleHolder keeps an attempt pending whose last try the listener refused because the role
-// the message is for has no live holder and no Legion daemon took it, and the send named no source
-// session, so nothing was kept (dispatchenvoy.ErrRoleNotKept, sendOutcome.roleNotKept). The
-// listener raised the role's wake report with that answer, and a released pod that the wake brings
-// back claims the role again; the delivery sweep then sends the attempt again
+// awaitRoleHolder keeps an attempt pending whose last try found no live holder of the role the
+// message is for and kept nothing (sendOutcome.roleNotKept): either the listener refused it because
+// no Legion daemon took it and the send named no source session (dispatchenvoy.ErrRoleNotKept), and
+// raised the role's wake report with that answer, so that a released pod the wake brings back
+// claims the role again; or Dispatch withheld the publish for the role's next holder while a sight
+// rule could refuse a session the post (publishForRole, sightMayRefuse), which reaches the listener
+// with nothing and raises no wake. The delivery sweep then sends the attempt again
 // (owedMessageAttempt), about once a minute, the maintenance loop's interval
-// (MaintenanceSweepInterval), and its send reaches the new holder through the listener's kept lane
-// as any send whose role moved does. One statement, scoped to the claim this sender holds, gives
+// (MaintenanceSweepInterval), and its send reaches whichever session holds the role by then, judged
+// by that session's sight as every send to a session is (withheldFromMessage).
+// One statement, scoped to the claim this sender holds, gives
 // that claim up, so the sweep and a person's Retry both find the attempt free to send at once, and
 // does so only while the attempt opened less than roleHolderWait ago, by Postgres's clock as every
 // delivery predicate reads it. It answers the attempt as it now stands and ok; and ok = false when

@@ -149,9 +149,10 @@ func resolvedMention(target, delivery string, found deliveryTarget) ResolvedMent
 // (dispatchenvoy.RolePublishResult.Session): the role's stopped agent whose daemon it handed the
 // message to, or a live holder that took the role meanwhile, which the attempt records in place
 // of the session resolved before the send, none for a role kept for its holder (publishForRole).
-// roleNotKept says the failure is the listener's refusal of a send marked with a role no session
-// holds live, which kept nothing (dispatchenvoy.ErrRoleNotKept); the sender can let the delivery
-// sweep retry the same attempt.
+// roleNotKept says the failure kept nothing for a role no session holds live, and the sender can
+// let the delivery sweep retry the same attempt: the listener's refusal of a send marked with such
+// a role (dispatchenvoy.ErrRoleNotKept), or a publish for such a role that a sight rule could
+// refuse a session, which Dispatch withheld (publishForRole).
 type sendOutcome struct {
 	envelopeID  *string
 	duplicate   bool
@@ -197,11 +198,12 @@ type resolvedDelivery struct {
 // post the delivery is of - the comment whose mention it delivers, or the message - which a
 // publish for a role's holder names (publishForRole). d.connectedOnly asks the listener to refuse
 // a stopped target rather than store the message for it (pendingMessageDelivery.connectedOnly).
-// d.project is the project of the comment's or message's issue or document, "" for one of
-// neither: the send names it when it is closing or private (privateProjectOf,
-// dispatchenvoy.SendInput.Project), so the listener stores the message in that project's private
-// form, and names none for a public one. A read of that which fails is the send's failure, and
-// nothing is sent.
+// d.project is the post's project: the project of the comment's or message's issue or document,
+// or, for a message on no issue, the project whose text it carries (pendingMessageDelivery.project,
+// messages.source_project), "" for none. The send names it when it is closing or private
+// (privateProjectOf, dispatchenvoy.SendInput.Project), so the listener stores the message in that
+// project's private form, and names none for a public one. A read of that which fails is the
+// send's failure, and nothing is sent.
 //
 // Every failure comes with a nil envelope. The dashboard reads a failed attempt row that carries
 // an envelope id as one its session answered with an error (rowAnsweredWithError in
@@ -261,7 +263,8 @@ type resolvedDelivery struct {
 // role over among them, has the message kept for it instead.
 //
 // A role kept for its holder (target.redirect.keepForRole) is published on the role's topic
-// rather than sent (publishForRole).
+// rather than sent, or withheld while a sight rule could refuse a session its post
+// (publishForRole).
 func (s *server) sendResolvedDelivery(ctx context.Context, d resolvedDelivery) sendOutcome {
 	target := d.target
 	if target.ResolveError != "" {
@@ -441,10 +444,28 @@ func deliveryExpectsReply(delivery string, wanted contracts.ExpectsReply) contra
 // running session - asks for a session that is running now, and a kept message waits for one
 // that is not running yet, so it is not kept: it settles with the listener's own no-holder answer
 // (kept.listenerAnswer) as refused, as a stopped session refuses it, and nothing is published.
+//
+// A publish names no session, so no session's sight (access.SessionSeesProjectClause) judges
+// whoever takes the role's copy. While a sight rule could refuse a session the post
+// (sightMayRefuse) - its project is closing or private, or it is of a project and a person is a
+// limited member - nothing is published: the send answers the listener's own no-holder answer
+// (kept.listenerAnswer) as refused, with roleNotKept, as a send the listener refused
+// role_not_kept answers. The attempt then waits for a holder of the role, its claim given back
+// (awaitMentionRoleHolder, awaitRoleHolder), and the delivery sweep sends it again for
+// roleHolderWait. A try that finds the role held sends to its holder, judged by its sight as every
+// send to a session is (withheldFromDelivery, withheldFromMessage); a try past that wait that still
+// finds no holder settles failed with the no-holder answer and no session, as a role whose read
+// names no Legion daemon fails (unheldRoleTarget). Nothing is published or sent while the send
+// waits, so no publish or send of it raises the role's wake.
 func (s *server) publishForRole(ctx context.Context, d resolvedDelivery) sendOutcome {
 	kept := d.target.redirect
 	if d.connectedOnly {
 		return refusedWith(&kept.listenerAnswer)
+	}
+	if s.sightMayRefuse(ctx, d) {
+		withheld := refusedWith(&kept.listenerAnswer)
+		withheld.roleNotKept = true
+		return withheld
 	}
 	// The publish's reader is whoever takes the role's copy, unknown before the listener answers,
 	// so the frame is read as a role-marked send's is, by the shared reader of the project of the
@@ -468,6 +489,58 @@ func (s *server) publishForRole(ctx context.Context, d resolvedDelivery) sendOut
 	}
 	return sendOutcome{envelopeID: &published.EnvelopeID, queued: published.Kept, reached: published.Session}
 }
+
+// sightMayRefuse reports whether a sight rule could refuse some session d's post, so that a
+// publish for a role's next holder, which no rule judges, may not carry it (publishForRole): d's
+// project is closing or private (privateProjectOf), or d is of a project and a person is a limited
+// member, whose sessions see only the projects they are listed on (access.SightMayWithholdSQL). A
+// post of no project - d.project "", the post having neither an issue's or document's project
+// nor, as a message on no issue, a project whose text it carries (sendResolvedDelivery) - is no
+// project's item, which no sight rule judges for any session (withheldFromProject), so it answers
+// false, with no statement. The pair this try's claim read (d.limits) answers the limited member
+// where it can, with no statement: Hides is false with no private project and no limited member,
+// and true with no private project only for a limited member. With another project private, Hides
+// says nothing of limited members, so the post's own project is read (postSightMayWithholdQuery),
+// which for a project that is not private answers whether a person is a limited member. A read
+// that fails answers true, so nothing is published on a sight Dispatch could not read. A pair the
+// claim could not read never reaches a send: its caller records frameUnreadFailure first.
+func (s *server) sightMayRefuse(ctx context.Context, d resolvedDelivery) bool {
+	if d.project == "" {
+		return false
+	}
+	if d.limits.Hides && !d.limits.Private {
+		return true
+	}
+	private, err := s.privateProjectOf(ctx, d.project)
+	switch {
+	case err != nil:
+		slog.Warn("dispatch: read whether a role publish's post is of a closing or private project; nothing is published and the send waits for the role's holder",
+			"role", d.target.redirect.keepForRole, "project", d.project, "error", err)
+		return true
+	case private != "":
+		return true
+	case !d.limits.Hides:
+		return false
+	}
+	pool, err := s.sightPool()
+	var may bool
+	if err == nil {
+		err = pool.QueryRow(ctx, postSightMayWithholdQuery, d.project).Scan(&may)
+	}
+	if err != nil {
+		slog.Warn("dispatch: read whether a sight rule could refuse a session a role publish's post; nothing is published and the send waits for the role's holder",
+			"role", d.target.redirect.keepForRole, "project", d.project, "error", err)
+		return true
+	}
+	return may
+}
+
+// postSightMayWithholdQuery is whether a sight rule could refuse a session a post of the project
+// $1 (access.SightMayWithholdSQL), read over an all-null project row where no project row holds
+// $1, for which it answers whether a person is a limited member.
+var postSightMayWithholdQuery = `select ` + access.SightMayWithholdSQL("p") + `
+	from (values (true)) as one (present)
+	left join projects p on p.key = $1`
 
 // keptRoleAttempt reports whether a delivery attempt is one Dispatch kept for a role
 // (publishForRole): it names no session, its target is a role, and it settled queued. The listener
@@ -1318,9 +1391,10 @@ func (s *server) deliverResolvedCommentMention(
 	if outcome.reached != "" {
 		recorded.SessionID = &outcome.reached
 	}
-	// A marked send the listener refused for a role no session holds live kept nothing: the
-	// attempt stays pending and unclaimed for the delivery sweep to send again while it waits for
-	// the role's holder (awaitMentionRoleHolder).
+	// A marked send the listener refused for a role no session holds live kept nothing, and so did a
+	// publish for such a role withheld while a sight rule could refuse a session the comment
+	// (publishForRole): the attempt stays pending and unclaimed for the delivery sweep to send again
+	// while it waits for the role's holder (awaitMentionRoleHolder).
 	if outcome.roleNotKept {
 		waiting, released, err := s.awaitMentionRoleHolder(ctx, recorded, held)
 		if err != nil || released {
