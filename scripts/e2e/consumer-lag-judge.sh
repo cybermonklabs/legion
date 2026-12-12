@@ -12,8 +12,10 @@
 # which a consumer reads unavailable or has a null oldestAgeSeconds while waiting is above 0, does
 # not count: a run of more than 5 minute buckets in a row with no counted sample fails, the spans
 # from S to the first counted sample and from the last one to E included, and the counted samples
-# must cover at least 1,380 distinct minutes. stalled is not judged. An empty input is UNKNOWN. It
-# prints one verdict line and exits 0 for PASS, 1 otherwise.
+# must cover at least 1,380 distinct minutes. Each of the three consumers must handle a message in
+# every whole hour [S + k h, S + (k + 1) h) of the window: some sample reads its lastHandledAt within
+# that hour. stalled is not judged. An empty input is UNKNOWN. It prints one verdict line and exits 0
+# for PASS, 1 otherwise.
 set -euo pipefail
 project= from= to= started=
 while [ "$#" -gt 0 ]; do
@@ -43,9 +45,10 @@ result=$(jq -sr --argjson from_us "$from_us" --argjson to_us "$to_us" --arg star
   def micros: capture("^(?<s>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(\\.(?<f>[0-9]{1,9}))?Z$") |
     ((.s + "Z") | fromdateiso8601) * 1000000 + ((.f // "") + "000000" | .[0:6] | tonumber);
   def nonnegative: type == "number" and . >= 0;
+  def instant: type == "string" and (try (micros | true) catch false);
   def consumer: type == "object" and (.name | type == "string") and (.waiting | nonnegative) and
     (.oldestAgeSeconds == null or (.oldestAgeSeconds | nonnegative)) and (.stalled | type == "boolean") and
-    (.unavailable == null or (.unavailable | type == "string"));
+    (.unavailable == null or (.unavailable | type == "string")) and (.lastHandledAt == null or (.lastHandledAt | instant));
   def readable: has("error") | not;
   def valid: type == "object" and (.at | type == "string" and test("Z$")) and (try (.at | micros | true) catch false) and
     (if readable then (.project | type == "string") and (.startedAt | type == "string") and (.boots | type == "number") and
@@ -66,6 +69,12 @@ result=$(jq -sr --argjson from_us "$from_us" --argjson to_us "$to_us" --arg star
     (($from_us / 60000000) | floor) as $first_bucket | ((($to_us - 1) / 60000000) | floor) as $last_bucket |
     [$first_bucket - 1] + $counted + [$last_bucket + 1] |
     [range(1; length) as $i | {length: (.[$i] - .[$i - 1] - 1), start: (.[$i - 1] + 1)}] | max_by(.length);
+  # The first consumer and whole hour [S + k h, S + (k + 1) h) of the window in which no sample reads
+  # that consumer'"'"'s lastHandledAt, in time order: {name, k}, or null.
+  def silent_hour: ([.[] | select(readable) | .consumers[] | select(.lastHandledAt != null) |
+      {name, k: ((((.lastHandledAt | micros) - $from_us) / 3600000000) | floor)}] | unique) as $handled |
+    first(range(0; ((($to_us - $from_us) / 3600000000) | floor)) as $k | expected[] as $n |
+      select($handled | index({name: $n, k: $k}) | not) | {name: $n, k: $k}) // null;
   if length == 0 then "UNKNOWN: no samples"
   elif any(.[]; valid | not) then "FAIL: invalid sample"
   else [.[] | (.at | micros) as $at | select($at >= $from_us and $at < $to_us) | . + {minute: (($at / 60000000) | floor)}] |
@@ -80,6 +89,7 @@ result=$(jq -sr --argjson from_us "$from_us" --argjson to_us "$to_us" --arg star
       elif missing != null then "FAIL: NATS did not find \(missing)"
       elif over != null then "FAIL: \(over)'"'"'s oldest message is over 300 s old"
       elif longest_gap.length > 5 then "FAIL: \(longest_gap.length) minutes in a row with no counted sample, from \(longest_gap.start * 60 | todate)"
+      elif silent_hour != null then "FAIL: \(silent_hour.name) handled no message in hour \(silent_hour.k) of the window, from \((($from_us / 1000000) | floor) + silent_hour.k * 3600 | todate)"
       elif ([.[] | select(counted) | .minute] | unique | length) < 1380 then "FAIL: fewer than 1380 distinct minutes"
       else "PASS: \([.[] | select(counted) | .minute] | unique | length) distinct minutes" end
     end

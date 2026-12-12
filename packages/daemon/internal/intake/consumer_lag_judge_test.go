@@ -66,6 +66,7 @@ func judgeConsumerLagSample(t *testing.T, project string, lags []ConsumerLag) st
 		Name             string   `json:"name"`
 		Waiting          uint64   `json:"waiting"`
 		OldestAgeSeconds *float64 `json:"oldestAgeSeconds"`
+		LastHandledAt    *string  `json:"lastHandledAt"`
 		Stalled          bool     `json:"stalled"`
 		Unavailable      *string  `json:"unavailable"`
 	}
@@ -80,6 +81,10 @@ func judgeConsumerLagSample(t *testing.T, project string, lags []ConsumerLag) st
 	}{At: stamp, Project: project, StartedAt: stamp, Boots: 1}
 	for _, lag := range lags {
 		e := entry{Name: lag.Name, Waiting: lag.Waiting, Stalled: lag.Stalled}
+		if !lag.LastHandledAt.IsZero() {
+			handled := lag.LastHandledAt.UTC().Format(time.RFC3339Nano)
+			e.LastHandledAt = &handled
+		}
 		if !lag.OldestAt.IsZero() {
 			age := lag.OldestAge.Seconds()
 			e.OldestAgeSeconds = &age

@@ -32,6 +32,8 @@ declare -A reason=(
   [late-first-sample]='FAIL: 6 minutes in a row with no counted sample, from 2026-01-01T00:00:00Z'
   [gap-6]='FAIL: 6 minutes in a row with no counted sample, from 2026-01-01T11:40:00Z'
   [gap-5]='PASS: 1435 distinct minutes'
+  [flat-github-hour]='FAIL: legion-go-ACME-github handled no message in hour 7 of the window, from 2026-01-01T07:00:00Z'
+  [flat-github-straddling]='PASS: 1440 distinct minutes'
 )
 
 count=0
@@ -74,12 +76,12 @@ echo "$n" >"$(dirname "$0")/reads"
 echo 'legion: the TLS handshake took 4s' >&2
 test "$n" -ne 2 || { echo 'Get "http://127.0.0.1:1/legion/v1/state": connection refused' >&2; exit 1; }
 test "$n" -ne 3 || { printf '%s\n' '{"daemon":{"project":"ACME","boots":3,"startedAt":"'"$STANDIN_STARTED"'"},"consumers":null}'; exit 0; }
-printf '%s\n' '{"daemon":{"project":"ACME","boots":3,"startedAt":"'"$STANDIN_STARTED"'"},"consumers":[{"name":"legion-go-ACME-dispatch","waiting":0,"oldestAt":null,"oldestAgeSeconds":null,"lastHandledAt":null,"stalled":false},{"name":"legion-go-ACME-github","waiting":2,"oldestAt":"2026-01-01T00:00:01Z","oldestAgeSeconds":4,"lastHandledAt":null,"stalled":false},{"name":"legion-go-ACME-wake","waiting":0,"oldestAt":null,"oldestAgeSeconds":null,"lastHandledAt":null,"stalled":false,"unavailable":"consumer info: timeout"}]}'
+printf '%s\n' '{"daemon":{"project":"ACME","boots":3,"startedAt":"'"$STANDIN_STARTED"'"},"consumers":[{"name":"legion-go-ACME-dispatch","waiting":0,"oldestAt":null,"oldestAgeSeconds":null,"lastHandledAt":null,"stalled":false},{"name":"legion-go-ACME-github","waiting":2,"oldestAt":"2026-01-01T00:00:01Z","oldestAgeSeconds":4,"lastHandledAt":"2026-01-01T00:00:03Z","stalled":false},{"name":"legion-go-ACME-wake","waiting":0,"oldestAt":null,"oldestAgeSeconds":null,"lastHandledAt":null,"stalled":false,"unavailable":"consumer info: timeout"}]}'
 STANDIN
 chmod +x "$scratch/legion"
 LEGION="$scratch/legion" bash "$here/consumer-lag-sample.sh" --until "$(date -u -d '+5 seconds' +%Y-%m-%dT%H:%M:%SZ)" --every 1 --out "$scratch/samples.jsonl"
 first=$(sed -n 1p "$scratch/samples.jsonl" | jq -c 'del(.at)')
-want='{"project":"ACME","startedAt":"'"$STANDIN_STARTED"'","boots":3,"consumers":[{"name":"legion-go-ACME-dispatch","waiting":0,"oldestAgeSeconds":null,"stalled":false,"unavailable":null},{"name":"legion-go-ACME-github","waiting":2,"oldestAgeSeconds":4,"stalled":false,"unavailable":null},{"name":"legion-go-ACME-wake","waiting":0,"oldestAgeSeconds":null,"stalled":false,"unavailable":"consumer info: timeout"}]}'
+want='{"project":"ACME","startedAt":"'"$STANDIN_STARTED"'","boots":3,"consumers":[{"name":"legion-go-ACME-dispatch","waiting":0,"oldestAgeSeconds":null,"lastHandledAt":null,"stalled":false,"unavailable":null},{"name":"legion-go-ACME-github","waiting":2,"oldestAgeSeconds":4,"lastHandledAt":"2026-01-01T00:00:03Z","stalled":false,"unavailable":null},{"name":"legion-go-ACME-wake","waiting":0,"oldestAgeSeconds":null,"lastHandledAt":null,"stalled":false,"unavailable":"consumer info: timeout"}]}'
 test "$first" = "$want" || { echo "FAIL sampler: first sample $first, want $want" >&2; exit 1; }
 second=$(sed -n 2p "$scratch/samples.jsonl" | jq -r '.error')
 case "$second" in *'connection refused'*) ;; *) echo "FAIL sampler: second sample's error is $second" >&2; exit 1 ;; esac

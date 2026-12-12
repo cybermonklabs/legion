@@ -3,11 +3,12 @@
 # until --until, every --every seconds (60 by default), it runs `legion state --json` with the
 # arguments after `--` (the daemon to read, as `legion state` takes it) and appends one JSON line to
 # --out: the sample's time `at`, the daemon's `project`, `startedAt` and `boots`, and for each
-# consumer its `name`, `waiting`, `oldestAgeSeconds`, `stalled` and `unavailable`, which the daemon
-# reads fresh from JetStream at each read. Only standard output is parsed. A read that fails appends
-# `{at, error}` with its standard error; a read that succeeds with a body that is no state appends
-# `{at, error}` naming why the body could not be read. scripts/e2e/consumer-lag-judge.sh does not
-# count either.
+# consumer its `name`, `waiting`, `oldestAgeSeconds`, `lastHandledAt` (when the daemon last
+# acknowledged a message of it, or terminated one after a give-up), `stalled` and `unavailable`,
+# which the daemon reads fresh from JetStream at each read. Only standard output is parsed. A read
+# that fails appends `{at, error}` with its standard error; a read that succeeds with a body that is
+# no state appends `{at, error}` naming why the body could not be read.
+# scripts/e2e/consumer-lag-judge.sh does not count either.
 #   consumer-lag-sample.sh --until E --out FILE [--every SECONDS] [-- legion state arguments...]
 # LEGION names the legion executable (`legion` by default).
 set -euo pipefail
@@ -37,7 +38,7 @@ while :; do
     failure=$(cat "$errors")
     [ -n "$failure" ] || failure=${body:-legion state failed and printed nothing}
   elif ! line=$(jq -c --arg at "$at" '{at: $at, project: .daemon.project, startedAt: .daemon.startedAt, boots: .daemon.boots,
-    consumers: [.consumers[] | {name, waiting, oldestAgeSeconds, stalled, unavailable}]}' <<<"$body" 2>"$errors") || [ -z "$line" ]; then
+    consumers: [.consumers[] | {name, waiting, oldestAgeSeconds, lastHandledAt, stalled, unavailable}]}' <<<"$body" 2>"$errors") || [ -z "$line" ]; then
     # The read succeeded but its body is no state: jq's own error says why, not the read's stderr.
     failure="the state could not be read: $(cat "$errors")"
   else

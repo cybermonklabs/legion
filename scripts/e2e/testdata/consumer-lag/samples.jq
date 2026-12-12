@@ -1,14 +1,19 @@
+# The time 20 s into minute $i of 2026-01-01 (UTC), where the daemon last handled a message of each
+# consumer, so every consumer's lastHandledAt advances in every hour.
+def handled($i): 1767225600 + $i * 60 + 20 | strftime("%Y-%m-%dT%H:%M:%SZ");
+
 # One sample of scripts/e2e/consumer-lag-sample.sh, 30 s into minute $i of 2026-01-01 (UTC): project
-# ACME's daemon booted at the day's start, its third boot, and its three consumers are caught up.
+# ACME's daemon booted at the day's start, its third boot, and its three consumers are caught up,
+# each having handled a message 10 s before.
 def sample($i): {
   at: (1767225600 + $i * 60 + 30 | strftime("%Y-%m-%dT%H:%M:%SZ")),
   project: "ACME",
   startedAt: "2026-01-01T00:00:00Z",
   boots: 3,
   consumers: [
-    {name: "legion-go-ACME-dispatch", waiting: 0, oldestAgeSeconds: null, stalled: false, unavailable: null},
-    {name: "legion-go-ACME-github", waiting: 0, oldestAgeSeconds: null, stalled: false, unavailable: null},
-    {name: "legion-go-ACME-wake", waiting: 0, oldestAgeSeconds: null, stalled: false, unavailable: null}
+    {name: "legion-go-ACME-dispatch", waiting: 0, oldestAgeSeconds: null, lastHandledAt: handled($i), stalled: false, unavailable: null},
+    {name: "legion-go-ACME-github", waiting: 0, oldestAgeSeconds: null, lastHandledAt: handled($i), stalled: false, unavailable: null},
+    {name: "legion-go-ACME-wake", waiting: 0, oldestAgeSeconds: null, lastHandledAt: handled($i), stalled: false, unavailable: null}
   ]
 };
 
