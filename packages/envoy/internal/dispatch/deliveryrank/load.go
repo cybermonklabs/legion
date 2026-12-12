@@ -132,11 +132,7 @@ func unread(code, reason string) Loaded {
 	return Loaded{Unread: &Unread{Code: code, Reason: reason}}
 }
 
-// readClosure follows unfinished dependents from the candidates. It counts a
-// key once, including a candidate reached by a dependency path.
-func readClosure(ctx context.Context, tx pgx.Tx, candidates []string, limit int) ([]string, *Unread, error) {
-	var closure []string
-	if err := tx.QueryRow(ctx, `
+const closureQuery = `
 		with recursive unfinished_links as not materialized (
 			select l.issue_key, l.target_key
 			from issue_links l
@@ -149,7 +145,13 @@ func readClosure(ctx context.Context, tx pgx.Tx, candidates []string, limit int)
 			select l.issue_key from closure c join unfinished_links l on l.target_key = c.key
 		)
 		select array(select key from closure limit $2)
-	`, candidates, limit+1).Scan(&closure); err != nil {
+`
+
+// readClosure follows unfinished dependents from the candidates. It counts a
+// key once, including a candidate reached by a dependency path.
+func readClosure(ctx context.Context, tx pgx.Tx, candidates []string, limit int) ([]string, *Unread, error) {
+	var closure []string
+	if err := tx.QueryRow(ctx, closureQuery, candidates, limit+1).Scan(&closure); err != nil {
 		return nil, nil, readFailure(ctx, "read the delivery rank dependency closure", err)
 	}
 	if len(closure) > limit {
