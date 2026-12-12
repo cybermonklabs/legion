@@ -40,16 +40,25 @@ type cachedRecord struct {
 	// read of GitHub can mend. A record without the webhook mark is never waiting: Dispatch's pass
 	// reads its head again on a wait of its own, so a read request would read it twice.
 	waiting bool
-	// stopped says the record's VerifyStopped is its own snapshot: the summary loop gave up the
-	// episode of that snapshot, and no observation has changed the record since (verifyStopped).
+	// stopped says the record's VerifyStopped is its own snapshot: the episode of that snapshot was
+	// given up (giveUp, Writer.RetireVerify), and no observation has changed the record since
+	// (verifyStopped).
 	stopped bool
+	// resettled says the record's snapshot matches its verified SettledHash (resettles), so a
+	// store with verify on settles it again without a verify request.
+	resettled bool
 	// snapshot is the record's State.Hash, as its bytes.
 	snapshot [sha256.Size]byte
 }
 
-// cachedOf is the row of st, the record at revision.
+// cachedOf is the row of st, the record at revision. It spells the snapshot in hex only for a
+// record that holds a snapshot to compare it with (VerifyStopped, SettledHash).
 func cachedOf(st State, revision uint64) cachedRecord {
 	snapshot := st.snapshot()
+	var hash string
+	if st.VerifyStopped != "" || st.SettledHash != "" {
+		hash = hex.EncodeToString(snapshot[:])
+	}
 	return cachedRecord{
 		CIHead:         st.head(),
 		Revision:       revision,
@@ -63,7 +72,8 @@ func cachedOf(st State, revision uint64) cachedRecord {
 		VerifyRetryAt:  st.VerifyRetryAt,
 		ready:          settlementReady(st),
 		waiting:        waitsOnAnEnd(st) && st.Webhook,
-		stopped:        st.VerifyStopped != "" && st.VerifyStopped == hex.EncodeToString(snapshot[:]),
+		stopped:        st.VerifyStopped != "" && st.VerifyStopped == hash,
+		resettled:      resettles(st.SettledHash, hash),
 		snapshot:       snapshot,
 	}
 }

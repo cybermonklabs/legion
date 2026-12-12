@@ -24,7 +24,7 @@ func TestATypedIDIsLeftOutOfAFailedCallEvenWhereALayerWrapsIt(t *testing.T) {
 	const base = "http://127.0.0.1:1"
 	const route = "/v1/operator/machines/(the machine id, not printed)/revoke"
 	failure := func() *unreachableError {
-		return &unreachableError{"the broker did not answer", cipheraddr.New(base), http.MethodPost, base + "/v1/operator/machines/" + typed + "/revoke", io.ErrUnexpectedEOF, ""}
+		return &unreachableError{What: "the broker did not answer", Base: cipheraddr.New(base), Method: http.MethodPost, URL: base + "/v1/operator/machines/" + typed + "/revoke", Cause: io.ErrUnexpectedEOF}
 	}
 	for _, row := range []struct {
 		name string

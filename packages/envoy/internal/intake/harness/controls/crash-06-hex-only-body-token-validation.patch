@@ -1,0 +1,24 @@
+diff --git a/packages/envoy/internal/intake/held/index.go b/packages/envoy/internal/intake/held/index.go
+index 1111111..2222222 100644
+--- a/packages/envoy/internal/intake/held/index.go
++++ b/packages/envoy/internal/intake/held/index.go
+@@ -58,12 +58,15 @@ func routeName(route uint8) delivery.Route {
+ func identify(key string) (identity, bool) {
+ 	route, token, ok := strings.Cut(key, ".")
+ 	id := identity{route: routeNumber(delivery.Route(route))}
+-	if !ok || !delivery.ValidToken(delivery.Route(route), token) {
++	// Negative control (ip-v-crash): restore hex-only token validation for held keys.
++	if !ok || id.route == 0 || len(token) != 32 {
+ 		return identity{}, false
+ 	}
+-	if strings.HasPrefix(token, "body") {
+-		id.body = true
+-		token = token[4:]
++	for i := range len(token) {
++		c := token[i]
++		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
++			return identity{}, false
++		}
+ 	}
+ 	for i := range len(token) / 2 {
+ 		id.token[i] = tokenNibble(token[2*i])<<4 | tokenNibble(token[2*i+1])

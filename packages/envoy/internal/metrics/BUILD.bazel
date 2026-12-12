@@ -2,16 +2,39 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "metrics",
-    srcs = ["metrics.go"],
+    srcs = [
+        "counter_snapshot.go",
+        "fixed.go",
+        "float.go",
+        "max.go",
+        "metrics.go",
+        "process_identity.go",
+        "serve.go",
+        "whole.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/metrics",
     visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/id",
+    ],
 )
 
 go_test(
     name = "metrics_test",
     srcs = [
+        "counter_snapshot_test.go",
+        "fixed_test.go",
+        "float_test.go",
+        "max_test.go",
         "metrics_test.go",
+        "process_identity_test.go",
         "stalled_scrape_test.go",
+        "whole_test.go",
     ],
     embed = [":metrics"],
+    deps = [
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/clock/clocktest",
+    ],
 )

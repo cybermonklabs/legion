@@ -53,6 +53,7 @@ const (
 	NATSWebhookListener NATSServiceKind = "webhook-listener"
 	// NATSIntakeReceiver stores webhook deliveries under its private receiver grant.
 	NATSIntakeReceiver    NATSServiceKind = "intake-receiver"
+	NATSIntakeProcessor   NATSServiceKind = "intake-processor"
 	NATSDaemon            NATSServiceKind = "daemon"
 	NATSMeasure           NATSServiceKind = "measure"
 	NATSJSRead            NATSServiceKind = "jsread"
@@ -142,7 +143,8 @@ const (
 // refuses, naming the entry: an entry of none of these forms or of an unknown kind, one ending in
 // "=" with no issuer name after it among them; a dispatch, listener, webhook-listener or
 // edge-listener entry with no machine id, and a daemon, measure, jsread, stepdown, ossv-find,
-// ossv-find-consumers, topology, operator or probe entry with one; an empty machine id, one holding a
+// ossv-find-consumers, topology, operator, probe, intake-receiver or intake-processor entry with one;
+// an empty machine id, one holding a
 // wildcard, a space or a control character (natsgrant.ServiceMachineID), and one the listener
 // refuses (bus.CheckListenerMachineID: one holding the escape character '%', or whose durable name
 // is too long), so the auth service takes every machine id a listener starts with, a dotted one
@@ -166,6 +168,7 @@ const (
 // one account of other kinds, naming both. An account may hold one stepdown entry beside one entry
 // of another kind, the user telling them apart. A deployment may list more than one jsread entry
 // and more than one stepdown entry, each its own account.
+// Intake's two kinds take * alone: their stores cannot be held to exchange projects.
 func ParseNATSServices(raw string, identities boot.Settings) ([]NATSService, error) {
 	var services []NATSService
 	type asked struct{ user, account string }
@@ -192,7 +195,7 @@ func ParseNATSServices(raw string, identities boot.Settings) ([]NATSService, err
 
 func parseNATSService(text string, identities boot.Settings) (NATSService, error) {
 	form := func() error {
-		return fmt.Errorf("%s must be <kind>/<machine id or ->/<* or ->=<account> entries, an edge-listener entry's projects <KEY>[,<KEY>…] in place of * or -, the kind one of dispatch, listener, webhook-listener, intake-receiver, edge-listener, daemon, measure, jsread, stepdown, ossv-find, ossv-find-consumers, topology, operator or probe and the account system:serviceaccount:<namespace>:<name> or google:<service account email>, got %q", NATSServicesVariable, text)
+		return fmt.Errorf("%s must be <kind>/<machine id or ->/<* or ->=<account> entries, an edge-listener entry's projects <KEY>[,<KEY>…] in place of * or -, the kind one of dispatch, listener, webhook-listener, intake-receiver, intake-processor, edge-listener, daemon, measure, jsread, stepdown, ossv-find, ossv-find-consumers, topology, operator or probe and the account system:serviceaccount:<namespace>:<name> or google:<service account email>, got %q", NATSServicesVariable, text)
 	}
 	withAccount, names, named := cutIssuerNames(text)
 	head, account, ok := strings.Cut(withAccount, "=")
@@ -217,7 +220,7 @@ func parseNATSService(text string, identities boot.Settings) (NATSService, error
 			return NATSService{}, fmt.Errorf("%s entry %q names a machine id that %w", NATSServicesVariable, text, err)
 		}
 		entry.MachineID = machineID
-	case NATSDaemon, NATSMeasure, NATSJSRead, NATSStepDown, NATSOSSVFind, NATSOSSVFindConsumers, NATSTopology, NATSOperator, NATSProbe, NATSIntakeReceiver:
+	case NATSDaemon, NATSMeasure, NATSJSRead, NATSStepDown, NATSOSSVFind, NATSOSSVFindConsumers, NATSTopology, NATSOperator, NATSProbe, NATSIntakeReceiver, NATSIntakeProcessor:
 		if machineID != noMachineID {
 			return NATSService{}, fmt.Errorf("%s entry %q names a machine id, which a %s's grant does not take; write -", NATSServicesVariable, text, entry.Kind)
 		}
@@ -235,8 +238,8 @@ func parseNATSService(text string, identities boot.Settings) (NATSService, error
 		entry.AllProjects = true
 	case scope == exchangeScope:
 		switch entry.Kind {
-		case NATSIntakeReceiver:
-			return NATSService{}, fmt.Errorf("%s entry %q scopes the receiver to exchange projects; its stores span all projects, so write *", NATSServicesVariable, text)
+		case NATSIntakeReceiver, NATSIntakeProcessor:
+			return NATSService{}, fmt.Errorf("%s entry %q holds the %s to its exchange projects, which its grant cannot be held to: its stores hold every project's deliveries, so write *", NATSServicesVariable, text, entry.Kind)
 		case NATSMeasure:
 			return NATSService{}, fmt.Errorf("%s entry %q holds the measurement job to its exchange projects, which its grant cannot be held to: it reads a KV bucket and no project's messages, so write *", NATSServicesVariable, text)
 		case NATSJSRead:

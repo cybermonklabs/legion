@@ -1,0 +1,181 @@
+package session
+
+import (
+	"errors"
+	"strconv"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+type lifecycleFailures struct {
+	natsgo.KeyValue
+	writes  atomic.Bool
+	deletes atomic.Bool
+}
+
+func (kv *lifecycleFailures) Update(key string, value []byte, last uint64) (uint64, error) {
+	if kv.writes.Load() {
+		return 0, natsgo.ErrTimeout
+	}
+	return kv.KeyValue.Update(key, value, last)
+}
+
+func (kv *lifecycleFailures) Delete(key string, opts ...natsgo.DeleteOpt) error {
+	if kv.deletes.Load() {
+		return natsgo.ErrTimeout
+	}
+	return kv.KeyValue.Delete(key, opts...)
+}
+
+// Native errors, lost compares and maintenance writes are not registration changes. Valid
+// server-written values are removed without counting an end, as invalid values are.
+func TestSessionLifecycleIgnoresNativeRefusalsAndNonregistrations(t *testing.T) {
+	t.Parallel()
+	t.Run("native errors and refused conditional deletes", func(t *testing.T) {
+		t.Parallel()
+		met := metrics.New()
+		faults := &lifecycleFailures{}
+		now := &clock{}
+		reg := lifecycleRegistry(t, setupNATS(t), met, WithSessionClock(now.Now), WithSessionLiveWindow(time.Minute), WithSessionGoneHorizon(2*time.Minute), WithSessionBucketWrap(func(kv natsgo.KeyValue) natsgo.KeyValue { faults.KeyValue = kv; return faults }))
+		const key = "ses_native_error"
+		faults.writes.Store(true)
+		if _, err := reg.PutWithin(testwait.Context(t), key, lifecycleEntry("one")); err == nil {
+			t.Fatal("the native failed write passed")
+		}
+		requireLifecycle(t, met, startsSample, 0, "a failed native registration write")
+		faults.writes.Store(false)
+		if err := reg.Put(key, lifecycleEntry("one")); err != nil {
+			t.Fatal(err)
+		}
+		ctx := testwait.Context(t)
+		faults.deletes.Store(true)
+		if err := reg.Delete(ctx, key); err == nil {
+			t.Fatal("the failed unconditional delete passed")
+		}
+		if _, err := reg.DeleteIf(ctx, key, DeleteConditions{ClientInstanceID: "one"}); err == nil {
+			t.Fatal("the failed conditional delete passed")
+		}
+		now.advance(3 * time.Minute)
+		candidates := reg.goneCandidates(now.Now())
+		if len(candidates) != 1 {
+			t.Fatalf("gone candidates = %v, want one", candidates)
+		}
+		if deleted, err := reg.deleteGone(ctx, candidates[0]); err == nil || deleted {
+			t.Fatalf("failed reap = %t, %v", deleted, err)
+		}
+		requireLifecycle(t, met, cleanStopSample, 0, "native delete errors")
+		requireLifecycle(t, met, reapedSample, 0, "a native reap error")
+		faults.deletes.Store(false)
+		if outcome, err := reg.DeleteIf(ctx, key, DeleteConditions{ClientInstanceID: "another"}); err != nil || outcome != EntryKeptForAnotherInstance {
+			t.Fatalf("refused stop = %s, %v", outcome, err)
+		}
+		if err := reg.Put(key, lifecycleEntry("one")); err != nil {
+			t.Fatal(err)
+		}
+		if deleted, err := reg.deleteGone(ctx, candidates[0]); err != nil || deleted {
+			t.Fatalf("reap losing to a registration = %t, %v", deleted, err)
+		}
+		requireLifecycle(t, met, reapedSample, 0, "a reap that lost its compare")
+		requireLifecycle(t, met, cleanStopSample, 0, "a conditional refusal")
+		if err := reg.Delete(ctx, key); err != nil {
+			t.Fatal(err)
+		}
+		requireLifecycle(t, met, startsSample, 1, "only the successful first registration")
+		requireLifecycle(t, met, cleanStopSample, 1, "only the successful actual removal")
+	})
+	t.Run("a losing absent-write attempt does not become a start on its renewal retry", func(t *testing.T) {
+		t.Parallel()
+		met := metrics.New()
+		reg := lifecycleRegistry(t, setupNATS(t), met)
+		const key = "ses_cas_retry"
+		raw := reg.watcher.KV().Legacy()
+		race := &raceOnFirstUpdate{KeyValue: raw}
+		race.before = func() {
+			putRaw(t, raw, key, SessionEntry{MachineID: "racing-machine", UpdatedAt: time.Now().UnixMilli()})
+		}
+		useKV(t, reg, race)
+		if err := reg.Put(key, lifecycleEntry("")); err != nil {
+			t.Fatal(err)
+		}
+		if race.updates < 2 {
+			t.Fatalf("the registration made %d native writes, want a lost write and a winning retry", race.updates)
+		}
+		requireLifecycle(t, met, startsSample, 0, "the winning attempt found a registration")
+		if err := reg.Put("ses_not_a_retry", lifecycleEntry("")); err != nil {
+			t.Fatal(err)
+		}
+		requireLifecycle(t, met, startsSample, 1, "a separate successful create")
+	})
+	t.Run("maintenance writeEntryAt callers add no start", func(t *testing.T) {
+		t.Parallel()
+		met := metrics.New()
+		reg := lifecycleRegistry(t, setupNATS(t), met)
+		ctx := testwait.Context(t)
+		const key = "ses_maintenance"
+		putRaw(t, reg.watcher.KV().Legacy(), key, SessionEntry{MachineID: "lifecycle-machine", UpdatedAt: time.Now().UnixMilli()})
+		if _, _, err := reg.PutClearingGap(ctx, key, "lifecycle-machine", true, []string{}); err != nil {
+			t.Fatal(err)
+		}
+		if err := reg.SetRepositoryGap(ctx, key, "gap"); err != nil {
+			t.Fatal(err)
+		}
+		if err := reg.ClearRepositoryGap(ctx, key, "gap"); err != nil {
+			t.Fatal(err)
+		}
+		if err := reg.RenewWithin(ctx, key, func(SessionEntry) bool { return true }); err != nil {
+			t.Fatal(err)
+		}
+		requireLifecycle(t, met, startsSample, 0, "claim refreshes and stored-entry maintenance")
+		if err := reg.Put("ses_real_registration", lifecycleEntry("")); err != nil {
+			t.Fatal(err)
+		}
+		requireLifecycle(t, met, startsSample, 1, "a separate registration")
+	})
+	t.Run("server-written and invalid values are not removed registrations", func(t *testing.T) {
+		t.Parallel()
+		met := metrics.New()
+		client := setupNATS(t)
+		reg := lifecycleRegistry(t, client, met)
+		raw := reg.watcher.KV().Legacy()
+		ctx := testwait.Context(t)
+		for _, conditional := range []bool{false, true} {
+			for _, validJSON := range []bool{false, true} {
+				key := "ses_unregistered_" + strconv.FormatBool(conditional) + "_" + strconv.FormatBool(validJSON)
+				if validJSON {
+					body := []byte(`{"session_id":"` + key + `","machine_id":"copied-machine","updated_at":` + strconv.FormatInt(time.Now().UnixMilli(), 10) + `,"projects":[]}`)
+					if _, err := DecodeEntry(key, body); err != nil {
+						t.Fatalf("the server-written control needs valid input: %v", err)
+					}
+					testnats.RepublishesKey(t, client.Conn, bus.SessionBucket, key, body)
+				} else if _, err := raw.Put(key, []byte(`{"invalid":`)); err != nil {
+					t.Fatal(err)
+				}
+				if conditional {
+					if outcome, err := reg.DeleteIf(ctx, key, DeleteConditions{NotRegisteredAfter: time.Now().Add(time.Minute).UnixMilli()}); err != nil || outcome != EntryDeleted {
+						t.Fatalf("delete %s: %s, %v", key, outcome, err)
+					}
+				} else if err := reg.Delete(ctx, key); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := raw.Get(key); !errors.Is(err, natsgo.ErrKeyNotFound) {
+					t.Fatalf("the native delete did not remove %s: %v", key, err)
+				}
+			}
+		}
+		requireLifecycle(t, met, cleanStopSample, 0, "deletes of server-written or invalid values")
+		if err := reg.Put("ses_real_removed", lifecycleEntry("")); err != nil {
+			t.Fatal(err)
+		}
+		if err := reg.Delete(ctx, "ses_real_removed"); err != nil {
+			t.Fatal(err)
+		}
+		requireLifecycle(t, met, cleanStopSample, 1, "a separate real registration's removal")
+	})
+}

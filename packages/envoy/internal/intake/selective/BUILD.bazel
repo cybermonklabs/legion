@@ -1,0 +1,24 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "selective",
+    srcs = [
+        "decode.go",
+        "numbers.go",
+        "scan.go",
+        "tables.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/intake/selective",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/internal/contracts"],
+)
+
+go_test(
+    name = "selective_test",
+    srcs = [
+        "numbers_test.go",
+        "scan_test.go",
+    ],
+    embed = [":selective"],
+    deps = ["//packages/envoy/internal/contracts"],
+)

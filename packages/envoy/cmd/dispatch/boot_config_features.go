@@ -18,10 +18,12 @@ import (
 	dispatchcipher "github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/pgdsn"
 )
 
@@ -46,6 +48,9 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 		return bootConfig{}, err
 	}
 	if boot.CancelApp, err = cancelApp(env, boot.MergeGroupCancels); err != nil {
+		return bootConfig{}, err
+	}
+	if boot.CILoops, boot.NATSMachineID, err = ciLoopsSettings(env); err != nil {
 		return bootConfig{}, err
 	}
 	if value, set := env.lookup("DISPATCH_CLOSE_PULL_REQUESTS"); set {
@@ -443,4 +448,37 @@ func parseTrustedProxyRanges(value string) ([]netip.Prefix, error) {
 		ranges[index] = prefix
 	}
 	return ranges, nil
+}
+
+// ciLoopsSettings reads DISPATCH_CI_LOOPS, which program runs the three CI loops
+// (processes.CILoopsDispatch where it is unset), and ENVOY_MACHINE_ID, the machine id Dispatch's
+// NATS user is granted under, which names the coverage asks' reply family
+// (bus.IntakeCoverageReplyPrefix). Under processes.CILoopsIntake the machine id is required, since
+// a replica that could name no reply subject would ask nothing and keep every repository with no
+// one the wiser; in either mode a set value is held to the listener's rule
+// (bus.CheckListenerMachineID), the rule the grant's machine id is read by. Another value of
+// DISPATCH_CI_LOOPS refuses the start.
+func ciLoopsSettings(env settingValues) (loops, machineID string, err error) {
+	switch value := strings.TrimSpace(env.get("DISPATCH_CI_LOOPS")); value {
+	case "", processes.CILoopsDispatch:
+		loops = processes.CILoopsDispatch
+	case processes.CILoopsIntake:
+		loops = processes.CILoopsIntake
+	default:
+		return "", "", fmt.Errorf("DISPATCH_CI_LOOPS=%q (expected %s, %s or unset)", value, processes.CILoopsDispatch, processes.CILoopsIntake)
+	}
+	machineID = strings.TrimSpace(env.get("ENVOY_MACHINE_ID"))
+	if machineID == "" {
+		if loops == processes.CILoopsIntake {
+			return "", "", errors.New("ENVOY_MACHINE_ID is required with DISPATCH_CI_LOOPS=intake: it names the machine id Dispatch's NATS user is granted under, whose reply subjects the coverage asks name")
+		}
+		return loops, "", nil
+	}
+	if !natsgrant.MachineIDToken(machineID) {
+		return "", "", fmt.Errorf("ENVOY_MACHINE_ID %q holds a wildcard, a space or a control character, which no subject token of the grant's reply family holds (natsgrant.MachineIDToken)", machineID)
+	}
+	if err := bus.CheckListenerMachineID(machineID); err != nil {
+		return "", "", fmt.Errorf("ENVOY_MACHINE_ID %q %w", machineID, err)
+	}
+	return loops, machineID, nil
 }

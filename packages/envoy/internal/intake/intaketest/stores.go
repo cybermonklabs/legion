@@ -23,7 +23,7 @@ import (
 // row reads as the declaration but for that one.
 type Option func(*stores.Store)
 
-// AckWait changes the route durables' acknowledgement wait.
+// AckWait changes every route and pending durable's acknowledgement wait.
 func AckWait(wait time.Duration) Option {
 	return func(store *stores.Store) {
 		for i := range store.Consumers {
@@ -38,6 +38,15 @@ func DuplicateWindow(window time.Duration) Option {
 	return func(store *stores.Store) {
 		if store.Stream != nil && store.Stream.Name == bus.IntakeDeliveriesStream {
 			store.Stream.Duplicates = window
+		}
+	}
+}
+
+// HeldLimit is the held bucket's byte limit, so a test can fill it.
+func HeldLimit(bytes int64) Option {
+	return func(store *stores.Store) {
+		if store.KeyValue != nil && store.KeyValue.Bucket == bus.IntakeHeldBucket {
+			store.KeyValue.MaxBytes = bytes
 		}
 	}
 }
@@ -64,6 +73,15 @@ func DeliveriesMessages(n int64) Option {
 func BodiesLimit(bytes int64) Option {
 	return func(store *stores.Store) {
 		if store.Object != nil && store.Object.Bucket == bus.IntakeBodiesBucket {
+			store.Object.MaxBytes = bytes
+		}
+	}
+}
+
+// PendingBodiesLimit is the pending body store's byte limit, so a test can fill it.
+func PendingBodiesLimit(bytes int64) Option {
+	return func(store *stores.Store) {
+		if store.Object != nil && store.Object.Bucket == bus.IntakeCIPendingBodiesBucket {
 			store.Object.MaxBytes = bytes
 		}
 	}

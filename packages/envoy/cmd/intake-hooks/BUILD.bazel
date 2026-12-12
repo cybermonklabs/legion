@@ -1,0 +1,26 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "intake-hooks_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/sjawhar/envoy/cmd/intake-hooks",
+    visibility = ["//visibility:private"],
+    deps = ["//packages/envoy/internal/intake/hooks"],
+)
+
+go_binary(
+    name = "intake-hooks",
+    embed = [":intake-hooks_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "intake-hooks_test",
+    srcs = ["main_test.go"],
+    data = glob(["testdata/**"]),
+    embed = [":intake-hooks_lib"],
+    deps = [
+        "//packages/envoy/cmd/intake-hooks/internal/hookstest",
+        "//packages/envoy/internal/intake/hooks",
+    ],
+)

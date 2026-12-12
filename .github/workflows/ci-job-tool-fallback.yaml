@@ -290,6 +290,10 @@ jobs:
           CI_TOOLS_URL_BASE: http://127.0.0.1:1
           CI_TOOLS_GITHUB_BASE: ${{ steps.origin.outputs.github }}
 
+      # promtool's primary is a GitHub release asset the fault refuses, so it is read from its copy.
+      - timeout-minutes: 11
+        uses: ./.github/actions/install-promtool
+
       # why: .github/ci-notes/ci-job-tool-fallback.md#why-the-faulted-helm-install-reads-the-copy
       - timeout-minutes: 11
         uses: ./.github/actions/install-helm
@@ -321,7 +325,7 @@ jobs:
       - name: Read the crane-primary case
         run: .github/scripts/ci-tools-proof.sh report crane-primary --outcome ${{ steps.crane-primary.outcome }} --row crane --expect-source github-release --expect-untried ghcr-mirror
 
-      # Case 2 of 20: crane's second source serves one byte changed, after the primary — the real
+      # Case 2 of 22: crane's second source serves one byte changed, after the primary — the real
       # host, which the fault holds — did not serve them at all.
       - name: Corrupt crane for its second-source case
         run: .github/scripts/ci-tools-proof.sh corrupt crane
@@ -336,7 +340,7 @@ jobs:
       - name: Read the crane-second-source case
         run: .github/scripts/ci-tools-proof.sh report crane-second-source --outcome ${{ steps.crane-second-source.outcome }} --row crane --expect-source ghcr-mirror
 
-      # Case 3 of 20: changie's primary serves one byte changed.
+      # Case 3 of 22: changie's primary serves one byte changed.
       - name: Corrupt changie for its primary case
         run: .github/scripts/ci-tools-proof.sh corrupt changie
 
@@ -351,7 +355,7 @@ jobs:
       - name: Read the changie-primary case
         run: .github/scripts/ci-tools-proof.sh report changie-primary --outcome ${{ steps.changie-primary.outcome }} --row changie --expect-source github-release --expect-untried ghcr-mirror
 
-      # Case 4 of 20: changie's second source serves one byte changed.
+      # Case 4 of 22: changie's second source serves one byte changed.
       - name: Corrupt changie for its second-source case
         run: .github/scripts/ci-tools-proof.sh corrupt changie
 
@@ -426,7 +430,7 @@ jobs:
       - name: Read the bun-second-source case
         run: .github/scripts/ci-tools-proof.sh report bun-second-source --outcome ${{ steps.bun-second-source.outcome }} --row bun-linux-x64 --expect-source npm
 
-      # Case 9 of 20: elan's primary serves one byte changed, and the copy must stay untried.
+      # Case 9 of 22: elan's primary serves one byte changed, and the copy must stay untried.
       - name: Take elan away for its primary case
         run: rm -rf "$RUNNER_TEMP/elan"
 
@@ -444,7 +448,7 @@ jobs:
       - name: Read the elan-primary case
         run: .github/scripts/ci-tools-proof.sh report elan-primary --outcome ${{ steps.elan-primary.outcome }} --row elan --expect-source github-release --expect-untried ghcr-mirror
 
-      # Case 10 of 20: elan's copy serves one byte changed, after the primary — the real host,
+      # Case 10 of 22: elan's copy serves one byte changed, after the primary — the real host,
       # which the fault holds — did not serve them at all.
       - name: Take elan away for its second-source case
         run: rm -rf "$RUNNER_TEMP/elan"
@@ -491,7 +495,7 @@ jobs:
       - name: Read the uv-second-source case
         run: .github/scripts/ci-tools-proof.sh report uv-second-source --outcome ${{ steps.uv-second-source.outcome }} --row uv --expect-source pypi
 
-      # Case 13 of 20: the docker provider plugin's release asset serves one byte changed, and
+      # Case 13 of 22: the docker provider plugin's release asset serves one byte changed, and
       # get.pulumi.com must stay untried.
       - name: Corrupt the docker provider plugin for its primary case
         run: .github/scripts/ci-tools-proof.sh corrupt pulumi-docker
@@ -566,7 +570,7 @@ jobs:
       - name: Read the helm-primary case
         run: .github/scripts/ci-tools-proof.sh report helm-primary --outcome ${{ steps.helm-primary.outcome }} --row helm --expect-source helm-releases --expect-untried ghcr-mirror
 
-      # Case 18 of 20: helm's copy serves one byte changed, after the primary — get.helm.sh,
+      # Case 18 of 22: helm's copy serves one byte changed, after the primary — get.helm.sh,
       # which the fault holds — did not serve them at all.
       - name: Corrupt helm for its second-source case
         run: .github/scripts/ci-tools-proof.sh corrupt helm
@@ -581,7 +585,7 @@ jobs:
       - name: Read the helm-second-source case
         run: .github/scripts/ci-tools-proof.sh report helm-second-source --outcome ${{ steps.helm-second-source.outcome }} --row helm --expect-source ghcr-mirror
 
-      # Case 19 of 20: gotestsum's primary serves one byte changed, and the copy must stay untried.
+      # Case 19 of 22: gotestsum's primary serves one byte changed, and the copy must stay untried.
       - name: Corrupt gotestsum for its primary case
         run: .github/scripts/ci-tools-proof.sh corrupt gotestsum
 
@@ -596,7 +600,7 @@ jobs:
       - name: Read the gotestsum-primary case
         run: .github/scripts/ci-tools-proof.sh report gotestsum-primary --outcome ${{ steps.gotestsum-primary.outcome }} --row gotestsum --expect-source github-release --expect-untried ghcr-mirror
 
-      # Case 20 of 20: gotestsum's copy serves one byte changed after the fault holds its primary.
+      # Case 20 of 22: gotestsum's copy serves one byte changed after the fault holds its primary.
       - name: Corrupt gotestsum for its second-source case
         run: .github/scripts/ci-tools-proof.sh corrupt gotestsum
 
@@ -609,6 +613,35 @@ jobs:
 
       - name: Read the gotestsum-second-source case
         run: .github/scripts/ci-tools-proof.sh report gotestsum-second-source --outcome ${{ steps.gotestsum-second-source.outcome }} --row gotestsum --expect-source ghcr-mirror
+
+      # Case 21 of 22: promtool's primary serves one byte changed, and the copy must stay untried.
+      - name: Corrupt promtool for its primary case
+        run: .github/scripts/ci-tools-proof.sh corrupt promtool
+
+      - id: promtool-primary
+        continue-on-error: true
+        timeout-minutes: 11
+        uses: ./.github/actions/install-promtool
+        env:
+          CI_TOOLS_GITHUB_BASE: ${{ steps.origin.outputs.github }}
+          CI_TOOLS_GHCR_BASE: ${{ steps.origin.outputs.ghcr }}
+
+      - name: Read the promtool-primary case
+        run: .github/scripts/ci-tools-proof.sh report promtool-primary --outcome ${{ steps.promtool-primary.outcome }} --row promtool --expect-source github-release --expect-untried ghcr-mirror
+
+      # Case 22 of 22: promtool's copy serves one byte changed after the fault holds its primary.
+      - name: Corrupt promtool for its second-source case
+        run: .github/scripts/ci-tools-proof.sh corrupt promtool
+
+      - id: promtool-second-source
+        continue-on-error: true
+        timeout-minutes: 11
+        uses: ./.github/actions/install-promtool
+        env:
+          CI_TOOLS_GHCR_BASE: ${{ steps.origin.outputs.ghcr }}
+
+      - name: Read the promtool-second-source case
+        run: .github/scripts/ci-tools-proof.sh report promtool-second-source --outcome ${{ steps.promtool-second-source.outcome }} --row promtool --expect-source ghcr-mirror
 
       # why: .github/ci-notes/ci-job-tool-fallback.md#what-this-runner-holds-after-the-twenty-refusals
       - name: Print what every tool answers now

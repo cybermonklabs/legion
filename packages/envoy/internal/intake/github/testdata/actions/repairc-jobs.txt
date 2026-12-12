@@ -1,0 +1,4 @@
+HTTP/1.1 200 OK
+Content-Type: application/json
+
+{"total_count":1,"jobs":[{"id":146916043486,"run_id":47899819869,"workflow_name":"Private names","head_branch":"legion/INFRA-7699","run_url":"https://api.github.com/repos/Acme/Widgets/actions/runs/47899819869","run_attempt":1,"node_id":"CR_kwDORFy7ds8AAAAiNODq3g","head_sha":"abcdef1234567890abcdef1234567890abcdef12","url":"https://api.github.com/repos/cybermonklabs/legion/actions/jobs/146916043486","html_url":"https://github.com/cybermonklabs/legion/runs/146916043486","status":"queued","conclusion":null,"created_at":"2026-12-07T19:38:06Z","started_at":"2026-12-07T19:38:06Z","completed_at":null,"name":"quality-report","steps":[],"check_run_url":"https://api.github.com/repos/cybermonklabs/legion/check-runs/146916043486","labels":[],"runner_id":null,"runner_name":null,"runner_group_id":null,"runner_group_name":null}]}

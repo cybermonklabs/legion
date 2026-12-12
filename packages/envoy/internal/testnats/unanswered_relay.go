@@ -1,16 +1,9 @@
 package testnats
 
 import (
-	"bufio"
-	"io"
-	"net"
-	"net/url"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/testport"
 )
 
 // UnansweredRelay is a TCP relay between a client and a real NATS server that counts the requests
@@ -28,15 +21,12 @@ import (
 // request dropped and then cut is the order of one whose bytes reached the socket and died with it,
 // which nats.go fails at no cut.
 type UnansweredRelay struct {
-	subject  string
-	url      string
-	listener net.Listener
-	mu       sync.Mutex
-	pass     int
-	drops    int
-	sends    int
-	// links holds both ends of every link the relay has joined, under mu, for Drop.
-	links []net.Conn
+	subject string
+	relay   *protocolRelay
+	mu      sync.Mutex
+	pass    int
+	drops   int
+	sends   int
 	// pings counts the PINGs the client sent and the relay passed on, pongs the PONGs the server
 	// answered and the relay handed the client, both under mu; pingsAtDrop is pings when the last
 	// drop was made. The server answers PINGs in order, so on a link where every PING passed on got
@@ -49,9 +39,6 @@ type UnansweredRelay struct {
 	// release, when not nil, holds the next send of the subject until it is closed (HoldNext),
 	// under mu.
 	release <-chan struct{}
-	// writes orders what the relay writes to the server: a held send is written from a goroutine
-	// of its own once released, beside the lines relayed after it.
-	writes sync.Mutex
 }
 
 // StartUnansweredRelayOn relays to the NATS server at target, a client URL such as URL returns, on
@@ -61,28 +48,13 @@ type UnansweredRelay struct {
 // armed.
 func StartUnansweredRelayOn(t testing.TB, target, subject string) *UnansweredRelay {
 	t.Helper()
-	server, err := url.Parse(target)
-	if err != nil || server.Host == "" {
-		t.Fatalf("read the NATS URL %q the relay relays to: %v", target, err)
-	}
-	listener, err := testport.ListenLoopback()
-	if err != nil {
-		t.Fatalf("listen for the relay: %v", err)
-	}
-	relayed := *server
-	relayed.Host = listener.Addr().String()
-	relay := &UnansweredRelay{
-		subject:  subject,
-		url:      relayed.String(),
-		listener: listener,
-	}
-	t.Cleanup(func() { _ = listener.Close() })
-	go relay.serve(server.Host)
+	relay := &UnansweredRelay{subject: subject}
+	relay.relay = startProtocolRelay(t, target, relay.intercept, relay.passed)
 	return relay
 }
 
 // URL is the relay's own URL, the one a client dials to go through it.
-func (r *UnansweredRelay) URL() string { return r.url }
+func (r *UnansweredRelay) URL() string { return r.relay.url }
 
 // Subject is the subject whose sends the relay counts and drops.
 func (r *UnansweredRelay) Subject() string { return r.subject }
@@ -147,17 +119,6 @@ func (r *UnansweredRelay) send(subject string) (dropped bool, release <-chan str
 	return false, release
 }
 
-// write relays line and payload, which may be empty, to server, under writes.
-func (r *UnansweredRelay) write(server net.Conn, line string, payload []byte) error {
-	r.writes.Lock()
-	defer r.writes.Unlock()
-	if _, err := io.WriteString(server, line); err != nil {
-		return err
-	}
-	_, err := server.Write(payload)
-	return err
-}
-
 // FlushedSinceDrop reports whether pongs has passed pingsAtDrop: whether the server has answered,
 // and the relay handed the client, the first PING the client sent after the request the relay
 // last dropped, on a link where every PING passed on got its PONG. A flush behind that request
@@ -174,130 +135,39 @@ func (r *UnansweredRelay) FlushedSinceDrop() bool {
 // connection, which nats.go reads as EOF, rather than its own ForceReconnect, which also fails
 // every request its response subscription is waiting on (a KV read among them) and so would hide
 // the request a cut leaves waiting.
-func (r *UnansweredRelay) Drop() {
+func (r *UnansweredRelay) Drop() { r.relay.drop() }
+
+// intercept leaves dropped publishes out and relays a held publish after its release.
+func (r *UnansweredRelay) intercept(link *protocolLink, toServer bool, frame protocolFrame) bool {
+	if !toServer || len(frame.payload) == 0 {
+		return true
+	}
+	dropped, release := r.send(frame.fields[1])
+	if dropped {
+		return false
+	}
+	if release != nil {
+		r.relay.work.Go(func() {
+			select {
+			case <-release:
+				_ = link.write(true, frame)
+			case <-link.done:
+			}
+		})
+		return false
+	}
+	return true
+}
+
+// passed counts complete PING and PONG frames, never those words inside a payload.
+func (r *UnansweredRelay) passed(toServer bool, frame protocolFrame) {
+	command := strings.TrimSpace(frame.line)
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	for _, link := range r.links {
-		_ = link.Close()
+	if toServer && strings.EqualFold(command, "PING") {
+		r.pings++
 	}
-	r.links = nil
-}
-
-// serve joins each connection the relay accepts to the server until the listener closes.
-func (r *UnansweredRelay) serve(target string) {
-	for {
-		client, err := r.listener.Accept()
-		if err != nil {
-			return
-		}
-		server, err := net.Dial("tcp", target)
-		if err != nil {
-			_ = client.Close()
-			continue
-		}
-		r.mu.Lock()
-		r.links = append(r.links, client, server)
-		r.mu.Unlock()
-		go r.filter(server, client)
-		go r.toClient(client, server)
-	}
-}
-
-// filter relays what the client sends to the server, a protocol message at a time, leaving out the
-// publishes the relay drops and writing a held one once it is released. A client sends only
-// CONNECT, SUB, UNSUB, PING, PONG and publishes, so every line that is not a publish is passed on
-// as it is, and a publish is passed on with the payload its header counts.
-func (r *UnansweredRelay) filter(server, client net.Conn) {
-	defer func() {
-		_ = client.Close()
-		_ = server.Close()
-	}()
-	reader := bufio.NewReader(client)
-	for {
-		line, err := reader.ReadString('\n')
-		if err != nil {
-			return
-		}
-		fields := strings.Fields(line)
-		// `PUB <subject> [reply] <bytes>` and `HPUB <subject> [reply] <header bytes> <bytes>` are
-		// each followed by that many bytes and a CRLF. A line with fewer than three fields is
-		// neither, whatever its first word says.
-		if len(fields) < 3 || (!strings.EqualFold(fields[0], "PUB") && !strings.EqualFold(fields[0], "HPUB")) {
-			if err := r.write(server, line, nil); err != nil {
-				return
-			}
-			if strings.EqualFold(strings.TrimSpace(line), "PING") {
-				r.mu.Lock()
-				r.pings++
-				r.mu.Unlock()
-			}
-			continue
-		}
-		size, err := strconv.Atoi(fields[len(fields)-1])
-		if err != nil {
-			return
-		}
-		payload := make([]byte, size+2)
-		if _, err := io.ReadFull(reader, payload); err != nil {
-			return
-		}
-		dropped, release := r.send(fields[1])
-		if dropped {
-			continue
-		}
-		if release != nil {
-			go func() {
-				<-release
-				_ = r.write(server, line, payload)
-			}()
-			continue
-		}
-		if err := r.write(server, line, payload); err != nil {
-			return
-		}
-	}
-}
-
-// toClient relays what the server sends to the client, a protocol message at a time, counting
-// each PONG once it is in the client's socket (FlushedSinceDrop). A message the server delivers,
-// `MSG <subject> <sid> [reply] <bytes>` or `HMSG <subject> <sid> [reply] <header bytes> <bytes>`,
-// is passed on with the payload its header counts, so no payload is read as a PONG; every other
-// line is passed on as it is.
-func (r *UnansweredRelay) toClient(client, server net.Conn) {
-	defer func() {
-		_ = client.Close()
-		_ = server.Close()
-	}()
-	reader := bufio.NewReader(server)
-	for {
-		line, err := reader.ReadString('\n')
-		if err != nil {
-			return
-		}
-		fields := strings.Fields(line)
-		var payload []byte
-		if len(fields) >= 4 && (strings.EqualFold(fields[0], "MSG") || strings.EqualFold(fields[0], "HMSG")) {
-			size, err := strconv.Atoi(fields[len(fields)-1])
-			if err != nil {
-				return
-			}
-			payload = make([]byte, size+2)
-			if _, err := io.ReadFull(reader, payload); err != nil {
-				return
-			}
-		}
-		if _, err := io.WriteString(client, line); err != nil {
-			return
-		}
-		if payload != nil {
-			if _, err := client.Write(payload); err != nil {
-				return
-			}
-		}
-		if strings.EqualFold(strings.TrimSpace(line), "PONG") {
-			r.mu.Lock()
-			r.pongs++
-			r.mu.Unlock()
-		}
+	if !toServer && strings.EqualFold(command, "PONG") {
+		r.pongs++
 	}
 }

@@ -24,6 +24,8 @@ go_library(
 go_test(
     name = "natsgrant_test",
     srcs = [
+        "census_grant_test.go",
+        "consumer_names_grant_test.go",
         "edge_selection_test.go",
         "expiry_notice_grant_live_test.go",
         "expiry_notice_live_test.go",
@@ -51,6 +53,7 @@ go_test(
         ":natsgrant",
         "//packages/envoy/consumernames",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/censusstate",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/intake/delivery",
         "//packages/envoy/internal/testnats",
@@ -63,36 +66,47 @@ go_test(
     ] + select({
         "@rules_go//go/platform:aix": [
             "//packages/envoy/internal/intake/bodies",
+            "//packages/envoy/internal/logtest",
         ],
         "@rules_go//go/platform:android": [
             "//packages/envoy/internal/intake/bodies",
+            "//packages/envoy/internal/logtest",
         ],
         "@rules_go//go/platform:darwin": [
             "//packages/envoy/internal/intake/bodies",
+            "//packages/envoy/internal/logtest",
         ],
         "@rules_go//go/platform:dragonfly": [
             "//packages/envoy/internal/intake/bodies",
+            "//packages/envoy/internal/logtest",
         ],
         "@rules_go//go/platform:freebsd": [
             "//packages/envoy/internal/intake/bodies",
+            "//packages/envoy/internal/logtest",
         ],
         "@rules_go//go/platform:illumos": [
             "//packages/envoy/internal/intake/bodies",
+            "//packages/envoy/internal/logtest",
         ],
         "@rules_go//go/platform:ios": [
             "//packages/envoy/internal/intake/bodies",
+            "//packages/envoy/internal/logtest",
         ],
         "@rules_go//go/platform:linux": [
             "//packages/envoy/internal/intake/bodies",
+            "//packages/envoy/internal/logtest",
         ],
         "@rules_go//go/platform:netbsd": [
             "//packages/envoy/internal/intake/bodies",
+            "//packages/envoy/internal/logtest",
         ],
         "@rules_go//go/platform:openbsd": [
             "//packages/envoy/internal/intake/bodies",
+            "//packages/envoy/internal/logtest",
         ],
         "@rules_go//go/platform:solaris": [
             "//packages/envoy/internal/intake/bodies",
+            "//packages/envoy/internal/logtest",
         ],
         "//conditions:default": [],
     }),

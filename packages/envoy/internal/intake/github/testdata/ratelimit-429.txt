@@ -1,0 +1,10 @@
+HTTP/1.1 429 Too Many Requests
+Content-Type: application/json; charset=utf-8
+Retry-After: 60
+X-Ratelimit-Limit: 15000
+X-Ratelimit-Remaining: 10793
+X-Ratelimit-Reset: 1796642593
+X-Ratelimit-Resource: core
+X-Ratelimit-Used: 4207
+
+{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again.","documentation_url":"https://docs.github.com/rest/using-the-rest-api/rate-limits-for-the-rest-api#about-secondary-rate-limits","status":"429"}

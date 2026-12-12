@@ -242,6 +242,13 @@ the fresh consumer naming mode and never makes the bucket itself
 the queue group every listener shares, `envoy-roles`, beside the machine's own, since each user
 runs a listener.
 
+The same sets that hold the session consumers' calls, and `DispatchPermissions` beside them, hold
+the read of a page of the stream's consumer names, `$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS`
+(`bus.StreamConsumerNamesSubject`), the one stream's alone, with which the start of a listener or
+of `envoy-dispatch` that moves the role lanes off a stream an older listener created with them
+lists the stream's consumers. A `machineId` or `sessionUser` user holds none of it, and an edge
+listener's grant takes it out.
+
 `ListenerPermissions`, `ListenerHostPermissions` and `WebhookListenerHostPermissions`, and no
 other set, also hold the reads of the task bucket `legion_tasks`: its stream's info, its direct
 and stored-message gets, its watch's consumer create and delete and their flow-control replies.
@@ -250,6 +257,14 @@ whose task relay read it, since the broker's NATS auth service answers every lis
 with the grant of the broker's own release. They hold no create, update or write of the bucket.
 The bucket is not one of the listener's buckets, so a `machineId`, `dispatchMachineId` or
 `sessionUser` user holds nothing of it. A `daemon: true` user holds nothing of it either.
+
+The same three sets, and no other, also hold the calls of the census bucket `envoy_census`
+(`natsgrant.Census`), which holds the stream census's committed record and the floor counting's
+checkpoint: the bucket's KV calls with its create and the keeper's raise, and
+`$JS.API.STREAM.PURGE.KV_envoy_census`, which the census store sends filtered to one deleted
+chunk's subject to remove its delete marker, since the bucket has no maximum age. A `machineId`,
+`dispatchMachineId`, `sessionUser`, `daemon: true` or measurement user, and an edge listener's
+grant, hold none of its writes and not its purge.
 
 `nkey` is the public key `envoy-infra seed generate` prints, and the seed stays in the secret
 store it wrote (see [NATS seeds](../README.md#nats-seeds)): a host's listener reads it from there
@@ -937,6 +952,17 @@ while `HostPermissions`, `DispatchPermissions`, `SessionPermissions` and `Daemon
 nothing of it; that changes the rendered users of every hub with a `listener` or a
 `listenerMachineId` user: upgrading such a hub to it replaces its VM once, with the outage below,
 and a hub with neither keeps its VM.
+The release that adds the census bucket `envoy_census` adds its calls and its purge to
+`ListenerPermissions`, and so to `ListenerHostPermissions` and `WebhookListenerHostPermissions`,
+while every other set gains nothing of it; it likewise changes the rendered users of every hub with
+a `listener` or a `listenerMachineId` user and replaces such a hub's VM once, and a hub with
+neither keeps its VM.
+The release that adds the read of the stream's consumer names,
+`$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS`, adds it to `ListenerPermissions`, and so to
+`ListenerHostPermissions` and `WebhookListenerHostPermissions`, and to `DispatchPermissions`,
+while `HostPermissions`, `SessionPermissions` and `DaemonPermissions` gain nothing; it changes the
+rendered users of every hub with a `listener`, `listenerMachineId` or `dispatchMachineId` user
+and replaces such a hub's VM once, and a hub with none of them keeps its VM.
 The cloud-config is the instance
 template's `user-data`, and a template cannot change. The group then replaces its VM at once
 (`PROACTIVE`, minimal action `REPLACE`), deleting it before it creates the next (`RECREATE`, no

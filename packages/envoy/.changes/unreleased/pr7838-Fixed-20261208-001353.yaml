@@ -1,0 +1,52 @@
+kind: Fixed
+body: |-
+  With `ENVOY_CI_VERIFY=on`, the current head of an open pull request no longer loses its place
+  in Dispatch's verify line to its own merge window run, to a stall or restart of the listener, or
+  to the heads of closed pull requests. Four things change.
+  The merge window creates a new `merge-window` check run only when a head's conclusion changes,
+  its posted run is not confirmed, or it has no posted run. A change of the title alone, as when a
+  holder joins or leaves a hold, patches the posted run, and each create logs
+  `dispatch: merge window: create a check run` with its reason.
+  The listener counts a check run as the merge window's own when its name is `merge-window` and
+  the App named in the new setting `ENVOY_MERGE_WINDOW_APP_ID` posted it. Such a run takes no
+  claim away from a head that waits on its verify answer and starts no new verify request.
+  On a settled head it re-arms the record. If the snapshot was verified, the listener settles again
+  without a verify request. A settlement published with verify off establishes no verified snapshot.
+  Every settlement still requires a ready record. The listener refuses overflowed records and
+  unfinished runs, including the window's. A run of that name from another App re-arms as before.
+  Only the listener may first mark a run. Unset, the listener marks no run.
+  Every writer preserves the stored mark for the same CheckRunID, including an absent mark.
+  A window run first found by Dispatch after a lost webhook is ordinary and can re-arm once.
+  An otherwise unchanged observation of that run from a later webhook preserves the absent mark
+  and does not re-arm the record merely to restore it. Changes to its timestamp, status, conclusion
+  or URL still re-arm the record as ordinary observations.
+  An earlier-release writer drops a mark. That run then remains ordinary, costing at most one
+  more verify round per run that loses its mark.
+  A verify claim that runs out keeps its request while its random ID survives.
+  The listener writes one verify request per claim ID and generation. Refresh and takeover
+  preserve that ID. A restarted listener adopts only a request naming that ID and generation.
+  A new incarnation gets a fresh ID even with the same generation, snapshot and clock.
+  Its earlier holder can neither publish nor change its claim.
+  The holder timestamp also fences out an earlier holder after takeover.
+  A legacy claim, or one whose ID was dropped, must first be reclaimed.
+  Reclaim moves Generation to fence an earlier generation-only holder.
+  A later pass claims the moved record with a fresh ID and request.
+  Strict ID checks refuse unidentified ownership.
+  With an older Dispatch that drops claim IDs, this listener settles no head with verify on.
+  Dispatch must deploy first. A separate PR from main must first teach every record writer to
+  preserve Check.AppID, Check.MergeWindow, SettlementClaim.ID and State.SettledHash and apply
+  their writer rules. After it merges, merge main forward into the listener PR.
+  The architect accepts that PR only after Dispatch's /healthz reports a commit containing the
+  record-writer PR's merge. Only then may the listener deploy.
+  A Dispatch rollback below that release requires a listener rollback first.
+  During a rolling listener update, a first-release replica holding a claim can wait up to
+  verifyClaimWindow (4 minutes) after a newer replica writes a marked run.
+  Dispatch's verify loop answers the requests of current heads of open pull requests before those
+  of heads whose pull request merged, closed or moved on, oldest first within each group; a head
+  with no pull request row, or one whose row cannot be read, counts as open. Every request still
+  gets its full GitHub read.
+  Before, each new `merge-window` run and each lapsed claim wrote a new verify request, and
+  Dispatch's answer to the earlier one counted for nothing.
+time: 2026-12-08T00:13:53Z
+custom:
+    Issue: pr7838

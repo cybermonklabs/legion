@@ -1,0 +1,14 @@
+diff --git a/packages/envoy/internal/intake/processor/reclaim.go b/packages/envoy/internal/intake/processor/reclaim.go
+index 1111111..2222222 100644
+--- a/packages/envoy/internal/intake/processor/reclaim.go
++++ b/packages/envoy/internal/intake/processor/reclaim.go
+@@ -23,7 +23,8 @@ import (
+ // neither a stored timestamp nor another process's listing starts that hour.
+ // The two stream-committed fences, not an absent read, authorize the delete.
+ func (p *Processor) Reclaim(ctx context.Context) (int, error) {
+-	return p.reclaim(ctx, p.bodies, p.firstListed, p.fenceObject)
++	// Negative control (ip-v-crash): omit orphan body reclaim.
++	return 0, nil
+ }
+ 
+ // ReclaimPending lists the pending body store and deletes a pending body that no pending copy

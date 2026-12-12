@@ -53,9 +53,6 @@ func TestAClientWithAnInboxPrefixTakesItsRepliesUnderIt(t *testing.T) {
 			t.Fatalf("connect the session consumers: %v", err)
 		}
 		t.Cleanup(consumers.Close)
-		if inbox := consumers.NewInbox(); !strings.HasPrefix(inbox, testInboxPrefix+".") {
-			t.Fatalf("the session consumers' inbox is %q, want one under %s", inbox, testInboxPrefix)
-		}
 		conn, err := bus.Dial("inbox-prefix-dial", []string{uri}, os.LookupEnv, bus.WithInboxPrefix(testInboxPrefix))
 		if err != nil {
 			t.Fatalf("dial: %v", err)

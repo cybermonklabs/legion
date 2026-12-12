@@ -1,0 +1,10 @@
+diff --git a/packages/envoy/loadtest/envoyload/profiles.go b/packages/envoy/loadtest/envoyload/profiles.go
+--- a/packages/envoy/loadtest/envoyload/profiles.go
++++ b/packages/envoy/loadtest/envoyload/profiles.go
+@@ -520,5 +520,5 @@
+ // registrationInterval keeps total registrations independent of population:
+ // each live session registers once per live_sessions / registrations_per_s seconds.
+ func registrationInterval(liveSessions, registrationsPerSec float64) time.Duration {
+-	return time.Duration(liveSessions / registrationsPerSec * float64(time.Second))
++	return time.Duration(2169 / registrationsPerSec * float64(time.Second))
+ }

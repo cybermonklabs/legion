@@ -34,6 +34,7 @@ EXCLUDED='
 docs/research/temporal-evaluation-2026-11/prototype/* a research prototype module whose tests no job runs
 docs/research/internet-of-cognition/evidence/*_test.go a research evidence file in no Go module, which no job runs
 scripts/nats-census/* a Go module with no test, which no job runs
+packages/envoy/alerts/check/*_test.go //packages/envoy/alerts:test_rules runs the four named expression checks in their isolated PromQL parser module
 packages/envoy/internal/dispatch/specgraph/testdata/citations/repo/* the module that the specgraph tests read as testdata, whose files no job runs as tests
 packages/envoy-client/test/fixtures/*_test.go Go sources that the envoy-client ci-report tests read as their fixtures, in no Go module
 .github/scripts/check-fragment-contracts.test.sh no job runs it today: a harness of check-fragment-contracts.sh that a developer runs by hand
@@ -43,6 +44,11 @@ packages/envoy/scripts/dev-airlock-lease.test.sh no job runs it today: a live le
 scripts/daemon-contract-convert.test.sh no job runs it today: a one-off proof of a branch conversion from a worktree of origin/main
 packages/envoy/internal/dispatch/legion/legionbench/*_farm_test.go no job runs it today: the tests of the benchmark farm behind //go:build farm, which r7.sh and r8.sh build with go test -c -tags farm by hand
 packages/envoy/internal/bus/kv_stored_keys_capture_test.go no job runs it today: the program behind //go:build capture that writes testdata/stream-info-*.json of the bus tests from a three-member NATS cluster, which a developer runs by hand with go test -tags capture
+packages/envoy/internal/intake/held/*_proof_test.go no job runs it today: the tests behind //go:build intake_memory_proof, which reach the tagged proof bridge and fill a 2,500 MiB held bucket or measure refresh throughput on a three-server cluster, run by hand in a Job of the builds namespace with go test -tags intake_memory_proof
+packages/envoy/internal/intake/processor/memory_proof_test.go no job runs it today: the processor memory proof behind //go:build intake_memory_proof, which fills two 2,500 MiB held buckets, run by hand in a Job of the builds namespace with go test -tags intake_memory_proof
+packages/envoy/internal/intake/processor/memory_proof_mapping_test.go no job runs it today: the mapping helpers of the processor memory proof behind //go:build intake_memory_proof, which hold no test of their own
+packages/envoy/internal/intake/harness/*_test.go no job runs it today: the native intake proofs behind //go:build intake_harness && unix, which start the real receiver, processor, Dispatch and a three-server NATS cluster, run by the native harness runner in a Job of the builds namespace with go test -tags intake_harness
+packages/daemon/internal/daemon/intake_native_reader_test.go no job runs it today: the daemon side of the native readers proof behind //go:build intake_harness && unix, which the native readers proof stage compiles and runs in a Job of the builds namespace with go test -tags intake_harness
 packages/daemon/docker/omp-plugins/codegraph-text.test.ts the worker image build runs it, in the codegraph-text-check stage of worker.Dockerfile, against the installed @bopstack/pi-codegraph and the CodeGraph CLI of the image, which no Bun target holds: //packages/daemon:worker_image builds that image, and the file is in its data through //packages/daemon:context_tree
 .github/scripts/ci-bazel-jobs.test.sh a step of the lint job runs it: the inventory harness, which asks Bazel about the tree it runs in, so it runs beside Bazel, never inside a Bazel test
 '

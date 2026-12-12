@@ -464,22 +464,33 @@ func TestASettlementPublishedLogsOneLine(t *testing.T) {
 		waitCacheChecks(t, r.store, h.owner, h.repo, h.number, h.sha, 1)
 		fake.Advance(2 * heldDebounce)
 		runSummaryTick(r.store, r.pub, heldDebounce, r.logger)
-		if failed := warnings(r.logs, "checks publish failed"); len(failed) != 1 {
+		failed := warnings(r.logs, "checks publish failed")
+		if len(failed) != 1 {
 			t.Fatalf("%d publish-failed lines, want one: the publication never failed\n%s", len(failed), r.logs.String())
+		}
+		if failed[0]["claim"] != "kept" {
+			t.Fatalf("the publish-failed line has claim %#v, want \"kept\": %v", failed[0]["claim"], failed[0])
 		}
 		if lines := warnings(r.logs, publishedLine); len(lines) != 0 {
 			t.Fatalf("a failed publication logged %d published lines, want none:\n%s", len(lines), r.logs.String())
 		}
 
 		r.pub.setErr(nil)
-		// The failed publication released its claim before the tick that made it returned
-		// (ReleaseClaim): once the cache holds the record so, the next tick past the debounce
-		// retries it.
-		cachedAsStored(t, r.store, h)
+		// The failed publication kept its claim (publish). Once the cache holds the record so, a
+		// tick within the claim's window, twice the debounce, publishes nothing, and the first tick
+		// past it takes the claim over and publishes the settlement again.
+		if kept := cachedAsStored(t, r.store, h); !kept.Claim.ownBasis() {
+			t.Fatalf("the failed publication left record %+v, want its claim of this build's basis kept", kept)
+		}
 		fake.Advance(2 * heldDebounce)
 		runSummaryTick(r.store, r.pub, heldDebounce, r.logger)
+		if got := r.pub.count(); got != 0 {
+			t.Fatalf("a tick within the kept claim's window published %d settlements, want none", got)
+		}
+		fake.Advance(time.Millisecond)
+		runSummaryTick(r.store, r.pub, heldDebounce, r.logger)
 		if got := r.pub.count(); got != 1 {
-			t.Fatalf("the failed settlement was published %d times on the tick after the cache held its released claim, want once on retry", got)
+			t.Fatalf("the failed settlement was published %d times on the tick after its kept claim's window ran out, want once on retry", got)
 		}
 		lines := warnings(r.logs, publishedLine)
 		if len(lines) != 1 {

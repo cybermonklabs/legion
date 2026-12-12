@@ -59,6 +59,7 @@ go_test(
         "checks_skipped_test.go",
         "checks_statuses_test.go",
         "commit_outcome_test.go",
+        "consume_names_test.go",
         "consumer_lag_test.go",
         "cutcontext_test.go",
         "decode_merged_test.go",
@@ -101,6 +102,7 @@ go_test(
         "position_test.go",
         "previous_consumers_test.go",
         "priority_decode_test.go",
+        "processor_settlement_test.go",
         "rank_readback_test.go",
         "rank_test.go",
         "reads_test.go",
@@ -129,6 +131,7 @@ go_test(
         "//packages/daemon/internal/dispatch:files_testdata_resolved_any",  # keep
         "//packages/daemon/internal/dispatch:testdata/reviews/prekind-artifact.json",  # keep
         "//packages/envoy:dispatch_listener_go_srcs",  # keep
+        "//packages/envoy/internal/intake/processor:files_testdata_settlement",  # keep
     ],
     embed = [":intake"],
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
@@ -166,6 +169,7 @@ go_test(
         "//packages/envoy/lockwaittest",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natsversion",
+        "//packages/envoy/servicedurables",
         "//packages/envoy/testnatscallout",
         "//packages/envoy/testparallel",
         "@com_github_jackc_pgx_v5//:pgx",

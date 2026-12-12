@@ -232,6 +232,71 @@ names a broker binary the script starts in place of the one it builds.
 `packages/envoy/scripts/github-profile-check.sh` sets the address and permissions and checks the
 installation-token profiles, dotted access words and App token on a stack of its own.
 
+### Intake's local GitHub
+
+Set `DEV_BROKER_INTAKE=1` on the memory stack to register `envoy-intake-processor` at
+`system:serviceaccount:envoy:envoy-intake-processor`. The issuer writes two tokens for that
+account's one pod, and rewrites each before it lapses. The banner exports both files, the pod's
+UID and the service name, and prints none of them for a stack without intake:
+
+- `$DEV_BROKER_INTAKE_POD_TOKEN_FILE` holds the token for the broker's pod audience. The processor
+  reads it as `AGENT_SECRETS_POD_TOKEN_FILE` and enrolls itself with it.
+- `$DEV_BROKER_INTAKE_EXCHANGE_TOKEN_FILE` holds the token for the exchange's audience. The
+  processor reads it as `AGENT_SECRETS_MACHINE_TOKEN_FILE`, with
+  `AGENT_SECRETS_MACHINE_IDENTITY=kubernetes`, and trades it.
+
+The broker takes each token at its own audience alone. `BROKER_EXCHANGE_ACCOUNTS` lists the
+account as `system:serviceaccount:envoy:envoy-intake-processor===envoy-intake-processor`, an
+entry that names no person and no project and fixes the session. The token the exchange mints
+names the account as its service and `envoy-intake-processor` as its session. The pod needs no
+session registration, and the script makes none. The pod's two profiles use the same App:
+
+- `DEV_BROKER_INTAKE_READ_PROFILE` defaults to `INTAKE_GITHUB_READ`, an installation read token.
+- `DEV_BROKER_INTAKE_APP_PROFILE` defaults to `INTAKE_GITHUB_DELIVERIES`, the App's own JWT.
+
+`DEV_BROKER_GITHUB_APP_ID` selects the stand's App id (default `123456`), and
+`DEV_BROKER_GITHUB_APP_SLUG` its slug (unspecified by default).
+The intake installation defaults to owner `cybermonklabs`, id `10`; set
+`DEV_BROKER_INTAKE_GITHUB_OWNER` and `DEV_BROKER_INTAKE_GITHUB_INSTALLATION` to change it.
+The other demo installations belong to this same App, not a second App.
+
+With intake, the proxied profiles' host is `api.github.com`, the host the processor calls, in
+place of `api.github.test`. The broker is always told that the stand is that host, so no call
+through the proxy reaches GitHub. With `DEV_BROKER_PROXIED_GITHUB_IP`, the stand serves the host
+on that address's port 443, as above. Without it, the stand keeps its own loopback port, and
+`BROKER_AIRLOCK_TEST_RESOLVE` names that port for the proxy to dial in place of 443.
+
+The stand answers from fixtures the script writes. The CI-head answers are captures: GitHub's own
+answers for an open, a merged and a two-page head of `cybermonklabs/legion`, served unchanged.
+Their routes are under `DEV_BROKER_INTAKE_GITHUB_OWNER`'s `legion`, while their bodies still name
+`cybermonklabs/legion`. The delivery list is no capture. It holds one failed delivery that the
+script builds from a page taken from GitHub's REST reference: that page's original delivery, with
+this installation's id, a `503` failure and the time the stack starts, which is within the
+sweep's three-day window. The redelivery's `202` is built from the reference page too.
+The files under `packages/envoy/internal/intake/github/testdata` and
+`packages/envoy/internal/intake/sweep/testdata` stay unchanged, each beside a note of its source.
+The App delivery profile sets `github.value: app` and `github.operations: webhook-deliveries`.
+Its kind permits `POST` under `/app/hook/deliveries/` as well as its existing reads.
+The proxy admits only `GET /app/hook/deliveries` with `per_page`, `cursor` and `status` query keys, and bodyless `POST /app/hook/deliveries/<decimal-id>/attempts` with no query.
+The same App's list read, admin page and redelivery must reach the stand through the broker.
+As a refusal control, remove `operations` from the intake App profile in `$DEV_BROKER_DIR/profiles.json` and restart the broker (Cipher reads the profiles file once at startup and logs `profiles applied` with the new `file_digest`).
+Any already-held App grant ends with `407`, and a newly requested grant gets `403 APP_TOKEN_REFUSED` before any upstream POST under the default App-token rule.
+The ordinary demo's `github.demo.app` profile keeps that default rule.
+
+Read `$DEV_BROKER_GITHUB_CALLS_URL` for methods, paths, statuses, verified App JWT issuers and
+installation identities. That route contains no credentials. The older raw recording routes
+are for existing wire-level checks; do not put their answers in proof artifacts.
+
+To use other captures, set `DEV_BROKER_GITHUB_FIXTURES_DIR`. Its `routes.json` is an ordered
+array of `method`, `path`, optional `query`, and `file` entries. Files can be JSON response bodies
+or complete HTTP responses from `gh api -i`; relative paths resolve under that directory.
+Query parameters in a row must match, but a request may carry additional ones. Put a cursor-
+or page-specific row before its default page. A row may override `status` and `headers`.
+Pagination links that name `https://api.github.com` are rebased to the stand, keeping calls local.
+Every captured route still checks this App's JWT under `/app`, or a token the stand minted for
+an installation on other routes. The stand refuses placeholders sent around the proxy.
+
+
 ## Run a helper and log it in
 
 Start the helper in the background, with its log in the workdir, and log it in. It runs from this

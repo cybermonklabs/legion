@@ -38,7 +38,7 @@ func dispatchListenerEnv(s dispatchSettings, natsCredential corev1.EnvVarArgs, l
 		return nil, core.InputErrorf("natsUrl", "natsUrl names a local NATS server; with natsInCluster the pods dial it directly, so the URL must name the hub's in-cluster Service")
 	}
 	env, err := (core.ListenerConfig{
-		MachineID:               s.hostname,
+		MachineID:               dispatchMachineID(s),
 		Port:                    core.DefaultListenerPort,
 		ListenHost:              "0.0.0.0",
 		SOCKS5Proxy:             s.socks5Proxy(),
@@ -59,6 +59,16 @@ func dispatchListenerEnv(s dispatchSettings, natsCredential corev1.EnvVarArgs, l
 	values = append(values, natsCredential)
 	values = append(values, secretEnv("ENVOY_API_TOKEN", listenerSecret, "ENVOY_API_TOKEN"))
 	return values, nil
+}
+
+// dispatchMachineID is the machine id of the deployment's Envoy pair, the component's hostname:
+// the listener's ENVOY_MACHINE_ID, which names its durable and queue group, and envoy-dispatch's,
+// the id Dispatch's NATS user is granted under (natsgrant.Dispatch: the listener's beside it),
+// which names the reply subjects of the coverage asks a replica under DISPATCH_CI_LOOPS=intake
+// sends the intake processor (bus.IntakeCoverageReplyPrefix). Both containers take it from here,
+// so the two copies cannot differ.
+func dispatchMachineID(s dispatchSettings) string {
+	return s.hostname
 }
 
 // dispatchServiceAccountSubject is the subject of the app's projected service-account tokens,

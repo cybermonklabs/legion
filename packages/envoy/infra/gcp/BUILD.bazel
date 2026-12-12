@@ -18,6 +18,7 @@ go_library(
         "dispatch_kube.go",
         "dispatch_listener.go",
         "dispatch_merge_window.go",
+        "intake.go",
         "nats_credential.go",
         "natshub.go",
         "networkpolicy.go",
@@ -110,6 +111,7 @@ go_test(
         "dispatch_existing_database_test.go",
         "dispatch_frontdoor_test.go",
         "dispatch_legion_status_scope_test.go",
+        "dispatch_machine_id_test.go",
         "dispatch_merge_group_cancel_test.go",
         "dispatch_merge_window_test.go",
         "dispatch_network_test.go",
@@ -131,6 +133,8 @@ go_test(
         "dispatch_trusted_proxy_ranges_test.go",
         "export_test.go",
         "fetch_key_test.go",
+        "intake_grace_test.go",
+        "intake_test.go",
         "listener_grace_test.go",
         "listener_seed_env_test.go",
         "natshub_callout_test.go",
@@ -150,6 +154,9 @@ go_test(
     data = glob(["testdata/**"]) + [
         "//packages/envoy:listener_go_srcs",  # keep
         "//packages/envoy/cmd/dispatch:testdata/signin-domain-vectors.json",  # keep
+        # TestTheIntakeDeploymentsGracePeriodsAreTheirDrainLimitsPlusFive parses each program's DrainLimit.
+        "//packages/envoy/internal/intake/processor:go_files",  # keep
+        "//packages/envoy/internal/intake/receiver:go_files",  # keep
     ],
     embed = [":gcp"],
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
@@ -174,11 +181,13 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testexec",
         "//packages/envoy/testparallel",
+        "@com_github_blang_semver//:semver",
         "@com_github_nats_io_jwt_v2//:jwt",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nkeys//:nkeys",
         "@com_github_pulumi_pulumi_gcp_sdk_v10//go/gcp",
         "@com_github_pulumi_pulumi_go_provider//:pulumi-go-provider",
+        "@com_github_pulumi_pulumi_go_provider//integration",
         "@com_github_pulumi_pulumi_go_provider//integration/fake",
         "@com_github_pulumi_pulumi_kubernetes_sdk_v4//go/kubernetes/core/v1:core",
         "@com_github_pulumi_pulumi_random_sdk_v4//go/random",

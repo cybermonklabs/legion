@@ -8,6 +8,7 @@
 package bus
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -36,10 +37,69 @@ var ErrKeyListBehind = errors.New("the bucket's key list came from a copy of its
 // jetstream_api.go:503-507): the page's place in the whole list, the stream's state with that page
 // of its subjects, and the cluster the answering copy names, with its leader.
 type subjectsPage struct {
-	Error   *jetstream.APIError    `json:"error,omitempty"`
-	Total   int                    `json:"total"`
-	State   *jetstream.StreamState `json:"state,omitempty"`
-	Cluster *jetstream.ClusterInfo `json:"cluster,omitempty"`
+	Error    *jetstream.APIError    `json:"error,omitempty"`
+	Total    int                    `json:"total"`
+	State    *jetstream.StreamState `json:"state,omitempty"`
+	Cluster  *jetstream.ClusterInfo `json:"cluster,omitempty"`
+	subjects subjectNames
+}
+
+// subjectNames streams only the names of one Subjects object. Keeping both its
+// map and a sorting slice is unnecessary, and a Go map's hash-directory growth
+// is not a count-only layout bound. Counts are still decoded/refused exactly as
+// uint64 values. Sorting/compaction preserves the old map's distinct-key result.
+type subjectNames []string
+
+func (names *subjectNames) UnmarshalJSON(data []byte) error {
+	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+		*names = nil
+		return nil
+	}
+	if *names == nil {
+		*names = make(subjectNames, 0)
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	token, err := decoder.Token()
+	if err != nil {
+		return err
+	}
+	if token != json.Delim('{') {
+		return errors.New("the stream's subjects are not an object")
+	}
+	for decoder.More() {
+		token, err := decoder.Token()
+		if err != nil {
+			return err
+		}
+		name, ok := token.(string)
+		if !ok {
+			return errors.New("the stream's subject name is not a string")
+		}
+		var count uint64
+		if err := decoder.Decode(&count); err != nil {
+			return err
+		}
+		if len(*names) == cap(*names) {
+			next := make(subjectNames, len(*names), max(4, 2*cap(*names)))
+			copy(next, *names)
+			*names = next
+		}
+		*names = append(*names, name)
+	}
+	if _, err := decoder.Token(); err != nil {
+		return err
+	}
+	slices.Sort(*names)
+	*names = slices.Compact(*names)
+	return nil
+}
+
+func (page subjectsPage) sortedSubjects() []string {
+	if len(page.State.Subjects) != 0 {
+		// In-package mutation tests can construct a page directly.
+		return slices.Sorted(maps.Keys(page.State.Subjects))
+	}
+	return page.subjects
 }
 
 // HeldEntries reads every key under the KV key pattern keys that holds a value, with that value
@@ -264,13 +324,40 @@ func (kv KeyValue) StoredKeys(ctx context.Context, keys string, through uint64) 
 		ctx, cancel = clock.WithShownTimeout(kv.owner.ownClock(), ctx, kv.owner.ownBucketReadTimeout())
 		defer cancel()
 	}
-	listed, err := storedKeys(subjectsPrefix(kv.Bucket()), through, func(offset int) (subjectsPage, error) {
-		return kv.subjectsPageAt(ctx, keys, offset)
+	var listed []string
+	err := kv.VisitStoredKeys(ctx, keys, through, func(key string) error {
+		listed = append(listed, key)
+		return nil
 	})
 	if err != nil {
-		return nil, fmt.Errorf("list the keys %s of KV bucket %s from its stream: %w", keys, kv.Bucket(), err)
+		return nil, err
 	}
 	return listed, nil
+}
+
+type storedKeysWalk func(context.Context, string, uint64, func(int) (subjectsPage, error), func(string) error) error
+
+// VisitStoredKeys visits the same sorted, distinct keys as StoredKeys, retaining
+// only the current page and the last delivered subject. The callback runs before
+// another page is read. Its error, or cancellation even after a successful
+// callback, stops the walk before any further callback or store read.
+//
+// A deadline supplied by the caller bounds the entire walk. Without one each
+// page has the client's bucket-read deadline; a large population need not fit
+// in one request interval. The callback must bound any reads of its own.
+func (kv KeyValue) VisitStoredKeys(ctx context.Context, keys string, through uint64, visit func(string) error) error {
+	err := observeStoredKeysPage(keys, visitStoredKeys)(ctx, subjectsPrefix(kv.Bucket()), through, func(offset int) (subjectsPage, error) {
+		if _, bounded := ctx.Deadline(); bounded {
+			return kv.subjectsPageAt(ctx, keys, offset)
+		}
+		pageCtx, cancel := clock.WithShownTimeout(kv.owner.ownClock(), ctx, kv.owner.ownBucketReadTimeout())
+		defer cancel()
+		return kv.subjectsPageAt(pageCtx, keys, offset)
+	}, visit)
+	if err != nil {
+		return fmt.Errorf("list the keys %s of KV bucket %s from its stream: %w", keys, kv.Bucket(), err)
+	}
+	return nil
 }
 
 // subjectsPrefix is the prefix of every subject the stream of the bucket named bucket stores a
@@ -297,14 +384,25 @@ func subjectsRequest(bucket, keys string, offset int) (string, []byte, error) {
 // request under the connection's grant ends it as soon as it arrives, an error wrapping
 // ErrPublishDenied (refusedOn), rather than after ctx's own wait with a bare "context deadline
 // exceeded": a read makes one list, so this costs what a watch's create costs, not what every key
-// read would.
-func (kv KeyValue) subjectsPageAt(ctx context.Context, keys string, offset int) (subjectsPage, error) {
+// read would. The page is a raw request of the caller kv, counted at its send and answer in the
+// bank of the client that owns the handle's connection (KeyValue.owner), and what it returns one
+// operation of that caller.
+func (kv KeyValue) subjectsPageAt(ctx context.Context, keys string, offset int) (page subjectsPage, err error) {
+	bank := kv.owner.apiBank()
+	defer func() { bank.operationReturned(CallerKV, OperationAPI, err) }()
 	subject, request, err := subjectsRequest(kv.Bucket(), keys, offset)
 	if err != nil {
 		return subjectsPage{}, err
 	}
 	answer, err := refusedOn(kv, []string{subject}, func() (*nats.Msg, error) {
-		return kv.streams.Conn().RequestWithContext(ctx, subject, request)
+		attempt := bank.RawAttempt(CallerKV, subject)
+		answer, err := kv.streams.Conn().RequestWithContext(ctx, subject, request)
+		if err != nil {
+			attempt.Refused(err)
+			return nil, err
+		}
+		attempt.Answered(answer.Data, answer.Header)
+		return answer, nil
 	})
 	if err != nil {
 		return subjectsPage{}, Reconnecting(err)
@@ -316,9 +414,20 @@ func (kv KeyValue) subjectsPageAt(ctx context.Context, keys string, offset int) 
 // StoredKeys' list: the server's error answer is that error, nats.ErrStreamNotFound for a stream
 // that is gone, and an answer with no state is refused.
 func decodeSubjectsPage(data []byte) (subjectsPage, error) {
-	var page subjectsPage
-	if err := json.Unmarshal(data, &page); err != nil {
+	var answer struct {
+		subjectsPage
+		State *struct {
+			jetstream.StreamState
+			Subjects subjectNames `json:"subjects"`
+		} `json:"state"`
+	}
+	if err := json.Unmarshal(data, &answer); err != nil {
 		return subjectsPage{}, fmt.Errorf("decode the stream's answer: %w", err)
+	}
+	page := answer.subjectsPage
+	if answer.State != nil {
+		page.State = &answer.State.StreamState
+		page.subjects = answer.State.Subjects
 	}
 	if page.Error != nil {
 		if page.Error.ErrorCode == jetstream.JSErrCodeStreamNotFound {
@@ -336,44 +445,68 @@ func decodeSubjectsPage(data []byte) (subjectsPage, error) {
 // StoredKeys documents.
 func storedKeys(prefix string, through uint64, read func(offset int) (subjectsPage, error)) ([]string, error) {
 	var keys []string
-	listed := map[string]struct{}{}
-	// last is the greatest subject taken so far, offset the page asked next, and back how far
-	// before the overlap the page is asked again when it starts past last.
+	err := visitStoredKeys(context.Background(), prefix, through, read, func(key string) error {
+		keys = append(keys, key)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return keys, nil
+}
+
+// visitStoredKeys is the single overlap/backtracking algorithm for collecting
+// and visiting keys. Sorted pages make a population-sized deduplication map
+// unnecessary: subjects at or before last have already been delivered.
+func visitStoredKeys(ctx context.Context, prefix string, through uint64, read func(offset int) (subjectsPage, error), visit func(string) error) error {
 	var last string
 	for offset, back := 0, 1; ; {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		page, err := read(offset)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if err := current(page, through); err != nil {
-			return nil, err
+			return err
 		}
-		subjects := slices.Sorted(maps.Keys(page.State.Subjects))
+		subjects := page.sortedSubjects()
 		if offset > 0 && (len(subjects) == 0 || subjects[0] > last) {
-			// Subjects at or before last have gone since the page before, so this page may start
-			// past one no page listed: ask again further back.
 			offset = max(0, offset-back)
-			back *= 2
+			// No overflow, even if a changing store repeatedly removes
+			// the whole overlap.
+			back = min(max(offset, 1), back) * 2
 			continue
 		}
 		for _, subject := range subjects {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			key, ok := strings.CutPrefix(subject, prefix)
 			if !ok {
-				return nil, fmt.Errorf("the stream listed subject %s, outside %s>", subject, prefix)
+				return fmt.Errorf("the stream listed subject %s, outside %s>", subject, prefix)
 			}
-			if _, again := listed[key]; again {
+			if subject <= last {
 				continue
 			}
-			listed[key] = struct{}{}
-			keys = append(keys, key)
+			if err := visit(key); err != nil {
+				return err
+			}
+			last = subject
+		}
+		if err := ctx.Err(); err != nil {
+			return err
 		}
 		if offset+len(subjects) >= page.Total {
-			return keys, nil
+			return nil
 		}
 		if len(subjects) < 2 {
-			return nil, fmt.Errorf("%w: a page at %d of %d subjects listed %d", ErrIncompleteKeyList, offset, page.Total, len(subjects))
+			return fmt.Errorf("%w: a page at %d of %d subjects listed %d", ErrIncompleteKeyList, offset, page.Total, len(subjects))
 		}
-		last = max(last, subjects[len(subjects)-1])
+		// Only the final subject survives into the next page. In
+		// particular, no callback key keeps the full page response alive.
+		last = strings.Clone(last)
 		offset, back = offset+len(subjects)-1, 1
 	}
 }

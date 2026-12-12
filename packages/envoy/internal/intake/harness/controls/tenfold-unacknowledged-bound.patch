@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/intake/processor/deliveries.go
++++ b/packages/envoy/internal/intake/processor/deliveries.go
+@@ -91,7 +91,7 @@
+ 	if ackWait <= 0 {
+ 		ackWait = stores.AckWait
+ 	}
+-	slots := make(chan struct{}, max(1, info.Config.MaxAckPending))
++	slots := make(chan struct{}, 1)
+ 	p.fullMu.Lock()
+ 	p.routeBounds[route] = cap(slots)
+ 	p.fullMu.Unlock()

@@ -1,14 +1,25 @@
 name: CI jobs merge-window-image and intake-images
 
-# The merge window and intake image callers share this file to stay within the reusable-workflow cap.
-# Each passes its own job ID; only that job runs here. ci.yaml owns target selection.
+# The steps of `.github/workflows/ci.yaml#merge-window-image` and `.github/workflows/ci.yaml#intake-images` jobs, in a file of their own.
+# ci.yaml's job of each id calls this file and passes its own id as `job`, and the jobs of this
+# file named for it run while the others are skipped. Each caller keeps `needs: changes` and the
+# whole `if:` that decides whether its jobs run, so the `if:` here only picks whose they are. The
+# two share a file because ci.yaml already calls as many reusable workflows as
+# .github/scripts/check-workflow-files.sh allows it
+# (.github/ci-notes/ci.md#two-jobs-that-call-one-file).
 #
 # Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
-# request a change to this file selects both image jobs whole, and envoy-go-build, ci-filters and
+# request a change to this file selects all image jobs whole, and envoy-go-build, ci-filters and
 # test run the targets that read every workflow file (//:github_workflows); a change to ci.yaml
 # runs every job whole. A slow suite the lane terms hold back on a pull request, test among them, runs there
 # only under its lane label
 # (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
+#
+# Each job builds an Envoy image the release publishes (release-envoy-listener.yaml) from the
+# checkout through its Bazel image target, into the runner's Docker, and pushes nothing.
+# merge-window-image builds the merge window worker's. intake-images builds webhook intake's
+# receiver and processor for amd64 and arm64 on native runners. Each image is held to its one
+# binary and entrypoint and started with --help.
 #
 # Each job's last step reports ci-ok for its caller: on a merge-group run its own result
 # decides, so it posts a failing ci-ok at once (.github/actions/ci-ok-report), as every job of
@@ -17,7 +28,9 @@ on:
   workflow_call:
     inputs:
       job:
-        description: "The caller's job ID: merge-window-image or intake-images"
+        description: >-
+          The id of ci.yaml's job that calls this file, `merge-window-image` or `intake-images`:
+          the jobs of this file for that id run, and the others are skipped.
         type: string
         required: true
       ci-ok-changes:
@@ -40,7 +53,8 @@ jobs:
         //packages/envoy:merge_window_image
         //.github/ci/jobs:merge-window-image_steps
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Set up Bazel
@@ -67,6 +81,74 @@ jobs:
           job: merge-window-image
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
+
+  intake-processor-amd64:
+    name: intake-processor (amd64)
+    if: inputs.job == 'intake-images'
+    runs-on: ubuntu-24.04
+    # Not measured yet: merge-window-image, a smaller build of the same shape, keeps 15.
+    timeout-minutes: 20
+    env:
+      JOB_TIMEOUT_MINUTES: 20 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      INTAKE_PROCESSOR_IMAGE: legion-intake-processor:${{ github.sha }}
+      BAZEL_UNIT: intake-images/processor-amd64
+      BAZEL_TARGETS: >-
+        //packages/envoy:intake_processor_image
+        //.github/ci/jobs:intake-images_steps
+    steps:
+      - *checkout
+      - &intake_setup_bazel
+        name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: intake-images
+      # why: .github/ci-notes/ci.md#the-intake-processors-image
+      # The target checks the normal image before adding the canonical Bazel receiver to a
+      # disposable image. bazel-test keeps both checker logs, the altered file list and exits.
+      - name: Check the processor image and actual-receiver image control
+        uses: ./.github/actions/bazel-test
+        with:
+          workflow: ${{ job.workflow_file_path }}
+          job: intake-images
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: processor-amd64
+          flags: --test_env=INTAKE_PROCESSOR_IMAGE
+      - &intake_report
+        name: Report ci-ok when this job decides a merge-group run
+        if: always()
+        uses: ./.github/actions/ci-ok-report
+        with:
+          job: intake-images
+          changes: ${{ inputs.ci-ok-changes }}
+          job-status: ${{ job.status }}
+
+  intake-processor-arm64:
+    name: intake-processor (arm64)
+    if: inputs.job == 'intake-images'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    env:
+      JOB_TIMEOUT_MINUTES: 20 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      INTAKE_PROCESSOR_IMAGE: legion-intake-processor:${{ github.sha }}
+      BAZEL_UNIT: intake-images/processor-arm64
+      BAZEL_TARGETS: >-
+        //packages/envoy:intake_processor_image
+        //.github/ci/jobs:intake-images_steps
+    steps:
+      - *checkout
+      - *intake_setup_bazel
+      # why: .github/ci-notes/ci.md#the-intake-processors-image
+      # The target checks the normal image before adding the canonical Bazel receiver to a
+      # disposable image. bazel-test keeps both checker logs, the altered file list and exits.
+      - name: Check the processor image and actual-receiver image control
+        uses: ./.github/actions/bazel-test
+        with:
+          workflow: ${{ job.workflow_file_path }}
+          job: intake-images
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: processor-arm64
+          flags: --test_env=INTAKE_PROCESSOR_IMAGE
+      - *intake_report
 
   intake-images-amd64:
     if: inputs.job == 'intake-images'

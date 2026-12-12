@@ -2,15 +2,35 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "listenerclient",
-    srcs = ["listenerclient.go"],
+    srcs = [
+        "listenerclient.go",
+        "relay.go",
+    ],
     importpath = "github.com/sjawhar/envoy/loadtest/listenerclient",
     visibility = ["//visibility:public"],
-    deps = ["//packages/envoy/listenerwire"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/listenerwire",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
 )
 
 go_test(
     name = "listenerclient_test",
-    srcs = ["listenerclient_test.go"],
+    srcs = [
+        "listenerclient_test.go",
+        "relay_test.go",
+    ],
     embed = [":listenerclient"],
-    deps = ["//packages/envoy/listenerwire"],
+    # Under --config=natslive its live tests start NATS containers through testcontainers.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/listenerwire",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
 )

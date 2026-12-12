@@ -54,6 +54,7 @@ packages/envoy:
       - internal/cipher/store                   # 62 s
       - internal/cipherclient                   # 49 s
       - internal/cipherclient/repeatprobe
+      - internal/cipherclient/brokercall
       - internal/cipher/secretstore/gcp         # 35 s (locally, with a database)
       - internal/cipher/approval                # 33 s
       - internal/cipher/judge                   # 30 s
@@ -175,6 +176,7 @@ packages/envoy:
       - internal/dispatch/platform/routing
       - internal/dispatch/graphcensus           # 24 s
       - internal/dispatch/redeliver             # 22 s
+      - internal/intake/sweep
       - internal/dispatch/identity              # 14 s
       - internal/dispatch/prclose              # 12 s (local Postgres run)
       - internal/dispatch/texttreefill          # 9 s
@@ -220,6 +222,8 @@ packages/envoy:
       - internal/pgmigrate                      # 84 s
       - internal/dispatch/legionfacts           # 50 s (run 47345337242)
       - loadtest                                # 41 s
+      - internal/listenertest                   # not measured in CI yet: it builds the listener twice (ordinary and observation build), 6 s locally on a warm build cache
+      - cmd/envoy-probe                         # not measured in CI yet: it builds the listener and both probe builds, and its live test drives 31 of the probe's intervals through a listener process
       - internal/cistore                        # 25 s
       - internal/dispatch/mergewindow/conflicts # 21 s (run 46279011553)
       - internal/dispatch/mergewindow           # 18 s (run 46279011553)
@@ -235,6 +239,8 @@ packages/envoy:
       - internal/dispatch/mergewindow/conflicts/conflictstest
       - internal/nettimeout
       - legiontasks
+      - cievidence
+      - cievidence/kvask
       - tlstimeout/tlstimeouttest
       - cmd/dev-oidc-issuer                     # 5 s
       - internal/roles                          # 5 s
@@ -244,8 +250,27 @@ packages/envoy:
       - internal/googleidentity                 # 3 s
       - internal/webhook                        # 3 s
       - internal/bodybudget
+      - internal/intake/admin
+      - internal/intake/admission
+      - internal/intake/cilane
+      - internal/intake/github
+      - internal/intake/handover
+      - internal/intake/held
+      - internal/intake/hooks
+      - internal/intake/lease
+      - internal/intake/pending
+      - internal/intake/processor
+      - internal/intake/proctest
+      - internal/intake/reads
+      - internal/intake/reconcile
+      - internal/intake/selective
+      - cmd/intake-processor
+      - cmd/intake-hooks
+      - cmd/intake-hooks/internal/hookstest
       - internal/serviceboot
       - cmd/natsprobe                           # 2 s
+      - cmd/envoy-probe/probe
+      - alertrules
       - cmd/dev-proxy-stands                    # 2 s
       - internal/mcpbridge                      # 1 s
       - internal/testwait                       # 1 s
@@ -259,6 +284,7 @@ packages/envoy:
       - internal/cmdtest
       - internal/testpg/testdb
       - internal/kvchunk
+      - internal/jsapitap
       - internal/cputest
       - cmd/natstail
       - loadtest/browsertype
@@ -282,6 +308,8 @@ packages/envoy:
       - internal/testnats/cmd/loopbackhost
       - internal/weborigin
       - loadtest/listenerclient
+      - loadtest/envoyload
+      - internal/stallrelay
       - internal/envconf
       - internal/tlsalert
       - listenfd
@@ -298,6 +326,9 @@ packages/envoy:
       - internal/intake/importtest
       - roleholder
       - internal/metrics
+      - internal/metrics/metricstest
+      - internal/censusstate
+      - servicedurables
       - internal/testport
       - natsversion/cmd/natsfloor
       - steprecord
@@ -459,5 +490,6 @@ packages/envoy:
     internal/wirecheck: envoy-go-build
     cmd/dispatch-route-adopt: envoy-go-skips
     modelreplay/fixturelock: formal-models
+    modelreplay/intakeprocessor: formal-models
   # The leg that runs a package no place names: envoy-go's last, the rest of the module.
   unlisted: envoy-go

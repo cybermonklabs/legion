@@ -39,9 +39,10 @@ type streamMessageReads struct {
 }
 
 // newStreamMessageReads wraps kv, a legacy handle on conn, the connection owner owns, to read with
-// stream message gets.
+// stream message gets, through a context that carries the trace of owner's bank and nothing else
+// around it, so each read answers what nats.go answers (tracedJetStream).
 func newStreamMessageReads(owner *Client, conn *nats.Conn, kv nats.KeyValue) (nats.KeyValue, error) {
-	js, err := conn.JetStream(nats.MaxWait(owner.jetStreamWait()))
+	js, err := tracedJetStream(owner.apiBank(), conn, nats.MaxWait(owner.jetStreamWait()))
 	if err != nil {
 		return nil, fmt.Errorf("the stream message reads of KV bucket %s: %w", kv.Bucket(), err)
 	}

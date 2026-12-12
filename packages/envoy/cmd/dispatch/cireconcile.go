@@ -143,6 +143,43 @@ func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppCo
 	}, nil
 }
 
+// fallbackOpen is the CI record writer a replica under DISPATCH_CI_LOOPS=intake binds for each
+// pass and verify pass (cireconcile.Reconciler.Open): ciReconciler's, on a handle of the CI bucket
+// marked bus.DispatchFallbackMark, so every write and request delete it makes for a repository the
+// intake processor does not cover is one publish carrying `Envoy-Writer: dispatch-fallback` and,
+// where the call names a revision, the expected-revision header (bus.KeyValue.MarkedBy), which the
+// processor's hand-over reader counts as no conflict. It binds through the client's connection and
+// JetStream context of the moment, as ciReconciler's writer does, and creates no bucket.
+func fallbackOpen(natsClient *bus.Client, requests *cistore.VerifyWatch) func() (cireconcile.Writer, error) {
+	logger := logging.New("ci-reconcile")
+	return func() (cireconcile.Writer, error) {
+		if !natsClient.Connected() {
+			return nil, errors.New("NATS is not connected, so the CI record writer cannot be bound yet")
+		}
+		conn, js := natsClient.Connection(), natsClient.JS()
+		kv, err := bus.OpenKeyValue(context.Background(), conn, js, bus.CIStateBucket)
+		if err != nil {
+			return nil, err
+		}
+		writer, err := cistore.OpenWriter(conn, js, logger, requests, cistore.WithWriterKeyValue(kv.MarkedBy(bus.DispatchFallbackMark)))
+		if err != nil {
+			return nil, err
+		}
+		return writer, nil
+	}
+}
+
+// coverageAsks is the coverage view of a replica under DISPATCH_CI_LOOPS=intake whose NATS user is
+// granted under machineID (ENVOY_MACHINE_ID): asks on bus.IntakeCoverageAskSubject, answers on
+// bus.IntakeCoverageReplyPrefix(machineID), through the client's connection of the moment. nil
+// without NATS, which covers nothing.
+func coverageAsks(natsClient *bus.Client, machineID string) *coverageView {
+	if natsClient == nil {
+		return nil
+	}
+	return newCoverageView(natsClient.Connection, bus.IntakeCoverageAskSubject, bus.IntakeCoverageReplyPrefix(machineID), nil, slog.Default())
+}
+
 // windowCIRecords is the merge window reconcile's read of the listener's CI record bucket
 // (delivery.CIRecords), bound as ciReconciler's writer is: through the client's own connection
 // and JetStream context, so a read after a reconnect binds the connection the client now holds.

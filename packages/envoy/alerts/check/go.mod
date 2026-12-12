@@ -1,0 +1,34 @@
+// The alert rules' expression tests, a module of its own so that the PromQL parser's requirements
+// reach no envoy, daemon or infra binary (packages/envoy/alerts/README.md, "The check module"). No
+// go.work lists it, so its commands run with GOWORK=off.
+module github.com/sjawhar/envoy/alerts/check
+
+go 1.27.3
+
+require (
+	github.com/prometheus/common v0.72.1
+	github.com/prometheus/prometheus v0.316.0
+	github.com/sjawhar/envoy v0.0.0-00010101000000-000000000000
+	gopkg.in/yaml.v3 v3.0.1
+)
+
+require (
+	github.com/beorn7/perks v1.0.1 // indirect
+	github.com/cespare/xxhash/v2 v2.3.0 // indirect
+	github.com/dennwc/varint v1.0.0 // indirect
+	github.com/grafana/regexp v0.0.0-20250905093917-f7b3be9d1853 // indirect
+	github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822 // indirect
+	github.com/prometheus/client_golang v1.25.0 // indirect
+	github.com/prometheus/client_model v0.6.3 // indirect
+	github.com/prometheus/procfs v0.22.0 // indirect
+	go.uber.org/atomic v1.12.0 // indirect
+	golang.org/x/sys v0.50.0 // indirect
+	golang.org/x/text v0.44.0 // indirect
+	google.golang.org/protobuf v1.36.12 // indirect
+)
+
+replace github.com/sjawhar/envoy => ../..
+
+// packages/envoy/go.mod's replace of the ygo fork, the same line: a replace acts only in the main
+// module, so this module repeats it for the envoy module it requires.
+replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.17

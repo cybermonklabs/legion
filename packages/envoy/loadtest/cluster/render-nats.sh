@@ -4,14 +4,16 @@
 #
 #   render-nats.sh [--out FILE] [--pin-from FILE]
 #
-# It renders chart nats/nats 2.15.1 from nats-2.15.1.tgz, the chart's archive vendored beside it,
-# and refuses that archive, naming it, before helm reads it when its sha256 is not b209c627…58cc1,
-# the digest the chart index at https://nats-io.github.io/k8s/helm/charts/ and the GitHub release
-# both publish (the value INFRA-549 records). It renders it with `helm template --skip-tests` at
-# the helm version HELM names below and nats-values.yaml, with each image pinned to the digest a
-# registry manifest read gives its tag, and refuses a render that holds a kind the load-test Role
-# cannot write or an image not pinned by digest. The output keeps the placeholders __NAMESPACE__,
-# __STORAGE_CLASS__, __RUN_ID__ and __OMP_SESSION__, which cluster.sh fills.
+# It renders chart nats/nats 2.15.1 from ../../infra/internal/natschart/nats-2.15.1.tgz, the one
+# copy of the chart's archive in the repository, which the infra provider embeds and
+# ../envoyload/nats/render.sh renders from too. It refuses that archive, naming it, before helm
+# reads it when its sha256 is not b209c627…58cc1, the digest the chart index at
+# https://nats-io.github.io/k8s/helm/charts/ and the GitHub release both publish. It renders it
+# with `helm template --skip-tests` at the helm version HELM names below and nats-values.yaml,
+# with each image pinned to the digest a registry manifest read gives its tag, and refuses a render
+# that holds a kind the load-test Role cannot write or an image not pinned by digest. The output
+# keeps the placeholders __NAMESPACE__, __STORAGE_CLASS__, __RUN_ID__ and __OMP_SESSION__, which
+# cluster.sh fills.
 #
 # It needs sha256sum, and one of two helms. Where the helm on PATH answers that version to
 # `helm version --template '{{.Version}}'`, it runs that helm and needs no go: CI's
@@ -30,22 +32,24 @@ here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
 source "$here/cluster.sh"
 
-# The vendored archive, nats-$CHART_VERSION.tgz, is the release asset
+# The archive, ../../infra/internal/natschart/nats-$CHART_VERSION.tgz, is the release asset
 #   https://github.com/nats-io/k8s/releases/download/nats-$CHART_VERSION/nats-$CHART_VERSION.tgz
 # and CHART_SHA256 is the digest the chart index ($CHART_REPO/index.yaml) and that release both
 # publish for it.
-# To bump to version V: download nats-V.tgz beside this script from that URL with V for
-# $CHART_VERSION, and git rm the old archive; set CHART_VERSION to V; set CHART_SHA256 to the sum
-# this command writes, once it equals the `digest:` the index lists for V:
+# To bump to version V: download nats-V.tgz into ../../infra/internal/natschart from that URL
+# with V for $CHART_VERSION, git rm the old archive, and change the archive's name in every file
+# that names it; set CHART_VERSION to V; set CHART_SHA256 to the sum this command writes, once it
+# equals the `digest:` the index lists for V:
 #   sha256sum nats-V.tgz
 # Set each tag in IMAGES below to the default the new chart's values.yaml gives that image. Then
-# change the version and sum this file's header names, and the chart version nats-values.yaml and
-# ../README.md name; run render-nats.sh; and commit the archive, those files and
-# manifests/nats.yaml together.
+# change the version and sum this file's header names, the chart version nats-values.yaml and
+# ../README.md name, and CHART_VERSION and CHART_SHA256 in ../envoyload/nats/render.sh; run
+# render-nats.sh and ../envoyload/nats/render.sh; and commit the archive, those files,
+# manifests/nats.yaml and ../envoyload/nats/nats.conf.tmpl together.
 CHART_REPO=https://nats-io.github.io/k8s/helm/charts
 CHART_VERSION=2.15.1
 CHART_SHA256=b209c62784b1b24c714d5ff6503b4c7dd948ec187d4222beee16b579f1258cc1
-CHART=$here/nats-$CHART_VERSION.tgz
+CHART=$here/../../infra/internal/natschart/nats-$CHART_VERSION.tgz
 # The helm module and version the render runs. The helm row of .github/ci-tools.yaml, which CI
 # installs, carries the same version, and .github/scripts/check-ci-tools.sh refuses the two apart,
 # so a raise moves this line and that row (its version, digest and URLs) in one commit.

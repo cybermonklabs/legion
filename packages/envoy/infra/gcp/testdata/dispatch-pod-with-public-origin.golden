@@ -91,6 +91,10 @@
             "value": "0.0.0.0"
           },
           {
+            "name": "ENVOY_MACHINE_ID",
+            "value": "example-dispatch"
+          },
+          {
             "name": "NATS_URLS",
             "value": "nats://envoy-hub.envoy.svc.cluster.local:4222"
           },

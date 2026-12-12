@@ -27,6 +27,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [repository-cache-burst-job.sh](docs/repository-cache-burst-job.md)
 
+## [intake-deployment-grace.sh](docs/intake-deployment-grace.md)
+
 ## [claude-backend-tmux.sh](docs/claude-backend-tmux.md)
 
 ## [dispatch-live-stop.sh](docs/dispatch-live-stop.md)

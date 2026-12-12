@@ -1,0 +1,20 @@
+kind: Added
+body: |-
+  A KV handle can mark its writes with their writer (`bus.KeyValue.MarkedBy`,
+  `bus.IntakeProcessorMark`): each `Put`, `PutString`, `Create`, `Update`, `Delete`, `DeleteExact`,
+  `DeleteAt`, `DeleteAtRead` and `Purge` of a marked handle is stored with
+  `Envoy-Writer: intake-processor`, the DEL or PURGE operation header where applicable and,
+  where the call names a revision, `Nats-Expected-Last-Subject-Sequence`.
+  A reader of the bucket's stream can distinguish the processor's changes from other writers'.
+  A marked handle refuses a `Delete` or `Purge`
+  given a `nats.DeleteOpt`, whose revision it cannot read, and a marked `Create` reads a key's
+  delete marker from the stream's leader, never with a direct get. `bus.KeyValue.DeleteExact` is a
+  new strict delete: one delete at the caller's revision, its conflict returned unchanged with no
+  read and no retry, and revision 0 refused. The CI record bucket's three request deletes
+  (`cistore.Writer.DoneReading`, `DoneVerifying` and the summary loop's own) are now strict
+  deletes, so a newer request, one the server stored among them, is never deleted at a revision a
+  read of the stream's leader answers. `cistore.Open` and `cistore.OpenWriter` take a handle their
+  caller opened (`cistore.WithKeyValue`, `cistore.WithWriterKeyValue`), create no bucket for it,
+  and keep its mark on every handle a rewatch opens.
+custom:
+  Issue: pr7752

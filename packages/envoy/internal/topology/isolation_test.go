@@ -187,6 +187,8 @@ func serviceOfKind(t *testing.T, kind config.NATSServiceKind) isolationService {
 	case config.NATSEdgeListener:
 		machine, scope = "isolation-edge", "PRIV"
 		inbox = natsgrant.EdgeInboxPrefix(machine)
+	case config.NATSIntakeProcessor:
+		inbox = bus.IntakeProcessorInbox
 	case config.NATSDaemon:
 	case config.NATSMeasure:
 		inbox = natsgrant.MeasureInbox

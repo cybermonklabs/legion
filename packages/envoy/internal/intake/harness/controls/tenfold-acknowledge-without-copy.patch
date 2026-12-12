@@ -1,0 +1,20 @@
+--- a/packages/envoy/internal/intake/pending/pending.go
++++ b/packages/envoy/internal/intake/pending/pending.go
+@@ -266,7 +266,7 @@
+ 		return nil
+ 	}
+ 	if l.copying() {
+-		return l.copy(ctx, stored, d)
++		return nil
+ 	}
+ 	item, err := cilane.Envelope(d.Event, d.SenderID, d.Body)
+ 	if err != nil {
+@@ -283,7 +283,7 @@
+ 		return nil
+ 	default:
+ 		l.fail(tried, d, err)
+-		return l.copy(ctx, stored, d)
++		return nil
+ 	}
+ }
+ 

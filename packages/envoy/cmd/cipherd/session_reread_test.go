@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -25,7 +26,7 @@ const rereadSpare = 30 * time.Second
 // once the reread is done, with whether the broker now serves the name, why not and as which type;
 // a caller with no proof is answered 202 at once instead, before the reread reads the store. The
 // session is one this helper writes straight into databaseURL, the broker's own database
-// (ciphertest.InsertSession), since nothing a row of this package holds can log a machine in to
+// (storetest.InsertSession), since nothing a row of this package holds can log a machine in to
 // enrol one, and the proof names the public URL the binary derives from the address it bound
 // (BROKER_PUBLIC_URL=http://127.0.0.1:0). It answers the status, the headers and the body as a
 // JSON object, as post does.
@@ -47,7 +48,7 @@ func (p *brokerProcess) sessionReread(t *testing.T, databaseURL, name string) (i
 	insert := execUnder{ctx: ctx, conn: conn, failed: func(err error) {
 		p.gaveUp(t, ctx, "the session's insert into the broker's database", err)
 	}}
-	enrollmentID, key := ciphertest.InsertSession(t, insert, ciphertest.RereaderOperator)
+	enrollmentID, key := storetest.InsertSession(t, insert, ciphertest.RereaderOperator)
 	url := "http://" + p.Addr + "/v1/secrets/" + name + "/reread"
 	signed, err := proof.Sign(key, enrollmentID, http.MethodPost, url, time.Now())
 	if err != nil {
@@ -96,7 +97,7 @@ func (p *brokerProcess) gaveUp(t *testing.T, ctx context.Context, what string, e
 }
 
 // execUnder is conn with every Exec run under ctx, whatever context its caller passes:
-// ciphertest.InsertSession writes under a context of its own with no deadline, and fails t itself
+// storetest.InsertSession writes under a context of its own with no deadline, and fails t itself
 // on an error. failed runs with each error first, on the caller's goroutine, so the deadline's
 // line reaches stderr before that failure (gaveUp).
 type execUnder struct {

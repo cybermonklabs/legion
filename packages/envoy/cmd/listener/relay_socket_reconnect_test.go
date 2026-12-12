@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
@@ -31,7 +32,7 @@ func TestAReceiptARelaySocketPublishesWhileNATSReconnectsFailsByName(t *testing.
 
 	rig.proxy.Cut()
 	waitFor(t, "the socket replica's connection to start reconnecting", rig.client.Connection().IsReconnecting)
-	client.pub(frame.Reply, relayReplyDone)
+	client.pub(frame.Reply, bus.RelayReplyDone)
 	if code, reason := client.closeCode(5 * time.Second); code != websocket.CloseTryAgainLater || reason != relaySocketReasonNATSUnavailable {
 		t.Fatalf("the socket closed %d %q, want %d %q", code, reason, websocket.CloseTryAgainLater, relaySocketReasonNATSUnavailable)
 	}

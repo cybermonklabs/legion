@@ -707,14 +707,14 @@ func TestUnreadRankPostsNoSuccess(t *testing.T) {
 			x.h.CI.Failed(x.q)
 			x.h.Reconcile()
 			x.h.Pass()
-			x.w.require(t, "a record with nothing failed", create(x.p, "failure", "Held by #2"), create(x.q, "success", freeTitle(2)))
+			x.w.require(t, "a record with nothing failed", retitle(x.p, "Held by #2"), create(x.q, "success", freeTitle(2)))
 			x.h.CI.Absent(x.q)
 			x.h.Reconcile()
 			x.h.Pass()
-			x.w.require(t, "the record expired", create(x.p, "failure", notJudged), create(x.q, "failure", notJudgedChecks(x.q)))
+			x.w.require(t, "the record expired", retitle(x.p, notJudged), create(x.q, "failure", notJudgedChecks(x.q)))
 			x.h.Settle(2, x.q)
 			x.h.Pass()
-			x.w.require(t, "a settlement", create(x.p, "failure", "Held by #2"), create(x.q, "success", freeTitle(2)))
+			x.w.require(t, "a settlement", retitle(x.p, "Held by #2"), create(x.q, "success", freeTitle(2)))
 		})
 		t.Run("no record yet", func(t *testing.T) {
 			x := reconciled(t, "s.txt")
@@ -927,7 +927,8 @@ func TestEvaluatorGivesWayAtTheBound(t *testing.T) {
 		x.h.Clock.Set(next)
 		x.h.Pass()
 		since := gaveWayPrefix + "GitHub not read since " + read.Format(time.RFC3339)
-		x.w.require(t, "the pass at the moment the last one answered", create(x.p, "success", since), create(x.q, "success", since))
+		// Q's run already passes, so its give-way is a patch of that run's title.
+		x.w.require(t, "the pass at the moment the last one answered", create(x.p, "success", since), retitle(x.q, since))
 	})
 	t.Run("before any complete read", func(t *testing.T) {
 		t.Parallel()

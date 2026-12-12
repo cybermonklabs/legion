@@ -65,6 +65,7 @@ func (startup *startupState) startOutbox() {
 			},
 			PublishFailures:  outboxPublishFailures,
 			RoleForwardsHeld: outboxRoleForwardsHeld,
+			Publishes:        startup.publishes,
 			Metrics:          met,
 		})
 		outboxStopped = make(chan struct{})

@@ -1,5 +1,5 @@
-// Package stores declares the receiver's provisioned delivery stream, route durables
-// and body store. Startup reads them without creating or changing topology.
+// Package stores declares webhook intake's provisioned streams, durables, buckets and body
+// stores. Each program checks only the stores it uses, without creating or changing topology.
 // Missing stores refuse startup; differing settings are logged at ERROR and counted.
 package stores
 
@@ -35,17 +35,29 @@ const (
 	// DeliveriesBytes and DeliveriesMessages are the delivery stream's byte and message limits.
 	DeliveriesBytes    = 27 << 30
 	DeliveriesMessages = 1_600_000
-	// LargestMessage is the delivery stream's maximum message size.
+	// PendingBytes and PendingMessages are the pending stream's byte and message limits.
+	PendingBytes    = 27 << 30
+	PendingMessages = 1_600_000
+	// LargestMessage is the streams' maximum message size and the held bucket's largest value.
 	LargestMessage = 1 << 20
 	// DuplicateWindow bounds stream-level deduplication.
 	DuplicateWindow = 2 * time.Minute
-	// The route durables' bounds and acknowledgement wait.
-	GitHubUnacknowledged = 1000
-	SlackUnacknowledged  = 100
-	AckWait              = 30 * time.Second
-	// BodiesBytes is the body store's byte limit.
-	BodiesBytes = 3181 << 20
+	// The route and pending durables' bounds and acknowledgement wait.
+	GitHubUnacknowledged  = 1000
+	SlackUnacknowledged   = 100
+	PendingUnacknowledged = 1000
+	AckWait               = 30 * time.Second
+	// The body stores', held bucket's and state bucket's byte limits.
+	BodiesBytes        = 3181 << 20
+	PendingBodiesBytes = 3181 << 20
+	HeldBytes          = 2500 << 20
+	StateBytes         = 64 << 20
+	// RedeliveryTTL is envoy_webhook_redelivery's key age limit, as Dispatch keeps it.
+	RedeliveryTTL = 72 * time.Hour
 )
+
+// PendingFilter takes every pending GitHub copy and not the stream's reclaim fence subject.
+const PendingFilter = bus.IntakeCIPendingSubjects + "." + string(delivery.GitHub) + ".>"
 
 // Store is one store of the declaration: a stream with its durables, a key-value bucket or an
 // object store, exactly one of the three set.
@@ -61,8 +73,9 @@ type Store struct {
 	Object *nats.ObjectStoreConfig
 }
 
-// Declared returns the receiver's stores and the processor's two route durables,
-// with the requested replica count. Provisioning, not the receiver, creates them.
+// Declared returns every store intake uses, with the requested replica count: the receiver's
+// delivery stream, route durables and body store, and the processor's held, pending, state and
+// redelivery stores. Provisioning, not either program, creates them.
 func Declared(copies int) []Store {
 	durable := func(name, filter string, unacknowledged int) nats.ConsumerConfig {
 		return nats.ConsumerConfig{
@@ -100,22 +113,68 @@ func Declared(copies int) []Store {
 			Name:   bus.IntakeBodiesBucket,
 			Object: &nats.ObjectStoreConfig{Bucket: bus.IntakeBodiesBucket, Storage: nats.FileStorage, Replicas: copies, MaxBytes: BodiesBytes},
 		},
+		{
+			Name: bus.IntakeHeldBucket,
+			KeyValue: &nats.KeyValueConfig{
+				Bucket: bus.IntakeHeldBucket, History: 1, Storage: nats.FileStorage, Replicas: copies,
+				MaxBytes: HeldBytes, MaxValueSize: LargestMessage,
+			},
+		},
+		{
+			Name: bus.IntakeCIPendingStream,
+			Stream: &nats.StreamConfig{
+				Name:       bus.IntakeCIPendingStream,
+				Subjects:   []string{PendingFilter, bus.IntakeCIPendingFenceSubject},
+				Retention:  nats.InterestPolicy,
+				Storage:    nats.FileStorage,
+				Replicas:   copies,
+				Discard:    nats.DiscardNew,
+				MaxBytes:   PendingBytes,
+				MaxMsgs:    PendingMessages,
+				MaxMsgSize: LargestMessage,
+				Duplicates: DuplicateWindow,
+			},
+			Consumers: []nats.ConsumerConfig{durable(bus.IntakeCIPendingDurable, PendingFilter, PendingUnacknowledged)},
+		},
+		{
+			Name:   bus.IntakeCIPendingBodiesBucket,
+			Object: &nats.ObjectStoreConfig{Bucket: bus.IntakeCIPendingBodiesBucket, Storage: nats.FileStorage, Replicas: copies, MaxBytes: PendingBodiesBytes},
+		},
+		{
+			Name:     bus.IntakeStateBucket,
+			KeyValue: &nats.KeyValueConfig{Bucket: bus.IntakeStateBucket, History: 1, Storage: nats.FileStorage, Replicas: copies, MaxBytes: StateBytes},
+		},
+		{
+			Name:     bus.WebhookRedeliveryBucket,
+			KeyValue: &nats.KeyValueConfig{Bucket: bus.WebhookRedeliveryBucket, TTL: RedeliveryTTL, Storage: nats.FileStorage, Replicas: copies},
+		},
 	}
 }
 
 // Program identifies the program whose startup is checked.
 type Program int
 
-// Receiver checks both stores and both provisioned route durables.
-const Receiver Program = 1
+// The two intake programs.
+const (
+	Receiver Program = iota + 1
+	Processor
+)
 
 // String is the program's name as its refusal and its lines give it.
 func (p Program) String() string {
 	switch p {
 	case Receiver:
 		return "receiver"
+	case Processor:
+		return "processor"
 	}
 	return "program " + strconv.Itoa(int(p))
+}
+
+// uses reports whether program uses store. The receiver needs only the delivery stream,
+// including both provisioned route durables, and the body store; the processor needs them all.
+func (p Program) uses(store Store) bool {
+	return p == Processor || store.Name == bus.IntakeDeliveriesStream || store.Name == bus.IntakeBodiesBucket
 }
 
 // The check's count and line of a setting that differs from the declaration.
@@ -145,10 +204,10 @@ func Full(err error) bool {
 		(refusal.Description == maxBytesExceeded || refusal.Description == maxMsgsExceeded)
 }
 
-// Check reads every declared stream and durable, creates and changes nothing,
+// Check reads every store and durable program uses, creates and changes nothing,
 // refuses absent resources, and logs and counts each differing setting.
 func Check(ctx context.Context, js nats.JetStreamContext, program Program, logger *slog.Logger, differences *metrics.Counter) error {
-	if program != Receiver {
+	if program != Receiver && program != Processor {
 		return fmt.Errorf("intake stores: no %s to check the stores of", program)
 	}
 	differ := func(name string, differing []difference) {
@@ -159,6 +218,9 @@ func Check(ctx context.Context, js nats.JetStreamContext, program Program, logge
 	}
 	var refusals []error
 	for _, store := range Declared(Copies) {
+		if !program.uses(store) {
+			continue
+		}
 		info, err := js.StreamInfo(store.stream(), nats.Context(ctx))
 		if err != nil {
 			refusals = append(refusals, unread(store.Name, err))

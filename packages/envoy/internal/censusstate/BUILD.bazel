@@ -1,0 +1,51 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "censusstate",
+    srcs = [
+        "cache.go",
+        "collect.go",
+        "floor.go",
+        "frontier.go",
+        "records.go",
+        "series.go",
+        "store.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/censusstate",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/ctxlock",
+        "//packages/envoy/internal/kvchunk",
+        "//packages/envoy/internal/kvwatch",
+        "//packages/envoy/internal/metrics",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+go_test(
+    name = "censusstate_test",
+    srcs = [
+        "export_test.go",
+        "floor_test.go",
+        "frontier_test.go",
+        "main_test.go",
+        "store_test.go",
+    ],
+    embed = [":censusstate"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/kvchunk",
+        "//packages/envoy/internal/kvchunk/kvchunktest",
+        "//packages/envoy/internal/kvwatch",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/natsgrant",
+        "//packages/envoy/testparallel",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)

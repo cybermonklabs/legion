@@ -1,0 +1,81 @@
+--- a/packages/envoy/internal/intake/receiver/nats.go	2026-12-12 02:55:37.968621782 +0000
++++ b/packages/envoy/internal/intake/receiver/nats.go	2026-12-12 02:55:37.972621803 +0000
+@@ -2,12 +2,16 @@
+ 
+ import (
+ 	"context"
++	"encoding/json"
+ 	"errors"
+ 
+ 	"github.com/nats-io/nats.go"
++	"github.com/nats-io/nuid"
+ 
+ 	"github.com/sjawhar/envoy/internal/bus"
++	"github.com/sjawhar/envoy/internal/contracts"
+ 	"github.com/sjawhar/envoy/internal/intake/bodies"
++	"github.com/sjawhar/envoy/internal/intake/delivery"
+ 	"github.com/sjawhar/envoy/internal/intake/stores"
+ )
+ 
+@@ -39,11 +43,48 @@
+ }
+ 
+ func (s *natsStore) Publish(ctx context.Context, msg *nats.Msg) (bool, error) {
+-	ack, err := s.js.PublishMsg(msg, nats.Context(ctx), nats.ExpectStream(bus.IntakeDeliveriesStream))
++	// Negative control (ip-v-crash): process each delivery directly inside the
++	// HTTP request instead of durably queuing on ENVOY_INTAKE_DELIVERIES.
++	d, err := delivery.Read(ctx, msg, s.bodies.Objects())
+ 	if err != nil {
+ 		return false, storeError(err)
+ 	}
+-	return ack.Duplicate, nil
++	var payload map[string]any
++	if err := json.Unmarshal(d.Body, &payload); err != nil {
++		return false, nil
++	}
++	var items []contracts.Envelope
++	if d.Route == delivery.GitHub {
++		items = contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{
++			Event:    d.Event,
++			Delivery: d.SenderID,
++			Body:     payload,
++			EventID:  nuid.Next(),
++			TraceID:  nuid.Next(),
++		}, "@legion")
++	} else {
++		items = contracts.SlackEnvelopes(contracts.SlackEnvelopeInput{
++			Body:    payload,
++			EventID: nuid.Next(),
++			TraceID: nuid.Next(),
++		})
++	}
++	for _, item := range items {
++		if item.Validate() != nil {
++			continue
++		}
++		raw, err := json.Marshal(item)
++		if err != nil {
++			return false, err
++		}
++		out := nats.NewMsg(item.Topic)
++		out.Header.Set(nats.MsgIdHdr, bus.ForwardMsgID(item.DedupeKey, item.Topic))
++		out.Data = raw
++		if _, err := s.js.PublishMsg(out, nats.Context(ctx), nats.ExpectStream(bus.Stream)); err != nil {
++			return false, storeError(err)
++		}
++	}
++	return false, nil
+ }
+ 
+ func storeError(err error) error {
+--- a/packages/envoy/natsgrant/intake.go	2026-12-12 02:55:37.971621798 +0000
++++ b/packages/envoy/natsgrant/intake.go	2026-12-12 02:55:37.982621856 +0000
+@@ -26,6 +26,8 @@
+ 			jsAPI + "STREAM.PURGE." + stream,
+ 			"$O." + bus.IntakeBodiesBucket + ".C.>",
+ 			"$O." + bus.IntakeBodiesBucket + ".M.>",
++			githubLane,
++			contracts.SlackSubject("*", "*", ">"),
+ 		},
+ 		Subscribe: []string{bus.IntakeReceiverInbox + ".>"},
+ 	}

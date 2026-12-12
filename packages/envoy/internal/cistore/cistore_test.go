@@ -91,7 +91,7 @@ func recordCheck(s *Store, owner, repo, number, sha, checkName, checkRunID, url,
 		return err
 	}
 	return recordFor(fmt.Sprintf("Record of check %s (run %s, %s) on %s to return", checkName, checkRunID, status, Key(owner, repo, number, sha)), func() error {
-		return s.Record(context.Background(), contracts.CIObservation{
+		return errorOf(s.Record(context.Background(), contracts.CIObservation{
 			Owner:      owner,
 			Repo:       repo,
 			Number:     number,
@@ -102,8 +102,14 @@ func recordCheck(s *Store, owner, repo, number, sha, checkName, checkRunID, url,
 			Status:     status,
 			Conclusion: conclusion,
 			ObservedAt: observedAt,
-		})
+		}))
 	})
+}
+
+// errorOf is the error of a Record or RecordSuite call, for a caller that judges the write alone
+// and not what the record decided.
+func errorOf(_ Decision, err error) error {
+	return err
 }
 
 // assertCheckRuns fails unless the settlement's attempt set is exactly want.
@@ -140,7 +146,7 @@ func maxCheckRunID(runs []CheckRunRef) uint64 {
 
 func recordSuite(s *Store, owner, repo, number, sha, suiteID, status, conclusion, appID, observedAt string) error {
 	return recordFor(fmt.Sprintf("RecordSuite of suite %s (%s) on %s to return", suiteID, status, Key(owner, repo, number, sha)), func() error {
-		return s.RecordSuite(context.Background(), contracts.CIObservation{
+		return errorOf(s.RecordSuite(context.Background(), contracts.CIObservation{
 			Owner:      owner,
 			Repo:       repo,
 			Number:     number,
@@ -150,7 +156,7 @@ func recordSuite(s *Store, owner, repo, number, sha, suiteID, status, conclusion
 			Status:     status,
 			Conclusion: conclusion,
 			ObservedAt: observedAt,
-		})
+		}))
 	})
 }
 
@@ -463,7 +469,7 @@ func TestRecordIgnoresOlderObservationForSameRunAndSuite(t *testing.T) {
 	if !claimed {
 		t.Fatal("claim settlement did not claim completed state")
 	}
-	marked, err := s.MarkSettled(Key(owner, repo, number, sha), claimedState.Generation)
+	marked, err := s.MarkSettled(Key(owner, repo, number, sha), claimedState)
 	if err != nil {
 		t.Fatalf("mark settled: %v", err)
 	}
@@ -604,6 +610,29 @@ func TestDottedRepositoriesRecordUnderTheirOwnKeys(t *testing.T) {
 	}
 	if got, want := Key(owner, "example-repo", number, sha), "example-org.example-repo.pr42."+sha; got != want {
 		t.Fatalf("Key = %s, want %s", got, want)
+	}
+}
+
+// The marks' repository spellings use Key's lossless segments but compare letter case aside.
+// A dotted name stays separate from the name with an underscore, and each match keeps the case
+// actually stored so a caller can read the bucket under that spelling.
+func TestTheMarksKeepCaseAndDottedRepositorySpellings(t *testing.T) {
+	var spellings KeySpellings
+	for _, repo := range []string{".GitHub..v2.", ".github..V2.", "_GitHub__v2_"} {
+		spellings.add(Key("Example-Org", repo, "42", "abc"))
+	}
+	found := map[string]bool{}
+	for owner, repo := range spellings.Of("example-org", ".GITHUB..V2.") {
+		if Key(owner, repo, "42", "abc") != owner+"."+repo+".pr42.abc" {
+			t.Fatalf("the stored spelling %s/%s is rewritten by Key", owner, repo)
+		}
+		found[owner+"/"+repo] = true
+	}
+	if len(found) != 2 || !found["Example-Org/=GitHub==v2="] || !found["Example-Org/=github==V2="] {
+		t.Fatalf("the dotted repository's spellings are %v, want both stored letter cases and no underscore spelling", found)
+	}
+	for range spellings.Of("another-org", ".github..v2.") {
+		t.Fatal("the spellings of another owner matched")
 	}
 }
 
@@ -886,28 +915,65 @@ func TestStateVersionAdvancesWhenClaimsAreReleasedReclaimedAndReplaced(t *testin
 	key := Key(owner, repo, pr, sha)
 	initial := getState(t, s, owner, repo, pr, sha)
 	claimed, ok, err := s.ClaimSettlement(key, initial.Hash(), initial.Generation, fake.Now().UnixMilli(), 0)
-	if err != nil || !ok {
-		t.Fatalf("claim initial settlement = (%+v, %t, %v), want claimed state", claimed, ok, err)
+	if err != nil || !ok || claimed.Claim == nil || claimed.Claim.ID == "" {
+		t.Fatalf("claim initial settlement = (%+v, %t, %v), want identified claimed state", claimed, ok, err)
 	}
-	released, err := s.ReleaseClaim(key, claimed.Generation)
+	released, err := s.ReleaseClaim(key, claimed.Generation, claimed.Claim.ID, claimed.Claim.ClaimedAt)
 	if err != nil || !released {
-		t.Fatalf("release settlement claim = (%t, %v), want released", released, err)
+		t.Fatalf("release identified settlement claim = (%t, %v), want released", released, err)
 	}
 	afterRelease := getState(t, s, owner, repo, pr, sha)
-	if afterRelease.Generation <= claimed.Generation || afterRelease.Claim != nil {
-		t.Fatalf("released state = %+v, want a newer unclaimed version", afterRelease)
+	if afterRelease.Generation != claimed.Generation || afterRelease.Claim != nil {
+		t.Fatalf("released identified state = %+v, want preserved generation %d with no claim", afterRelease, claimed.Generation)
 	}
 
-	reclaimedClaim, ok, err := s.ClaimSettlement(key, afterRelease.Hash(), afterRelease.Generation, fake.Now().UnixMilli(), 0)
+	retried, ok, err := s.ClaimSettlement(key, afterRelease.Hash(), afterRelease.Generation, fake.Now().UnixMilli(), 0)
+	if err != nil || !ok || retried.Claim == nil || retried.Claim.ID == "" || retried.Claim.ID == claimed.Claim.ID {
+		t.Fatalf("retry claim after identified release = (%+v, %t, %v), want fresh claim ID on generation %d", retried, ok, err, claimed.Generation)
+	}
+	if _, held, err := s.ClaimStillHeld(key, claimed.Generation, claimed.Hash(), claimed.Claim.ID, claimed.Claim.ClaimedAt, 0, fake.Now().UnixMilli(), 0); err != nil || held {
+		t.Fatalf("delayed holder ClaimStillHeld = (%t, %v), want fenced (false, nil)", held, err)
+	}
+	if released, err := s.ReleaseClaim(key, claimed.Generation, claimed.Claim.ID, claimed.Claim.ClaimedAt); err != nil || released {
+		t.Fatalf("delayed holder ReleaseClaim = (%t, %v), want fenced (false, nil)", released, err)
+	}
+	if marked, err := s.MarkSettled(key, claimed); err != nil || marked {
+		t.Fatalf("delayed holder MarkSettled = (%t, %v), want fenced (false, nil)", marked, err)
+	}
+
+	legacy, changed, err := s.casState(key, func(st *State) (bool, error) {
+		st.Claim.ID = ""
+		return true, nil
+	})
+	if err != nil || !changed {
+		t.Fatalf("clear claim ID for legacy release: changed=%t err=%v", changed, err)
+	}
+	released, err = s.ReleaseClaim(key, legacy.Generation, "", legacy.Claim.ClaimedAt)
+	if err != nil || !released {
+		t.Fatalf("release unidentified legacy claim = (%t, %v), want released", released, err)
+	}
+	afterLegacyRelease := getState(t, s, owner, repo, pr, sha)
+	if afterLegacyRelease.Generation <= legacy.Generation || afterLegacyRelease.Claim != nil {
+		t.Fatalf("released legacy state = %+v, want a newer unclaimed version past %d", afterLegacyRelease, legacy.Generation)
+	}
+
+	reclaimedClaim, ok, err := s.ClaimSettlement(key, afterLegacyRelease.Hash(), afterLegacyRelease.Generation, fake.Now().UnixMilli(), 0)
 	if err != nil || !ok {
 		t.Fatalf("claim released settlement = (%+v, %t, %v), want claimed state", reclaimedClaim, ok, err)
 	}
-	reclaimed, err := s.ReclaimSettlement(key, reclaimedClaim.Generation, fake.Now().Add(time.Second).UnixMilli())
+	legacyReclaim, changed, err := s.casState(key, func(st *State) (bool, error) {
+		st.Claim.ID = ""
+		return true, nil
+	})
+	if err != nil || !changed {
+		t.Fatalf("clear claim ID for legacy reclaim: changed=%t err=%v", changed, err)
+	}
+	reclaimed, err := s.ReclaimSettlement(key, legacyReclaim.Generation, fake.Now().Add(time.Second).UnixMilli())
 	if err != nil || !reclaimed {
 		t.Fatalf("reclaim settlement claim = (%t, %v), want reclaimed", reclaimed, err)
 	}
 	afterReclaim := getState(t, s, owner, repo, pr, sha)
-	if afterReclaim.Generation <= reclaimedClaim.Generation || afterReclaim.Claim != nil {
+	if afterReclaim.Generation <= legacyReclaim.Generation || afterReclaim.Claim != nil {
 		t.Fatalf("reclaimed state = %+v, want a newer unclaimed version", afterReclaim)
 	}
 
@@ -971,7 +1037,7 @@ func TestMarkSettledCacheWriteDoesNotOverwriteNewerWatcherRevision(t *testing.T)
 		},
 	})
 
-	marked, err := s.MarkSettled(Key(owner, repo, pr, sha), claimedState.Generation)
+	marked, err := s.MarkSettled(Key(owner, repo, pr, sha), claimedState)
 	if err != nil {
 		t.Fatalf("mark settled: %v", err)
 	}

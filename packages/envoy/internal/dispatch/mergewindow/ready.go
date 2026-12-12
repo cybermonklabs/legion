@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/cievidence"
 )
 
 // queuePlaceUnread is whether pr's queue place was not read at Head. The loader marks UnreadQueue
@@ -130,23 +132,27 @@ func reviewApproval(pr PullRequest) Readiness {
 }
 
 // checkApproval is check mode's approval of pr, ready since its run completed: the run of approval
-// by its App at Head (PullRequest.ApprovalCheck), concluded success. A run of another App, a run at
-// an older head and a run that has not passed supply none, and the refusal names the check, the
-// App or the run's state, and Head (short).
+// by its App at Head (PullRequest.ApprovalCheck), whose conclusion's class is a pass
+// (cievidence.Conclusion.Class), as success alone is. A run of another App, a run at an older head
+// and a run that has not passed supply none, and the refusal names the check, the App or the run's
+// state, and Head (short): still running for a conclusion that has not completed, the conclusion
+// for any other.
 func checkApproval(pr PullRequest, approval ApprovalCheck, short string) Readiness {
 	if slices.Contains(pr.Unread, UnreadApprovalCheck) {
 		return Readiness{Unread: fmt.Sprintf("the approval check of #%d at %s", pr.Number, short)}
 	}
 	run := pr.ApprovalCheck
-	switch {
-	case run == nil || run.Head != pr.Head || run.AppID != approval.AppID:
+	if run == nil || run.Head != pr.Head || run.AppID != approval.AppID {
 		return Readiness{Reason: fmt.Sprintf("no run of the approval check %s by App %d at %s", approval.Name, approval.AppID, short)}
-	case run.Conclusion == "":
+	}
+	switch cievidence.Conclusion(run.Conclusion).Class() {
+	case cievidence.ClassPass:
+		return Readiness{Ready: true, Basis: fmt.Sprintf("approval check %s passed at %s", approval.Name, short), Since: run.CompletedAt}
+	case cievidence.ClassNotCompleted:
 		return Readiness{Reason: fmt.Sprintf("the approval check %s is still running at %s", approval.Name, short)}
-	case run.Conclusion != "success":
+	default:
 		return Readiness{Reason: fmt.Sprintf("the approval check %s concluded %s at %s", approval.Name, run.Conclusion, short)}
 	}
-	return Readiness{Ready: true, Basis: fmt.Sprintf("approval check %s passed at %s", approval.Name, short), Since: run.CompletedAt}
 }
 
 // requiredChecksRefusal names the first name of required, in its order, that has not passed at

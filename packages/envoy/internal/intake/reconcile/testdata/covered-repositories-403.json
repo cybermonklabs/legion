@@ -1,0 +1,1 @@
+{"code":"SERVICE_CALLER_REQUIRED","error":"only a verified service-account token, or the broker token of an account entry that names no person and no project, reads the covered repositories"}

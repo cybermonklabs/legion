@@ -129,13 +129,13 @@ var routeCallers = []callerRow{
 		why: "client: the daemon's token login, pod enrolment and its renewal, pod-session registration and release",
 	},
 	{
-		files: []string{"packages/envoy/cmd/cipher/pod.go", "packages/envoy/cmd/cipher/client.go"},
+		files: []string{"packages/envoy/internal/cipherclient/brokercall/requests.go"},
 		tests: []namedTest{
 			goTest("packages/envoy/cmd/cipher", "TestEnrollPodWaitsOutA503sRetryAfter"),
 			goTest("packages/envoy/cmd/cipher", "TestRenewWaitsOutA503sRetryAfter"),
 			goTest("packages/envoy/cmd/cipher", "TestEnrollPodAgainstTheBrokerWaitsOutAnUnreadableKeySetsRetryAfter"),
 		},
-		why: "client: agent-secrets enroll --pod (its token login, the pod enrolment and the renewal of a live one) and agent-secrets renew; client.go's proof routes are the same file's",
+		why: "client: the broker calls used by agent-secrets enroll --pod and renew, whose callers wait out the token login's, pod enrolment's and renewal's Retry-After; its other routes use proofs",
 	},
 	{
 		files: []string{"packages/envoy/internal/ciphertoken/introspect.go"},
@@ -192,6 +192,10 @@ var routeCallers = []callerRow{
 	{
 		files: []string{"packages/envoy/cmd/cipher-devrelay/main.go"},
 		why:   "not a client of production: the local development stack's stand-in for Dispatch's relay, which decides a machine login by hand without a Dispatch deployment (its package comment)",
+	},
+	{
+		files: []string{"packages/envoy/loadtest/envoyload/brokerstandin.go"},
+		why:   "not a client: the load harness's stand-in for the broker, which answers the introspection and project-repositories routes for a run's listeners (its package comment)",
 	},
 }
 

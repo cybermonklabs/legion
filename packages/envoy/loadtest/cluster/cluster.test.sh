@@ -3972,27 +3972,34 @@ command -v dash >/dev/null ||
 )
 pass "two starts of one runner job name get directories of their own, a start never writes into or removes one it did not claim, and the shell that waits on a job removes its directory on a TERM or a HUP, and a foreground one on an INT, while an INT leaves a detached one running until its job ends"
 
-# ---- (h) nats.yaml against a fresh render of the vendored chart ---------------------------------
+# ---- (h) nats.yaml and envoyload's nats.conf.tmpl against fresh renders of the chart -----------
 
-# A copy of render-nats.sh's tree whose vendored chart has its last byte changed. render-nats.sh
-# refuses that archive before it runs go, so this half needs neither go nor the network: it runs on
-# the fakes' PATH, where the fake go records any call.
+# change_last_byte FILE changes FILE's last byte, so that its sha256 is no longer the one it had.
+change_last_byte() {
+  local size byte='\000'
+  size=$(wc -c <"$1")
+  [ "$(tail -c1 "$1" | od -An -tu1 | tr -d ' ')" != 0 ] || byte='\001'
+  printf '%b' "$byte" | dd of="$1" bs=1 seek=$((size - 1)) conv=notrunc status=none
+}
+
+# A copy of render-nats.sh's tree whose chart archive, the one in infra/internal/natschart, has its
+# last byte changed. render-nats.sh refuses that archive before it runs go, so this half needs
+# neither go nor the network: it runs on the fakes' PATH, where the fake go records any call.
 # shellcheck disable=SC2031 # (e) to (g) source cluster.sh in subshells; its here and tmp stay there
 (
   version=$(sed -n 's/^CHART_VERSION=//p' "$here/render-nats.sh")
   want=$(sed -n 's/^CHART_SHA256=//p' "$here/render-nats.sh")
   tree=$tmp/render-tree
-  mkdir -p "$tree/loadtest/cluster"
+  mkdir -p "$tree/loadtest/cluster" "$tree/infra/internal/natschart"
   tree=$(cd -- "$tree" && pwd -P) # Match the directory spelling in render-nats.sh's refusal.
-  chart=$tree/loadtest/cluster/nats-$version.tgz
+  # The path render-nats.sh's CHART spells, which its refusal names.
+  chart=$tree/loadtest/cluster/../../infra/internal/natschart/nats-$version.tgz
   cp -- "$here/../common.sh" "$tree/loadtest/"
-  cp -- "$here/cluster.sh" "$here/render-nats.sh" "$here/nats-values.yaml" "$here/nats-$version.tgz" "$tree/loadtest/cluster/"
+  cp -- "$here/cluster.sh" "$here/render-nats.sh" "$here/nats-values.yaml" "$tree/loadtest/cluster/"
+  cp -- "$here/../../infra/internal/natschart/nats-$version.tgz" "$tree/infra/internal/natschart/"
   vendored=$(sha256sum -- "$chart" | cut -d' ' -f1)
-  [ "$vendored" = "$want" ] || fail "nats-$version.tgz has sha256 $vendored, not render-nats.sh's CHART_SHA256 '$want'"
-  size=$(wc -c <"$chart")
-  byte='\000'
-  [ "$(tail -c1 "$chart" | od -An -tu1 | tr -d ' ')" != 0 ] || byte='\001'
-  printf '%b' "$byte" | dd of="$chart" bs=1 seek=$((size - 1)) conv=notrunc status=none
+  [ "$vendored" = "$want" ] || fail "infra/internal/natschart/nats-$version.tgz has sha256 $vendored, not render-nats.sh's CHART_SHA256 '$want'"
+  change_last_byte "$chart"
   got=$(sha256sum -- "$chart" | cut -d' ' -f1)
   [ "$got" != "$want" ] || fail "the chart with its last byte changed still has sha256 $want"
   [ -f "$fake/go.log" ] || : >"$fake/go.log"
@@ -4004,7 +4011,7 @@ pass "two starts of one runner job name get directories of their own, a start ne
   [ ! -e "$tmp/refused.yaml" ] && [ ! -e "$tmp/refused.yaml.tmp" ] || fail "render-nats.sh wrote a render of the refused chart"
   [ "$(wc -l <"$fake/go.log")" = "$go_calls" ] || fail "render-nats.sh ran go on the refused chart: $(tail -n1 "$fake/go.log")"
 )
-pass "render-nats.sh refuses its vendored chart with one byte changed, naming it and both sums, before it runs go or writes a render"
+pass "render-nats.sh refuses the chart archive with one byte changed, naming it and both sums, before it runs go or writes a render"
 
 # The render runs on the real PATH with curl and jq taken off it: with --pin-from it reads no
 # registry, so it needs neither, and the one thing it may fetch is helm. Where the helm on PATH
@@ -4064,6 +4071,55 @@ if PATH=$real_path command -v go >/dev/null; then
   pass "manifests/nats.yaml equals a fresh render of the vendored chart with nats-values.yaml, on a PATH with no curl and no jq"
 else
   printf 'SKIP: go is not on PATH, so manifests/nats.yaml was not compared with a fresh render\n'
+fi
+
+# envoyload/nats/render.sh renders envoyload's nats.conf.tmpl from the same archive, at the same
+# helm, and refuses a changed archive the same way: a copy of its tree, the archive's last byte
+# changed, on the fakes' PATH.
+# shellcheck disable=SC2031 # (e) to (g) source cluster.sh in subshells; its here and tmp stay there
+(
+  nats_dir=$here/../envoyload/nats
+  for key in CHART_VERSION CHART_SHA256 HELM; do
+    pinned=$(sed -n "s/^$key=//p" "$nats_dir/render.sh")
+    [ "$pinned" = "$(sed -n "s/^$key=//p" "$here/render-nats.sh")" ] ||
+      fail "envoyload/nats/render.sh has $key '$pinned', not render-nats.sh's"
+  done
+  version=$(sed -n 's/^CHART_VERSION=//p' "$nats_dir/render.sh")
+  want=$(sed -n 's/^CHART_SHA256=//p' "$nats_dir/render.sh")
+  tree=$tmp/envoyload-render-tree
+  mkdir -p "$tree/loadtest/envoyload/nats" "$tree/infra/internal/natschart"
+  tree=$(cd -- "$tree" && pwd -P) # Match the directory spelling in render.sh's refusal.
+  # The path render.sh's CHART spells, which its refusal names.
+  chart=$tree/loadtest/envoyload/nats/../../../infra/internal/natschart/nats-$version.tgz
+  cp -- "$nats_dir/render.sh" "$nats_dir/values.yaml" "$tree/loadtest/envoyload/nats/"
+  cp -- "$here/../../infra/internal/natschart/nats-$version.tgz" "$tree/infra/internal/natschart/"
+  change_last_byte "$chart"
+  got=$(sha256sum -- "$chart" | cut -d' ' -f1)
+  [ "$got" != "$want" ] || fail "the chart with its last byte changed still has sha256 $want"
+  [ -f "$fake/go.log" ] || : >"$fake/go.log"
+  go_calls=$(wc -l <"$fake/go.log")
+  ! bash "$tree/loadtest/envoyload/nats/render.sh" --out "$tmp/refused.conf" 2>"$tmp/out" ||
+    fail "envoyload/nats/render.sh rendered a chart whose sha256 is $got"
+  grep -qxF "render.sh: $chart has sha256 $got, not $want; refusing it" "$tmp/out" ||
+    fail "envoyload/nats/render.sh's refusal of the changed chart does not name it and both sums: $(cat "$tmp/out")"
+  [ ! -e "$tmp/refused.conf" ] && [ ! -e "$tmp/refused.conf.tmp" ] || fail "envoyload/nats/render.sh wrote a render of the refused chart"
+  [ "$(wc -l <"$fake/go.log")" = "$go_calls" ] || fail "envoyload/nats/render.sh ran go on the refused chart: $(tail -n1 "$fake/go.log")"
+)
+pass "envoyload/nats/render.sh pins render-nats.sh's chart, sum and helm, and refuses the archive with one byte changed, naming it and both sums, before it runs go or writes a render"
+
+# The committed nats.conf.tmpl against a fresh render on the real PATH: by the helm on PATH where
+# it answers the version render.sh pins, else by a go run of that helm, which fetches its module.
+# shellcheck disable=SC2031 # (e) to (g) source cluster.sh in subshells; its here and tmp stay there
+if PATH=$real_path command -v go >/dev/null; then
+  (
+    PATH=$real_path bash "$here/../envoyload/nats/render.sh" --out "$tmp/nats.conf.tmpl" 2>"$tmp/out" ||
+      fail "envoyload/nats/render.sh failed: $(cat "$tmp/out"); if go could not fetch helm with no network, run with GOPROXY=file://$(PATH=$real_path go env GOMODCACHE)/cache/download"
+    diff -u "$here/../envoyload/nats/nats.conf.tmpl" "$tmp/nats.conf.tmpl" >&2 ||
+      fail "envoyload/nats/nats.conf.tmpl differs from a fresh render; run envoyload/nats/render.sh and commit its output"
+  )
+  pass "envoyload/nats/nats.conf.tmpl equals a fresh render of the chart archive with envoyload/nats/values.yaml"
+else
+  printf 'SKIP: go is not on PATH, so envoyload/nats/nats.conf.tmpl was not compared with a fresh render\n'
 fi
 
 # ---- (i) the replay residual's seed-check lines -------------------------------------------------

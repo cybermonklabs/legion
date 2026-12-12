@@ -52,7 +52,7 @@ func TestHealthzReportsARecreatedDurableUnhealthy(t *testing.T) {
 // the wait gives up.
 func bindBoundDurable(t *testing.T, client *bus.Client, consumer string, handler natsgo.MsgHandler) *natsgo.Subscription {
 	t.Helper()
-	sub, err := startListenerSubscription(client, consumer, handler)
+	sub, err := startListenerSubscription(client, consumer, handler, nil)
 	if err != nil {
 		t.Fatalf("bind the durable: %v", err)
 	}
@@ -138,14 +138,14 @@ type unboundMonitor struct {
 // startUnboundDurableMonitor runs the self-health monitor over client's durable the way the
 // listener does, with the probe and the rebuild both reading consumer, every
 // unboundMonitorInterval. Each test keeps only its own logger, handler and assertions.
-func startUnboundDurableMonitor(t *testing.T, client *bus.Client, consumer string, logger *logging.Logger, handler natsgo.MsgHandler) unboundMonitor {
+func startUnboundDurableMonitor(t *testing.T, client *bus.Client, consumer string, logger *logging.Logger, handler natsgo.MsgHandler, bindings *bindEvidenceHolder) unboundMonitor {
 	t.Helper()
 	caches := []listenerCache{}
 	ctx, cancel := context.WithCancel(context.Background())
 	monitor := unboundMonitor{terminated: &atomic.Bool{}, probes: &atomic.Int64{}}
 	probe := func() error {
 		defer monitor.probes.Add(1)
-		return durableProbe(ctx, client, consumer)
+		return durableProbe(ctx, client, consumer, bindings)
 	}
 	done := make(chan struct{})
 	go func() {
@@ -157,7 +157,9 @@ func startUnboundDurableMonitor(t *testing.T, client *bus.Client, consumer strin
 			func() error { return checkSelfHealth(caches, nil, probe) },
 			func(err error) bool { return isUnrecoverableSelfHealthFailure(err, client, caches) },
 			client.Connected,
-			func() error { return rebuildListenerDependencies(ctx, client, caches, probe, consumer, handler, nil) },
+			func() error {
+				return rebuildListenerDependencies(ctx, client, caches, probe, consumer, handler, nil, bindings)
+			},
 			func() { monitor.terminated.Store(true) },
 			unboundMonitorInterval,
 			3,
@@ -211,7 +213,7 @@ func TestTheSelfHealthMonitorRebindsARecreatedDurable(t *testing.T) {
 		t.Fatalf("publish after the recreation: %v", err)
 	}
 
-	monitor := startUnboundDurableMonitor(t, client, consumer, logging.New("test"), handler)
+	monitor := startUnboundDurableMonitor(t, client, consumer, logging.New("test"), handler, nil)
 
 	// The repair is a probe that reads the durable unbound twice, its confirming read
 	// durableProbeConfirm after the first, then the rebuild's rebind. A monitor that terminated
@@ -255,7 +257,7 @@ func TestABoundDurableNeverFailsItsProbe(t *testing.T) {
 
 	// The monitor logs from its own goroutine, so the buffer the test reads back is guarded.
 	logs := &lockedBuffer{}
-	monitor := startUnboundDurableMonitor(t, client, consumer, logging.NewWithWriter("test", logs), nil)
+	monitor := startUnboundDurableMonitor(t, client, consumer, logging.NewWithWriter("test", logs), nil, nil)
 
 	testwait.Until(t, fmt.Sprintf("the monitor to probe the bound durable %d times", boundProbes), func() (int64, bool) {
 		if code, body := get(); code != http.StatusOK || body["status"] != "healthy" {

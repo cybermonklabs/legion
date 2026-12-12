@@ -914,7 +914,12 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if s.legionStatusScope {
 		appEnv = append(appEnv, valueEnv("DISPATCH_LEGION_STATUS_SCOPE", "on"))
 	}
-	appEnv = append(appEnv, valueEnv("DISPATCH_LISTEN_HOST", "0.0.0.0"),
+	// ENVOY_MACHINE_ID is the listener's own machine id (dispatchMachineID), which Dispatch's NATS
+	// user is granted under, ahead of NATS_URLS as in the listener's environment. Dispatch requires
+	// it under DISPATCH_CI_LOOPS=intake, where it names the coverage asks' reply subjects, and holds
+	// it to the listener's rule wherever it is set, so the apply that turns that mode on sets
+	// nothing more (dispatch://INFRA-8421/comment/4d38543a-04b3-493b-8cf4-48163ac0839e).
+	appEnv = append(appEnv, valueEnv("DISPATCH_LISTEN_HOST", "0.0.0.0"), valueEnv("ENVOY_MACHINE_ID", dispatchMachineID(s)),
 		corev1.EnvVarArgs{Name: pulumi.String("NATS_URLS"), Value: natsURL}, valueEnv("ENVOY_ALLOW_REMOTE_NATS", "1"), nats.env)
 	// The proxy renders only in the SOCKS5 mode, and each JetStream number only when it is set,
 	// in the proxy's place in the list, so a deployment that sets neither renders byte for byte

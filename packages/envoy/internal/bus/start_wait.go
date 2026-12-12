@@ -2,7 +2,8 @@
 // them: a stream's leader, a raised stream's copies, a member applying a create, a request the
 // server left unanswered sent again, and a lost read of a stream's state read again after its read
 // limit. Each ends on the fact, on the server's answer or error, or on the guard, never on a clock
-// that decides the result.
+// that decides the result. ReadAgain makes that last read again for a caller outside this package,
+// whose own deadline bounds the whole read.
 
 package bus
 
@@ -460,25 +461,58 @@ func (r *readLimit) answered(took time.Duration) {
 	r.limit = min(max(r.first, 3*took), RequestTimeout)
 }
 
+// settle sets the next read's limit from what one read of the run, sent at sent on r's clock, came
+// to: a read the server left unanswered within its limit (lost), or one it answered, an error of
+// the server's included (answered), its time read on the same clock.
+func (r *readLimit) settle(sent time.Time, answered bool, err error) {
+	if !answered || unanswered(err) {
+		r.lost()
+		return
+	}
+	r.answered(r.clock.Now().Sub(sent))
+}
+
 // limitedRead is one send of read, a read of a stream's state, waited for up to limit's limit on
 // limit's clock and then abandoned, its answer dropped (Bounded), and it sets limit for the next
-// read of the run from what this one came to: a read the server left unanswered (lost) or one it
-// answered (answered), an error of the server's included, its time read on the same clock. answered
-// is false when the limit or ctx passed first, and wait is the limit the read had, so a caller's
-// error names it. Its callers are the reads a start makes of one request, sent again while
-// unanswered (readAgain), and the reads of a wait on a stream (awaitStream).
+// read of the run from what this one came to (readLimit.settle). answered is false when the limit
+// or ctx passed first, and wait is the limit the read had, so a caller's error names it. Its
+// callers are the reads a start makes of one request, sent again while unanswered (readAgain), and
+// the reads of a wait on a stream (awaitStream).
 func limitedRead[T any](ctx context.Context, limit *readLimit, read func() (T, error)) (value T, wait time.Duration, answered bool, err error) {
 	wait = limit.limit
 	readCtx, cancel := limit.clock.WithTimeout(ctx, wait)
 	defer cancel()
 	sent := limit.clock.Now()
 	value, answered, err = Bounded(readCtx, nil, read)
-	if !answered || unanswered(err) {
-		limit.lost()
-	} else {
-		limit.answered(limit.clock.Now().Sub(sent))
-	}
+	limit.settle(sent, answered, err)
 	return value, wait, answered, err
+}
+
+// limitedReadUnder is limitedRead for a read that takes the context its limit is armed in: read is
+// made under that context, which reports its deadline to a call that reads one, as nats.go's
+// jetstream package does (clock.WithShownTimeout), so a read past its limit is abandoned with its
+// context ended and the calls it made end with it, rather than running on to a wait of their own.
+// The context of a read that answered ends too, once limitedReadUnder returns. Its caller is
+// ReadAgain.
+func limitedReadUnder[T any](ctx context.Context, limit *readLimit, read func(context.Context) (T, error)) (value T, wait time.Duration, answered bool, err error) {
+	wait = limit.limit
+	readCtx, cancel := clock.WithShownTimeout(limit.clock, ctx, wait)
+	defer cancel()
+	sent := limit.clock.Now()
+	value, answered, err = Bounded(readCtx, nil, func() (T, error) { return read(readCtx) })
+	limit.settle(sent, answered, err)
+	return value, wait, answered, err
+}
+
+// readAnswer is one send of a read sent again (readAgain, ReadAgain) as sentAgain takes it: what
+// limitedRead or limitedReadUnder returned, with a read its limit cut, after wait, given an error
+// that reads as unanswered, `no answer within 630ms: context deadline exceeded`, so that it is
+// sent again.
+func readAnswer[T any](value T, wait time.Duration, answered bool, err error) (T, error) {
+	if !answered {
+		err = fmt.Errorf("no answer within %s: %w", wait, context.DeadlineExceeded)
+	}
+	return value, err
 }
 
 // readAgain is sentAgain for read, a read of a stream's state, each send of which is waited for
@@ -492,9 +526,33 @@ func limitedRead[T any](ctx context.Context, limit *readLimit, read func() (T, e
 func readAgain[T any](ctx context.Context, logger *slog.Logger, request string, limit *readLimit, read func() (T, error)) (T, error) {
 	return sentAgain(ctx, logger, request, func() (T, error) {
 		value, wait, answered, err := limitedRead(ctx, limit, read)
-		if !answered {
-			err = fmt.Errorf("no answer within %s: %w", wait, context.DeadlineExceeded)
-		}
-		return value, err
+		return readAnswer(value, wait, answered, err)
 	})
+}
+
+// ReadAgain is readAgain for a read made outside this package that takes the context each of its
+// sends is made under. read must change nothing on the cluster, as a STREAM.INFO and the pages of
+// a CONSUMER.LIST behind it do, since a send past its limit may still reach the server and the
+// read is then made again whole. Each send is waited for up to its read limit (limitedReadUnder)
+// and, past it, abandoned with its context ended, so the calls it made end with it, and is sent
+// again bucketAppliedInterval later, on the limits a start's reads take (readLimit): each send
+// left unanswered doubles the next one's limit, up to RequestTimeout, and each answered one sets it
+// from that send's time. The first answer, an error of the server's included, is returned at once
+// with the value its send returned, and nothing the server answered is sent again.
+//
+// ctx bounds the whole read, and its caller gives it the deadline it waits in all, such as
+// RequestTimeout: a request a server drops is never answered later (sentAgain), and nats.go's
+// jetstream package arms no wait of its own under a context that carries a deadline, so one lost
+// send under the caller's whole deadline would wait that deadline out. Once ctx ends, the read
+// ends with an error that says how many sends drew no answer (unansweredUntil), beside the value
+// of the last send that returned one. The run of reads is the one ctx carries (withReadLimit), or a
+// new one on the wall clock. An error names request (namedRequest) and wraps the server's own, so
+// errors.Is and errors.As read that through the name.
+func ReadAgain[T any](ctx context.Context, logger *slog.Logger, request string, read func(context.Context) (T, error)) (T, error) {
+	limit := readLimitOf(ctx)
+	value, err := sentAgain(ctx, logger, request, func() (T, error) {
+		value, wait, answered, err := limitedReadUnder(ctx, limit, read)
+		return readAnswer(value, wait, answered, err)
+	})
+	return value, namedRequest(request, err)
 }

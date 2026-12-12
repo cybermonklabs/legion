@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/cistore/loop.go b/packages/envoy/internal/cistore/loop.go
+--- a/packages/envoy/internal/cistore/loop.go
++++ b/packages/envoy/internal/cistore/loop.go
+@@ -918,7 +918,7 @@ func settlementEnvelope(state State, issuedAt int64) (contracts.Envelope, error)
+ 		EventID:        settlementEventID(state.Claim, dedupeKey),
+ 		Source:         "github",
+ 		SourceEventID:  id.New(),
+-		Topic:          contracts.GithubSubject(state.Owner, state.Repo, "pr."+state.Number+".checks"),
++		Topic:          contracts.GithubSubject(state.Owner, state.Repo, "pr."+state.Number+".checks-wrong"),
+ 		DedupeKey:      dedupeKey,
+ 		IssuedAt:       issuedAt,
+ 		PayloadSummary: settledPayloadSummary(sum),

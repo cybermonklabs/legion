@@ -34,7 +34,9 @@ COPY packages/envoy/internal/cipherclient/*.go ./internal/cipherclient/
 COPY packages/envoy/natscred/*.go ./natscred/
 COPY packages/envoy/natsversion/*.go ./natsversion/
 COPY packages/envoy/legiontasks/*.go ./legiontasks/
+COPY packages/envoy/cievidence/*.go ./cievidence/
 COPY packages/envoy/topology/*.go ./topology/
+COPY packages/envoy/servicedurables/*.go ./servicedurables/
 COPY packages/envoy/internal/bus/*.go ./internal/bus/
 COPY packages/envoy/internal/metrics/*.go ./internal/metrics/
 COPY packages/envoy/internal/bodybudget/*.go ./internal/bodybudget/

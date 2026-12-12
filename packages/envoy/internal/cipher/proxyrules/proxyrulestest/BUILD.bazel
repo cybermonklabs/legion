@@ -6,6 +6,8 @@ go_library(
         "airlocktest.go",
         "castand.go",
         "github.go",
+        "github_calls.go",
+        "github_fixtures.go",
         "model.go",
         "stands.go",
     ],
@@ -22,6 +24,7 @@ go_test(
     srcs = [
         "airlocktest_test.go",
         "castand_test.go",
+        "github_fixtures_test.go",
         "github_test.go",
     ],
     embed = [":proxyrulestest"],

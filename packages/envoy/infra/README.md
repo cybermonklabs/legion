@@ -13,6 +13,7 @@ Pulumi language needs only the Pulumi CLI:
 | `envoy-infra:gcp:NatsHub` | A NATS server with JetStream on one Google Cloud VM that joins a tailnet, where its clients reach it: see [docs/nats-hub.md](docs/nats-hub.md), which says what it deploys, its inputs and how it is updated, with an example. |
 | `envoy-infra:gcp:ClusteredNatsHub` | NATS with JetStream as three servers on a GKE cluster, one per zone, through the `nats` Helm chart, with an optional session listener, which the hub runs as a workload of its own, and an optional tailnet entry whose hosts forward the tailnet's connections to NATS and to that listener; without the tailnet entry the listener is reached inside the cluster alone: see [gcp:ClusteredNatsHub](#gcpclusterednatshub). |
 | `envoy-infra:gcp:Dispatch` | Dispatch on GKE Autopilot, with Cloud SQL, served over a tailnet and, only to the namespaces `allowedNamespaces` names, inside its cluster; at `publicOrigin`, an address an entrance of the deployment's own serves, with Google sign-in, beside the tailnet name or alone, or behind Identity-Aware Proxy with the tailnet inputs unset; at the other addresses `servedOrigins` lists, and no more at the ones `formerOrigins` lists; inside that cluster alone with the tailnet inputs and `publicOrigin` unset, or the cluster alone with `clusterOnly`. It makes its own cluster and its own Cloud SQL instance, or uses a GKE cluster (`existingCluster`), a Cloud SQL instance (`existingDatabaseInstance`), or both, that another program makes: see [gcp:Dispatch](#gcpdispatch). |
+| `envoy-infra:gcp:Intake` | Webhook intake's receiver and processor in namespace `envoy` of a Kubernetes cluster you give it a provider for: see [gcp:Intake](#gcpintake). |
 
 The listener creates the `ENVOY_NOTIFICATIONS` stream and its key-value buckets itself when it
 starts, so it needs only a NATS server with JetStream to reach. It creates them at the deployment's
@@ -2338,7 +2339,11 @@ a call is made again on the shared token rather than refused. No send is ever ma
 old listener refuses fails its attempt, which the delivery records. The listener runs as machine
 `<hostname>`, so the hub's user for this deployment sets `dispatchMachineId` to the component's
 `hostname`, or, with `natsAudience`, the broker's two
-`dispatch/<hostname>/*` entries name it ([Inputs](#inputs-1)). Both Envoy containers mount the NATS
+`dispatch/<hostname>/*` entries name it ([Inputs](#inputs-1)). `envoy-dispatch` takes the same
+`<hostname>` as `ENVOY_MACHINE_ID`, the machine id its NATS user is granted under, which names the
+reply subjects of the coverage asks a replica under `DISPATCH_CI_LOOPS=intake` sends the intake
+processor; Dispatch requires it in that mode, so a deployment that turns the mode on sets no machine
+id of its own, and the two containers' copies cannot differ. Both Envoy containers mount the NATS
 seed at `/var/run/secrets/envoy/nats-seed`, which `NATS_NKEY_SEED_FILE` names; the seed remains
 outside Pulumi state. The seed reaches both through the Secret Manager add-on's CSI driver, and
 the component sets only the fields the add-on's documentation names: the volume's driver,
@@ -3148,6 +3153,95 @@ Steps 1 and 3 are each one `pulumi up`.
    The component builds no front door, so this apply deletes the front door's objects.
    With `deletionProtection` true, its default, the Tailscale Service `svc:<hostname>` is protected, and Pulumi refuses to delete a protected resource: unprotect that one resource first, with `pulumi state unprotect` and its URN.
    `loadBalancerSourceRanges`, `networkEndpointGroupName` and `iapAudience` are allowed beside `publicOrigin` again.
+
+## gcp:Intake
+
+`envoy-infra:gcp:Intake` (`gcp.NewIntake` in Go) runs webhook intake's two programs, the receiver
+(`packages/envoy/cmd/intake-receiver`) and the processor (`packages/envoy/cmd/intake-processor`), in
+the existing namespace `envoy`. Pass the cluster's `kubernetes` provider in the component's
+`providers` resource option: the component judges its inputs, then requires that provider, and
+only then registers anything, each object on that provider. It creates no cluster, namespace,
+entrance, NATS store, durable consumer or cloud resource.
+
+| Object | Name | What it is |
+| --- | --- | --- |
+| Secret | `envoy-intake-receiver` | The receiver's two webhook secrets and nothing else: `github-webhook-secret` and `slack-signing-secret`, which the receiver reads by reference as `ENVOY_GITHUB_WEBHOOK_SECRET` and `ENVOY_SLACK_SIGNING_SECRET`. |
+| ConfigMap | `envoy-intake-processor-hooks` | The processor's hook list, its one key `hooks.json`, made from `hookList` as given, mounted read-only at `/etc/envoy-intake/hooks.json`, which `ENVOY_INTAKE_HOOK_LIST` names. It is a ConfigMap and not a Secret because it holds no credential. |
+| ServiceAccount | `envoy-intake-receiver`, `envoy-intake-processor` | Each program's identity, `system:serviceaccount:envoy:<name>`, at the NATS auth service and, for the processor, at the secrets broker. Neither mounts a Kubernetes API token. |
+| Deployment | `envoy-intake-receiver` | 2 replicas by default, always `RollingUpdate` with `maxUnavailable: 0` and `maxSurge: 1`, so an answer never waits on a rollout; 0.5 CPU and 512Mi each by default. |
+| Deployment | `envoy-intake-processor` | 1 replica by default, always `Recreate`; 2 CPU and 2Gi by default. |
+| Service | `envoy-intake-receiver` | The receiver's public HTTP port, 8080 (`ENVOY_INTAKE_LISTEN`), and no other. The deployment's entrance forwards webhooks to it. |
+
+Each container's requests and limits are equal. Both pods set `enableServiceLinks: false`, so
+Kubernetes puts no `<SERVICE>_SERVICE_HOST` variable in their environment for the receiver's closed
+settings list to refuse. Each program serves its metrics, `/healthz` (liveness) and `/readyz`
+(readiness) on port 9090 (`ENVOY_INTAKE_METRICS_LISTEN`), which no Service publishes. The
+processor's admin port listens on `127.0.0.1:9091` (`ENVOY_INTAKE_ADMIN_LISTEN`) and is in no
+Service: an operator reaches it with `kubectl port-forward` to the processor's pod.
+
+Each Deployment's termination grace period is its program's drain limit plus 5 seconds: 18 seconds
+for the receiver (`receiver.DrainLimit`, 13 seconds) and 35 for the processor
+(`processor.DrainLimit`, 30 seconds). Neither pod has a `preStop` wait: the receiver keeps serving
+for five seconds after its first stop signal, inside its own drain limit. A change to the Secret
+rolls the receiver, and a change to the ConfigMap recreates the processor, through each object's
+`resourceVersion` on the pod template, since neither program reads its settings again.
+
+Each program connects to NATS with the projected token of its pod's own ServiceAccount for
+`natsAudience`, read-only at `/var/run/secrets/envoy/nats-token` (`NATS_SERVICE_TOKEN_FILE`). The
+processor carries two more projected tokens for the secrets broker, each read-only in a directory
+of its own, because the broker refuses one token at both its audiences: the pod token, for
+`agentSecretsAudience` (the broker's `BROKER_K8S_OIDC_AUDIENCE`), at
+`/var/run/secrets/intake-cipher-pod/token` (`AGENT_SECRETS_POD_TOKEN_FILE`), which it enrolls and
+renews its enrollment with; and the exchange token, for `agentSecretsExchangeAudience` (the
+broker's `BROKER_EXCHANGE_K8S_AUDIENCE`), at `/var/run/secrets/intake-cipher-exchange/token`
+(`AGENT_SECRETS_MACHINE_IDENTITY=kubernetes`, `AGENT_SECRETS_MACHINE_TOKEN_FILE`), which it trades
+for its Dispatch credential. The receiver carries neither. The kubelet mints each token for an hour
+and rewrites it before it lapses; no token is an input or part of the state.
+
+### Inputs
+
+Each refusal names its input, and a plain input holding an nkey seed is refused by its name, never
+its value. An input marked "output" may be another resource's output: it is judged once it
+resolves, and an unknown value at preview stays unknown.
+
+| Input | Default | What it is |
+| --- | --- | --- |
+| `receiverImage`, `processorImage` | required | The two released images. |
+| `githubWebhookSecret`, `slackSigningSecret` | required; secret, output | The receiver's two webhook secrets, refused when blank. The processor takes neither. |
+| `hookList` | required, no default; output | The whole `hooks.json` of the processor's hook list (`packages/envoy/internal/intake/hooks`), refused when blank; the processor judges its entries when it starts. |
+| `natsUrls` | required; output | The NATS servers both programs dial, comma-joined as `NATS_URLS`: at least one, none blank or holding a comma. |
+| `natsAudience` | required | The audience of each pod's NATS token; no whitespace or control character, and not `agentSecretsAudience`, so the NATS token is never spendable at the broker. |
+| `agentSecretsUrl` | required | The secrets broker, the processor's `AGENT_SECRETS_URL`: an absolute `http` or `https` URL with a host and no user, password, query or fragment (not echoed). |
+| `agentSecretsAudience` | required | The broker's pod audience, that of the processor's pod token; no whitespace or control character. |
+| `agentSecretsExchangeAudience` | required, no default | The broker's exchange audience, `BROKER_EXCHANGE_K8S_AUDIENCE`, that of the processor's exchange token; no whitespace or control character, and neither `agentSecretsAudience` nor `natsAudience`, so no one token is spendable at two of them. |
+| `githubReadProfile` | required, no default | The Cipher profile entry of the processor's GitHub read grants, `ENVOY_INTAKE_GITHUB_READ_PROFILE`: an installation names its own. No whitespace or control character (not echoed). |
+| `dispatchUrl` | required, no default; output | Dispatch's base URL, the processor's `DISPATCH_URL`, whose covered-repositories route it reads, such as `gcp:Dispatch`'s `url`: an absolute `http` or `https` URL with a host and no user, password, query or fragment (not echoed); trailing slashes are dropped. |
+| `verdictAppId` | required | The verdict App's id, the processor's `ENVOY_VERDICT_APP_ID`, which it requires: a whole number above 0 with no leading zero. |
+| `mergeWindowAppId` | unset, no default | The App that posts the merge window's `merge-window` runs, the processor's `ENVOY_MERGE_WINDOW_APP_ID`, rendered only when set; give it the value the listener has. Unset, the processor's fold marks no run. |
+| `receiverReplicas`, `processorReplicas` | 2, 1 | At least 1 each. Neither changes its Deployment's strategy. |
+| `receiverCpu`, `receiverMemory` | `0.5`, `512Mi` | Each receiver container's requests and limits: positive Kubernetes quantities. |
+| `processorCpu`, `processorMemory` | `2`, `2Gi` | The processor container's requests and limits. |
+| `mentionTrigger` | unset | The processor's `ENVOY_GITHUB_MENTION_TRIGGER`; unset keeps its default, and a blank value is refused. |
+| `repositoryRenames` | unset | The processor's `ENVOY_GITHUB_REPOSITORY_RENAMES`, each entry `<former owner>/<name>=<current owner>/<name>`, comma-joined. |
+| `ciVerify` | unset | The processor's `ENVOY_CI_VERIFY`, `on` or `off`; unset keeps `off`. |
+| `faultRepositories` | unset | The processor's `ENVOY_INTAKE_FAULT_REPOSITORIES`, `<owner>/<name>` entries comma-joined: the repositories its fault point may be armed for. |
+
+`mentionTrigger`, `repositoryRenames` and `ciVerify` take the listener's values, as the processor
+reads those settings under the listener's names.
+
+### Outputs
+
+`receiverServiceName` is `envoy-intake-receiver`, and `receiverUrl` its in-cluster address,
+`http://envoy-intake-receiver.envoy.svc.cluster.local:8080`.
+
+### Before the first deployment
+
+Provision the stores and durable consumers each program's README lists, which neither creates,
+admit both accounts at the NATS auth service under their service kinds `intake-receiver` and
+`intake-processor`, give the processor's account its Cipher profile entries, and list it at the
+broker's token exchange, whose `BROKER_EXCHANGE_K8S_AUDIENCE` is `agentSecretsExchangeAudience`.
+The component grants none of these. `release-envoy-infra.yaml` releases the component in the
+plugin; the images are released apart (`release-envoy-listener.yaml`).
 
 ## host:Listener
 
@@ -5233,6 +5327,46 @@ so a hub's static user and an admitted connection of the same kind hold the same
 lists included. Below, `<m>` is the machine id as `bus.ListenerDurable` spells it: each space as
 `-`, and each character NATS refuses in a consumer name as `%` and two hex digits.
 
+`IntakeReceiverPermissions()` and `IntakeProcessorPermissions()` wrap the two intake grants for
+static users; production admits the programs through the auth callout as `intake-receiver` and
+`intake-processor`.
+Both use the names in `internal/bus/intake.go`, check their stores and both provisioned durables
+at start, and subscribe only their own reply prefix (`bus.IntakeReceiverInbox` or
+`bus.IntakeProcessorInbox`).
+Neither creates or updates a stream or bucket, and neither creates a consumer on
+`ENVOY_INTAKE_DELIVERIES` or `ENVOY_INTAKE_CI_PENDING`.
+
+The receiver publishes deliveries, object chunks and object metadata.
+Object puts and deletes need the body stream's message get and purge.
+NATS scopes both to the whole stream, not to one object or to metadata subjects.
+So the receiver's credential can read any message of `OBJ_envoy_intake_bodies`, every body's
+chunks included, and purge any body's chunks.
+The receiver's code restricts both calls to its own attempt's object; the grant cannot enforce
+that.
+The receiver holds no KV call, notification publish, pending-stream call or consumer create.
+The processor pulls and acknowledges the two durables, reads a stored delivery from the leader,
+lists, reads and deletes bodies, and reads and writes the held, CI state, intake state and
+webhook redelivery buckets.
+It deletes a body with two purges and writes no subject of `envoy_intake_bodies`.
+Of the delivery stream's subjects it publishes only the reclaim's fence,
+`envoy.intake.deliveries.fence`; its held fence is a put of the held bucket's key `fence`.
+For the CI lane's pending copies it publishes on `envoy.intake.ci-pending.>`, the pending fence
+among them, pulls and acknowledges `envoy-intake-ci-pending`, reads a copy from the leader, and
+puts, lists, reads and deletes objects of `envoy_intake_ci_pending_bodies`.
+Its key reads use `bus.WithStreamMessageReads()`, never direct gets.
+Its ordered-consumer calls name only `OBJ_envoy_intake_bodies`,
+`OBJ_envoy_intake_ci_pending_bodies`, `KV_envoy_ci_state` and `KV_envoy_webhook_redelivery`, all
+limits-retention streams.
+NATS scopes consumer creation by stream, not by a configuration's ephemeral or ordered fields;
+the program keeps those restrictions.
+The processor publishes CI revisions, GitHub and Slack envelopes, and compact CI observations on
+`notifications.ci.>`, with no Dispatch, role, agent or merge-decision lane.
+It subscribes the coverage ask, `envoy.intake.coverage.ask`, and publishes its answers on
+`envoy.intake.coverage.reply.>`; `DispatchPermissions` holds the ask's other half.
+The two static permission goldens are in `core/testdata/intake-*-permissions.golden.json`.
+The processor also reads `STREAM.INFO.ENVOY_NOTIFICATIONS` so `bus.Client` discovers its deployed
+subjects before publishing envelopes; the receiver holds no such read.
+
 `ListenerPermissions(machineID)` is what `envoy-listener` needs as that machine. Every entry below
 but the session consumers' and the task bucket's is the base `HostPermissions` and
 `DispatchPermissions` are built from.
@@ -5434,6 +5568,16 @@ asks for consumer delivery `503 no_grant` (one probe and one refusal per ten-min
 episode), writing nothing, and a session registering through it is not registered at all and
 receives nothing until that user's grant carries the session consumers.
 
+After the session consumers' calls, in `ListenerPermissions`, `ListenerHostPermissions` and
+`WebhookListenerHostPermissions`, and at the end of `DispatchPermissions`' publish list, comes the
+read of a page of the stream's consumer names, `$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS`
+(`bus.StreamConsumerNamesSubject`), the one stream's alone. A start of the listener or of
+`envoy-dispatch` that moves the role lanes off a stream an older listener created with them lists
+the stream's consumers with it, page by page, before it reads and updates each one; a grant
+without it refuses that start at its first page. It reads names alone, no consumer's
+configuration. `HostPermissions`, `SessionPermissions` and the auth service's session grant hold
+none of it, and `EdgePermissions` takes it out, since an edge listener owns no stream.
+
 After the session consumers' calls, and in `ListenerPermissions`, `ListenerHostPermissions` and
 `WebhookListenerHostPermissions` alone, come the reads of the Legion daemons' task bucket
 `legion_tasks`: the info of its stream `$JS.API.STREAM.INFO.KV_legion_tasks`, its direct and
@@ -5446,6 +5590,22 @@ broker's NATS auth service answers every listener it admits with the grant of th
 release (`natsgrant.Listener`). They hold no create or update of the bucket's stream and no
 publish to its keys. The bucket is not one of the listener's buckets above, so `HostPermissions`,
 `DispatchPermissions` and `SessionPermissions` hold nothing of it.
+
+After the task bucket's reads, and in the same three sets alone, come the calls of the census
+bucket `envoy_census` (`natsgrant.Census`), which holds the stream census's committed record and
+the floor counting's checkpoint: the calls nats.go's KV makes on the bucket with its create and
+the keeper's raise (`natsgrant.KVWrite` of the bucket, from `$JS.API.STREAM.INFO.KV_envoy_census`
+to `$JS.FC.KV_envoy_census.>`), and `$JS.API.STREAM.PURGE.KV_envoy_census`, which the census
+store's marker pass sends, each purge filtered to one deleted chunk's subject: the bucket has no
+maximum age, so nothing else removes a deleted chunk's marker. A NATS purge is granted by stream
+alone, so it reaches the whole bucket, which the bucket's writes already do. A grant that lacks the
+purge leaves those markers in the bucket, and the store purges them at a later pass once the grant
+carries it. The listener opens the bucket only once a session consumer call has succeeded, and
+registers it with its keeper only then. The bucket is not one of the listener's buckets above, so
+`HostPermissions`, `DispatchPermissions`, `SessionPermissions`, `EdgePermissions` and the
+measurement user hold none of its writes and not its purge. Adding these subjects rewrites every
+hub's rendered authorization, as any change to a set does: a VM hub is replaced, a clustered hub
+reloads it, and a listener under the NATS auth service takes the grant at its next connection.
 
 Last in those three sets come the session consumers' selection bucket's calls,
 `envoy_session_consumers`, which a listener in the fresh consumer naming mode
@@ -5547,7 +5707,8 @@ built on the listener grant does, since an edge listener publishes neither. Its 
 neither lane, so the deny refuses nothing that list admits today; it keeps both lanes refused if
 the list grows.
 It holds none of the subjects of the listener state bucket `envoy_listener` or of the last-seen
-bucket `envoy_last_seen`, which `ListenerPermissions` holds.
+bucket `envoy_last_seen`, nor the read of the stream's consumer names
+(`$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS`), all of which `ListenerPermissions` holds.
 It refuses a machine id that holds a wildcard, white space, a control character or
 `%`, and a project list that is empty or not project keys, sorted, each once. It takes a dotted
 machine id, such as a fully qualified host name, as a listener's durable does: its inbox prefix and
@@ -5591,6 +5752,7 @@ bucket, so it can change no stream's subjects, limits or republish:
   on the clustered hub alone, which runs 2.15.3, so no deployed edge has the reach.
 
 It holds none of the task bucket's reads that `ListenerPermissions` adds: one bucket holds every project's claims, under keys no subject can hold to the edge's projects, and those reads carry the bucket's direct get, which the edge holds of no bucket.
+It holds none of the census bucket's calls that `ListenerPermissions` adds after them, its purge included, and an edge listener runs no census store.
 
 An edge listener reads the stream and its start ends, naming the stream, on a server that has
 none. It finds each bucket it opens: the interest, role, session and DPoP-proof buckets end its
@@ -5780,10 +5942,15 @@ filtered create, delete and acknowledgements of Dispatch's `delivery-events`, `d
 `legion-state-events` durables (`core.DispatchDurables()`; the last is the Legion state intake's,
 on every Legion daemon's state lane); the key-value calls for `envoy_webhook_redelivery`;
 publication of every session's agent-stream control subject; subscription to every session's
-agent-stream frames; and publication and subscription on `dispatch.rooms.>` for document-room
-messages and their replies under the same prefix. A `gcp:NatsHub` user with `dispatchMachineId`
-holds it. No session shares the user, so it holds none of `SessionPermissions`: it is a direct
-publish to a session's agent-stream frames, or a read of a session's relay subject, that is refused.
+agent-stream frames; publication and subscription on `dispatch.rooms.>` for document-room
+messages and their replies under the same prefix; the intake processor's coverage ask: it
+publishes `envoy.intake.coverage.ask` and subscribes its own machine's answers,
+`envoy.intake.coverage.reply.<m>.>`; and, last, the read of the stream's consumer names,
+`$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS`, which its start's migration of a stream that still
+carries the role lanes lists the consumers with. It holds no subject of `envoy_intake_state`. A
+`gcp:NatsHub` user with `dispatchMachineId` holds it. No session shares the user, so it holds
+none of `SessionPermissions`: it is a direct publish to a session's agent-stream frames, or a
+read of a session's relay subject, that is refused.
 Its publish deny is the base entries' with Dispatch's lane, `notifications.dispatch.>`, taken
 off, so it still publishes that lane: `envoy-dispatch` publishes every event there. It still
 denies GitHub's lane: Dispatch publishes nothing there, and its redelivery sweep asks GitHub to
@@ -6403,10 +6570,14 @@ a later release.
 The listener's set covers a stream it creates, or one a listener of the same names created. A
 stream an older listener created with the role lanes on it is migrated by the listener's start-up
 (`packages/envoy/internal/bus/stream.go`, `migrateRoleLanesOffStream`), which lists the stream's
-consumers, reads and updates every one, and purges the role lanes. The set grants none of those
-calls, so on such a stream, as on a hub given a backup of one, the server refuses the migration.
-Dispatch's start-up attempts the same migration (`bus.ConnectOwningStream`, which `envoy-dispatch`
-calls too), and its grant adds none of those calls, so the server refuses it the same way.
+consumers, reads and updates every one, and purges the role lanes. The set grants the list
+(`$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS`) and, through the session consumers' calls, the
+read and update of every consumer, but not the purge of `ENVOY_NOTIFICATIONS`, so on such a stream,
+as on a hub given a backup of one, the server refuses the migration at its purge. Dispatch's
+start-up attempts the same migration (`bus.ConnectOwningStream`, which `envoy-dispatch` calls
+too): its grant holds the list but reads no consumer but its own durables and its listener's, so
+the server refuses it the read of the first other consumer the list names, and the start returns
+that refusal, naming the consumer.
 
 ## Changing the module
 

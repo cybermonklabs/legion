@@ -159,10 +159,10 @@ const (
 type Reconciler struct {
 	// Pool reads the open pull request heads a pass takes up, stamps them and clears the stamp of
 	// one whose read leaves a record that carries nothing (unreadHeads, stampRead, leaveUnread),
-	// and reads the head a read request names (openHead).
+	// and reads a requested head's row (openHead, hasPullRow). That row proves no currentness.
 	Pool *store.Pool
-	// GitHub reads each head's check objects, as the App the listener's webhook is of (R5: no
-	// credential of its own).
+	// GitHub reads each head's check objects and its own pull request, as the App the listener's
+	// webhook is of (R5: no credential of its own).
 	GitHub *githubapp.Client
 	// Limits is the GitHub rate limits every Dispatch process shares (github_rate_limits). Nil
 	// shares none: the pass then stops only at GitHub's own answers, which is what a test that is
@@ -228,6 +228,15 @@ type Reconciler struct {
 	// the pairs it reads each run under. Nil reads no run, which is a test's Reconciler that is not
 	// about those runs.
 	CIResults *delivery.CIResults
+	// Covered answers whether the intake processor covers repository, owner/name as GitHub names
+	// it, which a replica under DISPATCH_CI_LOOPS=intake learns from the processor's answers to
+	// its coverage asks (cmd/dispatch's coverageView). Under it a pass takes up no head of a
+	// covered repository, the verify loop answers no request of one and deletes none, and every
+	// write of a head and delete of a request asks again just before it is sent and is not sent
+	// where the repository has come to be covered (gated). A pass that binds no writer still reads
+	// the CI-results runs an event missed, which write nothing of the CI bucket (Pass). Nil covers
+	// none and changes nothing, which is every Reconciler of a replica in dispatch mode.
+	Covered func(repository string) bool
 	// now is the Reconciler's clock (clock), and time.Now when it is nil, which is every Reconciler
 	// but a test's. Every wait, retry, interval and window the Reconciler keeps reads it, the end
 	// of a rate-limit stop (stopAt) included. A pass's deadline and pacing gaps are passClock's, and
@@ -244,6 +253,10 @@ type Reconciler struct {
 	// forgotten verifyForget after its last failure.
 	verifyFailed map[string]verifyFailure
 	readFailed   map[string]verifyFailure
+	// verifyCurrentness remembers the last named-pull read of an exact verify request, and whether
+	// its episode was retired, so a failed delete can be retried without another read or stop.
+	// Only Verify touches it. Each listing drops entries whose requests it no longer holds.
+	verifyCurrentness map[verifyCurrentnessKey]verifyCurrentness
 	// headWaits is the heads the pass left to read again on purpose: a head whose read
 	// failed, and a head whose record carries nothing after its read -- no webhook has marked it,
 	// or it holds no check run and no suite that holds it -- and, beside the older listener, a head

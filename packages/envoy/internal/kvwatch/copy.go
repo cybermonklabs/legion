@@ -39,8 +39,10 @@ type Rows[V any] struct {
 	// error, a value it cannot decode, removes the key as well and is returned for the caller to
 	// log.
 	Decode func(entry Entry) (value V, keep bool, err error)
-	// Stored, when not nil, follows every entry the copy stores.
-	Stored func(key string, value V)
+	// Stored, when not nil, follows every entry the copy stores, with the entry it replaced
+	// (previous), where the copy held one for the key (replaced). The copy reads that previous
+	// entry only for Stored, and calls Stored after it updates the entry and its revision.
+	Stored func(key string, value, previous V, replaced bool)
 	// Removed, when not nil, is handed every entry the copy removes for the bucket's sake: by a
 	// record or an Evict that passed the fence, and by a completed read that found no evidence of
 	// it. Remove, the cache's own removal, does not call it.
@@ -272,11 +274,15 @@ func (c *Copy[V]) store(key string, value V, revision uint64) {
 	if c.entries == nil {
 		c.entries = map[string]V{}
 	}
+	if c.rows.Stored == nil {
+		c.entries[key] = value
+		c.setRevision(key, revision)
+		return
+	}
+	previous, replaced := c.entries[key]
 	c.entries[key] = value
 	c.setRevision(key, revision)
-	if c.rows.Stored != nil {
-		c.rows.Stored(key, value)
-	}
+	c.rows.Stored(key, value, previous, replaced)
 }
 
 func (c *Copy[V]) evict(key string, revision uint64) {

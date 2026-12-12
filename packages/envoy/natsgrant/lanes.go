@@ -7,22 +7,19 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// The two lanes of notifications.> that one user alone publishes. listenerGrant's publish deny
-// names both. Only the grant of a lane's own publisher takes that lane off its deny (publishing):
-//   - Dispatch's lane: Dispatch's user (Dispatch). envoy-dispatch's outbox publishes every issue,
-//     document and project event there. The Legion daemon trusts an event there as Dispatch's.
-//   - GitHub's lane: the user of the listener that receives GitHub's webhook (WebhookListener,
-//     WebhookListenerHost). That listener's webhook route and its CI summary loop publish every
-//     GitHub event. The Legion daemon applies a merge and a deciding review from an event there.
+// The two lanes of notifications.> reserved for their source programs. listenerGrant's publish
+// deny names both. A grant built on it takes off only the lane its own program publishes:
+//   - Dispatch's lane: Dispatch's user (Dispatch). Its outbox publishes issue, document and
+//     project events, which the Legion daemon trusts as Dispatch's.
+//   - GitHub's lane: WebhookListener and WebhookListenerHost receive GitHub's webhook. Intake's
+//     processor publishes the same envelopes under its separate, explicitly scoped grant.
+//     The Legion daemon applies merges and deciding reviews from events on this lane.
 //
-// No other program publishes either lane. A listener without GitHub's webhook publishes neither,
-// and Dispatch asks GitHub to send a missed delivery again rather than publish it itself. So the
-// deny refuses a direct publish on either lane by a session on a host. A caller of a listener's
-// /v1/messages/publish publishes with the listener's user, so the deny covers that caller too,
-// except on the listener whose user publishes that lane: the one beside envoy-dispatch, which
-// shares Dispatch's user, and the webhook listener. No grant can refuse that caller there, so the
-// publish route refuses a topic under either lane by name on every listener, and publishes
-// nothing (cmd/listener/api.go, publisherLanes).
+// A listener without GitHub's webhook publishes neither, and Dispatch asks GitHub to send a
+// missed delivery again rather than publish it itself. The deny refuses a direct publish on
+// either lane by a session on a host. A caller of /v1/messages/publish uses the listener's user,
+// including a listener beside Dispatch or one receiving webhooks. Those users hold a source
+// lane, so the publish route refuses a topic under either lane by name on every listener.
 // The deny is in PublishDeny, so a hub's static user (packages/envoy/infra/core renders it) and a
 // connection the auth service admits (internal/cipher/natscallout encodes it) both carry it.
 //

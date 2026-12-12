@@ -452,7 +452,7 @@ func TestARequestWaitingForItsReplyAnswersAtItsBoundWhenAHandshakeIsHeldUnderIt(
 		answers <- answer{what: "RequestCore", err: err, at: time.Now()}
 	}()
 	go func() {
-		_, err := client.requestConfirmed(ctx, subject, []byte("{}"))
+		_, err := client.requestConfirmed(ctx, CallerOther, subject, []byte("{}"))
 		answers <- answer{what: "requestConfirmed", err: err, at: time.Now()}
 	}()
 	forward, err := client.StartRequestStoredTo(subject, contracts.Envelope{EventID: "evt-held-handshake-forward", Topic: subject}, "held-handshake-forward", forwardWindow, Keep{})

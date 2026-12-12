@@ -196,6 +196,14 @@ filegroup(
 )
 
 filegroup(
+    name = "action_install_promtool",
+    srcs = [
+        ":ci_tools",
+        "//.github/actions/install-promtool:all_files",
+    ],
+)
+
+filegroup(
     name = "action_install_pulumi",
     srcs = [
         ":ci_tools",
@@ -844,6 +852,7 @@ job_steps_test(
         ":action_go_cpu_report",
         ":action_go_cpu_start",
         ":action_install_helm",
+        ":action_install_promtool",
         ":action_setup_bazel",
         ":action_setup_bun",
         "//:.github/workflows/ci-job-envoy-go-checks.yaml",
@@ -1015,18 +1024,22 @@ job_steps_test(
 # module or a Go replacement path, which it holds by its go.mod and go.sum; //:go_work supplies
 # those files for the workspace's modules. The list holds:
 # - the manifest and every file of the fixture model's directory, tests/models/fixture, its fault
-#   patch included (//tests/models:tree);
+#   patch included, and of the intake-processor model's, tests/models/intake-processor, its two
+#   fault patches included (//tests/models:tree);
 # - every file of the airlock model's directory, internal/cipher/proxyrules/lean, its Lean
 #   toolchain pin among them, which the elan cache key hashes, with the code path it lists,
 #   airlock.go, its fuzz input (testdata/fuzz/FuzzAirlock) and its fault patches
 #   (testdata/mutants), all of them under the directory of its Go comparison, which the command
 #   copies whole, the package proxyrulestest below it included (internal/cipher/proxyrules' tree);
 # - the other code paths the manifest lists: modelreplay/fixturelock/lock.go (that package's
-#   all_files) and the whole package internal/fold (its all_files);
+#   all_files), the whole package internal/fold (its all_files), and the intake-processor model's
+#   packages internal/intake/cilane, held, pending, processor and reads (each one's all_files);
+# - the directory of each Go comparison the command copies whole, modelreplay/intakeprocessor's
+#   among them (its all_files);
 # - the airlock's axioms script, and the models command's Go sources, module files and the root
 #   workspace it runs a model's Go comparison under.
-# The unit's Go comparison targets (fixturelock_test, proxyrules_airlock_test and
-# proxyrules_fuzz_test) hold the closure of each package a comparison compiles.
+# The unit's Go comparison targets (fixturelock_test, intakeprocessor_test, proxyrules_airlock_test
+# and proxyrules_fuzz_test) hold the closure of each package a comparison compiles.
 go_srcs(
     name = "formal_models_go_srcs",
     deps = ["//tools/models/cmd/models"],
@@ -1045,11 +1058,32 @@ job_steps_test(
         "//:go_work",
         "//packages/envoy/internal/cipher/proxyrules:tree",
         "//packages/envoy/internal/fold:all_files",
+        "//packages/envoy/internal/intake/cilane:all_files",
+        "//packages/envoy/internal/intake/held:all_files",
+        "//packages/envoy/internal/intake/pending:all_files",
+        "//packages/envoy/internal/intake/processor:all_files",
+        "//packages/envoy/internal/intake/reads:all_files",
         "//packages/envoy/modelreplay/fixturelock:all_files",
+        "//packages/envoy/modelreplay/intakeprocessor:all_files",
         "//packages/envoy/scripts:airlock-lean-axioms.sh",
         "//tests/models:tree",
         "//tools:go.mod",
         "//tools:go.sum",
+    ],
+)
+
+# intake-images: .github/workflows/ci-job-merge-window-image.yaml, its intake receiver and processor jobs.
+job_steps_test(
+    name = "intake-images_steps",
+    data = [
+        ":action_bazel_test",
+        ":action_ci_ok_report",
+        ":action_setup_bazel",
+        "//:.github/workflows/ci-job-merge-window-image.yaml",
+        "//.github/scripts:check-intake-processor-image.sh",
+        "//.github/scripts:check-intake-receiver-image.sh",
+        "//.github/scripts:test-intake-processor-image.sh",
+        "//.github/scripts:test-intake-receiver-image.sh",
     ],
 )
 
@@ -1074,19 +1108,6 @@ job_steps_test(
         ":action_ci_ok_report",
         ":action_setup_bazel",
         "//:.github/workflows/ci-job-merge-window-image.yaml",
-    ],
-)
-
-# Native receiver image proof, including the actual-listener image control.
-job_steps_test(
-    name = "intake-images_steps",
-    data = [
-        ":action_bazel_test",
-        ":action_ci_ok_report",
-        ":action_setup_bazel",
-        "//:.github/workflows/ci-job-merge-window-image.yaml",
-        "//.github/scripts:check-intake-receiver-image.sh",
-        "//.github/scripts:test-intake-receiver-image.sh",
     ],
 )
 
@@ -1314,6 +1335,7 @@ job_steps_test(
         ":action_install_gotestsum",
         ":action_install_helm",
         ":action_install_jj",
+        ":action_install_promtool",
         ":action_install_pulumi",
         ":action_install_uv",
         ":action_setup_bazel",

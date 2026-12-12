@@ -1,0 +1,11 @@
+{
+  "event_id": "event-id",
+  "source": "github",
+  "source_event_id": "source-event-id",
+  "topic": "notifications.github.example-org.example-repo.pr.42.checks",
+  "dedupe_key": "github.checks.example-org/example-repo.pr.42.abcdef1234567890abcdef1234567890abcdef12.g3",
+  "issued_at": 1,
+  "payload_summary": "checks settled on example-org/example-repo#42 @ abcdef1: 1 passed, 1 failed, 1 cancelled, 0 skipped; failing: lint",
+  "payload": "{\"kind\":\"checks\",\"repo\":\"example-org/example-repo\",\"number\":\"42\",\"sha\":\"abcdef1234567890abcdef1234567890abcdef12\",\"check_runs\":[{\"name\":\"build\",\"id\":1000001,\"conclusion\":\"success\"},{\"name\":\"lint\",\"id\":1000002,\"conclusion\":\"failure\"},{\"name\":\"smoke\",\"id\":1000003,\"conclusion\":\"cancelled\"}],\"generation\":3,\"snapshot\":\"c7cecc4fb0159cb96ee2a9699efe7820380b582b187fe98fbbf47a65e29afb5c\",\"failed\":{\"count\":1,\"checks\":[\"lint\"]},\"running\":{\"count\":0,\"checks\":[]},\"passed\":{\"count\":1,\"checks\":[\"build\"]},\"queued\":{\"count\":0,\"checks\":[]},\"cancelled\":{\"count\":1,\"checks\":[\"smoke\"]},\"skipped\":{\"count\":0,\"checks\":[]},\"failing_checks\":[{\"name\":\"lint\",\"url\":\"https://github.com/example-org/example-repo/runs/1000002\"}]}",
+  "trace_id": "trace-id"
+}

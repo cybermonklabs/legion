@@ -109,11 +109,11 @@ func (s *sessionUser) refusals() []string {
 	return slices.Clone(s.refused)
 }
 
-// startSessionGrantHub starts a NATS server whose listener user may do anything and whose other
-// users are sessions, each holding its own grant (sessionUser), and a listener binary as machine
-// machineID connected as the listener user. It returns the server's URL, the same URL carrying the
-// listener user's credentials, and the listener.
-func startSessionGrantHub(t *testing.T, machineID string, sessions ...*sessionUser) (string, string, *listenerProcess) {
+// startSessionGrantHub starts a NATS server whose listener user holds the real listener grant
+// (natsgrant.Listener), whose sessions each hold their own grant (sessionUser), and whose admin
+// user is for the test's publishes and observations alone. The listener binary connects as machineID
+// with inboxPrefix as ENVOY_INBOX_PREFIX. It returns the server's URL, its admin URL and the listener.
+func startSessionGrantHub(t *testing.T, machineID, inboxPrefix string, sessions ...*sessionUser) (string, string, *listenerProcess) {
 	t.Helper()
 	entries := make([]string, len(sessions))
 	for i, user := range sessions {
@@ -122,21 +122,31 @@ func startSessionGrantHub(t *testing.T, machineID string, sessions ...*sessionUs
 	config := fmt.Sprintf(`jetstream {}
 authorization {
   users = [
-    { user: listener, password: listener, permissions: { publish: { allow: [">"] }, subscribe: { allow: [">"] } } }
+    { user: listener, password: listener, permissions: %s }
+    { user: admin, password: admin }
     %s
   ]
 }
-`, strings.Join(entries, "\n    "))
+`, grantPermissions(natsgrant.Listener(machineID)), strings.Join(entries, "\n    "))
 	_, uri := testnats.StartConfig(t, config, []string{"-js"}, false)
-	listenerURI := asListenerUser(t, uri)
-	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), listenerURI, machineID)
+	adminURI := asUser(t, uri, "admin")
+	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), asListenerUser(t, uri), machineID, "ENVOY_INBOX_PREFIX="+inboxPrefix)
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("the listener's output:\n%s", listener.Output.String())
 		}
 	})
 	listener.waitHealthy(t)
-	return uri, listenerURI, listener
+	if inboxPrefix != "" {
+		info, err := connectPublisher(t, adminURI).JS().ConsumerInfo(bus.Stream, bus.ListenerDurable(machineID))
+		if err != nil {
+			t.Fatalf("read the listener's durable: %v", err)
+		}
+		if !strings.HasPrefix(info.Config.DeliverSubject, inboxPrefix+".") {
+			t.Fatalf("the listener's durable delivers on %q, want the configured API inbox prefix %q", info.Config.DeliverSubject, inboxPrefix)
+		}
+	}
+	return uri, adminURI, listener
 }
 
 // requireStillPending fails the test unless sessionID's consumer still holds the message at seq for
@@ -151,6 +161,22 @@ func requireStillPending(t *testing.T, consumers *bus.SessionConsumers, sessionI
 		t.Fatalf("the consumer of %s has %d pending ack, ack floor %d; want the frame at seq %d still pending, acknowledged by nobody",
 			sessionID, info.NumAckPending, info.AckFloor.Stream, seq)
 	}
+}
+
+// awaitSessionGrantAcked observes the acknowledgement without hiding a refused receipt behind the
+// test's deadline. These waits precede any deliberate publish refusal by the session.
+func awaitSessionGrantAcked(t *testing.T, consumers *bus.SessionConsumers, user *sessionUser, seq uint64) {
+	t.Helper()
+	testwait.Until(t, "the session's accepted receipts to acknowledge its frame", func() (string, bool) {
+		if refused := user.refusals(); len(refused) != 0 {
+			t.Fatalf("the server refused the session's receipt publishes to %v; want its own frame receipts accepted and the frame acknowledged", refused)
+		}
+		info, err := consumers.Info(testwait.Context(t), user.id)
+		if err != nil {
+			t.Fatalf("read the consumer of %s: %v", user.id, err)
+		}
+		return fmt.Sprintf("%d pending ack, ack floor %d", info.NumAckPending, info.AckFloor.Stream), info.NumAckPending == 0 && info.AckFloor.Stream >= seq
+	})
 }
 
 // clientResendPause is how long the client a session runs pauses before it sends a refused call
@@ -256,99 +282,104 @@ func registerAsTheClientDoes(t *testing.T, port int, body string) {
 // the frame, and s2 receiving nothing after its new epoch.
 func TestAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt(t *testing.T) {
 	t.Parallel()
-	s1, s2 := newSessionUser(t, "ses_one_"), newSessionUser(t, "ses_two_")
-	uri, listenerURI, listener := startSessionGrantHub(t, "relay-reply-sessions", s1, s2)
-	consumers := observeConsumers(t, listenerURI)
-	publisher := connectPublisher(t, listenerURI)
-	one := startSessionStandInOn(t, s1.connect(t, uri), s1.id, answerDone)
-	two := startSessionStandInOn(t, s2.connect(t, uri), s2.id, func(relayedFrame) []string { return []string{relayReplyReceived} })
-	registerAsTheClientDoes(t, listener.port, consumerRegistration(s1.id, "epoch-1"))
-	registerAsTheClientDoes(t, listener.port, consumerRegistration(s2.id, "epoch-1"))
+	for name, prefix := range map[string]string{"default inbox": "", "configured API inbox": "_INBOX.machine-0-a"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s1, s2 := newSessionUser(t, "ses_one_"), newSessionUser(t, "ses_two_")
+			uri, adminURI, listener := startSessionGrantHub(t, "relay-reply-sessions", prefix, s1, s2)
+			consumers := observeConsumers(t, adminURI)
+			publisher := connectPublisher(t, adminURI)
+			one := startSessionStandInOn(t, s1.connect(t, uri), s1.id, answerDone)
+			two := startSessionStandInOn(t, s2.connect(t, uri), s2.id, func(relayedFrame) []string { return []string{bus.RelayReplyReceived} })
+			registerAsTheClientDoes(t, listener.port, consumerRegistration(s1.id, "epoch-1"))
+			registerAsTheClientDoes(t, listener.port, consumerRegistration(s2.id, "epoch-1"))
 
-	publish(t, publisher, newEnvelope("agent", contracts.LegacyAgentSubject(s1.id), "for one"))
-	ownFrame := one.receive(t, 1)[0]
-	awaitAcked(t, consumers, s1.id, ownFrame.seq)
-	held := newEnvelope("agent", contracts.LegacyAgentSubject(s2.id), "for two")
-	publish(t, publisher, held)
-	heldFrame := two.receive(t, 1)[0]
-	requireFrames(t, []relayedFrame{heldFrame}, held)
+			publish(t, publisher, newEnvelope("agent", contracts.LegacyAgentSubject(s1.id), "for one"))
+			ownFrame := one.receive(t, 1)[0]
+			awaitSessionGrantAcked(t, consumers, s1, ownFrame.seq)
+			held := newEnvelope("agent", contracts.LegacyAgentSubject(s2.id), "for two")
+			publish(t, publisher, held)
+			heldFrame := two.receive(t, 1)[0]
+			requireFrames(t, []relayedFrame{heldFrame}, held)
 
-	// Each frame's reply subject is the listener's inbox, the session the frame went to and a
-	// random token: <inbox>.<session id>.<token>.
-	inbox := ownFrame.listener()
-	for _, frame := range []struct {
-		session string
-		reply   string
-	}{{s1.id, ownFrame.msg.Reply}, {s2.id, heldFrame.msg.Reply}} {
-		token, ok := strings.CutPrefix(frame.reply, inbox+"."+frame.session+".")
-		if !ok || len(token) != 26 || strings.Contains(token, ".") {
-			t.Fatalf("a frame of %s carries reply subject %q, want %s.%s.<26-character token>", frame.session, frame.reply, inbox, frame.session)
-		}
-	}
-	token := heldFrame.msg.Reply[strings.LastIndex(heldFrame.msg.Reply, ".")+1:]
-	forged := inbox + "." + s1.id + "." + token
-	t.Logf("s1's own frame was answered on %s; s2's frame waits on %s; s1 forges %s", ownFrame.msg.Reply, heldFrame.msg.Reply, forged)
-
-	// First forgery: s1's done on s2's own reply subject. The server refuses it under s1's grant;
-	// under a grant admitting every _INBOX. subject it reaches the relay as s2's own done and the
-	// frame is acknowledged away, which this wait names as soon as it sees it.
-	one.reply(heldFrame, relayReplyDone)
-	ctx := testwait.Context(t)
-	testwait.Until(t, "the server to refuse s1's done on "+heldFrame.msg.Reply, func() ([]string, bool) {
-		refusals := s1.refusals()
-		if slices.Contains(refusals, heldFrame.msg.Reply) {
-			return refusals, true
-		}
-		info, err := consumers.Info(ctx, s2.id)
-		if err != nil {
-			t.Fatalf("read the consumer of %s: %v", s2.id, err)
-		}
-		if info.NumAckPending == 0 || info.AckFloor.Stream >= heldFrame.seq {
-			t.Fatalf("s1's done on s2's reply subject %s acknowledged s2's frame (seq %d) away: the consumer of s2 has %d pending ack, ack floor %d",
-				heldFrame.msg.Reply, heldFrame.seq, info.NumAckPending, info.AckFloor.Stream)
-		}
-		return refusals, false
-	})
-	// Second forgery: s1's done on its own reply prefix, which its grant admits, carrying s2's
-	// frame token. The relay refuses it and says so; a relay that took it would acknowledge s2's
-	// frame away, which this wait names as soon as it sees it.
-	one.reply(relayedFrame{msg: &natsgo.Msg{Reply: forged}}, relayReplyDone)
-	refusedLine := []string{`"msg":"` + relayRefusedReplyLine + `"`, `"session_id":"` + s2.id + `"`, `"reply_session_id":"` + s1.id + `"`}
-	testwait.Until(t, "the listener to log that it refused s1's done on "+forged, func() (string, bool) {
-		output := listener.Output.String()
-		for line := range strings.SplitSeq(output, "\n") {
-			if !slices.ContainsFunc(refusedLine, func(field string) bool { return !strings.Contains(line, field) }) {
-				return line, true
+			// Each frame's reply subject is the listener's inbox, the session the frame went to and a
+			// random token: <inbox>.<session id>.<token>.
+			inbox := ownFrame.listener()
+			for _, frame := range []struct {
+				session string
+				reply   string
+			}{{s1.id, ownFrame.msg.Reply}, {s2.id, heldFrame.msg.Reply}} {
+				token, ok := strings.CutPrefix(frame.reply, inbox+"."+frame.session+".")
+				if !ok || len(token) != 26 || strings.Contains(token, ".") {
+					t.Fatalf("a frame of %s carries reply subject %q, want %s.%s.<26-character token>", frame.session, frame.reply, inbox, frame.session)
+				}
 			}
-		}
-		info, err := consumers.Info(ctx, s2.id)
-		if err != nil {
-			t.Fatalf("read the consumer of %s: %v", s2.id, err)
-		}
-		if info.NumAckPending == 0 || info.AckFloor.Stream >= heldFrame.seq {
-			t.Fatalf("s1's done on %s, its own prefix carrying s2's frame token, acknowledged s2's frame (seq %d) away: the consumer of s2 has %d pending ack, ack floor %d",
-				forged, heldFrame.seq, info.NumAckPending, info.AckFloor.Stream)
-		}
-		return output, false
-	})
-	requireStillPending(t, consumers, s2.id, heldFrame.seq)
+			token := heldFrame.msg.Reply[strings.LastIndex(heldFrame.msg.Reply, ".")+1:]
+			forged := inbox + "." + s1.id + "." + token
+			t.Logf("s1's own frame was answered on %s; s2's frame waits on %s; s1 forges %s", ownFrame.msg.Reply, heldFrame.msg.Reply, forged)
 
-	// s2 restarts and registers a new epoch: the relay restarts at the ack floor, which deletes the
-	// consumer holding the frame s2 never wrote and creates it again, so the row first waits for the
-	// consumer's stored state (awaitSessionConsumerStored); it sends s2 the frame again, and s2's own
-	// done, the control, acknowledges it.
-	awaitSessionConsumerStored(t, publisher.Conn, s2.id)
-	registerAsTheClientDoes(t, listener.port, consumerRegistration(s2.id, "epoch-2"))
-	again := two.receive(t, 1)[0]
-	requireFrames(t, []relayedFrame{again}, held)
-	two.reply(again, relayReplyDone)
-	awaitAcked(t, consumers, s2.id, heldFrame.seq)
+			// First forgery: s1's done on s2's own reply subject. The server refuses it under s1's grant;
+			// under a grant admitting every _INBOX. subject it reaches the relay as s2's own done and the
+			// frame is acknowledged away, which this wait names as soon as it sees it.
+			one.reply(heldFrame, bus.RelayReplyDone)
+			ctx := testwait.Context(t)
+			testwait.Until(t, "the server to refuse s1's done on "+heldFrame.msg.Reply, func() ([]string, bool) {
+				refusals := s1.refusals()
+				if slices.Contains(refusals, heldFrame.msg.Reply) {
+					return refusals, true
+				}
+				info, err := consumers.Info(ctx, s2.id)
+				if err != nil {
+					t.Fatalf("read the consumer of %s: %v", s2.id, err)
+				}
+				if info.NumAckPending == 0 || info.AckFloor.Stream >= heldFrame.seq {
+					t.Fatalf("s1's done on s2's reply subject %s acknowledged s2's frame (seq %d) away: the consumer of s2 has %d pending ack, ack floor %d",
+						heldFrame.msg.Reply, heldFrame.seq, info.NumAckPending, info.AckFloor.Stream)
+				}
+				return refusals, false
+			})
+			// Second forgery: s1's done on its own reply prefix, which its grant admits, carrying s2's
+			// frame token. The relay refuses it and says so; a relay that took it would acknowledge s2's
+			// frame away, which this wait names as soon as it sees it.
+			one.reply(relayedFrame{msg: &natsgo.Msg{Reply: forged}}, bus.RelayReplyDone)
+			refusedLine := []string{`"msg":"` + relayRefusedReplyLine + `"`, `"session_id":"` + s2.id + `"`, `"reply_session_id":"` + s1.id + `"`}
+			testwait.Until(t, "the listener to log that it refused s1's done on "+forged, func() (string, bool) {
+				output := listener.Output.String()
+				for line := range strings.SplitSeq(output, "\n") {
+					if !slices.ContainsFunc(refusedLine, func(field string) bool { return !strings.Contains(line, field) }) {
+						return line, true
+					}
+				}
+				info, err := consumers.Info(ctx, s2.id)
+				if err != nil {
+					t.Fatalf("read the consumer of %s: %v", s2.id, err)
+				}
+				if info.NumAckPending == 0 || info.AckFloor.Stream >= heldFrame.seq {
+					t.Fatalf("s1's done on %s, its own prefix carrying s2's frame token, acknowledged s2's frame (seq %d) away: the consumer of s2 has %d pending ack, ack floor %d",
+						forged, heldFrame.seq, info.NumAckPending, info.AckFloor.Stream)
+				}
+				return output, false
+			})
+			requireStillPending(t, consumers, s2.id, heldFrame.seq)
 
-	if got := s1.refusals(); !slices.Equal(got, []string{heldFrame.msg.Reply}) {
-		t.Fatalf("the server refused s1 publishes to %v, want only s2's reply subject %s", got, heldFrame.msg.Reply)
-	}
-	if got := s2.refusals(); len(got) != 0 {
-		t.Fatalf("the server refused s2 publishes to %v, want none: its replies are under its own prefix", got)
+			// s2 restarts and registers a new epoch: the relay restarts at the ack floor, which deletes the
+			// consumer holding the frame s2 never wrote and creates it again, so the row first waits for the
+			// consumer's stored state (awaitSessionConsumerStored); it sends s2 the frame again, and s2's own
+			// done, the control, acknowledges it.
+			awaitSessionConsumerStored(t, publisher.Conn, s2.id)
+			registerAsTheClientDoes(t, listener.port, consumerRegistration(s2.id, "epoch-2"))
+			again := two.receive(t, 1)[0]
+			requireFrames(t, []relayedFrame{again}, held)
+			two.reply(again, bus.RelayReplyDone)
+			awaitAcked(t, consumers, s2.id, heldFrame.seq)
+
+			if got := s1.refusals(); !slices.Equal(got, []string{heldFrame.msg.Reply}) {
+				t.Fatalf("the server refused s1 publishes to %v, want only s2's reply subject %s", got, heldFrame.msg.Reply)
+			}
+			if got := s2.refusals(); len(got) != 0 {
+				t.Fatalf("the server refused s2 publishes to %v, want none: its replies are under its own prefix", got)
+			}
+		})
 	}
 }
 
@@ -366,50 +397,55 @@ func TestAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt(t *testi
 // this row reads connected.
 func TestASessionOnItsOwnGrantAnswersItsFramesAndTheConnectionProbe(t *testing.T) {
 	t.Parallel()
-	s1 := newSessionUser(t, "ses_own_grant_")
-	uri, listenerURI, listener := startSessionGrantHub(t, "relay-own-grant", s1)
-	consumers := observeConsumers(t, listenerURI)
-	publisher := connectPublisher(t, listenerURI)
-	one := startSessionStandInOn(t, s1.connect(t, uri), s1.id, answerDone)
-	registerAsTheClientDoes(t, listener.port, fmt.Sprintf(
-		`{"session_id":%q,"topics":[],"self_subscribed":true,"delivery":{"consumer":true,"epoch":"epoch-1"},"capabilities":["aside","btw","steer"]}`, s1.id))
+	for name, prefix := range map[string]string{"default inbox": "", "configured API inbox": "_INBOX.machine-0-a"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s1 := newSessionUser(t, "ses_own_grant_")
+			uri, adminURI, listener := startSessionGrantHub(t, "relay-own-grant", prefix, s1)
+			consumers := observeConsumers(t, adminURI)
+			publisher := connectPublisher(t, adminURI)
+			one := startSessionStandInOn(t, s1.connect(t, uri), s1.id, answerDone)
+			registerAsTheClientDoes(t, listener.port, fmt.Sprintf(
+				`{"session_id":%q,"topics":[],"self_subscribed":true,"delivery":{"consumer":true,"epoch":"epoch-1"},"capabilities":["aside","btw","steer"]}`, s1.id))
 
-	item := newEnvelope("agent", contracts.LegacyAgentSubject(s1.id), "for the session")
-	publish(t, publisher, item)
-	frame := one.receive(t, 1)[0]
-	requireFrames(t, []relayedFrame{frame}, item)
-	awaitAcked(t, consumers, s1.id, frame.seq)
+			item := newEnvelope("agent", contracts.LegacyAgentSubject(s1.id), "for the session")
+			publish(t, publisher, item)
+			frame := one.receive(t, 1)[0]
+			requireFrames(t, []relayedFrame{frame}, item)
+			awaitSessionGrantAcked(t, consumers, s1, frame.seq)
 
-	started := time.Now()
-	status, body := callListener(t, listener.port, http.MethodPost, "/v1/messages/send",
-		fmt.Sprintf(`{"target_session":%q,"source":"agent","source_session":"ses_sender","message":"are you there?"}`, s1.id))
-	elapsed := time.Since(started)
-	if status != http.StatusOK || !strings.Contains(body, `"state":"`+sessionStateConnected+`"`) {
-		t.Fatalf("the send answered %d %s, want 200 and state connected", status, body)
-	}
-	if probed := one.probed.Load(); probed != 1 {
-		t.Fatalf("the session was probed %d times, want once", probed)
-	}
-	reply := *one.probeReply.Load()
-	if !bus.SubjectContains(bus.SessionReplies(s1.id), reply) {
-		t.Fatalf("the probe asked on reply subject %q, which the session's grant entry %q does not admit", reply, bus.SessionReplies(s1.id))
-	}
-	t.Logf("the send answered connected after %s; the probe asked on %s", elapsed, reply)
-	// The server handles publishes in order on this connection. Its asynchronous error handler
-	// also runs in order, so seeing the marker refusal accounts for all preceding replies.
-	const marker = "test.refused-publish-marker"
-	if err := one.conn.Publish(marker, nil); err != nil {
-		t.Fatalf("publish the refusal marker: %v", err)
-	}
-	if err := one.conn.FlushWithContext(testnats.Context(t)); err != nil {
-		t.Fatalf("flush the refusal marker: %v", err)
-	}
-	got := testwait.Until(t, "the server to refuse the publish marker", func() ([]string, bool) {
-		refusals := s1.refusals()
-		return refusals, slices.Contains(refusals, marker)
-	})
-	if !slices.Equal(got, []string{marker}) {
-		t.Fatalf("the server refused the session publishes to %v, want only marker %s", got, marker)
+			started := time.Now()
+			status, body := callListener(t, listener.port, http.MethodPost, "/v1/messages/send",
+				fmt.Sprintf(`{"target_session":%q,"source":"agent","source_session":"ses_sender","message":"are you there?"}`, s1.id))
+			elapsed := time.Since(started)
+			if status != http.StatusOK || !strings.Contains(body, `"state":"`+sessionStateConnected+`"`) {
+				t.Fatalf("the send answered %d %s, want 200 and state connected", status, body)
+			}
+			if probed := one.probed.Load(); probed != 1 {
+				t.Fatalf("the session was probed %d times, want once", probed)
+			}
+			reply := *one.probeReply.Load()
+			t.Logf("the send answered connected after %s; the probe asked on %s", elapsed, reply)
+			// The server handles publishes in order on this connection. Its asynchronous error handler
+			// also runs in order, so seeing the marker refusal accounts for all preceding replies.
+			const marker = "test.refused-publish-marker"
+			if err := one.conn.Publish(marker, nil); err != nil {
+				t.Fatalf("publish the refusal marker: %v", err)
+			}
+			if err := one.conn.FlushWithContext(testnats.Context(t)); err != nil {
+				t.Fatalf("flush the refusal marker: %v", err)
+			}
+			got := testwait.Until(t, "the server to refuse the publish marker", func() ([]string, bool) {
+				refusals := s1.refusals()
+				return refusals, slices.Contains(refusals, marker)
+			})
+			if !slices.Equal(got, []string{marker}) {
+				t.Fatalf("the server refused the session publishes to %v, want only marker %s", got, marker)
+			}
+			if !bus.SubjectContains(bus.SessionReplies(s1.id), reply) {
+				t.Fatalf("the probe asked on reply subject %q, which the session's grant entry %q does not admit", reply, bus.SessionReplies(s1.id))
+			}
+		})
 	}
 }
 
@@ -442,7 +478,7 @@ func TestAReplyNamingAnotherSessionMovesNoFrame(t *testing.T) {
 		relays.onReply(&natsgo.Msg{Subject: relays.replyPrefix + "ses_one." + token, Data: []byte(word)})
 	}
 
-	words := []string{relayReplyReceived, relayReplyProgress, relayReplyDone, relayReplyNak}
+	words := []string{bus.RelayReplyReceived, bus.RelayReplyProgress, bus.RelayReplyDone, bus.RelayReplyNak}
 	for _, word := range words {
 		forge(word)
 	}
@@ -473,7 +509,7 @@ func TestAReplyNamingAnotherSessionMovesNoFrame(t *testing.T) {
 	}
 
 	fake.Advance(relayRefusedReplyLogEvery + time.Second)
-	forge(relayReplyDone)
+	forge(bus.RelayReplyDone)
 	lines := refusals()
 	if len(lines) != 2 {
 		t.Fatalf("the relay logged %d refusals once a minute had passed, want 2:\n%s", len(lines), logs.String())
@@ -487,7 +523,7 @@ func TestAReplyNamingAnotherSessionMovesNoFrame(t *testing.T) {
 		t.Fatal("the logged refusal moved the frame")
 	}
 
-	relays.onReply(&natsgo.Msg{Subject: relays.replyPrefix + "ses_two." + token, Data: []byte(relayReplyDone)})
+	relays.onReply(&natsgo.Msg{Subject: relays.replyPrefix + "ses_two." + token, Data: []byte(bus.RelayReplyDone)})
 	if acker.acks.Load() != 1 || relays.frames[token] != nil || run.outstanding[token] != nil || !run.answered.Load() {
 		t.Fatalf("the frame's own session's done: %d acks, frame still awaited %t, run answered %t; want one ack and the frame ended",
 			acker.acks.Load(), relays.frames[token] != nil, run.answered.Load())
@@ -516,7 +552,7 @@ func TestAReplyWithATokenPastItsSessionIDMovesNoFrameAndLogsNothing(t *testing.T
 	relays.frames[token] = frame
 	run.outstanding[token] = frame
 
-	for _, word := range []string{relayReplyReceived, relayReplyProgress, relayReplyDone, relayReplyNak} {
+	for _, word := range []string{bus.RelayReplyReceived, bus.RelayReplyProgress, bus.RelayReplyDone, bus.RelayReplyNak} {
 		relays.onReply(&natsgo.Msg{Subject: relays.replyPrefix + "ses_two.x." + token, Data: []byte(word)})
 	}
 	if acker.acks.Load()+acker.inProgress.Load()+acker.naks.Load() != 0 {
@@ -530,7 +566,7 @@ func TestAReplyWithATokenPastItsSessionIDMovesNoFrameAndLogsNothing(t *testing.T
 		t.Fatalf("replies on ses_two.x.<token> took the refusal line:\n%s", logs.String())
 	}
 
-	relays.onReply(&natsgo.Msg{Subject: relays.replyPrefix + "ses_three." + token, Data: []byte(relayReplyDone)})
+	relays.onReply(&natsgo.Msg{Subject: relays.replyPrefix + "ses_three." + token, Data: []byte(bus.RelayReplyDone)})
 	var refusals []string
 	for line := range strings.SplitSeq(strings.TrimSpace(logs.String()), "\n") {
 		if strings.Contains(line, relayRefusedReplyLine) {
@@ -567,7 +603,7 @@ func TestANakGapReMarkRunsOffTheReceiptCallback(t *testing.T) {
 		return acker
 	}
 	nak := func(relays *sessionRelays, sessionID, token string) {
-		relays.onReply(&natsgo.Msg{Subject: relays.replyPrefix + sessionID + "." + token, Data: []byte(relayReplyNak)})
+		relays.onReply(&natsgo.Msg{Subject: relays.replyPrefix + sessionID + "." + token, Data: []byte(bus.RelayReplyNak)})
 	}
 
 	t.Run("a slow re-mark does not block another session's receipt", func(t *testing.T) {
@@ -595,7 +631,7 @@ func TestANakGapReMarkRunsOffTheReceiptCallback(t *testing.T) {
 		// The re-mark is still blocked. The other session's done is acked at once.
 		done := make(chan struct{})
 		go func() {
-			relays.onReply(&natsgo.Msg{Subject: relays.replyPrefix + "ses_other.TOKENOFTHEOTHERSESSIONFRAME2", Data: []byte(relayReplyDone)})
+			relays.onReply(&natsgo.Msg{Subject: relays.replyPrefix + "ses_other.TOKENOFTHEOTHERSESSIONFRAME2", Data: []byte(bus.RelayReplyDone)})
 			close(done)
 		}()
 		testwait.Receive(t, "the other session's receipt to finish while the re-mark is held", done)
@@ -734,7 +770,7 @@ func TestTwoReMarksOfOneSessionDoNotRunAtOnce(t *testing.T) {
 		relays.framesMu.Unlock()
 	}
 	nak := func(token string) {
-		relays.onReply(&natsgo.Msg{Subject: relays.replyPrefix + sessionID + "." + token, Data: []byte(relayReplyNak)})
+		relays.onReply(&natsgo.Msg{Subject: relays.replyPrefix + sessionID + "." + token, Data: []byte(bus.RelayReplyNak)})
 	}
 	frameFor("TOKENOFTHEFIRSTREMARKFRAME01")
 	frameFor("TOKENOFTHESECONDREMARKFRAME1")

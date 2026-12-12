@@ -115,11 +115,15 @@ harness_test(
 )
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the isolation test for dev-broker.sh
-# (fakes docker/go/curl; no real Postgres or network).
+# (fakes docker/go/curl; no real Postgres or network). Its intake cases have dev-broker.sh build
+# their failed delivery from sweep's captured delivery page.
 harness_test(
     name = "dev_broker_test",
     src = "dev-broker.test.sh",
-    data = [":files"],
+    data = [
+        ":files",
+        "//packages/envoy/internal/intake/sweep:testdata/app-deliveries-1.json",
+    ],
 )
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the reuse test for dev-postgres.sh
@@ -443,8 +447,10 @@ filegroup(
     visibility = [
         "//.github/ci/jobs:__pkg__",
         "//packages/envoy/internal/contracts:__pkg__",
+        "//packages/envoy/internal/intake/cilane:__pkg__",
         "//packages/envoy/internal/intake/intaketest:__pkg__",
         "//packages/envoy/internal/webhook:__pkg__",
+        "//packages/envoy/loadtest/envoyload:__pkg__",
     ],
 )
 
@@ -453,6 +459,7 @@ filegroup(
     name = "files_fixtures_github_recorded_any",
     srcs = glob(["fixtures/github/recorded/*"]),
     visibility = [
+        "//packages/envoy/internal/intake/cilane:__pkg__",
         "//packages/envoy/internal/intake/intaketest:__pkg__",
         "//packages/envoy/loadtest/cmd/webhook-corpus:__pkg__",
     ],

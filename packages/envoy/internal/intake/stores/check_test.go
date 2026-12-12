@@ -23,16 +23,27 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// used names the receiver's stores and required route durables.
+// used names each store and durable each program checks at its start: the receiver's delivery
+// stream, both route durables and the body store, and every store and durable of the declaration
+// for the processor, those four among them. No row names envoy_ci_evidence: intake declares none.
 var used = map[stores.Program][]string{
 	stores.Receiver: {
 		bus.IntakeDeliveriesStream, bus.IntakeGitHubDurable, bus.IntakeSlackDurable,
 		bus.IntakeBodiesBucket,
 	},
+	stores.Processor: {
+		bus.IntakeDeliveriesStream, bus.IntakeGitHubDurable, bus.IntakeSlackDurable,
+		bus.IntakeBodiesBucket,
+		bus.IntakeHeldBucket,
+		bus.IntakeCIPendingStream, bus.IntakeCIPendingDurable,
+		bus.IntakeCIPendingBodiesBucket,
+		bus.IntakeStateBucket,
+		bus.WebhookRedeliveryBucket,
+	},
 }
 
-// programs enumerates the startup checks implemented by this slice.
-var programs = []stores.Program{stores.Receiver}
+// programs is each intake program whose start the tests check.
+var programs = []stores.Program{stores.Receiver, stores.Processor}
 
 // declaredNames is the name of each store of the declaration and of each of its durables.
 func declaredNames() []string {
@@ -198,6 +209,7 @@ func (a account) made(t *testing.T, program stores.Program) map[difference]value
 // test's own stores hold (made) and each planted difference of a store it uses, and nothing else.
 func (a account) requirePlanted(t *testing.T, planted map[difference]value) {
 	t.Helper()
+	before := a.held(t)
 	for _, program := range programs {
 		c := a.check(t, program)
 		require.NoError(t, c.err, "a setting that differs refused the %s's start", program)
@@ -208,6 +220,7 @@ func (a account) requirePlanted(t *testing.T, planted map[difference]value) {
 			}
 		}
 		require.Equal(t, want, c.differences(t), "the %s's check:\n%s", program, c.logs.String())
+		require.Equal(t, before, a.held(t), "the %s's check made or changed a store", program)
 	}
 }
 
@@ -235,7 +248,7 @@ func onDurable(durable string, change func(*natsgo.ConsumerConfig)) intaketest.O
 func TestEachProgramRefusesToStartWithoutItsStores(t *testing.T) {
 	t.Parallel()
 	for _, name := range declaredNames() {
-		require.True(t, slices.Contains(used[stores.Receiver], name),
+		require.True(t, slices.ContainsFunc(programs, func(program stores.Program) bool { return slices.Contains(used[program], name) }),
 			"the declaration's %s is a store no program of this test uses", name)
 	}
 	for _, program := range programs {
@@ -310,7 +323,9 @@ func TestEachProgramRefusesToStartWithoutItsStores(t *testing.T) {
 				}
 			}
 		}
-		require.NoError(t, a.check(t, stores.Receiver).err, "control: the stores are there")
+		for _, program := range programs {
+			require.NoError(t, a.check(t, program).err, "control: the stores the %s uses are there", program)
+		}
 	})
 }
 
@@ -415,13 +430,20 @@ func TestTheDeliveryStoreHasNoAgeLimit(t *testing.T) {
 func TestADifferentStoreSettingIsLoggedAndCounted(t *testing.T) {
 	t.Parallel()
 	const (
-		deliveries = bus.IntakeDeliveriesStream
-		github     = bus.IntakeGitHubDurable
-		slack      = bus.IntakeSlackDurable
+		deliveries     = bus.IntakeDeliveriesStream
+		github         = bus.IntakeGitHubDurable
+		slack          = bus.IntakeSlackDurable
+		heldBucket     = bus.IntakeHeldBucket
+		pending        = bus.IntakeCIPendingStream
+		pendingDurable = bus.IntakeCIPendingDurable
+		pendingBodies  = bus.IntakeCIPendingBodiesBucket
+		stateBucket    = bus.IntakeStateBucket
+		redelivery     = bus.WebhookRedeliveryBucket
 	)
 	githubSubjects, slackSubjects := delivery.Filter(delivery.GitHub), delivery.Filter(delivery.Slack)
 	fenceSubject := bus.IntakeDeliveryFenceSubject
 	otherSubjects := bus.IntakeDeliverySubjects + ".other.>"
+	pendingSubjects, pendingFence := stores.PendingFilter, bus.IntakeCIPendingFenceSubject
 	withoutSubject := func(stream, subject string) intaketest.Option {
 		return onStore(stream, func(s *stores.Store) {
 			s.Stream.Subjects = slices.DeleteFunc(s.Stream.Subjects, func(held string) bool { return held == subject })
@@ -431,6 +453,7 @@ func TestADifferentStoreSettingIsLoggedAndCounted(t *testing.T) {
 	t.Run("the test's stores of one copy: each copy count below three is logged and counted", func(t *testing.T) {
 		t.Parallel()
 		a := newAccount(t)
+		before := a.held(t)
 		for _, program := range programs {
 			c := a.check(t, program)
 			require.NoError(t, c.err, "a setting that differs refused the %s's start", program)
@@ -439,6 +462,7 @@ func TestADifferentStoreSettingIsLoggedAndCounted(t *testing.T) {
 				require.Equal(t, value{"3", "1"}, got[difference{name, "num_replicas"}], "the copy count of %s in the %s's check", name, program)
 			}
 			require.Equal(t, a.made(t, program), got, "the %s's check:\n%s", program, c.logs.String())
+			require.Equal(t, before, a.held(t), "the %s's check made or changed a store", program)
 		}
 	})
 
@@ -508,7 +532,7 @@ func TestADifferentStoreSettingIsLoggedAndCounted(t *testing.T) {
 		{
 			"durables with another acknowledgement wait",
 			intaketest.AckWait(time.Second),
-			map[difference]value{{github, "ack_wait"}: {"30s", "1s"}, {slack, "ack_wait"}: {"30s", "1s"}},
+			map[difference]value{{github, "ack_wait"}: {"30s", "1s"}, {slack, "ack_wait"}: {"30s", "1s"}, {pendingDurable, "ack_wait"}: {"30s", "1s"}},
 		},
 		{
 			"a Slack durable with a delivery limit",
@@ -530,6 +554,151 @@ func TestADifferentStoreSettingIsLoggedAndCounted(t *testing.T) {
 			onDurable(github, func(c *natsgo.ConsumerConfig) { c.AckPolicy = natsgo.AckAllPolicy }),
 			map[difference]value{{github, "ack_policy"}: {"explicit", "all"}},
 		},
+		{
+			"a held bucket that keeps more than one value of a key",
+			onStore(heldBucket, func(s *stores.Store) { s.KeyValue.History = 5 }),
+			map[difference]value{{heldBucket, "max_msgs_per_subject"}: {"1", "5"}},
+		},
+		{
+			"a held bucket with a smaller largest value",
+			onStore(heldBucket, func(s *stores.Store) { s.KeyValue.MaxValueSize = 512 << 10 }),
+			map[difference]value{{heldBucket, "max_msg_size"}: {"1048576", "524288"}},
+		},
+		{
+			"a held bucket with an age limit",
+			onStore(heldBucket, func(s *stores.Store) { s.KeyValue.TTL = time.Hour }),
+			map[difference]value{{heldBucket, "max_age"}: {"none", "1h0m0s"}},
+		},
+		{
+			"a held bucket with no byte limit",
+			onStore(heldBucket, func(s *stores.Store) { s.KeyValue.MaxBytes = -1 }),
+			map[difference]value{{heldBucket, "max_bytes"}: {"2621440000", "none"}},
+		},
+		{
+			"a held bucket in memory",
+			onStore(heldBucket, func(s *stores.Store) { s.KeyValue.Storage = natsgo.MemoryStorage }),
+			map[difference]value{{heldBucket, "storage"}: {"file", "memory"}},
+		},
+		{
+			"a state bucket that keeps more than one value of a key",
+			onStore(stateBucket, func(s *stores.Store) { s.KeyValue.History = 2 }),
+			map[difference]value{{stateBucket, "max_msgs_per_subject"}: {"1", "2"}},
+		},
+		{
+			"a state bucket with an age limit",
+			onStore(stateBucket, func(s *stores.Store) { s.KeyValue.TTL = time.Hour }),
+			map[difference]value{{stateBucket, "max_age"}: {"none", "1h0m0s"}},
+		},
+		{
+			"a state bucket with no byte limit",
+			onStore(stateBucket, func(s *stores.Store) { s.KeyValue.MaxBytes = -1 }),
+			map[difference]value{{stateBucket, "max_bytes"}: {"67108864", "none"}},
+		},
+		{
+			"a state bucket in memory",
+			onStore(stateBucket, func(s *stores.Store) { s.KeyValue.Storage = natsgo.MemoryStorage }),
+			map[difference]value{{stateBucket, "storage"}: {"file", "memory"}},
+		},
+		{
+			"a redelivery bucket that keeps a key a day",
+			onStore(redelivery, func(s *stores.Store) { s.KeyValue.TTL = 24 * time.Hour }),
+			map[difference]value{{redelivery, "max_age"}: {"72h0m0s", "24h0m0s"}},
+		},
+		{
+			"a redelivery bucket in memory",
+			onStore(redelivery, func(s *stores.Store) { s.KeyValue.Storage = natsgo.MemoryStorage }),
+			map[difference]value{{redelivery, "storage"}: {"file", "memory"}},
+		},
+		{
+			"a pending stream with no byte limit",
+			onStore(pending, func(s *stores.Store) { s.Stream.MaxBytes = -1 }),
+			map[difference]value{{pending, "max_bytes"}: {"28991029248", "none"}},
+		},
+		{
+			"a pending stream with no message limit",
+			onStore(pending, func(s *stores.Store) { s.Stream.MaxMsgs = -1 }),
+			map[difference]value{{pending, "max_msgs"}: {"1600000", "none"}},
+		},
+		{
+			"a pending stream of limits retention",
+			onStore(pending, func(s *stores.Store) { s.Stream.Retention = natsgo.LimitsPolicy }),
+			map[difference]value{{pending, "retention"}: {"interest", "limits"}},
+		},
+		{
+			"a pending stream that discards its oldest copies",
+			onStore(pending, func(s *stores.Store) { s.Stream.Discard = natsgo.DiscardOld }),
+			map[difference]value{{pending, "discard"}: {"new", "old"}},
+		},
+		{
+			"a pending stream with a smaller largest message",
+			onStore(pending, func(s *stores.Store) { s.Stream.MaxMsgSize = 512 << 10 }),
+			map[difference]value{{pending, "max_msg_size"}: {"1048576", "524288"}},
+		},
+		{
+			"a pending stream with another duplicate window",
+			onStore(pending, func(s *stores.Store) { s.Stream.Duplicates = time.Minute }),
+			map[difference]value{{pending, "duplicate_window"}: {"2m0s", "1m0s"}},
+		},
+		{
+			"a pending stream with an age limit",
+			onStore(pending, func(s *stores.Store) { s.Stream.MaxAge = 72 * time.Hour }),
+			map[difference]value{{pending, "max_age"}: {"none", "72h0m0s"}},
+		},
+		{
+			"a pending stream without its fence subject",
+			withoutSubject(pending, pendingFence),
+			map[difference]value{{pending, "subjects"}: {pendingFence + "," + pendingSubjects, pendingSubjects}},
+		},
+		{
+			"a pending stream in memory",
+			onStore(pending, func(s *stores.Store) { s.Stream.Storage = natsgo.MemoryStorage }),
+			map[difference]value{{pending, "storage"}: {"file", "memory"}},
+		},
+		{
+			"a pending durable with a smaller bound of unacknowledged copies",
+			onDurable(pendingDurable, func(c *natsgo.ConsumerConfig) { c.MaxAckPending = 10 }),
+			map[difference]value{{pendingDurable, "max_ack_pending"}: {"1000", "10"}},
+		},
+		{
+			"a pending durable with a delivery limit",
+			onDurable(pendingDurable, func(c *natsgo.ConsumerConfig) { c.MaxDeliver = 5 }),
+			map[difference]value{{pendingDurable, "max_deliver"}: {"none", "5"}},
+		},
+		{
+			"a pending durable that also takes the fence",
+			onDurable(pendingDurable, func(c *natsgo.ConsumerConfig) { c.FilterSubject = bus.IntakeCIPendingSubjects + ".>" }),
+			map[difference]value{{pendingDurable, "filter_subject"}: {pendingSubjects, bus.IntakeCIPendingSubjects + ".>"}},
+		},
+		{
+			"a pending durable that takes only new copies",
+			onDurable(pendingDurable, func(c *natsgo.ConsumerConfig) { c.DeliverPolicy = natsgo.DeliverNewPolicy }),
+			map[difference]value{{pendingDurable, "deliver_policy"}: {"all", "new"}},
+		},
+		{
+			"a pending durable whose acknowledgement acknowledges every copy before it",
+			onDurable(pendingDurable, func(c *natsgo.ConsumerConfig) { c.AckPolicy = natsgo.AckAllPolicy }),
+			map[difference]value{{pendingDurable, "ack_policy"}: {"explicit", "all"}},
+		},
+		{
+			"a pending durable the server ends once idle",
+			onDurable(pendingDurable, func(c *natsgo.ConsumerConfig) { c.InactiveThreshold = time.Hour }),
+			map[difference]value{{pendingDurable, "inactive_threshold"}: {"none", "1h0m0s"}},
+		},
+		{
+			"a pending body store with no byte limit",
+			onStore(pendingBodies, func(s *stores.Store) { s.Object.MaxBytes = -1 }),
+			map[difference]value{{pendingBodies, "max_bytes"}: {"3335520256", "none"}},
+		},
+		{
+			"a pending body store with an age limit",
+			onStore(pendingBodies, func(s *stores.Store) { s.Object.TTL = time.Hour }),
+			map[difference]value{{pendingBodies, "max_age"}: {"none", "1h0m0s"}},
+		},
+		{
+			"a pending body store in memory",
+			onStore(pendingBodies, func(s *stores.Store) { s.Object.Storage = natsgo.MemoryStorage }),
+			map[difference]value{{pendingBodies, "storage"}: {"file", "memory"}},
+		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -537,18 +706,21 @@ func TestADifferentStoreSettingIsLoggedAndCounted(t *testing.T) {
 		})
 	}
 
-	t.Run("a body store of interest retention is logged and counted", func(t *testing.T) {
+	t.Run("body stores of interest retention are logged and counted at each program's start", func(t *testing.T) {
 		t.Parallel()
+		// nats.go makes every object store of limits retention, so the row changes the stores it made.
 		a := newAccount(t)
-		info, err := a.js.StreamInfo("OBJ_" + bus.IntakeBodiesBucket)
-		require.NoError(t, err)
-		config := info.Config
-		config.Retention = natsgo.InterestPolicy
-		_, err = a.js.UpdateStream(&config)
-		require.NoError(t, err)
-		a.requirePlanted(t, map[difference]value{
-			{bus.IntakeBodiesBucket, "retention"}: {"limits", "interest"},
-		})
+		planted := map[difference]value{}
+		for _, bucket := range []string{bus.IntakeBodiesBucket, pendingBodies} {
+			info, err := a.js.StreamInfo("OBJ_" + bucket)
+			require.NoError(t, err)
+			config := info.Config
+			config.Retention = natsgo.InterestPolicy
+			_, err = a.js.UpdateStream(&config)
+			require.NoError(t, err)
+			planted[difference{bucket, "retention"}] = value{"limits", "interest"}
+		}
+		a.requirePlanted(t, planted)
 	})
 
 	t.Run("body stores that discard their oldest objects are logged and counted at each program's start", func(t *testing.T) {
@@ -556,7 +728,7 @@ func TestADifferentStoreSettingIsLoggedAndCounted(t *testing.T) {
 		// nats.go makes every object store of discard new, so the row changes the stores it made.
 		a := newAccount(t)
 		planted := map[difference]value{}
-		for _, bucket := range []string{bus.IntakeBodiesBucket} {
+		for _, bucket := range []string{bus.IntakeBodiesBucket, pendingBodies} {
 			info, err := a.js.StreamInfo("OBJ_" + bucket)
 			require.NoError(t, err)
 			require.Equal(t, natsgo.DiscardNew, info.Config.Discard, "the object store %s as nats.go made it", bucket)

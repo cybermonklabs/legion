@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bodybudget"
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -43,10 +44,16 @@ func (p *slowBodyPublisher) PublishEachWithin(_ context.Context, e contracts.Env
 	return nil
 }
 
+// noCI is a CI store that answers each observation a check it did not hold.
 type noCI struct{}
 
-func (noCI) Record(context.Context, contracts.CIObservation) error      { return nil }
-func (noCI) RecordSuite(context.Context, contracts.CIObservation) error { return nil }
+func (noCI) Record(context.Context, contracts.CIObservation) (cistore.Decision, error) {
+	return cistore.DecisionNew, nil
+}
+
+func (noCI) RecordSuite(context.Context, contracts.CIObservation) (cistore.Decision, error) {
+	return cistore.DecisionNew, nil
+}
 
 // slowBodyReadTimeout is the server read timeout these rows pass to newHTTPServer in place of
 // production's 10 s, a caller-passed value no verdict depends on: each row waits for the

@@ -51,19 +51,20 @@ func TestEachReadAndRequestTheCIStoreBoundsByRecordWaitEndsAtItOnTheStoresClock(
 		if err != nil {
 			t.Fatalf("read the bucket's stream: %v", err)
 		}
+		// Every claim this build makes carries an ID, and ClaimStillHeld refuses an empty one.
 		claimed := func(st *State) {
-			st.Claim = &SettlementClaim{Hash: st.Hash(), Generation: st.Generation, ClaimedAt: now, Verify: true}
+			st.Claim = &SettlementClaim{ID: "record-wait-holder", Hash: st.Hash(), Generation: st.Generation, ClaimedAt: now, Verify: true}
 			st.VerifiedRev, st.VerifiedStream = first, stream
 		}
 		st, _ := r.put(h, claimed)
 		// The record authorizes its claim when the stream read answers, so the row's held read is
 		// the one ClaimStillHeld makes last.
-		if _, authorized, err := r.store().ClaimStillHeld(h.key(), st.Claim.Generation, st.Claim.Hash, first, now, time.Second); err != nil || !authorized {
+		if _, authorized, err := r.store().ClaimStillHeld(h.key(), st.Claim.Generation, st.Claim.Hash, st.Claim.ID, st.Claim.ClaimedAt, first, now, time.Second); err != nil || !authorized {
 			t.Fatalf("the claimed record authorizes %t (%v) with nothing held, want its claim", authorized, err)
 		}
 		held := r.withhold(streamInfo, "")
 		r.bound("ClaimStillHeld", held, func() error {
-			_, _, err := r.store().ClaimStillHeld(h.key(), st.Claim.Generation, st.Claim.Hash, first, now, time.Second)
+			_, _, err := r.store().ClaimStillHeld(h.key(), st.Claim.Generation, st.Claim.Hash, st.Claim.ID, st.Claim.ClaimedAt, first, now, time.Second)
 			return err
 		})
 	})

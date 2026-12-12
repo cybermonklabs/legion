@@ -1,0 +1,116 @@
+{
+  "capture": "go test -count=1 -run '^TestCaptureTheConsumerListAnswers$' ./internal/bus/ -capture",
+  "server": "nats-server v2.15.1",
+  "down": "svc-lone",
+  "reply": {
+    "type": "io.nats.jetstream.api.v1.consumer_list_response",
+    "total": 2,
+    "offset": 0,
+    "limit": 256,
+    "consumers": [
+      {
+        "stream_name": "",
+        "name": "",
+        "created": "2026-12-10T08:27:35.004306492Z",
+        "config": {
+          "durable_name": "svc-lone",
+          "name": "svc-lone",
+          "deliver_policy": "all",
+          "ack_policy": "explicit",
+          "ack_wait": 30000000000,
+          "max_deliver": -1,
+          "replay_policy": "instant",
+          "max_waiting": 512,
+          "max_ack_pending": 1000,
+          "num_replicas": 1,
+          "metadata": {
+            "_nats.req.level": "0"
+          }
+        },
+        "delivered": {
+          "consumer_seq": 0,
+          "stream_seq": 0
+        },
+        "ack_floor": {
+          "consumer_seq": 0,
+          "stream_seq": 0
+        },
+        "num_ack_pending": 0,
+        "num_redelivered": 0,
+        "num_waiting": 0,
+        "num_pending": 0,
+        "cluster": {
+          "name": "envoy-test",
+          "raft_group": "C-R1F-QgFg3rUz",
+          "replicas": [
+            {
+              "name": "n2",
+              "current": false,
+              "offline": true,
+              "active": 0,
+              "peer": "44jzkV9D"
+            }
+          ]
+        },
+        "ts": "2026-12-10T08:27:35.05554707Z"
+      },
+      {
+        "stream_name": "ENVOY_NOTIFICATIONS",
+        "name": "svc-kept",
+        "created": "2026-12-10T08:27:34.919052347Z",
+        "config": {
+          "durable_name": "svc-kept",
+          "name": "svc-kept",
+          "deliver_policy": "all",
+          "ack_policy": "explicit",
+          "ack_wait": 30000000000,
+          "max_deliver": -1,
+          "replay_policy": "instant",
+          "max_waiting": 512,
+          "max_ack_pending": 1000,
+          "num_replicas": 0,
+          "metadata": {
+            "_nats.req.level": "0"
+          }
+        },
+        "delivered": {
+          "consumer_seq": 0,
+          "stream_seq": 0
+        },
+        "ack_floor": {
+          "consumer_seq": 0,
+          "stream_seq": 0
+        },
+        "num_ack_pending": 0,
+        "num_redelivered": 0,
+        "num_waiting": 0,
+        "num_pending": 0,
+        "cluster": {
+          "name": "envoy-test",
+          "raft_group": "C-R3F-089097xg",
+          "leader": "n1",
+          "leader_since": "2026-12-10T08:27:35.002733612Z",
+          "system_account": true,
+          "traffic_account": "$SYS",
+          "replicas": [
+            {
+              "name": "n2",
+              "current": true,
+              "offline": true,
+              "active": 51348946,
+              "peer": "44jzkV9D"
+            },
+            {
+              "name": "n3",
+              "current": true,
+              "active": 51663076,
+              "peer": "BXScrY9i"
+            }
+          ]
+        },
+        "ts": "2026-12-10T08:27:35.05567927Z"
+      }
+    ],
+    "missing": ["svc-lone"]
+  }
+}

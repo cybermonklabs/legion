@@ -749,9 +749,10 @@ func TestTheSummaryLoopSleepsWhileNothingChanges(t *testing.T) {
 }
 
 // A settlement whose publication fails is retried at the next tick, not at once: each attempt
-// writes the record (its claim, then its release), and a loop that ran a pass for each such change
-// would retry as fast as the store writes. The loop runs on a fake clock the test moves a tick at a
-// time, each once the loop has armed it.
+// writes the record (its claim, or its takeover of the claim the failed attempt kept, whose window
+// a zero debounce ends at once), and a loop that ran a pass for each such change would retry as
+// fast as the store writes. The loop runs on a fake clock the test moves a tick at a time, each
+// once the loop has armed it.
 func TestAFailingPublisherIsRetriedOncePerTick(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()

@@ -24,9 +24,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgconn"
-
+	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
@@ -206,6 +204,7 @@ type Rig struct {
 	// ReplicaWithoutDispatchSignIn wires a second broker on the same database with.
 	deps            api.Deps
 	providerOptions []ProviderOption
+	airlock         *rigAirlock
 }
 
 // Option changes how NewRig wires its broker.
@@ -227,7 +226,12 @@ type rigConfig struct {
 	// holdRequiresDeadline is WithHoldRequiresDeadline: the gate's RequireDeadline.
 	holdRequiresDeadline bool
 	profiles             string
-	edge                 bool
+	airlock              bool
+	githubFixtures       string
+	grantLifetime        time.Duration
+	// answerIDs puts cmd/cipherd's answer recorder in front of the broker (WithAnswerIDs).
+	answerIDs bool
+	edge      bool
 	// edgeDeviceLimit is the edge's bucket every caller of a device authorization shares
 	// (api.Edge.DeviceLimit); nil is api.DefaultEdgeDeviceLimit.
 	edgeDeviceLimit *ratelimit.Limit
@@ -327,6 +331,14 @@ func WithLease(lease time.Duration) Option {
 	return func(c *rigConfig) { c.lease = lease }
 }
 
+// WithAnswerIDs puts cmd/cipherd's answer recorder (answer.Middleware) in front of the rig's
+// broker, so each answer carries its X-Broker-Answer-Id header as the broker's own do, and the
+// rig's Registry counts each answer (broker_answers_total), for a test of a client that names the
+// answers it read.
+func WithAnswerIDs() Option {
+	return func(c *rigConfig) { c.answerIDs = true }
+}
+
 // WithPoolMaxConns caps the broker's database pool at n connections (pgx's pool_max_conns), for a
 // test that starves it; pgx's default otherwise.
 func WithPoolMaxConns(n int) Option {
@@ -390,8 +402,9 @@ func WithAccessLifetime(d time.Duration) Option {
 // of a deployment that lists it does. Every github-app secret the policy serves is a profile's or
 // an access word's (policy.ReasonGitHubAppByName), so a test that releases an uppercase App names
 // its profile here. With no such option, or with "", the rig has no profiles file, as a deployment
-// that leaves the setting unset has none. The rig wires no proxy rules (requests.Machine.Airlock), so a proxy block the
-// file holds keeps no value back here.
+// that leaves the setting unset has none. The policy reads the file's proxy rules too. Without
+// WithAirlockProxy the rig starts no proxy and supplies no URL or CA; use both options to spend
+// a proxied name's placeholder.
 func WithProfiles(file string) Option {
 	return func(c *rigConfig) { c.profiles = file }
 }
@@ -429,13 +442,17 @@ func WithSecretStore(name string, store secretstore.Store, fields map[string]str
 // cmd/cipherd/main.go's own wiring), which is also what authenticates the listed caller of the
 // routes Dispatch's server calls, and mounts api.Register on an httptest.Server as
 // cmd/cipherd/main.go and api_test.go's newTestServer mount it, but with no answer recorder in
-// front (answer.Middleware): its answers carry no answer id, and its Registry counts none of
-// them. It skips t when BROKER_TEST_DATABASE_URL is unset (storetest.Open's own contract).
+// front (answer.Middleware) unless WithAnswerIDs puts it there: without it its answers carry no
+// answer id, and its Registry counts none of them. It skips t when BROKER_TEST_DATABASE_URL is
+// unset (storetest.Open's own contract).
 func NewRig(t *testing.T, options ...Option) *Rig {
 	t.Helper()
 	config := rigConfig{lease: time.Hour, accessLifetime: 15 * time.Minute}
 	for _, option := range options {
 		option(&config)
+	}
+	if config.grantLifetime < 0 {
+		t.Fatal("ciphertest: WithGrantLifetime needs a nonnegative lifetime")
 	}
 	if config.holdRequiresDeadline && config.projectAccess == nil {
 		t.Fatal("ciphertest: WithHoldRequiresDeadline needs WithDispatchAccess: the deadline rules the hold of refused people, which a broker builds only when it has a Dispatch to ask, as the broker's boot refuses BROKER_HOLD_REQUIRES_DEADLINE without BROKER_PROJECT_ACCESS_URL")
@@ -448,6 +465,13 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 		params = append(params, "pool_max_conns="+strconv.Itoa(config.maxConns))
 	}
 	st := storetest.Open(t, params...)
+	if config.grantLifetime > 0 {
+		capGrantLifetime(t, st, config.grantLifetime)
+	}
+	var airlock *rigAirlock
+	if config.airlock {
+		airlock = newRigAirlock(t, config.githubFixtures)
+	}
 	operator := "ada@example.com"
 	fixtures := []memory.Secret{
 		policytest.Secret("TEST_SECRET", operator, policy.TierHuman, "test-secret-v1"),
@@ -460,40 +484,6 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 		local = memory.New(fixtures...)
 		secretStore, storeName = local, memory.Name
 	}
-	// The policy's metrics as main wires them: the store-read counter before the first load,
-	// which NewCurrent takes, and the gauge of unservable secrets once NewCurrent has answered.
-	// The loader serves a secret tagged with a project only where the broker can ask Dispatch
-	// whether that project is private, as main's does (policy.Loader.ProjectChecks).
-	// Its profiles are WithProfiles's file, or none.
-	registry := metrics.New()
-	// The Dispatch client keeps each person answer in this rig's store and counts on its registry,
-	// as main's does, before anything is built on it.
-	if config.projectAccess != nil {
-		config.projectAccess.Keep(st, slog.Default(), registry)
-	}
-	loader := policytest.Loader(secretStore)
-	loader.ProjectChecks = config.projectAccess != nil
-	if config.profiles != "" {
-		loader.Profiles = policytest.Profiles(t, config.profiles)
-	}
-	cur := policytest.Metered(t, loader, registry)
-
-	mux := http.NewServeMux()
-	srv := httptest.NewServer(mux)
-	t.Cleanup(srv.Close)
-	// The edge's server, made before anything is built on its URL, as srv is for the Rig's own.
-	var edgeMux *http.ServeMux
-	var edgeURL string
-	if config.edge {
-		edgeMux = http.NewServeMux()
-		edgeSrv := httptest.NewServer(edgeMux)
-		t.Cleanup(edgeSrv.Close)
-		edgeURL = edgeSrv.URL
-	}
-
-	issuer := oidctest.New(t)
-	podKey := issuer.PublishKey(t, "signing-key")
-
 	serviceLogins := map[string]enroll.ServiceLogin{DaemonAccount: {Service: "legion-daemon"}}
 	// BROKER_POD_OPERATORS: one map, empty unless WithPersonPod names an account. An empty map
 	// maps no account, as nil does, so a Rig without the option decides as a broker with the
@@ -508,6 +498,48 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	// service DaemonAccount logs in as, which is what lets that login enrol those pods
 	// (enroll.Service.podUnderTokenLogin).
 	servicesByAccount := map[string]string{WorkerAccount: "legion-daemon"}
+	// The policy's metrics as main wires them: the store-read counter before the first load,
+	// which NewCurrent takes, and the gauge of unservable secrets once NewCurrent has answered.
+	// The loader serves a secret tagged with a project only where the broker can ask Dispatch
+	// whether that project is private, as main's does (policy.Loader.ProjectChecks).
+	// Its profiles are WithProfiles's file, or none.
+	registry := metrics.New()
+	// The Dispatch client keeps each person answer in this rig's store and counts on its registry,
+	// as main's does, before anything is built on it.
+	if config.projectAccess != nil {
+		config.projectAccess.Keep(st, slog.Default(), registry)
+	}
+	loader := policytest.Loader(secretStore)
+	// The same registered services feed enrollment, policy owner/requester checks and the
+	// request machine's pod identity, as cmd/cipherd wires all three.
+	for _, service := range servicesByAccount {
+		loader.Services = append(loader.Services, service)
+	}
+	loader.ProjectChecks = config.projectAccess != nil
+	if config.profiles != "" {
+		loader.Profiles = policytest.Profiles(t, config.profiles, loader.Services...)
+	}
+	cur := policytest.Metered(t, loader, registry)
+
+	mux := http.NewServeMux()
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	if config.answerIDs {
+		srv.Config.Handler = answer.Middleware(mux, answer.NewAnswers(registry))
+	}
+	// The edge's server, made before anything is built on its URL, as srv is for the Rig's own.
+	var edgeMux *http.ServeMux
+	var edgeURL string
+	if config.edge {
+		edgeMux = http.NewServeMux()
+		edgeSrv := httptest.NewServer(edgeMux)
+		t.Cleanup(edgeSrv.Close)
+		edgeURL = edgeSrv.URL
+	}
+
+	issuer := oidctest.New(t)
+	podKey := issuer.PublishKey(t, "signing-key")
+
 	// BROKER_POD_REGISTRARS: DaemonAccount, the one registrar, listed for WorkerAccount and both
 	// accounts BROKER_EXCHANGE_ACCOUNTS lists, so a registration a test makes as that daemon reaches
 	// the step it is about rather than 403 POD_REGISTRAR_NOT_LISTED: the exchange policy's refusal
@@ -548,7 +580,10 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	reqMachine := &requests.Machine{
 		Store: st, Policy: cur, Secrets: secretStore, PendingTTL: 12 * time.Hour,
 		Audience: srv.URL, EdgeAudience: edgeURL, Skew: time.Minute, Replay: enr.Replay, Minters: config.minters,
-		PodOperators: podOperators, Subjects: identities, Issuers: booted.Issuers,
+		ServicesByAccount: servicesByAccount, PodOperators: podOperators, Subjects: identities, Issuers: booted.Issuers,
+	}
+	if airlock != nil {
+		airlock.configure(reqMachine)
 	}
 	reqMachine.Chain = requests.NewChainVerifier(st, srv.URL, time.Minute, reqMachine.Policy)
 	// The request machine reads a credential's project from the same entries the exchange mints
@@ -605,6 +640,10 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 		Approval: NewApprovalPage(t, SignIn(issuer, podKey), srv.URL, st, reqMachine, WithApprovalHold(gate)),
 		Hold:     gate,
 	}
+	if airlock != nil {
+		deps.ProxyReady = airlock.ca.Ready
+		airlock.serve(t, reqMachine, gate)
+	}
 	api.Register(mux, deps)
 	if config.edge {
 		api.RegisterEdge(edgeMux, deps, api.Edge{URL: edgeURL, VerificationURL: EdgeMachineLoginURL, WorkspaceDomains: []string{SignInDomain, EdgeWorkspaceDomain},
@@ -625,6 +664,7 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 		podIssuer: issuer, podKey: podKey,
 		serviceLogins: serviceLogins, podOperators: podOperators,
 		deps: deps, providerOptions: providerOptions,
+		airlock: airlock,
 	}
 	rig.UIToken = rig.MintAccountToken(t, APIAccount, time.Hour)
 	rig.ListenerToken = rig.MintAccountToken(t, ListenerAccount, time.Hour)
@@ -903,41 +943,11 @@ func (r *Rig) Introspect(t *testing.T, token string) oauthwire.Introspection {
 }
 
 // NewSession inserts a live session enrollment of operator's, under a launcher credential of its
-// own, straight into the Rig's store (InsertSession), and answers it with its key: a session for a
+// own, straight into the Rig's store (storetest.InsertSession), and answers it with its key: a session for a
 // row that needs a session's proof and not the enrollment route that makes one.
 func (r *Rig) NewSession(t *testing.T, operator string) (enrollmentID string, key *ecdsa.PrivateKey) {
 	t.Helper()
-	return InsertSession(t, r.Store.Pool, operator)
-}
-
-// Execer is what InsertSession writes through: a *pgxpool.Pool or a *pgx.Conn on a broker's own
-// database.
-type Execer interface {
-	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
-}
-
-// InsertSession writes a live session enrollment of operator's, under a launcher credential of its
-// own, through db, and answers it with its key: the one session insert for a row that needs a
-// session's proof, on a Rig (NewSession) or on a real broker binary's database, and not the
-// enrollment route that makes one.
-func InsertSession(t *testing.T, db Execer, operator string) (enrollmentID string, key *ecdsa.PrivateKey) {
-	t.Helper()
-	key = NewSigningKey(t)
-	thumbprint, err := proof.Thumbprint(&key.PublicKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, credentialID := context.Background(), uuid.New()
-	enrollmentID = uuid.NewString()
-	if _, err := db.Exec(ctx, `insert into launcher_credentials (id, operator, host, key_thumbprint, public_jwk, expires_at)
-		values ($1,$2,'test-host',$3,'{}'::jsonb, now() + interval '30 days')`, credentialID, operator, thumbprint); err != nil {
-		t.Fatalf("insert launcher_credentials: %v", err)
-	}
-	if _, err := db.Exec(ctx, `insert into enrollments (id, kind, runtime_id, operator, thumbprint, launcher_credential_id, lease_expires_at)
-		values ($1,'session',$2,$3,$4,$5, now() + interval '1 hour')`, enrollmentID, "session-"+enrollmentID, operator, thumbprint, credentialID); err != nil {
-		t.Fatalf("insert enrollments: %v", err)
-	}
-	return enrollmentID, key
+	return storetest.InsertSession(t, r.Store.Pool, operator)
 }
 
 // RereaderOperator is the operator of a session a row makes only to read what a reread answers a

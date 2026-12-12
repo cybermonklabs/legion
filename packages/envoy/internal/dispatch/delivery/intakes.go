@@ -137,8 +137,13 @@ func ReserveDurableLeases(callers *store.LeaseCallers, durable string) (DurableL
 // and a workflow file, whose repositories' merge group events the event intake records for the
 // cancel before it acknowledges each (cancel.RecordEvent); empty records none. Either list alone
 // has the intake take its repositories' merge group events.
-func StartIntakes(ctx context.Context, connect func(name string) (*bus.Client, error), pool *store.Pool, leases IntakeLeases, github *githubapp.Client, broker *events.Broker, settingsWake <-chan struct{}, pushes PushImports, attributor *Attributor, windowRepos []string, cancels []cancel.Entry) (stop func(), err error) {
-	return startIntakes(ctx, newIntakeTuning(), connect, pool, leases, github, broker, settingsWake, pushes, attributor, windowRepos, cancels)
+//
+// counts is where both intakes count each acknowledgement they send their durable, and each
+// give-up among them (IntakeCounts, intakeTuning.counts); nil counts nothing.
+func StartIntakes(ctx context.Context, connect func(name string) (*bus.Client, error), pool *store.Pool, leases IntakeLeases, github *githubapp.Client, broker *events.Broker, settingsWake <-chan struct{}, pushes PushImports, attributor *Attributor, windowRepos []string, cancels []cancel.Entry, counts *IntakeCounts) (stop func(), err error) {
+	tuning := newIntakeTuning()
+	tuning.counts = counts
+	return startIntakes(ctx, tuning, connect, pool, leases, github, broker, settingsWake, pushes, attributor, windowRepos, cancels)
 }
 
 // startIntakes is StartIntakes with both intakes, and the settings cache they route by, timed by

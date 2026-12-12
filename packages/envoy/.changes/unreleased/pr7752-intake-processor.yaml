@@ -1,0 +1,113 @@
+kind: Added
+body: |-
+  `envoy-intake-processor`, webhook intake's processor, processes each delivery the receiver
+  stored to its end, in an image of its own (`docker/intake-processor.Dockerfile`). It pulls
+  GitHub and Slack deliveries apart, maps each with the listener's mappers and publishes each
+  envelope under the listener's publication id, hosts the CI fold on `envoy_ci_state`, holds a
+  delivery whose envelope NATS refuses for good in `envoy_intake_held`, and reclaims the bodies no
+  delivery names. It publishes the CI lane: one compact observation of each `workflow_job`,
+  `workflow_run` and `check_run` delivery on `notifications.ci.<owner>.<repo>.<kind>` in
+  `ENVOY_CI_EVENTS`, under `github.<GUID>` alone, with no topic, or `github:token:<token>` when
+  whitespace, a line break or the full NATS header limit requires the sender's token. The envelope
+  keeps the raw GUID and dedupe key, and `ENVOY_NOTIFICATIONS` keeps its topic-bearing ids.
+  Pending copies share the live delivery's CI id, and each lost publication is counted in
+  `envoy_intake_ci_gaps_total`. Once Dispatch hands its three CI loops over (`DISPATCH_CI_LOOPS`),
+  it runs the CI reconcile of the repositories Dispatch covers, the answers to the CI store's
+  verify and read requests, and the sweep of its App's webhook, each GitHub call through a Cipher
+  grant of the read profile `ENVOY_INTAKE_GITHUB_READ_PROFILE` names or of the hook list's App
+  entry. Its loopback admin port lists the held records, reads a hook's delivery page and arms
+  the fault point. `cmd/intake-hooks` lists the repository and organization hooks that deliver to
+  intake, in the hook list's format.
+  Its reads and reconcile pace outbound calls after the shared budget read, count the partially
+  overlapping minute of a rolling hour and charge recent unwritten calls after a lease transfer.
+  GitHub limit observations keep their original ordering across snapshots, and the 80% stop is
+  shared across callers and restarts without discarding the successful answer that observed it.
+  Stopped grant Keepers clear coverage without revoking broker grants, and live listings retain
+  the targets of still-listed grants without judging a newer grant against an older snapshot.
+  Unusable grants keep the retry backoff, removed read groups cancel together without blocking
+  coverage lookups, and early pending replies use the CLI's capped backoff.
+  Held scheduling keeps a single pointer-free metadata index instead of complete deliveries.
+  Route-isolated leader rereads capture each attempt's exact revision before publication;
+  conditional retry/delete preserves successors, and failed scans discard unverifiable hints
+  without retaining lifetime change journals.
+  Refresh scans limit each route to 16 concurrent leader reads and join their workers before
+  returning.
+  A late not-found refresh or preparation cannot erase a newer indexed revision or lose its
+  scheduling state and due time while publication or a conditional retry write completes.
+  Admin held listings stream and flush one complete leader-read record at a time with fresh
+  30-second per-record write deadlines and stop reading
+  immediately on write failure or client cancellation.
+  Consumer-free key walks retain one page, reuse the existing overlap/backtracking rule,
+  and stop reading on cancellation or a visitor failure. Calibration uses an isolated
+  component process and a record-size lower bound independent of gob registration order.
+  Incoming processing and held retries use selective typed JSON decoding and streamed required
+  pull-request and CI label arrays instead of retaining whole generic JSON trees, bounded by
+  independent per-(route, stage) materialization admission with oldest-due-first held ordering.
+  Verify failure memos carry stream identity across recreated buckets, empty hook IDs are refused
+  at parse time, reconcile progress keys escape dotted repository names, sweep HTTP calls refuse
+  redirects, lease completion suppresses only completion-driven renewal cancellation, and pod
+  enrollment retries honor the broker's 503 Retry-After header.
+  Valid Slack objects without an exact-case non-empty string `event_id` are acknowledged as
+  processed without publishing,
+  holding or CI-pending copies, emit one INFO diagnostic per handling for missing-ID
+  `event_callback` receipts, and log their validated receipt token in `delivery` across all
+  valid empty-sender log sites. Stored Slack non-objects (including `null`) and malformed JSON
+  are treated as malformed on incoming processing and as failed retries on held replay.
+  Held-key readers, compact key recovery and object reclaim share the route-aware token
+  validator, treating absent valid Slack body-token held keys as ordinary absence while keeping
+  corrupt or identity-mismatched held records as errors that never authorize deletion.
+  All held-record readers validate attempt IDs, received times and inline/object metadata as
+  well as receipt identity before use; corrupt records remain errors, retained in KV, and cannot
+  authorize retry deletion or object reclaim. The population bound uses the smallest accepted
+  complete gob streams plus FileStorage's per-message byte accounting, including empty-sender
+  Slack receipts, without assuming the writer's complete descriptors or a sampled encoded size.
+  The processor image builds from its complete source closure. CI keeps its formatting and
+  binary-packaging steps, and checks the settlement example against the daemon's decoder.
+  Its native image checker rejects unexpected binaries and checks the file inventory,
+  entrypoint, sole processor binary and usage line before export.
+  A refresh scan reads a key again when another key's accepted absence or a local write moved
+  its shard's epoch during the read, so a live held record is never left unscheduled until the
+  next scan.
+  A verify request held only by a GitHub Actions suite that stays in progress is answered once a
+  filtered workflow lookup, the identified run and every jobs page of its current attempt show
+  every check and job concluded, two minutes after the newest provider change, and a fresh whole
+  read of the head finds nothing added or changed. Every failed Actions read holds the request,
+  and Repair C's fenced retirement still decides an obsolete one.
+  Native proof readers reject incomplete SQL or stream inspections and require both consumers
+  to acknowledge a duplicate before judging unchanged records as a duplicate drop.
+  The runner checks each health response independently and reports failed helper exits.
+  Its Postgres adapter preserves connection settings across isolated child environments and
+  supplies equivalent runtime settings to the broker's pgx and psql connections.
+  Crash proofs decode reclaim filters, inspect every accepted CI head, compare persisted metadata,
+  and require exactly one publication for each expected topic.
+  Incomplete log inspections fail, and real reader evidence is exported even after a fatal row.
+  Memory diagnostics preallocate numeric report buffers before retained-heap baselines, separate
+  each route's leader-read and listing intervals from unattributed elapsed time, retain bounded
+  page details, and label incomplete readings. Time at the configured count includes all leader
+  reads and is not a refresh-pool occupancy measurement. Refresh occupancy requires both routes
+  at their configured limits together and keeps every recorded per-route peak within its limit.
+  At-rest index accounting rounds each slot and handle before applying hysteresis allowances,
+  covering both small allocator classes and large-array page rounding. A separate shared
+  resize-transient bound derives old/new slot and route-heap shrink allocations from their capacity
+  rules at the independently bounded population plus current-round changes, covering arbitrary
+  shard skew. These bounds do not establish memory fit or a physical RAM requirement, and the
+  missing evidence-cache measurement remains unresolved.
+  Every CI settlement claim carries a claim ID that begins with `cs1-`, made in the write that
+  grants the claim, and a settlement's EventID hashes that ID with its dedupe key. A claim keeps
+  its ID through a takeover and through a failed publication, which no longer releases it: a
+  claim that waits for Dispatch's verify answer is published again by its holder's wait a second
+  later, and any other claim (verify off, or a resettlement with verify on) is taken over by a
+  replica once it lapses. So recovery after a publish-before-mark crash or a failed publication
+  publishes under the same Generation, EventID and DedupeKey while fencing earlier holders, and a
+  record made again after it expired or was deleted, which numbers its generations from 0 again
+  under a new claim ID, settles under new EventIDs that the daemon does not skip as already
+  applied. A claim whose ID lacks the `cs1-` prefix comes from an older build, whose settlement
+  identity this build cannot reproduce, and a claim whose ID was dropped proves no holder: with
+  verify on or off, either is reclaimed with a generation advance once it is stale.
+  `SessionRegistry.GetRevision` reads the watcher's epoch inside the registry's lock, with the
+  cached entry and its revision fence, so it compares that epoch with the epoch of the copy's read
+  at one moment.
+  Relay-end log tests give only receipt-registration setup the test binary's remaining budget
+  and restore the usual registration budgets before each row's run end.
+custom:
+  Issue: pr7752

@@ -26,10 +26,22 @@ const (
 	SlackSecret  = "intake-test-slack-secret"
 )
 
-// The example App's webhook and installation target IDs are deliberately different.
+// The two example Apps an installation could configure, test values and no App of any deployment:
+// each has a slug (Owner), a webhook id (HookID), an App id (ID), a Cipher profile entry (Profile)
+// and a webhook secret of its own, and each App id differs from its webhook id. The second App's
+// id is the first App's webhook id, so a test that reads both reads an App id equal to another
+// hook's webhook id. Each GitHubRequest comes from the first App, signed under GitHubSecret.
 const (
-	FirstAppHookID = "500000001"
-	FirstAppID     = "900000001"
+	FirstAppOwner   = "example-app-one"
+	FirstAppHookID  = "500000001"
+	FirstAppID      = "900000001"
+	FirstAppProfile = "intake-example-app-one-hook"
+
+	SecondAppOwner        = "example-app-two"
+	SecondAppHookID       = "500000002"
+	SecondAppID           = FirstAppHookID
+	SecondAppProfile      = "intake-example-app-two-hook"
+	SecondAppGitHubSecret = "intake-test-example-app-two-github-secret"
 )
 
 // AppHeaders are the hook headers a delivery from an App's webhook carries:

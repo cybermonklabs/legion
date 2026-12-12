@@ -276,9 +276,9 @@ func startListenerDelivery(t *testing.T, d *listenerDeps, configureRelay ...func
 		clock: d.delivery.clock,
 		// The listener's clock, and its dead letter's and expiry notice's publishes, as main.go sets them.
 		now:                 time.Now,
-		publishDeadLetter:   d.client.PublishStoredAs,
-		publishExpiryNotice: d.client.PublishKeptCopyExpiry,
-		keepPublish:         d.client.PublishStoredAckKeptFor,
+		publishDeadLetter:   d.client.PublishStoredAsBy,
+		publishExpiryNotice: d.client.PublishKeptCopyExpiryBy,
+		keepPublish:         d.client.PublishStoredAckKeptForBy,
 		// Whether the rig's NATS user holds the session consumers' calls: the answer of the
 		// session delivery opened below, set there as main.go sets it.
 		consumerGrant: &consumerGrantAnswer{},
@@ -301,7 +301,7 @@ func startListenerDelivery(t *testing.T, d *listenerDeps, configureRelay ...func
 	// start.
 	delivery.clock = d.clock
 	config.consumerGrant.set(delivery.holdsConsumerGrant)
-	relays, err := startSessionRelays(delivery, config)
+	relays, err := startSessionRelays(delivery, config, nil)
 	if err != nil {
 		t.Fatalf("start the session relays: %v", err)
 	}
@@ -317,7 +317,7 @@ func startListenerDelivery(t *testing.T, d *listenerDeps, configureRelay ...func
 	relays.setOwned(true)
 	d.consumers = delivery
 	durable := "listener-dispatch-" + id.New()
-	subscription, err := startListenerSubscription(d.client, durable, jetStreamDeliveryHandler(config))
+	subscription, err := startListenerSubscription(d.client, durable, jetStreamDeliveryHandler(config), nil)
 	if err != nil {
 		t.Fatalf("bind the listener's durable consumer: %v", err)
 	}

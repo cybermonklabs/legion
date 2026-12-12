@@ -1,0 +1,14 @@
+# verify-dropped-while-open: the reads discard a verify request while GitHub runs a suite and its pull
+# request stays open at the requested head, with no authoritative read's evidence, violating
+# answeredOrRetired and retiredOnlyWithEvidence.
+--- a/tests/models/intake-processor/intake_processor.qnt
++++ b/tests/models/intake-processor/intake_processor.qnt
+@@ -284,7 +284,7 @@
+     val evidenced = if (conclusive and request.pull != "openAtHead") request.with("evidence", request.episode) else request
+     all {
+       request' = if (request.suite == "completed") request.with("status", "answered")
+-        else if (evidenced.evidence == request.episode) evidenced.with("status", "retired")
++        else if (evidenced.evidence == request.episode or request.pull == "openAtHead") evidenced.with("status", "retired")
+         else evidenced,
+       deliveriesUnchanged,
+     },

@@ -1206,7 +1206,7 @@ container_run_args() {
       printf '%s\n' --env-file "$(container_env_file "$role")"
       ;;
   esac
-  # The Envoy image carries four binaries and its entrypoint is envoy-listener, so the container
+  # The Envoy image carries several programs and its entrypoint is envoy-listener, so the container
   # that is Dispatch must name envoy-dispatch itself. Without it that container runs a second
   # listener, which on a machine with host networking binds the port the real listener already
   # holds and exits "address already in use" -- measured on this deployment.

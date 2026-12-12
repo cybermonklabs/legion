@@ -2,10 +2,15 @@ package gcp_test
 
 import (
 	"bytes"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
 
@@ -15,18 +20,53 @@ import (
 
 func TestCloudConfigMatchesTheGoldenByteForByte(t *testing.T) {
 	t.Parallel()
+	const golden = "cloud-config.golden"
 	_, text, err := gcp.CloudConfigOf(exampleArgs())
 	require.NoError(t, err)
-	require.Equal(t, readGolden(t, "cloud-config.golden"), text)
+	if !assert.Equal(t, readGolden(t, golden), text) {
+		keepGoldenCandidate(t, golden, strings.NewReader(text))
+		t.FailNow()
+	}
 }
 
 func TestCloudConfigWithoutListenerOrSessionUserMatchesTheGoldenByteForByte(t *testing.T) {
 	t.Parallel()
+	const golden = "cloud-config-without-listener-or-session-user.golden"
 	args := exampleArgs()
 	args.Listener, args.SessionUser = nil, nil
 	_, text, err := gcp.CloudConfigOf(args)
 	require.NoError(t, err)
-	require.Equal(t, readGolden(t, "cloud-config-without-listener-or-session-user.golden"), text)
+	if !assert.Equal(t, readGolden(t, golden), text) {
+		keepGoldenCandidate(t, golden, strings.NewReader(text))
+		t.FailNow()
+	}
+}
+
+// keepGoldenCandidate is called by a test whose render differs from its golden, golden being the
+// file's name under testdata/, once the comparison has failed the test. It writes the whole render
+// to a file of that same name in the directory TEST_UNDECLARED_OUTPUTS_DIR names: Bazel sets the
+// variable and keeps that directory's files among the test's outputs, which CI uploads with the
+// test's log, so the failed run returns the text that would replace the golden. Without the
+// variable, as under go test, it writes nothing. A write that fails is one more error of a test
+// already failing: the comparison stays the verdict.
+func keepGoldenCandidate(t *testing.T, golden string, rendered io.Reader) {
+	t.Helper()
+	dir := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
+	if dir == "" {
+		return
+	}
+	path := filepath.Join(dir, golden)
+	f, err := os.Create(path)
+	if err != nil {
+		t.Errorf("keep the render that differs from %s: %v", golden, err)
+		return
+	}
+	_, copyErr := io.Copy(f, rendered)
+	if err = errors.Join(copyErr, f.Close()); err != nil {
+		t.Errorf("keep the render that differs from %s at %s: %v", golden, path, err)
+		return
+	}
+	t.Logf("the render that differs from %s is at %s", golden, path)
 }
 
 // cloud-init reads the user data as a cloud-config only when its first line is #cloud-config,

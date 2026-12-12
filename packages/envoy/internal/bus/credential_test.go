@@ -1,20 +1,26 @@
 package bus_test
 
 import (
+	"context"
 	"encoding/base32"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nkeys"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/fixtureenv"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // seedFile writes contents to a 0600 file and returns its path.
@@ -207,6 +213,85 @@ func TestASeedAgainstAServerWithoutUsersIsRefused(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "nkeys not supported by the server") {
 		t.Fatalf("refusal = %v, want nats.go's nkeys-not-supported error", err)
+	}
+}
+
+// recordedEnvironment is a connect's environment of values that records every name it is asked
+// for, in the order it was asked.
+type recordedEnvironment struct {
+	values map[string]string
+	mu     sync.Mutex
+	asked  []string
+}
+
+func (e *recordedEnvironment) lookup(name string) (string, bool) {
+	e.mu.Lock()
+	e.asked = append(e.asked, name)
+	e.mu.Unlock()
+	value, set := e.values[name]
+	return value, set
+}
+
+// names is every name the environment was asked for, as a copy.
+func (e *recordedEnvironment) names() []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return slices.Clone(e.asked)
+}
+
+// keptConnections is a natscred.Keeper that hands on each connection it is run beside.
+type keptConnections chan *nats.Conn
+
+func (k keptConnections) Keep(_ context.Context, nc *nats.Conn) { k <- nc }
+
+// A connection Dial is given its credential for (WithCredential) presents that credential to a
+// server that admits only its nkey user, and reads none of the four credential variables: its
+// environment names a seed that is no seed beside a service token file that is not there, which
+// the control, the same Dial without the option, refuses before any dial, naming both. The keeper
+// runs beside the connection Dial returns. The environment's other settings still apply: the
+// proxy setting is read, and a server that is not this machine's is still refused.
+func TestAGivenCredentialIsPresentedAndNoCredentialVariableIsRead(t *testing.T) {
+	t.Parallel()
+	seed, public := testnats.User(t)
+	_, uri := testnats.StartNkeyAuthorizedServer(t, public)
+	user, err := nkeys.FromSeed([]byte(seed))
+	if err != nil {
+		t.Fatalf("read the user's seed: %v", err)
+	}
+	given := nats.Nkey(public, user.Sign)
+	unusable := map[string]string{bus.NkeySeedEnvVar: "not a seed", bus.ServiceTokenFileEnvVar: filepath.Join(t.TempDir(), "missing")}
+
+	_, err = bus.Dial("given-credential-control", []string{uri}, lookupOf(unusable))
+	if err == nil || !strings.Contains(err.Error(), bus.ServiceTokenFileEnvVar) || !strings.Contains(err.Error(), bus.NkeySeedEnvVar) {
+		t.Fatalf("Dial with the environment's credential = %v, want the refusal naming %s and %s", err, bus.ServiceTokenFileEnvVar, bus.NkeySeedEnvVar)
+	}
+
+	environment := &recordedEnvironment{values: unusable}
+	kept := make(keptConnections, 1)
+	conn, err := bus.Dial("given-credential", []string{uri}, environment.lookup, bus.WithCredential(given, kept))
+	if err != nil {
+		t.Fatalf("Dial with a given credential: %v", err)
+	}
+	t.Cleanup(conn.Close)
+	if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatalf("flush the connection the server admitted: %v", err)
+	}
+	if beside := testwait.Receive(t, "the keeper's run beside the connection", kept); beside != conn {
+		t.Fatal("the keeper ran beside another connection than the one Dial returned")
+	}
+	asked := environment.names()
+	for _, name := range []string{"NATS_NKEY_SEED_FILE", bus.NkeySeedEnvVar, bus.ServiceTokenFileEnvVar, bus.ServiceGoogleAudienceEnvVar} {
+		if slices.Contains(asked, name) {
+			t.Errorf("Dial with a given credential read %s (it read %v)", name, asked)
+		}
+	}
+	if !slices.Contains(asked, bus.SOCKS5ProxyEnvVar) {
+		t.Errorf("Dial with a given credential never read %s (it read %v)", bus.SOCKS5ProxyEnvVar, asked)
+	}
+
+	remote := &recordedEnvironment{values: unusable}
+	if _, err := bus.Dial("given-credential-remote", []string{"nats://192.0.2.1:4222"}, remote.lookup, bus.WithCredential(given, nil)); !errors.Is(err, bus.ErrRemoteNATS) {
+		t.Fatalf("Dial of another machine's server with a given credential = %v, want %v", err, bus.ErrRemoteNATS)
 	}
 }
 

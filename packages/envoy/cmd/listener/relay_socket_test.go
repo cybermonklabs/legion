@@ -60,8 +60,8 @@ func TestARelaySocketForwardsAFrameAndPublishesItsReceipt(t *testing.T) {
 		t.Fatalf("the frame's %s header is %q, want the stored subject", relayHeaderSubject, got)
 	}
 
-	client.pub(frame.Reply, relayReplyReceived)
-	client.pub(frame.Reply, relayReplyDone)
+	client.pub(frame.Reply, bus.RelayReplyReceived)
+	client.pub(frame.Reply, bus.RelayReplyDone)
 	awaitAcked(t, rig.owner.consumers, session, seq)
 }
 
@@ -96,7 +96,7 @@ func TestARelaySocketPublishesOnlyAReceiptsWord(t *testing.T) {
 	if msg, err := heard.NextMsg(500 * time.Millisecond); err == nil {
 		t.Fatalf("the replica published %d bytes on %s, which is no receipt", len(msg.Data), frame.Reply)
 	}
-	client.pub(frame.Reply, relayReplyDone)
+	client.pub(frame.Reply, bus.RelayReplyDone)
 	awaitAcked(t, rig.owner.consumers, session, seq)
 }
 
@@ -161,7 +161,7 @@ func TestARelaySocketRefusesASubjectAndAReplyItWasNotGranted(t *testing.T) {
 	if err := watcher.Flush(); err != nil {
 		t.Fatalf("flush the watcher: %v", err)
 	}
-	client.pub(never, relayReplyDone)
+	client.pub(never, bus.RelayReplyDone)
 	if frame := client.next(5 * time.Second); frame.Op != "err" || frame.Code != "publish_not_granted" || frame.SID != nil {
 		t.Fatalf("a pub to a reply never forwarded was answered %s, want err publish_not_granted naming no sid", frame.raw)
 	}
@@ -170,17 +170,16 @@ func TestARelaySocketRefusesASubjectAndAReplyItWasNotGranted(t *testing.T) {
 	}
 }
 
-// Row 3, in one process: a send to S probes S's relay subject (probeSessionConnection) while the
-// socket's replica subscribes it; the probe reads connected, since a subscriber that answers
-// nothing reads connected, and the session's client receives no probe frame. The probe's reply is
-// the prober's own inbox, which is no relay receipt, so two filters of forward each keep it from
-// the client: the probe's header, and the stray reply. A message carrying the probe's header with
-// a relay receipt's reply, which only the header's filter stops, is not forwarded either.
-// Controls: the header's filter removed, the second message is forwarded and the row fails naming
-// it; the header's and the stray reply's filters removed together, the probe is forwarded too.
-// (Either filter alone removed passes the probe's half: the other stops it.) The row's second half
-// is its own control: the socket closed first, the replica holds no subscription, and the same
-// probe reads stopped.
+// Row 3, in one process: a send to S on the owner, A, probes S's relay subject
+// (probeSessionConnection) while the socket's replica subscribes it; the probe reads connected,
+// since a subscriber that answers nothing reads connected, and the session's client receives no
+// probe frame. The probe's reply is under A's own receipt family and names S
+// (sessionReplyInbox), as a relay frame's receipt does, so forward's filter of the probe's header
+// is what keeps it from the client; a message carrying that header and a relay frame's receipt,
+// published straight on the relay subject, is not forwarded either. Control: the header's filter
+// removed, that second message is forwarded and the row fails naming it. The row's second half is
+// its own control: the socket closed first, the replica holds no subscription, and the same probe
+// reads stopped.
 func TestAProbeOfASocketIsNeitherForwardedNorAnswered(t *testing.T) {
 	t.Parallel()
 	rig := newRelaySocketRig(t)
@@ -189,9 +188,9 @@ func TestAProbeOfASocketIsNeitherForwardedNorAnswered(t *testing.T) {
 	held := rig.client.Connection().NumSubscriptions()
 	client.subscribeOwn(session)
 
-	prober := rig.client
+	prober, probing := rig.owner.harness.client, &rig.owner.relays.cfg
 	logger := logging.NewWithWriter("prober", &logtest.Buffer{})
-	if !probeSessionConnection(t.Context(), clock.Real(), prober, session, logger) {
+	if !probeSessionConnection(t.Context(), clock.Real(), prober, probing, session, logger) {
 		t.Fatal("the probe of a session whose socket subscribes its relay subject read stopped, want connected")
 	}
 	client.none(500*time.Millisecond, "the connection probe")
@@ -202,7 +201,7 @@ func TestAProbeOfASocketIsNeitherForwardedNorAnswered(t *testing.T) {
 	waitFor(t, "the replica to drop the socket's subscription", func() bool {
 		return rig.client.Connection().NumSubscriptions() == held
 	})
-	if probeSessionConnection(t.Context(), clock.Real(), prober, session, logger) {
+	if probeSessionConnection(t.Context(), clock.Real(), prober, probing, session, logger) {
 		t.Fatal("the probe of a session whose socket closed read connected, want stopped")
 	}
 }
@@ -967,7 +966,7 @@ func TestARelaySocketOfAPromptClientTakesABacklogPastItsPendingLimits(t *testing
 				t.Fatalf("the socket sent %q (%v), which is none of the stored backlog", frame.data(t), err)
 			}
 			seen[item.EventID] = true
-			client.pub(frame.Reply, relayReplyDone)
+			client.pub(frame.Reply, bus.RelayReplyDone)
 		case err := <-client.closed:
 			t.Fatalf("the socket of a prompt client closed after %d of %d frames: %v\n%s", len(seen), backlog, err, rig.logs.String())
 		case <-deadline:

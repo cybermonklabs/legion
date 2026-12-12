@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 // redeliveryPace spaces redelivery requests a second apart, as GitHub's REST best practices ask of
@@ -47,9 +48,29 @@ func webhookSweeper(natsClient *bus.Client, database *store.Store, app *auth.App
 		if !natsClient.Connected() {
 			return bus.KeyValue{}, errors.New("NATS is not connected, so the sweep's state cannot be opened yet")
 		}
-		return redeliver.OpenState(ctx, natsClient.Conn, natsClient.JS(), replicas)
+		return redeliver.OpenState(ctx, natsClient.Connection(), natsClient.JS(), replicas)
 	}
 	return &redeliver.Sweeper{GitHub: github, Open: open, Limits: limits, Logger: slog.Default(), Pace: redeliveryPace}, nil
+}
+
+// stoppedMarkerWriter writes the stopped marker of a replica under DISPATCH_CI_LOOPS=intake to the
+// sweep's bucket, made with replicas copies where it is absent (redeliver.OpenState), through the
+// client's connection at the moment of each write, so a write after a reconnect goes through the
+// connection the client holds then. It answers nil without NATS, which writes no marker.
+func stoppedMarkerWriter(natsClient *bus.Client, replicas int) func(ctx context.Context, replica string, at time.Time) (uint64, error) {
+	if natsClient == nil {
+		return nil
+	}
+	return func(ctx context.Context, replica string, at time.Time) (uint64, error) {
+		if !natsClient.Connected() {
+			return 0, errors.New("NATS is not connected, so the stopped marker cannot be written yet")
+		}
+		kv, err := redeliver.OpenState(ctx, natsClient.Connection(), natsClient.JS(), replicas)
+		if err != nil {
+			return 0, err
+		}
+		return redeliver.WriteStopped(kv, replica, at)
+	}
 }
 
 // redeliverWebhooks is the operator command over the same sweep: it lists the App webhook's
@@ -58,7 +79,10 @@ func webhookSweeper(natsClient *bus.Client, database *store.Store, app *auth.App
 // DATABASE_URL names, as the server does, for the GitHub rate limits every process shares, and
 // migrates nothing. It connects to envoy.natsUrls as the nkey user NATS_NKEY_SEED_FILE (or
 // NATS_NKEY_SEED) names and never runs envoy.natsSeed, so a run against a NATS that requires a
-// user needs NATS_NKEY_SEED_FILE.
+// user needs NATS_NKEY_SEED_FILE. Its client, a dry run's too, counts its JetStream API requests
+// in a bank of the run's own, made before it connects, under the inbox prefix
+// DISPATCH_NATS_INBOX_PREFIX names, and the run serves the bank on ENVOY_METRICS_ADDR, when that
+// is set, until it returns, its final GitHub call included.
 func redeliverWebhooks(ctx context.Context, args []string, env settingValues, out io.Writer) int {
 	flags := flag.NewFlagSet("redeliver-webhooks", flag.ContinueOnError)
 	flags.SetOutput(out)
@@ -91,6 +115,17 @@ func redeliverWebhooks(ctx context.Context, args []string, env settingValues, ou
 			return 2
 		}
 	}
+	// The run's one lifetime and JetStream API bank, served before the database opens or anything
+	// connects, so the bank counts the client's first request (redeliveryMetrics).
+	met, apiBank := redeliveryMetrics()
+	server, err := metrics.Serve(met, env.get("ENVOY_METRICS_ADDR"))
+	if err != nil {
+		fmt.Fprintf(out, "redeliver-webhooks: %v\n", err)
+		return 1
+	}
+	if server != nil {
+		defer server.Close()
+	}
 	database, err := store.Open(ctx, databaseURL)
 	if err != nil {
 		fmt.Fprintf(out, "redeliver-webhooks: open database: %v\n", err)
@@ -107,12 +142,19 @@ func redeliverWebhooks(ctx context.Context, args []string, env settingValues, ou
 		fmt.Fprintf(out, "redeliver-webhooks: %v\n", err)
 		return 1
 	}
-	natsClient, err := bus.Connect(envoyConfig.Envoy.NatsURLs, bus.WithEnvironment(env.lookup))
+	natsClient, err := bus.Connect(envoyConfig.Envoy.NatsURLs, bus.WithEnvironment(env.lookup), bus.WithJetStreamAPIBank(apiBank), natsInboxPrefix(env))
 	if err != nil {
 		fmt.Fprintf(out, "redeliver-webhooks: connect NATS: %v\n", err)
 		return 1
 	}
 	defer natsClient.Close()
+	// The App-hook sweep is the intake processor's once a replica under DISPATCH_CI_LOOPS=intake
+	// writes the stopped marker, and this command writes the sweep's records with no lock, so it
+	// refuses to run beside the marker, before it asks GitHub anything.
+	if refusal := refuseBesideStoppedMarker(ctx, natsClient, replicas); refusal != "" {
+		fmt.Fprintln(out, "redeliver-webhooks: "+refusal)
+		return 1
+	}
 	dataDir, err := defaultDataDir()
 	if err != nil {
 		fmt.Fprintf(out, "redeliver-webhooks: resolve data dir: %v\n", err)
@@ -144,6 +186,33 @@ func redeliverWebhooks(ctx context.Context, args []string, env settingValues, ou
 		return 1
 	}
 	return 0
+}
+
+// refuseBesideStoppedMarker is why redeliver-webhooks refuses to run, "" where it may: the sweep's
+// bucket holds the stopped marker (redeliver.StoppedKey), or the marker could not be read, which
+// is refused too, since a run beside it would write the processor's records with no lock.
+func refuseBesideStoppedMarker(ctx context.Context, natsClient *bus.Client, replicas int) string {
+	kv, err := redeliver.OpenState(ctx, natsClient.Connection(), natsClient.JS(), replicas)
+	if err != nil {
+		return fmt.Sprintf("read the stopped marker: %v", err)
+	}
+	stopped, held, err := redeliver.ReadStopped(kv)
+	switch {
+	case err != nil:
+		return err.Error()
+	case held:
+		return fmt.Sprintf("%s holds the stopped marker %q (written by %q at %s): the intake processor runs the App-hook sweep, so this command writes no record beside it",
+			bus.WebhookRedeliveryBucket, redeliver.StoppedKey, stopped.Replica, stopped.At.Format(time.RFC3339))
+	}
+	return ""
+}
+
+// redeliveryMetrics is the registry redeliver-webhooks serves on ENVOY_METRICS_ADDR: the run's one
+// lifetime and the JetStream API bank its client counts into (processAPIBank), which it answers
+// for that client's connect options.
+func redeliveryMetrics() (*metrics.Registry, *bus.JetStreamAPIBank) {
+	met := metrics.New()
+	return met, processAPIBank(met)
 }
 
 // writeRedeliveryReport writes report to out: a table of its decisions, then one summary line. A
