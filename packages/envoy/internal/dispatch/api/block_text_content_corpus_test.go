@@ -42,10 +42,17 @@ func TestBlockTextContentReadsTheItemCorporaAsTheItemDoes(t *testing.T) {
 	}{
 		{"openers by lines by fences", openerLineFenceTexts(),
 			corpusCounts{texts: 1152, cut: 256, empty: 0, exact: 212, byRuns: 44, spanEnds: 0, setAside: 0}},
+		// Two of these texts end their lines with CR LF, which the browser editor's parser reads as
+		// line endings, so the server reads each as one typed block, as that parser does.
 		{"tabs, containers and nested blocks", tabAndContainerTexts,
-			corpusCounts{texts: 66, cut: 56, empty: 0, exact: 48, byRuns: 8, spanEnds: 0, setAside: 0}},
+			corpusCounts{texts: 66, cut: 58, empty: 0, exact: 50, byRuns: 8, spanEnds: 0, setAside: 0}},
+		// The server reads these texts as the browser editor's parser reads them, so a text goldmark
+		// refused for reading it otherwise - indented code right after a list or a quote, an empty
+		// item and a blank line inside another item - reads as one typed block and is cut; and a
+		// tab after text that parser opens no container at is kept, so a code span crossing it reads
+		// as the item's with no allowance for its ends.
 		{"random openers, markers and blank lines", randomItemTexts(7000),
-			corpusCounts{texts: 7000, cut: 6947, empty: 636, exact: 3983, byRuns: 2224, spanEnds: 48, setAside: 56}},
+			corpusCounts{texts: 7000, cut: 7000, empty: 636, exact: 4000, byRuns: 2299, spanEnds: 9, setAside: 56}},
 	} {
 		t.Run(corpus.name, func(t *testing.T) {
 			counts := corpusCounts{texts: len(corpus.texts)}

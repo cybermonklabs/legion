@@ -216,6 +216,32 @@ test("a list item's tab-indented and zero-width continuations record where their
   expect(await contentStartsOf("- a\n\n  b", "list")).toEqual([[2, 4, 7]]);
 });
 
+/** The content columns each node of `type` in `markdown` carries, in document order. */
+async function contentColumnsOf(markdown: string, type: string): Promise<unknown[]> {
+  return (await syntaxOf(markdown))
+    .filter((node) => node.type === type)
+    .map((node) => node.facts?.contentColumns);
+}
+
+// Each content start carries the column, counted from its line's start, that the run of spaces
+// and tabs there reaches: a tab the item took two columns of reaches four, as do the two spaces
+// past a directive's two.
+test("each content start carries the column the run of spaces and tabs there reaches", async () => {
+  expect(await contentColumnsOf("> a\nb\n> c", "blockquote")).toEqual([[2, 2]]);
+  expect(await contentColumnsOf("- a\n\tb", "list")).toEqual([[2, 4]]);
+  const indented = "  :::note\n  b\n c\n\n    d\n  :::";
+  expect(await contentColumnsOf(indented, "containerDirective")).toEqual([[2, 1, 0, 4]]);
+});
+
+// A directive two spaces in takes two of a tab's four columns, so the line's content starts past
+// the tab, and the run there reaches the second tab's stop at column eight.
+test("a content start inside a tab carries the column the parse counts for the rest of it", async () => {
+  const markdown = "  :::note\n\t\tx\n  :::";
+  const directive = (await syntaxOf(markdown)).find((node) => node.type === "containerDirective");
+  expect(directive?.facts?.directive?.contentStarts).toEqual([11]);
+  expect(directive?.facts?.contentColumns).toEqual([8]);
+});
+
 // The header row and each body row carry their dividers; an escaped `|` divides nothing, and a
 // line without a `|` that the table reads as a row carries none.
 test("a table row carries where each `|` that delimits its cells stands", async () => {

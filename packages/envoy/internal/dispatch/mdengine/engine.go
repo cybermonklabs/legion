@@ -237,8 +237,26 @@ type SyntaxFacts struct {
 	// or a definition's label; on each later line, past the `>` or the indentation the container's
 	// continuation takes off, and at the line's start for a blank line that takes none. A lazy line
 	// records none (packages/proof-editor/src/container-content-starts.ts).
-	ContentStarts []int              `json:"contentStarts,omitempty"`
-	QuotePrefixes []QuotePrefixFacts `json:"quotePrefixes,omitempty"`
+	ContentStarts []int `json:"contentStarts,omitempty"`
+	// ContentColumns is the column the run of spaces and tabs at each content start reaches,
+	// counted from 0 on its line by the parser's preprocessed codes, a tab split into its tab
+	// code and virtual spaces. Its order is ContentStarts', or Directive.ContentStarts' on a
+	// directive. It is a column count, not an offset.
+	ContentColumns []int              `json:"contentColumns,omitempty"`
+	QuotePrefixes  []QuotePrefixFacts `json:"quotePrefixes,omitempty"`
+	// ValueStarts is where each line of a code block's code that starts with spaces or tabs starts
+	// past the code's own indentation, in line order, and ValueLeads how each starts, one for one.
+	ValueStarts []int            `json:"valueStarts,omitempty"`
+	ValueLeads  []ValueLeadFacts `json:"valueLeads,omitempty"`
+}
+
+// ValueLeadFacts say how a line of a code block's code starts: Lead, the columns of spaces and
+// tabs it starts with as the parser counts them, and Rest, how many of those are the virtual
+// spaces left of a tab the code's indentation took only part of, which the code holds as spaces.
+// Both are column counts, not offsets.
+type ValueLeadFacts struct {
+	Lead int `json:"lead"`
+	Rest int `json:"rest"`
 }
 
 // ResourceFacts place an inline link's or picture's syntax: LabelEnd is the `]` its words end at,

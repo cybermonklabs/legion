@@ -610,6 +610,7 @@ const SYNTAX_FACTS = [
   "cellDelimiters",
   "contentStarts",
   "quotePrefixes",
+  "valueStarts",
 ] as const;
 
 /** What one read records while it parses. */
@@ -684,6 +685,9 @@ class ReadTrace {
       for (const fact of SYNTAX_FACTS) {
         if (data[fact] !== undefined) facts[fact] = this.#inBytes(data[fact]);
       }
+      // Columns are counts of micromark's codes, not offsets into the source.
+      if (data.contentColumns !== undefined) facts.contentColumns = data.contentColumns;
+      if (data.valueLeads !== undefined) facts.valueLeads = data.valueLeads;
       if (Object.keys(facts).length > 0) syntax.data = facts;
     }
     if (node.children !== undefined) {
