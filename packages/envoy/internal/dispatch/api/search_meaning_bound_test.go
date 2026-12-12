@@ -205,7 +205,7 @@ func TestMeaningScanAppliesTheServersBoundToItsTransaction(t *testing.T) {
 }
 
 // The keyword statement's transaction carries the same bound and the same connection check as a
-// meaning query's, read with `show` inside the transaction beginKeywordScan opens, and the
+// meaning query's, read with `show` inside the transaction beginSearchRead opens, and the
 // server's own defaults outside it before and after: both are local to the transaction, so the
 // connection goes back to the pool without them.
 func TestKeywordScanAppliesTheBoundAndTheConnectionCheckToItsTransaction(t *testing.T) {
@@ -218,7 +218,7 @@ func TestKeywordScanAppliesTheBoundAndTheConnectionCheckToItsTransaction(t *test
 			"want defaults other than the scan's, or this test reads nothing", defaultTimeout, defaultCheck)
 	}
 
-	tx, err := directServer(deps).beginKeywordScan(ctx, searchStatementBound)
+	tx, err := directServer(deps).beginSearchRead(ctx, searchKeywordScan, searchStatementBound, true)
 	if err != nil {
 		t.Fatalf("begin the keyword scan: %v", err)
 	}
@@ -744,7 +744,7 @@ func searchKindsAsked(set searchKinds) []string {
 // And it holds that for every set of kinds. The scan tests above
 // (TestKeywordScanAppliesTheBoundAndTheConnectionCheckToItsTransaction and
 // TestMeaningScanAppliesTheServersBoundToItsTransaction) read the settings of the transaction
-// beginKeywordScan and beginMeaningScan open, once each and not once per set: a scan takes no set
+// beginSearchRead and beginMeaningScan open, once each and not once per set: a scan takes no set
 // of kinds, so its settings are the same whichever set's statement then runs in it. Which
 // statement runs in it is what depends on the set, and the request's kind parameters alone choose
 // that (parseSearchKinds), so the proof for each set is this test's. It names each of the 122
@@ -960,9 +960,7 @@ func readBoundBetween(seen []backendStatement, readAt, at int) string {
 		return fmt.Sprintf("the bm25 read ran on backend %d and the statement on %d", seen[readAt].pid, pid)
 	}
 	var settings []string
-	// readBM25 sends the setting in one message with the reset of the read's own plan settings
-	// ("rollback to savepoint ...; release ...; set local statement_timeout = N"), so each part of
-	// each message is read.
+	// The reset and remaining timeout are sent together, so examine each part of the message.
 	for between := readAt + 1; between < at; between++ {
 		if seen[between].pid != pid {
 			continue
@@ -983,7 +981,7 @@ func readBoundBetween(seen []backendStatement, readAt, at int) string {
 	return ""
 }
 
-// A search at a cut runs its statements in the transactions beginKeywordScan and beginMeaningScan
+// A search at a cut runs its statements in the transactions beginSearchRead and beginMeaningScan
 // open, as a search of the present does, under its bound and the same connection check. The
 // keyword scan's bound is the server's 15 s, and the meaning scan's 9 s, the 15 s less the 6 s a
 // search at a cut keeps for the keyword statement its meaning timeout falls back to
@@ -1010,7 +1008,7 @@ func TestSearchScansAtACutApplyTheBoundAndTheConnectionCheck(t *testing.T) {
 		meaning bool
 	}{
 		{"keyword", func(ctx context.Context) (pgx.Tx, error) {
-			return served.beginKeywordScan(ctx, searchStatementBound)
+			return served.beginSearchRead(ctx, searchKeywordScan, searchStatementBound, false)
 		}, "15s", false},
 		{"meaning", served.beginMeaningScan, "9s", true},
 	} {
@@ -1050,7 +1048,7 @@ func TestSearchScansAtACutApplyTheBoundAndTheConnectionCheck(t *testing.T) {
 // (TestSearchReportsAKeywordStatementTheServerEnded, TestSearchReportsAMeaningStatementTheServerEnded):
 // 503 SEARCH_TIMEOUT, naming the bound of the statement that ran out, and no result. A search at a
 // cut runs its keyword statement (searchAsOfQuery) and its meaning statement
-// (searchAsOfMeaningQuery) in the transactions beginKeywordScan and beginMeaningScan open, under
+// (searchAsOfMeaningQuery) in the transactions beginSearchRead and beginMeaningScan open, under
 // the server's bound, which a meaning statement at a cut shares with the keyword statement its
 // timeout falls back to (searchBoundsAtACut). At this test's 1 ms bound each share is 500 µs: the
 // meaning statement runs under 1 ms, the least statement_timeout store.StatementTimeout sends,

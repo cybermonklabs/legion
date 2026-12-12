@@ -77,7 +77,7 @@ func TestMeaningScanKeepsCachedStatementsValueAware(t *testing.T) {
 	if restored != "force_generic_plan" {
 		t.Fatalf("pooled plan policy = %q, want its original force_generic_plan", restored)
 	}
-	keyword, err := directServer(deps).beginKeywordScan(ctx, 15*time.Second)
+	keyword, err := directServer(deps).beginSearchRead(ctx, searchKeywordScan, 15*time.Second, true)
 	if err != nil {
 		t.Fatal(err)
 	}

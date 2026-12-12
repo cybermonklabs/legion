@@ -1,5 +1,5 @@
 kind: Fixed
-body: A search of the present takes each keyword candidate's BM25 score from one ordered scan of the index over every kind, rather than re-reading and parsing each candidate's text, which made a common query's read about ten times slower and saturated Postgres under load. Two candidates whose scores differ by less than the index's float4 precision can now stand in either order. A plain search also sends two fewer statements.
+body: A search of the present takes keyword candidate scores from an ordered index scan rather than re-reading every candidate's text. For unspilled rows, the index uses exact document length while rescoring and spilled rows use a rounded length, so a spill can change ranking without an edit and scores can differ by percent. A plain search also sends two fewer statements.
 time: 2026-12-12T03:01:00Z
 custom:
     Issue: search-bm25-index-scores

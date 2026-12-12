@@ -623,7 +623,7 @@ func TestASearchOfThePresentReadsOneSnapshot(t *testing.T) {
 
 	snapshot := createInteractionIssue(t, handler, "RSNAP", "sentineltoken survey", "")
 	drainSearchItems(t, ctx, database)
-	tx, err := server.beginKeywordScan(ctx, time.Minute)
+	tx, err := server.beginSearchRead(ctx, searchKeywordScan, time.Minute, true)
 	if err != nil {
 		t.Fatalf("begin the search's transaction: %v", err)
 	}
@@ -638,6 +638,9 @@ func TestASearchOfThePresentReadsOneSnapshot(t *testing.T) {
 	control, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the control's transaction: %v", err)
+	}
+	if _, err := control.Exec(ctx, searchBM25ReadPlanSettings); err != nil {
+		t.Fatalf("set the control's BM25 plan settings: %v", err)
 	}
 	body = answer(t, control, committed.Key)
 	_ = control.Rollback(context.Background())
@@ -686,7 +689,7 @@ func bm25ReadAnswered(t testing.TB, ctx context.Context, database *store.Store, 
 		t.Fatalf("begin the bm25 read's transaction: %v", err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	read, err := readBM25(ctx, tx, parameters, SearchStatementBound)
+	read, err := readBM25ForTest(ctx, tx, parameters, SearchStatementBound)
 	if err != nil {
 		t.Fatalf("run the bm25 read for %q: %v", parameters.text, err)
 	}
@@ -802,7 +805,7 @@ func bm25ReadPlan(t testing.TB, ctx context.Context, database *store.Store, para
 
 // explainBM25Read is the plan of read, the text of a bm25 read for parameters, under explain
 // (`explain (format json) `, or with analyze and buffers), sent as readBM25 sends its read: under
-// searchBM25ReadPlanSettings, which it rolls back after the read (searchBM25ReadPlanReset), and
+// searchBM25ReadPlanSettings, restored after the read by searchBM25ReadPlanReset, and
 // over pgx's simple protocol with its values written into its text (searchBM25ReadArguments), so
 // the plan is the one a search's read takes. It is read under settings as well, set before the
 // read's own, in a transaction of its own, after search_items_queue is drained (drainSearchItems).
@@ -832,6 +835,14 @@ func explainBM25Read(t testing.TB, ctx context.Context, database *store.Store, e
 		t.Fatalf("%s: %v", searchBM25ReadPlanReset, err)
 	}
 	return explaintest.OnePlan(t, raw)
+}
+
+// readBM25ForTest prepares a bare test transaction as the search transaction is prepared.
+func readBM25ForTest(ctx context.Context, tx pgx.Tx, parameters searchParameters, bound time.Duration) (searchBM25Read, error) {
+	if _, err := tx.Exec(ctx, searchBM25ReadPlanSettings); err != nil {
+		return searchBM25Read{}, err
+	}
+	return readBM25(ctx, tx, parameters, bound)
 }
 
 // searchItemsPlanNode is what the bm25 plan assertions read of one plan node: the relation it

@@ -1095,7 +1095,7 @@ var searchMeaningScan = []string{
 }
 
 // searchKeywordScan is what the keyword statement's transaction sets before it runs
-// (beginKeywordScan), after the same bound: the same connection check as searchMeaningScan, for
+// (beginSearchRead), after the same bound: the same connection check as searchMeaningScan, for
 // the same reasons, and neither index setting, since the keyword statement of the present
 // (searchKinds.statements, searchBM25QueryBody) reads no vector. The keyword statement serves the
 // bar's keystroke request (keywords_only) and every search whose query embedding could not be
@@ -1254,9 +1254,13 @@ func (s *server) beginMeaningScan(ctx context.Context) (pgx.Tx, error) {
 	return s.beginSearchScan(ctx, searchMeaningScan, bound)
 }
 
-// beginKeywordScan opens a transaction with the bound for this keyword read.
-func (s *server) beginKeywordScan(ctx context.Context, bound time.Duration) (pgx.Tx, error) {
-	return s.beginSearchScan(ctx, searchKeywordScan, bound)
+// beginSearchRead applies BM25's settings only to a search of the present. For an unfiltered,
+// project-scoped meaning search they also cover the fill-progress read before the BM25 read.
+func (s *server) beginSearchRead(ctx context.Context, scan []string, bound time.Duration, present bool) (pgx.Tx, error) {
+	if present {
+		scan = append(slices.Clip(scan), searchBM25ReadPlanSettings)
+	}
+	return s.beginSearchScan(ctx, scan, bound)
 }
 
 // searchScanSettings puts the timeout before the other transaction settings.
@@ -1287,12 +1291,12 @@ func searchScanSettings(scan []string, bound time.Duration) []string {
 // and pays one round trip for each setting.
 //
 // A search of the present runs two statements in this transaction, the bm25 read and the
-// statement that ranks the page from its answer (readBM25InScan), so the transaction is REPEATABLE
+// statement that ranks the page from its answer (readBM25), so the transaction is REPEATABLE
 // READ: both read one snapshot, and an item a write moves out of the search's filters between them
 // (an issue's status changed, a comment hidden) is in neither or in both. Under READ COMMITTED the
 // page statement can see a write the read did not, and answer an issue of a status the search
 // leaves out. The transaction writes nothing, so it meets no serialization failure. Its scan holds
-// the read's plan settings after its own (searchScanBeforeBM25Read), made in this same Exec. A
+// the read's plan settings after its own (beginSearchRead), made in this same Exec. A
 // search at a cut runs one statement and keeps the default.
 func (s *server) beginSearchScan(ctx context.Context, scan []string, bound time.Duration) (pgx.Tx, error) {
 	settings := searchScanSettings(scan, bound)
@@ -2561,13 +2565,11 @@ func (s *server) readSearchDisplay(ctx context.Context, results []displaymodel.S
 // model-service call this function ever makes - so a stopword-only or operator-only query never
 // pays for an embedding it would throw away. At a cut the same round trip also reads whether any
 // plain word of the query gives a lexeme (plainto_tsquery of each word, stopWordsOnly), which a
-// search at a cut chooses its post pipeline by (ranksFirstAtACut); a search of the present reads
-// no such value, so it needs numnode alone, which the query's reading the route took already
-// holds (searchEngine.nodes), and sends a statement for it only where no reading was taken. A
-// query that names an issue by key answers that issue even when it holds no lexeme any item
-// matches, so numnode cannot refuse it and its round trip is not made: the key forms need no
-// statement at all (searchOwnIssueKeys), and typing
-// a key is what the bar does on every keystroke. Nor does such a query need the lexeme read: the
+// search at a cut chooses its post pipeline by (ranksFirstAtACut). A search of the present uses the
+// query's reading (searchEngine.nodes), read once by searchAnswer or here. A query that names an
+// issue by key answers it even when it holds no lexeme any item matches, so the numnode check is
+// skipped: the key forms need no statement at all (searchOwnIssueKeys), and typing a key is what
+// the bar does on every keystroke. Nor does such a query need the lexeme read: the
 // plain word that holds its key's number gives a lexeme, so its words alone choose rightly. It
 // tries meaning search first when an embedder is configured. It falls back to keywords if the
 // embedding fails, if every meaning slot stays held through an interactive search's wait for one
@@ -2626,6 +2628,13 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 			return displaymodel.SearchResponse{}, err
 		}
 	}
+	if parameters.versions == nil && parameters.engine == nil {
+		engine, err := readSearchEngine(ctx, s.deps.Store.Pool, parameters.text)
+		if err != nil {
+			return displaymodel.SearchResponse{}, err
+		}
+		parameters.engine = &engine
+	}
 	step := trace.start(searchStepKeys)
 	keys, err := s.searchOwnIssueKeys(ctx, parameters.text, parameters.numberScope())
 	step.endWith(ctx, err)
@@ -2637,14 +2646,9 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 		const nodesSQL = "select numnode(websearch_to_tsquery('english', $1))"
 		var nodes int
 		step := trace.start(searchStepNumnode)
-		switch {
-		case parameters.versions == nil && parameters.engine != nil:
-			// The route read the query before the search (searchAnswer), and that reading holds
-			// the same numnode (searchEngine.nodes), so the check sends no statement.
+		if parameters.versions == nil {
 			nodes = parameters.engine.nodes
-		case parameters.versions == nil:
-			err = s.deps.Store.Pool.QueryRow(ctx, nodesSQL, parameters.text).Scan(&nodes)
-		default:
+		} else {
 			var lexemes bool
 			err = s.deps.Store.Pool.QueryRow(ctx,
 				nodesSQL+", exists (select from unnest($2::text[]) w where numnode(plainto_tsquery('english', w)) > 0)",
@@ -3044,15 +3048,7 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 		return displaymodel.SearchResponse{}, err
 	}
 	started := time.Now()
-	var tx pgx.Tx
-	var err error
-	if parameters.versions == nil {
-		// A search of the present reads its candidates first (readBM25InScan), so its transaction
-		// makes the read's plan settings beside its own.
-		tx, err = s.beginSearchScan(ctx, searchScanBeforeBM25Read(searchKeywordScan), bound)
-	} else {
-		tx, err = s.beginKeywordScan(ctx, bound)
-	}
+	tx, err := s.beginSearchRead(ctx, searchKeywordScan, bound, parameters.versions == nil)
 	if err != nil {
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
@@ -3072,7 +3068,7 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 	}
 	arguments := searchQueryArguments(parameters)
 	if parameters.versions == nil {
-		read, err := readBM25InScan(ctx, tx, parameters, bound, time.Now())
+		read, err := readBM25(ctx, tx, parameters, bound)
 		if err != nil {
 			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 		}
@@ -3114,14 +3110,7 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	}
 	started := time.Now()
 	bound, _ := s.searchBounds(ctx)
-	var tx pgx.Tx
-	var err error
-	if parameters.versions == nil {
-		// As runKeywordSearch's: the read's plan settings go with the transaction's own.
-		tx, err = s.beginSearchScan(ctx, searchScanBeforeBM25Read(searchMeaningScan), bound)
-	} else {
-		tx, err = s.beginMeaningScan(ctx)
-	}
+	tx, err := s.beginSearchRead(ctx, searchMeaningScan, bound, parameters.versions == nil)
 	if err != nil {
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
@@ -3158,7 +3147,7 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	parameters.noteShape(ctx, shape)
 	arguments := searchMeaningQueryArguments(parameters, vector, s.deps.Embedder.Identity())
 	if parameters.versions == nil {
-		read, err := readBM25InScan(ctx, tx, parameters, bound, time.Now())
+		read, err := readBM25(ctx, tx, parameters, bound)
 		if err != nil {
 			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 		}
