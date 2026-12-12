@@ -3122,7 +3122,7 @@ fails planning instead of running a filter that matches every test.
 
 The formal-models job runs where Bazel reaches a target of its one unit,
 `formal-models/formal-models` (.github/workflows/ci-job-formal-models.yaml), and the job then
-runs every model of the manifest, one leg each.
+runs every model of the manifest, one leg each, or one for each leg a model's depth names.
 No step runs the unit with bazel test: its targets say what the models read, as
 tests/models/manifest.json names it.
 `//.github/ci/jobs:formal-models_steps` holds what the models command reads beside the files the
@@ -3135,8 +3135,8 @@ hold each package a comparison compiles and every package it imports, and
 A change to any of those starts the job; a change to none of them does not.
 The select step passes the models command no `--changed-since`, so no run narrows the models to
 those a change reaches:
-Bazel decides whether the job runs, and one leg for each model keeps one model's cost from failing
-another.
+Bazel decides whether the job runs, and one leg for each model, or for each leg of its depth, keeps
+one model's cost from failing another.
 A pull request whose changes select it needs no label.
 
 ## What formal-models runs
@@ -3151,6 +3151,7 @@ report.
 
 Each entry of the selected matrix runs in a leg of its own.
 A model has one entry, or, where its depth has `legs`, one entry for each leg, which runs with `--leg <name>`.
+A faults leg (`"faults": true`) runs every planted fault of its depth, apart from the stages that decide their properties, which its other legs run; ci-fold's `ci` depth runs as `formal-models (ci-fold/model)` and `formal-models (ci-fold/faults)` (tests/models/README.md, `depths.<depth>.legs`).
 The `ci` legs use the bounds and seeds in the manifest and time out after 25 minutes with setup included.
 Deep legs time out after 350 minutes;
 the simulator draws and reports a fresh seed and deep input families use `GITHUB_RUN_NUMBER`
