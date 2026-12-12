@@ -13,15 +13,15 @@ import (
 )
 
 // optionalPolicySettings are the settings of LoadPolicyInputs that take a default when given ""
-// (PolicyInputs.Defaulted): the store's name, the second prefix, the service sets, the project
-// check, the sign-in, uppercase-names and GitHub-field switches and lists, and, beside them, each
-// provider's service bindings (boot.ServiceBindingSettings). BROKER_SECRETS_PREFIX and each
-// store's own variables are not among them: a store requires its own, and refuses another
-// store's.
+// (PolicyInputs.Defaulted): the store's name, the second prefix, the service sets, the azure-login
+// secret, the project check, the sign-in, uppercase-names and GitHub-field switches and lists,
+// and, beside them, each provider's service bindings (boot.ServiceBindingSettings).
+// BROKER_SECRETS_PREFIX and each store's own variables are not among them: a store requires its
+// own, and refuses another store's.
 var optionalPolicySettings = []string{
 	"BROKER_SECRETS_STORE", secretstore.SecondPrefixVariable,
 	"BROKER_SERVICES", "BROKER_SERVICE_LOGINS", "BROKER_SERVICE_ENROLLERS", "BROKER_SERVICE_ACCOUNT_SECRETS",
-	"BROKER_PROJECT_ACCESS_URL", signInSwitchSetting, uppercaseNamesSetting,
+	"BROKER_AZURE_LOGIN_SECRET", "BROKER_PROJECT_ACCESS_URL", signInSwitchSetting, uppercaseNamesSetting,
 	gitHubAppFieldSetting, gitHubAppFieldRequestersSetting, gitHubAppFieldSecretsSetting,
 }
 
@@ -160,6 +160,13 @@ func LoadPolicyInputs(getenv func(string) string) (PolicyInputs, error) {
 	}
 	if c.ServiceAccounts, err = parseServiceAccountSecrets("BROKER_SERVICE_ACCOUNT_SECRETS", getenv("BROKER_SERVICE_ACCOUNT_SECRETS")); err != nil {
 		return PolicyInputs{}, err
+	}
+	// The name is compared as given with the stored secret a release reads, so it is held to an
+	// agent-secret name, as each stored name is.
+	if c.AzureLoginSecret = getenv("BROKER_AZURE_LOGIN_SECRET"); c.AzureLoginSecret != "" {
+		if _, err := policy.NameToSlug(c.AzureLoginSecret); err != nil {
+			return PolicyInputs{}, fmt.Errorf("BROKER_AZURE_LOGIN_SECRET: %w", err)
+		}
 	}
 	// The URL alone decides whether the project check is configured; that it comes with its token
 	// file is Load's cross-check, since the file's path is a credential's.

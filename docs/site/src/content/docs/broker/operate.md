@@ -2553,8 +2553,9 @@ envoy-broker profiles check profiles.json --against old-profiles.json \
 
 `envoy-broker policy-config settings` prints the settings the image's policy parse reads, one a
 line: the secret store, its prefixes and key, the memory store's file (`BROKER_MEMORY_SECRETS_FILE`),
-the services, the service-account bindings, logins and enrollers, the project check's URL, the
-sign-in, uppercase-names and GitHub-field switches and lists, and `BROKER_VM_SERVICES`. A settings
+the services, the service-account bindings, logins and enrollers, the azure-login secret
+(`BROKER_AZURE_LOGIN_SECRET`), the project check's URL, the sign-in, uppercase-names and
+GitHub-field switches and lists, and `BROKER_VM_SERVICES`. A settings
 file is one JSON object naming each of them, with its
 value as a string and `""` for a setting the deployment leaves unset. It holds the deployment's
 private configuration, so the deployment repository builds it for each run, for that image's own

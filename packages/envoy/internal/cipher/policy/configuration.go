@@ -9,7 +9,7 @@ import (
 // DescriptorVersion is the version of the descriptor's member set (Configuration), the
 // descriptor_version every descriptor carries. A change of the members, of a member's JSON type or
 // of what a member means is a new version.
-const DescriptorVersion = 1
+const DescriptorVersion = 2
 
 // Configuration is the canonical descriptor of the broker's static policy configuration: the
 // options that construct the policy and authorize a grant, evaluated for requester facts already
@@ -27,6 +27,7 @@ const DescriptorVersion = 1
 //   - registered_services (array of strings): the service-name set, BROKER_SERVICES' services
 //     and the identity providers' service bindings (BROKER_VM_SERVICES');
 //   - service_accounts (object of strings): BROKER_SERVICE_ACCOUNT_SECRETS;
+//   - azure_login_secret (string): BROKER_AZURE_LOGIN_SECRET, "" for none;
 //   - project_checks (boolean): whether BROKER_PROJECT_ACCESS_URL configures the project check;
 //   - uppercase_names_off (boolean): BROKER_UPPERCASE_NAMES, its default resolved;
 //   - service_enrollers (object of strings): BROKER_SERVICE_ENROLLERS, each enroller service to
@@ -86,7 +87,23 @@ type Configuration struct {
 	// dev-<name> account is one person's own, so it may list no registered service among its
 	// requesters.
 	ServiceAccounts map[string]string `json:"service_accounts"`
-	ProjectChecks   bool              `json:"project_checks"`
+	// BROKER_AZURE_LOGIN_SECRET: the one agent-secret name allowed to release the broker's Azure
+	// projected token, for example AZURE_LOGIN. Empty (the default) releases that token to no
+	// secret. Must be an agent-secret name, uppercase or dotted, not its store id or slug. It
+	// names the stored secret, never a profile: a profile of that secret releases the token under
+	// its own name too, and the cluster's API gets no call for either. That secret or profile must
+	// be human tier in the policy snapshot checked for each release, with a person's approval
+	// recorded for that name in its grant; retagged to agent tier, or under an automatic grant, it
+	// releases no token. Another secret with type=azure-login, or a profile of one, never gets the
+	// projected token: it mints its own ServiceAccount's token while BROKER_AZURE_ISSUER is set,
+	// and is refused while it is not.
+	//
+	// It decides which azure-login releases need a person's approval, so it is a member: the
+	// request machine's gate (requests.Machine.AzureLoginSecret) and the azure-login minter
+	// (secrets.AzureLogin.SecretName) both take it from this one parse, and two brokers that name
+	// different secrets run different policy configurations.
+	AzureLoginSecret string `json:"azure_login_secret"`
+	ProjectChecks    bool   `json:"project_checks"`
 	// BROKER_UPPERCASE_NAMES: on (the default) or off; any other value refuses the start, a padded
 	// or capitalized one included. On, the broker serves the uppercase names, such as
 	// TYPESAFE_API_KEY, beside the dotted ones, such as typesafe.acme, as a deployment does while

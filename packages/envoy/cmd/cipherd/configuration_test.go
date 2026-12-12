@@ -103,8 +103,9 @@ func TestAConfigurationConflictFailsStartup(t *testing.T) {
 // launcherSecret is owned by the service loaderLauncher, which BROKER_SERVICES does not register,
 // devBoundSecret lists the registered service loaderWorker among its requesters and stores an
 // account other than loaderDevAccount, projectSecret carries a dispatch-project tag,
-// uppercaseSecret has an uppercase name, and appSecret is a shared github-app secret served
-// through its own profile, which loaderPerson's session asks for through the github_app field.
+// uppercaseSecret has an uppercase name, appSecret is a shared github-app secret served
+// through its own profile, which loaderPerson's session asks for through the github_app field,
+// and azureSecret is an azure-login secret whose name is also a ServiceAccount's.
 const (
 	loaderOtherPrefix = "example/other-secrets/"
 	loaderWorker      = "worker"
@@ -117,6 +118,7 @@ const (
 	projectSecret     = "PROJECT_KEY"
 	uppercaseSecret   = "UPPER_KEY"
 	appSecret         = "APP_KEY"
+	azureSecret       = "azure.acme.login"
 )
 
 // otherPrefixID is the name in the store of otherPrefixSecret: its slug under loaderOtherPrefix.
@@ -203,6 +205,22 @@ func mintOutcome(t *testing.T, b configurationBoot) string {
 	return strings.Join(answers, ", ")
 }
 
+// azureLoginOutcome is what the boot's azure-login minter answers an agent-tier mint of
+// azureSecret, refused before any file or cluster is read: "the projected token's secret" where
+// the configuration names azureSecret in BROKER_AZURE_LOGIN_SECRET, whose token only a human-tier
+// release gets, and "its own ServiceAccount" where it names none, so the minter asks for that
+// ServiceAccount's token and, with no BROKER_AZURE_ISSUER, refuses.
+func azureLoginOutcome(t *testing.T, b configurationBoot) string {
+	_, err := b.machine.Minters[policy.TypeAzureLogin](t.Context(), secrets.MintRequest{Name: azureSecret, Source: azureSecret, Type: policy.TypeAzureLogin, Value: policytest.TypeValue(policy.TypeAzureLogin)})
+	switch {
+	case errors.Is(err, secrets.ErrMintRefused) && strings.Contains(err.Error(), "requires the configured human-tier secret"):
+		return "the projected token's secret"
+	case errors.Is(err, secrets.ErrMintRefused) && strings.Contains(err.Error(), "only while BROKER_AZURE_ISSUER names the cluster's issuer"):
+		return "its own ServiceAccount"
+	}
+	return fmt.Sprint(err)
+}
+
 // gitHubFieldOutcome is the boot's request machine's answer to a session of loaderPerson asking
 // for appSecret through the github_app field (CreateNarrowed): "granted", or which of the field's
 // two lists refused it.
@@ -249,7 +267,8 @@ func gitHubFieldOutcome(t *testing.T, b configurationBoot) string {
 // cfg.PolicyConfiguration alone, and boots again on a database of its own: the head carries the
 // changed configuration's digest, which is another, and what that input decides - a secret the
 // policy serves, the account the service-account minters are bound to, the github_app field's
-// answer - changes as the changed configuration says.
+// answer, the secret the azure-login minter gives the broker's projected token - changes as the
+// changed configuration says.
 func TestTheBootServesUnderItsConfigurationsDigest(t *testing.T) {
 	t.Parallel()
 	settings := map[string]string{
@@ -293,6 +312,8 @@ func TestTheBootServesUnderItsConfigurationsDigest(t *testing.T) {
 			"the github_app field's answer for " + appSecret, gitHubFieldOutcome, "refused by the requesters", "granted"},
 		{"github_app_field_secrets", func(c *policy.Configuration) { c.GitHubAppFieldSecrets = []string{} },
 			"the github_app field's answer for " + appSecret, gitHubFieldOutcome, "refused by the requesters", "refused by the secrets"},
+		{"azure_login_secret", func(c *policy.Configuration) { c.AzureLoginSecret = azureSecret },
+			"the azure-login minter's answer for " + azureSecret, azureLoginOutcome, "its own ServiceAccount", "the projected token's secret"},
 	}
 	boot, baseDigest := bootConfiguration(t, base)
 	for _, row := range rows {

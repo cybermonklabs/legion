@@ -215,8 +215,8 @@ func TestLoadLimitsAzureLoginToOneNamedSecret(t *testing.T) {
 		e := validEnv()
 		e["BROKER_AZURE_LOGIN_SECRET"] = name
 		cfg, err := Load(env(e))
-		if err != nil || cfg.AzureLoginSecret != name {
-			t.Fatalf("Load AzureLoginSecret = %q, %v, want %q", cfg.AzureLoginSecret, err, name)
+		if err != nil || cfg.PolicyConfiguration.AzureLoginSecret != name {
+			t.Fatalf("Load PolicyConfiguration.AzureLoginSecret = %q, %v, want %q", cfg.PolicyConfiguration.AzureLoginSecret, err, name)
 		}
 	}
 	for _, name := range []string{"azure-login", "AZURE__LOGIN", " AZURE_LOGIN", "AZURE_LOGIN OTHER_LOGIN", "azure.ac_me.login", "azure"} {

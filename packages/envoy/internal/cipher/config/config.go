@@ -58,10 +58,11 @@ type Config struct {
 	// PolicyConfiguration is the resolved static policy descriptor (policy.Configuration) of the
 	// one parse that set the fields it describes (LoadPolicyInputs), and the one copy of each
 	// input it holds: the policy loader runs with it (policy.Loader.Configuration), the
-	// service-account minters read its bindings (BROKER_SERVICE_ACCOUNT_SECRETS), and the request
+	// service-account minters read its bindings (BROKER_SERVICE_ACCOUNT_SECRETS), the request
 	// machine reads its sign-in switch and its GitHub-field switch and lists (BROKER_SIGNIN,
-	// BROKER_GITHUB_APP_FIELD and its two lists), so what its digest certifies is what the broker
-	// runs with. It holds no credential and no client.
+	// BROKER_GITHUB_APP_FIELD and its two lists), and the request machine's azure-login gate and
+	// the azure-login minter read its azure-login secret (BROKER_AZURE_LOGIN_SECRET), so what its
+	// digest certifies is what the broker runs with. It holds no credential and no client.
 	PolicyConfiguration policy.Configuration
 	// BROKER_LISTEN_ADDR: the host:port the broker listens on.
 	ListenAddr string
@@ -569,17 +570,6 @@ type Config struct {
 	// api://AzureADTokenExchange and a one-hour lifetime. Only one Entra identity may trust this
 	// ServiceAccount subject: a released token can sign in to any identity that does.
 	AzureTokenFile string
-	// BROKER_AZURE_LOGIN_SECRET: the one agent-secret name allowed to release the broker's Azure
-	// projected token, for example AZURE_LOGIN. Empty (the default) releases that token to no
-	// secret. Must be an agent-secret name, uppercase or dotted, not its store id or slug. It
-	// names the stored secret, never a profile: a profile of that secret releases the token under
-	// its own name too, and the cluster's API gets no call for either. That secret or profile must
-	// be human tier in the policy snapshot checked for each release, with a person's approval
-	// recorded for that name in its grant; retagged to agent tier, or under an automatic grant, it
-	// releases no token. Another secret with type=azure-login, or a profile of one, never gets the
-	// projected token: it mints its own ServiceAccount's token while BROKER_AZURE_ISSUER is set,
-	// and is refused while it is not.
-	AzureLoginSecret string
 	// BROKER_AZURE_ISSUER: the issuer of the cluster's ServiceAccount tokens, for example
 	// https://container.googleapis.com/v1/projects/example-project/locations/us-central1/clusters/cipher.
 	// An azure-login secret other than the one BROKER_AZURE_LOGIN_SECRET names, or a profile of
@@ -1539,10 +1529,10 @@ func parseSessionHandovers(setting, value string) ([]oauthstore.SessionHandover,
 // policy.Configuration.ServiceAccounts, which the minters (secrets.GoogleServiceAccount.Accounts,
 // secrets.AnthropicFederation.Accounts) and the policy loader all read. Its grammar is its own
 // and not parseServiceAccounts' <service>=<ServiceAccount subject>: the name is an agent secret's,
-// held to policy.NameToSlug exactly as BROKER_AZURE_LOGIN_SECRET is in Load, and the value is a
-// Google account address, held to secrets.ValidServiceAccountEmail, the rule the minter itself
-// applies, so a binding can never name an address the minter would refuse and so turn every mint
-// of that secret into ErrMintNotBound at release time, where only the deployment could fix it.
+// held to policy.NameToSlug exactly as BROKER_AZURE_LOGIN_SECRET is in LoadPolicyInputs, and the
+// value is a Google account address, held to secrets.ValidServiceAccountEmail, the rule the minter
+// itself applies, so a binding can never name an address the minter would refuse and so turn every
+// mint of that secret into ErrMintNotBound at release time, where only the deployment could fix it.
 //
 // It refuses, naming setting and the whole entry text as the other parsers' refusals do: an
 // entry not of that form; a name that is no agent-secret name, quoting policy.NameToSlug's own
@@ -2688,7 +2678,6 @@ func Load(getenv func(string) string) (Config, error) {
 		ProjectAccessURL:          policyInputs.ProjectAccessURL,
 		ProjectAccessTokenFile:    strings.TrimSpace(getenv("BROKER_PROJECT_ACCESS_TOKEN_FILE")),
 		AzureTokenFile:            orDefault(getenv("BROKER_AZURE_TOKEN_FILE"), secrets.DefaultAzureTokenFile),
-		AzureLoginSecret:          getenv("BROKER_AZURE_LOGIN_SECRET"),
 		AzureIssuer:               strings.TrimSpace(getenv("BROKER_AZURE_ISSUER")),
 		EnvoyURL:                  getenv("BROKER_ENVOY_URL"),
 		TrustedProxyHeader:        getenv("BROKER_TRUSTED_PROXY_HEADER"),
@@ -2722,11 +2711,6 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	if cfg.JudgeTestSkipChecks, testSwitchErr = onOffSetting("BROKER_JUDGE_TEST_SKIP_CHECKS", getenv("BROKER_JUDGE_TEST_SKIP_CHECKS")); testSwitchErr != nil {
 		return Config{}, testSwitchErr
-	}
-	if cfg.AzureLoginSecret != "" {
-		if _, err := policy.NameToSlug(cfg.AzureLoginSecret); err != nil {
-			return Config{}, fmt.Errorf("BROKER_AZURE_LOGIN_SECRET: %w", err)
-		}
 	}
 	// The issuer is compared exactly with each TokenRequest token's iss claim, and Entra trusts
 	// that token by its issuer's OpenID Connect discovery, whose issuer is an https URL with no

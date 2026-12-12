@@ -208,9 +208,9 @@ be read, or that is not a JSON array of log entries, exits 1 naming why.
 `envoy-broker policy-config settings` prints, one a line, every setting the broker's policy parse
 reads in this build (`config.LoadPolicyInputs`, which the boot runs): the secret store, its
 prefixes and key, the memory store's file (`BROKER_MEMORY_SECRETS_FILE`), the registered services,
-`BROKER_SERVICE_ACCOUNT_SECRETS`, the service logins and enrollers, the project check's URL, the
-sign-in, uppercase-names and GitHub-field switches and lists, and the identity providers' service
-bindings (`BROKER_VM_SERVICES`).
+`BROKER_SERVICE_ACCOUNT_SECRETS`, the service logins and enrollers, `BROKER_AZURE_LOGIN_SECRET`,
+the project check's URL, the sign-in, uppercase-names and GitHub-field switches and lists, and the
+identity providers' service bindings (`BROKER_VM_SERVICES`).
 It holds no credential and no setting whose value is one, and no sign-in client setting.
 `envoy-broker policy-config descriptor --settings-json <file>` reads that file and nothing else,
 never the process environment: one JSON object naming every listed setting, each a string, `""` for
@@ -220,10 +220,11 @@ canonical `{"descriptor_version", "inputs"}`), `inputs`, the policy configuratio
 resolved, and `defaulted`, the settings given `""` that took this binary's defaults, which no digest
 covers.
 The inputs are the store, its prefix and second prefix, the source prefixes, the key selection, the
-registered services, the service-account restrictions, whether project checks run, the uppercase
-names, the service enrollers, the sign-in switch and the three GitHub-field settings; the memory
-store's file path, which locates values, and which account proves a service, which is identity, are
-not among them.
+registered services, the service-account restrictions, the azure-login secret, whether project
+checks run, the uppercase names, the service enrollers, the sign-in switch and the three
+GitHub-field settings; the memory store's file path, which locates values, which account proves a
+service, which is identity, and the issuer an azure-login token is checked against
+(`BROKER_AZURE_ISSUER`), which is proof, are not among them.
 A key outside the list, a listed setting the file leaves out, a value that is not a string and a
 file that is not one JSON object exit 2, naming the key and never its value; a value the parser
 refuses, a required setting given `""` among them, exits 1 in the parser's words.
