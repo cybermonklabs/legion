@@ -57,7 +57,7 @@ func TestARemovedRoleCannotTakeAFirstMessage(t *testing.T) {
 			r.seed(rigSeed{issue: issue, phase: phase.Implementing, role: claim.RoleImplementer, task: "Implement the issue."})
 			seedFirstMessagePlan(t, r, issue, implementer)
 			assertFirstMessageClaimVisible(t, r, implementer)
-			serveFirstMessageGitHub(t, r, issue)
+			serveFirstMessageGitHub(t, r, issue, liveRepo, "main")
 			r.boot()
 			r.awaitReady(implementer)
 			if afterQueue {
@@ -100,7 +100,7 @@ func TestARemovedRoleCannotTakeAFirstMessage(t *testing.T) {
 			assertNoFirstMessageClaim(t, r, tester)
 			// The remaining role is the reviewer, which reviews only a recorded pull request
 			// (INFRA-8837 R1).
-			recordFirstMessagePullRequest(t, r, issue)
+			recordFirstMessagePullRequest(t, r, issue, liveRepo)
 			text := "REMAINING-ROLE-" + issue
 			if err := rigPublishKept(testwait.Context(t), r.front.url, r.listenerToken, "notifications.role."+string(reviewer), text, nil, "remaining-"+issue, rigLaunchSession); err != nil {
 				t.Fatal(err)

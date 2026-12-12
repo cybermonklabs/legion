@@ -118,7 +118,7 @@ func TestFirstMessageInIssuePod(t *testing.T) {
 		}
 	}
 
-	serveFirstMessageGitHub(t, r, issue)
+	serveFirstMessageGitHub(t, r, issue, burstableLiveRepository.String(), "master")
 	o := r.overrides()
 	tokens := &firstMessagePodTokens{workflowTokenRecorder: &workflowTokenRecorder{}}
 	o.workflowTokens = tokens
@@ -191,7 +191,7 @@ func TestFirstMessageInIssuePod(t *testing.T) {
 	firstMessagePodSessionCount(t, r, 2)
 
 	// The reviewer reviews only a recorded pull request (INFRA-8837 R1).
-	recordFirstMessagePullRequest(t, r, issue)
+	recordFirstMessagePullRequest(t, r, issue, burstableLiveRepository.String())
 	comment := "FIRST-POD-DISPATCH-" + issue
 	postFirstMessageComment(t, r.scratch.base, issue, reviewer, comment)
 	firstMessagePodInput(t, r, sessions, reviewer, comment, pod)
