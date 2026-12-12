@@ -39,6 +39,30 @@ func TestFirstMessagePrecedesPhaseWorkLive(t *testing.T) {
 		listenerEnv: []string{"ENVOY_OIDC_ISSUER=" + issuer, "ENVOY_OIDC_AUDIENCE=" + firstMessageAudience,
 			"ENVOY_OIDC_ACCOUNTS=" + firstMessageDispatchPrincipal, "ENVOY_DISPATCH_PRINCIPAL=" + firstMessageDispatchPrincipal},
 	})
+	defer func() {
+		if !t.Failed() {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		rows, err := r.st.Pool().Query(ctx, `select token, state, failure, failure_cause, last_start_failure, last_death_cause from claims order by token`)
+		if err != nil {
+			t.Logf("diagnostic: read claims: %v", err)
+			return
+		}
+		defer rows.Close()
+		count := 0
+		for rows.Next() {
+			var token, state, failure, cause, start, death string
+			if err := rows.Scan(&token, &state, &failure, &cause, &start, &death); err != nil {
+				t.Logf("diagnostic: scan claim: %v", err)
+				return
+			}
+			count++
+			t.Logf("diagnostic claim %s: state=%q failure=%q cause=%q start=%q death=%q", token, state, failure, cause, start, death)
+		}
+		t.Logf("diagnostic: read %d claims, error %v", count, rows.Err())
+	}()
 	dispatchCall(t, r.scratch.base, http.MethodPost, "/api/v1/projects",
 		map[string]string{"key": r.cfg.Project, "name": "First-message phase proof"}, nil)
 	dispatchCall(t, r.scratch.base, http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository",
