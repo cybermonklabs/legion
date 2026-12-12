@@ -1,6 +1,6 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
@@ -425,6 +425,8 @@ function openPinnedTab(pins: readonly string[], events: readonly DispatchEvent[]
     </MemoryRouter>
   );
   return {
+    /** Each card, in the tab's order. */
+    articles: () => [...view.container.querySelectorAll<HTMLElement>("article")],
     /** The text of each card, in the tab's order. */
     cards: () => [...view.container.querySelectorAll("article")].map((card) => card.textContent),
     deliver: feed.deliver,
@@ -441,8 +443,38 @@ function openPinnedTab(pins: readonly string[], events: readonly DispatchEvent[]
   };
 }
 
+/** A pinned record's own facts, read from its card's places: its author and the time it was
+ *  created in the header, its edited mark in the header's wording place, its body, the deletion
+ *  line that stands in the body's place, and its Unpin control. */
+function expectRecord(
+  card: HTMLElement | undefined,
+  record: { body: string; createdAt: string },
+  state: "edited" | "deleted"
+): void {
+  if (card === undefined) throw new Error("the tab draws no card for a pinned record");
+  expect(card.querySelector('[data-place="who"]')).toHaveTextContent("alice");
+  expect(card.querySelector('[data-place="time"] time')).toHaveAttribute(
+    "datetime",
+    record.createdAt
+  );
+  expect(within(card).getByRole("button", { name: "Unpin" })).toBeInTheDocument();
+  const wording = card.querySelector('[data-status-subplace="wording"]');
+  const deletedLine = card.querySelector("[data-post-deleted]");
+  if (state === "edited") {
+    expect(within(card).getByText(record.body)).toBeInTheDocument();
+    expect(wording).toHaveTextContent("edited");
+    expect(deletedLine).toBeNull();
+  } else {
+    expect(within(card).queryByText(record.body)).toBeNull();
+    expect(wording?.textContent ?? "").not.toContain("edited");
+    expect(deletedLine).toHaveTextContent(/^Deleted by alice · \S/);
+  }
+}
+
 test("a pinned comment's and message's cards whose refetch fails read as edited, then deleted", async () => {
   const tab = openPinnedTab([`comment:${PINNED_COMMENT}`, `message:${PINNED_MESSAGE}`], []);
+  const comment = { body: "Hold the deploy.", createdAt: pinnedComment.created_at };
+  const message = { body: "Ship on Friday.", createdAt: pinnedMessage.created_at };
   try {
     await waitFor(() =>
       expect(tab.cards()).toEqual([
@@ -454,19 +486,17 @@ test("a pinned comment's and message's cards whose refetch fails read as edited,
 
     await tab.deliver(correction("comment", PINNED_COMMENT, true), [["comments"]]);
     await tab.deliver(correction("message", PINNED_MESSAGE, true), [["issue-messages"]]);
-    expect(tab.cards()).toEqual([
-      expect.stringMatching(/^Hold the deploy\.alice · .+ · edited$/),
-      expect.stringMatching(/^Ship on Friday\.alice · .+ · edited$/),
-    ]);
+    expect(tab.articles()).toHaveLength(2);
+    expectRecord(tab.articles()[0], comment, "edited");
+    expectRecord(tab.articles()[1], message, "edited");
 
     await tab.deliver(correction("comment", PINNED_COMMENT, false), [["comments"]]);
     await tab.deliver(correction("message", PINNED_MESSAGE, false), [["issue-messages"]]);
-    await waitFor(() =>
-      expect(tab.cards()).toEqual([
-        expect.stringMatching(/^Deleted by alice.*alice · [^·]+$/),
-        expect.stringMatching(/^Deleted by alice.*alice · [^·]+$/),
-      ])
-    );
+    await waitFor(() => {
+      expect(tab.articles()).toHaveLength(2);
+      expectRecord(tab.articles()[0], comment, "deleted");
+      expectRecord(tab.articles()[1], message, "deleted");
+    });
   } finally {
     tab.restore();
   }
