@@ -384,10 +384,10 @@ func measureReadCost(t *testing.T, check string, statements *readCostStatements,
 	sorted := slices.Clone(runs)
 	slices.Sort(sorted)
 	reading := readCostReading{
-		p50:      percentileOfDismissedScale(sorted, 0.50),
-		p90:      percentileOfDismissedScale(sorted, 0.90),
-		p95:      percentileOfDismissedScale(sorted, 0.95),
-		p99:      percentileOfDismissedScale(sorted, 0.99),
+		p50:      nearestRank(sorted, 0.50),
+		p90:      nearestRank(sorted, 0.90),
+		p95:      nearestRank(sorted, 0.95),
+		p99:      nearestRank(sorted, 0.99),
 		runs:     runs,
 		database: database,
 		idle:     idle,
