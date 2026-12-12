@@ -14,14 +14,15 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 )
 
-// callbacks are what the client tells each of its connections to report its events to. nats.go
-// runs them one at a time, in the order of the events, on the connection's own dispatcher
-// goroutine. noteConnection records the connected flag and the advertised payload limit;
-// connectionChanged wakes callers waiting on the event. Disconnect hooks run in place
-// (onDisconnect); the reconnect's subscriptions and hooks run on a goroutine of the client's
-// (queueReconnect).
+// callbacks carries the client's synchronous dial wrapper and the callbacks for connection events.
+// Only the event callbacks run one at a time, in event order, on nats.go's dispatcher goroutine.
+// noteConnection records the connected flag and advertised payload limit; connectionChanged wakes
+// callers waiting on the event. Disconnect hooks run in place (onDisconnect); the reconnect's
+// subscriptions and hooks run on a goroutine of the client's (queueReconnect). The dial wrapper
+// instead runs on the dialing goroutine, before the connection is handed to nats.go.
 func (c *Client) callbacks() connectCallbacks {
 	return connectCallbacks{
+		dialed:       c.dialedConn,
 		reconnected:  c.queueReconnect,
 		disconnected: c.onDisconnect,
 		closed:       c.onClosed,

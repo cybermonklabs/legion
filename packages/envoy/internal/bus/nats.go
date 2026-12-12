@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net"
 	"os"
 	"regexp"
 	"strconv"
@@ -97,6 +98,7 @@ type connectOpts struct {
 	startClock         startClock
 	startCheck         func(*Client) error
 	closedHook         func()
+	dialedConn         func(net.Conn) net.Conn
 	closeSettleBound   time.Duration
 	// connectTimeout is WithConnectTimeout's dial and handshake bound, zero or less for the default.
 	connectTimeout time.Duration
@@ -750,9 +752,12 @@ type Client struct {
 	name      string
 	// logger is where the client writes its lines: the WithLogger option, or followsDefault, which
 	// writes where slog.Default() points at each line.
-	logger                      *slog.Logger
-	connectionSettings          nats.Option
-	dialer                      *socks5Dialer
+	logger             *slog.Logger
+	connectionSettings nats.Option
+	dialer             *socks5Dialer
+	// dialedConn wraps each dialed connection synchronously, before nats.go receives it.
+	// Only a test's private clientOption sets it, before the client starts; nil leaves it alone.
+	dialedConn                  func(net.Conn) net.Conn
 	publishAcknowledgementClock AcknowledgementClock
 	reconnectErrClock           func() time.Time
 	// windowClock governs publish-window deadlines, the first connection wait,
@@ -1310,6 +1315,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		name:                        connectionName(opts.name),
 		connectionSettings:          settings,
 		dialer:                      dialer,
+		dialedConn:                  opts.dialedConn,
 		publishAcknowledgementClock: opts.publishAcknowledgementClock,
 		reconnectErrClock:           opts.reconnectErrClock,
 		windowClock:                 opts.windowClock,

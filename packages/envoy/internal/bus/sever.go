@@ -25,6 +25,9 @@ var errSevered = errors.New("bus: the connection was severed")
 // strong reference here would keep that socket, and its descriptor, for the life of the process.
 type severableDialer struct {
 	dial func(ctx context.Context, network, address string) (net.Conn, error)
+	// wrap is fixed before nats.go receives the dialer. Nil leaves each dialed connection alone;
+	// a wrapper changes only the connection handed to nats.go, never the raw socket kept below.
+	wrap func(net.Conn) net.Conn
 	// severing is the context of every dial, and sever cancels it, so a dial in progress -- one a
 	// reconnect attempt makes holding nats.go's lock -- ends with it.
 	severing context.Context
@@ -61,6 +64,9 @@ func (d *severableDialer) Dial(network, address string) (net.Conn, error) {
 	}
 	if socket == nil {
 		socket = conn
+	}
+	if d.wrap != nil {
+		conn = d.wrap(conn)
 	}
 	kept := &severableConn{Conn: conn, socket: socket}
 	d.mu.Lock()

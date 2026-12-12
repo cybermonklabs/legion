@@ -1,202 +1,295 @@
 package bus
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"net"
 	"os"
-	"syscall"
+	"runtime"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A client made with WithWriteDeadline closes while a write to a socket that takes no byte holds
-// nats.go's connection lock. The hold's proxy freezes the link and is never thawed while the client
-// lives, so only the write deadline can end a write on it. The first publish that fails with the
-// deadline's own error (os.ErrDeadlineExceeded) is the proof that a write stalled and that the
-// deadline in force ended it: without the option the write would hold the lock for nats.go's
-// minute, and the wait for that error gives up. The publisher then goes on writing, so Close is
-// called while a write on the frozen link holds the lock (testnats.AwaitLockHeld), waits for it,
-// and takes the lock once the deadline ends that write. No step races the deadline, so the
-// deadline can be short: no verdict depends on its value.
-//
-// A first timed-out write that sent part of its frame makes nats.go close the socket
-// (natsWriter.flush), and no later write can stall on it. That attempt proves nothing either way,
-// so the row starts another, with a client and a frozen link of its own, through testwait until
-// one attempt reaches Close (fillFrozenWriteBuffer makes such an attempt rare).
-//
-// No verdict reads a clock: the deadline in force is read from the client's own NATS connection
-// (Opts.FlusherTimeout), Close's return is waited for through testwait, and what ended the write
-// is read from the publish's error and from the bus's own record of its socket
-// (severableConn.writeFailed).
+// The one Publish below really writes under nats.go's connection lock. Its wrapper records the
+// requested deadline without installing it, so neither setup nor scheduling races the short
+// deadline. Before installation, the relay's reader is acknowledged stopped, this exact socket
+// has pending bytes and a zero-window persist timer, and one retained dump pairs the publisher's
+// underlying FD.Write with the closer's connection-lock wait. That is permanent backpressure,
+// not just a parked-write snapshot. Only then does the row install exactly the recorded deadline.
+// It keeps the real raw-write and Publish errors, the socket's false-to-true failed-write record,
+// Close's return and the closed connection. Premature completion fails; there is no retry.
 func TestAClientWithAWriteDeadlineClosesWithinItWhileAWriteIsFrozen(t *testing.T) {
 	t.Parallel()
+	testnats.RequireSocketQueues(t)
 	const deadline = 100 * time.Millisecond
-	var attempt int
-	testwait.Until(t, "an attempt that can check Close behind a frozen write", func() (string, bool) {
-		attempt++
-		var conclusive bool
-		// Each attempt's cleanups run before the next one starts.
-		if !t.Run(fmt.Sprintf("attempt-%d", attempt), func(t *testing.T) {
-			conclusive = checkCloseBehindFrozenWrite(t, deadline)
-		}) {
-			t.FailNow()
-		}
-		if conclusive {
-			return "Close returned with the connection closed", true
-		}
-		reading := fmt.Sprintf("%d inconclusive attempt(s): the first timed-out publish closed the frozen socket", attempt)
-		t.Logf("%s; retrying", reading)
-		return reading, false
-	})
-}
-
-// checkCloseBehindFrozenWrite returns false only if the first timed-out publish closed the frozen
-// socket. In that case the attempt's cleanup closes the client and thaws the hold.
-func checkCloseBehindFrozenWrite(t *testing.T, deadline time.Duration) bool {
-	t.Helper()
-	var publisherDone chan struct{}
-	// Join after the fixture's cleanups: thawing the hold can release an outstanding write.
+	// Capture all test-derived fixture values and register teardown before the factory escapes.
+	ctx := testwait.Context(t)
+	giveUp, bounded := testwait.GiveUpAt(t)
+	guard := frozenWriteGuard{giveUp: giveUp, bounded: bounded}
+	setupDeadline, _ := ctx.Deadline()
+	if bounded {
+		setupDeadline = testwait.WallTime(setupDeadline)
+	}
+	conns := &frozenWriteConns{setupDeadline: setupDeadline}
+	options := answered(t, WithName(t.Name()), WithWriteDeadline(deadline),
+		WithConnectTimeout(UntilGiveUp(t)), withDialedConn(conns.wrap))
+	target := testnats.URL(t)
+	var client *Client
+	var relay *frozenWriteRelay
+	var workers sync.WaitGroup
 	t.Cleanup(func() {
-		if publisherDone != nil {
-			testwait.Receive(t, "the frozen-link publisher to stop", publisherDone)
+		// Stop recovery before releasing actual I/O, then join both workers on every outcome.
+		// Cleanup runs only after the positive assertions, or after the row has already failed.
+		if client != nil {
+			client.stop()
+		}
+		conns.close()
+		if relay != nil {
+			relay.close()
+		}
+		workers.Wait()
+		if client != nil {
+			client.Close()
 		}
 	})
-	client, hold := heldHandshakeClient(t, answered(t, WithName(t.Name()), WithWriteDeadline(deadline))...)
+	var err error
+	relay, err = newFrozenWriteRelay(ctx, target)
+	if err != nil {
+		t.Fatalf("start the frozen-write relay: %v", err)
+	}
+	client, err = ConnectOwningStream([]string{relay.url}, options...)
+	if err != nil {
+		t.Fatalf("connect through the frozen-write relay: %v", err)
+	}
 	conn := client.Connection()
 	if got := conn.Opts.FlusherTimeout; got != deadline {
 		t.Fatalf("Opts.FlusherTimeout = %s, want %s from WithWriteDeadline", got, deadline)
 	}
-	socket := writeDeadlineSocket(t, conn)
-	if socketWriteFailed(socket) {
-		t.Fatal("the socket recorded a failed write before the link froze")
+	if err := conn.FlushWithContext(ctx); err != nil {
+		t.Fatalf("flush setup before selecting the frozen write: %v", err)
 	}
-	hold.Freeze()
-	raw := fillFrozenWriteBuffer(t, socket)
-	stop := make(chan struct{})
-	defer close(stop)
-	publisherDone = make(chan struct{})
-	firstPublishError := make(chan error, 1)
-	resume := make(chan struct{})
-	go func() {
-		defer close(publisherDone)
-		// A publish of this size flushes under nats.go's connection lock.
-		payload := make([]byte, 64<<10)
-		first := true
-		for {
-			select {
-			case <-stop:
-				return
-			default:
-			}
-			err := conn.Publish("bus.write-deadline", payload)
-			if err == nil {
-				continue
-			}
-			if first {
-				firstPublishError <- err
-			}
-			if !errors.Is(err, os.ErrDeadlineExceeded) {
-				return
-			}
-			if first {
-				first = false
-				// Let the test check whether this write closed the socket before writing again.
-				select {
-				case <-resume:
-				case <-stop:
-					return
-				}
-			}
-		}
-	}()
+	guard.requireLive(t)
+	socket := writeDeadlineSocket(t, conn)
+	wrapped, ok := socket.Conn.(*frozenWriteConn)
+	if !ok {
+		t.Fatalf("the actual client's connection wraps %T, want *frozenWriteConn", socket.Conn)
+	}
+	tcp, ok := socket.socket.(*net.TCPConn)
+	if !ok || wrapped.Conn != tcp {
+		t.Fatalf("the target wrapper holds %T over socket %T, want the same raw *net.TCPConn", wrapped.Conn, socket.socket)
+	}
+	if socketWriteFailed(socket) {
+		t.Fatal("the actual client's socket recorded a failed setup write")
+	}
+	if err := tcp.SetWriteBuffer(1); err != nil {
+		t.Fatalf("stage the target socket's small send buffer: %v", err)
+	}
+	local := tcp.LocalAddr().String()
+	parked, ok := relay.freeze(local)
+	if !ok {
+		t.Fatalf("the relay has no connection for the actual client's socket at %s", local)
+	}
+	// A complete small operation wakes a reader already inside Read. Its next iteration
+	// acknowledges the gate before the target's first byte can be written.
+	if err := conn.Publish("bus.write-deadline.wake", []byte{0}); err != nil {
+		t.Fatalf("wake the selected relay reader: %v", err)
+	}
+	awaitWritten(t, conn, "the relay-reader wakeup")
+	testwait.Receive(t, "the actual client's relay reader to acknowledge its read gate", parked)
+	guard.requireLive(t)
 
-	err := testwait.Receive(t, "the write deadline's error from a publish on the frozen link", firstPublishError)
-	if !errors.Is(err, os.ErrDeadlineExceeded) {
-		t.Fatalf("publish on the frozen link returned %v, want %v", err, os.ErrDeadlineExceeded)
+	payload := make([]byte, min(conn.MaxPayload(), 1<<20))
+	subject := nats.NewInbox()
+	operation := &frozenWriteOperation{
+		frame:     []byte(fmt.Sprintf("PUB %s %d\r\n", subject, len(payload))),
+		entered:   make(chan struct{}),
+		rawResult: make(chan frozenWriteResult, 1),
+	}
+	if err := wrapped.arm(operation); err != nil {
+		t.Fatalf("clear the target socket's setup deadlines before arming: %v", err)
+	}
+	t.Logf("frozen-write stack witnesses: Go %s; github.com/nats-io/nats.go %s; connection %p; socket %s -> %s; PUB %s",
+		runtime.Version(), nats.Version, conn, tcp.LocalAddr(), tcp.RemoteAddr(), subject)
+	publisherID := make(chan uint64, 1)
+	published := make(chan error, 1)
+	var publishReturned, closeReturned atomic.Bool
+	workers.Add(1)
+	go func() {
+		defer workers.Done()
+		id := goroutinetest.ID()
+		operation.publisher.Store(id)
+		publisherID <- id
+		err := conn.Publish(subject, payload)
+		publishReturned.Store(true)
+		published <- err
+	}()
+	publisher := testwait.Receive(t, "the target publisher's goroutine identity", publisherID)
+	guard.requireLive(t)
+	requireUnfinished := func() {
+		guard.requireLive(t)
+		if operation.rawReturned.Load() || publishReturned.Load() {
+			t.Fatal("the selected target write or its Publish completed before controlled deadline installation; the fixture is invalid")
+		}
+		if closeReturned.Load() {
+			t.Fatal("Close completed before controlled deadline installation instead of waiting behind the selected write")
+		}
+	}
+	testwait.Until(t, "the identified target PUB to enter the actual client's socket Write", func() (frozenWriteObservation, bool) {
+		guard.requireLive(t)
+		select {
+		case <-operation.entered:
+			observation := wrapped.observe()
+			if observation.requested.IsZero() || observation.requestedBy != publisher {
+				t.Fatal("the identified target write entered with no write deadline request from its publisher; SetWriteDeadline did not reach the wrapper")
+			}
+			if observation.clearErr != nil {
+				t.Fatalf("clear the target's socket deadline before its underlying Write: %v", observation.clearErr)
+			}
+			requireUnfinished()
+			return observation, true
+		default:
+			requireUnfinished()
+			return wrapped.observe(), false
+		}
+	})
+	requested := wrapped.observe().requested
+	t.Logf("target publisher %d requested exactly %s (%v); underlying Write began with no socket deadline",
+		publisher, requested.Format(time.RFC3339Nano), requested)
+	testwait.Until(t, "the identified publisher to park in underlying TCP FD.Write, not a fixture gate", func() (string, bool) {
+		requireUnfinished()
+		trace := traceOf(goroutinetest.Traces(), publisher)
+		return trace, frozenPublisherInWrite(trace)
+	})
+
+	closerID := make(chan uint64, 1)
+	closed := make(chan struct{})
+	workers.Add(1)
+	go func() {
+		defer workers.Done()
+		closerID <- goroutinetest.ID()
+		client.Close()
+		closeReturned.Store(true)
+		close(closed)
+	}()
+	closer := testwait.Receive(t, "the closer's goroutine identity", closerID)
+	guard.requireLive(t)
+	certificate := testwait.Until(t, "permanent backpressure on the exact target socket paired with Close's NATS close-lock wait", func() (string, bool) {
+		requireUnfinished()
+		before := traceOf(goroutinetest.Traces(), publisher)
+		if !frozenPublisherInWrite(before) {
+			return before, false
+		}
+		select {
+		case <-parked:
+		default:
+			t.Fatal("the selected relay reader has not acknowledged its read gate")
+		}
+		account, err := frozenWriteSocketAccount(tcp)
+		if err != nil {
+			t.Fatalf("read permanent-backpressure evidence for the exact target socket: %v", err)
+		}
+		// Both identified workers below come from ONE retained dump after the kernel account.
+		// The monotonic unfinished checks and publisher stacks bracket that account, as in
+		// testnats.stalledForGood, but for this one caller's one write and this exact tuple.
+		traces := goroutinetest.Traces()
+		publisherTrace, closerTrace := traceOf(traces, publisher), traceOf(traces, closer)
+		requireUnfinished()
+		_, waiting := waitsForConnLock(traces, closer)
+		paired := frozenPublisherInWrite(publisherTrace) && waiting && frozenCloserInClose(closerTrace)
+		reading := fmt.Sprintf("Go %s; nats.go %s; socket %s -> %s; found=%t tx_queue=%d tr=%s\n/proc/net/tcp: %s\npublisher:\n%s\ncloser:\n%s",
+			runtime.Version(), nats.Version, tcp.LocalAddr(), tcp.RemoteAddr(), account.found, account.sendQueue, account.timer, account.line, publisherTrace, closerTrace)
+		if paired && (!account.found || account.sendQueue == 0) {
+			t.Fatalf("the paired workers stayed parked but the exact target socket has no pending-byte evidence: %s", reading)
+		}
+		return reading, paired && account.found && account.sendQueue > 0 && account.timer == "04"
+	})
+	t.Logf("permanent frozen-write certificate:\n%s", certificate)
+	requireUnfinished()
+	if socketWriteFailed(socket) {
+		t.Fatal("the selected socket recorded a failed write before controlled deadline installation")
+	}
+
+	wrapped.install() // The sole controlled installation; omission must reach the shared give-up.
+	if installation := wrapped.observe().install; installation.returned && installation.err != nil {
+		t.Fatalf("install the target's exact requested deadline on the underlying socket: %v", installation.err)
+	}
+	raw := testwait.Receive(t, "the selected underlying TCP Write's real deadline result", operation.rawResult)
+	guard.requireLive(t)
+	publishErr := testwait.Receive(t, "the owner Publish caller's real deadline result", published)
+	guard.requireLive(t)
+	installation := wrapped.observe().install
+	if !installation.called || !installation.returned || installation.err != nil || !installation.deadline.Equal(requested) {
+		t.Fatalf("the underlying exact-deadline setter did not return successfully: %+v; requested %v", installation, requested)
+	}
+	t.Logf("underlying deadline setter returned %v for %v; target TCP Write returned n=%d err=%v; Publish returned %v",
+		installation.err, installation.deadline, raw.n, raw.err, publishErr)
+	if !errors.Is(raw.err, os.ErrDeadlineExceeded) {
+		t.Fatalf("the selected underlying TCP Write returned n=%d err=%v, want %v", raw.n, raw.err, os.ErrDeadlineExceeded)
+	}
+	if !errors.Is(publishErr, os.ErrDeadlineExceeded) {
+		t.Fatalf("publish on the frozen link returned %v, want %v", publishErr, os.ErrDeadlineExceeded)
 	}
 	if !socketWriteFailed(socket) {
-		t.Fatal("the write deadline ended a publish, but the socket did not record a failed write")
+		t.Fatal("the attributable target deadline error did not change the socket's failed-write record from false to true")
 	}
-	if err := raw.Control(func(uintptr) {}); errors.Is(err, net.ErrClosed) {
-		return false
-	} else if err != nil {
-		t.Fatalf("check whether the timed-out publish closed the frozen socket: %v", err)
-	}
-
-	close(resume)
-	testnats.AwaitLockHeld(t, conn)
-
-	testwait.Returns(t, "Close after the frozen write ends", client.Close)
+	testwait.Receive(t, "Close after the attributable frozen write ends", closed)
+	guard.requireLive(t)
 	if !conn.IsClosed() {
 		t.Fatal("Close returned, but the connection has not closed")
 	}
 	if !socketWriteFailed(socket) {
-		t.Fatal("Close returned, but the frozen socket did not record a failed write")
+		t.Fatal("Close returned, but the frozen socket did not retain its failed-write record")
 	}
-	return true
+	guard.requireLive(t)
 }
 
-// fillFrozenWriteBuffer fills the frozen socket's send queue and lowers its limit so that later
-// writes are likely to time out without sending any bytes. nats.go keeps the socket open when a
-// failed write sends nothing, so the next write can stall on it. If the queue drains enough for
-// the first stalled write to send part of its frame, nats.go closes it and the test retries.
-func fillFrozenWriteBuffer(t *testing.T, socket *severableConn) syscall.RawConn {
+// frozenWriteGuard adds no bound: every positive reading must precede the existing shared
+// give-up, even when testwait accepts a ready result beside its expiry. Setup's deadline and
+// teardown can therefore never supply a passing target result.
+type frozenWriteGuard struct {
+	giveUp  time.Time
+	bounded bool
+}
+
+func (g frozenWriteGuard) requireLive(t *testing.T) {
 	t.Helper()
-	tcp, ok := socket.socket.(*net.TCPConn)
-	if !ok {
-		t.Fatalf("the frozen socket is %T, want a *net.TCPConn", socket.socket)
+	if g.bounded && !testwait.Now().Before(g.giveUp) {
+		t.Fatal("the frozen-write fixture reached the shared give-up; no result at that boundary can prove the target deadline")
 	}
-	if err := tcp.SetWriteBuffer(4 << 20); err != nil {
-		t.Fatalf("increase the frozen socket's send buffer: %v", err)
-	}
-	raw, err := tcp.SyscallConn()
-	if err != nil {
-		t.Fatalf("access the frozen socket: %v", err)
-	}
-	// The descriptor is nonblocking. The proxy can take one last read of at most 64 KiB.
-	// Queue filler directly so no nats.go write can time out part way through setup.
-	const frame = "PUB bus.write-deadline 0\r\n\r\n"
-	filler := bytes.Repeat([]byte(frame), (64<<10)/len(frame))
-	var queued int
-	var writeErr error
-	if err := raw.Control(func(fd uintptr) {
-		for {
-			n, err := syscall.Write(int(fd), filler)
-			if err == syscall.EINTR {
-				continue
-			}
-			if err != nil {
-				writeErr = err
-				return
-			}
-			queued += n
-			if n < len(filler) {
-				return
-			}
-		}
-	}); err != nil {
-		t.Fatalf("access the frozen socket to fill its send buffer: %v", err)
-	}
-	if writeErr != nil && writeErr != syscall.EAGAIN || queued <= 64<<10 {
-		t.Fatalf("fill the frozen socket's send buffer: queued %d bytes, error %v", queued, writeErr)
-	}
-	if err := tcp.SetWriteBuffer(1); err != nil {
-		t.Fatalf("reduce the frozen socket's send buffer: %v", err)
-	}
-	return raw
 }
 
-// writeDeadlineSocket keeps the connection's one live socket so the test can read its write
-// record even if the dialer no longer holds a live weak reference after Close.
+func frozenPublisherInWrite(trace string) bool {
+	return goroutineState(trace) == "IO wait" &&
+		strings.Contains(trace, "internal/poll.(*FD).Write(") &&
+		strings.Contains(trace, "net.(*netFD).Write(") &&
+		strings.Contains(trace, ".(*frozenWriteConn).Write(") &&
+		strings.Contains(trace, ".(*Conn).publish(")
+}
+
+// NATS v1.55.0 Close first takes Conn.mu in wsClose, even on plain TCP, then in close. The row's
+// identified closer calls only this captured client's Close; that client still owns the target
+// connection, whose publisher holds the lock. Neither a queue count nor a held-lock bit is used.
+func frozenCloserInClose(trace string) bool {
+	return strings.Contains(trace, "/internal/bus.(*Client).Close(") &&
+		strings.Contains(trace, ".(*Conn).Close(") &&
+		(strings.Contains(trace, ".(*Conn).wsClose(") || strings.Contains(trace, ".(*Conn).close("))
+}
+
+// writeDeadlineSocket keeps the actual connection's socket, not the first or last dial: probes
+// and discarded replacements may still have live weak references. LocalAddr is captured before
+// the write begins, while nats.go's connection lock is available.
 func writeDeadlineSocket(t *testing.T, conn *nats.Conn) *severableConn {
 	t.Helper()
+	local := conn.LocalAddr()
 	dialer, ok := conn.Opts.CustomDialer.(*severableDialer)
 	if !ok {
 		t.Fatalf("the connection uses %T, want a *severableDialer", conn.Opts.CustomDialer)
@@ -205,15 +298,15 @@ func writeDeadlineSocket(t *testing.T, conn *nats.Conn) *severableConn {
 	defer dialer.mu.Unlock()
 	var socket *severableConn
 	for _, ref := range dialer.open {
-		if live := ref.Value(); live != nil {
+		if live := ref.Value(); live != nil && live.socket.LocalAddr().String() == local {
 			if socket != nil {
-				t.Fatal("the connection's dialer has more than one live socket before the freeze")
+				t.Fatalf("more than one live socket matches the actual client's address %s", local)
 			}
 			socket = live
 		}
 	}
 	if socket == nil {
-		t.Fatal("the connection's dialer has no live socket before the freeze")
+		t.Fatalf("the dialer has no live socket for the actual client's address %s", local)
 	}
 	return socket
 }

@@ -311,17 +311,22 @@ func handshakeReadFailed(err error) bool {
 	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.As(err, &readErr)
 }
 
-// connectCallbacks are what a connection tells its client of its own events. nats.go runs every
-// callback of one connection on that connection's dispatcher goroutine, one at a time and in the
-// order of the events, so none of them may block: a callback that waits holds every later event of
-// the connection behind it (Client.queueReconnect runs the reconnect hooks off that goroutine for
-// exactly that reason). So no callback options sets writes its log line on that goroutine: each
+// connectCallbacks carries a synchronous dial wrapper and a connection's event callbacks.
+// The dial wrapper runs on the dialing goroutine, before nats.go receives the connection.
+// nats.go runs the event callbacks on the connection's dispatcher goroutine, one at a time and in
+// event order, so none may block: a callback that waits holds every later event behind it
+// (Client.queueReconnect runs the reconnect hooks off that goroutine for exactly that reason).
+// Event callbacks installed by options never write log lines on that goroutine: each
 // hands its line to the connection's writer (callbackLines), which writes the lines in their order
 // on a goroutine of its own, so a log write that waits on its sink holds no connection event. The
 // connect, disconnect, reconnect and close callbacks report their event here first and then hand
 // their line over; the async error callback hands its line over first and then reports the error
 // (asyncErr). A hand never blocks, so neither order holds an event.
 type connectCallbacks struct {
+	// dialed, when not nil, synchronously wraps each successful dial, including reconnects and
+	// credential probes. It must return a valid connection without waiting on orchestration.
+	// The severable dialer keeps the original socket for reset, independently of this wrapper.
+	dialed func(net.Conn) net.Conn
 	// reconnected, when not nil, runs on each reconnect of the connection (nats.go's
 	// ReconnectedCB), never on its first connect: a client that connects in the background hears
 	// that one through connectFirstInBackground's connected instead, once the client has installed it.
@@ -636,7 +641,9 @@ func connectTrying(ctx context.Context, tries int, wait time.Duration, dialClock
 		if attemptDialer != nil {
 			dial = attemptDialer.DialContext
 		}
-		next.CustomDialer = newSeverableDialer(dial)
+		severable := newSeverableDialer(dial)
+		severable.wrap = callbacks.dialed
+		next.CustomDialer = severable
 		next.SkipHostLookup = true
 		type connectionResult struct {
 			conn *nats.Conn

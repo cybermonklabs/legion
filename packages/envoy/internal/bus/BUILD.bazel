@@ -125,6 +125,8 @@ go_test(
         "forced_order_mode_test.go",
         "forced_order_test.go",
         "fresh_subjects_test.go",
+        "frozen_write_conn_test.go",
+        "frozen_write_relay_test.go",
         "give_up_test.go",
         "held_test.go",
         "hook_run_superseded_test.go",
