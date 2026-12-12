@@ -711,9 +711,12 @@ func mergeWaitShort(sha string) string {
 // GraphQL endpoint answers a batch's query of pull requests by number (the daemon's chunkQuery)
 // with each it serves, as GraphQL spells the same answer and counted as answered, or 503 while any
 // of them is withheld, since GitHub answers a query whole or not at all; every other query it
-// answers as knowing no pull request. It also answers what a launch
-// reads: any repository, with default branch main. Anything else is answered 404, so a read this
-// proof did not foresee fails the step that waited on it rather than reaching github.com.
+// answers as knowing no pull request. It also answers what a launch reads: any repository, with
+// default branch main, and, after its own answers, the reads of the repository's role file each
+// launch of one of Legion's roles makes before it starts (repositoryRoles.fetch), as
+// answerRoleFileRead answers them; step 5's request for changes starts such a launch, an
+// implementer. Anything else is answered 404, so a read this proof did not foresee fails the step
+// that waited on it rather than reaching github.com.
 //
 // Every field a step sets is set under this mutex, which the answer is written under too, so a
 // step that sets a head and a state sets them for every read after it and none before it.
@@ -822,7 +825,7 @@ func (g *mergeWaitGitHub) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		_, _ = io.WriteString(w, `{"data":{"repository":{"pullRequest":null}}}`)
 		return
 	}
-	if req.Method == http.MethodGet && g.answer(w, req.URL.Path) {
+	if (req.Method == http.MethodGet && g.answer(w, req.URL.Path)) || answerRoleFileRead(w, req) {
 		return
 	}
 
