@@ -17,7 +17,7 @@ load("//bazel/sh:defs.bzl", "step_test")
 # the srcs of its target: rules_go compiles such a file only where its tag is set, by .bazelrc's
 # --config=<tag> for each tag a unit's bazel test runs under and --config=race for race and !race;
 # .bazelrc names the tags a go vet target or the host go sets instead.
-# gazelle:build_tags basebuild,cipher_no_aws,cipher_no_gcp,cipher_no_memory,e2e,gcplive,memory,modellive,moto,multiprocess,natslive,odatrace,pulumilive,race,serverchange,smoke,twobuild
+# gazelle:build_tags basebuild,cipher_no_aws,cipher_no_gcp,cipher_no_memory,e2e,farm,gcplive,memory,modellive,moto,multiprocess,natslive,odatrace,pulumilive,race,serverchange,smoke,twobuild
 #
 # A testdata directory holds fixtures, Go sources among them: leaving its Go files out keeps the
 # directory in its test's data and makes no package of it.
@@ -217,8 +217,7 @@ filegroup(
 )
 
 # Files the tests of other packages read, each named in the data of that test, and the step
-# targets of //.github/ci/jobs (the release-path and notices checks of lint) and of
-# //packages/envoy (pack_envoy_binaries, envoy-go-build's pack of the release's archives).
+# targets of //.github/ci/jobs (the release-path and notices checks of lint).
 # keep
 exports_files(
     [
@@ -230,7 +229,6 @@ exports_files(
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
         "//packages/daemon/cmd/legion:__pkg__",
-        "//packages/envoy:__pkg__",
     ],
 )
 
@@ -385,6 +383,7 @@ exports_files(
     [
         ".github/changelog-packages",
         ".github/ci-images.yaml",
+        ".github/ci/stable-proofs.json",
         ".github/docker/browser.Dockerfile",
         ".github/e2e-scripts.json",
         ".github/private-names.toml",
@@ -769,6 +768,7 @@ filegroup(
         "//packages/daemon/internal/stateevent:all_files",
         "//packages/daemon/internal/store:all_files",
         "//packages/daemon/internal/store/migrations:all_files",
+        "//packages/daemon/internal/store/noticelog:all_files",
         "//packages/daemon/internal/store/storetext:all_files",
         "//packages/daemon/internal/stream:all_files",
         "//packages/daemon/internal/subreaper:all_files",
@@ -811,6 +811,8 @@ filegroup(
         "//packages/envoy-client:all_files",
         "//packages/envoy/agentloop:all_files",
         "//packages/envoy/awsbody:all_files",
+        "//packages/envoy/cievidence:all_files",
+        "//packages/envoy/cievidence/kvask:all_files",
         "//packages/envoy/cipheraddr:all_files",
         "//packages/envoy/cipherclient:all_files",
         "//packages/envoy/ciphertest:all_files",

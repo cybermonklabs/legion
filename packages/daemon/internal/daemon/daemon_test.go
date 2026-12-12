@@ -1606,8 +1606,8 @@ func (d *daemon) request(method, path string, body any, operator bool) (int, []b
 
 // reportActivity posts the activity a worker's plugin reports at the end of each turn. It
 // returns an error if encoding or transport fails or if the daemon answers with anything but
-// 204. Posting before agent_end lets the daemon use the report without holding a task that
-// adopts the shared working copy while it waits for the finished turn's report.
+// 204 or the retired-claim refusal the real client accepts. Posting before agent_end lets the
+// daemon use the report without holding a task that adopts the shared working copy.
 func (d *daemon) reportActivity(token claim.Token, session, secret string, background claim.BackgroundWork) error {
 	encoded, err := json.Marshal(claim.ActivityRequest{
 		ClaimToken: token,
@@ -1625,9 +1625,45 @@ func (d *daemon) reportActivity(token claim.Token, session, secret string, backg
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusNoContent {
 		body, _ := io.ReadAll(response.Body)
-		return fmt.Errorf("the turn's report of %s = %d %s, want 204", token, response.StatusCode, body)
+		var refusal api.Failure
+		if response.StatusCode == http.StatusConflict && json.Unmarshal(body, &refusal) == nil &&
+			refusal.Code == "CLAIM_RETIRED" && refusal.Error != "" {
+			return nil
+		}
+		return fmt.Errorf("the turn's report of %s = %d %s, want 204 or CLAIM_RETIRED", token, response.StatusCode, body)
 	}
 	return nil
+}
+
+func TestRigActivityRefusalMatchesTheWorkerClient(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		ok     bool
+	}{
+		{"accepted", 204, "", true},
+		{"retired", 409, `{"code":"CLAIM_RETIRED","error":"the claim is retired"}`, true},
+		{"missing sentence", 409, `{"code":"CLAIM_RETIRED"}`, false},
+		{"empty sentence", 409, `{"code":"CLAIM_RETIRED","error":""}`, false},
+		{"wrong code", 409, `{"code":"OTHER","error":"the claim is retired"}`, false},
+		{"wrong status", 403, `{"code":"CLAIM_RETIRED","error":"the claim is retired"}`, false},
+		{"malformed", 409, `{`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer server.Close()
+			d := &daemon{client: server.Client(), base: server.URL}
+			err := d.reportActivity("token", "session", "secret", claim.BackgroundWork{})
+			if (err == nil) != tc.ok {
+				t.Fatalf("reportActivity error = %v, want success %t", err, tc.ok)
+			}
+		})
+	}
 }
 
 func (d *daemon) state() api.State {

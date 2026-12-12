@@ -604,6 +604,18 @@ harness_test(
     ],
 )
 
+# Job test: declared stable proofs and generic unit aggregates over fixture plans and native reports.
+harness_test(
+    name = "ci_unit_results_test",
+    src = "ci-unit-results.test.sh",
+    data = [
+        "ci_unit_results.py",
+        "test-lib.sh",
+        "//:.github/ci/stable-proofs.json",
+        "//bazel:bazel_patterns.py",
+    ],
+)
+
 # Job test: ci-ok's verdict. A case reads every workflow of this repository, and the cases
 # of the jobs split into legs read ci-ok's classes off ci.yaml through ci-ok-classes.sh; one case
 # evaluates the verdict step's EVENT with ci_router_outputs.py --verdict-event.
@@ -1007,7 +1019,8 @@ harness_test(
 )
 
 # Job test: cache-superseded.sh's commit-batch mode over shared per-platform repository caches and
-# per-job disk caches, using a stand-in gh on PATH.
+# per-job disk caches, and its build mode over the Dispatch builds' keys, using a stand-in gh on
+# PATH.
 harness_test(
     name = "cache_superseded_test",
     src = "cache-superseded.test.sh",
@@ -1332,6 +1345,7 @@ exports_files(
         "release-build-legion.sh",
         "release-push.sh",
         "repo-paths.sh",
+        "require-go-test-pass.sh",
         "runner-shutdown.sh",
         "testcontainers_links.py",
         "tool-fallback-final-state.sh",
