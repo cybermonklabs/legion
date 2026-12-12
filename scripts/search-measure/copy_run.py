@@ -1015,7 +1015,7 @@ def _run_record(spec, plan, estimate, profile_source, manifest, job, records, pa
         for build in plan["builds"] for script in build["scripts"]
         for name, entry in script.get("files", {}).items()
     ]
-    kinds = {"healthz", "coverage", "coverage_ready", "timing", "resources", "script", "cache", "token",
+    kinds = {"healthz", "coverage", "coverage_ready", "settle", "timing", "resources", "script", "cache", "token",
              "seed_plan", "restored_coverage", "schema_migrations", "planted_orphan", "server_failure",
              "probe_env", "probe_metadata", "versions", "omitted_migration", "copy_ready"}
     for row in records:

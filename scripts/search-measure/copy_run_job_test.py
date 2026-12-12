@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stderr
 from pathlib import Path
@@ -198,6 +199,25 @@ class ResourcesTest(unittest.TestCase):
             self.assertEqual(sampler.peak, 150 * 1024)
 
 
+# The settle step's spill, as psql prints SETTLE_SPILL_SQL's answer.
+SPILLED = [{"index": "search_items_bm25_comment", "result": "12"},
+           {"index": "search_items_bm25_issue", "result": "3"}]
+
+
+class SkippedSleeps(job.RunClock):
+    """A RunClock whose sleeps pass at once and move its monotonic time on by their length."""
+
+    def __init__(self, run):
+        super().__init__(run)
+        self.slept = 0
+
+    def monotonic(self):
+        return time.monotonic() + self.slept
+
+    def sleep(self, seconds):
+        self.slept += seconds
+
+
 # This server adopts a real held-port socket. Its read log lets the test check that
 # queries and seeded item reads only happen while the corresponding server serves.
 STUB_SERVER = """
@@ -207,10 +227,12 @@ import signal
 import socket
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 name = os.environ["STUB_NAME"]
 events = Path(os.environ["STUB_EVENTS"])
+# Each settle probe takes the next answer, a status or status:code, and the last one repeats.
+probe_answers = os.environ.get("STUB_PROBE_ANSWERS", "200").split(",")
 
 def note(event):
     with events.open("a") as stream:
@@ -222,7 +244,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         status = 200
-        path = urlsplit(self.path).path
+        target = urlsplit(self.path)
+        path, query = target.path, parse_qs(target.query)
         assert os.environ["DISPATCH_SERVER_URL"].endswith(":" + os.environ["DISPATCH_PORT"])
         bearer = None if path == "/healthz" else "Bearer " + os.environ["DISPATCH_AGENT_TOKEN"]
         assert self.headers["Authorization"] == bearer
@@ -236,6 +259,12 @@ class Handler(BaseHTTPRequestHandler):
             note("coverage")
             reply = {"identity": os.environ["STUB_IDENTITY"],
                      "total": {"items": 2, "current": 2, "lacking": 0, "failed": 0}}
+        elif path.endswith("/results") and query.get("q") == [os.environ["STUB_PROBE_WORD"]]:
+            assert query == {"q": [os.environ["STUB_PROBE_WORD"]], "keywords_only": ["true"], "limit": ["1"]}
+            note("probe")
+            answer, _, code = (probe_answers.pop(0) if len(probe_answers) > 1 else probe_answers[0]).partition(":")
+            status = int(answer)
+            reply = {"results": []} if status == 200 else {"code": code, "error": "private refusal detail"}
         elif path.endswith("/results"):
             note("keywords" if "keywords_only=true" in self.path else "full")
             reply = {"results": [{"id": "ACME-1", "kind": "issue", "owner": {"key": "ACME-1"},
@@ -291,12 +320,39 @@ class JobFixture(unittest.TestCase):
                 "production_model": production, "sentinel_identity": "copy-run:forced:2" if mark else None,
                 "rows": {"STUB_NAME": name, "STUB_IDENTITY": identity, "STUB_EVENTS": str(self.events),
                          "STUB_HEALTH_COMMIT": json.dumps(commit or self.commit),
-                         "DISPATCH_DEV_SIGNIN": "1"}, "scripts": []}
+                         "STUB_PROBE_WORD": job.SETTLE_PROBE_WORD, "DISPATCH_DEV_SIGNIN": "1"}, "scripts": []}
 
     def job(self):
         run = job.CopyJob(self.plan, self.writer, self.scratch, tool_tree=self.tool)
         self.addCleanup(run.close)
         return run
+
+    def note(self, event):
+        with self.events.open("a") as stream:
+            stream.write(event + "\n")
+
+    def settle_psql(self, run, *, queue=("0",), spilled=SPILLED):
+        """A psql that answers the settle step's queue count and spill, noting each as an event.
+
+        Each queue count takes the next of queue, and the last one repeats. An exception for
+        spilled is raised for the spill, as a failed statement raises."""
+        counts = list(queue)
+
+        def psql(sql):
+            if sql == job.SETTLE_QUEUE_SQL:
+                self.note("queue")
+                return counts.pop(0) if len(counts) > 1 else counts[0]
+            if sql == job.SETTLE_SPILL_SQL:
+                self.note("spill")
+                if isinstance(spilled, Exception):
+                    raise spilled
+                return json.dumps(spilled)
+            if sql.startswith("DELETE"):
+                self.assertIsNone(run.server)
+                self.note("clear")
+            return ""
+
+        return psql
 
     def records(self):
         self.writer.end()
@@ -469,26 +525,23 @@ class ScoringJoinTest(JobFixture):
         def seed(_binary, _migrate):
             run.database = job.local_database(job.PG_PORT, "dispatch_seed")
 
-        def psql(sql):
-            if sql.startswith("DELETE"):
-                self.assertIsNone(run.server)
-                with self.events.open("a") as stream:
-                    stream.write("clear\n")
-            return ""
-
         with (patch.dict(os.environ, {job.SET_PART + "1": packed[10:], job.SET_PART + "0": packed[:10]}),
-              patch.object(run, "seed", side_effect=seed), patch.object(run, "psql", side_effect=psql),
+              patch.object(run, "seed", side_effect=seed),
+              patch.object(run, "psql", side_effect=self.settle_psql(run)),
               patch.object(run, "build", return_value=self.server) as build_binary):
             run.run()
         self.assertEqual([call.args[:2] for call in build_binary.call_args_list], [
             (self.commit, "dispatch"), (self.other, "dispatch"), (self.commit, "dispatch-migrate"),
             (self.commit, "dispatch-seed"),
         ])
+        # Each build settles once, after its /healthz and before its first measured search: the
+        # probe answers 200, the queue reads empty, and the spill runs.
         self.assertEqual(self.events.read_text().splitlines(), [
-            "main:boot", "main:coverage", "main:healthz", "main:full", "main:keywords", "main:script",
-            "main:coverage", "main:stop", "clear",
-            "change:boot", "change:coverage", "change:healthz", "change:full", "change:keywords", "change:script",
-            "change:coverage", "change:pooled", "change:item", "change:stop", "clear",
+            "main:boot", "main:coverage", "main:healthz", "main:probe", "queue", "spill",
+            "main:full", "main:keywords", "main:script", "main:coverage", "main:stop", "clear",
+            "change:boot", "change:coverage", "change:healthz", "change:probe", "queue", "spill",
+            "change:full", "change:keywords", "change:script", "change:coverage", "change:pooled", "change:item",
+            "change:stop", "clear",
         ])
         records = self.records()
         self.assertEqual([row for row in records if row["kind"] == "healthz"], [
@@ -496,6 +549,15 @@ class ScoringJoinTest(JobFixture):
              "answered_commit": build["commit"], "schema_version": 27}
             for build in (main, change)
         ])
+        settles = [row for row in records if row["kind"] == "settle"]
+        self.assertEqual([(row["build"], row["indexes"], row["not_filled_answers"]) for row in settles],
+                         [("main", SPILLED, 0), ("change", SPILLED, 0)])
+        for row in settles:
+            self.assertEqual(set(row), {"kind", "build", "indexes", "at", "ready_seconds", "not_filled_answers"})
+            self.assertIsInstance(row["at"], float)
+            self.assertGreaterEqual(row["ready_seconds"], 0)
+        self.assertEqual([row["build"] for row in records if row["kind"] == "timing" and row["step"] == "settle"
+                          and row["status"] == "ok"], ["main", "change"])
         saved = [row for row in records if row["kind"] == "saved_run"]
         self.assertEqual([(row["build"], row["mode"]) for row in saved],
                          [(name, mode) for name in ("main", "change") for mode in ("full", "keywords_only")])
@@ -522,6 +584,104 @@ class ScoringJoinTest(JobFixture):
         with self.assertRaisesRegex(job.JobError, "only on a seeded run"):
             run.emit("items", items=[{"text": "not for the log"}])
         self.assertEqual(self.records(), [])
+
+
+class SettleTest(JobFixture):
+    """The settle step of one served build, after its /healthz and before its first measured search."""
+
+    def setUp(self):
+        super().setUp()
+        self.enterContext(patch.object(job, "RunClock", SkippedSleeps))
+        self.set_path = self.scratch / "set.jsonl.gz"
+        self.set_path.write_bytes(gzip.compress(b'{"meta":{"version":2}}\n'
+                                                b'{"id":"q1","text":"seeded","filters":{}}\n'))
+
+    def reset(self):
+        self.output = io.StringIO()
+        self.writer = FrameWriter(self.output)
+        self.events.unlink(missing_ok=True)
+
+    def serve(self, probe, *, deadline=None, **psql):
+        """Serve one build with the set to measure; its probe takes the answers probe lists."""
+        build = self.build("main")
+        build["rows"]["STUB_PROBE_ANSWERS"] = probe
+        self.served = run = self.job()
+        run.database = job.local_database(job.PG_PORT, "dispatch_seed")
+        run.binaries[self.commit, "dispatch"] = self.server
+        if deadline is not None:
+            run.deadline = time.monotonic() + deadline
+        with patch.object(run, "psql", side_effect=self.settle_psql(run, **psql)):
+            run.serve(1, build, self.set_path, runs=[])
+
+    def assert_refused(self, message, probe, **serve):
+        with self.assertRaises(job.JobError) as refusal:
+            self.serve(probe, **serve)
+        self.assertEqual(str(refusal.exception), message)
+        self.assertEqual(self.served.failed_step, "settle")
+        events = self.events.read_text().splitlines()
+        self.assertEqual(events[:3], ["main:boot", "main:coverage", "main:healthz"])
+        self.assertEqual(events[-1], "main:stop")
+        self.assertFalse({"main:full", "main:keywords"} & set(events), events)
+        records = self.records()
+        kinds = [row["kind"] for row in records]
+        self.assertNotIn("saved_run", kinds)
+        self.assertNotIn("settle", kinds)
+        timings = [(row["step"], row["status"]) for row in records if row["kind"] == "timing"]
+        self.assertIn(("settle", "failed"), timings)
+        self.assertNotIn("search", [step for step, _ in timings])
+        self.assertNotIn("private refusal detail", json.dumps(records))
+        return events
+
+    def test_a_search_answered_not_filled_waits_and_asks_again_and_then_settles(self):
+        self.serve("503:SEARCH_ITEMS_NOT_FILLED,503:SEARCH_ITEMS_NOT_FILLED,200", queue=("2", "0"))
+        self.assertEqual(self.events.read_text().splitlines(), [
+            "main:boot", "main:coverage", "main:healthz", "main:probe", "main:probe", "main:probe",
+            "queue", "queue", "spill", "main:full", "main:keywords", "main:coverage", "main:stop", "clear",
+        ])
+        records = self.records()
+        [settle] = [row for row in records if row["kind"] == "settle"]
+        self.assertEqual((settle["build"], settle["indexes"], settle["not_filled_answers"]), ("main", SPILLED, 2))
+        # Two waits come before the 200 that ends the readiness wait; the queue's wait is not in it.
+        self.assertGreaterEqual(settle["ready_seconds"], 2 * job.SETTLE_POLL_SECONDS)
+        self.assertLess(settle["ready_seconds"], 3 * job.SETTLE_POLL_SECONDS)
+        self.assertEqual([row["mode"] for row in records if row["kind"] == "saved_run"], ["full", "keywords_only"])
+
+    def test_a_search_not_ready_by_the_runs_deadline_refuses_the_build(self):
+        # The clock skips each wait, so the 60 s left reach the deadline after a few probes.
+        events = self.assert_refused("Run deadline spent during settle", "503:SEARCH_ITEMS_NOT_FILLED",
+                                     deadline=60)
+        self.assertGreater(events.count("main:probe"), 1)
+        self.assertNotIn("spill", events)
+
+    def test_any_other_answer_to_the_search_refuses_the_build(self):
+        for probe, message in (("500:INTERNAL", "main settle search answered HTTP 500 INTERNAL"),
+                               ("503:SEARCH_TIMEOUT", "main settle search answered HTTP 503 SEARCH_TIMEOUT"),
+                               ("503:not an api code", "main settle search answered HTTP 503"),
+                               ("404", "main settle search answered HTTP 404")):
+            with self.subTest(probe=probe):
+                self.reset()
+                events = self.assert_refused(message, probe)
+                self.assertEqual(events, ["main:boot", "main:coverage", "main:healthz", "main:probe", "main:stop"])
+
+    def test_a_failed_or_empty_spill_refuses_the_build(self):
+        for spilled, message in ((job.JobError("psql failed (status 3)"), "psql failed (status 3)"),
+                                 ([], "main found no bm25 index to spill")):
+            with self.subTest(message=message):
+                self.reset()
+                events = self.assert_refused(message, "200", spilled=spilled)
+                self.assertEqual(events, ["main:boot", "main:coverage", "main:healthz", "main:probe", "queue",
+                                          "spill", "main:stop"])
+
+    def test_a_prepare_serve_measures_nothing_and_does_not_settle(self):
+        run = self.job()
+        run.database = job.local_database(job.PG_PORT, "dispatch_seed")
+        run.binaries[self.commit, "dispatch"] = self.server
+        with patch.object(run, "psql", side_effect=self.settle_psql(run)):
+            run.serve(0, self.build("main"), None, prepare_only=True)
+        self.assertEqual(self.events.read_text().splitlines(),
+                         ["main:boot", "main:coverage", "main:healthz", "main:stop", "clear"])
+        self.assertNotIn("settle", [row["kind"] for row in self.records()])
+
 
 
 class RunRefusalTest(JobFixture):
@@ -916,7 +1076,8 @@ class ScriptTest(JobFixture):
 
                 with (patch.object(run, "checkout", side_effect=checkout),
                       patch.object(run, "build", side_effect=build_binary),
-                      patch.object(run, "seed", side_effect=seed), patch.object(run, "psql", return_value="")):
+                      patch.object(run, "seed", side_effect=seed),
+                      patch.object(run, "psql", side_effect=self.settle_psql(run))):
                     run.run()
                 self.assertEqual(main.exists(), bool(args))
 

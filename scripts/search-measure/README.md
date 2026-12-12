@@ -305,6 +305,14 @@ It deletes the Job after following the log, including on failure or interrupt.
 It prints the count of each record kind, then the step and message of each error record.
 For a refused set run, the Job logs the build, mode, and refusal (query ID and failure class or status), with no other runner output.
 The Job logs each build's `/healthz` status, commits, and schema version in a `healthz` frame and requires HTTP 200 and matching commits.
+After a build's coverage wait and its `healthz` frame, and before its first measured search, the Job settles the copy's bm25 indexes for that build in a `settle` step.
+Dispatch's bm25 read takes a candidate's score from the index scan, and pg_textsearch 1.5.1 scores a row still in an index's memtable with its exact length and a row in a spilled segment with a fieldnorm-rounded length, so a spill between two searches moves places with no write.
+The step sends the build one keywords-only search of the present (`limit=1`, with the run's bearer) until it answers HTTP 200: Dispatch answers 503 `SEARCH_ITEMS_NOT_FILLED` until its search items are filled and every search index is built, and the step waits and asks again.
+It then waits until `search_items_queue` is empty, so the build's search items worker has written every queued item.
+Then one statement spills every index of the copy whose access method is `bm25` with `bm25_spill_index`, so every row is in one state for the whole of that build's measurement.
+A later build gets a settle step of its own; a `prepare_vectors` serve measures nothing and does not settle.
+The `settle` frame names the build, each index spilled with the function's result (`indexes`), the time the statement returned (`at`), how long the search took to answer 200 (`ready_seconds`), and how many 503 `SEARCH_ITEMS_NOT_FILLED` answers came before it (`not_filled_answers`).
+Any other answer to the search, a wait past the run's deadline, a copy with no bm25 index, or a failed statement refuses the run before that build measures anything.
 
 ### Profile
 
@@ -488,7 +496,7 @@ Without either comparison, it prints the scores, including nDCG@10, for both mod
 Saved answers go to the set's issue. They carry identifiers and ranks, not item or query text.
 
 The command prints the name of the JSON run record on `record_issue`.
-The record includes the Job manifest, estimate, builds and their `healthz` frames, coverage, step times, script results, restore report, and resources.
+The record includes the Job manifest, estimate, builds and their `healthz` and `settle` frames, coverage, step times, script results, restore report, and resources.
 The record's `placement` gives the Workload name and the worker's cluster.
 The manifest in the record replaces each encoded set or file part with its SHA-256.
 For each file, the record lists the build, script, variable, byte size, and SHA-256 digest, not the file contents.

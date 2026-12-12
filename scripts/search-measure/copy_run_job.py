@@ -149,6 +149,25 @@ FROM information_schema.tables
 WHERE table_schema = 'public' AND table_type = 'BASE TABLE'
 ORDER BY table_name;
 """
+# The settle step's probe is one keywords-only search of the present, so it makes no embedding
+# call. Dispatch refuses it with 503 SEARCH_ITEMS_NOT_FILLED until search_items is filled and every
+# search index is built (api.prepareSearchOfThePresent), and answers 200 after. A refusal's body is
+# {"code": ..., "error": ...}; only a code that is an API code's shape is kept.
+SETTLE_PROBE_WORD = "settle"
+SETTLE_PROBE_PATH = "/api/v1/search/results?" + urlencode(
+    {"q": SETTLE_PROBE_WORD, "keywords_only": "true", "limit": 1})
+SETTLE_NOT_READY = "SEARCH_ITEMS_NOT_FILLED"
+SETTLE_POLL_SECONDS = 10
+API_CODE = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
+SETTLE_QUEUE_SQL = "SELECT count(*) FROM public.search_items_queue;"
+# Every index of the copy whose access method is bm25, by name, with bm25_spill_index's result as
+# Postgres prints it, in one statement.
+SETTLE_SPILL_SQL = """
+SELECT coalesce(json_agg(json_build_object('index', name, 'result', result) ORDER BY name), '[]')
+FROM (SELECT c.oid::regclass::text AS name, bm25_spill_index(c.oid::regclass::text)::text AS result
+      FROM pg_class c JOIN pg_am a ON a.oid = c.relam
+      WHERE a.amname = 'bm25') spilled;
+"""
 
 
 class JobError(RuntimeError):
@@ -379,6 +398,23 @@ def run_probe(plan, writer, scratch):
 
 def local_database(port, name):
     return f"postgresql://postgres@127.0.0.1:{port}/{name}?sslmode=disable"
+
+
+def read_search_probe(url, bearer, timeout):
+    """Send the settle probe; return its HTTP status and, for a refusal, its API code."""
+    target = urlsplit(url)
+    with closing(HTTPConnection(target.hostname, target.port, timeout=timeout)) as connection:
+        connection.request("GET", SETTLE_PROBE_PATH, headers={"Authorization": "Bearer " + bearer})
+        with connection.getresponse() as answer:
+            status = answer.status
+            if status == 200:
+                return status, None
+            try:
+                body = json.loads(answer.read(65_536))
+            except (OSError, HTTPException, ValueError, RecursionError):
+                body = {}
+    code = body.get("code") if isinstance(body, dict) else None
+    return status, code if isinstance(code, str) and API_CODE.fullmatch(code) else None
 
 
 def job_elapsed():
@@ -942,6 +978,47 @@ class CopyJob:
             self.check()
             return answer
 
+    def settle(self, build, url):
+        # Dispatch's bm25 read takes a candidate's score from the index scan, and pg_textsearch
+        # 1.5.1 scores a row still in an index's memtable with its exact length and a row in a
+        # spilled segment with a fieldnorm-rounded length, so a spill between two searches moves
+        # places with no write. Once the build's search_items is ready and its queue drained, one
+        # spill of every bm25 index puts every row in a segment for the whole of its measurement.
+        name = build["name"]
+        with self.stage("settle", build=name):
+            clock = RunClock(self)
+
+            def left():
+                self.check()
+                remaining = self.deadline - clock.monotonic()
+                if remaining <= 0:
+                    raise JobError(f"Run deadline spent during {self.step}")
+                return remaining
+
+            started, not_filled = clock.monotonic(), 0
+            while True:
+                try:
+                    status, code = read_search_probe(url, self.bearer, min(30, left()))
+                except (OSError, HTTPException):
+                    self.check()
+                    raise JobError(f"{name} settle search got no HTTP response") from None
+                left()
+                if status == 200:
+                    break
+                if status != 503 or code != SETTLE_NOT_READY:
+                    raise JobError(f"{name} settle search answered HTTP {status}" + (f" {code}" if code else ""))
+                not_filled += 1
+                clock.sleep(min(SETTLE_POLL_SECONDS, left()))
+            ready_seconds = clock.monotonic() - started
+            while int(self.psql(SETTLE_QUEUE_SQL)):
+                clock.sleep(min(SETTLE_POLL_SECONDS, left()))
+            indexes = json.loads(self.psql(SETTLE_SPILL_SQL))
+            at = time.time()
+            if not indexes:
+                raise JobError(f"{name} found no bm25 index to spill")
+            self.emit("settle", build=name, indexes=indexes, at=at, ready_seconds=ready_seconds,
+                      not_filled_answers=not_filled)
+
     def run_mode(self, build, url, directory, set_path, mode):
         path = directory / f"{mode}.jsonl.gz"
         error_log = directory / f"{mode}.stderr.log"
@@ -1036,6 +1113,7 @@ class CopyJob:
                 newest = self.psql("SELECT max(embedded_at) FROM public.embeddings;") or None
             self.emit("coverage_ready", build=name, seconds=seconds, newest_embedded_at=newest)
             if not prepare_only:
+                self.settle(build, url)
                 self.answer(build, directory, tree, binary, url, set_path, runs, last)
         except BaseException:
             if self.server is not None:
