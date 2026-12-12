@@ -25,6 +25,7 @@
     "notifications.envoy.fanout.owner.>",
     "notifications.envoy.deadletter.>",
     "notifications.envoy.agentinput.cut",
+    "notifications.envoy.retire.>",
     "$KV.envoy_transfers.>"
   ],
   "builders": [
@@ -308,6 +309,8 @@
       "ok": true
     },
     { "subject": "notifications.envoy.agentinput.cut", "project": "_", "repo": "", "ok": true },
+    { "subject": "notifications.envoy.context.sync", "project": "_", "repo": "", "ok": true },
+    { "subject": "notifications.envoy.retire.17", "project": "_", "repo": "", "ok": true },
     { "subject": "$KV.envoy_transfers.ses_a", "project": "_", "repo": "", "ok": true },
     { "subject": "$KV.envoy_presence.ses_a._", "project": "", "repo": "", "ok": false },
     {

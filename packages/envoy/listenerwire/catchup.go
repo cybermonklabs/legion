@@ -30,10 +30,10 @@ import (
 // ignores a field it does not know, a record refuses one and any other protocol, and a context
 // value and a budget record one and any other v. The encoder writes each field in table order as
 // ECMAScript's JSON.stringify writes it, and refuses what the decoder refuses. Where a field is one
-// of native's shapes (the catch-up gap, the transfer registration, the stored-read page), native's
-// type and codec read and write it. Two values of a context's records are bytes rather than JSON,
-// and have codecs of their own here: a topic text (DecodeCatchupTopicText) and the authority parts
-// (DecodeCatchupAuthorityParts).
+// of native's shapes (the catch-up gap, the transfer registration, the stored-read page, the
+// context commit answer), native's type and codec read and write it. Two values of a context's
+// records are bytes rather than JSON, and have codecs of their own here: a topic text
+// (DecodeCatchupTopicText) and the authority parts (DecodeCatchupAuthorityParts).
 
 // catchupKind is the JSON type and rule of one field (CatchupFieldType in the TypeScript).
 type catchupKind int
@@ -59,6 +59,7 @@ const (
 	catchupGap
 	catchupTransfer
 	catchupPage
+	catchupCommit
 )
 
 // catchupShapeKind is a shape's compatibility rule: a body ignores a field it does not know; a
@@ -170,7 +171,7 @@ func CatchupReplaySubject(identity string) (string, error) {
 // of each context, however many times its intake runs.
 func CatchupDeadLetterDedupeKey(sid, ctx, digest string) (string, error) {
 	switch {
-	case !native.ValidSessionID(sid):
+	case !native.ValidNativeSessionID(sid):
 		return "", fmt.Errorf("listenerwire: %q is not a session id of the native path", sid)
 	case !native.ValidContextID(ctx):
 		return "", fmt.Errorf("listenerwire: %q is not a context id", ctx)
@@ -189,7 +190,7 @@ func CatchupDeadLetterDedupeKey(sid, ctx, digest string) (string, error) {
 // src/envoy-catchup.ts.
 func CatchupBudgetKeyDigest(sid, publicationID string) (string, error) {
 	switch {
-	case !native.ValidSessionID(sid):
+	case !native.ValidNativeSessionID(sid):
 		return "", fmt.Errorf("listenerwire: %q is not a session id of the native path", sid)
 	case publicationID == "" || !utf8.ValidString(publicationID):
 		return "", fmt.Errorf("listenerwire: %q is not a publication id", publicationID)
@@ -454,6 +455,12 @@ func decodeCatchupValue(what string, field catchupField, raw json.RawMessage, ou
 			return err
 		}
 		setOptional(out, reflect.ValueOf(page))
+	case catchupCommit:
+		answer, err := native.DecodeContextCommitAnswer(raw)
+		if err != nil {
+			return catchupFail(what, "%v", err)
+		}
+		setOptional(out, reflect.ValueOf(answer))
 	default:
 		text, ok := catchupString(raw)
 		if !ok {
@@ -475,7 +482,7 @@ func validCatchupText(field catchupField, text string) (string, bool) {
 	case catchupDigest:
 		return "a digest of 64 lowercase hexadecimal characters", lowerHex(text, 64)
 	case catchupSession:
-		return "a session id", native.ValidSessionID(text)
+		return "a session id of the native path", native.ValidNativeSessionID(text)
 	case catchupContext:
 		return "a context id", native.ValidContextID(text)
 	case catchupStreamID:
@@ -707,7 +714,7 @@ func catchupRule(what string, v any) error {
 	case *CatchupContextRecord:
 		owner, registration := v.Kind == CatchupContextOwnerRetirement, v.Kind == CatchupContextRegistration
 		return errors.Join(
-			onlyWhen(what, "request_id", v.RequestID != "", !owner, !owner),
+			onlyWhen(what, "change", v.Change != "", !owner, !owner),
 			onlyWhen(what, "registration_seq", v.RegistrationSeq != nil, !registration, !registration),
 			onlyWhen(what, "term", v.Term != nil, owner, owner),
 			onlyWhen(what, "named_seq", v.NamedSeq != nil, owner, owner),
@@ -864,6 +871,9 @@ func appendCatchupValue(dst []byte, field catchupField, v reflect.Value) ([]byte
 	case catchupPage:
 		encoded, err := native.EncodeStoredReadPage(v.Interface().(native.StoredReadPage))
 		return append(dst, encoded...), err
+	case catchupCommit:
+		encoded, err := native.EncodeContextCommitAnswer(v.Interface().(native.ContextCommitAnswer))
+		return append(dst, encoded...), err
 	}
 	return appendCatchupJSONString(dst, v.String())
 }
@@ -925,7 +935,7 @@ func catchupAuthorityText(sid, scope string, readOnly bool, projects []string) (
 func DecodeCatchupAuthorityParts(sid, ctx string, parts [][]byte) (scope string, readOnly bool, projects []string, err error) {
 	const what = "CatchupAuthorityParts"
 	switch {
-	case !native.ValidSessionID(sid):
+	case !native.ValidNativeSessionID(sid):
 		return "", false, nil, catchupFail(what, "not a session id of the native path")
 	case !native.ValidContextID(ctx):
 		return "", false, nil, catchupFail(what, "not a context id")

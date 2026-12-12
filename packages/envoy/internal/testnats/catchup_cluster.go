@@ -217,7 +217,7 @@ func StartCatchupCluster(t testing.TB, config CatchupClusterConfig) *CatchupClus
 		c.daemons[token] = newCatchupUser(t, prefix)
 	}
 	for _, sid := range config.SessionIDs {
-		if !native.ValidSessionID(sid) {
+		if !native.ValidNativeSessionID(sid) {
 			t.Fatalf("a catch-up cluster's session: %q is not a session id of the native path", sid)
 		}
 		if _, ok := c.sessions[sid]; ok {

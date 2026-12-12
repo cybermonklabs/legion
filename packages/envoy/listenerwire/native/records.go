@@ -149,8 +149,9 @@ func (r *recordReader) streamIdentity(key string) string {
 	return r.matching(key, ValidStreamID, "a stream identity")
 }
 
+// session reads a session id of the native path, which presence and a transfer name.
 func (r *recordReader) session(key string) string {
-	return r.matching(key, ValidSessionID, "a session id")
+	return r.matching(key, ValidNativeSessionID, "a session id of the native path")
 }
 
 // integer reads a whole number from 0 to max (wholeNumber).

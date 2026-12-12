@@ -5,9 +5,10 @@ package native
 
 import "regexp"
 
-// The prefixes and literal subjects of the native families, the catch-up and reply prefixes, and
-// the KV buckets. Generated from ENVOY_*_PREFIX, ENVOY_AUTHORITY_PASS_SUBJECT,
-// AGENT_INPUT_CUT_SUBJECT and ENVOY_*_BUCKET in packages/contracts.
+// The prefixes and literal subjects of the native families, the catch-up and reply prefixes, the
+// sync token and subject of the context records, and the KV buckets. Generated from
+// ENVOY_*_PREFIX, ENVOY_AUTHORITY_PASS_SUBJECT, AGENT_INPUT_CUT_SUBJECT, ENVOY_CONTEXT_SYNC_TOKEN,
+// ENVOY_CONTEXT_SYNC_SUBJECT and ENVOY_*_BUCKET in packages/contracts.
 const (
 	SessionMailboxPrefix  = "notifications.envoy.mailbox.session."
 	RoleMailboxPrefix     = "notifications.envoy.mailbox.role."
@@ -16,6 +17,9 @@ const (
 	AuthorityRecordPrefix = "notifications.envoy.authority.repository."
 	AuthorityPassSubject  = "notifications.envoy.authority.pass"
 	ContextPrefix         = "notifications.envoy.context."
+	ContextSyncToken      = "sync"
+	ContextSyncSubject    = "notifications.envoy.context.sync"
+	RetirePrefix          = "notifications.envoy.retire."
 	CopyFencePrefix       = "notifications.envoy.fanout.owner."
 	DeadLetterPrefix      = "notifications.envoy.deadletter."
 	CatchupPrefix         = "envoy.catchup.v1."
@@ -25,15 +29,40 @@ const (
 	PresenceBucket        = "envoy_presence"
 	PositionsBucket       = "envoy_session_positions"
 	TransfersBucket       = "envoy_transfers"
+	ContextRecordsBucket  = "envoy_context_records"
 )
 
-// SessionIDMaxBytes is the most bytes a session id of the native path holds. Generated from
-// ENVOY_SESSION_ID_MAX_BYTES, whose comment gives its derivation.
-const SessionIDMaxBytes = 253
+// kvStreamPrefix and the bucket's name name the stream behind a KV bucket, and a JetStream direct
+// get's subject is jetStreamDirectGetPrefix, that stream's name, a dot and the subject it reads.
+// Generated from KV_STREAM_PREFIX and JETSTREAM_DIRECT_GET_PREFIX.
+const (
+	kvStreamPrefix           = "KV_"
+	jetStreamDirectGetPrefix = "$JS.API.DIRECT.GET."
+)
 
-// sessionIDPattern is the characters of a session id of the native path, which a NATS KV key
-// token holds. Generated from ENVOY_SESSION_ID_PATTERN, whose comment gives its derivation.
+// NativeSessionIDMaxBytes is the most bytes a session id of the native path holds: the largest
+// session id for which every session subject the builders of this package make fits
+// SubjectMaxBytes, which the presence key subject of the longest instance token holds to 4,032 -
+// 19 - 1 - 86 bytes. LegacySessionIDMaxBytes is the most a session id of the legacy path holds,
+// which <sid>.legacy and the legacy consumer's name hold. Generated from
+// ENVOY_NATIVE_SESSION_ID_MAX_BYTES and ENVOY_SESSION_ID_MAX_BYTES, whose comments give their
+// derivations.
+const (
+	NativeSessionIDMaxBytes = 3926
+	LegacySessionIDMaxBytes = 253
+)
+
+// sessionIDPattern is the characters of a session id of either path, which a NATS KV key token
+// holds. Generated from ENVOY_SESSION_ID_PATTERN, whose comment gives its derivation.
 var sessionIDPattern = regexp.MustCompile("^[-/_=A-Za-z0-9]+$")
+
+// CatchupVerbMaxBytes is the most bytes a catch-up verb holds, so that no session service subject
+// is longer than the presence key subject that sets NativeSessionIDMaxBytes, and catchupVerbPattern
+// is a verb: one lowercase word of at most that many bytes. Generated from
+// ENVOY_CATCHUP_VERB_MAX_BYTES and ENVOY_CATCHUP_VERB_PATTERN.
+const CatchupVerbMaxBytes = 15
+
+var catchupVerbPattern = regexp.MustCompile("^[a-z][a-z0-9_-]{0,14}$")
 
 // AgentInputSegment and AgentInputVersion open an agent input after its daemon's project token:
 // notifications.legion.<token>.input.v1.<sid>.<kind>. Generated from AGENT_INPUT_SEGMENT and

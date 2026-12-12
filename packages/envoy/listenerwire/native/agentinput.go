@@ -39,7 +39,7 @@ func AgentInputSubject(token, sid, kind string) (string, error) {
 	if _, ok := legionTokenProject(token); !ok {
 		return "", fmt.Errorf("native: %q is not a token that names a project", token)
 	}
-	if err := checkSessionID(sid); err != nil {
+	if err := checkNativeSessionID(sid); err != nil {
 		return "", err
 	}
 	if !slices.Contains(agentInputKinds, kind) {
@@ -87,7 +87,7 @@ func ParseAgentInputSubject(subject string) AgentInputParse {
 	switch {
 	case version != AgentInputVersion:
 		return malformed(AgentInputMalformedUnsupportedVersion)
-	case !ValidSessionID(session):
+	case !ValidNativeSessionID(session):
 		return malformed(AgentInputMalformedInvalidSession)
 	case !slices.Contains(agentInputKinds, kind):
 		return malformed(AgentInputMalformedUnknownKind)

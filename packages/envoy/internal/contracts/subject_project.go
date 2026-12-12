@@ -185,6 +185,7 @@ func init() {
 		{family: native.CopyFencePrefix + ">", read: noProject},
 		{family: native.DeadLetterPrefix + ">", read: noProject},
 		{family: native.AgentInputCutSubject, read: noProject},
+		{family: native.RetirePrefix + ">", read: noProject},
 		{family: "$KV." + native.TransfersBucket + ".>", read: noProject},
 	}
 }
