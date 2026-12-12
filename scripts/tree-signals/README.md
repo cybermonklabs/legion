@@ -47,8 +47,12 @@ queue, one at a time, and the store keeps an item's newest observation: each 90 
 oldest pending items that fit the hour's 300 points, and after a push to a default branch its
 approved pull requests' conflicts; each hour a full read reads every tree and appends `cli.ts --all`
 to `hourly.log`. The journal (`journalctl --user -u tree-signals`) has one line per read.
+When an issue is created, the listener reads it and joins it if its parent is already in a tree.
 When a pull request closes or reopens, the listener rereads its associated tree issues: Dispatch
 may select a different pull request for an issue without an attribution-change event.
+Without another event triggering a pull request read, a failed check while another check still
+runs reaches the store at the next settlement or hourly read: the webhook publishes only settled
+checks (`packages/envoy/internal/webhook/github.go:162-193`).
 
 `check.ts` reads the trees afresh with 150 points of its own and compares them with the store:
 membership with tree, role and link, then a random sample's facts and signals. A difference is

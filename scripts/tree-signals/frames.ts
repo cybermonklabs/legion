@@ -80,7 +80,7 @@ export class Inbox {
       const index = tokens.findIndex((t, n) => n > 2 && ISSUE_KEY.test(t));
       item = index < 0 ? undefined : tokens[index];
       kind = `dispatch.${tokens.slice(index + 1).join(".")}`;
-      joins = kind === "dispatch.created";
+      joins = kind === "dispatch.issue.created";
     }
     // A comment or a mention changes no fact the rules read.
     const talk = kind === "comment" || kind === "mention" || tokens[6] === "mention" || kind.startsWith("dispatch.comment.");

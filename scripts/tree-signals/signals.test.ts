@@ -189,7 +189,7 @@ test("a frame that arrives during a full read is read once the snapshot is store
   expect([inbox.prs.size, inbox.issues.size]).toEqual([0, 0]);
   tracked.add("o/r#5").add("INFRA-4");
   inbox.release();
-  inbox.take(frame("notifications.dispatch.issue.INFRA.INFRA-9.created", {}));
+  inbox.take(frame("notifications.dispatch.issue.INFRA-9.issue.created", {}));
   expect([[...inbox.prs], [...inbox.issues]]).toEqual([[["o/r#5", at(0)]], [["INFRA-4", at(0)], ["INFRA-9", at(0)]]]);
   const again = new Inbox(["o/r"], () => true);
   again.restore(JSON.parse(JSON.stringify(inbox.snapshot())));
@@ -208,6 +208,25 @@ function scratch(issue: Partial<Issue> = {}) {
   return { store, done };
 }
 const active = (store: Store) => store.allSignals().filter((s) => s.clearedAt === null).map((s) => `${s.rule} ${s.item}`);
+
+test("an issue.created event queues an unknown child and joins it to its stored parent", async () => {
+  const { store, done } = scratch();
+  try {
+    const inbox = new Inbox(["o/r"], (key) => Boolean(store.item(key)?.tree));
+    inbox.take({
+      topic: "notifications.dispatch.issue.INFRA-8.issue.created",
+      issued_at: T0,
+      payload: JSON.stringify({ key: "INFRA-8", parent: "INFRA-7" }),
+    });
+    expect([...inbox.issues.keys()]).toEqual(["INFRA-8"]);
+    for (const key of inbox.begin().issues.keys()) {
+      await store.observe(key, async () => issueOf(key, { parent: "INFRA-7" }));
+    }
+    expect(store.item("INFRA-8")).toMatchObject({ tree: "T-1", role: "member" });
+  } finally {
+    done();
+  }
+});
 
 test("a queue visit an event saw before the next read still clears S1 and S2", () => {
   const { store, done } = scratch();
