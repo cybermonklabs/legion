@@ -42,8 +42,6 @@ const (
 // ecsTasksTrust is the trust policy of every role a component makes.
 const ecsTasksTrust = `{"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"Service": "ecs-tasks.amazonaws.com"}, "Action": "sts:AssumeRole"}]}`
 
-// ecsExecPolicy is the task role's policy that lets ECS Exec, which the service turns on, open its
-// channels.
 const ecsExecPolicy = `{"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": ["ssmmessages:CreateControlChannel", "ssmmessages:CreateDataChannel", "ssmmessages:OpenControlChannel", "ssmmessages:OpenDataChannel"], "Resource": "*"}]}`
 
 // minimalNatsArgs are the inputs aws:NatsService requires and nothing else.
@@ -195,6 +193,7 @@ func TestNatsServiceWaitsForItsNetworksEgress(t *testing.T) {
 func TestNatsServiceWaitsForTheRulesOfTheGroupItMade(t *testing.T) {
 	args := exampleArgs()
 	args.SecurityGroupId = nil
+	args.IngressFromVpcCidr = true
 	_, children := runNats(t, args)
 	deps := children["example-nats-service"].RPC.GetDependencies()
 	for _, rule := range []string{"example-nats-sg-ingress-4222", "example-nats-sg-egress"} {
@@ -329,6 +328,7 @@ func TestNatsServiceRefusesANamedNetworkWithoutItsSubnets(t *testing.T) {
 func TestNatsServiceWithoutASecurityGroupMakesItsOwn(t *testing.T) {
 	args := exampleArgs()
 	args.SecurityGroupId = nil
+	args.IngressFromVpcCidr = true
 	_, children := runNats(t, args)
 	require.Equal(t, map[string]any{
 		"vpcId": "example-vpc", "description": "The NATS task of example-nats", "tags": tags("example-nats"),
@@ -612,6 +612,7 @@ func TestNatsServiceNetworkOutputsFeedAListener(t *testing.T) {
 		listener := minimalListenerArgs()
 		listener.VpcId = n.VpcId
 		listener.SubnetIds = []pulumi.StringInput{n.SubnetIds.Index(pulumi.Int(0)), n.SubnetIds.Index(pulumi.Int(1))}
+		listener.Clients = []envoyaws.TaskClientArgs{{Key: "nats", SecurityGroupId: n.SecurityGroupId}}
 		listener.ClusterArn = n.ClusterArn
 		listener.CloudMapNamespaceId, listener.CloudMapNamespaceName = n.CloudMapNamespaceId, n.CloudMapNamespaceName
 		listener.NatsUrls = n.InternalUrl.ApplyT(func(url string) []string { return []string{url} }).(pulumi.StringArrayOutput)
@@ -633,6 +634,10 @@ func TestNatsServiceNetworkOutputsFeedAListener(t *testing.T) {
 		service["networkConfiguration"].(map[string]any)["subnets"])
 	require.Equal(t, "example-nats-vpc-id", inputsOf(t, children, "example-listener-sg")["vpcId"])
 	require.Equal(t, "example-nats-namespace-id", inputsOf(t, children, "example-listener-cloudmap")["namespaceId"])
+	clientRule := children["example-listener-sg-ingress-client-nats"]
+	require.Equal(t, "example-nats-sg-id", clientRule.Inputs["sourceSecurityGroupId"].StringValue())
+	require.Contains(t, clientRule.RPC.GetPropertyDependencies()["sourceSecurityGroupId"].GetUrns(),
+		"urn:pulumi:s::p::"+natsServiceType+"$aws:ec2/securityGroup:SecurityGroup::example-nats-sg")
 }
 
 // newAWSProvider registers the aws provider a test passes a component.
