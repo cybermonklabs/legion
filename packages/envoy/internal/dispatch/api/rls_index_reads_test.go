@@ -2478,8 +2478,11 @@ type sensitiveIndex struct {
 }
 
 // TestEveryIndexSensitiveReadKeepsItsIndexUnderTheRequestRole: the catalog of a
-// freshly migrated database lists every index of a table of the classes P to R-repo whose key
+// freshly migrated database lists every index of a table with request-role row security whose key
 // expressions, predicate or operator-class operators call a function with proleakproof false.
+// Class X tables grant the request role nothing and are excluded: only owner-run functions read
+// them as their owner, where row security does not apply. Their index proof is the
+// class_X_BM25_candidates_counts_and_keyed_probes body-plan subtest.
 // Each is held to indexDisposition, one subtest an index: an index the map does not hold fails,
 // and so does an entry the catalog does not list; each request read that uses the index runs its
 // EXPLAIN under dispatch_app with a viewer set, on its fixture, and must use the index, and a
@@ -2525,13 +2528,13 @@ func TestEveryIndexSensitiveReadKeepsItsIndexUnderTheRequestRole(t *testing.T) {
 	groups := map[string]int{}
 	for _, index := range listed {
 		class, ok := store.RowSecurityClasses[index[0]]
-		if !ok || class.Class == store.RowSecurityNone {
+		if !ok || class.Class == store.RowSecurityNone || class.Class == store.RowSecurityNoPrivilege {
 			continue
 		}
 		inventory[index[1]] = sensitiveIndex{table: index[0], calls: index[2]}
 		groups[indexDisposition[index[1]].group]++
 	}
-	t.Logf("the catalog lists %d indexes of tables with a policy that call a function that is not leakproof, by group %v", len(inventory), groups)
+	t.Logf("the catalog lists %d indexes of tables with request-role row security that call a function that is not leakproof, by group %v", len(inventory), groups)
 	for _, name := range slices.Sorted(maps.Keys(inventory)) {
 		index := inventory[name]
 		t.Run(name, func(t *testing.T) {
