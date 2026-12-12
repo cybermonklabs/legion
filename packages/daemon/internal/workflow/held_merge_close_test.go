@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -125,6 +126,72 @@ func TestAHeldMergedChildItsArchitectsDoneStoodInVerifyingWaitsForACheckWithNoPa
 	if !strings.Contains(document, "`c-child`") {
 		t.Fatalf("%s's close-wait.md names no c-child:\n%s", waitChild, document)
 	}
+}
+
+// The owning architect's done that stands a held merged child in verifying is still the child's
+// state once Dispatch has run the status writes the daemon queued for it. Each write, oldest first,
+// lands as the outbox runs it, while Dispatch still shows the status the write observed, and comes
+// back as an issue event of the daemon's own session, which the daemon applies. After every echo
+// the child still stands in verifying at its generation with the status testing, Dispatch shows
+// testing, and the architect above it is told of no re-entry.
+//
+// The fault it catches is a set-back of the done queued at the status the held child had before
+// the move (todo): Dispatch shows the daemon's own todo, and its echo re-enters the child at a new
+// generation (ReenterChild), so the move is undone and the child's work starts again (its control:
+// sessionStatusWrite's set-back queued at the held child's todo before stoppedMergeVerifies moves
+// it, under which the child stands in admitted at generation 4).
+func TestTheEchoOfTheDaemonsStatusWritesLeavesAHeldMergedChildItsDoneStoodInVerifyingThere(t *testing.T) {
+	t.Parallel()
+	rig := heldMergedChild(t, stoppedBeforeItsFirstStep)
+	architectsDone(rig)
+	rig.enteredVerifying(waitChild, waitChildNumber, waitChildMerge, headTwo)
+	shown := echoStatusWrites(rig, "done", 2)
+	if got := rig.issue(waitChild); got.Phase != phase.Verifying || got.Status != "testing" || got.Generation != waitGeneration {
+		t.Fatalf("after Dispatch's echoes of the daemon's status writes %s stands in %s at status %s and generation %d, want verifying at testing and generation %d",
+			waitChild, got.Phase, got.Status, got.Generation, waitGeneration)
+	}
+	if shown != "testing" {
+		t.Fatalf("Dispatch shows %s at %s after the daemon's status writes ran, want testing", shown, waitChild)
+	}
+	if got := noticesOfKind(t, rig.pool, waitChild, "child-status"); len(got) != 0 {
+		t.Fatalf("child-status notices on %s after the echoes = %+v, want none: nothing re-entered", waitChild, got)
+	}
+}
+
+// echoStatusWrites runs the child's queued Dispatch status writes, oldest first, on a Dispatch that
+// shows shown at sequence seq, as the outbox runs them: a write lands only while Dispatch shows the
+// status it observed and not already its own (the outbox's statusMoved), and each one that lands
+// comes back as an issue event of the daemon's own session, carrying the child's legion label,
+// which the rig applies before the next write runs. A write an echo queues runs too. It answers
+// the status Dispatch shows at the end.
+func echoStatusWrites(rig *waitRig, shown string, seq int64) string {
+	rig.t.Helper()
+	var ran int64
+	for range 10 {
+		var next *outboxRow
+		for _, row := range issueOutboxOf(rig.t, rig.pool, waitChild, "dispatch_status") {
+			if row.id > ran {
+				next = &row
+				break
+			}
+		}
+		if next == nil {
+			return shown
+		}
+		ran = next.id
+		var write record.StatusWrite
+		if err := json.Unmarshal(next.payload, &write); err != nil {
+			rig.t.Fatalf("decode %s's status write %d: %v", waitChild, next.id, err)
+		}
+		if shown != write.ObservedStatus || shown == write.Status {
+			continue
+		}
+		shown, seq = write.Status, seq+1
+		rig.fact(intake.DispatchIssue{Key: waitChild, Seq: seq, Type: "issue.updated", Status: shown, Title: waitChild, Parent: waitRoot, Rank: "V",
+			ResolvedRepo: waitRepo, HandedOver: true, DaemonActor: true, ClaimKnown: true, StatusChanged: true})
+	}
+	rig.t.Fatalf("%s's status writes did not settle in 10 writes", waitChild)
+	return shown
 }
 
 // staysHeld fails the test unless the child still stands held from admitted for its stopped task, at
