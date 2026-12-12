@@ -2505,6 +2505,17 @@ type Machine struct {
 	// while it waits (laneLaunchOwed). It is memory only, as the timer is: a restart launches that
 	// claim again as an unfinished launch.
 	relaunch *waitingRelaunch
+	// bootRelaunchOwed is whether the boot released this claim's uncertain launch
+	// (ReleaseUncertainLaunch) and its relaunch of that launch (RequestSpawn.Unfinished) is still
+	// to be decided. The decision of that relaunch clears it, whatever it makes of it. A relaunch
+	// decided with the claim left queued (an admission the store failed without refusing it, or a
+	// refusal of the tree's lifecycle) leaves nothing to launch the claim before the next boot:
+	// the supervisor drops a failed decision's event (internal/daemon's decisionFailed). A release
+	// the boot settles without relaunching leaves it set, which no reader sees, since it is read
+	// only for a queued claim and only a release queues a claim again. It is published with the
+	// claim (publishedView), and SignOffLaunchOwed reads it. It is memory only: a restart restores
+	// the claim launch_uncertain.
+	bootRelaunchOwed bool
 	// cancelStart cancels the start in flight, and is nil between starts; startStopped is whether
 	// a suspension cancelled one, read once by that suspension's own row (stoppedAStart). startMu
 	// is their own lock, held only to set, clear or call them, so a suspension can reach them
@@ -3040,6 +3051,13 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	if _, moved := ev.(ReviewHeadMoved); moved {
 		defer func() { m.reviewRaising = false }()
 	}
+	// The boot's relaunch of a launch it released (RequestSpawn.Unfinished) is decided by this
+	// decision, whatever the table makes of it and whichever step returns first, so it is no longer
+	// to be decided past it (bootRelaunchOwed): the claim's state then says whether its launch is
+	// still owed (SignOffLaunchOwed).
+	if request, ok := ev.(RequestSpawn); ok && request.Unfinished {
+		defer func() { m.bootRelaunchOwed = false }()
+	}
 	// Registered after every other defer of the decision, so it runs first of them.
 	defer func() {
 		if m.refusal != nil && !errors.Is(err, m.refusal.err) {
@@ -3172,7 +3190,9 @@ var errOutsideRow = errors.New("outside the states its row names")
 // true with no error, so its caller launches. The launch's own write makes the owed one good, or is
 // owed with it, and the repair at the head of the launch's decision makes it first. A release the
 // rule refuses is undone, the claim left launch_uncertain in memory as in the store, and the call
-// answers false with the refusal, so nothing launches on a release no restart would find.
+// answers false with the refusal, so nothing launches on a release no restart would find. A
+// release that stands marks the boot's relaunch of it owed until that relaunch is decided
+// (bootRelaunchOwed).
 //
 // A release in the window after a refused claim write's read is not made: it answers a wait until
 // the window's end (writesHeldUntil) and leaves the claim launch_uncertain, in memory as in the
@@ -3203,6 +3223,7 @@ func (m *Machine) ReleaseUncertainLaunch(ctx context.Context) (bool, error) {
 		m.claim.State = StateLaunchUncertain
 		return false, err
 	}
+	m.bootRelaunchOwed = true
 	return true, nil
 }
 
@@ -3805,6 +3826,25 @@ func (m *Machine) Published() Claim {
 	return m.view.Load().Claim
 }
 
+// SignOffLaunchOwed is whether the launch the sign-off mark is for is still owed, as the machine
+// last published the claim; it never waits on the decision in flight, as Published does not. The
+// mark stands and the claim has not reached its agent's ready (unready). That includes a launch the
+// boot restores as launch_uncertain. A queued claim is owed its launch only while the boot's
+// relaunch of the launch it released is still to be decided (bootRelaunchOwed). A claim that
+// relaunch's decision leaves queued has nothing to launch it before the next boot, so a start row
+// may then bring the merger back without the mark. Another start row run against a claim whose
+// launch is owed (StartedBy) would end the mark before that launch reaches ready. The mark is
+// what the boot's placement, the gate's queue and the let-out's logged reason read (wakeReason,
+// wakeRan).
+func (m *Machine) SignOffLaunchOwed() bool {
+	p := m.view.Load()
+	c := p.Claim
+	if !c.SignOffMarked() || !slices.Contains(unready, c.State) {
+		return false
+	}
+	return c.State != StateQueued || p.bootRelaunchOwed
+}
+
 // WaitingWake is the wake the pacing holds over this claim, or the launch held out of it for the
 // claim's failed launches (WakeLaunchHeld), nil while neither waits: what the published view names
 // (ClaimView.WakeWaiting) with the claim's token, issue and role beside it, for the reader of every
@@ -3920,7 +3960,8 @@ func StoredClaim(c Claim) Claim {
 // the moment TimerRelaunch raises the launch again, and no estimate of the pacing's. The caller
 // holds mu.
 func (m *Machine) publish() {
-	view := &publishedView{ClaimView: ClaimView{Claim: m.current(), Stopping: m.stopping, SendInFlight: m.send != nil}}
+	view := &publishedView{ClaimView: ClaimView{Claim: m.current(), Stopping: m.stopping, SendInFlight: m.send != nil},
+		bootRelaunchOwed: m.bootRelaunchOwed}
 	if w := m.pacedWake(); w != nil {
 		view.place, view.WakeWaiting = w.place, &WakeWaiting{Kind: w.kind}
 	} else if m.waitsOutLaunchFailures() {
@@ -3942,11 +3983,14 @@ func (m *Machine) pacedWake() *wake {
 // publishedView is the view publish stores: the claim's view, and for a wake the pacing holds, its
 // kind (ClaimView.WakeWaiting, which holds no moment here) and its place, nil for a wake that
 // holds none (wake.place); for a launch held for its claim's failed launches, the moment that hold
-// ends (until), the zero time for every other view.
+// ends (until), the zero time for every other view; and whether the boot's relaunch of a launch it
+// released is still to be decided (bootRelaunchOwed).
 type publishedView struct {
 	ClaimView
 	place *wakepace.Place
 	until time.Time
+	// bootRelaunchOwed is Machine.bootRelaunchOwed at the publish, which SignOffLaunchOwed reads.
+	bootRelaunchOwed bool
 }
 
 // due is the moment of the waiting wake this view names, read from the pacer now, and the zero
