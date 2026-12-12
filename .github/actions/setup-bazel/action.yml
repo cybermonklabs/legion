@@ -21,6 +21,7 @@ description: >-
   request, and ci.yaml's bazel-disk-superseded deletes the entries its newer saves supersede.
   Forks and merge groups restore only. Bazel still runs on every invocation and decides which
   builds and sandboxed test results have matching inputs; external tests always execute.
+
   In cache-enabled build/test jobs, it also exports versioned input identities:
   LEGION_RUNNER_TOOLS hashes the actual
   runner executables, their loader-resolved libraries, Git helpers and templates,

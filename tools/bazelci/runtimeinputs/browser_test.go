@@ -29,7 +29,7 @@ func TestBrowserPreparedInputs(t *testing.T) {
 	writeFixture(t, root+"/tools/ldd", "#!/bin/sh\nprintf '%s\\n' 'libfixture.so => "+root+"/library.so (0x1234)'\n", 0o755)
 	host := Host{Path: root + "/tools"}
 	prepared := Browser{Root: root, Lane: "full", LegacyWebDist: root + "/legacy/web", PostgreSQLBin: root + "/postgres/bin", Connections: "72"}
-	compute := func() (map[string]any, map[string]any) {
+	compute := func(t *testing.T) (map[string]any, map[string]any) {
 		t.Helper()
 		images, settings, err := BrowserInputs(host, prepared)
 		if err != nil {
@@ -37,7 +37,7 @@ func TestBrowserPreparedInputs(t *testing.T) {
 		}
 		return images, settings
 	}
-	images, settings := compute()
+	images, settings := compute(t)
 	if images["dispatch-browser"] != "example/browser@sha256:"+strings.Repeat("a", 64) {
 		t.Fatal("workflow image omitted")
 	}
@@ -46,6 +46,7 @@ func TestBrowserPreparedInputs(t *testing.T) {
 		t.Fatal("workflow container options omitted")
 	}
 	before := identityOf(t, settings)
+	imageID := identityOf(t, images)
 	for _, unrelated := range []string{
 		"  unrelated:\n    container: example/unrelated:latest\n",
 		"  unrelated:\n    container:\n      image: example/changed\n      options: --user 2000\n",
@@ -53,8 +54,8 @@ func TestBrowserPreparedInputs(t *testing.T) {
 	} {
 		shard, _, _ := strings.Cut(workflow, "  unrelated:")
 		writeFixture(t, root+"/.github/workflows/dispatch-browser.yaml", shard+unrelated, 0o644)
-		otherImages, otherSettings := compute()
-		if identityOf(t, otherImages) != identityOf(t, images) || identityOf(t, otherSettings) != before {
+		otherImages, otherSettings := compute(t)
+		if identityOf(t, otherImages) != imageID || identityOf(t, otherSettings) != before {
 			t.Fatal("unrelated job container changed shard inputs")
 		}
 	}
@@ -72,7 +73,7 @@ func TestBrowserPreparedInputs(t *testing.T) {
 				t.Fatal(err)
 			}
 			writeFixture(t, path, string(contents)+" changed", 0o755)
-			_, after := compute()
+			_, after := compute(t)
 			before = identityOf(t, after)
 			if before == previous {
 				t.Fatal("prepared payload mutation omitted")
@@ -82,32 +83,32 @@ func TestBrowserPreparedInputs(t *testing.T) {
 	if err := os.Chmod(root+"/packages/envoy/out/dispatch-e2e-broker/dispatch", 0o711); err != nil {
 		t.Fatal(err)
 	}
-	_, settings = compute()
+	_, settings = compute(t)
 	if identityOf(t, settings) == before {
 		t.Fatal("executable mode omitted")
 	}
 	before = identityOf(t, settings)
 	prepared.Connections = "73"
-	_, settings = compute()
+	_, settings = compute(t)
 	if identityOf(t, settings) == before {
 		t.Fatal("PostgreSQL connections omitted")
 	}
 	before = identityOf(t, settings)
 	writeFixture(t, root+"/.github/workflows/dispatch-browser.yaml", strings.Replace(workflow, "--ipc=host", "--ipc=private", 1), 0o644)
-	_, settings = compute()
+	_, settings = compute(t)
 	if identityOf(t, settings) == before {
 		t.Fatal("container options mutation omitted")
 	}
 	prepared.Lane = "pull-request"
-	_, settings = compute()
+	_, settings = compute(t)
 	before = identityOf(t, settings)
 	writeFixture(t, root+"/legacy/COMMIT", "unrelated for pull-request", 0o644)
-	_, settings = compute()
+	_, settings = compute(t)
 	if identityOf(t, settings) != before {
 		t.Fatal("pull-request lane read full-only legacy payload")
 	}
 	prepared.Lane = "references"
-	_, settings = compute()
+	_, settings = compute(t)
 	if identityOf(t, settings) != before {
 		t.Fatal("references lane changed identical prepared inputs")
 	}

@@ -129,8 +129,6 @@ func (r *runner) compilerHeadersWithin(paths []string, entryLimit, byteLimit int
 			if start, err = resolve("."); err != nil {
 				return nil, err
 			}
-		}
-		if !filepath.IsAbs(w.root) {
 			w.root = start + "/" + root
 		}
 		real, info, err := w.resolve(start, root, start)
@@ -265,13 +263,14 @@ func (w *headerWalk) walk(real string, info fs.FileInfo, logical string) error {
 	}
 	w.ancestors[real] = true
 	defer delete(w.ancestors, real)
+	logicalParent := w.name(logical)
 	for _, name := range names {
 		w.pending--
 		child := name
 		if logical != "." {
 			child = logical + "/" + name
 		}
-		path, info, err := w.resolve(real, name, w.name(logical))
+		path, info, err := w.resolve(real, name, logicalParent)
 		if err != nil {
 			// A link whose target does not exist keeps its record and has no bytes.
 			if w.links[w.name(child)] != nil && (errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)) {

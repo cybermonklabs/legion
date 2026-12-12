@@ -384,7 +384,7 @@ func TestCompilerPayloadIdentities(t *testing.T) {
 	t.Setenv("FAKE_HEADER_REPORT", headerReport)
 	linkReport := fmt.Sprintf("%q %q %q -lc -o /dev/null", root+"/bin2/collect2", root+"/gcc/custom-start.o", root+"/uncreated.o")
 	t.Setenv("FAKE_LINK_REPORT", linkReport)
-	compute := func() map[string]any {
+	compute := func(t *testing.T) map[string]any {
 		t.Helper()
 		value, err := newRunner(host).compiler(root + "/bin1/gcc")
 		if err != nil {
@@ -392,7 +392,7 @@ func TestCompilerPayloadIdentities(t *testing.T) {
 		}
 		return value.(map[string]any)
 	}
-	before := compute()
+	before := compute(t)
 	links := before["link_inputs"].(map[string]any)
 	for _, name := range []string{"custom-start.o", "libc.so.6", "libc_nonshared.a"} {
 		if links[root+"/gcc/"+name] == nil {
@@ -450,11 +450,11 @@ func TestCompilerPayloadIdentities(t *testing.T) {
 	}
 	id := identityOf(t, before)
 	t.Setenv("FAKE_LINK_REPORT", strings.Replace(linkReport, "uncreated.o", "different-temporary.o", 1))
-	if identityOf(t, compute()) != id {
+	if identityOf(t, compute(t)) != id {
 		t.Fatal("nonexistent temporary object affected identity")
 	}
 	t.Setenv("FAKE_HEADER_REPORT", "a different compiler banner\n"+headerReport)
-	if identityOf(t, compute()) != id {
+	if identityOf(t, compute(t)) != id {
 		t.Fatal("compiler banner affected identity")
 	}
 	for _, name := range []string{
@@ -470,7 +470,7 @@ func TestCompilerPayloadIdentities(t *testing.T) {
 				t.Fatal(err)
 			}
 			writeFixture(t, path, string(content)+"\n/* changed */\n", 0o755)
-			id = identityOf(t, compute())
+			id = identityOf(t, compute(t))
 			if id == previous {
 				t.Fatal("compiler payload mutation did not change identity")
 			}
@@ -479,7 +479,7 @@ func TestCompilerPayloadIdentities(t *testing.T) {
 	for _, name := range []string{".cache/derived", "__pycache__/derived", "derived.pyc", "derived.pyo"} {
 		writeFixture(t, root+"/headers/"+name, "changed derived bytes", 0o644)
 	}
-	if identityOf(t, compute()) != id {
+	if identityOf(t, compute(t)) != id {
 		t.Fatal("derived compiler cache affected identity")
 	}
 	for _, link := range []struct{ name, target string }{
@@ -491,7 +491,7 @@ func TestCompilerPayloadIdentities(t *testing.T) {
 		if err := os.Symlink(link.target, root+"/headers/"+link.name); err != nil {
 			t.Fatal(err)
 		}
-		next := identityOf(t, compute())
+		next := identityOf(t, compute(t))
 		if next == id {
 			t.Fatal("changed link text did not change identity")
 		}
@@ -506,20 +506,20 @@ func TestCompilerPayloadIdentities(t *testing.T) {
 	if err := os.Symlink(root+"/headers-base/target.h", root+"/headers/retarget.h"); err != nil {
 		t.Fatal(err)
 	}
-	id = identityOf(t, compute())
+	id = identityOf(t, compute(t))
 	if err := os.Remove(root + "/headers-base"); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(root+"/external-copy", root+"/headers-base"); err != nil {
 		t.Fatal(err)
 	}
-	next := identityOf(t, compute())
+	next := identityOf(t, compute(t))
 	if next == id {
 		t.Fatal("resolved target change with identical bytes and outer link text was omitted")
 	}
 	id = next
 	t.Setenv("FAKE_HEADER_REPORT", "#include <...> search starts here:\n "+root+"/headers\n "+root+"/gcc/include\nEnd of search list.")
-	if identityOf(t, compute()) == id {
+	if identityOf(t, compute(t)) == id {
 		t.Fatal("header search order did not change identity")
 	}
 	t.Run("refusals", func(t *testing.T) {
@@ -833,7 +833,7 @@ func TestPythonPayloadIdentities(t *testing.T) {
 	}
 	writeProbe()
 	writeFixture(t, root+"/bin1/python3", "#!/bin/sh\n[ \"$1\" = -I ] && [ \"$2\" = -c ] || exit 8\nexec /bin/cat '"+probeFile+"'\n", 0o755)
-	compute := func() map[string]any {
+	compute := func(t *testing.T) map[string]any {
 		t.Helper()
 		value, err := newRunner(host).python(root + "/bin1/python3")
 		if err != nil {
@@ -841,7 +841,7 @@ func TestPythonPayloadIdentities(t *testing.T) {
 		}
 		return value.(map[string]any)
 	}
-	before := compute()
+	before := compute(t)
 	modules := before["modules"].(map[string]any)
 	if modules["optional"] != nil || modules["_ctypes"].(map[string]any)["libraries"].(map[string]string)[root+"/lib/libfake.so.1.2"] == "" {
 		t.Fatal("optional module or loaded extension dependency changed")
@@ -871,7 +871,7 @@ func TestPythonPayloadIdentities(t *testing.T) {
 				t.Fatal(err)
 			}
 			writeFixture(t, root+"/"+name, string(content)+" upgraded", 0o755)
-			id = identityOf(t, compute())
+			id = identityOf(t, compute(t))
 			if id == previous {
 				t.Fatal("Python runtime byte mutation did not change identity")
 			}
@@ -880,18 +880,18 @@ func TestPythonPayloadIdentities(t *testing.T) {
 	for _, name := range []string{"runtime/json/__pycache__/decoder.pyc", "runtime/json/decoder.pyc", "runtime/json/decoder.pyo", "runtime/site-packages/other.py", "runtime/dist-packages/other.py", "runtime/vendor/other.py", "site/yaml/__pycache__/loader.pyc"} {
 		writeFixture(t, root+"/"+name, "changed irrelevant bytes", 0o644)
 	}
-	if identityOf(t, compute()) != id {
+	if identityOf(t, compute(t)) != id {
 		t.Fatal("cache or unrelated installed application affected Python identity")
 	}
 	probe["version_info"].(map[string]any)["micro"] = 2
 	writeProbe()
-	if identityOf(t, compute()) == id {
+	if identityOf(t, compute(t)) == id {
 		t.Fatal("interpreter version tuple omitted")
 	}
 	probe["libpq"] = nil
 	probe["yaml_roots"] = []any{}
 	writeProbe()
-	absent := compute()
+	absent := compute(t)
 	if absent["libpq"] != nil || absent["payloads"].(map[string]any)["yaml"] != nil {
 		t.Fatal("optional libpq/PyYAML not null")
 	}
@@ -1018,9 +1018,11 @@ func TestRuntimeCommandDeadlineAndSanitization(t *testing.T) {
 	if err == nil || inspectionError(err).Error() != "runtime input inspection timed out" {
 		t.Fatalf("deadline: %v", err)
 	}
-	for _, text := range []string{"excluded-container-id", "credential-value"} {
-		if strings.Contains(inspectionError(err).Error(), text) {
-			t.Fatal("command error leaked arguments")
+	for _, cause := range []error{err, errors.New("excluded-container-id credential-value")} {
+		for _, text := range []string{"excluded-container-id", "credential-value"} {
+			if strings.Contains(inspectionError(cause).Error(), text) {
+				t.Fatal("command error leaked arguments")
+			}
 		}
 	}
 }
