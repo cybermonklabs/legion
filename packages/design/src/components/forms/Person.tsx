@@ -13,7 +13,7 @@ export interface PersonProps {
   avatar?: boolean;
 }
 
-/** Avatar, name and optional live mark, in that order; absent attribution stays explicit. */
+/** Avatar, wrapping name and optional live mark, in that order; absent attribution stays explicit. */
 export function Person({ value, className, prefix, suffix, avatar = true }: PersonProps) {
   const tooltips = useTooltips();
   const missing = value.kind === "unknown" || !value.name?.trim();
@@ -26,7 +26,10 @@ export function Person({ value, className, prefix, suffix, avatar = true }: Pers
     <Tooltip content={value.tooltip}>
       <span
         {...value.containerDataAttributes}
-        className={["inline-flex items-center gap-1 type-meta text-text-muted", className]
+        className={[
+          "inline-flex min-w-0 max-w-full items-center gap-1 type-meta text-text-muted",
+          className,
+        ]
           .filter(Boolean)
           .join(" ")}
       >
@@ -50,11 +53,16 @@ export function Person({ value, className, prefix, suffix, avatar = true }: Pers
         <span className="min-w-0 [overflow-wrap:anywhere]">
           {prefix}
           {linked ? (
-            <Link {...value.dataAttributes} href={value.href} onClick={value.onNavigate}>
+            <Link
+              {...value.dataAttributes}
+              className="max-w-full [overflow-wrap:anywhere]"
+              href={value.href}
+              onClick={value.onNavigate}
+            >
               {name}
             </Link>
           ) : (
-            <span {...value.dataAttributes}>
+            <span {...value.dataAttributes} className="max-w-full [overflow-wrap:anywhere]">
               {name}
               {inlineSuffix}
             </span>
@@ -76,7 +84,12 @@ export function Person({ value, className, prefix, suffix, avatar = true }: Pers
             </Tooltip>
           )}
           {value.attribution !== undefined && (
-            <span {...value.attribution.dataAttributes}>{value.attribution.text}</span>
+            <span
+              {...value.attribution.dataAttributes}
+              className="max-w-full [overflow-wrap:anywhere]"
+            >
+              {value.attribution.text}
+            </span>
           )}
           {inlineSuffix === undefined ? suffix : null}
         </span>

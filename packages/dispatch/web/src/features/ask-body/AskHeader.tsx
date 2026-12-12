@@ -315,6 +315,7 @@ function DrawnAskHeader({
   );
   return (
     <div
+      className="min-w-0"
       data-ask-header=""
       data-ask-urgency={urgency}
       data-ask-state={state}

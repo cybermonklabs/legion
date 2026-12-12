@@ -30,12 +30,13 @@ import { buttonClassName, POPUP_SURFACE_CLASS } from "./recipes";
 const PopoverFocusContext = createContext<OverlayFinalFocus>(() => true);
 const PopoverCloseContext = createContext<(outsideEvent?: PointerEvent) => void>(() => {});
 
-/** What a popup reads of its popover to count itself among the open panels (`PopoverPopup`):
- *  whether the popover stands open, and its trigger, the control a popup with no `anchor` of
- *  its own hangs off. */
+/** The open state, trigger and popup of this popover, and the target-owned Escape route from
+ *  a nested panel back to the enclosing popover that contains its target. */
 interface PopoverOwner {
   readonly open: boolean;
   readonly trigger: RefObject<HTMLButtonElement | null>;
+  readonly popup: RefObject<HTMLDivElement | null>;
+  readonly closeForEscape: (target: EventTarget | null) => void;
 }
 
 /** The popover around a popup or a trigger; null outside a `Popover`. */
@@ -60,7 +61,26 @@ export function Popover<Payload = unknown>({
   const outsideEventRef = useRef<PointerEvent | null>(null);
   const finalFocus = useOverlayFinalFocus(open, restoreFocusTo);
   const trigger = useRef<HTMLButtonElement | null>(null);
-  const owner = useMemo(() => ({ open, trigger }), [open]);
+  const popup = useRef<HTMLDivElement | null>(null);
+  const enclosing = useContext(PopoverOwnerContext);
+  const owner = useMemo<PopoverOwner>(
+    () => ({
+      open,
+      trigger,
+      popup,
+      closeForEscape: (target) => {
+        if (
+          target instanceof Node &&
+          (popup.current?.contains(target) || trigger.current?.contains(target))
+        ) {
+          actions.current?.close();
+        } else {
+          enclosing?.closeForEscape(target);
+        }
+      },
+    }),
+    [actions, enclosing, open]
+  );
   return (
     <PopoverOwnerContext.Provider value={owner}>
       <PopoverFocusContext.Provider value={finalFocus}>
@@ -85,6 +105,16 @@ export function Popover<Payload = unknown>({
                 ? { ...details, reason: "outside-press", event: outsideEvent }
                 : details;
               onOpenChange?.(next, reported);
+              // Base UI dismisses the leaf first, even after focus has moved back to its
+              // parent. A target-owned panel can decline that Escape; let the enclosing
+              // popover that contains its target close through Base UI's public action.
+              if (
+                reported.reason === "escape-key" &&
+                reported.isCanceled &&
+                reported.isPropagationAllowed
+              ) {
+                enclosing?.closeForEscape(reported.event.target);
+              }
               if (!reported.isCanceled && controlledOpen === undefined) setOpen(next);
             }}
           />
@@ -323,6 +353,7 @@ export function PopoverPopup({
           {...props}
           {...{ [PANEL_ATTRIBUTE]: "" }}
           ref={(element) => {
+            if (owner) owner.popup.current = element;
             attachPopup(element);
             if (element !== null) setPopupElement(element);
             if (typeof ref === "function") return ref(element);

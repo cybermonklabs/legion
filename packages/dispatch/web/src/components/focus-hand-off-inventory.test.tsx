@@ -148,10 +148,11 @@ test("ControlRow: Clear filters arms the bar's hand-off", () => {
   expectArms(screen.getByRole("button", { name: "Clear filters" }));
 });
 
-test("ControlRow: +N more arms the bar's hand-off", () => {
+test("ControlRow: +N more arms the bar's hand-off", async () => {
   restores.push(layOutLine({ width: 300 }, FOUR_CHIPS));
   draw(<FilterRow names={["Alpha", "Beta", "Gamma", "Delta"]} />);
   expectArms(screen.getByRole("button", { name: "2 more filters" }));
+  await afterFrameAndTasks();
 });
 
 test("ControlRow: a chip in the panel +N more opens arms the bar's hand-off", async () => {
@@ -882,6 +883,7 @@ async function openStatusFilter(user: UserEvent, open?: Promise<IssueSummary[]>)
 test("the List: a column filter's trigger in the table's head arms the List's hand-off", async () => {
   drawList([issue("CORE-1")]);
   expectArms(await screen.findByRole("button", { name: /^Filter Status/ }));
+  await afterFrameAndTasks();
 });
 
 test("the List: a pick in a column filter's list, portalled out of the List, arms the List's hand-off", async () => {

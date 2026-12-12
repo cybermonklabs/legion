@@ -109,7 +109,8 @@ export type DialogPopupProps = Omit<BaseDialog.Popup.Props, "className" | "final
   };
 };
 
-/** An irreversible action starts at Cancel; explicit initial-focus targets remain supported. */
+/** An irreversible action starts at Cancel; explicit initial-focus targets remain supported.
+ *  Guarded selection keys remain eligible inside the popup's panel marker. */
 export function DialogPopup({
   children,
   className,
@@ -156,6 +157,7 @@ export function DialogPopup({
       ? (designConfig().selectionKeys?.() ?? []).map(
           (binding): KeyBinding => ({
             ...binding,
+            inEditable: true,
             fallback: true,
             when: () => {
               const selection = window.getSelection();

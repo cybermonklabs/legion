@@ -4642,8 +4642,8 @@ function answerBoxOf(scope: CardScope): HTMLTextAreaElement {
   }) as HTMLTextAreaElement;
 }
 
-async function radioOf(scope: CardScope, name: string): Promise<HTMLInputElement> {
-  return (await scope.findByRole("radio", { name })) as HTMLInputElement;
+async function radioOf(scope: CardScope, name: string): Promise<HTMLElement> {
+  return scope.findByRole("radio", { name });
 }
 
 /** The card's Ask back: the question offers options and none is picked, so the split button's
@@ -4679,11 +4679,10 @@ async function pressOptionAgain(
   other: string
 ): Promise<void> {
   await user.keyboard("{Enter}");
-  const picked = control as HTMLInputElement;
   (await radioOf(scope, other)).click();
   await settleReads();
-  expect(picked.checked).toBe(true);
-  expect((await radioOf(scope, other)).checked).toBe(false);
+  expect(control).toBeChecked();
+  expect(await radioOf(scope, other)).not.toBeChecked();
 }
 
 const ASK_CARD_CONTROLS: readonly AskCardControl[] = [
@@ -4829,7 +4828,7 @@ function expectAskControlRefusedHoldingFocus(control: HTMLElement): void {
     expect(control.hasAttribute("disabled")).toBe(false);
     return;
   }
-  if (control instanceof HTMLInputElement) {
+  if (control instanceof HTMLInputElement || control.getAttribute("role") === "radio") {
     expect(document.activeElement).toBe(control);
     expect(control.closest("fieldset")?.getAttribute("aria-disabled")).toBe("true");
     expect(control.hasAttribute("disabled")).toBe(false);
@@ -5078,7 +5077,7 @@ test("inside NoTooltips an answer that lands with no answer body keeps the ask c
         answered.reject(new ApiError(409, { code: "KEY_COMMITTED", error: "made" }))
       );
       expect(answer.isConnected).toBe(true);
-      expect((await radioOf(scope, "Ship")).checked).toBe(true);
+      expect(await radioOf(scope, "Ship")).toBeChecked();
       if (surface === "inside") {
         // A press while the read is out sends no second answer, and Answer is still refused, the
         // box with it.
@@ -5291,7 +5290,7 @@ test("outside NoTooltips AskCard sends an answer pressed while the ask is read a
       // The question back lands and empties the box, and the read of the ask after it is held.
       const answerReread = await landHeld(reads.read, () => said.resolve({} as Comment));
       expect(answerBoxOf(scope).value).toBe("");
-      expect((await radioOf(scope, "Ship")).checked).toBe(true);
+      expect(await radioOf(scope, "Ship")).toBeChecked();
       const answer = scope.getByRole("button", { name: "Answer" });
       if (surface === "inside") {
         // A press while the read is out sends nothing; once the read is drawn, a press sends.

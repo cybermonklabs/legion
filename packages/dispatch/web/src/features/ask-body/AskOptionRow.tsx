@@ -1,4 +1,5 @@
 import { Checkbox, Radio } from "@legion/design";
+import { inputMethodKey } from "@legion/design/hooks/inputMethodKey";
 import {
   cardHoverBorder,
   selectedCardBg,
@@ -161,6 +162,24 @@ export function AskChoiceRow({
               source={source}
             />
           }
+          onKeyDown={(event) => {
+            if (
+              event.key !== "Enter" ||
+              event.altKey ||
+              event.ctrlKey ||
+              event.metaKey ||
+              event.shiftKey ||
+              inputMethodKey(event)
+            ) {
+              return;
+            }
+            // Foundation radios leave Enter inert. Ask options keep the form's implicit
+            // submit, including its refusal and duplicate-submit guard.
+            const form = event.currentTarget.closest("form");
+            if (form === null) return;
+            event.preventDefault();
+            form.requestSubmit();
+          }}
           value={option.label}
         />
       )}

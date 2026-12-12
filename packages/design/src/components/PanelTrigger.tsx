@@ -210,6 +210,18 @@ export function PanelTrigger({
           details.cancel();
           return;
         }
+        if (!next && details.reason === "escape-key") {
+          const target = details.event.target;
+          const panel = content.current?.parentElement;
+          if (
+            !(target instanceof Node) ||
+            (!panel?.contains(target) && !trigger.current?.contains(target))
+          ) {
+            details.cancel();
+            details.allowPropagation();
+            return;
+          }
+        }
         if (!next && details.reason === "trigger-press" && pressClosesToTrigger) close();
         else onOpenChange(next);
       }}
