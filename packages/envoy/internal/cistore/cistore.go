@@ -2383,8 +2383,7 @@ func (s *Store) ReclaimSettlement(key string, generation uint64, staleBefore int
 	_, reclaimed, err := s.casState(key, func(state *State) (bool, error) {
 		if state.Claim == nil ||
 			state.Claim.Generation != generation ||
-			(state.Generation == generation && state.Claim.ClaimedAt >= staleBefore) ||
-			(state.Claim.ownBasis() && state.Claim.Verify == (s.verify && !resettles(state.SettledHash, state.Claim.Hash)) && state.publishingMarked()) {
+			(state.Generation == generation && state.Claim.ClaimedAt >= staleBefore) {
 			return false, nil
 		}
 		state.Claim = nil
