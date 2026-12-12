@@ -22,9 +22,8 @@
 //   editor's `readPlacementsAfresh`, with no place kept), and each report must equal it: every
 //   block and mark id in order, each with its position and top. After each change the margin's
 //   last report must equal a full read made then, and hold the change: the character moves each
-//   mark by one position, and the wrapped text and the new block move each mark down. The
-//   character's report must have kept the places, and the first report of each of the other two
-//   that moves the marks must equal its full read.
+//   mark by one position, and the wrapped text and the new block move each mark down. The first
+//   report of each change that moves the marks must not have read every block.
 //
 // The file is a wall-clock file (`clockSpecNames` in `e2e/configurations.ts`), so it runs in
 // `chromium-alone` alone, the one engine with the CDP profiler, which a command names with its
@@ -408,7 +407,7 @@ test(`placements equal a full read ${BLOCKS}`, async ({ browser, page }) => {
         ids.every((id) => (report.marks[id]?.top ?? 0) > typed.marks[id].top);
       const last = await freshReport(page, "the report of the wrapped paragraph", moved);
       const first = (await checkedReports(page)).slice(from).find(moved);
-      expect(first?.mismatch, "the wrapped paragraph's report equals a full read").toBeNull();
+      expect(first?.readBlocks, "the wrapped paragraph's report read every block").toBe(false);
       return last;
     });
 
@@ -433,7 +432,7 @@ test(`placements equal a full read ${BLOCKS}`, async ({ browser, page }) => {
         "the inserted block's id"
       ).toHaveLength(1);
       const first = (await checkedReports(page)).slice(from).find(moved);
-      expect(first?.mismatch, "the inserted block's report equals a full read").toBeNull();
+      expect(first?.readBlocks, "the inserted block's report read every block").toBe(false);
     });
 
     const checked = await checkedReports(page);

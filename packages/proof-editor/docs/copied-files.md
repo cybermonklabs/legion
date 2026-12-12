@@ -196,7 +196,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 64. `src/directive-factories.ts`'s `valueUnquoted` stands between a `jscpd:ignore-start` mark, whose line says why, and a `jscpd:ignore-end` mark: micromark repeats `shortcut`'s code there, and the clone gate (`bun run check:clones` in `packages/dispatch`) reads a repeat of 50 tokens and 5 lines as a new copy unless it is marked.
 
 65. `src/lib.ts` installs the transaction observer of `./editor-placements` (`createPlacementReader`, legion's own) and the handle's new `readPlacements` answers what it read (`EditorPlacements`), in place of the handle's whole-document `markOffsets`; the handle's new `readPlacementsAfresh` answers the same placements measured by a new reader, every block read, and leaves the installed reader's snapshot as it is.
-    It reads geometry and mark ranges in changed top-level blocks, and shifts untouched placements below their changed heights.
+    It reads geometry and mark ranges in changed top-level blocks, and shifts untouched placements below their changed heights; where the frame shows a move those blocks do not explain, it reads every block.
     The margin reads each placement from the published snapshot and measures the editor's origin once per layout pass.
     An unchanged layout identity lets it keep its published snapshot when an edit changes absolute positions but leaves card order and offsets the same.
     It measures a block or a mark that a fold hides at the fold's outermost hidden block (`foldAnchor` from `./fold-anchor`, 71), reading each fold's box once, so the read lays out none of what the fold hides.

@@ -15,10 +15,7 @@ export type EditorPlacements = {
   /** Same identity while anchor membership, document order, and vertical offsets are unchanged.
    *  The maps still report current absolute positions, even after a position-only shift. */
   layout: object;
-  /** Whether this read measured every block: the first read, one after a width change or a size
-   *  change no transaction made, and one that cannot follow the transactions since the last read
-   *  (a step that can change the whole drawing, or more than `PENDING_LIMIT` of them). False
-   *  where it measured only the changed blocks, or nothing because nothing it reads changed. */
+  /** True where this read measured every top-level block. */
   readEveryBlock: boolean;
 };
 type Index = Map<string, readonly number[]>;
@@ -33,8 +30,12 @@ type Snapshot = {
   groups: Group[];
   positions: Float64Array;
   tops: Float64Array;
+  /** The bottom of the last block's box, against the editor's top. */
+  bottom: number;
   indexes: Record<Kind, Index>;
 };
+/** What one read measured: the groups, their indexes and columns, and the last block's bottom. */
+type Measured = Pick<Snapshot, "groups" | "indexes" | "positions" | "tops" | "bottom">;
 /** The most transactions a reader holds between two reads. While no read comes (a hidden
  *  editor, a background tab), each would keep its steps and documents; past this many the reader
  *  forgets its last read instead, and the next read measures every block. */
@@ -49,16 +50,19 @@ function blockElement(view: PlacementView, index: number, pos: number): Element 
   return element?.nodeType === 1 ? (element as Element) : null;
 }
 
+/** A block's group, and the bottom of its box against `origin`, which a read keeps for the last
+ *  block alone (`Snapshot.bottom`). */
 function groupAt(
   node: ProseMirrorNode,
   block: Element | null,
   origin: number,
   visit?: () => void
-): Group {
+): { group: Group; bottom: number } {
   const blocks: LocalPlacements = new Map();
   const marks: LocalPlacements = new Map();
-  const top = block === null ? 0 : block.getBoundingClientRect().top - origin;
-  if (block === null) return { blocks, marks, top };
+  if (block === null) return { group: { blocks, marks, top: 0 }, bottom: 0 };
+  const box = block.getBoundingClientRect();
+  const top = box.top - origin;
 
   const blockElements = new Map<string, Element>();
   const markElements = new Map<string, Element>();
@@ -106,7 +110,7 @@ function groupAt(
   };
   measure(node, 0);
   node.descendants((descendant, pos) => measure(descendant, pos + 1));
-  return { blocks, marks, top };
+  return { group: { blocks, marks, top }, bottom: box.bottom - origin };
 }
 
 function orderOf(group: Group) {
@@ -228,6 +232,107 @@ function project(snapshot: Snapshot, kind: Kind, root: HTMLElement, origin: numb
   return projection;
 }
 
+/** The bottom of the last block's box against `origin`. */
+function lastBottom(view: PlacementView, origin: number): number {
+  const { doc } = view.state;
+  const last = doc.lastChild;
+  const element = last && blockElement(view, doc.childCount - 1, doc.content.size - last.nodeSize);
+  return element ? element.getBoundingClientRect().bottom - origin : 0;
+}
+
+/** Every block's group: the first read, and each read that cannot tell which blocks moved. */
+function readEveryGroup(
+  view: PlacementView,
+  origin: number,
+  visit?: () => void,
+  visitIndex?: () => void
+): Measured {
+  const { doc } = view.state;
+  const positions = new Float64Array(doc.childCount);
+  const tops = new Float64Array(doc.childCount);
+  const groups: Group[] = [];
+  let bottom = 0;
+  doc.forEach((node, pos, index) => {
+    const read = groupAt(node, blockElement(view, index, pos), origin, visit);
+    groups.push(read.group);
+    positions[index] = pos;
+    tops[index] = read.group.top;
+    bottom = read.bottom;
+  });
+  return { groups, indexes: indexGroups(groups, visitIndex), positions, tops, bottom };
+}
+
+/**
+ * The groups of the blocks `change` names, measured, with the previous read's groups for the
+ * rest; undefined where the frame shows a move the change does not explain.
+ *
+ * The change explains the frame only where the blocks above it kept their extent, so the block
+ * now at `from` stands where the previous one did, and the blocks below it moved as one: the
+ * last block's bottom moved by the boundary's shift. A fold that another reader's change opened,
+ * or an image, a diagram or a font that resized a block in the same frame, moves blocks that
+ * this read does not measure, and only a read of every block places them. The last block's
+ * bottom stands for the root's height, which the editor's minimum height holds still on a short
+ * document.
+ */
+function readChangedGroups(
+  view: PlacementView,
+  previous: Snapshot,
+  { from, oldEnd, newEnd }: { from: number; oldEnd: number; newEnd: number },
+  origin: number,
+  visit?: () => void,
+  visitIndex?: () => void
+): { measured: Measured; layoutChanged: boolean } | undefined {
+  const { doc } = view.state;
+  const positions = new Float64Array(doc.childCount);
+  const tops = new Float64Array(doc.childCount);
+  positions.set(previous.positions.subarray(0, from));
+  tops.set(previous.tops.subarray(0, from));
+  const edited: Group[] = [];
+  let layoutChanged = oldEnd !== newEnd;
+  let bottom = 0;
+  let pos = doc.resolve(0).posAtIndex(from);
+  for (let index = from; index < newEnd; index++) {
+    const node = doc.child(index);
+    const read = groupAt(node, blockElement(view, index, pos), origin, visit);
+    edited.push(read.group);
+    positions[index] = pos;
+    tops[index] = read.group.top;
+    bottom = read.bottom;
+    pos += node.nodeSize;
+    if (!layoutChanged && !sameGroupLayout(previous.groups[index], read.group)) {
+      layoutChanged = true;
+    }
+  }
+  let shift = 0;
+  let topAtFrom = from < newEnd ? edited[0].top : undefined;
+  if (oldEnd < previous.groups.length) {
+    const boundary = blockElement(view, newEnd, pos);
+    if (boundary === null) return undefined;
+    const box = boundary.getBoundingClientRect();
+    shift = box.top - origin - previous.tops[oldEnd];
+    topAtFrom ??= box.top - origin;
+    bottom = newEnd === doc.childCount - 1 ? box.bottom - origin : lastBottom(view, origin);
+    if (bottom - previous.bottom !== shift) return undefined;
+  }
+  if (topAtFrom === undefined || from >= previous.groups.length) return undefined;
+  if (topAtFrom !== previous.tops[from]) return undefined;
+  if (shift !== 0) layoutChanged = true;
+  const moved = doc.content.size - previous.doc.content.size;
+  // Translate the untouched suffix as numeric columns, not by rebuilding placement records.
+  if (shift === 0) tops.set(previous.tops.subarray(oldEnd), newEnd);
+  if (moved === 0) positions.set(previous.positions.subarray(oldEnd), newEnd);
+  if (shift !== 0 || moved !== 0) {
+    for (let index = newEnd, oldIndex = oldEnd; index < doc.childCount; index++, oldIndex++) {
+      if (shift !== 0) tops[index] = previous.tops[oldIndex] + shift;
+      if (moved !== 0) positions[index] = previous.positions[oldIndex] + moved;
+    }
+  }
+  const groups = previous.groups.slice();
+  groups.splice(from, oldEnd - from, ...edited);
+  const indexes = updateIndexes(previous, groups, from, newEnd, visitIndex);
+  return { measured: { groups, indexes, positions, tops, bottom }, layoutChanged };
+}
+
 export function createPlacementReader(visit?: () => void, visitIndex?: () => void) {
   let published: EditorPlacements = {
     blocks: new Map(),
@@ -269,66 +374,19 @@ export function createPlacementReader(visit?: () => void, visitIndex?: () => voi
 
     const change =
       previous?.width === width ? changedSince(previous.doc, doc, transactions) : undefined;
-    const positions = new Float64Array(doc.childCount);
-    const tops = new Float64Array(doc.childCount);
-    let groups: Group[];
-    let indexes: Record<Kind, Index>;
-    let layoutChanged = true;
-    let readEveryBlock = false;
-    if (change && previous) {
-      const { from, oldEnd, newEnd } = change;
-      layoutChanged = oldEnd !== newEnd || previous.markOrigin !== markOrigin;
-      let pos = doc.resolve(0).posAtIndex(from);
-      const edited: Group[] = [];
-      positions.set(previous.positions.subarray(0, from));
-      tops.set(previous.tops.subarray(0, from));
-      for (let index = from; index < newEnd; index++) {
-        const node = doc.child(index);
-        const group = groupAt(node, blockElement(view, index, pos), origin, visit);
-        edited.push(group);
-        positions[index] = pos;
-        tops[index] = group.top;
-        pos += node.nodeSize;
-        if (!layoutChanged && !sameGroupLayout(previous.groups[index], group)) {
-          layoutChanged = true;
-        }
-      }
-      const boundary = oldEnd < previous.groups.length && blockElement(view, newEnd, pos);
-      const shift = boundary
-        ? boundary.getBoundingClientRect().top - origin - previous.tops[oldEnd]
-        : 0;
-      if (shift !== 0) layoutChanged = true;
-      const moved = doc.content.size - previous.doc.content.size;
-      // Translate the untouched suffix as numeric columns, not by rebuilding placement records.
-      if (shift === 0) tops.set(previous.tops.subarray(oldEnd), newEnd);
-      if (moved === 0) positions.set(previous.positions.subarray(oldEnd), newEnd);
-      if (shift !== 0 || moved !== 0) {
-        for (let index = newEnd, oldIndex = oldEnd; index < doc.childCount; index++, oldIndex++) {
-          if (shift !== 0) tops[index] = previous.tops[oldIndex] + shift;
-          if (moved !== 0) positions[index] = previous.positions[oldIndex] + moved;
-        }
-      }
-      groups = previous.groups.slice();
-      groups.splice(from, oldEnd - from, ...edited);
-      indexes = updateIndexes(previous, groups, from, newEnd, visitIndex);
-    } else {
-      // At first draw or a width/height change not caused by a transaction, every block can reflow.
-      readEveryBlock = true;
-      groups = [];
-      doc.forEach((node, pos, index) => {
-        const group = groupAt(node, blockElement(view, index, pos), origin, visit);
-        groups.push(group);
-        positions[index] = pos;
-        tops[index] = group.top;
-      });
-      indexes = indexGroups(groups, visitIndex);
-    }
-    previous = { doc, width, height, markOrigin, groups, indexes, positions, tops };
+    const ranged =
+      change && previous
+        ? readChangedGroups(view, previous, change, origin, visit, visitIndex)
+        : undefined;
+    const measured = ranged?.measured ?? readEveryGroup(view, origin, visit, visitIndex);
+    const layoutChanged =
+      ranged === undefined || ranged.layoutChanged || previous?.markOrigin !== markOrigin;
+    previous = { doc, width, height, markOrigin, ...measured };
     published = {
       blocks: project(previous, "blocks", view.dom, 0),
       marks: project(previous, "marks", markRoot, markOrigin),
       layout: layoutChanged ? {} : published.layout,
-      readEveryBlock,
+      readEveryBlock: ranged === undefined,
     };
     return published;
   }

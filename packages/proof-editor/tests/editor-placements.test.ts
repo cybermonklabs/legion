@@ -48,7 +48,7 @@ function fixture(window: Window, blocks: number) {
     });
   }
   function rect(top: number, height: number) {
-    return { top, height, width } as DOMRect;
+    return { top, height, bottom: top + height, width } as DOMRect;
   }
   markRoot.getBoundingClientRect = () => {
     reads++;
@@ -115,9 +115,12 @@ function fixture(window: Window, blocks: number) {
       state = state.apply(tr);
       reader.note(tr);
     },
-    insertBlock(index: number) {
+    insertBlock(index: number, remote = false) {
       const pos = state.doc.resolve(0).posAtIndex(index);
-      const tr = state.tr.insert(pos, paragraph(blocks));
+      const insert = state.tr.insert(pos, paragraph(blocks));
+      const tr = remote
+        ? state.tr.replaceWith(0, state.doc.content.size, insert.doc.content)
+        : insert;
       state = state.apply(tr);
       root.children.item(index)?.before(createBlock(`b${blocks}`));
       heights.splice(index, 0, 20);
@@ -131,6 +134,24 @@ function fixture(window: Window, blocks: number) {
     resize(index: number) {
       width = 120;
       heights[index] = 60;
+      layout();
+    },
+    /** Folds blocks `from` to `to`, `to` left out, as an outline fold hides them: each a box of
+     *  no height where its fold closes. */
+    fold(from: number, to: number) {
+      for (let index = from; index < to; index++) {
+        heights[index] = 0;
+        root.children.item(index)?.setAttribute(OUTLINE_HIDDEN_ATTR, "");
+      }
+      layout();
+    },
+    /** Opens every fold, each block it hid at its 20 px again, as a change inside a fold does. */
+    unfold() {
+      Array.from(root.children).forEach((block, index) => {
+        if (!block.hasAttribute(OUTLINE_HIDDEN_ATTR)) return;
+        block.removeAttribute(OUTLINE_HIDDEN_ATTR);
+        heights[index] = 20;
+      });
       layout();
     },
   };
@@ -162,17 +183,19 @@ test.each(["local edit", "remote replacement"] as const)(
   }
 );
 
-test("an untouched block and its comment move after an insert, line wrap, and resize above them", async () => {
+test("an untouched block and its comment move after an insert, line wrap, and resize above them, and only the first read and the resize's read every block", async () => {
   await withDomWindow((window) => {
     const document = fixture(window as unknown as Window, 3);
     let placements = document.read();
     expect(placements.marks.get("below")).toEqual({ pos: 15, top: 43 });
     expect(placements.blocks.get("b2")).toEqual({ pos: 14, top: 40 });
+    expect(placements.readEveryBlock).toBe(true);
     const initialLayout = placements.layout;
     document.insertBlock(1);
     placements = document.read();
     expect(placements.marks.get("below")).toEqual({ pos: 22, top: 63 });
     expect(placements.blocks.get("b2")).toEqual({ pos: 21, top: 60 });
+    expect(placements.readEveryBlock).toBe(false);
     expect(placements.layout).not.toBe(initialLayout);
     const insertedLayout = placements.layout;
     document.insertText(1);
@@ -180,15 +203,60 @@ test("an untouched block and its comment move after an insert, line wrap, and re
     placements = document.read();
     expect(placements.marks.get("below")).toEqual({ pos: 23, top: 83 });
     expect(placements.blocks.get("b2")).toEqual({ pos: 22, top: 80 });
+    expect(placements.readEveryBlock).toBe(false);
     expect(placements.layout).not.toBe(insertedLayout);
     const wrappedLayout = placements.layout;
     document.resize(1);
     placements = document.read();
     expect(placements.marks.get("below")).toEqual({ pos: 23, top: 103 });
     expect(placements.blocks.get("b2")).toEqual({ pos: 22, top: 100 });
+    expect(placements.readEveryBlock).toBe(true);
     expect(placements.layout).not.toBe(wrappedLayout);
+    expect(document.read().readEveryBlock).toBe(false);
   });
 });
+
+// A change's read measures the blocks it touched and moves the blocks below them by the
+// boundary's shift. Another reader's change in a fold opens that fold in the same transaction
+// (`outliner-folds.ts`), so the blocks it hid take their height in the same frame, above and below
+// the new block, and only a read of every block places them.
+test("a peer's block inserted in a folded section, which opens the fold, places every block as a fresh read does", async () => {
+  await withDomWindow((window) => {
+    const document = fixture(window as unknown as Window, 8);
+    document.fold(2, 5);
+    document.read();
+    document.insertBlock(3, true);
+    document.unfold();
+    const placements = document.read();
+    const fresh = document.readAfresh();
+    expect([...placements.blocks]).toEqual([...fresh.blocks]);
+    expect([...placements.marks]).toEqual([...fresh.marks]);
+    expect(placements.readEveryBlock).toBe(true);
+  });
+});
+
+// An image, a diagram or a font can resize a block that no transaction touched, in the frame of
+// an edit. Above the edit, the edited block no longer stands where it did; below it, the last
+// block's bottom moves by more than the boundary does.
+test.each([
+  ["above", 5, 1],
+  ["below", 1, 5],
+] as const)(
+  "a block that grows %s an edit in its frame places every block as a fresh read does",
+  async (_, edited, grown) => {
+    await withDomWindow((window) => {
+      const document = fixture(window as unknown as Window, 8);
+      document.read();
+      document.insertText(edited);
+      document.wrap(grown);
+      const placements = document.read();
+      const fresh = document.readAfresh();
+      expect([...placements.blocks]).toEqual([...fresh.blocks]);
+      expect([...placements.marks]).toEqual([...fresh.marks]);
+      expect(placements.readEveryBlock).toBe(true);
+    });
+  }
+);
 
 test("a reader holds 64 changes made with no read between, and past them its next read measures every block", async () => {
   await withDomWindow((window) => {
