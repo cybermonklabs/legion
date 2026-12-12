@@ -194,7 +194,7 @@ func (in *Intake) applyMessage(ctx context.Context, attempt *messageAttempt) (ou
 // came to.
 func (in *Intake) fillFirst(ctx context.Context, attempt *messageAttempt) (outcome, error) {
 	attempt.filled = true
-	if err := in.fillInPlace(ctx, attempt.msg, attempt.message.Project, attempt.msg.Subject); err != nil {
+	if err := in.fillInPlace(ctx, attempt.msg, attempt.message.Project, attempt.msg.Subject, 0); err != nil {
 		return outcomeDone, err
 	}
 	return outcomeAgain, nil

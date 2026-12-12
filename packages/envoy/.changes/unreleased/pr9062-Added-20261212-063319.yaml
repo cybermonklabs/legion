@@ -63,12 +63,15 @@ body: |-
   `legion intake: a snapshot part no whole read waits for is acknowledged`,
   `legion intake: decode a snapshot part; acknowledging it`,
   `legion intake: the cursor took the state messages the stream holds past it` (with the project,
-  the `subject`, `from`, `through`, `taken`, `skipped` and its `result`: `filled`, `gap` or
+  the `subject`, `from`, `through`, `taken`, `skipped`, `pastCap` and its `result`: `filled`, `gap` or
   `unavailable`), and
   `legion intake: a state message for a key that is no Dispatch project is dropped`, in place of
   the line of a project with no Legion setting. A Dispatch of an earlier release that meets a
   snapshot part logs `legion intake: decode a state message; acknowledging it` for it,
-  acknowledges it and keeps its cursor.
+  acknowledges it and keeps its cursor. A message past the cap logs `legion intake: a state message
+  past its project's waiting cap is acknowledged beside the runner, and the fill takes it from the
+  stream` in place of `legion intake: a state message is dropped while its project's runner has the
+  most messages waiting and a whole read is owed`, which named a loss the fill ends.
 time: 2026-12-12T06:33:19Z
 custom:
   Issue: pr9062

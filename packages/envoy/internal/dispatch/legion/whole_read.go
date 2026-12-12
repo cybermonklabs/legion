@@ -133,11 +133,14 @@ var (
 const wholeReadLine = "legion intake: whole read"
 
 // fillLine is the log line of each fill of a project's cursor from the state messages the
-// notification stream holds past it that took or skipped any message (Intake.fill), at INFO,
-// naming the project, the subject read, the first stream sequence read (from) and the last one
-// (through), how many of the project's state messages it took and how many messages it skipped
-// (another project's, a snapshot answer's part, one that does not decode, one of a store the cursor
-// drops or another store), and its result: filled, where it took every message the stream holds
+// notification stream holds past it that took or skipped any message, or that messages past
+// stateMaxWaiting called for (Intake.fill), at INFO, naming the project, the subject read, the
+// first stream sequence read (from) and the last one (through), how many of the project's state
+// messages it took and how many messages it skipped (another project's, a snapshot answer's part,
+// one that does not decode, one of a store the cursor drops or another store), how many of the
+// project's messages past stateMaxWaiting were acknowledged beside its runner since the last fill
+// they called for started (pastCap, 0 for a fill they did not call for: Intake.queueFill), and its
+// result: filled, where it took every message the stream holds
 // and so took the gap read out of what is owed; gap, where it stopped at a message past a gap the
 // stream does not hold, whose whole read is then made as before; or unavailable, where the cursor
 // moved under it or the stream could not be read.

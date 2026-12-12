@@ -164,7 +164,7 @@ const (
 	// waiting, and that joined the whole read it owes (judgeCrowded): the fill it queued takes its
 	// events from the stream in their order (Intake.fill), and the read holds them only where the
 	// stream does not.
-	crowdedLine = "legion intake: a state message is dropped while its project's runner has the most messages waiting and a whole read is owed"
+	crowdedLine = "legion intake: a state message past its project's waiting cap is acknowledged beside the runner, and the fill takes it from the stream"
 	// earlierBuildLine is a starting point not taken while a Dispatch process of an earlier build
 	// is in the fleet, and a message of such a project, which is dropped.
 	earlierBuildLine = "legion intake: a Dispatch process of an earlier build is in the fleet, so no starting point is taken"
@@ -568,7 +568,7 @@ func (in *Intake) startingPoint(ctx context.Context, project string, wake, addre
 			if current.streamSubject != nil {
 				subject = *current.streamSubject
 			}
-			return outcomeAgain, in.fillInPlace(ctx, nil, project, subject)
+			return outcomeAgain, in.fillInPlace(ctx, nil, project, subject, 0)
 		}
 		recorded, err := in.readWhole(ctx, read, &pending)
 		if err != nil {

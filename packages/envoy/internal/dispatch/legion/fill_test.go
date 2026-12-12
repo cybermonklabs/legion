@@ -234,7 +234,7 @@ func TestAGapTheStreamDoesNotHoldStopsTheFillAndIsReadWhole(t *testing.T) {
 	rig.publishGhostOnTheLane(13)
 	rig.publishMove(14)
 	awaitWaiting(t, rig, "INFRA", 3)
-	if result, err := rig.intake.fill(t.Context(), nil, "INFRA", infraLane); err != nil || result != fillGap {
+	if result, err := rig.intake.fill(t.Context(), nil, "INFRA", infraLane, 0); err != nil || result != fillGap {
 		t.Fatalf("the fill of INFRA's cursor came to %s, %v, want a gap the stream does not hold", result, err)
 	}
 	requireLastSeq(t, rig.database, "INFRA", 12)
@@ -282,7 +282,7 @@ func TestAFillSkipsAnotherProjectsMessagesAndSnapshotPartsOnTheLane(t *testing.T
 	rig.mustPublishSnapshot("INFRA", partZero(snapshotRequestSeen{project: "INFRA", id: uuid.NewString()}, rigRun))
 	want = append(want, rig.publishMoves(13, 14)...)
 	awaitWaiting(t, rig, "INFRA", 4)
-	if result, err := rig.intake.fill(t.Context(), nil, "INFRA", infraLane); err != nil || result != fillFilled {
+	if result, err := rig.intake.fill(t.Context(), nil, "INFRA", infraLane, 0); err != nil || result != fillFilled {
 		t.Fatalf("the fill of INFRA's cursor came to %s, %v, want it filled", result, err)
 	}
 	if got := storedRows(t, rig.database, "INFRA"); !slices.Equal(got, want) {
