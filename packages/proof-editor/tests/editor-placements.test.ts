@@ -14,7 +14,14 @@ const schema = new Schema({
   marks: { proofComment: { attrs: { id: {} } }, dispatchAsk: { attrs: { id: {} } } },
 });
 
-function fixture(window: Window, blocks: number) {
+/** Lays out `blocks` paragraphs of 20 px each from the root's top. `minHeight` holds the root at
+ *  least that tall, as the editor's 24rem minimum height does; `rounded` rounds every box value
+ *  as Chromium's single-precision read of a box scaled by 0.8 does. */
+function fixture(
+  window: Window,
+  blocks: number,
+  { minHeight = 0, rounded = false }: { minHeight?: number; rounded?: boolean } = {}
+) {
   const noted = schema.marks.proofComment.create({ id: "below" });
   const paragraph = (index: number) =>
     schema.node(
@@ -37,18 +44,26 @@ function fixture(window: Window, blocks: number) {
   let visits = 0;
   let indexVisits = 0;
   const heights = Array<number>(blocks).fill(20);
+  const margins = Array<number>(blocks).fill(0);
   const tops = new Map<string, { top: number; height: number }>();
   let totalHeight = 0;
   function layout() {
     totalHeight = 0;
     Array.from(root.children).forEach((block, index) => {
       const height = heights[index];
+      totalHeight += margins[index];
       tops.set(block.getAttribute("data-block-id") ?? "", { top: totalHeight, height });
       totalHeight += height;
     });
   }
+  const box = (value: number) => (rounded ? Math.fround(value * 0.8) / 0.8 : value);
   function rect(top: number, height: number) {
-    return { top, height, bottom: top + height, width } as DOMRect;
+    return {
+      top: box(top),
+      height: box(height),
+      bottom: box(top + height),
+      width: box(width),
+    } as DOMRect;
   }
   markRoot.getBoundingClientRect = () => {
     reads++;
@@ -56,7 +71,7 @@ function fixture(window: Window, blocks: number) {
   };
   root.getBoundingClientRect = () => {
     reads++;
-    return rect(0, totalHeight);
+    return rect(0, Math.max(totalHeight, minHeight));
   };
   function createBlock(id: string) {
     const block = window.document.createElement("p");
@@ -122,13 +137,33 @@ function fixture(window: Window, blocks: number) {
         ? state.tr.replaceWith(0, state.doc.content.size, insert.doc.content)
         : insert;
       state = state.apply(tr);
-      root.children.item(index)?.before(createBlock(`b${blocks}`));
+      const block = createBlock(`b${blocks}`);
+      const next = root.children.item(index);
+      if (next) next.before(block);
+      else root.append(block);
       heights.splice(index, 0, 20);
+      margins.splice(index, 0, 0);
+      layout();
+      reader.note(tr);
+    },
+    deleteBlock(index: number) {
+      const pos = state.doc.resolve(0).posAtIndex(index);
+      const tr = state.tr.delete(pos, pos + state.doc.child(index).nodeSize);
+      state = state.apply(tr);
+      root.children.item(index)?.remove();
+      heights.splice(index, 1);
+      margins.splice(index, 1);
       layout();
       reader.note(tr);
     },
     wrap(index: number) {
       heights[index] = 40;
+      layout();
+    },
+    /** Gives block `index` a top margin, as a heading has: its own box starts lower, and the box
+     *  of the block above stays. */
+    topMargin(index: number, margin: number) {
+      margins[index] = margin;
       layout();
     },
     resize(index: number) {
@@ -156,6 +191,7 @@ function fixture(window: Window, blocks: number) {
     },
   };
 }
+type Fixture = ReturnType<typeof fixture>;
 
 test.each(["local edit", "remote replacement"] as const)(
   "one character in 10,000 blocks measures only the changed block and boundary: %s",
@@ -236,8 +272,8 @@ test("a peer's block inserted in a folded section, which opens the fold, places 
 });
 
 // An image, a diagram or a font can resize a block that no transaction touched, in the frame of
-// an edit. Above the edit, the edited block no longer stands where it did; below it, the last
-// block's bottom moves by more than the boundary does.
+// an edit. Above the edit, the block above the edited one no longer stands where it did; below
+// it, the last block's bottom moves by more than the boundary does.
 test.each([
   ["above", 5, 1],
   ["below", 1, 5],
@@ -257,6 +293,74 @@ test.each([
     });
   }
 );
+
+// The untouched block above a change keeps its box and the blocks below it move as one, so a read
+// of the changed blocks alone places every block: past the last block, where no block stands
+// below, and for a block whose own box starts lower, as a paragraph turned into a heading does.
+test.each([
+  ["a peer's block appended at the end", (document: Fixture) => document.insertBlock(8, true)],
+  ["a delete of the last block", (document: Fixture) => document.deleteBlock(7)],
+  [
+    "an edited block whose own box starts lower while the block above keeps its box",
+    (document: Fixture) => {
+      document.insertText(3);
+      document.topMargin(3, 12);
+    },
+  ],
+] as const)(
+  "%s places every block as a fresh read does without reading every block",
+  async (_, change) => {
+    await withDomWindow((window) => {
+      const document = fixture(window as unknown as Window, 8);
+      document.read();
+      change(document);
+      const placements = document.read();
+      const fresh = document.readAfresh();
+      expect([...placements.blocks]).toEqual([...fresh.blocks]);
+      expect([...placements.marks]).toEqual([...fresh.marks]);
+      expect(placements.readEveryBlock).toBe(false);
+    });
+  }
+);
+
+// Box reads round: Chromium reads a box scaled by 0.8 in single precision (`rounded`), and the
+// first block's 3 px margin puts the boxes where that read rounds them, so the shift of the last
+// block's top and that of its bottom part by a fraction of a pixel.
+test("an edit that wraps a line, every box read rounded, moves the block below without reading every block, each top within half a pixel of a fresh read's", async () => {
+  await withDomWindow((window) => {
+    const document = fixture(window as unknown as Window, 8, { rounded: true });
+    document.topMargin(0, 3);
+    document.read();
+    document.insertText(6);
+    document.wrap(6);
+    const placements = document.read();
+    const fresh = document.readAfresh();
+    expect(placements.readEveryBlock).toBe(false);
+    for (const kind of ["blocks", "marks"] as const) {
+      const positions = ([id, { pos }]: [string, { pos: number }]) => [id, pos];
+      expect([...placements[kind]].map(positions)).toEqual([...fresh[kind]].map(positions));
+      for (const [id, { top }] of placements[kind]) {
+        expect(Math.abs(top - (fresh[kind].get(id)?.top ?? Number.NaN))).toBeLessThanOrEqual(0.5);
+      }
+    }
+  });
+});
+
+// On a document shorter than the editor's minimum height the root keeps its box when a fold
+// closes, and a fold's transaction changes no document, so the reader holds no change and only
+// the last block's bottom shows that the blocks below the fold moved.
+test("a fold closed in a document shorter than the editor's minimum height places every block as a fresh read does", async () => {
+  await withDomWindow((window) => {
+    const document = fixture(window as unknown as Window, 8, { minHeight: 384 });
+    document.read();
+    document.fold(2, 5);
+    const placements = document.read();
+    const fresh = document.readAfresh();
+    expect([...placements.blocks]).toEqual([...fresh.blocks]);
+    expect([...placements.marks]).toEqual([...fresh.marks]);
+    expect(placements.readEveryBlock).toBe(true);
+  });
+});
 
 test("a reader holds 64 changes made with no read between, and past them its next read measures every block", async () => {
   await withDomWindow((window) => {
