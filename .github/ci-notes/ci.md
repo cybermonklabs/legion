@@ -2560,8 +2560,8 @@ waits for a runner of its own on the run's critical path.
 `envoy-go-race-api-database-skips` still waits for its modelled legs to count their combined
 database skips, because the package's tests can fall in several selected legs.
 The native `envoy-go` unit legs count their own complete packages directly.
-`.github/scripts/ci-ok.test.sh` holds each caller to its combined verdict and permits only
-the modelled unit-presence and existing fail-open conditions inside a split workflow.
+`unit-held-merge-close` waits for the daemon-go legs to judge a stable proof over their evidence ([above](#the-stable-proof-names-and-what-each-one-covers)), not to restate their result.
+`.github/scripts/ci-ok.test.sh` holds each caller to its combined verdict and permits inside a split workflow only the modelled unit-presence and existing fail-open conditions, and a stable proof's job in one shape: it holds no unit, waits for one job of its file, and runs on `!cancelled() && needs.<producer>.outputs.<output> == 'planned'`, where that output is the producer's ci-unit-result plan state for the proof the job evaluates.
 It also hands ci-ok.sh
 each caller's result as GitHub would make it: a failed caller fails ci-ok and names it, a failed
 caller whose leg the platform killed reads as a runner shutdown, and a caller that succeeded
