@@ -769,9 +769,9 @@ func (w *touchWatch) check(t *testing.T, from int, want []touchExpect) {
 	}
 }
 
-// classifiedRoom is one row's room: a service holding its rooms resident, whose settlement waits an
-// hour, with the class recorder and the head's note hook set before the room loads, and once it
-// has loaded the room instance's stream and its touch watch.
+// classifiedRoom is one row's room: a service holding its rooms resident, whose settlement waits
+// the window its builder gave it, with the class recorder and the head's note hook set before
+// the room loads, and once it has loaded the room instance's stream and its touch watch.
 type classifiedRoom struct {
 	service    *Service
 	database   *store.Store

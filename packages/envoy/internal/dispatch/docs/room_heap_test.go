@@ -413,7 +413,7 @@ func measureEditedArm(t *testing.T, service *Service, serverURL, issueKey, docID
 	}
 
 	waitForLandedAppends(t, service, docID)
-	// Both edits are durable; trigger settlement without waiting for DefaultSettle.
+	// The held clock never fires the settle timer, so the test settles the room itself.
 	service.SettleNow(docID)
 	ctx := context.Background()
 	testwait.Until(t, fmt.Sprintf("document %s to settle with no pending settlement or shadow", docID), func() (string, bool) {

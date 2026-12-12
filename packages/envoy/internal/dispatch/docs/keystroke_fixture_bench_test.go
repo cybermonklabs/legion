@@ -13,6 +13,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	ygsync "github.com/reearth/ygo/sync"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -156,7 +157,7 @@ func openKeystrokeFixtureRoom(b *testing.B, database *store.Store, number int, m
 		b.Fatal(err)
 	}
 	deps := testServiceDeps(database)
-	deps.Settle = stagedAhead
+	deps.Settle, deps.ShutdownDrainDeadline = stagedAhead, clock.DeadlineAt(testwait.GiveUpAt(b))
 	service := New(deps)
 	testcleanup.Add(b, func() {
 		if err := docstest.Shutdown(b, context.Background(), service); err != nil {

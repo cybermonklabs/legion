@@ -182,9 +182,9 @@ func readStoredRefs(t *testing.T, database *store.Store, artifactID string) map[
 }
 
 // assertStoredExcerptsEqualCut checks that the document's stored mention rows are the targets of
-// its version's cut (refs.MentionExcerpts), each stamped (at requireStamp, where it is above 0),
-// with no source sequence and with the cut's block and text, and returns the rows it read, for a
-// caller that checks their stamps with no write in between.
+// its version's cut (refs.MentionExcerpts), each stamped (at requireStamp if above 0), with the
+// cut's block and text and source_seq its first late references.published event id (nil before
+// a drain), and returns the rows, for a caller that checks their stamps with no write in between.
 func assertStoredExcerptsEqualCut(t *testing.T, database *store.Store, service *Service, artifactID string, version int, requireStamp int) map[refs.Target]storedRefRow {
 	t.Helper()
 	ctx := context.Background()

@@ -1258,9 +1258,9 @@ func TestAWedgedCommitReportsRatherThanWedgingTheSuite(t *testing.T) {
 	if _, wedged := wedgedCommitTrial(); wedged {
 		t.Skip("the child process runs the case, not this test")
 	}
-	// Setup runs under the shared deadline. Once the wedged commit is under way, SetUpDone
-	// makes its give-up the next logical step. The child's timeout is only a hang guard;
-	// RunChild also bounds teardown after the test binary's own alarm has stopped.
+	// The child's timeout is only a hang guard: SetUpDone makes the give-up the next step; RunChild
+	// bounds teardown after the binary's alarm. The row, child included, took 0.55 s under -race
+	// in CI run 48927044399, envoy-go-race-docs leg 1 (job 150484211587): far under 5 minutes.
 	const wedgedCommitChildGuard = 5 * time.Minute
 	stdout, stderr, err := testwait.RunChild(t, os.Args[0], wedgedCommitChildGuard,
 		"^TestAWriteSurvivesItsIssueClosingAsItPublishes$/^20_paragraphs$/^trial_0$", wedgedCommitEnv+"=0")

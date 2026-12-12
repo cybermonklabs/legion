@@ -173,8 +173,8 @@ func TestASocketNamingADocumentByAnotherSpellingOfItsIdIsRefused(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "Shared.")
-	// The service runs on a fake clock that nothing moves, so Shutdown's drain budget never ends
-	// a run a loaded machine runs slowly.
+	// The service runs on a fake clock that nothing moves. Its shutdown drain ends at the test's
+	// give-up, on the wall clock (newSeamService).
 	service, server := newTestServiceInstanceOnClock(t, database, nil, clocktest.New(time.Now()))
 	service.srv.PeerWriteTimeout = socketGiveUp(t)
 	seedServiceText(t, service, artifactID, "Shared.")

@@ -459,8 +459,8 @@ const (
 	// unrecorded-mark sweeps, where a sweep cannot say whether a run met one, since it reads under
 	// the lock that holds the peer's updates off.
 	sweptKeystrokes = 100
-	// observedKeystrokes is how many of each peer's keystrokes the room applies while its update
-	// observer renders the room beside the other peer's updates.
+	// observedKeystrokes is how many of each peer's keystrokes the room applies while its commit
+	// note renders the room under the write lock beside the other peer's updates.
 	observedKeystrokes = 75
 )
 

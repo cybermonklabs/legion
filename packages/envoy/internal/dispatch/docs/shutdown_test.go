@@ -297,9 +297,9 @@ func (hold *settlementHold) let() {
 // duty.Work.WaitContext for its room workers, its budgeted and final settlement joins
 // (waitSettles), and its evictions (waitEvictions).
 const (
-	// settlementsJoin is Shutdown's join of the settlements under way, which it makes under its
-	// caller's context once it has stopped accepting work (stopAccepting): Work.WaitContext
-	// called from waitSettles, unlike the workers' and evictions' joins.
+	// settlementsJoin is Work.WaitContext called from waitSettles, where Shutdown parks in its
+	// budgeted settlement join and its final one (under its caller's context, after stopAccepting),
+	// so a goroutine matching it is in the final join only once the drain budget has ended.
 	settlementsJoin = "duty.(*Work).WaitContext < docs.(*Service).waitSettles < docs.(*Service).Shutdown < "
 	// workersJoin is Shutdown's join of its room workers under its caller's context.
 	// Its budgeted settlement join calls waitSettles, so it has a different chain.
