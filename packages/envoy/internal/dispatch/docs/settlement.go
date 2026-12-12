@@ -66,13 +66,14 @@ type settlement struct {
 	// has not heard of yet leaves that record open.
 	issueClosed bool
 	// first is the settlement's read of the room before its repairs, read at an exact commit
-	// position; read is that read's tree, and markdown, offsets and renderErr are what it renders
-	// as, which the version reuses when it is rendered from this same tree unchanged
+	// position; read is that read's tree, and markdown, offsets, sources and renderErr are what it
+	// renders as, which the version reuses when it is rendered from this same tree unchanged
 	// (commitVersion).
 	first     settlementRead
 	read      *pmdoc.Node
 	markdown  string
 	offsets   []pmdoc.BlockOffset
+	sources   TextSources
 	renderErr error
 	credit    settlementVersionCredit
 	// slots holds a suppression slot for each update this settlement writes into the room, in the

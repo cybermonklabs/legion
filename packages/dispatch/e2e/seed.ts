@@ -331,6 +331,8 @@ const kept: Readonly<Record<string, string>> = {
   dashboard_build_assets: keptBuildAssets,
   server_processes:
     "the registry of live server processes (migration 0135): a process registers once, at boot, and GET /api/v1/dashboard/builds reads the builds the live ones serve from it",
+  server_process_room_editors:
+    "where a live server process states that it reports its document editors, one key-only row beside its server_processes row, which the statement that admits it writes at boot (migration 20261204154738_document_room_editors; internal/dispatch/processes/processes.go): emptied while server_processes is kept, every live process would read as an earlier build that reports no editors, and every document view would answer editors null (internal/dispatch/docs/editor_presence.go)",
   server_process_excerpts_owed_by_document:
     "each live server process's registration that it reads the excerpts a document owes from reference_excerpt_owed (migration 20261205112557), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and each version that owes its document would also set every mention row null (internal/dispatch/processes)",
   server_process_keyword_spec_vectors:
@@ -370,6 +372,8 @@ const kept: Readonly<Record<string, string>> = {
   search_coverage_deltas: keptCoverageCounts,
   text_trees:
     "a cache keyed by the text's own SHA-256, which answers the same text with the same tree whoever wrote it (internal/dispatch/pmdoc/display_json.go)",
+  text_tree_sources:
+    "the source ranges of each stored display tree, keyed as text_trees is, by the text's own SHA-256, the display mode and the tree version (migration 20261204154902_text_tree_sources; internal/dispatch/texttrees/texttrees.go): kept with text_trees, so a text read whose tree is stored finds its sources and parses no markdown",
   comment_watermarks:
     "its deferred triggers on comments write a list's row again at the reset's commit, so a delete here would not hold; the comment list's validator hashes the issue's created_at for that reason (internal/dispatch/api/comment_queries.go)",
   question_document_revisions: keptQuestionRevisions,

@@ -1,4 +1,4 @@
-// This file is the skill-scenario rig's, not Dispatch's: one of the two forms of the layout glue
+// This file is the skill-scenario rig's, not Dispatch's: one of the three forms of the layout glue
 // through which dispatch-blocks.go renders the text an upload stores and refuses an edit's
 // precondition as Dispatch does, and says whether Dispatch holds a check block's own attributes to
 // a rule, the form for a commit whose docs package declares
@@ -6,8 +6,9 @@
 // adviseRemovedPreconditionBlock(tree *batchTree, ops []model.EditOp, err error) error and
 // refuseCICheckBlocks, the write's check of its check blocks. dispatch-blocks-glue.ts layoutGlue
 // selects this form from those declarations, and dispatch-blocks.ts buildDispatchBlocks adds it
-// to the docs package (`go build -overlay`); dispatch-blocks-docs-without-layout.go is the other
-// form. It holds the calls of Dispatch's own functions alone.
+// to the docs package (`go build -overlay`); dispatch-blocks-docs-with-rendered-layout.go, for the
+// renderTreeWithLayout that answers a renderedTree, and dispatch-blocks-docs-without-layout.go are
+// the other forms. It holds the calls of Dispatch's own functions alone.
 
 package docs
 

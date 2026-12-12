@@ -705,6 +705,18 @@ var (
 	NoRoute = v2Only("NO_ROUTE", http.StatusNotFound)
 	// PositionInvalid is a position parameter that is not one of the route's position field.
 	PositionInvalid = v2Only("POSITION_INVALID", http.StatusBadRequest)
+	// QuotePlaceNotFound is a quoted comment's anchor (POST /api/v2/issues/{key}/quoted-comments,
+	// /api/v2/artifacts/{id}/quoted-comments) whose quote stands at no place of the current text
+	// that it names: the text the reader quoted no longer stands there.
+	QuotePlaceNotFound = v2Only("QUOTE_PLACE_NOT_FOUND", http.StatusConflict)
+	// QuotePlaceAmbiguous is a quoted comment's anchor whose quote stands at more than one place
+	// it names, in the current text or in the version it was read from, or a block of that version
+	// whose whole text two blocks of the current text hold.
+	QuotePlaceAmbiguous = v2Only("QUOTE_PLACE_AMBIGUOUS", http.StatusConflict)
+	// QuoteNotInVersion is a quoted comment's anchor whose stored version does not hold its quote
+	// where it says: no match at its occurrence, none at its place, or a place naming an id that
+	// version proves for no block holding the quote.
+	QuoteNotInVersion = v2Only("QUOTE_NOT_IN_VERSION", http.StatusConflict)
 	// PreconditionRequired is a write that takes effect only over the state its caller read, and
 	// whose If-Match names no ETag of that state: PUT /api/v2/comments/{id}/body sent with none, or
 	// with `*` (the api package's ifMatchMissingRefusal).

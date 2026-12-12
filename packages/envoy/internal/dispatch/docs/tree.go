@@ -403,18 +403,30 @@ func renderTreeWithOffsets(tree *pmdoc.Node) (string, []pmdoc.BlockOffset, error
 	return markdown, offsets, nil
 }
 
-// renderTreeWithLayout is renderTreeWithOffsets recording the rendering's pmdoc.Layout as well,
+// renderTreeWithSources is renderTreeWithOffsets with the text's sources (TextSources) from the
+// same render (renderTextSources), for a write that stores the version's record of them with its
+// rendering. Its error is classified as renderTreeWithOffsets classifies it (renderTreeError).
+func renderTreeWithSources(tree *pmdoc.Node) (string, []pmdoc.BlockOffset, TextSources, error) {
+	markdown, offsets, sources, err := renderTextSources(tree)
+	if err != nil {
+		return "", nil, TextSources{}, renderTreeError(err)
+	}
+	return markdown, offsets, sources, nil
+}
+
+// renderTreeWithLayout is renderTreeWithSources recording the rendering's pmdoc.Layout as well,
 // from the same render: for a write that hands the operation it writes through the rendering it
 // made of the tree it wrote, which a warm operation offers the room's commit note, which may keep
-// it and splice later commits into the layout beside the markdown (writtenRendering,
-// roomRendering.note).
-func renderTreeWithLayout(tree *pmdoc.Node) (string, []pmdoc.BlockOffset, *pmdoc.Layout, error) {
-	markdown, offsets, layout, err := pmdoc.RenderWithLayout(tree)
-	countDocumentRender(markdown)
+// it, splice later commits into the layout beside the markdown and hand it to reads
+// (writtenRendering, roomRendering.note).
+func renderTreeWithLayout(tree *pmdoc.Node) (renderedTree, error) {
+	valid, err := pmdoc.ValidateDocument(tree, "Render")
 	if err != nil {
-		return "", nil, nil, renderTreeError(err)
+		countDocumentRender("")
+		return renderedTree{}, renderTreeError(err)
 	}
-	return markdown, offsets, layout, nil
+	rendered, err := renderValidSources(valid, true)
+	return rendered, renderTreeError(err)
 }
 
 // renderTreeError is what a render of a tree a write parsed answers for err: a tree the renderer
@@ -442,31 +454,28 @@ func documentMarkdownWithOffsets(tree *pmdoc.Node) (string, []pmdoc.BlockOffset,
 	return markdown, offsets, documentSchemaError(err)
 }
 
-// documentRenderingWithLayout is documentMarkdownWithOffsets that records the rendering's
-// pmdoc.Layout as well, from the same render, for a rendering the room may keep and splice a
-// changed block into later (roomRendering.note).
-func documentRenderingWithLayout(tree *pmdoc.Node) (string, []pmdoc.BlockOffset, *pmdoc.Layout, error) {
-	markdown, offsets, layout, err := pmdoc.RenderWithLayout(tree)
-	countDocumentRender(markdown)
-	return markdown, offsets, layout, documentSchemaError(err)
+// documentMarkdownWithSources is documentMarkdownWithOffsets with the text's sources
+// (TextSources) from the same render (renderTextSources). Its error is classified as
+// documentMarkdownWithOffsets classifies it (documentSchemaError).
+func documentMarkdownWithSources(tree *pmdoc.Node) (string, []pmdoc.BlockOffset, TextSources, error) {
+	markdown, offsets, sources, err := renderTextSources(tree)
+	return markdown, offsets, sources, documentSchemaError(err)
 }
 
-// layoutRenderingOf is tree's markdown, block offsets and layout from the same whole render.
+// layoutRenderingOf is tree's markdown, block offsets, layout and sources from one whole render,
+// for a rendering the room may keep and splice a changed block into later (roomRendering.note).
 // A tree that does not render has no rendering and returns the document's rendering error.
 func layoutRenderingOf(tree *pmdoc.Node) (*layoutRendering, error) {
-	markdown, offsets, layout, err := documentRenderingWithLayout(tree)
+	valid, err := pmdoc.ValidateDocument(tree, "Render")
+	if err != nil {
+		countDocumentRender("")
+		return nil, documentSchemaError(err)
+	}
+	rendered, err := renderValidTextSources(valid, true)
 	if err != nil {
 		return nil, err
 	}
-	return layoutRenderingWith(markdown, offsets, layout), nil
-}
-
-// documentRenderingValidWithLayout is documentRenderingWithLayout of a tree readForkTree already
-// validated, which the render then does not validate again (pmdoc.ValidDocument.RenderWithLayout).
-func documentRenderingValidWithLayout(tree pmdoc.ValidDocument) (string, []pmdoc.BlockOffset, *pmdoc.Layout, error) {
-	markdown, offsets, layout, err := tree.RenderWithLayout()
-	countDocumentRender(markdown)
-	return markdown, offsets, layout, documentSchemaError(err)
+	return layoutRenderingWith(rendered.markdown, rendered.offsets, rendered.layout, rendered.sources), nil
 }
 
 // documentMarkdownValid is documentMarkdown of a tree readForkTree already validated, which the
@@ -507,10 +516,10 @@ func readFragmentForRendering(fragment *crdt.YXmlFragment) (*pmdoc.Node, error) 
 }
 
 // renderFragmentMarkdown is what fragment renders now, read without pmdoc.Read's copy and with
-// neither its layout nor its tree, for the measures that compare one rendering with another and
-// keep neither's blocks - a live write's shadow (roomShadow.renderLocked) and the fold of a
-// document's stored updates (renderStoredFold) - which pmdoc.RenderWithLayout would hand a
-// pmdoc.Layout each has nothing to do with.
+// neither its layout, its source ranges nor its tree, for the measures that compare one rendering
+// with another and keep neither's blocks - a live write's shadow (roomShadow.renderLocked) and
+// the fold of a document's stored updates (renderStoredFold) - which pmdoc.RenderWithLayout would
+// hand a pmdoc.Layout each has nothing to do with.
 func renderFragmentMarkdown(fragment *crdt.YXmlFragment) (string, error) {
 	tree, err := readFragmentForRendering(fragment)
 	if err != nil {

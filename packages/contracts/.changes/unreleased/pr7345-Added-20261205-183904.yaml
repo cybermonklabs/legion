@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  The live-frame contract adds `DocumentLiveView`, `LiveDocumentStart`, `LiveDocumentFrame` and
+  `LIVE_DOCUMENT_REFUSAL_CODES`, with JSON fixtures for the subscription, start, update and refusal.
+  `DOCUMENT_FOLLOW_SOCKET_SUFFIX` and `DOCUMENT_FOLLOW_SOCKET_SCOPE` describe the read-only follower
+  route and forbid writes through a socket opened to follow. `ANCHOR_MARK_TYPES` and
+  `CurrentTextTree` describe the live block ids and comment, suggestion and ask marks served on
+  current document text; `DISPATCH_MARKS_HEADER` (`Dispatch-Marks`) is the request header, sent as
+  `Dispatch-Marks: 1` beside `Dispatch-Trees: 1`, under which alone that tree carries the marks.
+  The OpenAPI documents publish that tree, that header and the document-notice test hooks; the v2
+  document also declares the two quoted-comment routes, their token or version forms and
+  `QUOTE_PLACE_NOT_FOUND`, `QUOTE_PLACE_AMBIGUOUS` and `QUOTE_NOT_IN_VERSION` refusals.
+time: 2026-12-05T18:39:04Z
+custom:
+  Issue: pr7345

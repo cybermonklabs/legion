@@ -35,7 +35,7 @@ type reanchorStats struct {
 func textblockAt(doc *Node, position int) *Node {
 	var found *Node
 	walk(doc, func(node *Node, _ []int, pos, end int) bool {
-		if isTextblock(node.Type) && pos < position && position < end {
+		if IsTextblock(node.Type) && pos < position && position < end {
 			found = node
 			return false
 		}

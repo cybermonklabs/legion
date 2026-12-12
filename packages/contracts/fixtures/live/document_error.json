@@ -1,0 +1,6 @@
+{
+  "type": "error",
+  "sub": "doc-1",
+  "code": "ARTIFACT_NOT_FOUND",
+  "message": "artifact not found"
+}

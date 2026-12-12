@@ -433,7 +433,7 @@ func (r *renderer) spellBySegment(s *runSegments, from int, context inlineContex
 	floor := crossingEscapes(s.nodes)
 	rows := s.rows
 	if floor == delimitersAsRuled && !s.broken {
-		r.b.Truncate(from)
+		r.truncateInline(from)
 		r.segments = s
 		r.writeInlineRun(s.nodes, s.prefix, context, runSpelling{})
 		r.segments = nil
@@ -472,7 +472,7 @@ func (r *renderer) spellBySegment(s *runSegments, from int, context inlineContex
 			spellings[segment] = rows[best].spelling
 		}
 	}
-	r.b.Truncate(from)
+	r.truncateInline(from)
 	r.segments = s
 	s.spellings = spellings
 	r.writeInlineRun(s.nodes, s.prefix, context, spellings[0])

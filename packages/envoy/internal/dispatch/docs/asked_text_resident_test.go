@@ -113,10 +113,23 @@ func askedTextFile(row string, call askedTextCall) string {
 	return filepath.Join(askedTextDir, row+"-"+call.name+".json")
 }
 
-// askedTextJSON is answer as its file holds it: the whole AskedText, indented, ended by a newline.
+// askedTextJSON is answer as its file holds it: the AskedText fields the base answers, indented,
+// ended by a newline. The head's AskedText also has Sources, which a read serves only when it asks
+// (WithTextSources), and none of these reads asks, so the answer must hold none: it is checked by
+// reflection, which names no field the base lacks, and left out of the JSON as the base left it.
 func askedTextJSON(t *testing.T, answer AskedText) []byte {
 	t.Helper()
-	encoded, err := json.MarshalIndent(answer, "", "\t")
+	if sources := reflect.ValueOf(answer).FieldByName("Sources"); sources.IsValid() && !sources.IsZero() {
+		t.Errorf("the answer serves sources %+v, want none: the read asked for none", sources.Interface())
+	}
+	base := struct {
+		Markdown string
+		Kept     string
+		Token    string
+		Blocks   []model.ArtifactBlock
+		Asks     []model.TextAsk
+	}{answer.Markdown, answer.Kept, answer.Token, answer.Blocks, answer.Asks}
+	encoded, err := json.MarshalIndent(base, "", "\t")
 	if err != nil {
 		t.Fatalf("encode the answer: %v", err)
 	}

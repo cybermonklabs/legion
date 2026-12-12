@@ -212,7 +212,7 @@ func derivedByID(tree *Node) map[string]*Node {
 
 // blockDerivedDifferences pairs blocks with derived attributes left aside.
 func blockDerivedDifferences(node, back *Node, visit func(node, read *Node, name string)) {
-	if node.Type != back.Type || isTextblock(node.Type) {
+	if node.Type != back.Type || IsTextblock(node.Type) {
 		return
 	}
 	if name := derivedAttribute(node.Type); name != "" && derivedValue(node, name) != derivedValue(back, name) {
