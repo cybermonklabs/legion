@@ -93,6 +93,10 @@ type AgentPublisher interface {
 	PublishReportingDuplicateWithin(context.Context, contracts.Envelope) (bool, error)
 }
 
+// WriteDestinationResolver reads destinations for stored events without publishing them.
+// It can return partial destinations with an error.
+type WriteDestinationResolver func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error)
+
 // Deps are the API's application dependencies.
 type Deps struct {
 	Store    *store.Store
@@ -143,9 +147,10 @@ type Deps struct {
 	// Rewrite's and Define's own model (test_model.go; cmd/dispatch: DISPATCH_TEST_MODELS), each
 	// with its share of its deployment's pacer. Only a server with TestHooksEnabled reads the
 	// header; nil names none.
-	TestModels map[string]reviewer.Model
-	Envoy      *envoy.Client
-	Events     *events.Broker
+	TestModels               map[string]reviewer.Model
+	Envoy                    *envoy.Client
+	Events                   *events.Broker
+	ResolveWriteDestinations WriteDestinationResolver
 	// GitHub calls the GitHub App API for architecture-source access checks and the web app's
 	// GitHub reads; nil is the "no app credentials yet" state and answers ErrNoAppKey.
 	GitHub *githubapp.Client
@@ -475,8 +480,9 @@ type DepsInput struct {
 	// RewriteDefine is Rewrite and Define; nil is none. See Deps.RewriteDefine.
 	RewriteDefine *RewriteDefine
 	// TestModels are the models the Dispatch-Test-Model header may name; see Deps.TestModels.
-	TestModels map[string]reviewer.Model
-	Events     *events.Broker
+	TestModels               map[string]reviewer.Model
+	Events                   *events.Broker
+	ResolveWriteDestinations WriteDestinationResolver
 	// Renames is the rename pairs the boot read; see Deps.Renames. The zero value holds none.
 	// NewDeps builds Deps.Attributor of them.
 	Renames refs.Renames
@@ -635,55 +641,56 @@ func NewDeps(input DepsInput) (Deps, error) {
 		identityCache = identity.NewCache(input.Clock)
 	}
 	deps := Deps{
-		Store:                  input.Store,
-		Identity:               input.Identity,
-		IdentityCache:          identityCache,
-		AgentTokens:            input.AgentTokens,
-		NewIssueLabel:          newIssue.Label,
-		NewIssueSession:        newIssue.Session,
-		SpecForm:               *specForm,
-		Origins:                origins,
-		WhoamiOrigins:          input.WhoamiOrigins,
-		Docs:                   input.Docs,
-		Embedder:               input.Embedder,
-		Answerer:               input.Answerer,
-		RewriteDefine:          input.RewriteDefine,
-		TestModels:             input.TestModels,
-		Envoy:                  envoyClient,
-		Events:                 input.Events,
-		GitHub:                 github,
-		Architecture:           architecture.NewImporter(input.Store, github, input.Events),
-		Renames:                input.Renames,
-		Attributor:             delivery.NewAttributor(input.Renames).WithMergeWindow(input.MergeWindowRepos),
-		MergeWindowRepos:       input.MergeWindowRepos,
-		MergeWindowQueueCaps:   input.MergeWindowQueueCaps,
-		ConflictWorker:         input.ConflictWorker,
-		OIDC:                   input.OIDC,
-		BrokerTokens:           input.BrokerTokens,
-		AgentStream:            input.AgentStream,
-		AgentPublisher:         input.AgentPublisher,
-		AgentSecrets:           agentSecretsClient,
-		LegionStatusScope:      input.LegionStatusScope,
-		IssueCreateScope:       input.IssueCreateScope,
-		SearchHedgeAfter:       input.SearchHedgeAfter,
-		SearchItemsWorkerRuns:  input.SearchItemsWorkerRuns,
-		Files:                  input.Files,
-		TestHooksEnabled:       input.TestHooksEnabled,
-		CredentialCheck:        check,
-		RouteRosterTTL:         input.RouteRosterTTL,
-		ListenerTakeoverWindow: input.ListenerTakeoverWindow,
-		HorizonStallAfter:      input.HorizonStallAfter,
-		HorizonWarnEvery:       input.HorizonWarnEvery,
-		ListenerRosterUncached: input.ListenerRosterUncached,
-		OutboxPublishes:        input.OutboxPublishes,
-		Metrics:                input.Metrics,
-		AnswersLatency:         input.AnswersLatency,
-		DashboardEntry:         input.DashboardEntry,
-		BuildCommit:            input.BuildCommit,
-		QuestionMapETagKeys:    input.QuestionMapETagKeys,
-		DashboardAssets:        input.DashboardAssets,
-		Clock:                  input.Clock,
-		ParentStatusRule:       input.ParentStatusRule,
+		Store:                    input.Store,
+		Identity:                 input.Identity,
+		IdentityCache:            identityCache,
+		AgentTokens:              input.AgentTokens,
+		NewIssueLabel:            newIssue.Label,
+		NewIssueSession:          newIssue.Session,
+		SpecForm:                 *specForm,
+		Origins:                  origins,
+		WhoamiOrigins:            input.WhoamiOrigins,
+		Docs:                     input.Docs,
+		Embedder:                 input.Embedder,
+		Answerer:                 input.Answerer,
+		RewriteDefine:            input.RewriteDefine,
+		TestModels:               input.TestModels,
+		Envoy:                    envoyClient,
+		Events:                   input.Events,
+		ResolveWriteDestinations: input.ResolveWriteDestinations,
+		GitHub:                   github,
+		Architecture:             architecture.NewImporter(input.Store, github, input.Events),
+		Renames:                  input.Renames,
+		Attributor:               delivery.NewAttributor(input.Renames).WithMergeWindow(input.MergeWindowRepos),
+		MergeWindowRepos:         input.MergeWindowRepos,
+		MergeWindowQueueCaps:     input.MergeWindowQueueCaps,
+		ConflictWorker:           input.ConflictWorker,
+		OIDC:                     input.OIDC,
+		BrokerTokens:             input.BrokerTokens,
+		AgentStream:              input.AgentStream,
+		AgentPublisher:           input.AgentPublisher,
+		AgentSecrets:             agentSecretsClient,
+		LegionStatusScope:        input.LegionStatusScope,
+		IssueCreateScope:         input.IssueCreateScope,
+		SearchHedgeAfter:         input.SearchHedgeAfter,
+		SearchItemsWorkerRuns:    input.SearchItemsWorkerRuns,
+		Files:                    input.Files,
+		TestHooksEnabled:         input.TestHooksEnabled,
+		CredentialCheck:          check,
+		RouteRosterTTL:           input.RouteRosterTTL,
+		ListenerTakeoverWindow:   input.ListenerTakeoverWindow,
+		HorizonStallAfter:        input.HorizonStallAfter,
+		HorizonWarnEvery:         input.HorizonWarnEvery,
+		ListenerRosterUncached:   input.ListenerRosterUncached,
+		OutboxPublishes:          input.OutboxPublishes,
+		Metrics:                  input.Metrics,
+		AnswersLatency:           input.AnswersLatency,
+		DashboardEntry:           input.DashboardEntry,
+		BuildCommit:              input.BuildCommit,
+		QuestionMapETagKeys:      input.QuestionMapETagKeys,
+		DashboardAssets:          input.DashboardAssets,
+		Clock:                    input.Clock,
+		ParentStatusRule:         input.ParentStatusRule,
 	}
 	return deps, nil
 }
@@ -1216,6 +1223,9 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 		decoder = mustV2Decoder(route)
 	}
 	handler := route.Handler
+	if reportsWriteRecipients(route) {
+		handler = s.nameWriteRecipients(handler)
+	}
 	if decoder != nil {
 		// Just around the handler, inside the keyed layer that spools an upload's body as it
 		// spools every upload's: the handler reads the upload's declared fields and its file
@@ -2844,6 +2854,10 @@ func readJSONBodyAllowingNUL(r *http.Request, value any, limit int64, tooLarge *
 
 // WriteJSON writes body as the JSON response with the given status.
 func WriteJSON(w http.ResponseWriter, status int, body any) {
+	if writer, ok := w.(interface{ writeJSON(int, any) }); ok {
+		writer.writeJSON(status, body)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	if err := json.NewEncoder(w).Encode(body); err != nil {
@@ -2972,11 +2986,12 @@ func (s *server) appendCausingEvent(ctx context.Context, tx pgx.Tx, event model.
 // context, which by here has committed and holds no connection of the pool, or a background
 // writer's. A caller that publishes while its transaction is still open stores nothing, and loses
 // no tree by it: such an event carries a text its own write already stored.
-func (s *server) publish(ctx context.Context, events ...model.Event) {
-	for _, event := range events {
+func (s *server) publish(ctx context.Context, committed ...model.Event) {
+	for _, event := range committed {
 		s.deps.Events.Publish(event)
 	}
-	s.storeEventDisplayTrees(ctx, events)
+	events.ObserveCommitted(ctx, committed...)
+	s.storeEventDisplayTrees(ctx, committed)
 }
 
 // clock is the clock the server's timers run on and the deploy routes and every route that judges
