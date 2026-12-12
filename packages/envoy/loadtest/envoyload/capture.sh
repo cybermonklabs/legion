@@ -419,22 +419,35 @@ connz_pages() {
 	done
 }
 
-# kick <dir> <instance>: closes the listener generation's session-consumer connection (the one
-# named envoy-session-consumers under its user) on the server that holds it, through that server's
-# $SYS.REQ.SERVER.<id>.KICK, so each pull on it ends with the connection; each server's /connz
-# with auth=true just before and the server's answer are kept.
+# kick <dir> <instance>: closes the listener generation's session-consumer connection on the server
+# that holds it, through that server's $SYS.REQ.SERVER.<id>.KICK, so each pull on it ends with the
+# connection; every /connz page of each server (auth=true, by offset and limit) just before, and the
+# server's answer, are kept. The connection is the one under the generation's user whose client
+# name's first word is envoy-session-consumers: a listener names a connection `<client>`, then
+# ` legion@<commit>` where its binary carries its build, then ` privacy-required` where its client
+# asks it (internal/bus/nats.go, connectionName), so the head's Job build presents
+# `envoy-session-consumers legion@<commit>`. A lookup that finds none on any server fails the step.
 kick() {
-	local dir=$1 inst=$2 n cid id
+	local dir=$1 inst=$2 n cid id offset total page limit=256
 	for n in 0 1 2; do
-		cap "$dir/kick-connz-server-$n.json" curl -sS -m 30 "http://127.0.0.1:${MON[n]}/connz?auth=true&limit=1024"
-		cid=$(jq -r --arg u "envoy-listener-$inst" '[.connections[]? | select(.name == "envoy-session-consumers" and .authorized_user == $u) | .cid][0] // empty' \
-			"$OUT/$dir/kick-connz-server-$n.json" 2>/dev/null)
-		[ -n "$cid" ] || continue
-		id=$(jq -r '.server_id // empty' "$OUT/$dir/kick-connz-server-$n.json")
-		raw "$dir/kick-server-$n-cid-$cid.wire" "$n" capture-sys-kick "\$SYS.REQ.SERVER.$id.KICK" "{\"cid\":$cid}"
-		return
+		offset=0
+		while :; do
+			page=$dir/kick-connz-server-$n-offset-$offset.json
+			cap "$page" curl -sS -m 30 "http://127.0.0.1:${MON[n]}/connz?auth=true&offset=$offset&limit=$limit" || break
+			cid=$(jq -r --arg u "envoy-listener-$inst" \
+				'[.connections[]? | select(.authorized_user == $u and ((.name // "") | split(" ") | .[0]) == "envoy-session-consumers") | .cid][0] // empty' \
+				"$OUT/$page" 2>/dev/null)
+			if [ -n "$cid" ]; then
+				id=$(jq -r '.server_id // empty' "$OUT/$page")
+				raw "$dir/kick-server-$n-cid-$cid.wire" "$n" capture-sys-kick "\$SYS.REQ.SERVER.$id.KICK" "{\"cid\":$cid}"
+				return
+			fi
+			total=$(jq -r '.total // 0' "$OUT/$page" 2>/dev/null || echo 0)
+			offset=$((offset + limit))
+			[ "$offset" -lt "$total" ] || break
+		done
 	done
-	err "kick: no server holds an envoy-session-consumers connection of envoy-listener-$inst"
+	err "kick: no server's /connz pages hold a connection of envoy-listener-$inst whose client name begins envoy-session-consumers: $dir/kick-connz-server-*"
 	return 1
 }
 
