@@ -184,6 +184,39 @@ bun_script_test(
     script = "check:programs",
 )
 
+# The guidance group finds citations in every tracked file; the scripts group reads workflows,
+# guides and both packages. Keep the whole tree and its index, as the native census does, with
+# the install in this test's private copy.
+bun_script_test(
+    name = "census_structure",
+    bun_args = [
+        "--group",
+        "guidance",
+        "--group",
+        "scripts",
+    ],
+    data = ["//:tree"],
+    git_index = True,
+    script = "census:structure",
+)
+
+# The scan uses the copied sources and install; the ratchet reads the exact base supplied by CI.
+# The wrapper borrows the checkout's git objects without writing its index or history.
+bun_script_test(
+    name = "check_clones",
+    command = [
+        "bash",
+        "scripts/check-clones-ci.sh",
+    ],
+    data = _LANE_DATA,
+    env_inherit = ["LEGION_BASE_SHA"],
+    git_index = True,
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
 # What the web app's build reads: what every target reads, and every test file of web/. Tailwind
 # scans the build's root (web/, web/vite.config.ts), test files among its files, for the classes
 # and the `--color-*` tokens it writes: a `@theme` token of web/src/styles.css that a test file

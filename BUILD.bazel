@@ -564,6 +564,8 @@ step_test(
         "build",
         "--file",
         ".github/pgvector-textsearch/pgvector-textsearch.Dockerfile",
+        "--platform",
+        "linux/amd64",
         "--provenance=false",
         ".github/pgvector-textsearch",
     ],
@@ -572,6 +574,29 @@ step_test(
         "no-sandbox",
         "requires-network",
         "x86_64",
+    ],
+)
+
+# The same recipe on the arm64 runner; an untagged test belongs to that class.
+# keep
+step_test(
+    name = "pgvector_textsearch_image_arm64",
+    timeout = "long",
+    command = [
+        "docker",
+        "buildx",
+        "build",
+        "--file",
+        ".github/pgvector-textsearch/pgvector-textsearch.Dockerfile",
+        "--platform",
+        "linux/arm64",
+        "--provenance=false",
+        ".github/pgvector-textsearch",
+    ],
+    data = [".github/pgvector-textsearch/pgvector-textsearch.Dockerfile"],
+    tags = [
+        "no-sandbox",
+        "requires-network",
     ],
 )
 

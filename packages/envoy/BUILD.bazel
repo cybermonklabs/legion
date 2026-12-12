@@ -982,6 +982,28 @@ step_test(
     ],
 )
 
+# The notices check builds its own image: a test in data hashes the recipe but does not run it.
+# Its private tag prevents a concurrent image test from replacing the image being checked.
+# keep
+step_test(
+    name = "smoke_image_notices",
+    timeout = "eternal",
+    command = [
+        "bash",
+        "packages/envoy/smoke-image-notices.sh",
+    ],
+    data = [
+        "smoke-image-notices.sh",
+        ":smoke_image",
+    ],
+    env_inherit = ["HOME"],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+        "x86_64",
+    ],
+)
+
 # Job envoy-go (unit envoy-go/skips, .github/workflows/ci-job-envoy-go.yaml): the modellive vet of
 # agentloop's live proof (no model call) and the moto vet of agent-secrets' moto run in cmd/cipher
 # (no moto), each a go vet with its analyzers in the checkout: no compile-only build stands in for
@@ -1186,6 +1208,7 @@ go_srcs(
         "//packages/claude-envoy:__pkg__",
         "//packages/daemon/internal/daemon:__pkg__",
         "//packages/envoy-client:__pkg__",
+        "//packages/envoy/scripts:__pkg__",
         "//packages/pi-envoy:__pkg__",
     ],
     deps = [
