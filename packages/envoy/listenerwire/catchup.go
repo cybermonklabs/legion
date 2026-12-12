@@ -170,7 +170,7 @@ func CatchupReplaySubject(identity string) (string, error) {
 // of each context, however many times its intake runs.
 func CatchupDeadLetterDedupeKey(sid, ctx, digest string) (string, error) {
 	switch {
-	case !native.ValidSessionID(sid):
+	case !native.ValidNativeSessionID(sid):
 		return "", fmt.Errorf("listenerwire: %q is not a session id of the native path", sid)
 	case !native.ValidContextID(ctx):
 		return "", fmt.Errorf("listenerwire: %q is not a context id", ctx)
@@ -189,7 +189,7 @@ func CatchupDeadLetterDedupeKey(sid, ctx, digest string) (string, error) {
 // src/envoy-catchup.ts.
 func CatchupBudgetKeyDigest(sid, publicationID string) (string, error) {
 	switch {
-	case !native.ValidSessionID(sid):
+	case !native.ValidNativeSessionID(sid):
 		return "", fmt.Errorf("listenerwire: %q is not a session id of the native path", sid)
 	case publicationID == "" || !utf8.ValidString(publicationID):
 		return "", fmt.Errorf("listenerwire: %q is not a publication id", publicationID)
@@ -475,7 +475,7 @@ func validCatchupText(field catchupField, text string) (string, bool) {
 	case catchupDigest:
 		return "a digest of 64 lowercase hexadecimal characters", lowerHex(text, 64)
 	case catchupSession:
-		return "a session id", native.ValidSessionID(text)
+		return "a session id of the native path", native.ValidNativeSessionID(text)
 	case catchupContext:
 		return "a context id", native.ValidContextID(text)
 	case catchupStreamID:
@@ -925,7 +925,7 @@ func catchupAuthorityText(sid, scope string, readOnly bool, projects []string) (
 func DecodeCatchupAuthorityParts(sid, ctx string, parts [][]byte) (scope string, readOnly bool, projects []string, err error) {
 	const what = "CatchupAuthorityParts"
 	switch {
-	case !native.ValidSessionID(sid):
+	case !native.ValidNativeSessionID(sid):
 		return "", false, nil, catchupFail(what, "not a session id of the native path")
 	case !native.ValidContextID(ctx):
 		return "", false, nil, catchupFail(what, "not a context id")

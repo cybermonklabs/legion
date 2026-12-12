@@ -13,11 +13,11 @@ import {
 } from "./envoy-native-digest";
 import {
   ENVOY_MAILBOX_FENCE_PREFIX,
+  ENVOY_NATIVE_SESSION_ID_MAX_BYTES,
   ENVOY_ROLE_MAILBOX_PREFIX,
-  ENVOY_SESSION_ID_MAX_BYTES,
   ENVOY_SESSION_MAILBOX_PREFIX,
   isContextId,
-  isEnvoySessionId,
+  isNativeSessionId,
   isSubjectToken,
   parseSessionMailboxSubject,
 } from "./envoy-native-subjects";
@@ -400,10 +400,10 @@ function republishLinesBytes(subjectBytes: number): number {
  *  at SUBJECT_MAX_BYTES (`republishLinesBytes`). */
 export const REPUBLISH_HEADER_GROWTH_BYTES = republishLinesBytes(SUBJECT_MAX_BYTES);
 
-/** The longest session mailbox subject: the prefix, a session id at its longest, a dot and a
- *  context id. */
+/** The longest session mailbox subject: the prefix, a session id at the native path's longest,
+ *  ENVOY_NATIVE_SESSION_ID_MAX_BYTES, a dot and a context id. */
 const SESSION_MAILBOX_SUBJECT_MAX_BYTES =
-  ENVOY_SESSION_MAILBOX_PREFIX.length + ENVOY_SESSION_ID_MAX_BYTES + 1 + DIGEST_HEX_LENGTH;
+  ENVOY_SESSION_MAILBOX_PREFIX.length + ENVOY_NATIVE_SESSION_ID_MAX_BYTES + 1 + DIGEST_HEX_LENGTH;
 
 /** What stands between two context ids of an `Envoy-Session-Contexts` value. */
 export const SESSION_CONTEXTS_SEPARATOR = ",";
@@ -418,9 +418,9 @@ function sessionContextsLineBytes(ids: number): number {
   );
 }
 
-/** The longest role holder a role frame's request names: a role lease's holder is a session, whose
- *  id is at most ENVOY_SESSION_ID_MAX_BYTES bytes. */
-const ROLE_HOLDER_MAX_BYTES = ENVOY_SESSION_ID_MAX_BYTES;
+/** The longest role holder a role frame's request names: a role lease's holder is a session of the
+ *  native path, whose id is at most ENVOY_NATIVE_SESSION_ID_MAX_BYTES bytes. */
+const ROLE_HOLDER_MAX_BYTES = ENVOY_NATIVE_SESSION_ID_MAX_BYTES;
 
 function serviceFrameHeaderMax(
   kind: ServiceFrameKind,
@@ -535,6 +535,21 @@ export function serviceFrameHeaderMaxBytes(contextCap: number): number {
     ROLE_SERVICE_FRAME_HEADER_MAX_BYTES
   );
 }
+
+/**
+ * The least source limit of ENVOY_NOTIFICATIONS, its `max_msg_size`, which every budget below takes
+ * as `sourceLimit`: the largest message the source of `envoy_context_records` stores there, a
+ * sourced head, fits it. nats-server compares a message's header block and payload with
+ * `max_msg_size`, never its subject (v2.15.3, `server/stream.go`, line 7721), so the head subject,
+ * at most SUBJECT_MAX_BYTES, counts toward no size. A sourced head is a head value of at most
+ * 82,589 bytes, the size with every field at its longest, whose encoding the catch-up service's
+ * contracts declare, under a header block of at most 4,608 bytes: the 256 bytes of headers any
+ * context record carries and the source's `Nats-Stream-Source` header, whose fields are the bucket
+ * stream's name, the revision, the source's two filters and two transforms, the origin subject, as
+ * long as the head subject, and the bucket's identity. So the limit is 82,589 + 4,608 = 87,197
+ * bytes. A deployment may set a higher one, and each budget below takes it.
+ */
+export const NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES = 82_589 + 4_608;
 
 function checkSourceLimit(sourceLimit: number): void {
   if (!Number.isSafeInteger(sourceLimit) || sourceLimit < 1) {
@@ -1077,7 +1092,7 @@ function parseRoleRequest(value: string): RoleFrameRequest | undefined {
   const [holder, generation, epoch] = parts as [string, string, string];
   const holderGeneration = parseSequence(generation);
   const holderEpoch = parseSequence(epoch);
-  if (!isEnvoySessionId(holder) || holderGeneration === undefined || holderEpoch === undefined) {
+  if (!isNativeSessionId(holder) || holderGeneration === undefined || holderEpoch === undefined) {
     return undefined;
   }
   return { holder, holder_generation: holderGeneration, holder_epoch: holderEpoch };
