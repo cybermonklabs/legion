@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The architect role prompts now say that a released child's first step can start in the next
+  admission pass after its release, as `skills/legion-architect/references/plan.md` says, rather
+  than in the pass that releases it.
+time: 2026-12-12T00:30:00Z
+custom:
+    Issue: INFRA-9027

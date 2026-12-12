@@ -98,8 +98,8 @@ waits on another issue, an open child under it or a `blocked_by` link to an issu
 plan with `register_plan` (`issue`, `artifactId`, `version`) before `register_gate`, and each
 child its plan before `release_children` releases it
 (`skill://legion-architect/references/plan.md`): the gate's opening starts the root's first
-step, and a child's first step can start in the admission pass that releases it. An issue that a
-project's experiment drew into a group whose issues run the default steps takes no plan
+step, and a child's first step can start in the next admission pass after its release. An issue
+that a project's experiment drew into a group whose issues run the default steps takes no plan
 (`PLAN_NOT_TAKEN`), and `read_record` shows a recorded issue's group. Once the spec's ask
 blocks are settled (`skill://dispatch-writing-specs`, "Approval"), request approval of both documents
 with `dispatch request-approval --include-verification`. A view on an approved ancestor

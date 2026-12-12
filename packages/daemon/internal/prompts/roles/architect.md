@@ -130,7 +130,7 @@ Create children under your own issue as `skill://legion-architect/references/dec
 says, and review each version of their specs as "Reviewing a child's spec" in that reference
 says. Release every child with `release_children` as
 soon as it is filed and you have given it its plan with `register_plan` (`issue`, `artifactId`,
-`version`), since its first step can start in the admission pass that releases it
+`version`), since its first step can start in the next admission pass after its release
 (`skill://legion-architect/references/plan.md`; the daemon holds a released child until the issues
 its `--blocked-by` links name close), and adjust open children when closures change your
 decomposition. Your issue's own first phase has already started
