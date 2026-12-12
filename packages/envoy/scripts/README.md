@@ -700,6 +700,50 @@ For unit-test execution and skip accounting, see [What the unit step counts and 
 On CI a standalone test run also keeps its report in `$RUNNER_TEMP/go-test-events/backend-count-*.jsonl`, one file per run for the job's artifact.
 Locally it deletes the temporary report on exit; `--report` writes no events file.
 
+## test-postgres.sh
+
+Runs one command against a PostgreSQL of its own, started as CI starts the `services:` Postgres
+of `internal/dispatch/api`'s tests, and removes that server when the command ends:
+
+```bash
+cd packages/envoy
+scripts/test-postgres.sh -- go test ./internal/dispatch/api -run '^TestName$' -count=1
+```
+
+Any command runs under it, `database-skips.sh` among them, which then counts the skips of a run
+against that server.
+
+Each part of the launch comes from where CI reads it. The image (by digest) and the service's
+`env:` and `options:` (a 1 GiB `/dev/shm` and the health check over TCP) come from the `postgres`
+service of job `envoy-go-race-api-legs` in `.github/workflows/ci-job-envoy-go-race-api.yaml`; the
+server's settings from `.github/scripts/postgres-service-settings.sh --command`; and
+`DISPATCH_TEST_DATABASE_URL` and `BROKER_TEST_DATABASE_URL` from that job's `env:`, on `127.0.0.1`
+and the run's port. As CI's service has none, the container has no CPU or memory limit.
+
+Each run's container is `test-postgres-<16 hex digits>`, on a free port of `127.0.0.1` that docker
+picks, so two runs share no server. The script waits for the health check and runs CI's read-back
+(`postgres-service-settings.sh <container> postgres`), which fails unless each setting and the
+`/dev/shm` size is CI's; only then does it run the command, with both variables exported, and it
+exits with the command's status. Its EXIT trap removes the container and its data volume
+(`docker rm -f -v`) on every exit: the command's end, a failed start or read-back, and INT, TERM
+or HUP; a removal that fails is printed with the command that removes the container. A signal
+sent to the script alone takes effect when the command returns; Ctrl-C reaches both. A SIGKILL
+leaves the container, and `docker ps -a --filter name=test-postgres-` lists what such runs left.
+Its own lines go to stderr. It needs docker and python3 with PyYAML.
+
+It starts the one server that job declares. CI runs the priorities read's bound tests (the
+`api_pg_stat_test` target of `internal/dispatch/api/BUILD.bazel`) on a second server, one that
+preloads `pg_stat_statements`, which CI's service does not; on this script's server
+`TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan` stops, saying so.
+
+`dev-postgres.sh` stays the durable local database that Dispatch runs on (`dispatch-pg`, whose
+`DATABASE_URL` it prints). Its settings are not CI's, so a test can pass or fail there where it
+does not in CI (`docs/testing/the-server-dispatch_test_database_url-names.md` at the repository
+root).
+
+`test-postgres.test.sh` uses a stand-in `docker`. CI runs this harness in
+`.github/workflows/ci-job-envoy-go-checks.yaml`.
+
 ## database-skips.sh
 
 The one skip counter of the module's database-backed packages: it runs `go test -json` and

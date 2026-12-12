@@ -1,6 +1,6 @@
 # Containers a test starts
 
-Every container a test or a proof script starts carries a CPU limit and a memory limit sized to its work, and is removed when the test stops, except kind's node containers (`scripts/e2e/docs/overview.md` says why) and the Pulumi containers of `packages/envoy/infra/host/live_test.go`, whose released `Listener` component has no CPU or memory inputs.
+Every container a test or a proof script starts carries a CPU limit and a memory limit sized to its work, and is removed when the test stops, except kind's node containers (`scripts/e2e/docs/overview.md` says why), the Pulumi containers of `packages/envoy/infra/host/live_test.go`, whose released `Listener` component has no CPU or memory inputs, and the server of `packages/envoy/scripts/test-postgres.sh`, which copies CI's `services:` Postgres, which has no limit ([The server `DISPATCH_TEST_DATABASE_URL` names](the-server-dispatch_test_database_url-names.md#the-server-dispatch_test_database_url-names) says why it copies that server).
 Tests and the live proofs run on shared dev boxes as well as on CI runners, and an unlimited server can take every core and all the memory of a host that other work shares.
 
 - In Go, set `Resources.NanoCPUs` and `Resources.Memory` in the container's host configuration:

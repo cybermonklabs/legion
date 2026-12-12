@@ -243,6 +243,19 @@ harness_test(
     data = [":files"],
 )
 
+# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the launch and cleanup test for
+# test-postgres.sh (a fake docker; no Postgres). It reads the workflow file and the settings list
+# the script reads: the API race job's and CI's own.
+harness_test(
+    name = "test_postgres_test",
+    src = "test-postgres.test.sh",
+    data = [
+        ":files",
+        "//.github/scripts:postgres-service-settings.sh",
+        "//:.github/workflows/ci-job-envoy-go-race-api.yaml",
+    ],
+)
+
 # Job envoy-go (unit envoy-go/skips, its envoy-go-skips runner): the database skip counter's test.
 # It plants skips into real tests of five packages through Go overlays and runs the counter, whose
 # go list and go test run in a git worktree of the checkout (git stash create, git worktree add),
