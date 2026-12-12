@@ -1025,6 +1025,9 @@ func TestR3SummaryNamesMissingAndNullValues(t *testing.T) {
 		{SessionTiming{}, []string{"$defs", "session_timing"}, true},
 		{RoleHandBack{}, []string{"$defs", "session_stop", "properties", "role_hand_backs", "items"}, true},
 		{StopAnswer{}, []string{"$defs", "session_stop", "properties", "delete"}, true},
+		{OfferedLabel{}, []string{"$defs", "offered_label"}, true},
+		{ConnectionGap{}, []string{"$defs", "connection_gap"}, true},
+		{SubscriptionDrop{}, []string{"$defs", "subscription_drop"}, true},
 	} {
 		typ := reflect.TypeOf(row.value)
 		props, required := schemaFields(t, schema, schemaAt(t, schema, row.path...))

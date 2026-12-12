@@ -69,6 +69,9 @@ type OfferedTracker struct {
 	roleSends     []time.Time
 	webhooks      []offeredWebhook
 	questionMaps  []time.Time
+	// onEnvelope, where set before ObserveStream, takes each message of the ordered consumer whose
+	// body decodes as an envelope: its subject, its body and the envelope.
+	onEnvelope func(subject string, data []byte, env listenerwire.Envelope)
 }
 
 // offeredGauge is one 10-second sample: the simulated sessions registered and the roles they hold.
@@ -133,6 +136,9 @@ func (t *OfferedTracker) recordStreamMsg(m jetstream.Msg) {
 		}
 		if env.Role != "" || strings.HasPrefix(env.Topic, contracts.RoleTopicPrefix) {
 			stored.RecipientKind = RecipientRole
+		}
+		if t.onEnvelope != nil {
+			t.onEnvelope(stored.Subject, m.Data(), env)
 		}
 	}
 	if _, _, kept := bus.ParseKeptRoleSubject(stored.Subject); kept {

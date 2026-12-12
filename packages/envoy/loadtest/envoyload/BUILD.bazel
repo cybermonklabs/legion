@@ -59,6 +59,7 @@ go_library(
         "//packages/envoy/internal/censusstate",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/stallrelay",
         "//packages/envoy/internal/store",
         "//packages/envoy/listenerwire",

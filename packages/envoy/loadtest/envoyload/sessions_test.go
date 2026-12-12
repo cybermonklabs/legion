@@ -7,12 +7,14 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -550,6 +552,115 @@ func TestTheDriverKeepsEachRelayFrameOnArrival(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A driver that keeps the observers' records keeps each gap of its sessions' own connections as
+// each connection's nats.go handlers report it, and each handler the connect set still runs: a
+// relay subscription past its pending limit, whose slow session reads no more frames, is a slow
+// consumer, with its session, subject and time, whose dropped messages the record counts; and the
+// server's restart is a disconnect, with its error, and then a reconnect, each with its time.
+func TestTheDriverKeepsEachGapOfItsSessionsConnections(t *testing.T) {
+	t.Parallel()
+	srv := sessionsTestServer(t)
+	addr := srv.Addr().(*net.TCPAddr)
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body listenerwire.SubscribeRequest
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		_ = json.NewEncoder(w).Encode(listenerwire.SubscribeResponse{Delivery: &listenerwire.DeliveryAnswer{
+			Mode: "consumer", Subject: bus.DeliverSubject(body.SessionID), StreamID: "stream-a", ConsumerStart: 1,
+		}})
+	}))
+	t.Cleanup(listener.Close)
+	var own struct{ errors, disconnects, reconnects atomic.Int64 }
+	driver, err := NewListenerSessions(ListenerSessionsConfig{
+		Connect: func(string) (*nats.Conn, error) {
+			return nats.Connect(srv.ClientURL(), nats.MaxReconnects(-1), nats.ReconnectWait(20*time.Millisecond),
+				nats.ErrorHandler(func(*nats.Conn, *nats.Subscription, error) { own.errors.Add(1) }),
+				nats.DisconnectErrHandler(func(*nats.Conn, error) { own.disconnects.Add(1) }),
+				nats.ReconnectHandler(func(*nats.Conn) { own.reconnects.Add(1) }))
+		},
+		Listeners: map[string]*listenerclient.Client{"listener-a": {URL: listener.URL, HTTP: listener.Client()}},
+		Seed:      3,
+		observed:  true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = driver.Close() })
+	ctx := testwait.Context(t)
+	const id = "ses_gaps"
+	subject := bus.DeliverSubject(id)
+	// The session answers its first frame and waits an hour before the next, so its subscription
+	// takes no frame after the second.
+	if err := driver.StartSession(ctx, SessionSpec{ID: id, Listener: "listener-a", Policy: AnswerPolicy{DoneShare: 1, SlowInterval: time.Hour}, RegistrationInterval: time.Hour}); err != nil {
+		t.Fatal(err)
+	}
+	if gaps, drops := driver.connectionGapRecords(); gaps == nil || len(gaps) != 0 || len(drops) != 1 || drops[0] != (SubscriptionDrop{SessionID: id, Subject: subject}) {
+		t.Fatalf("before any gap the driver keeps the gaps %+v and drops %+v, want an empty list and the session's subscription with none dropped", gaps, drops)
+	}
+	driver.mu.Lock()
+	relay := driver.relays[0].sub
+	driver.mu.Unlock()
+	if err := relay.SetPendingLimits(1, -1); err != nil {
+		t.Fatal(err)
+	}
+	publisher, err := nats.Connect(srv.ClientURL(), nats.Name(t.Name()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer publisher.Close()
+	before := time.Now()
+	for seq := range 20 {
+		m := nats.NewMsg(subject)
+		m.Reply = fmt.Sprintf("inbox-gaps.relay.%d", seq)
+		m.Data = []byte(`{}`)
+		m.Header.Set(listenerclient.HeaderSubject, "notifications.team.squad")
+		m.Header.Set(listenerclient.HeaderStreamSeq, strconv.Itoa(seq+1))
+		m.Header.Set(listenerclient.HeaderStreamID, "stream-a")
+		m.Header.Set(listenerclient.HeaderDelivered, "1")
+		if err := publisher.PublishMsg(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := publisher.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	gapOf := func(kind string) (ConnectionGap, bool) {
+		gaps, _ := driver.connectionGapRecords()
+		i := slices.IndexFunc(gaps, func(g ConnectionGap) bool { return g.SessionID == id && g.Kind == kind })
+		if i < 0 {
+			return ConnectionGap{}, false
+		}
+		return gaps[i], true
+	}
+	slow := testwait.Until(t, "a slow consumer of "+id, func() (ConnectionGap, bool) { return gapOf(GapSlowConsumer) })
+	if slow.Subject != subject || slow.At.Before(before) || slow.At.After(time.Now()) {
+		t.Errorf("the slow consumer is %+v, want %s's subscription on %s, after %v", slow, id, subject, before)
+	}
+	if _, drops := driver.connectionGapRecords(); len(drops) != 1 || drops[0].SessionID != id || drops[0].Subject != subject || drops[0].Dropped <= 0 {
+		t.Errorf("the driver's drops are %+v, want %s's subscription on %s with the messages it dropped", drops, id, subject)
+	}
+
+	srv.Shutdown()
+	srv.WaitForShutdown()
+	restarted, err := natsserver.NewServer(&natsserver.Options{Host: addr.IP.String(), Port: addr.Port, NoSigs: true, NoLog: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	go restarted.Start()
+	t.Cleanup(restarted.Shutdown)
+	if !restarted.ReadyForConnections(30 * time.Second) {
+		t.Fatal("the NATS server did not start again")
+	}
+	reconnect := testwait.Until(t, "a reconnect of "+id, func() (ConnectionGap, bool) { return gapOf(GapReconnect) })
+	disconnect, ok := gapOf(GapDisconnect)
+	if !ok || disconnect.Error == "" || disconnect.At.Before(slow.At) || reconnect.At.Before(disconnect.At) {
+		t.Errorf("the restart's gaps are the disconnect %+v (kept %t) and the reconnect %+v, want a disconnect with its error and then a reconnect", disconnect, ok, reconnect)
+	}
+	testwait.Until(t, "each handler the connect set ran: its error, disconnect and reconnect handlers' calls", func() ([3]int64, bool) {
+		calls := [3]int64{own.errors.Load(), own.disconnects.Load(), own.reconnects.Load()}
+		return calls, calls[0] > 0 && calls[1] > 0 && calls[2] > 0
+	})
 }
 
 // stopTestCall is one call a stub listener took: its method and route, its session, what it

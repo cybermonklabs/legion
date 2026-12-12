@@ -60,6 +60,20 @@ type ListenerSessions struct {
 	// arrivals is each relay frame a session's subscription received since the driver was made,
 	// where the config asks for them (RecordArrivals); ResetRecords keeps them.
 	arrivals []RelayFrameArrival
+	// ledger is the driver's registration and role ledger, where the config asks for it
+	// (observed); ResetRecords keeps it.
+	ledger *sessionLedger
+	// connectionGaps is each gap the sessions' connections reported (ConnectionGap), and relays each
+	// relay subscription the driver opened, in order, where the config asks for them (observed);
+	// ResetRecords keeps both.
+	connectionGaps []ConnectionGap
+	relays         []sessionRelay
+}
+
+// sessionRelay is one relay subscription the driver opened, and its session.
+type sessionRelay struct {
+	sessionID string
+	sub       *nats.Subscription
 }
 
 // FrameIdentity is the stored identity of one relay frame as the driver reads it
@@ -102,14 +116,16 @@ type RelayFrameArrival struct {
 // ListenerSessionsConfig is what ListenerSessions needs: how a session connects to NATS, with its
 // own credentials; the listeners a session can be assigned to, by instance; the run's seed, from
 // which each session draws its answers on a stream of its own; the clock its transcripts read,
-// nil for time.Now; and whether it keeps each relay frame's arrival (Arrivals), which only a run
-// whose observers read the record so far needs.
+// nil for time.Now; whether it keeps each relay frame's arrival (Arrivals); and whether it keeps
+// the records only a run whose observers read the record so far needs (observed): its
+// registration and role ledger (driverLedger) and its connections' gaps (connectionGapRecords).
 type ListenerSessionsConfig struct {
 	Connect        func(sessionID string) (*nats.Conn, error)
 	Listeners      map[string]*listenerclient.Client
 	Seed           int64
 	Now            func() time.Time
 	RecordArrivals bool
+	observed       bool
 }
 
 var _ Sessions = (*ListenerSessions)(nil)
@@ -173,8 +189,12 @@ func NewListenerSessions(cfg ListenerSessionsConfig) (*ListenerSessions, error) 
 		now = time.Now
 	}
 	base, cancel := context.WithCancel(context.Background())
-	return &ListenerSessions{cfg: cfg, now: now, base: base, cancel: cancel, sessions: make(map[string]*listenerSession),
-		starting: make(map[string]bool), endedNotices: make(map[string]int), gapBaseline: make(map[string]int)}, nil
+	s := &ListenerSessions{cfg: cfg, now: now, base: base, cancel: cancel, sessions: make(map[string]*listenerSession),
+		starting: make(map[string]bool), endedNotices: make(map[string]int), gapBaseline: make(map[string]int)}
+	if cfg.observed {
+		s.ledger = &sessionLedger{sessions: map[string]*LedgerSession{}, held: map[string]int{}}
+	}
+	return s, nil
 }
 
 // StartSession starts spec's session: it connects, subscribes its relay subject, registers, and
@@ -256,9 +276,18 @@ func (s *ListenerSessions) open(ctx context.Context, sess *listenerSession) erro
 		return fmt.Errorf("sessions: connect %s: %w", sess.id, err)
 	}
 	sess.conn = conn
+	if s.cfg.observed {
+		s.watchConnection(sess.id, conn)
+	}
 	relay := bus.DeliverSubject(sess.id)
-	if _, err := conn.Subscribe(relay, s.frameHandler(sess)); err != nil {
+	sub, err := conn.Subscribe(relay, s.frameHandler(sess))
+	if err != nil {
 		return fmt.Errorf("sessions: %s subscribe %s: %w", sess.id, relay, err)
+	}
+	if s.cfg.observed {
+		s.mu.Lock()
+		s.relays = append(s.relays, sessionRelay{sessionID: sess.id, sub: sub})
+		s.mu.Unlock()
 	}
 	if err := conn.Flush(); err != nil {
 		return fmt.Errorf("sessions: %s subscribe %s: %w", sess.id, relay, err)
@@ -267,6 +296,92 @@ func (s *ListenerSessions) open(ctx context.Context, sess *listenerSession) erro
 		return fmt.Errorf("sessions: register %s with %s: %w", sess.id, sess.listener, err)
 	}
 	return nil
+}
+
+// The kinds of a ConnectionGap.
+const (
+	GapSlowConsumer = "slow_consumer"
+	GapDisconnect   = "disconnect"
+	GapReconnect    = "reconnect"
+)
+
+// ConnectionGap is one gap of a simulated session's NATS connection as that connection's own
+// nats.go handlers reported it (DriverRecord.ConnectionGaps): the session; its kind, a slow
+// consumer, a disconnect or a reconnect; when the handler ran; the subject of a slow consumer's
+// subscription; and a disconnect's error, "" for none, which is a close of the connection, the
+// driver's own among them. nats.go reports a subscription's slow consumer once until it catches
+// up, so its dropped messages are counted apart (SubscriptionDrop).
+type ConnectionGap struct {
+	SessionID string    `json:"session_id"`
+	Kind      string    `json:"kind"`
+	At        time.Time `json:"at"`
+	Subject   string    `json:"subject,omitempty"`
+	Error     string    `json:"error,omitempty"`
+}
+
+// SubscriptionDrop is one relay subscription the driver opened for a session, with the messages
+// its client dropped as a slow consumer (nats.Subscription.Dropped), read when the record is read.
+type SubscriptionDrop struct {
+	SessionID string `json:"session_id"`
+	Subject   string `json:"subject"`
+	Dropped   int    `json:"dropped"`
+}
+
+// watchConnection records each slow-consumer error, disconnect and reconnect conn, session id's
+// connection, reports to its own handlers, through wrappers that then call each handler conn had.
+func (s *ListenerSessions) watchConnection(id string, conn *nats.Conn) {
+	gap := func(g ConnectionGap) {
+		s.mu.Lock()
+		s.connectionGaps = append(s.connectionGaps, g)
+		s.mu.Unlock()
+	}
+	onError := conn.ErrorHandler()
+	conn.SetErrorHandler(func(c *nats.Conn, sub *nats.Subscription, err error) {
+		if errors.Is(err, nats.ErrSlowConsumer) {
+			g := ConnectionGap{SessionID: id, Kind: GapSlowConsumer, At: s.now()}
+			if sub != nil {
+				g.Subject = sub.Subject
+			}
+			gap(g)
+		}
+		if onError != nil {
+			onError(c, sub, err)
+		}
+	})
+	onDisconnect := conn.DisconnectErrHandler()
+	conn.SetDisconnectErrHandler(func(c *nats.Conn, err error) {
+		g := ConnectionGap{SessionID: id, Kind: GapDisconnect, At: s.now()}
+		if err != nil {
+			g.Error = err.Error()
+		}
+		gap(g)
+		if onDisconnect != nil {
+			onDisconnect(c, err)
+		}
+	})
+	onReconnect := conn.ReconnectHandler()
+	conn.SetReconnectHandler(func(c *nats.Conn) {
+		gap(ConnectionGap{SessionID: id, Kind: GapReconnect, At: s.now()})
+		if onReconnect != nil {
+			onReconnect(c)
+		}
+	})
+}
+
+// connectionGapRecords is each gap the sessions' connections reported, in order, and each relay
+// subscription's dropped messages, read now; a subscription already closed, whose count its client
+// no longer reads, is left out. Both are empty where the config asks for none (observed).
+func (s *ListenerSessions) connectionGapRecords() ([]ConnectionGap, []SubscriptionDrop) {
+	s.mu.Lock()
+	gaps, relays := append([]ConnectionGap{}, s.connectionGaps...), slices.Clone(s.relays)
+	s.mu.Unlock()
+	drops := []SubscriptionDrop{}
+	for _, relay := range relays {
+		if dropped, err := relay.sub.Dropped(); err == nil {
+			drops = append(drops, SubscriptionDrop{SessionID: relay.sessionID, Subject: relay.sub.Subject, Dropped: dropped})
+		}
+	}
+	return gaps, drops
 }
 
 // registerEvery keeps sess registered until ctx ends. When its timer fires, it waits again until
@@ -318,7 +433,7 @@ func (s *ListenerSessions) register(ctx context.Context, sess *listenerSession) 
 	}
 	sess.mu.Unlock()
 
-	answer, err := sess.client.Subscribe(ctx, listenerwire.SubscribeRequest{
+	request := listenerwire.SubscribeRequest{
 		SessionID:        sess.id,
 		Dir:              "/work/" + sess.id,
 		Title:            "load " + sess.id,
@@ -327,7 +442,8 @@ func (s *ListenerSessions) register(ctx context.Context, sess *listenerSession) 
 		Capabilities:     []string{},
 		Delivery:         delivery,
 		ClientInstanceID: sess.instance,
-	})
+	}
+	answer, err := sess.client.Subscribe(ctx, request)
 	if err != nil && ctx.Err() != nil {
 		return err
 	}
@@ -356,6 +472,9 @@ func (s *ListenerSessions) register(ctx context.Context, sess *listenerSession) 
 	sess.mu.Unlock()
 	s.mu.Lock()
 	s.registrations = append(s.registrations, rec)
+	if rec.Status == http.StatusOK {
+		s.ledger.registered(rec.SessionID, strings.TrimSpace(request.Plugin), strings.TrimSpace(request.PluginVersion), rec.ListenerInstance, rec.At)
+	}
 	s.mu.Unlock()
 	return err
 }
@@ -583,7 +702,7 @@ func (s *ListenerSessions) MoveSession(ctx context.Context, sessionID, listener 
 
 // BindRole claims role for a running session through its listener (POST /v1/roles/set), naming
 // the session's client instance as the claim's process, and records the role among those the
-// session's stop hands back.
+// session's stop hands back, and its claim in the ledger.
 func (s *ListenerSessions) BindRole(ctx context.Context, sessionID, role string) error {
 	sess, err := s.running(sessionID)
 	if err != nil {
@@ -592,11 +711,15 @@ func (s *ListenerSessions) BindRole(ctx context.Context, sessionID, role string)
 	if err := sess.client.SetRole(ctx, sess.id, role, sess.instance); err != nil {
 		return fmt.Errorf("sessions: %s claim role %s: %w", sess.id, role, err)
 	}
+	at := s.now()
 	sess.mu.Lock()
 	if !slices.Contains(sess.roles, role) {
 		sess.roles = append(sess.roles, role)
 	}
 	sess.mu.Unlock()
+	s.mu.Lock()
+	s.ledger.claimed(role, sess.id, at)
+	s.mu.Unlock()
 	return nil
 }
 
@@ -676,6 +799,7 @@ func (s *ListenerSessions) stop(ctx context.Context, sess *listenerSession) erro
 	s.keepNotices(sess)
 	s.mu.Lock()
 	s.stops = append(s.stops, rec)
+	s.ledger.stopped(rec)
 	s.mu.Unlock()
 	return errors.Join(errs...)
 }
@@ -699,6 +823,151 @@ func listenerAnswer(err error) (status int, text string) {
 	default:
 		return http.StatusOK, ""
 	}
+}
+
+// DriverLedger is the session driver's registration and role ledger over the whole run
+// (DriverRecord.Ledger), which no step resets: each session the driver registered, by session id,
+// and each span in which a session of the run held a role, in the order of the claims.
+type DriverLedger struct {
+	Sessions []LedgerSession
+	Roles    []LedgerRole
+}
+
+// LedgerSession is one simulated session as the session driver registered it: its id; the plugin
+// and plugin version its registrations name (listenerwire.SubscribeRequest.Plugin and
+// PluginVersion, trimmed as the listener reads them, "" where they name none); and each span in
+// which a listener generation held its latest accepted registration (status 200), in order, from
+// that answer until its next accepted one at another generation, its stop's accepted delete, or To
+// nil.
+type LedgerSession struct {
+	SessionID     string
+	Plugin        string
+	PluginVersion string
+	Listeners     []LedgerSpan
+}
+
+// LedgerSpan is one span of a LedgerSession: the listener generation and when the span began and
+// ended, nil while it lasts.
+type LedgerSpan struct {
+	Instance string
+	From     time.Time
+	To       *time.Time
+}
+
+// LedgerRole is one span in which a session of the run held a role: from its accepted claim
+// (BindRole) until its release (its stop's accepted hand-back of the role), its holder's stop's
+// accepted delete, another session's accepted claim, or To nil.
+type LedgerRole struct {
+	Role      string
+	SessionID string
+	From      time.Time
+	To        *time.Time
+}
+
+// sessionLedger is the driver's DriverLedger as the driver acts: the sessions by id, the role spans
+// in the order of their claims, and the index among them of each role's open span. The driver's mu
+// guards it; each method is nothing on a nil ledger, a driver whose config asks for none.
+type sessionLedger struct {
+	sessions map[string]*LedgerSession
+	roles    []LedgerRole
+	held     map[string]int
+}
+
+// registered takes session id's accepted registration at the listener generation instance, which
+// names plugin and version, answered at at.
+func (l *sessionLedger) registered(id, plugin, version, instance string, at time.Time) {
+	if l == nil {
+		return
+	}
+	sess := l.sessions[id]
+	if sess == nil {
+		sess = &LedgerSession{SessionID: id, Listeners: []LedgerSpan{}}
+		l.sessions[id] = sess
+	}
+	sess.Plugin, sess.PluginVersion = plugin, version
+	if n := len(sess.Listeners); n > 0 && sess.Listeners[n-1].To == nil {
+		if sess.Listeners[n-1].Instance == instance {
+			return
+		}
+		sess.Listeners[n-1].To = &at
+	}
+	sess.Listeners = append(sess.Listeners, LedgerSpan{Instance: instance, From: at})
+}
+
+// claimed takes session id's accepted claim of role at at, which ends another session's span of it.
+func (l *sessionLedger) claimed(role, id string, at time.Time) {
+	if l == nil {
+		return
+	}
+	if i, ok := l.held[role]; ok {
+		if l.roles[i].SessionID == id {
+			return
+		}
+		l.roles[i].To = &at
+	}
+	l.held[role] = len(l.roles)
+	l.roles = append(l.roles, LedgerRole{Role: role, SessionID: id, From: at})
+}
+
+// stopped takes stop: each role it handed back with an accepted answer is released at that answer,
+// and an accepted delete ends the session's span and each role it still holds at the delete's.
+func (l *sessionLedger) stopped(stop StopTranscript) {
+	if l == nil {
+		return
+	}
+	for _, back := range stop.RoleHandBacks {
+		if back.Status == http.StatusOK {
+			l.released(back.Role, stop.SessionID, back.AnsweredAt)
+		}
+	}
+	if stop.Delete.Status != http.StatusOK {
+		return
+	}
+	at := stop.Delete.AnsweredAt
+	if sess := l.sessions[stop.SessionID]; sess != nil {
+		if n := len(sess.Listeners); n > 0 && sess.Listeners[n-1].To == nil {
+			sess.Listeners[n-1].To = &at
+		}
+	}
+	for role := range l.held {
+		l.released(role, stop.SessionID, at)
+	}
+}
+
+// released ends role's open span at at where session holds it.
+func (l *sessionLedger) released(role, session string, at time.Time) {
+	if i, ok := l.held[role]; ok && l.roles[i].SessionID == session {
+		l.roles[i].To = &at
+		delete(l.held, role)
+	}
+}
+
+// driverLedger is the driver's registration and role ledger, a copy that shares nothing with it;
+// empty where the config asks for none (recordLedger).
+func (s *ListenerSessions) driverLedger() DriverLedger {
+	ledger := DriverLedger{Sessions: []LedgerSession{}, Roles: []LedgerRole{}}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ledger == nil {
+		return ledger
+	}
+	for _, id := range slices.Sorted(maps.Keys(s.ledger.sessions)) {
+		sess := *s.ledger.sessions[id]
+		sess.Listeners = slices.Clone(sess.Listeners)
+		for i, span := range sess.Listeners {
+			if span.To != nil {
+				sess.Listeners[i].To = new(*span.To)
+			}
+		}
+		ledger.Sessions = append(ledger.Sessions, sess)
+	}
+	for _, role := range s.ledger.roles {
+		if role.To != nil {
+			role.To = new(*role.To)
+		}
+		ledger.Roles = append(ledger.Roles, role)
+	}
+	return ledger
 }
 
 // keepNotices adds the gap notices sess read in the record period to those of the stopped

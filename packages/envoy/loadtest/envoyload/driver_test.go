@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -1457,8 +1458,9 @@ func requireNewestResults(t *testing.T, read FolderResults, err error, newest me
 
 // The results folder lists its own runs alone, reads a run's newest attempt, the one
 // ReadAttemptState finds, with its results.json and API proof at the generations the bucket lists,
-// and refuses a newest attempt with no results.json, a run of another folder, any name outside its
-// folder, and a folder that is not one plain folder name.
+// and refuses a newest attempt with no results.json and a run of another folder with
+// ErrNoResults, and any name outside its folder and a folder that is not one plain folder name with
+// another error; a list that fails is the store's error, never ErrNoResults.
 func TestTheResultsFolderReadsItsOwnRunsNewestResultsAndNothingElse(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1477,14 +1479,20 @@ func TestTheResultsFolderReadsItsOwnRunsNewestResultsAndNothingElse(t *testing.T
 	}
 	read, err := folder.NewestResults(ctx, "run-a")
 	requireNewestResults(t, read, err, newest)
-	for _, row := range []struct{ run, want string }{
-		{"run-b", "the newest attempt of run run-b, pod pod-1, holds no results.json: its state is failed"},
-		{"run-c", "no attempt under results/driver-folder/envoy-harness/run-c/"},
-		{"../other-folder/envoy-harness/run-c", "is no run id"},
-	} {
-		if _, err := folder.NewestResults(ctx, row.run); err == nil || !strings.Contains(err.Error(), row.want) {
-			t.Errorf("the newest results of %s answered %v, want %q", row.run, err, row.want)
+	for _, run := range []string{"run-b", "run-c"} {
+		if _, err := folder.NewestResults(ctx, run); !errors.Is(err, ErrNoResults) {
+			t.Errorf("the newest results of %s, whose newest attempt failed or which has no attempt in the folder, answered %v, want an error that is ErrNoResults", run, err)
 		}
+	}
+	if _, err := folder.NewestResults(ctx, "../other-folder/envoy-harness/run-c"); err == nil || errors.Is(err, ErrNoResults) || !strings.Contains(err.Error(), "is no run id") {
+		t.Errorf("the newest results of a name that is no run id answered %v, want a refusal that is not ErrNoResults", err)
+	}
+	unread, err := NewResultsFolder(driverTestUnlisted{store}, "driver-folder")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := unread.NewestResults(ctx, "run-a"); !errors.Is(err, errDriverTestUnlisted) || errors.Is(err, ErrNoResults) {
+		t.Errorf("the newest results of a folder whose store does not list answered %v, want the store's error, which is not ErrNoResults", err)
 	}
 	other := AttemptPrefix("other-folder", "run-c", "pod-1") + resultsObject
 	if _, err := folder.reader.ReadObject(ctx, other, ""); err == nil || !strings.Contains(err.Error(), "lies outside results/driver-folder/envoy-harness/") {
@@ -1502,6 +1510,16 @@ func TestTheResultsFolderReadsItsOwnRunsNewestResultsAndNothingElse(t *testing.T
 			t.Errorf("a results folder %q was made", name)
 		}
 	}
+}
+
+// errDriverTestUnlisted is driverTestUnlisted's error for every list.
+var errDriverTestUnlisted = errors.New("the store does not list")
+
+// driverTestUnlisted is a store whose every list fails, and whose reads are its reader's.
+type driverTestUnlisted struct{ ObjectReader }
+
+func (driverTestUnlisted) ListObjects(context.Context, string) ([]ObjectInfo, error) {
+	return nil, errDriverTestUnlisted
 }
 
 // A server's log reads as the server wrote it up to the read, in whole lines: a line it is still
@@ -1640,5 +1658,368 @@ func TestAnObservedRunWritesTheConsumersLineAsARunOfCoreAloneDoes(t *testing.T) 
 	}
 	if err := json.Unmarshal(observed, &line); err != nil || !bytes.Equal(line.Value, last) {
 		t.Errorf("the run's last consumer read is %s and its line's value %s (%v), want the same bytes", last, line.Value, err)
+	}
+}
+
+// driverTestSchedule is a schedule of newWorkloadTestRun's sessions 0, 1 and 2, with role 0 bound
+// to session 0, and the operations of more.
+func driverTestSchedule(more Schedule) func(ResolvedProfile, int64, time.Duration) (Schedule, error) {
+	return func(_ ResolvedProfile, seed int64, _ time.Duration) (Schedule, error) {
+		s := more
+		s.Seed, s.Duration = seed, time.Second
+		for id := range 3 {
+			s.Sessions = append(s.Sessions, ProfileSession{ID: id, Topics: 1, AnswerPolicy: "done", RegistrationInterval: time.Hour})
+		}
+		s.Roles = []ProfileRole{{ID: 0, Session: 0}}
+		return s, nil
+	}
+}
+
+// driverTestComplete fails t unless end is complete with no failure.
+func driverTestComplete(t *testing.T, end EndRecord) {
+	t.Helper()
+	if end.Status != StatusComplete || len(end.Failures) != 0 {
+		t.Fatalf("status %s, failures %s, want complete", end.Status, workloadRaw(end.Failures))
+	}
+}
+
+// The view answers the messages the run's own ordered consumer recorded, once it has recorded the
+// stream through the sequence asked for: at producers_stopped, through the stream's last sequence,
+// every message the stream holds, in stream order, as a copy a change to which no later read
+// holds; and a read whose context ends before the consumer records its sequence fails.
+func TestStoredThroughAnswersEveryMessageTheStreamHoldsInOrder(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	type storedID struct {
+		seq     uint64
+		subject string
+	}
+	var run *workloadTestRun
+	var held, read, again []storedID
+	var readErr, lateErr error
+	tc := &driverTestCase{prepare: func(oc *ObserverContext) error {
+		oc.Driver.On(MomentProducersStopped, func(ctx context.Context, v *DriverView) error {
+			info, err := run.rig.js.StreamInfo(bus.Stream)
+			if err != nil {
+				return err
+			}
+			for seq := info.State.FirstSeq; seq <= info.State.LastSeq; seq++ {
+				m, err := run.rig.js.GetMsg(bus.Stream, seq)
+				if err != nil {
+					return err
+				}
+				held = append(held, storedID{m.Sequence, m.Subject})
+			}
+			stored, err := v.StoredThrough(ctx, info.State.LastSeq)
+			readErr = err
+			for i := range stored {
+				read = append(read, storedID{stored[i].StreamSeq, stored[i].Subject})
+				stored[i].Subject = "changed by the observer"
+			}
+			stored, err = v.StoredThrough(ctx, info.State.LastSeq)
+			readErr = errors.Join(readErr, err)
+			for _, m := range stored {
+				again = append(again, storedID{m.StreamSeq, m.Subject})
+			}
+			short, stop := context.WithTimeout(ctx, 100*time.Millisecond)
+			defer stop()
+			_, lateErr = v.StoredThrough(short, info.State.LastSeq+1)
+			return nil
+		})
+		return nil
+	}}
+	run = driverTestRun(ctx, t, "driver-stored-through", []string{ObserverCore, driverTestObserver}, tc, nil)
+	driverTestComplete(t, run.run(ctx, t, "driver-stored-through"))
+	if readErr != nil || len(held) == 0 {
+		t.Fatalf("the stream held %d messages and the reads answered %v", len(held), readErr)
+	}
+	if !slices.Equal(read, held) || !slices.Equal(again, held) {
+		t.Errorf("the view answered the stored messages\n%v\nand again\n%v\nwant the stream's, in order\n%v", read, again, held)
+	}
+	if !errors.Is(lateErr, context.DeadlineExceeded) {
+		t.Errorf("a read through a sequence the stream never reached answered %v, want its context's end", lateErr)
+	}
+}
+
+// Each running generation the view gives carries its own process's output spool, which reads what
+// that process wrote while it runs: each stub listener's program writes its own instance id.
+func TestEachGenerationTheViewGivesReadsItsOwnProcessOutput(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	var run *workloadTestRun
+	outputs := map[string]string{}
+	tc := &driverTestCase{prepare: func(oc *ObserverContext) error {
+		oc.Driver.On(MomentFirstGenerationsReady, func(ctx context.Context, v *DriverView) error {
+			for _, g := range v.Generations() {
+				if g.Spool == nil {
+					continue
+				}
+				// The spool reads the process's pipes on goroutines of its own, so the line can come
+				// after the generation is ready.
+				wait, stop := context.WithTimeout(ctx, 10*time.Second)
+				for {
+					data, err := g.Spool.Snapshot(wait, run.store)
+					outputs[g.InstanceID] = string(data)
+					if err != nil || strings.Contains(string(data), "instance="+g.InstanceID+"\n") || workloadSleep(wait, 20*time.Millisecond) != nil {
+						break
+					}
+				}
+				stop()
+			}
+			return nil
+		})
+		return nil
+	}}
+	run = driverTestRun(ctx, t, "driver-spool", []string{ObserverCore, driverTestObserver}, tc, nil)
+	driverTestComplete(t, run.run(ctx, t, "driver-spool"))
+	for own, other := range map[string]string{"listener-0": "listener-1", "listener-1": "listener-0"} {
+		output, ok := outputs[own]
+		if !ok || !strings.Contains(output, "instance="+own+"\n") || strings.Contains(output, "instance="+other+"\n") {
+			t.Errorf("the spool of %s read %q (given %t), want its own process's line and not %s's", own, output, ok, other)
+		}
+	}
+}
+
+// driverTestSpanEqual is whether two ledger spans name one generation and one span of time.
+func driverTestSpanEqual(a, b LedgerSpan) bool {
+	return a.Instance == b.Instance && a.From.Equal(b.From) && (a.To == nil) == (b.To == nil) && (a.To == nil || a.To.Equal(*b.To))
+}
+
+// The record's ledger spans each session's accepted registrations at its listener generation, and
+// each role claim, as the driver registered, stopped and claimed: reconnect_all moves each session
+// to the other listener, whose accepted registration ends its span at the first and opens one at
+// the second; the churn of the role's holder ends its span at its stop's accepted delete and its
+// role's at its accepted hand-back; and its start again opens a span of each. The plugin and version
+// are those the driver's registrations name: none.
+func TestTheLedgerSpansTheDriversRegistrationsStopsAndRoleClaims(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	var rec DriverRecord
+	tc := &driverTestCase{prepare: func(oc *ObserverContext) error {
+		oc.Driver.On(MomentBeforeEndStop, func(_ context.Context, v *DriverView) error {
+			rec = v.Record()
+			return nil
+		})
+		return nil
+	}}
+	run := driverTestRun(ctx, t, "driver-ledger", []string{ObserverCore, driverTestObserver}, tc,
+		[]ScheduledEvent{{Name: "reconnect_all", Phase: "steady", At: 100 * time.Millisecond}})
+	run.options.Schedule = driverTestSchedule(Schedule{Churn: []ProfileChurn{{At: 500 * time.Millisecond, Session: 0}}})
+	driverTestComplete(t, run.run(ctx, t, "driver-ledger"))
+
+	holder := scheduleSessionID(0)
+	var phases []struct {
+		Stops []StopTranscript `json:"session_stops"`
+	}
+	if err := json.Unmarshal(rec.Phases, &phases); err != nil || len(phases) != 1 || len(phases[0].Stops) != 1 {
+		t.Fatalf("the record's phases are %s (%v), want one step with the churn's one stop", rec.Phases, err)
+	}
+	stop := phases[0].Stops[0]
+	if stop.SessionID != holder || stop.Delete.Status != http.StatusOK || len(stop.RoleHandBacks) != 1 || stop.RoleHandBacks[0].Status != http.StatusOK {
+		t.Fatalf("the churn's stop is %+v, want %s's, its role handed back and its session deleted", stop, holder)
+	}
+	accepted := map[string][]RegistrationTranscript{}
+	for _, r := range rec.Registrations {
+		if r.Status == http.StatusOK {
+			accepted[r.SessionID] = append(accepted[r.SessionID], r)
+		}
+	}
+	if len(rec.Ledger.Sessions) != 3 {
+		t.Fatalf("the ledger holds sessions %+v, want the run's 3", rec.Ledger.Sessions)
+	}
+	for i, sess := range rec.Ledger.Sessions {
+		id := scheduleSessionID(i)
+		registrations := accepted[id]
+		want := 2
+		if id == holder {
+			want = 3
+		}
+		if len(registrations) != want || registrations[0].ListenerInstance == registrations[1].ListenerInstance {
+			t.Fatalf("%s's accepted registrations are %+v, want its start's, its move's to the other listener and, for the role's holder, its start again", id, registrations)
+		}
+		start, move := registrations[0], registrations[1]
+		spans := []LedgerSpan{{Instance: start.ListenerInstance, From: start.At, To: &move.At}, {Instance: move.ListenerInstance, From: move.At}}
+		if id == holder {
+			again := registrations[2]
+			if !again.At.After(stop.Delete.AnsweredAt) || !move.At.Before(stop.StartedAt) {
+				t.Fatalf("%s registered %+v around its stop %+v, want its move before the stop and its start again after", id, registrations, stop)
+			}
+			spans[1].To = &stop.Delete.AnsweredAt
+			spans = append(spans, LedgerSpan{Instance: again.ListenerInstance, From: again.At})
+		}
+		if sess.SessionID != id || sess.Plugin != "" || sess.PluginVersion != "" || !slices.EqualFunc(sess.Listeners, spans, driverTestSpanEqual) {
+			t.Errorf("the ledger holds session %+v, want %s with no plugin and the spans %+v", sess, id, spans)
+		}
+	}
+	claims := run.rig.claimsOf("load-role-0")
+	roles := rec.Ledger.Roles
+	if len(claims) != 2 || len(roles) != len(claims) {
+		t.Fatalf("the stubs took the claims %+v of load-role-0 and the ledger holds the role spans %+v, want one for each of the two claims", claims, roles)
+	}
+	handedBack := stop.RoleHandBacks[0].AnsweredAt
+	if r := roles[0]; r.Role != "load-role-0" || r.SessionID != holder || r.From.Before(claims[0].at) || !r.From.Before(stop.StartedAt) || r.To == nil || !r.To.Equal(handedBack) {
+		t.Errorf("the role's first span is %+v, want %s's from its first claim, taken at %v, until its hand-back at %v", r, holder, claims[0].at, handedBack)
+	}
+	if r := roles[1]; r.Role != "load-role-0" || r.SessionID != holder || r.From.Before(claims[1].at) || !r.From.After(stop.Delete.AnsweredAt) || r.To != nil {
+		t.Errorf("the role's second span is %+v, want %s's from its claim again, taken at %v, still open", r, holder, claims[1].at)
+	}
+}
+
+// The record holds each send to a role the run made, in the order sent, matching each publish to
+// a role's topic the stub listeners took: the schedule's own, with the run's bearer and no source
+// session, and a session's, naming it; each by the path publish and the caller class shared_token,
+// with the generation the stub stands for, answered once the stub took it.
+func TestTheRecordHoldsEachRoleSendWithItsPathCallerAndGeneration(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	var rec DriverRecord
+	var token string
+	tc := &driverTestCase{prepare: func(oc *ObserverContext) error {
+		oc.Driver.On(MomentBeforeEndStop, func(_ context.Context, v *DriverView) error {
+			rec, token = v.Record(), v.w.apiToken
+			return nil
+		})
+		return nil
+	}}
+	run := driverTestRun(ctx, t, "driver-role-sends", []string{ObserverCore, driverTestObserver}, tc, nil)
+	run.options.Schedule = driverTestSchedule(Schedule{
+		Messages:  []ProfileMessage{{At: 20 * time.Millisecond, Family: "dispatch", Recipients: []ProfileRecipients{{Kind: "role", IDs: []int{0}}}}},
+		RoleSends: []ProfileRoleSend{{At: 60 * time.Millisecond, Role: 0}},
+	})
+	driverTestComplete(t, run.run(ctx, t, "driver-role-sends"))
+	instances := map[string]string{}
+	for _, program := range run.effective.Run.Programs {
+		for _, generation := range program.Generations {
+			instances[generation.Address] = generation.InstanceID
+		}
+	}
+	published := run.rig.publishedToRoles()
+	if len(published) != 2 || published[0].sourceSession != "" || published[1].sourceSession != scheduleSessionID(0) {
+		t.Fatalf("the stubs took the role publishes %+v, want the schedule's and then session 0's", published)
+	}
+	if len(rec.RoleSends) != len(published) {
+		t.Fatalf("the record holds the role sends %+v, want one for each of the stubs' %d", rec.RoleSends, len(published))
+	}
+	for i, p := range published {
+		s := rec.RoleSends[i]
+		if s.Role != p.role || s.Path != "publish" || s.CallerClass != "shared_token" || p.authorization != "Bearer "+token ||
+			s.Caller != p.sourceSession || s.Instance != instances[p.host] || s.Instance == "" || s.At.Before(p.at) || s.Status != http.StatusOK {
+			t.Errorf("role send %d is %+v, want the stub's publish of role %s from %q at %v by its generation %s, with the run's bearer (%t), answered 200",
+				i, s, p.role, p.sourceSession, p.at, instances[p.host], p.authorization == "Bearer "+token)
+		}
+	}
+}
+
+// A run whose driver is observed names in its phase record the values its step offered of each
+// label of the listener's that a series keeps whole, as the listener labels them; a run of core
+// alone writes no offered labels in its phase records.
+func TestAnObservedRunsPhaseRecordNamesTheLabelValuesItsStepOffered(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	t.Cleanup(cancel)
+	phase := func(t *testing.T, runID string, observers []string, tc *driverTestCase) map[string]json.RawMessage {
+		t.Helper()
+		run := driverTestRun(ctx, t, runID, observers, tc, nil)
+		run.options.Schedule = driverTestSchedule(Schedule{
+			Messages: []ProfileMessage{
+				{At: 20 * time.Millisecond, Family: "github", Recipients: []ProfileRecipients{{Kind: "session", IDs: []int{0}}}},
+				{At: 40 * time.Millisecond, Family: "dispatch", Recipients: []ProfileRecipients{{Kind: "role", IDs: []int{0}}}},
+			},
+			Webhooks: []ProfileWebhook{{At: 60 * time.Millisecond, Route: "github", Event: "push"}, {At: 80 * time.Millisecond, Route: "slack", Event: "event_callback"}},
+		})
+		end := run.run(ctx, t, runID)
+		driverTestComplete(t, end)
+		requireStoredRecordSchema(t, run.store, resultsObject)
+		var phases []map[string]json.RawMessage
+		if err := json.Unmarshal(end.Phases, &phases); err != nil || len(phases) != 1 {
+			t.Fatalf("the record's phases are %s (%v), want one", end.Phases, err)
+		}
+		return phases[0]
+	}
+	t.Run("observed", func(t *testing.T) {
+		t.Parallel()
+		var offered []OfferedLabel
+		if err := json.Unmarshal(phase(t, "driver-offered", []string{ObserverCore, driverTestObserver}, &driverTestCase{})["offered_labels"], &offered); err != nil {
+			t.Fatal(err)
+		}
+		want := []OfferedLabel{
+			{"envoy_registrations_total", "plugin", []string{""}},
+			{"envoy_registrations_total", "plugin_version", []string{""}},
+			{"envoy_live_sessions", "plugin", []string{""}},
+			{"envoy_live_sessions", "plugin_version", []string{""}},
+			{"envoy_webhook_deliveries_total", "route", []string{"github", "slack"}},
+			{"envoy_webhook_deliveries_total", "event", []string{"message", "push"}},
+			{"envoy_webhook_deliveries_total", "hook", []string{"", "none"}},
+			{"envoy_messages_received_total", "source", []string{"agent"}},
+			// The role's message is stored as a forward copy on its holder's agent subject, which the
+			// listener acknowledges uncounted.
+			{"envoy_messages_received_total", "topic_prefix", []string{"notifications.agent", "notifications.dispatch", "notifications.github"}},
+			{"envoy_listener_requests_total", "path", []string{"/v1/interests/subscribe", "/v1/messages/publish", "/v1/messages/send", "/v1/roles/set"}},
+			{"envoy_webhook_body_refused_total", "path", []string{"/webhook/github", "/webhook/slack"}},
+			{"envoy_listener_start_time_seconds", "machine", []string{"machine-0", "machine-1"}},
+		}
+		if !slices.EqualFunc(offered, want, func(a, b OfferedLabel) bool {
+			return a.Metric == b.Metric && a.Label == b.Label && slices.Equal(a.Values, b.Values)
+		}) {
+			t.Errorf("the phase record's offered labels are\n%+v\nwant\n%+v", offered, want)
+		}
+	})
+	t.Run("core alone", func(t *testing.T) {
+		t.Parallel()
+		if offered, ok := phase(t, "driver-offered-core", []string{ObserverCore}, nil)["offered_labels"]; ok {
+			t.Errorf("a run of core alone wrote the offered labels %s", offered)
+		}
+	})
+}
+
+// A record read after the workload cut, from a finalizer with the view a hook kept, still holds the
+// frames, registrations, sessions and arrivals the run's sessions held when the run abandoned them.
+func TestARecordReadAfterTheCutKeepsTheAbandonedSessionsRecords(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	var view *DriverView
+	var before, after DriverRecord
+	var cut time.Time
+	tc := &driverTestCase{
+		prepare: func(oc *ObserverContext) error {
+			oc.Driver.On(MomentBeforeEndStop, func(_ context.Context, v *DriverView) error {
+				view, before = v, v.Record()
+				return nil
+			})
+			return nil
+		},
+		finalize: func(in *FinalizationInput) (FinalizerResult, error) {
+			cut, after = in.WorkloadCutAt, view.Record()
+			return FinalizerResult{Verdict: VerdictPass}, nil
+		},
+	}
+	run := driverTestRun(ctx, t, "driver-after-cut", []string{ObserverCore, driverTestObserver}, tc, nil)
+	driverTestComplete(t, run.run(ctx, t, "driver-after-cut"))
+	if len(before.Frames) == 0 || len(before.Registrations) == 0 || len(before.Arrivals) == 0 || len(before.LiveSessions) != 3 {
+		t.Fatalf("before the end stop the record holds %d frames, %d registrations, %d arrivals and %d sessions, want some of each and the 3 sessions",
+			len(before.Frames), len(before.Registrations), len(before.Arrivals), len(before.LiveSessions))
+	}
+	if !after.At.After(cut) {
+		t.Fatalf("the finalizer read the record at %v, not after the cut at %v", after.At, cut)
+	}
+	for _, part := range []struct {
+		name          string
+		before, after any
+		n             int
+	}{
+		{"frames", before.Frames, after.Frames, len(before.Frames)},
+		{"registrations", before.Registrations, after.Registrations, len(before.Registrations)},
+		{"arrivals", before.Arrivals, after.Arrivals, len(before.Arrivals)},
+		{"sessions", before.LiveSessions, after.LiveSessions, len(before.LiveSessions)},
+	} {
+		held := reflect.ValueOf(part.after)
+		if held.Len() < part.n || !reflect.DeepEqual(held.Slice(0, part.n).Interface(), part.before) {
+			t.Errorf("after the cut the record's %s are %+v, want those it held before the end stop %+v", part.name, part.after, part.before)
+		}
 	}
 }

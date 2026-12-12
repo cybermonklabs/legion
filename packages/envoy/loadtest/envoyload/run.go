@@ -359,6 +359,12 @@ func (e *EffectiveRun) Meta(file string, data []byte) (RunMeta, error) {
 	}, nil
 }
 
+// watched is whether the run selects an observer other than core: only such a run makes the
+// observer user and keeps the records only its observers read.
+func (e *EffectiveRun) watched() bool {
+	return slices.ContainsFunc(e.Observers, func(name string) bool { return name != ObserverCore })
+}
+
 // Observer is one observer a run starts (README "observers"). Prepare runs once started.json is
 // written, before the builds, on a context that ends at the attempt's work deadline
 // (runAttempt.run): what it starts that must run past that deadline takes a lifetime of its own.
@@ -1766,7 +1772,7 @@ func newDriverAttempt(ctx context.Context, o runOptions, eff *EffectiveRun, meta
 		controlsDir: controlsRoot(harnessDir),
 		bound:       bound,
 		fetch:       CraneExport{}.Fetch,
-		build:       GitBuild{Repo: harnessDir, WorkDir: filepath.Join(o.WorkDir, "builds")}.Build,
+		build:       GitBuild{Repo: harnessDir, WorkDir: filepath.Join(o.WorkDir, "builds"), ServedSeries: eff.watched()}.Build,
 		workload:    buildLoadWorkload,
 	}
 	a.external = func(ctx context.Context, builds []BuildResult) (ExternalTestConfig, error) {
