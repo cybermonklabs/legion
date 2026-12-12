@@ -75,6 +75,7 @@ type deps struct {
 type options struct {
 	pack, pr, lintPR, ordinary, pair                       []string
 	base, artifacts, basePlan, replaces, popFile, previous string
+	preHold                                                string
 }
 
 // packed is one target's packing time: the largest of its pack runs, and the runs that gave it.
@@ -96,6 +97,7 @@ func runTable(args []string, stdout, stderr io.Writer, d deps) int {
 	artifacts := flags.String("artifacts", "", "the directory holding each run's run.json, jobs.json and bazel-bep-* artifacts under its id")
 	basePlan := flags.String("base-plan", "", "the configured-plan.json bazel-shards plan wrote at --base (written here when absent)")
 	replaces := flags.String("replaces", "", `JSON {"<target the cut adds>": ["<caller>/<unit>[/<leg>]", ...]}: the work each new target replaces`)
+	preHold := flags.String("pre-hold-readings", "", `JSON {"<hold>": {"p90_s": <seconds>, "runs": ["<run id>", ...], "samples": <n>}}: each start-head hold's pull-request p90 before the hold, by the hold's name (<caller>, <caller>/<job> or <caller>/<job>/<leg>), which a pre-cut target every owner of which was held carries; p90_s may be left out where the start head's hold policy carries the reading`)
 	population := flags.String("population", "", "the labels the table must hold, one a line")
 	previous := flags.String("previous", "", "the table this one follows, whose holds it keeps (default: .github/ci/test-times.json in --root, where the checkout holds one)")
 	root := flags.String("root", defaultRoot(), "the checkout")
@@ -139,6 +141,7 @@ func runTable(args []string, stdout, stderr io.Writer, d deps) int {
 		pack: pack, pr: pr, lintPR: lintPR, ordinary: ordinary, pair: pair,
 		base: *base, artifacts: fromWorkingDirectory(*artifacts), basePlan: fromWorkingDirectory(*basePlan),
 		replaces: fromWorkingDirectory(*replaces), popFile: fromWorkingDirectory(*population), previous: prior,
+		preHold: fromWorkingDirectory(*preHold),
 	}
 	t, err := buildTable(o, d, stderr)
 	if err != nil {
@@ -357,6 +360,10 @@ func buildTable(o options, d deps, warn io.Writer) (*table, error) {
 	if err != nil {
 		return nil, err
 	}
+	readings, err := readPreHold(o.preHold, head.readings)
+	if err != nil {
+		return nil, err
+	}
 	replaced, err := readReplaces(o.replaces, head, pack)
 	if err != nil {
 		return nil, err
@@ -368,7 +375,7 @@ func buildTable(o options, d deps, warn io.Writer) (*table, error) {
 		Targets: map[string]*row{},
 		Limits:  map[string]*limit{},
 	}
-	var unowned, thin []string
+	var unowned, thin, unread, unreadHolds []string
 	for label, p := range pack {
 		owners := head.owners[label]
 		if works, ok := replaced[label]; ok {
@@ -440,9 +447,22 @@ func buildTable(o options, d deps, warn io.Writer) (*table, error) {
 				unowned = append(unowned, label)
 			}
 			r.Placement = "pre-cut"
-			r.Slow = first && len(owners) > 0
+			allHeld := len(owners) > 0
 			for _, w := range owners {
-				r.Slow = r.Slow && w.Held
+				allHeld = allHeld && w.Held
+			}
+			if first && allHeld {
+				// Its work was held off pull requests before the cut. The hold carries over only on
+				// the pull-request p90 its holds were read at before the hold, above 600 s, which the
+				// row carries as it was read, with the runs it was read from.
+				pre, missing := preHoldReading(owners, readings)
+				if len(missing) > 0 {
+					unread = append(unread, label)
+					unreadHolds = append(unreadHolds, missing...)
+				} else {
+					r.PRP90S, r.PRRuns, r.PRSamples = pre.P90S, pre.Runs, pre.Samples
+					r.Slow = *pre.P90S > slowSeconds
+				}
 			}
 		}
 		t.Targets[label] = r
@@ -452,6 +472,9 @@ func buildTable(o options, d deps, warn io.Writer) (*table, error) {
 	}
 	if len(thin) > 0 {
 		return nil, fmt.Errorf("%s rest on the cut's own runs at fewer than %d heads, once the samples of jobs that neither succeeded nor failed, or that ran another definition than the table's head, are dropped", sample10(thin), minLintHeads)
+	}
+	if len(unread) > 0 {
+		return nil, fmt.Errorf("%s are held with placement pre-cut, and no reading before the hold, with the runs it was read from, is given for %s: --pre-hold-readings gives each hold its runs and samples, and its p90_s where the start head's %s carries no reading of it", sample10(unread), strings.Join(sortedUnique(unreadHolds), ", "), startHeadHeldBackPath)
 	}
 
 	ordinaryLongest, setup, err := legTimes(o.artifacts, o.ordinary)

@@ -40,15 +40,26 @@
 //     job of its caller refuses pull_request in its `if:`, or where its own job's `if:` in its
 //     workflow does; an owner of the dispatch-two-builds caller never is, since its two jobs'
 //     merge-group run is a placement its targets keep through the tag merge-group-placement, not a
-//     hold.
+//     hold. A held owner names its hold as that list names the held work: <caller>,
+//     <caller>/<job> or <caller>/<job>/<leg>. A pre-cut target every owner of which was held
+//     carries, in the first table, the reading its holds were read at before the hold: pr_p90_s,
+//     the pull-request p90 in seconds, pr_runs, the runs it was read from, and pr_samples, of its
+//     owners' holds the one with the least p90, copied as it was read; nothing here measures it.
+//     The readings come from --pre-hold-readings, a JSON object {"<hold>": {"p90_s", "runs",
+//     "samples"}}. Where the start head's list carries a hold's reading in seconds (its form with
+//     a number in place of null, and an object of numbers by leg in place of a list of legs), that
+//     is the hold's p90: the file gives its runs and samples, and a p90_s of the file that differs
+//     refuses by name. Such a target with a hold that has no reading and runs refuses the table by
+//     name.
 //   - The hold (slow): true while an open issue, recorded outside the repository, makes the
 //     target fast. The first table, written with no previous one, holds a target whose
-//     pull-request p90 is above 600 s, or a pre-cut target every owner of which was held. A later
-//     table keeps each hold of the previous one (--previous, or the table the checkout holds), with
-//     the placement fields it was read from, since a held target runs on no pull request and so
-//     gets no new sample; it never starts a hold and never ends one. Only a change to the table
-//     does: the pull request that makes a held target fast sets its slow to false and takes its
-//     BUILD tag off. A held target that no pack run executed refuses the table by name.
+//     pull-request p90 is above 600 s, or a pre-cut target every owner of which was held and
+//     whose reading before the hold is above 600 s. A later table keeps each hold of the previous
+//     one (--previous, or the table the checkout holds), with the placement fields it was read
+//     from, since a held target runs on no pull request and so gets no new sample; it never
+//     starts a hold and never ends one. Only a change to the table does: the pull request that
+//     makes a held target fast sets its slow to false and takes its BUILD tag off. A held target
+//     that no pack run executed refuses the table by name.
 //
 // The limits of each test job family (test-arm64, test-x86_64, test-browser) are 1.5 times the
 // largest measured leg of the family, from its job's start to its end (setup included, pickup

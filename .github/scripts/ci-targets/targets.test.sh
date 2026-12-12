@@ -11,8 +11,9 @@
 # dealt partition and the table's packed one, each leg's flags and daily list, the time limits, and
 # the manifest and part files every leg validates.
 # slow: the tag held to the table's holds both ways, with and without the table; a hold without the
-# evidence it was read from before it refuses, a row measured above 600 s that holds no hold passes,
-# and merge-group-placement needs no hold and refuses beside slow.
+# evidence it was read from before it refuses (a pull-request p90 above 600 s with its runs and its
+# samples, on a pre-cut hold as on a pull-request one), a row measured above 600 s that holds no
+# hold passes, and merge-group-placement needs no hold and refuses beside slow.
 # impacted: bazel-diff's invocation over a worktree of the base, the worktree removed after, and
 # the whole graph where the two commits name different Bazel versions.
 set -euo pipefail
@@ -322,11 +323,15 @@ class Partition(unittest.TestCase):
                 self.assertEqual(part, graph.selection()["legs"][job][str(n)]["labels"])
         self.assertIn("dealt in turn", graph.stderr)
 
+    # The reading a pre-cut hold carries over on: its owners' holds' pull-request p90 before the hold,
+    # with the runs and the number of samples it was read from.
+    PRE_HOLD = {"pr_p90_s": 823, "pr_runs": ["46000000001", "46000000002"], "pr_samples": 3}
+
     def table(self, **overrides):
         rows = {label: {"pack_s": 10, "placement": "pre-cut", "owners": [{"held": False}], "slow": False}
                 for label in EVERYTHING}
-        rows["//a:slow_test"].update(owners=[{"held": True}], slow=True)
-        rows["//x:x86_slow_test"].update(owners=[{"held": True}], slow=True)
+        rows["//a:slow_test"].update(owners=[{"held": True}], slow=True, **self.PRE_HOLD)
+        rows["//x:x86_slow_test"].update(owners=[{"held": True}], slow=True, **self.PRE_HOLD)
         rows.update(overrides)
         return {"targets": rows, "limits": {"test-arm64": {"ordinary_minutes": 40, "pair_minutes": 70, "setup_minutes": 10}}}
 
@@ -432,14 +437,21 @@ class Slow(unittest.TestCase):
         self.assertIn("so no test may carry it", stderr)
 
     def test_a_held_row_and_its_tag_pass(self):
-        # Two pre-cut holds, every owner of their work held.
+        # Two pre-cut holds, every owner of their work held, each read at 823 s before the hold.
         status, stderr = self.slow(Partition().table())
         self.assertEqual(status, 0, stderr)
         self.assertIn("2 tests carry the tag, one for each hold", stderr)
         # A pull-request hold, read above 600 s from the runs it names.
         held = Partition().table(**{"//a:slow_test": {"pack_s": 1, "placement": "pull_request", "pr_p90_s": 601,
-                                                       "pr_runs": ["46000000007"], "slow": True}})
+                                                       "pr_runs": ["46000000007"], "pr_samples": 1, "slow": True}})
         self.assertEqual(self.slow(held)[0], 0)
+
+    def test_a_pre_cut_hold_read_above_600_s_before_the_hold_passes(self):
+        held = Partition().table(**{"//a:slow_test": {"pack_s": 1, "placement": "pre-cut", "owners": [{"held": True}],
+                                                       "pr_p90_s": 601, "pr_runs": ["46000000007"], "pr_samples": 1,
+                                                       "slow": True}})
+        status, stderr = self.slow(held)
+        self.assertEqual(status, 0, stderr)
 
     def test_a_tag_without_a_hold_refuses(self):
         # The evidence alone is no hold: the row's slow is the hold, and absent is false.
@@ -450,22 +462,35 @@ class Slow(unittest.TestCase):
 
     def test_a_hold_without_its_tag_refuses(self):
         table = Partition().table(**{"//a:arm_test": {"pack_s": 1, "placement": "pull_request", "pr_p90_s": 900,
-                                                       "pr_runs": ["46000000007"], "slow": True}})
+                                                       "pr_runs": ["46000000007"], "pr_samples": 1, "slow": True}})
         self.assertRefused(table, ".github/ci/test-times.json holds //a:arm_test (its row's slow is true), and it lacks "
                                   "the tag")
 
     def test_a_hold_without_its_evidence_refuses(self):
         row = ".github/ci/test-times.json's row //a:slow_test "
+        unread = "and names no pr_p90_s, no pr_runs or no pr_samples it was read from before the hold"
+        pre_cut = {"placement": "pre-cut", "owners": [{"held": True}]}
         for fields, text in (
-                ({"placement": "pull_request", "pr_p90_s": 600, "pr_runs": ["7"]},
+                ({"placement": "pull_request", "pr_p90_s": 600, "pr_runs": ["7"], "pr_samples": 1},
                  "is held, but its pull-request p90 before the hold, 600 s, is not above 600"),
-                ({"placement": "pull_request", "pr_runs": ["7"]},
-                 "is held with placement pull_request, and names no pr_p90_s or no pr_runs it was read from"),
-                ({"placement": "pull_request", "pr_p90_s": 900, "pr_runs": []},
-                 "is held with placement pull_request, and names no pr_p90_s or no pr_runs it was read from"),
-                ({"placement": "pre-cut", "owners": [{"held": True}, {"held": False}]},
+                ({"placement": "pull_request", "pr_runs": ["7"], "pr_samples": 1},
+                 "is held with placement pull_request, " + unread),
+                ({"placement": "pull_request", "pr_p90_s": 900, "pr_runs": [], "pr_samples": 1},
+                 "is held with placement pull_request, " + unread),
+                ({"placement": "pull_request", "pr_p90_s": 900, "pr_runs": ["7"]},
+                 "is held with placement pull_request, " + unread),
+                # A pre-cut hold carries the reading its holds were read at before the hold too.
+                (pre_cut, "is held with placement pre-cut, " + unread),
+                ({**pre_cut, "pr_runs": ["7"], "pr_samples": 1}, "is held with placement pre-cut, " + unread),
+                ({**pre_cut, "pr_p90_s": 600, "pr_runs": ["7"], "pr_samples": 1},
+                 "is held, but its pull-request p90 before the hold, 600 s, is not above 600"),
+                ({**pre_cut, "pr_p90_s": 601, "pr_samples": 1}, "is held with placement pre-cut, " + unread),
+                ({**pre_cut, "pr_p90_s": 601, "pr_runs": ["7"], "pr_samples": 0},
+                 "is held with placement pre-cut, " + unread),
+                ({"placement": "pre-cut", "owners": [{"held": True}, {"held": False}], **Partition.PRE_HOLD},
                  "is held with placement pre-cut, but not every owner of its work was held"),
-                ({"placement": "pre-cut", "owners": []}, "is held with placement pre-cut, and names no owner"),
+                ({"placement": "pre-cut", "owners": [], **Partition.PRE_HOLD},
+                 "is held with placement pre-cut, and names no owner"),
                 ({"placement": "later"}, "is held with placement 'later', neither pull_request nor pre-cut")):
             table = Partition().table(**{"//a:slow_test": {"pack_s": 1, "slow": True, **fields}})
             self.assertRefused(table, row + text)

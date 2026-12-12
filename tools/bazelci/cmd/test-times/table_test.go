@@ -332,6 +332,21 @@ func (f *fixture) standard() {
 	f.run(500, "workflow_dispatch", candidate, map[string][]result{"bazel-bep-test-arm64-1": {{label: "//t:fast_test", seconds: 5, cached: true}}})
 	f.jobs(500, map[string][2]int{"test-arm64 (1)": {33, 20}})
 	f.write(filepath.Join(filepath.Dir(f.artifacts), "replaces.json"), `{"//p:new_test": ["dispatch-two-builds/basebuild"]}`)
+	f.write(f.preHoldPath(), preHoldReadings)
+}
+
+// preHoldReadings are the standard case's readings before the hold: each start-head hold's
+// pull-request p90, the runs it was read from (out of run order, which a row keeps) and its
+// samples. Lint's hold is read only where its check target has no pull-request sample.
+const preHoldReadings = `{
+  "daemon-go/daemon-go-legs/1": {"p90_s": 823, "runs": ["804", "801"], "samples": 3},
+  "step-models-chain": {"p90_s": 674, "runs": ["802"], "samples": 1},
+  "envoy-go/envoy-go-alone": {"p90_s": 757, "runs": ["803"], "samples": 1},
+  "lint/lint": {"p90_s": 1043, "runs": ["805"], "samples": 1}
+}`
+
+func (f *fixture) preHoldPath() string {
+	return filepath.Join(filepath.Dir(f.artifacts), "pre-hold.json")
 }
 
 func (f *fixture) standardArgs() []string {
@@ -339,6 +354,7 @@ func (f *fixture) standardArgs() []string {
 		"--pack-runs", "100,101", "--pr-runs", "200", "--pr-runs", "201", "--lint-pr-runs", "300 301 302",
 		"--ordinary-runs", "400", "--pair-runs", "500",
 		"--replaces", filepath.Join(filepath.Dir(f.artifacts), "replaces.json"),
+		"--pre-hold-readings", f.preHoldPath(),
 	}
 }
 
@@ -403,7 +419,8 @@ func TestTableFromRuns(t *testing.T) {
 		t.Errorf("fast_test %+v", *fast)
 	}
 
-	// No samples: the work before the cut decides. Leg 1 of daemon-go's legs was held, leg 2 not.
+	// No samples: the work before the cut decides. Leg 1 of daemon-go's legs was held, leg 2 not. A
+	// held row carries the reading of its hold before the hold; a row not held carries none.
 	for label, want := range map[string]bool{
 		"//d:one_test":     true,  // its one owner, leg 1, was held
 		"//d:two_test":     false, // leg 2 ran on pull requests
@@ -420,12 +437,29 @@ func TestTableFromRuns(t *testing.T) {
 			}
 			continue
 		}
-		if r.Placement != "pre-cut" || r.PRP90S != nil || r.PRSince != "" || r.Slow != want {
+		if r.Placement != "pre-cut" || (r.PRP90S != nil) != want || r.PRSince != "" || r.Slow != want {
 			t.Errorf("%s: placement %s, slow %v, want pre-cut and slow %v: %+v", label, r.Placement, r.Slow, want, r.Owners)
 		}
 	}
+	// Each hold's reading, as the readings file gives it: its runs keep their order.
+	for label, want := range map[string]struct {
+		hold    string
+		p90     float64
+		runs    []string
+		samples int
+	}{
+		"//d:one_test":   {"daemon-go/daemon-go-legs/1", 823, []string{"804", "801"}, 3},
+		"//s:chain_test": {"step-models-chain", 674, []string{"802"}, 1},
+		"//e:alone_test": {"envoy-go/envoy-go-alone", 757, []string{"803"}, 1},
+	} {
+		r := got.Targets[label]
+		if r.PRP90S == nil || *r.PRP90S != want.p90 || !reflect.DeepEqual(r.PRRuns, want.runs) || r.PRSamples != want.samples ||
+			len(r.Owners) != 1 || r.Owners[0].Hold != want.hold {
+			t.Errorf("%s: %+v, want the reading of %s", label, *r, want.hold)
+		}
+	}
 	if owners := got.Targets["//d:shared_test"].Owners; len(owners) != 2 || !owners[0].Held || owners[1].Held ||
-		!strings.Contains(owners[0].Why, startHeadHeldBackPath) {
+		!strings.Contains(owners[0].Why, startHeadHeldBackPath) || owners[0].Hold != "daemon-go/daemon-go-legs/1" || owners[1].Hold != "" {
 		t.Errorf("shared_test owners %+v", owners)
 	}
 	if owners := got.Targets["//p:new_test"].Owners; len(owners) != 1 || owners[0].Caller != "dispatch-two-builds" || owners[0].Unit != "basebuild" ||
@@ -475,8 +509,90 @@ func TestLintTargetsStayPreCutWithoutTheirRuns(t *testing.T) {
 		t.Fatalf("status %d: %s", status, stderr)
 	}
 	lint := got.Targets["//:lint_check"]
-	if lint.Placement != "pre-cut" || !lint.Slow || lint.Owners[0].Why != startHeadHeldBackPath+" holds lint's job lint" {
+	if lint.Placement != "pre-cut" || !lint.Slow || lint.Owners[0].Why != startHeadHeldBackPath+" holds lint's job lint" ||
+		lint.Owners[0].Hold != "lint/lint" || lint.PRP90S == nil || *lint.PRP90S != 1043 || !reflect.DeepEqual(lint.PRRuns, []string{"805"}) {
 		t.Errorf("lint_check %+v", *lint)
+	}
+}
+
+// The start head's hold policy in the form that carries readings: each hold's p90 in seconds is
+// the policy's, and the readings file gives its runs and samples, with a p90 of its own that agrees
+// or none.
+func TestAPreCutHoldTakesTheHoldPolicysReading(t *testing.T) {
+	f := newFixture(t)
+	f.standard()
+	f.files[startHeadHeldBackPath] = `{"daemon-go": {"daemon-go-legs": {"1": 823, "3": 835}}, "step-models-chain": 674, "lint": {"lint": 1043}}`
+	f.write(f.preHoldPath(), `{
+  "daemon-go/daemon-go-legs/1": {"runs": ["804", "801"], "samples": 3},
+  "step-models-chain": {"p90_s": 674, "runs": ["802"], "samples": 1},
+  "envoy-go/envoy-go-alone": {"p90_s": 757, "runs": ["803"], "samples": 1},
+  "lint/lint": {"runs": ["805"], "samples": 1}
+}`)
+	got, status, stderr := f.table(f.standardArgs()...)
+	if status != 0 {
+		t.Fatalf("status %d: %s", status, stderr)
+	}
+	one := got.Targets["//d:one_test"]
+	if !one.Slow || one.PRP90S == nil || *one.PRP90S != 823 || !reflect.DeepEqual(one.PRRuns, []string{"804", "801"}) || one.PRSamples != 3 ||
+		one.Owners[0].Hold != "daemon-go/daemon-go-legs/1" || one.Owners[0].Why != startHeadHeldBackPath+" holds daemon-go's job daemon-go-legs at 1" {
+		t.Errorf("one_test %+v", *one)
+	}
+	chain := got.Targets["//s:chain_test"]
+	if !chain.Slow || chain.PRP90S == nil || *chain.PRP90S != 674 || chain.Owners[0].Hold != "step-models-chain" ||
+		chain.Owners[0].Why != startHeadHeldBackPath+" holds step-models-chain" {
+		t.Errorf("chain_test %+v", *chain)
+	}
+	if two := got.Targets["//d:two_test"]; two.Slow || two.Owners[0].Held || two.PRP90S != nil {
+		t.Errorf("two_test, whose leg the policy does not name, %+v", *two)
+	}
+	if held := heldLabels(got); !reflect.DeepEqual(held, []string{"//d:one_test", "//e:alone_test", "//s:chain_test", "//t:sampled_test"}) {
+		t.Errorf("the first table holds %v", held)
+	}
+}
+
+// A target whose work two holds held carries the lesser of their readings, the one its hold rests on.
+func TestAPreCutHoldCarriesItsOwnersLeastReading(t *testing.T) {
+	f := newFixture(t)
+	f.standard()
+	f.writePlan([]planFixture{
+		{"lint", "go-notices", 1, ".github/workflows/ci-job-lint.yaml", "lint", nil, []string{"//:lint_check"}},
+		{"daemon-go", "legs", 1, ".github/workflows/ci-job-daemon-go.yaml", "daemon-go-legs", map[string]any{"leg": 1}, []string{"//d:one_test", "//d:shared_test"}},
+		{"daemon-go", "legs", 2, ".github/workflows/ci-job-daemon-go.yaml", "daemon-go-legs", map[string]any{"leg": 2}, []string{"//d:two_test"}},
+		{"daemon-go", "legs", 3, ".github/workflows/ci-job-daemon-go.yaml", "daemon-go-legs", map[string]any{"leg": 3}, []string{"//d:shared_test"}},
+		{"test", "test", 1, ".github/workflows/ci-job-test.yaml", "test", nil, []string{"//t:fast_test", "//t:sampled_test"}},
+		{"step-models-chain", "step-models-chain", 1, ".github/workflows/ci-job-plugin-pack.yaml", "plugin-pack", nil, []string{"//s:chain_test"}},
+		{"envoy-go", "alone", 1, ".github/workflows/ci-job-envoy-go.yaml", "envoy-go-alone", nil, []string{"//e:alone_test"}},
+		{"dispatch-two-builds", "basebuild", 1, ".github/workflows/ci-job-dispatch-two-builds.yaml", "dispatch-two-builds", nil, []string{"//p:old_test"}},
+	})
+	f.write(f.preHoldPath(), strings.Replace(preHoldReadings, `"step-models-chain"`, `"daemon-go/daemon-go-legs/3": {"p90_s": 700, "runs": ["806"], "samples": 2},
+  "step-models-chain"`, 1))
+	got, status, stderr := f.table(f.standardArgs()...)
+	if status != 0 {
+		t.Fatalf("status %d: %s", status, stderr)
+	}
+	shared := got.Targets["//d:shared_test"]
+	if !shared.Slow || shared.PRP90S == nil || *shared.PRP90S != 700 || !reflect.DeepEqual(shared.PRRuns, []string{"806"}) || shared.PRSamples != 2 ||
+		len(shared.Owners) != 2 || shared.Owners[0].Hold != "daemon-go/daemon-go-legs/1" || shared.Owners[1].Hold != "daemon-go/daemon-go-legs/3" {
+		t.Errorf("shared_test %+v, want leg 3's reading, the lesser", *shared)
+	}
+}
+
+// R4 holds a test only on a p90 above 600 s: a target whose hold was read at 600 s is not held,
+// and its row carries the reading that decided it.
+func TestAPreCutHoldReadAt600SHoldsNothing(t *testing.T) {
+	f := newFixture(t)
+	f.standard()
+	f.write(f.preHoldPath(), strings.Replace(preHoldReadings, `"p90_s": 674`, `"p90_s": 600`, 1))
+	got, status, stderr := f.table(f.standardArgs()...)
+	if status != 0 {
+		t.Fatalf("status %d: %s", status, stderr)
+	}
+	chain := got.Targets["//s:chain_test"]
+	if chain.Slow || chain.Placement != "pre-cut" || chain.PRP90S == nil || *chain.PRP90S != 600 || !reflect.DeepEqual(chain.PRRuns, []string{"802"}) {
+		t.Errorf("chain_test %+v", *chain)
+	}
+	if held := heldLabels(got); !reflect.DeepEqual(held, []string{"//d:one_test", "//e:alone_test", "//t:sampled_test"}) {
+		t.Errorf("the first table holds %v", held)
 	}
 }
 
@@ -528,10 +644,11 @@ func TestLaterTableKeepsEachHoldAndStartsNone(t *testing.T) {
 		sampled.PRSince != mainHead {
 		t.Errorf("sampled_test %+v", *sampled)
 	}
-	// A fast new sample ends no hold either: one_test keeps its pre-cut placement and owners.
+	// A fast new sample ends no hold either: one_test keeps its pre-cut placement, the reading its
+	// hold was read at before the hold, and its owners.
 	one := got.Targets["//d:one_test"]
-	if !one.Slow || one.Placement != "pre-cut" || one.PRP90S != nil || one.PRSamples != 0 || len(one.PRRuns) != 0 ||
-		!reflect.DeepEqual(one.Owners, first.Targets["//d:one_test"].Owners) {
+	if !one.Slow || one.Placement != "pre-cut" || one.PRP90S == nil || *one.PRP90S != 823 || one.PRSamples != 3 ||
+		!reflect.DeepEqual(one.PRRuns, []string{"804", "801"}) || !reflect.DeepEqual(one.Owners, first.Targets["//d:one_test"].Owners) {
 		t.Errorf("one_test %+v", *one)
 	}
 	// A row never held is not held by a p90 above 600 s: fast_test runs on pull requests.
@@ -723,6 +840,42 @@ func TestTableRefuses(t *testing.T) {
 			f.concluded(301, map[string]string{"test-arm64 (1)": "cancelled"})
 			return args
 		}, "//:lint_check (2) rest on the cut's own runs at fewer than 3 heads"},
+		{"pre-cut holds with no readings", func(f *fixture, args []string) []string {
+			return args[:len(args)-2] // no --pre-hold-readings
+		}, "//d:one_test, //e:alone_test, //s:chain_test are held with placement pre-cut, and no reading before the hold, with the runs it was read from, is given for daemon-go/daemon-go-legs/1, envoy-go/envoy-go-alone, step-models-chain"},
+		{"a pre-cut hold the readings leave out", func(f *fixture, args []string) []string {
+			f.write(f.preHoldPath(), `{"daemon-go/daemon-go-legs/1": {"p90_s": 823, "runs": ["804"], "samples": 1}, "envoy-go/envoy-go-alone": {"p90_s": 757, "runs": ["803"], "samples": 1}}`)
+			return args
+		}, "//s:chain_test are held with placement pre-cut, and no reading before the hold, with the runs it was read from, is given for step-models-chain:"},
+		{"a hold policy's reading the readings give no runs", func(f *fixture, args []string) []string {
+			f.files[startHeadHeldBackPath] = `{"daemon-go": {"daemon-go-legs": {"1": 823, "3": 835}}, "lint": {"lint": null}}`
+			f.write(f.preHoldPath(), `{"step-models-chain": {"p90_s": 674, "runs": ["802"], "samples": 1}, "envoy-go/envoy-go-alone": {"p90_s": 757, "runs": ["803"], "samples": 1}}`)
+			return args
+		}, "//d:one_test are held with placement pre-cut, and no reading before the hold, with the runs it was read from, is given for daemon-go/daemon-go-legs/1:"},
+		{"a reading that disagrees with the hold policy's", func(f *fixture, args []string) []string {
+			f.files[startHeadHeldBackPath] = `{"daemon-go": {"daemon-go-legs": {"1": 824, "3": 835}}, "lint": {"lint": null}}`
+			return args
+		}, "daemon-go/daemon-go-legs/1 reads 823 s, and the start head's .github/ci/pull-request-held-back.json reads it at 824 s"},
+		{"a reading with no runs", func(f *fixture, args []string) []string {
+			f.write(f.preHoldPath(), `{"step-models-chain": {"p90_s": 674, "runs": [], "samples": 1}}`)
+			return args
+		}, "step-models-chain names no runs it was read from"},
+		{"a reading of a run that is no run id", func(f *fixture, args []string) []string {
+			f.write(f.preHoldPath(), `{"step-models-chain": {"p90_s": 674, "runs": ["802", "x1"], "samples": 2}}`)
+			return args
+		}, `step-models-chain names a run that is no run id: ["802" "x1"]`},
+		{"a reading with no samples", func(f *fixture, args []string) []string {
+			f.write(f.preHoldPath(), `{"step-models-chain": {"p90_s": 674, "runs": ["802"]}}`)
+			return args
+		}, "step-models-chain names no samples"},
+		{"a reading with no p90 the hold policy does not carry", func(f *fixture, args []string) []string {
+			f.write(f.preHoldPath(), `{"step-models-chain": {"runs": ["802"], "samples": 1}}`)
+			return args
+		}, "step-models-chain names no p90_s, and the start head's .github/ci/pull-request-held-back.json carries no reading of it"},
+		{"a reading with a field it does not know", func(f *fixture, args []string) []string {
+			f.write(f.preHoldPath(), `{"step-models-chain": {"p90": 674, "runs": ["802"], "samples": 1}}`)
+			return args
+		}, `json: unknown field "p90"`},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := newFixture(t)

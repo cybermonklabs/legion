@@ -210,11 +210,13 @@ outside this repository, makes it fast. The hold's record is the test's row in t
 it began. The step "Check the slow tags agree with the times table"
 (`.github/scripts/ci-targets/targets.py#check_slow`) holds the tag and the record together both
 ways: a test tagged `slow` whose row holds no hold refuses, and so does a held row whose test
-lacks the tag. A held row without its evidence refuses too: it must be placed by pull-request
-samples whose 90th percentile is above 600 seconds, read from the pull-request runs the row names,
-or by its work before the graph chose CI's work, with every owner of that work held off pull
-requests. A row measured above 600 seconds whose `slow` is false or absent passes, and its test
-runs on pull requests. Without the table no test may carry the tag.
+lacks the tag. A held row without its evidence refuses too: it must carry the pull-request 90th
+percentile it was read at before the hold, above 600 seconds, with the runs it was read from and
+its number of samples (the row's pr_p90_s, pr_runs and pr_samples). A row placed by pull-request
+samples reads them from the pull-request runs it names; a row placed by its work before the graph
+chose CI's work also needs every owner of that work held off pull requests, and carries the
+reading of those holds before the hold. A row measured above 600 seconds whose `slow` is false or
+absent passes, and its test runs on pull requests. Without the table no test may carry the tag.
 
 - A hold starts in a change of its own: the test's pull-request 90th percentile, read from
   pull-request runs before the hold, is above 600 seconds, and an open issue to make it fast is
@@ -226,9 +228,15 @@ runs on pull requests. Without the table no test may carry the tag.
 - After the first table, measurement never starts a hold or ends one. The first table, written
   with no table before it, took its holds from the evidence: a row placed by pull-request samples
   above 600 seconds, or a row placed by its work before the graph chose CI's work whose every
-  owner was held. Each later table keeps every hold of the table it follows, with that evidence
-  unchanged, because a held test runs on no pull request and so gets no new sample; however long
-  a test's new samples are, it starts no hold.
+  owner was held and whose holds were read above 600 seconds on pull requests before the hold.
+  Nothing measures that reading again: `test-times table --pre-hold-readings <file>` copies each
+  hold's p90, runs and samples from readings made outside the repository, and where
+  .github/ci/pull-request-held-back.json at the commit the cut started from carries a hold's
+  reading in seconds, that p90 is the hold's and a file that disagrees refuses. A row takes, of
+  its owners' holds, the reading with the least p90, and a held owner with no reading refuses the
+  table. Each later table keeps every hold of the table it follows, with that evidence unchanged,
+  because a held test runs on no pull request and so gets no new sample; however long a test's
+  new samples are, it starts no hold.
 
 A pull-request p90 counts only the legs that ran to their end in the job's current form: a sample
 comes from a test leg whose job concluded success or failure (not cancelled, skipped, timed_out,
