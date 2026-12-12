@@ -94,12 +94,6 @@ func TestMinutesAttributeValueRoundTrips(t *testing.T) {
 	rows := append(minutesTestCorpus(t).Valid, minutesAttributeTestRow{})
 	for _, row := range rows {
 		t.Run(row.Written, func(t *testing.T) {
-			if row.Written != "" {
-				value, err := parseTypedAttributeValue("timed", "duration", attr, row.Written)
-				if err != nil || value != row.Minutes {
-					t.Fatalf("parse minutes %q = %v, %v; want %v", row.Written, value, err, row.Minutes)
-				}
-			}
 			attribute := ""
 			if row.Written != "" {
 				attribute = ` duration="` + row.Written + `"`
@@ -119,9 +113,9 @@ func TestMinutesAttributeValueRoundTrips(t *testing.T) {
 				if err != nil {
 					t.Fatalf("encode %v (%T): %v", value, value, err)
 				}
-				back, err := parseTypedAttributeValue("timed", "duration", attr, text)
-				if err != nil || back != row.Minutes {
-					t.Fatalf("encoded %q reads as %v, %v; want %v", text, back, err, row.Minutes)
+				back, err := Parse(":::timed{#timed-1 duration=\"" + escapeDirectiveAttribute(text) + "\"}\nBody.\n:::\n")
+				if err != nil || back.Children[0].Attrs.Block["duration"] != row.Minutes {
+					t.Fatalf("encoded %q reads as %v; want %v", text, err, row.Minutes)
 				}
 			}
 			raw, err := tree.JSON()
@@ -269,9 +263,6 @@ func TestMinutesAttributeRefusesInvalidForms(t *testing.T) {
 	useTestBlockSchema(t, minutesTestSchema(0))
 	attr := BlockAttributeSchema{Kind: BlockAttributeMinutes}
 	for _, raw := range minutesTestCorpus(t).Invalid {
-		if _, err := parseTypedAttributeValue("timed", "duration", attr, raw); err == nil || !strings.Contains(err.Error(), "duration") {
-			t.Errorf("parse %q = %v; want a refusal naming duration", raw, err)
-		}
 		// Attribute character references carry the trailing newline through the directive reader.
 		encoded := escapeDirectiveAttribute(raw)
 		if _, err := Parse(":::timed{#timed-1 duration=\"" + encoded + "\"}\nBody.\n:::\n"); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), "duration") {
@@ -542,8 +533,9 @@ func TestAskDirectiveRoundTripsOpenAndAnsweredState(t *testing.T) {
 	if err != nil {
 		t.Fatalf("render open ask: %v", err)
 	}
-	if rendered != open {
-		t.Fatalf("open ask round-trip = %q, want %q", rendered, open)
+	// The writer writes the options as `*` items.
+	if want := strings.ReplaceAll(open, "\n- ", "\n* "); rendered != want {
+		t.Fatalf("open ask round-trip = %q, want %q", rendered, want)
 	}
 
 	const answered = ":::ask{#ask-1 urgency=\"high\" multiple=\"false\" state=\"answered\" answered_by=\"alice\" answered_at=\"2026-09-12T13:20:00Z\" selected=\"[&#x22;REST&#x22;]\" answer=\"Ship REST first.\"}\nWhich transport should we expose?\n\n- REST: Matches the existing platform\n- gRPC: Adds streaming\n:::\n"
@@ -555,8 +547,8 @@ func TestAskDirectiveRoundTripsOpenAndAnsweredState(t *testing.T) {
 	if err != nil {
 		t.Fatalf("render answered ask: %v", err)
 	}
-	if rendered != answered {
-		t.Fatalf("answered ask round-trip = %q, want %q", rendered, answered)
+	if want := strings.ReplaceAll(answered, "\n- ", "\n* "); rendered != want {
+		t.Fatalf("answered ask round-trip = %q, want %q", rendered, want)
 	}
 }
 
@@ -852,36 +844,6 @@ func TestTypedBlockDirectiveErrorsNameTheProblem(t *testing.T) {
 			want:     "a table a line continuing its container lazily would be a row of",
 		},
 		{
-			// Goldmark's table is a paragraph, so a line that cannot interrupt one - a list item
-			// numbered other than 1, an empty item, indented code - is its row; the browser editor's
-			// parser ends its table there and reads the line as that block.
-			name:     "an ordered item numbered 2 after a table",
-			markdown: "| a | b |\n| - | - |\n| 1 | 2 |\n2. a\n",
-			want:     "a table a line opening another block would be a row of",
-		},
-		{
-			name:     "indented code after a table in a quote",
-			markdown: "> | a |\n> | - |\n> | b |\n>     code\n",
-			want:     "a table a line opening another block would be a row of",
-		},
-		{
-			name:     "an empty item after a table in a footnote definition",
-			markdown: "x[^n]\n\n[^n]: | a |\n    | - |\n    | b |\n    *\n",
-			want:     "a table a line opening another block would be a row of",
-		},
-		{
-			// A lone `-` under the rows is a setext underline to goldmark, which trims every line of
-			// the paragraph before its table transformer reads it, and then an empty list item.
-			name:     "indented code before a lone dash after a table",
-			markdown: "| a |\n| - |\n    code\n-\n",
-			want:     "a table a line opening another block would be a row of",
-		},
-		{
-			name:     "the same in a footnote definition",
-			markdown: "x[^a1]\n\n[^a1]: | a | b |\n    | --- | --- |\n    | 1 | 2 |\n        indented code\n    -\n",
-			want:     "a table a line opening another block would be a row of",
-		},
-		{
 			// Where text stands before the table in its paragraph, goldmark makes that text a
 			// heading after the table, underlined by the dash; the browser editor's parser reads
 			// the paragraph, the table and an empty list item.
@@ -1002,6 +964,44 @@ func TestTypedBlockDirectiveErrorsNameTheProblem(t *testing.T) {
 			_, err := Parse(tc.markdown)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("Parse(%q) = %v, want error containing %q", tc.markdown, err, tc.want)
+			}
+		})
+	}
+}
+
+// A line after a table that cannot interrupt a paragraph - a list item numbered other than 1, an
+// empty item, indented code - is read as the browser editor's parser reads it, whose table is no
+// paragraph: the server takes that reading, so the document is accepted, its table holding the rows
+// that parser reads and no row of a line it reads as a block after the table.
+func TestALineAfterATableThatCannotInterruptAParagraphReadsAsTheEditorReadsIt(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, markdown string
+		// rows is how many rows the table holds, its header row among them.
+		rows int
+	}{
+		{"an ordered item numbered 2 after a table", "| a | b |\n| - | - |\n| 1 | 2 |\n2. a\n", 2},
+		{"indented code after a table in a quote", "> | a |\n> | - |\n> | b |\n>     code\n", 2},
+		{"an empty item after a table in a footnote definition", "x[^n]\n\n[^n]: | a |\n    | - |\n    | b |\n    *\n", 2},
+		// That parser takes the indented line as the one-column table's second row, under its
+		// delimiter row, and the `-` after it as an empty item.
+		{"indented code before a lone dash after a table", "| a |\n| - |\n    code\n-\n", 2},
+		{"the same in a footnote definition", "x[^a1]\n\n[^a1]: | a | b |\n    | --- | --- |\n    | 1 | 2 |\n        indented code\n    -\n", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc, err := Parse(tc.markdown)
+			if err != nil {
+				t.Fatalf("Parse(%q) = %v, want the document accepted", tc.markdown, err)
+			}
+			var tables []int
+			Walk(doc, func(node *Node) bool {
+				if node.Type == "table" {
+					tables = append(tables, len(node.Children))
+				}
+				return true
+			})
+			if len(tables) != 1 || tables[0] != tc.rows {
+				t.Fatalf("Parse(%q) holds tables of %v rows, want one of %d", tc.markdown, tables, tc.rows)
 			}
 		})
 	}

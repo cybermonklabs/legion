@@ -265,7 +265,7 @@ func pnMoveParent(t *testing.T, pool *pgxpool.Pool, from phase.Phase, seed func(
 	if seed != nil {
 		seed(t, pool)
 	}
-	pwApplied(t, pool, admission, source, "move", fact)
+	pwApplied(t, pool, admission, source, "move", checkedFact(t, pool, fact))
 	return admission, pwHeld(t, pool, spParent, start, cause, spChild+" (todo)")
 }
 
@@ -512,8 +512,8 @@ func pnTestingPaths() []pnTestingPath {
 				return pwAdmission(t, 2)
 			},
 			move: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
-				pwApplied(t, pool, admission, "api", "back", intake.BackwardMove{Issue: spParent, Requester: claim.RoleArchitect,
-					To: phase.Testing, Reason: "the checks must run again", By: pnArchitect(t)})
+				pwApplied(t, pool, admission, "api", "back", checkedMove(t, pool, intake.BackwardMove{Issue: spParent, Requester: claim.RoleArchitect,
+					To: phase.Testing, Reason: "the checks must run again", By: pnArchitect(t)}))
 			}},
 		{name: "the architect's retry of a held testing", key: spParent, child: spChild, seed: pwHeldFromTesting,
 			move: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {

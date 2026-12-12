@@ -58,6 +58,7 @@ import {
   recordContinued,
   recordDirectivesAround,
 } from "./block-nesting.js";
+import { runEndColumn } from "./container-content-starts.js";
 import { factoryAttributes, factoryLabel, factoryName } from "./directive-factories.js";
 
 declare module "micromark-util-types" {
@@ -106,6 +107,7 @@ interface DirectiveBlock {
   line: number;
   closed: boolean;
   contentStarts: number[];
+  contentColumns: number[];
 }
 
 /**
@@ -620,6 +622,7 @@ function tokenizeDirectiveContainerStart(
       line: self.now().line,
       closed: false,
       contentStarts: [],
+      contentColumns: [],
     };
     const state = self.containerState;
     if (state === undefined) {
@@ -710,6 +713,7 @@ function tokenizeDirectiveContainerContinuation(
   function content(code: Code): State | undefined {
     const point = self.now();
     block.contentStarts[point.line - block.line] = point.offset;
+    block.contentColumns[point.line - block.line] = runEndColumn(self);
     return ok(code);
   }
 }

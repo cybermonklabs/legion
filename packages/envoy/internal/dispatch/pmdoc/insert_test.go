@@ -54,7 +54,7 @@ func TestBlockInsertAtTableCellAnchorFollowsEnclosingTable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertRenderedMarkdown(t, out, "| Key | Value |\n| --- | --- |\n| A10 | old |\n\n## Added\n\nNext.\n")
+	assertRenderedMarkdown(t, out, "| Key | Value |\n| --- | ----- |\n| A10 | old   |\n\n## Added\n\nNext.\n")
 }
 
 func TestTableRowInsertAfterCellAnchorExtendsContainingTable(t *testing.T) {
@@ -78,7 +78,7 @@ func TestTableRowInsertAfterCellAnchorExtendsContainingTable(t *testing.T) {
 	if strings.Contains(markdown, "||") || strings.Contains(markdown, "\\| A11") {
 		t.Fatalf("table row rendered as inline text: %q", markdown)
 	}
-	assertRenderedMarkdown(t, out, "| Key | Value |\n| --- | --- |\n| A10 | old |\n| A11 | new |\n")
+	assertRenderedMarkdown(t, out, "| Key | Value |\n| --- | ----- |\n| A10 | old   |\n| A11 | new   |\n")
 }
 
 func TestTableRowInsertBeforeCellAnchorExtendsContainingTable(t *testing.T) {
@@ -98,7 +98,7 @@ func TestTableRowInsertBeforeCellAnchorExtendsContainingTable(t *testing.T) {
 	if !inserted {
 		t.Fatal("row fragment was not inserted into the table")
 	}
-	assertRenderedMarkdown(t, out, "| Key | Value |\n| --- | --- |\n| A10 | old |\n| A11 | new |\n| A12 | later |\n")
+	assertRenderedMarkdown(t, out, "| Key | Value |\n| --- | ----- |\n| A10 | old   |\n| A11 | new   |\n| A12 | later |\n")
 }
 
 func TestTableRowInsertRejectsRowsWiderThanContainingTable(t *testing.T) {
@@ -119,24 +119,27 @@ func TestTableRowInsertRejectsRowsWiderThanContainingTable(t *testing.T) {
 
 // A table-row insert answers as a whole-document write of the same rows does, wherever in the
 // fragment a row stands: both drop a blank cell past the table's width, refuse a cell there
-// holding text, refuse a line the two parsers read as another block, and store an accepted row as
-// the same markdown. Both count the cells as the browser editor's parser splits them, so a `|`
-// after an even run of backslashes ends a cell on either path, and a line opening a block that
-// interrupts a paragraph is no table row to either.
+// holding text, and store an accepted row as the same markdown. Both count the cells as the
+// browser editor's parser splits them, so a `|` after an even run of backslashes ends a cell on
+// either path, and a line opening a block after the table, any block that parser reads there, is
+// no table row to either.
 func TestTableRowInsertAnswersAsTheDocumentWrite(t *testing.T) {
 	t.Parallel()
 	const table = "| Key | Value |\n| --- | --- |\n| A10 | old |\n"
+	// stored is the row as the table holds it; the writer pads every cell to its column's width,
+	// so each path must store the table's own writing with that row after its others.
 	for _, test := range []struct {
 		row string
 		// stored is the row as both paths store it, where both accept it as rows.
 		stored string
 		// refusal is the insert's refusal where both paths refuse the markdown: ErrTableWidth for a
-		// row too wide, ErrSchema for one the two parsers read as different blocks. The document
-		// write refuses either as ErrSchema.
+		// row too wide, which the document write refuses as ErrSchema.
 		refusal error
 		// blocks marks markdown that is no table rows: the insert reports it is not rows, for the
 		// edit route to write as blocks, and the document write stores it as a block after the table.
 		blocks bool
+		// written is the type of each top-level block the document write stores, where it is set.
+		written []string
 	}{
 		{row: "| A11 | new | |", stored: "| A11 | new |"},
 		{row: "| A11 | new |   |  |", stored: "| A11 | new |"},
@@ -165,15 +168,15 @@ func TestTableRowInsertAnswersAsTheDocumentWrite(t *testing.T) {
 		{row: "| --- | --- |\u00a0", refusal: ErrTableWidth},
 		{row: "| \u00a0--- | --- |", stored: "| \u00a0--- | --- |"},
 		// The first row's indentation is read as any row's: three spaces are nothing, four or a tab
-		// open indented code, which the browser editor's parser reads after the table.
+		// open indented code after the table. The server takes the browser editor's reading of a line
+		// after a table, which ends the table at a block that cannot interrupt a paragraph too, so the
+		// write stores that block after the table and the insert writes it there by the block path.
 		{row: "   | A11 | new |", stored: "| A11 | new |"},
-		{row: "    | A11 | new |", refusal: ErrSchema},
-		{row: "\t| A11 | new |", refusal: ErrSchema},
-		{row: "| A11 | x |\n    | A12 | y |", refusal: ErrSchema},
-		// A line markBlockRows refuses is refused as the upload refuses it, however many cells it
-		// holds: a list item that cannot interrupt a paragraph, here also too wide, is refused as
-		// that block, the refusal walk reading blocks before widths.
-		{row: "2. | a | b |", refusal: ErrSchema},
+		{row: "    | A11 | new |", blocks: true, written: []string{"table", "code_block"}},
+		{row: "\t| A11 | new |", blocks: true, written: []string{"table", "code_block"}},
+		{row: "| A11 | x |\n    | A12 | y |", blocks: true, written: []string{"table", "code_block"}},
+		// So does a list item that cannot interrupt a paragraph, here an ordered item numbered 2.
+		{row: "2. | a | b |", blocks: true, written: []string{"table", "ordered_list"}},
 		// A line that opens a list or a quote is no table row to either parser, so its marker is no
 		// cell and the insert is not a table-row insert: `- | a |` is written as a list after the
 		// table, and `- | a | b |` must be as well.
@@ -195,6 +198,16 @@ func TestTableRowInsertAnswersAsTheDocumentWrite(t *testing.T) {
 		case test.blocks:
 			if insertErr != nil || rows || writeErr != nil {
 				t.Errorf("%q: insert = %v with rows %v, document write = %v, want no table rows and both accepted", test.row, insertErr, rows, writeErr)
+				continue
+			}
+			if test.written != nil {
+				var types []string
+				for _, block := range written.Children {
+					types = append(types, block.Type)
+				}
+				if !slices.Equal(types, test.written) {
+					t.Errorf("%q: the document write stores the blocks %v, want %v", test.row, types, test.written)
+				}
 			}
 		case test.refusal != nil:
 			// A too-wide row is TABLE_WIDTH alone: an insert refusal that also read as a schema
@@ -215,8 +228,12 @@ func TestTableRowInsertAnswersAsTheDocumentWrite(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if want := table + test.stored + "\n"; got != want {
-					t.Errorf("%q: the %s stored %q, want %q", test.row, path.name, got, want)
+				whole, err := Parse(table + test.stored + "\n")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if want := mustRender(t, whole); got != want {
+					t.Errorf("%q: the %s stored %q, want %q, the table written with the row", test.row, path.name, got, want)
 				}
 			}
 		}
@@ -240,7 +257,7 @@ func TestTableRowInsertPadsRowsToContainingTableWidth(t *testing.T) {
 	if !inserted {
 		t.Fatal("short row fragment was not inserted into the table")
 	}
-	assertRenderedMarkdown(t, out, "| Key | Value |\n| --- | --- |\n| A10 | old |\n| A11 |  |\n")
+	assertRenderedMarkdown(t, out, "| Key | Value |\n| --- | ----- |\n| A10 | old   |\n| A11 |       |\n")
 }
 
 // List content anchored on a block inside a list is spliced into that list, beside the item
@@ -264,8 +281,8 @@ func TestListBoundaryPlacesContentBesideTheAnchoredItem(t *testing.T) {
 		after bool
 		want  string
 	}{
-		{after: true, want: "- a\n  - x\n  - z\n  - y\n- b\n"},
-		{after: false, want: "- a\n  - z\n  - x\n  - y\n- b\n"},
+		{after: true, want: "* a\n  * x\n  * z\n  * y\n* b\n"},
+		{after: false, want: "* a\n  * z\n  * x\n  * y\n* b\n"},
 	} {
 		position, err := listBoundary(doc, anchor, test.after)
 		if err != nil {
@@ -297,8 +314,8 @@ func TestListBoundaryOnTheListsOwnBlockTakesTheContentAsAnItem(t *testing.T) {
 		after bool
 		want  string
 	}{
-		{after: true, want: "- a\n- b\n- c\n"},
-		{after: false, want: "- c\n- a\n- b\n"},
+		{after: true, want: "* a\n* b\n* c\n"},
+		{after: false, want: "* c\n* a\n* b\n"},
 	} {
 		position, err := listBoundary(doc, target, test.after)
 		if err != nil {
@@ -409,7 +426,7 @@ func TestMoveBlockLandsWhereAnInsertAnchoredThereLands(t *testing.T) {
 		},
 		{
 			name: "after a list item's text", target: whole("one"), after: true,
-			old: "- one\n- two\n", new: "- one\n\n  Moved.\n- two\n",
+			old: "* one\n* two\n", new: "* one\n\n  Moved.\n* two\n",
 		},
 		{
 			name: "after a quote's paragraph", target: whole("Quoted."), after: true,

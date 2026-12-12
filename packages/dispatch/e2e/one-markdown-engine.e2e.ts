@@ -31,10 +31,13 @@ import {
   baseUrl,
   createComment,
   createIssue,
+  createIssueArtifact,
   createMessage,
   createPriority,
   createProject,
+  editArtifact,
   endPriority,
+  getIssueDecisions,
   listIssueMessages,
   listPriorities,
   markdownRoundTrip,
@@ -43,8 +46,10 @@ import {
 } from "./api";
 import { copyFrom, openSpec, pasteInto } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
+import { specBlockRef } from "./issue-layout-seed-text";
 import { frontLiveView } from "./live-views";
 import { engineDocument, engineDocumentWriting } from "./read-back";
+import { settledValue } from "./settled";
 import { type Browser, expect, type Locator, type Page, type Route, test } from "./test";
 import { withAlice } from "./users";
 
@@ -848,12 +853,12 @@ async function storeSamples(samples: readonly Sample[]): Promise<Stored[]> {
  *  holds, and its children, text merged; or a text. */
 type Shape = string | readonly [string, Readonly<Record<string, string>>, ...Shape[]];
 
-/** What `root` draws, as `Shape`s: a span with none of the kept attributes is read through, as are
- *  the classes, ids, block ids and styles of every element, since a drawing of a document carries
- *  them by its paint and not by its tree; a button, an SVG, an element hidden from the reader and
- *  `contenteditable="false"` chrome are left out. */
-function drawnStructure(root: Locator): Promise<Shape[]> {
-  return root.evaluate((element) => {
+/** What each element `roots` matches draws, as `Shape`s: a span with none of the kept attributes
+ *  is read through, as are the classes, ids, block ids and styles of every element, since a
+ *  drawing of a document carries them by its paint and not by its tree; a button, an SVG, an
+ *  element hidden from the reader and `contenteditable="false"` chrome are left out. */
+function drawnStructures(roots: Locator): Promise<Shape[][]> {
+  return roots.evaluateAll((elements) => {
     const keep = [
       "align",
       "alt",
@@ -903,7 +908,7 @@ function drawnStructure(root: Locator): Promise<Shape[]> {
       }
       return out;
     };
-    return read(element);
+    return elements.map(read);
   });
 }
 
@@ -928,7 +933,8 @@ async function storedStructures(page: Page, stored: readonly Stored[]): Promise<
       .first();
     await body.scrollIntoViewIfNeeded();
     await expect(body).toBeVisible();
-    drawn.push(await drawnStructure(body));
+    const [shape = []] = await drawnStructures(body);
+    drawn.push(shape);
   }
   return drawn;
 }
@@ -1130,7 +1136,8 @@ test("a held send draws each sample as the server's display tree of the same tex
       await expect(turn.getByRole("status")).toHaveText("Sending…");
       const body = turn.locator(".dispatch-markdown:not([data-markdown-pending])").first();
       await expect(body).toBeVisible();
-      drawn.push(await drawnStructure(body));
+      const [shape = []] = await drawnStructures(body);
+      drawn.push(shape);
       if (index < NAMED_SAMPLES.length) {
         const read = await drawnReadings(body.locator(":scope > *"));
         records.push(
@@ -1202,13 +1209,15 @@ test("a GitHub card draws each sample as the server's display tree of the same t
   await attach("each sample, the card's drawing and the server's display tree", records);
 });
 
-// Step (5), a suggestion: a suggestion's card in the document's margin draws its replacement with
-// the page's own parse (`ThreadCard.tsx`, `margin-suggestion-diff`), a fragment of the comment and
-// no record, so no tree. Each named sample is a suggestion's replacement, stored with no refusal,
-// and its drawing, one run of text, reads as the server's display tree of the same text sent as a
-// message.
+// Step (5), a suggestion: a suggestion's card in the document's margin draws its replacement inside
+// a diff (`ThreadCard.tsx`, `ReferenceHostIs host="diff"`), where `MarkdownBody` draws the
+// characters it is handed and parses nothing (`hostDrawsMarkup`), so no grammar reads the text
+// there, the one assembly's or another. Each named sample is a suggestion's replacement, stored
+// with no refusal, and the card's `<ins>` holds the sample's exact characters, no renderer's
+// element and no mark. The server's display tree of the same text sent as a message is recorded
+// beside each drawing.
 // SLOW(>=2s): the samples stored and read, twelve suggestions written, the document's margin drawn.
-test("a suggestion's replacement draws each sample as the server's display tree of the same text", async ({
+test("a suggestion's replacement draws each sample's characters and parses none of them", async ({
   page,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -1219,7 +1228,7 @@ test("a suggestion's replacement draws each sample as the server's display tree 
     spec: `${anchors.join(" ")}.\n`,
     title: "Suggested samples",
   });
-  const suggestions: { mark?: string; refused?: string }[] = [];
+  const suggestions: { id?: string; mark?: string; refused?: string }[] = [];
   for (const [index, { text }] of NAMED_SAMPLES.entries()) {
     try {
       const comment = await createComment(issue.key, {
@@ -1227,7 +1236,7 @@ test("a suggestion's replacement draws each sample as the server's display tree 
         body: "Suggested.",
         suggestion: { replace_with: text },
       });
-      suggestions.push({ mark: comment.anchor?.mark_id });
+      suggestions.push({ id: comment.id, mark: comment.anchor?.mark_id });
     } catch (error) {
       suggestions.push({ refused: error instanceof Error ? error.message : String(error) });
     }
@@ -1238,37 +1247,32 @@ test("a suggestion's replacement draws each sample as the server's display tree 
   const soft = expect.configure({ soft: true });
   const records = [];
   for (const [index, { name, text }] of NAMED_SAMPLES.entries()) {
-    const { mark, refused } = suggestions[index] ?? {};
+    const { id, mark, refused } = suggestions[index] ?? {};
     soft(refused, `${name}: the suggestion is stored with no refusal`).toBeUndefined();
     soft(mark, `${name}: the suggestion holds a mark in the spec`).toBeDefined();
-    if (mark === undefined) continue;
-    const replacement = page
-      .locator(`[data-margin-item="${mark}"]`)
-      .locator("ins .dispatch-markdown")
-      .first();
+    if (id === undefined) continue;
+    // ThreadCard names its card by the thread's key, the root comment's id.
+    const replacement = page.locator(`[data-margin-item="${id}"]`).locator("ins").first();
     await replacement.scrollIntoViewIfNeeded();
     await expect(replacement, `${name}: the suggestion's replacement`).toBeVisible();
-    await expect(replacement).not.toHaveAttribute("data-markdown-pending");
-    const read = inlineReadings(await drawnReadings(replacement));
-    records.push(
-      compareDrawing(name, text, read, stored[index]?.tree, "the diff's drawing", paintedReading)
-    );
+    const drawn = await replacement.evaluate((element) => ({
+      html: element.outerHTML,
+      marks: element.querySelectorAll("a, b, br, code, del, em, i, s, strong").length,
+      rendered: element.querySelectorAll(".dispatch-markdown").length,
+      text: element.textContent,
+    }));
+    records.push({ drawn, name, server: paintedReading(stored[index]?.tree), text });
+    soft(drawn.text, `${name}: the replacement's characters`).toBe(text);
+    soft(drawn.rendered, `${name}: renderer elements in the replacement`).toBe(0);
+    soft(drawn.marks, `${name}: mark elements in the replacement`).toBe(0);
   }
-  await attach("each sample, the replacement's drawing and the server's display tree", records);
+  await attach("each sample, the replacement's DOM and the server's display tree", records);
 });
 
-// Step (5), a missing-tree fallback: a stored text whose answer carries no display tree is drawn
-// from the page's own parse (`MarkdownBody`, `useRenderedMarkdown` with no tree), as every reader
-// draws the answer of a server that sends none. The page's requests here ask for no tree (each is
-// sent without its `Dispatch-Trees` header, to the real server, which then answers with no tree),
-// and no answer the page reads carries one; each message's drawing on the Conversation reads as the
-// display tree the server reads the same body into when asked for it.
-// SLOW(>=2s): the samples stored and read, and the Conversation drawn with no tree.
-test("a message whose answer carries no tree draws each sample as the server's display tree of the same text", async ({
-  page,
-}) => {
-  await createProject({ key: "CORE", name: "Core" });
-  const stored = await storeSamples(NAMED_SAMPLES);
+/** Sends each of `page`'s API requests without its `Dispatch-Trees` header, to the real server,
+ *  which then answers with no tree, and answers the record of each API answer the page reads:
+ *  its address and whether it carried a tree. */
+async function withoutTrees(page: Page): Promise<{ url: string; tree: boolean }[]> {
   await page.route("**/api/**", async (route) => {
     const headers = { ...route.request().headers() };
     delete headers["dispatch-trees"];
@@ -1280,6 +1284,33 @@ test("a message whose answer carries no tree draws each sample as the server's d
     const body = await response.text().catch(() => "");
     answers.push({ tree: body.includes('_tree"'), url: response.url() });
   });
+  return answers;
+}
+
+/** Holds `answers` (`withoutTrees`) to some answer read and none carrying a tree, softly, and
+ *  attaches them to the row's report. */
+async function expectNoTrees(answers: readonly { url: string; tree: boolean }[]): Promise<void> {
+  await attach("each answer the page read, and whether it carried a tree", answers);
+  const soft = expect.configure({ soft: true });
+  soft(answers.length, "the answers the page read").toBeGreaterThan(0);
+  soft(
+    answers.filter(({ tree }) => tree).map(({ url }) => url),
+    "the answers that carried a tree"
+  ).toEqual([]);
+}
+
+// Step (5), a missing-tree fallback: a stored text whose answer carries no display tree is drawn
+// from the page's own parse (`MarkdownBody`, `useRenderedMarkdown` with no tree), as every reader
+// draws the answer of a server that sends none. The page's requests here ask for no tree
+// (`withoutTrees`), and no answer the page reads carries one; each message's drawing on the
+// Conversation reads as the display tree the server reads the same body into when asked for it.
+// SLOW(>=2s): the samples stored and read, and the Conversation drawn with no tree.
+test("a message whose answer carries no tree draws each sample as the server's display tree of the same text", async ({
+  page,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const stored = await storeSamples(NAMED_SAMPLES);
+  const answers = await withoutTrees(page);
   await page.setViewportSize(WIDE);
   await page.goto(`/issues/${stored[0]?.issue}/conversation`);
   const records = [];
@@ -1294,13 +1325,7 @@ test("a message whose answer carries no tree draws each sample as the server's d
     records.push(compareDrawing(name, text, read, stored[index]?.tree, "the fallback's drawing"));
   }
   await attach("each sample, the fallback's drawing and the server's display tree", records);
-  await attach("each answer the page read, and whether it carried a tree", answers);
-  const soft = expect.configure({ soft: true });
-  soft(answers.length, "the answers the page read").toBeGreaterThan(0);
-  soft(
-    answers.filter(({ tree }) => tree).map(({ url }) => url),
-    "the answers that carried a tree"
-  ).toEqual([]);
+  await expectNoTrees(answers);
 });
 
 /** The words a reader of the server's tree reads the link to `href` in, as one line: each text run
@@ -1581,4 +1606,242 @@ test("a draft's references outside code are the server's references of the same 
   expect(drafted, "the draft's pills against the server's references of the same text").toEqual(
     indexed
   );
+});
+
+/** The session step (8)'s decisions are written as: an agent's decision tied to a statement waits
+ *  for a person's review, so the Decisions tab draws it. */
+const DECISION_WRITER = {
+  actor: { id: "one-engine-decisions", kind: "session" },
+  as: "agent",
+} as const;
+
+/** A `decision` block of id `id` that shapes `shaped`, headed `heading` and holding `words`. */
+function decisionBlock(id: string, shaped: string, heading: string, words: string): string {
+  return `:::decision{#${id} shaped="${shaped}"}\n### ${heading}\n\n${words}\n:::`;
+}
+
+/** What each renderer element under `scope` draws, once none of them waits for the worker's parse
+ *  (`data-markdown-pending`). */
+async function renderedIn(scope: Locator): Promise<Shape[][]> {
+  await expect(scope.locator("[data-markdown-pending]")).toHaveCount(0);
+  return drawnStructures(scope.locator(".dispatch-markdown"));
+}
+
+// Step (8), a decision card's stored reading: the Decisions tab draws an agent's decision from the
+// tree the server read its text into, and where the answer carries none from the one engine's
+// reading of its stored text (`storedReading`, `decisionName`, `blocksBelowHeading`). Each named
+// sample is the words of a decision of its own. The tab drawn with no tree (`withoutTrees`) draws
+// each card's heading, words and statement as the tab drawn from the server's trees of the same
+// texts, which are recorded beside each drawing.
+// SLOW(>=2s): twelve decisions written and indexed, the Decisions tab drawn twice.
+test("a decision card's stored reading draws each sample as the server's reading of the same text", async ({
+  browser,
+}) => {
+  test.setTimeout(5 * 60_000);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: ":::requirement{#r1}\nThe page draws every decision.\n:::\n",
+    title: "Decided samples",
+  });
+  const shaped = specBlockRef(issue.key, "r1");
+  const written: { id: string; refused?: string }[] = [];
+  for (const [index, { text }] of NAMED_SAMPLES.entries()) {
+    const id = `d-sample-${index + 1}`;
+    const markdown = decisionBlock(id, shaped, `Decision ${index + 1}`, text);
+    try {
+      await editArtifact(
+        issue.primary_artifact_id ?? "",
+        { ops: [{ after: "end", markdown, op: "insert" }] },
+        DECISION_WRITER
+      );
+      written.push({ id });
+    } catch (error) {
+      written.push({ id, refused: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  await attach("each decision write and what the server answered", written);
+  const ids = written.filter(({ refused }) => refused === undefined).map(({ id }) => id);
+  await expect
+    .poll(
+      async () => {
+        const held = new Set(
+          ((await getIssueDecisions(issue.key)).entries ?? []).map(
+            (entry) => entry.document?.block_id
+          )
+        );
+        return ids.filter((id) => !held.has(id));
+      },
+      { message: "the decisions the server's read does not hold yet", timeout: 20_000 }
+    )
+    .toEqual([]);
+  const trees = (await getIssueDecisions(issue.key, { headers: TREES })).entries ?? [];
+
+  const served = new Map<string, Shape[][]>();
+  await withAlice(browser, async (page) => {
+    await page.setViewportSize(WIDE);
+    await page.goto(`/issues/${issue.key}/decisions`);
+    for (const id of ids) {
+      const card = page.locator(`li[data-decision="${id}"]`);
+      await card.scrollIntoViewIfNeeded();
+      await expect(card, `${id}: the card drawn from the server's tree`).toBeVisible();
+      // The statement's words arrive in a read of their own, after the card is drawn.
+      const drawn = await settledValue(
+        `${id}: the card drawn from the server's tree`,
+        () => renderedIn(card),
+        { intervals: [1000] }
+      );
+      served.set(id, drawn);
+    }
+  });
+
+  const soft = expect.configure({ soft: true });
+  const records: {
+    drawn: Shape[][];
+    name: string;
+    served: Shape[][];
+    text: string;
+    tree: unknown;
+  }[] = [];
+  await withAlice(browser, async (page) => {
+    const answers = await withoutTrees(page);
+    await page.setViewportSize(WIDE);
+    await page.goto(`/issues/${issue.key}/decisions`);
+    for (const [index, { name, text }] of NAMED_SAMPLES.entries()) {
+      const { id = "", refused } = written[index] ?? {};
+      soft(refused, `${name}: the decision is stored with no refusal`).toBeUndefined();
+      if (refused !== undefined) continue;
+      const fromTree = served.get(id) ?? [];
+      soft(
+        fromTree.length,
+        `${name}: renderer elements of the card drawn from the server's tree`
+      ).toBeGreaterThan(0);
+      const card = page.locator(`li[data-decision="${id}"]`);
+      await card.scrollIntoViewIfNeeded();
+      await expect(card, `${name}: the card drawn from the stored text`).toBeVisible();
+      let drawn: Shape[][] = [];
+      await soft
+        .poll(async () => (drawn = await renderedIn(card)), {
+          message: `${name}: the card drawn from its stored text against the card drawn from the server's tree`,
+        })
+        .toEqual(fromTree);
+      const entry = trees.find((one) => one.document?.block_id === id);
+      records.push({ drawn, name, served: fromTree, text, tree: entry?.text_tree });
+    }
+    await expectNoTrees(answers);
+  });
+  await attach("each sample, its card from the stored text and from the server's tree", records);
+});
+
+// Step (8), an excerpt in the page: a document's Referenced by panel draws the head of each body
+// that cites the document from the tree the server read that head into, and where the answer
+// carries none with the page's own parse of the head (`ReferencedBy.tsx`, `Excerpt`). Each named
+// sample opens a message that cites the document. The panel drawn with no tree (`withoutTrees`)
+// draws each excerpt as the panel drawn from the server's trees of the same heads, which are
+// recorded beside each drawing.
+// SLOW(>=2s): twelve messages written and indexed, the document's page drawn twice.
+test("an excerpt draws each sample as the server's reading of the same head", async ({
+  browser,
+}) => {
+  test.setTimeout(5 * 60_000);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", spec: "Context.", title: "Cited samples" });
+  await createIssueArtifact(issue.key, { content: "# Cited\n", name: "cited.md" });
+  const cited = `dispatch://${issue.key}/artifact/cited-md`;
+  const sent: { id?: string; refused?: string }[] = [];
+  for (const { text } of NAMED_SAMPLES) {
+    try {
+      sent.push({
+        id: (await createMessage(issue.key, { body: `${text}\n\nCites ${cited} here.` })).id,
+      });
+    } catch (error) {
+      sent.push({ refused: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  await attach("each message and what the server answered", sent);
+  const ids = sent.flatMap(({ id }) => (id === undefined ? [] : [id]));
+  let edges: unknown[] = [];
+  await expect
+    .poll(
+      async () => {
+        const response = await fetch(
+          new URL(`/api/v1/references?to=${encodeURIComponent(cited)}`, baseUrl),
+          { headers: { ...(await userHeaders()), ...TREES } }
+        );
+        // Only the edges are read, each matched by the message id its JSON holds.
+        const answer = (await response.json()) as { edges?: unknown[] | null };
+        edges = answer.edges ?? [];
+        return ids.filter((id) => !edges.some((edge) => JSON.stringify(edge).includes(id)));
+      },
+      {
+        message: "the messages the server's index does not link to the document yet",
+        timeout: 20_000,
+      }
+    )
+    .toEqual([]);
+
+  /** Each excerpt the panel draws, by the message whose row links it: the links of the excerpt's
+   *  own row outside the excerpt, and those of its source's label, which names the message where
+   *  the source holds one node (`groupBySource`). */
+  const excerptsOf = async (page: Page): Promise<Record<string, Shape[]>> => {
+    const panel = page.getByRole("region", { name: "Referenced by" });
+    const excerpts = panel.locator(".dispatch-markdown");
+    await expect(excerpts, "the excerpts the panel draws").toHaveCount(ids.length);
+    const shapes = await renderedIn(panel);
+    const links = await excerpts.evaluateAll((elements) =>
+      elements.map((element) => {
+        const row = element.closest("li");
+        const source = row?.parentElement?.closest("li");
+        return [
+          ...(row?.querySelectorAll("a[href]") ?? []),
+          ...(source?.querySelectorAll(":scope > div a[href]") ?? []),
+        ]
+          .filter((link) => link.closest(".dispatch-markdown") === null)
+          .map((link) => link.getAttribute("href") ?? "");
+      })
+    );
+    const drawn: Record<string, Shape[]> = {};
+    for (const id of ids) {
+      drawn[id] = shapes[links.findIndex((hrefs) => hrefs.some((href) => href.includes(id)))] ?? [];
+    }
+    return drawn;
+  };
+  let served: Record<string, Shape[]> = {};
+  await withAlice(browser, async (page) => {
+    await page.setViewportSize(WIDE);
+    await page.goto(`/issues/${issue.key}/artifacts/cited-md`);
+    served = await settledValue(
+      "the excerpts drawn from the server's trees",
+      () => excerptsOf(page),
+      {
+        intervals: [1000],
+      }
+    );
+  });
+
+  const soft = expect.configure({ soft: true });
+  const records: { drawn: Shape[]; edge: unknown; name: string; served: Shape[]; text: string }[] =
+    [];
+  await withAlice(browser, async (page) => {
+    const answers = await withoutTrees(page);
+    await page.setViewportSize(WIDE);
+    await page.goto(`/issues/${issue.key}/artifacts/cited-md`);
+    for (const [index, { name, text }] of NAMED_SAMPLES.entries()) {
+      const { id, refused } = sent[index] ?? {};
+      soft(refused, `${name}: the message is stored with no refusal`).toBeUndefined();
+      if (id === undefined) continue;
+      const fromTree = served[id] ?? [];
+      soft(fromTree, `${name}: the excerpt drawn from the server's tree`).not.toEqual([]);
+      let drawn: Shape[] = [];
+      await soft
+        .poll(async () => (drawn = (await excerptsOf(page))[id] ?? []), {
+          message: `${name}: the excerpt drawn from its head against the excerpt drawn from the server's tree`,
+        })
+        .toEqual(fromTree);
+      const edge = edges.find((one) => JSON.stringify(one).includes(id));
+      records.push({ drawn, edge, name, served: fromTree, text });
+    }
+    await expectNoTrees(answers);
+  });
+  await attach("each sample, its excerpt from the head and from the server's tree", records);
 });

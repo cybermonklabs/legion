@@ -463,8 +463,8 @@ func TestAWithdrawalMadeBeforeAMergeIsSaidInTheVersionAfterIt(t *testing.T) {
 			if err != nil {
 				t.Fatalf("render close-wait.md: %v", err)
 			}
-			if !strings.Contains(document, withdrawn.Reason) || !strings.Contains(document, withdrawn.Text) {
-				t.Fatalf("close-wait.md = %q, want it to name the withdrawn defect %d and its reason", document, withdrawn.ID)
+			if text := document.PlainText(); !strings.Contains(text, withdrawn.Reason) || !strings.Contains(text, withdrawn.Text) {
+				t.Fatalf("close-wait.md reads %q, want it to name the withdrawn defect %d and its reason", text, withdrawn.ID)
 			}
 		})
 	}

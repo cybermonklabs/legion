@@ -21,7 +21,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/text/plain"
 )
 
 type Component struct {
@@ -61,15 +61,15 @@ func Parse(files map[string][]byte) (Model, error) {
 
 	for _, name := range names {
 		id := strings.ToLower(strings.TrimSuffix(name, ".md"))
-		if !strings.HasSuffix(name, ".md") || !text.IsComponentID(id) {
-			problems = append(problems, fmt.Errorf("%s: file name must be <slug>.md (slug: %s)", name, text.ComponentIDPattern))
+		if !strings.HasSuffix(name, ".md") || !plain.IsComponentID(id) {
+			problems = append(problems, fmt.Errorf("%s: file name must be <slug>.md (slug: %s)", name, plain.ComponentIDPattern))
 			continue
 		}
 		content := files[name]
 		// Text only: the prose lands in a text column and the snapshot in
 		// jsonb, neither of which takes invalid UTF-8 or NUL — reject here so
 		// the failure is a named model problem, not a projection error.
-		if !text.StorableBytes(content) {
+		if !plain.StorableBytes(content) {
 			problems = append(problems, fmt.Errorf("%s: file must be valid UTF-8 text without NUL bytes", name))
 			continue
 		}
@@ -145,7 +145,7 @@ func Parse(files map[string][]byte) (Model, error) {
 }
 
 // unstorableFrontMatter names the first front-matter field holding a
-// string PostgreSQL cannot store (text.Storable), or returns "".
+// string PostgreSQL cannot store (plain.Storable), or returns "".
 func unstorableFrontMatter(matter frontMatter) string {
 	fields := []struct {
 		name   string
@@ -158,7 +158,7 @@ func unstorableFrontMatter(matter frontMatter) string {
 	}
 	for _, field := range fields {
 		for _, value := range field.values {
-			if !text.Storable(value) {
+			if !plain.Storable(value) {
 				return field.name
 			}
 		}

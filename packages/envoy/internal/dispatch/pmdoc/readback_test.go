@@ -15,15 +15,14 @@ import (
 // A document a caller writes is stored as its rendering, so one whose rendering does not read back
 // as the document is refused rather than stored: the next read of what was stored would give
 // another document, or refuse it. Each document here is read as the browser editor's engine reads
-// it; the first two read back as another document (ErrMisreadRendering) and the third's rendering
-// no reader of this package reads at all, which is refused by the shape's own name
-// (ErrRenderingRefused), since that is what its author can act on.
+// it, and each one's rendering reads back as another document (ErrMisreadRendering). Main refused
+// the third as unreadable (ErrRenderingRefused): goldmark could not read the rendering main wrote.
 func TestParseForWriteRefusesADocumentItsRenderingReadsBackOtherwise(t *testing.T) {
 	t.Parallel()
 	for markdown, want := range map[string]error{
 		"> [^n]: -\n> -\n":                    ErrMisreadRendering,
 		"> [^n]: *\n> 10. text x[^n]\n":       ErrMisreadRendering,
-		"2. [^N]:\n       12. *\n       --\n": ErrRenderingRefused,
+		"2. [^N]:\n       12. *\n       --\n": ErrMisreadRendering,
 	} {
 		if _, err := Parse(markdown); err != nil {
 			t.Fatalf("Parse(%q) = %v, want it read", markdown, err)
@@ -32,8 +31,35 @@ func TestParseForWriteRefusesADocumentItsRenderingReadsBackOtherwise(t *testing.
 		if !errors.Is(err, want) {
 			t.Errorf("ParseForWrite(%q) = %v, want %v", markdown, err, want)
 		}
-		if want == ErrRenderingRefused && !strings.Contains(err.Error(), "an empty list item followed by a blank line") {
-			t.Errorf("ParseForWrite(%q) = %v, want it to name the shape its rendering holds", markdown, err)
+	}
+}
+
+// A paragraph and a setext heading each hold a hard break and then inline HTML whose value holds a
+// line `- y`. The writer indents that line four columns so that it opens no list, and the reader
+// keeps one of those spaces in the value. The text reads back as it is, so the refusal names the
+// HTML value that reads back otherwise, which is what its author can act on, rather than quoting
+// the same text on both sides.
+func TestAMisreadOfInlineHTMLNamesTheValueThatReadsBack(t *testing.T) {
+	t.Parallel()
+	const value, read = "<span a=\"\n- y\n\">", "<span a=\"\n - y\n\">"
+	inline := func() []*Node {
+		return []*Node{
+			{Type: "text", Text: "x"},
+			{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(false)}}},
+			{Type: "html", Attrs: Attrs{Core: HTMLAttrs{Value: Some(value)}}},
+		}
+	}
+	for name, block := range map[string]*Node{
+		"a paragraph":      {Type: "paragraph", Children: inline()},
+		"a setext heading": {Type: "heading", Attrs: Attrs{Core: HeadingAttrs{Level: Some(1.0), ID: Some("")}}, Children: inline()},
+	} {
+		err := RefuseMisreadDocument(&Node{Type: "doc", Children: []*Node{block}})
+		if !errors.Is(err, ErrMisreadRendering) {
+			t.Errorf("%s: %v, want ErrMisreadRendering", name, err)
+			continue
+		}
+		if want := fmt.Sprintf("html value %q, not %q", read, value); !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v, want the refusal to name the value: %s", name, err, want)
 		}
 	}
 }
@@ -125,7 +151,7 @@ func TestParsePadsAShortRowAndStoresWhatReadsBackAlike(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := "| a | b | c | d |\n| :--- | :---: | ---: | --- |\n| x |  |  |  |\n"; rendered != want {
+	if want := "| a  |  b  |  c | d |\n| :- | :-: | -: | - |\n| x  |     |    |   |\n"; rendered != want {
 		t.Errorf("the write stored %q, want the row written out padded, %q", rendered, want)
 	}
 	back, err := ParseRendering(rendered)
@@ -170,8 +196,8 @@ func TestRenderKeepsABackslashInsideABareURL(t *testing.T) {
 		if back, err := Parse(rendered); err != nil || !back.Equal(doc) {
 			t.Errorf("Render(Parse(%q)) = %q, which reads back otherwise (%v)", markdown, rendered, err)
 		}
-		if !strings.ContainsRune("()`>", rune(chars[index])) && rendered != markdown {
-			t.Errorf("Render(Parse(%q)) = %q, want it as written", markdown, rendered)
+		if want := "see <" + url + "> c\n"; !strings.ContainsRune("()`>", rune(chars[index])) && rendered != want {
+			t.Errorf("Render(Parse(%q)) = %q, want %q", markdown, rendered, want)
 		}
 		if _, err := ParseForWrite(markdown, nil); err != nil {
 			t.Errorf("ParseForWrite(%q) = %v, want it stored", markdown, err)
@@ -179,35 +205,32 @@ func TestRenderKeepsABackslashInsideABareURL(t *testing.T) {
 	}
 }
 
-// A fused delimiter run that reads back is written as the writer before sjawhar/legion#1464
-// writes it: the parser splits it as written, and the browser editor's parser reads the same
-// bytes as the same tree.
+// A fused delimiter run that reads back is written in a spelling both readers read as the same
+// tree.
 func TestRenderKeepsAFusedRunThatReadsBack(t *testing.T) {
 	t.Parallel()
 	assertRenders(t, []struct{ markdown, want string }{
-		{"*x**b***\n", "*x****b***\n"},
-		{"_p x**b**_ q\n", "*p x****b*** q\n"},
-		{"> *x**b***\n", "> *x****b***\n"},
-		{"- *x**b***\n", "- *x****b***\n"},
-		{"*a **b** c*\n", "*a&#32;****b****&#32;c*\n"},
-		{"*a **b** c **d** e*\n", "*a&#32;****b****&#32;c&#32;****d****&#32;e*\n"},
-		{"| *a **b** c* |\n| --- |\n", "| *a&#32;****b****&#32;c* |\n| --- |\n"},
-		{"> _&#42; ~ it's **`` x ``**_\n", "> *\\* ~ it's&#32;****`x`***\n"},
+		{"*x**b***\n", "*x**b***\n"},
+		{"_p x**b**_ q\n", "*p x**b*** q\n"},
+		{"> *x**b***\n", "> *x**b***\n"},
+		{"- *x**b***\n", "* *x**b***\n"},
+		{"*a **b** c*\n", "*a **b** c*\n"},
+		{"*a **b** c **d** e*\n", "*a **b** c **d** e*\n"},
+		{"| *a **b** c* |\n| --- |\n", "| *a **b** c* |\n| ----------- |\n"},
+		{"> _&#42; ~ it's **`` x ``**_\n", "> *\\* \\~ it's **`x`***\n"},
 	})
 }
 
-// A fused run that does not read back is written again in the plain respellings, as the writer
-// before sjawhar/legion#1464 writes it, before any spelling that keeps marks open: that writer's
-// escaped bytes read back in both parsers, so a keep-open spelling tried first changed a document
-// that writer stores correctly.
+// A fused run that does not read back as written is written in a plain respelling that both
+// readers read as the same tree.
 func TestRenderRespellsAFusedRunPlainlyBeforeKeepingMarksOpen(t *testing.T) {
 	t.Parallel()
 	assertRenders(t, []struct{ markdown, want string }{
-		{"- ****1**a__1***\n", "- \\*\\*\\**1****a\\_\\_1***\n"},
-		{"****b.**(c)***(c)\n", "\\*\\*\\**b.****(c)***(c)\n"},
-		{"# ****a___(c)**(c)*** *\n", "# \\*\\*\\**a\\_\\_\\_(c)****(c)*** \\*\n"},
-		{"> ****1**x's***b.*b.**\n", "> \\*\\**1****x's***b.*b.*\n"},
-		{"_(c)****a**a_Note:*** __\n", "\\_(c)\\*\\*\\**a****a\\_Note:*** \\_\\_\n"},
+		{"- ****1**a__1***\n", "* \\*\\*\\**1**a\\_\\_1***\n"},
+		{"****b.**(c)***(c)\n", "\\*\\*\\**b.**(c)***(c)\n"},
+		{"# ****a___(c)**(c)*** *\n", "# \\*\\*\\**a\\_\\_\\_(c)**(c)*** \\*\n"},
+		{"> ****1**x's***b.*b.**\n", "> \\*\\**1**x's***&#x62;.*b.*\n"},
+		{"_(c)****a**a_Note:*** __\n", "\\_(c)\\*\\*\\**a**a\\_Note:*** \\_\\_\n"},
 	})
 }
 
@@ -226,46 +249,10 @@ func TestRenderKeepsAMarkOpenWhereAFusedRunDoesNotReadBack(t *testing.T) {
 	})
 }
 
-// unreadableRun is a paragraph's text that reads back in no spelling runSpellings lists and calls
-// for every family of them (runNeeds): a tilde, a bare URL, a scheme's colon, a `www.` and an `@` in
-// text, bold whose punctuation inside it stands beside a letter outside it, a delimiter run fused
-// between nested marks, and an email link.
+// unreadableRun is a paragraph's text that pmdoc's own writer could read back in no spelling: a
+// tilde, a bare URL, a scheme's colon, a `www.` and an `@` in text, bold whose punctuation inside it
+// stands beside a letter outside it, a delimiter run fused between nested marks, and an email link.
 const unreadableRun = "ax@y.zz</b>#!<b>_.~~a_**]-**@*&#x40;* **Which here?**Careful. http: www.q z@ http://a.bc ~x *a _b **a.**&#98; awww.q *a **b*** "
-
-// A run that reads back in no spelling is written in every one, and many write the same bytes: a
-// flag can change nothing in the run, and a writing that fails under a reader fails under it at
-// each later step too. Each markdown is read back under each reader at most once, so a write that
-// fails every spelling costs a read for each distinct writing, not for each spelling and step.
-func TestRenderReadsEachWritingBackUnderAReaderOnce(t *testing.T) {
-	const markdown = unreadableRun + "lorem ipsum\n"
-	doc, err := Parse(markdown)
-	if err != nil {
-		t.Fatalf("Parse(%q) = %v", markdown, err)
-	}
-	type read struct {
-		markdown string
-		reader   inlineReader
-	}
-	reads := map[read]int{}
-	readBackObserver = func(markdown string, reader inlineReader) { reads[read{markdown, reader}]++ }
-	defer func() { readBackObserver = nil }()
-	if _, err := Render(doc); err != nil {
-		t.Fatalf("Render(Parse(%q)) = %v", markdown, err)
-	}
-	if len(reads) <= readBackReaderCount {
-		t.Fatalf("Render(Parse(%q)) read back %d writings under a reader, want it to try its respellings", markdown, len(reads))
-	}
-	repeated, total := 0, 0
-	for _, count := range reads {
-		total += count
-		if count > 1 {
-			repeated++
-		}
-	}
-	if repeated > 0 {
-		t.Errorf("Render(Parse(%q)) made %d read-backs of %d writings under a reader, %d of them read more than once", markdown, total, len(reads), repeated)
-	}
-}
 
 // assertRenders requires each markdown to render as want and to be stored by ParseForWrite.
 func assertRenders(t *testing.T, cases []struct{ markdown, want string }) {

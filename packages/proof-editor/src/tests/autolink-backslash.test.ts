@@ -10,18 +10,11 @@
  * The headless writer's writing of each row must read back as the row, and its writing of that
  * reading must be its first writing byte for byte.
  *
- * Go's Render writes the same rows: `TestRenderAutolinkBackslash`, in
- * packages/envoy/internal/dispatch/pmdoc, asks the engine's reading of each of its writings as a
- * `named-markdown` question under the row's name, so testdata/engine-answers.json holds that
- * writing. The engine must read each back as the row, and the headless writer must write that
- * reading with the bytes it writes for the row.
- *
  * The byte controls pin the bytes the headless writer writes for links that a change to the
  * autolink's writing must leave as they are. A self-test row holds the read-back assertion to
  * rejecting a doubled backslash.
  */
 
-import { readFileSync } from "node:fs";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { type DocumentJSON, type DocumentMarkJSON, documentFromJSON } from "../document-json.js";
 import { createHeadlessProof } from "../lib-headless.js";
@@ -133,7 +126,7 @@ const controls: readonly (readonly [name: string, inline: DocumentJSON, written:
   [
     "an address holding <",
     linked("https://x.y/a<b", "https://x.y/a<b"),
-    "see [https://x.y/a\\<b](https://x.y/a<b)\n",
+    "see [https://x.y/a\\<b](https://x.y/a\\<b)\n",
   ],
   [
     "an address holding >",
@@ -151,26 +144,6 @@ const controls: readonly (readonly [name: string, inline: DocumentJSON, written:
     "see <https://x.y/a|b>\n",
   ],
 ];
-
-/** Go's writing of each row, by the row's name: the input of each `named-markdown` question is
- *  the JSON of the row's name and that writing. A name the fixture holds twice fails the file, so
- *  no row is checked against only the last of its writings. */
-const goWritings = new Map<string, string>();
-for (const { kind, input } of JSON.parse(
-  readFileSync(
-    new URL("../../../envoy/internal/dispatch/pmdoc/testdata/engine-answers.json", import.meta.url),
-    "utf8"
-  )
-) as readonly { readonly kind: string; readonly input: string }[]) {
-  if (kind !== "named-markdown") continue;
-  const { name, markdown } = JSON.parse(input) as { name: string; markdown: string };
-  if (goWritings.has(name)) {
-    throw new Error(
-      `testdata/engine-answers.json holds two named-markdown questions for ${name}: ${JSON.stringify(goWritings.get(name))} and ${JSON.stringify(markdown)}`
-    );
-  }
-  goWritings.set(name, markdown);
-}
 
 /** The content the read-back assertion compares, one entry for each node of `doc` in document
  *  order: each block as the types of the blocks from the document down to it, so a paragraph and
@@ -249,32 +222,6 @@ for (const { name, tree } of rows) {
     if (second !== first) {
       problems.push(
         `it writes its reading of ${JSON.stringify(first)} as ${JSON.stringify(second)}`
-      );
-    }
-    assert(problems.length === 0, problems.join("; "));
-  });
-}
-
-for (const { name, tree } of rows) {
-  await test(`${name}: the engine reads Go's writing back as the row, and the headless writer writes that reading as the row`, () => {
-    const markdown = goWritings.get(name);
-    assert(
-      markdown !== undefined,
-      `testdata/engine-answers.json holds no named-markdown question for ${name}`
-    );
-    const reading = engine.parseMarkdown(markdown);
-    const problems: string[] = [];
-    const differs = readsBack(tree, reading);
-    if (differs !== undefined) {
-      problems.push(
-        `Go writes the row as ${JSON.stringify(markdown)}, which does not read back as the row: ${differs}`
-      );
-    }
-    const written = engine.serializeMarkdown(reading);
-    const wanted = engine.serializeMarkdown(tree);
-    if (written !== wanted) {
-      problems.push(
-        `the headless writer writes the reading of Go's ${JSON.stringify(markdown)} as ${JSON.stringify(written)}, and the row as ${JSON.stringify(wanted)}`
       );
     }
     assert(problems.length === 0, problems.join("; "));

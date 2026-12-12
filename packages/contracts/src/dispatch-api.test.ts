@@ -1778,6 +1778,24 @@ test("models per-block anchor reference counts", () => {
   expect(block.references).toEqual({ asks: 1, comments: 2 });
 });
 
+test("models a version block's optional content byte range", () => {
+  const block: ArtifactBlock = {
+    content_from: 24,
+    content_to: 36,
+    from: 0,
+    id: "task-1",
+    references: { asks: 0, comments: 0 },
+    to: 40,
+    token: "sha256:task-token",
+    type: "plan_task",
+  };
+  expect([block.content_from, block.content_to]).toEqual([24, 36]);
+  const { content_from: _from, content_to: _to, ...olderBlock } = block;
+  const older: ArtifactBlock = olderBlock;
+  expect("content_from" in older).toBe(false);
+  expect("content_to" in older).toBe(false);
+});
+
 test("keeps document read tokens optional for older Dispatch servers", () => {
   // The route table states `token` on both reads, so the contract's own shapes always carry one;
   // an older Dispatch answers without it, which is that answer minus the field. Such a text read

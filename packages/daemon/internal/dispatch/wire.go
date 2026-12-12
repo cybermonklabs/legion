@@ -192,13 +192,17 @@ type versionBlocksResponse struct {
 }
 
 // versionBlockAnswer is one block of that answer: its id, type, byte range in the answer's
-// markdown and attributes, each a name and the value its opening line writes.
+// markdown, the byte range of its content there (after its opening line, before its closing
+// fence's line, or to its end where no fence closes it), nil where Dispatch sent none, and its
+// attributes, each a name and the value its opening line writes.
 type versionBlockAnswer struct {
-	ID         string `json:"id"`
-	Type       string `json:"type"`
-	From       int    `json:"from"`
-	To         int    `json:"to"`
-	Attributes []struct {
+	ID          string `json:"id"`
+	Type        string `json:"type"`
+	From        int    `json:"from"`
+	To          int    `json:"to"`
+	ContentFrom *int   `json:"content_from"`
+	ContentTo   *int   `json:"content_to"`
+	Attributes  []struct {
 		Name  string         `json:"name"`
 		Value attributeValue `json:"value"`
 	} `json:"attributes"`

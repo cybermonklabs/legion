@@ -1,22 +1,18 @@
 package pmdoc
 
-// frozenFindAllUnits, frozenFindAllRunes, frozenImageAlt, frozenUpdateYText and frozenContext16
-// are findAllUnits, findAllRunes, imageAlt, updateYText and context16 as the package held them
-// before the work that makes each one cheaper, kept in the tree beside the live functions, as
-// find_marks_bench_test.go keeps frozenFindMark beside FindMarks. Each is copied verbatim but for
-// its name, and frozenImageAlt but for one thing more: it writes a carriage return as `&#13;` in
-// both of its forms, as imageAlt does, since that spelling is what the writer must write rather
-// than part of the work that makes it cheaper. They are what the fuzz targets below hold each live
-// function to, so that a faster implementation is held to the result the base gave, and what the
-// benchmarks below measure beside it, so that benchstat of the two commits compares like with
-// like.
+// frozenFindAllUnits, frozenFindAllRunes, frozenUpdateYText and frozenContext16 are findAllUnits,
+// findAllRunes, updateYText and context16 as the package held them before the work that makes
+// each one cheaper, kept in the tree beside the live functions, as find_marks_bench_test.go keeps
+// frozenFindMark beside FindMarks. Each is copied verbatim but for its name. They are what the fuzz
+// targets below hold each live function to, so that a faster implementation is held to the result
+// the base gave, and what the benchmarks below measure beside it, so that benchstat of the two
+// commits compares like with like.
 //
-// Only those five functions are frozen. The helpers they call - altReadsBack, simpleDiff,
+// Only those four functions are frozen. The helpers they call - simpleDiff,
 // yTextDeltaInTransaction, formatAttributes, len16 - are the package's own, and each frozen copy
-// calls them directly. frozenImageAlt calls altReadsBack rather than the altReadsBackFn seam, so
-// a test that swaps the seam measures the live function alone. textRangeMarks is the exception:
-// updateYText walks the delta itself now, so the frozen copy is its only caller and it lives
-// here, verbatim, rather than as a function of the package that nothing in the package calls.
+// calls them directly. textRangeMarks is the exception: updateYText walks the delta itself now, so
+// the frozen copy is its only caller and it lives here, verbatim, rather than as a function of the
+// package that nothing in the package calls.
 
 import (
 	"fmt"
@@ -69,33 +65,6 @@ func frozenFindAllRunes(haystack, needle []rune) []int {
 		}
 	}
 	return matches
-}
-
-func frozenImageAlt(alt string, context inlineContext) string {
-	written := escapeTablePipes(strings.ReplaceAll(strings.ReplaceAll(alt, "]", "\\]"), "\r", "&#13;"), context.tableCell)
-	writtenDepth := altReadsBack(written, alt, context)
-	if writtenDepth == 2 {
-		return written
-	}
-	var out strings.Builder
-	for index := 0; index < len(alt); index++ {
-		switch {
-		case alt[index] == '\n':
-			out.WriteString("&#10;")
-		case alt[index] == '\r':
-			out.WriteString("&#13;")
-		case isASCIIPunctuation(alt[index]) && (alt[index] != '|' || !context.tableCell):
-			out.WriteString(escaped(rune(alt[index])))
-		default:
-			// A pipe in a table cell is escaped with the others below.
-			out.WriteByte(alt[index])
-		}
-	}
-	fallback := escapeTablePipes(out.String(), context.tableCell)
-	if altReadsBack(fallback, alt, context) > writtenDepth {
-		return fallback
-	}
-	return written
 }
 
 func frozenUpdateYText(txn *crdt.Transaction, text *crdt.YXmlText, want []*Node) error {
@@ -243,40 +212,6 @@ func BenchmarkFindAllRunes(b *testing.B) {
 			}
 		}
 	})
-}
-
-// imageAltBenchmarkAlts are the two shapes an alt text comes in: one holding no ASCII punctuation,
-// no line feed and no carriage return, which is written as it stands, and one holding ASCII
-// punctuation, which the writer must try escaped.
-var imageAltBenchmarkAlts = []struct{ name, alt string }{
-	{"no punctuation", "a plain alt text with no punctuation at all in it"},
-	{"punctuation", "an alt [with] brackets, *stars*, `ticks` and a <tag> in it"},
-}
-
-// BenchmarkImageAlt measures writing an image's alt text in a paragraph, beside the base
-// implementation (frozenImageAlt).
-func BenchmarkImageAlt(b *testing.B) {
-	context := inlineContext{startsLine: true}
-	for _, test := range imageAltBenchmarkAlts {
-		b.Run(test.name, func(b *testing.B) {
-			b.Run("live", func(b *testing.B) {
-				b.ReportAllocs()
-				for b.Loop() {
-					if written := imageAlt(test.alt, context); written == "" {
-						b.Fatal("the alt was written as nothing")
-					}
-				}
-			})
-			b.Run("frozen", func(b *testing.B) {
-				b.ReportAllocs()
-				for b.Loop() {
-					if written := frozenImageAlt(test.alt, context); written == "" {
-						b.Fatal("the alt was written as nothing")
-					}
-				}
-			})
-		})
-	}
 }
 
 // markedRuns is count one-character text runs, each carrying a comment mark whose id is its own:
@@ -454,39 +389,6 @@ func FuzzFindAllRunesMatchesFrozen(f *testing.F) {
 	})
 }
 
-// imageAltSeeds are alt texts the writer must write alike: the ones escape_test.go's
-// TestRenderKeepsImageAltText holds, a cell's pipe from render_table_test.go, alts that hold no
-// punctuation at all, line endings, which end a heading and a table row, and the character
-// references of a carriage return and a line feed, one of them behind a backslash.
-var imageAltSeeds = []string{
-	"a[b", "[a]", "a\\", "a\\[b", "*a*", "`a`", "a&amp;b", "<b>", "a[b](u)",
-	"a\n- b", "a\nb", "a\r\nb", "one|two", "one\\|two",
-	"", "a plain alt", "plain words and spaces", "naïve café 𝔸lpha 😀",
-	"![nested](u)", "a ~b~~ c", "a <span data-proof=\"comment\">b</span> c", "#", "a # b",
-	"a&#13;b", "a\\&#13;b", "a&#10;b",
-}
-
-// imageAlt writes what the base implementation wrote, whatever alt text and wherever it is
-// written: in a paragraph, in a heading or in a table cell, the three blocks it branches on.
-func FuzzImageAltMatchesFrozen(f *testing.F) {
-	for _, alt := range imageAltSeeds {
-		f.Add(alt)
-	}
-	f.Fuzz(func(t *testing.T, alt string) {
-		// Each call parses the alt in a document of its own, six times over, and a label of
-		// brackets costs the parser far more than its length suggests: a long one spends the
-		// fuzzer's budget on one input, and the writer's choices show on a short alt.
-		if len(alt) > 256 {
-			return
-		}
-		for _, context := range []inlineContext{{startsLine: true}, {heading: true}, {tableCell: true}} {
-			if got, want := imageAlt(alt, context), frozenImageAlt(alt, context); got != want {
-				t.Fatalf("imageAlt(%q, %+v) = %q, frozen %q", alt, context, got, want)
-			}
-		}
-	})
-}
-
 // fuzzMarkSets are the marks a fuzzed text run carries: none, one, two, and marks whose attributes
 // a run is told apart by.
 var fuzzMarkSets = [][]Mark{
@@ -604,29 +506,4 @@ func FuzzContext16MatchesFrozen(f *testing.F) {
 			t.Fatalf("context16(%q, %d, %d) = %q, frozen %q", value, from, to, got, want)
 		}
 	})
-}
-
-// altReadsBackCallsOnAPlainAlt is how many times imageAlt reads an alt back while writing one that
-// holds no ASCII punctuation, no line feed and no carriage return. It is zero: the writer leaves
-// such an alt as it stands whatever a read back would say, where the base read it back once
-// before deciding the same thing.
-const altReadsBackCallsOnAPlainAlt = 0
-
-// TestImageAltReadsAPlainAltBack holds imageAlt to how many reads back it costs to write an alt
-// that needs no escape at all, through the altReadsBackFn seam.
-func TestImageAltReadsAPlainAltBack(t *testing.T) {
-	const alt = "a plain alt text with no punctuation at all in it"
-	reads := 0
-	readsBack := altReadsBackFn
-	t.Cleanup(func() { altReadsBackFn = readsBack })
-	altReadsBackFn = func(written, alt string, context inlineContext) int {
-		reads++
-		return readsBack(written, alt, context)
-	}
-	if written := imageAlt(alt, inlineContext{startsLine: true}); written != alt {
-		t.Fatalf("imageAlt(%q) = %q, want the alt as it stands", alt, written)
-	}
-	if reads != altReadsBackCallsOnAPlainAlt {
-		t.Fatalf("imageAlt read the alt back %d times, want %d", reads, altReadsBackCallsOnAPlainAlt)
-	}
 }

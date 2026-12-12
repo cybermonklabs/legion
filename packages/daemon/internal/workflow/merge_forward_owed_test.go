@@ -60,8 +60,8 @@ func TestAnAskOfImplementingThatNoPhaseAsksAgainIsWithdrawn(t *testing.T) {
 	t.Parallel()
 	pool := seedConflictIssue(t, phase.Implementing, "in_progress", settledGreen("lint"))
 	confirmsConflict(t, pool, &record.BaseRules{Required: []string{"ci"}})
-	applyRefusingNothing(t, pool, readsAfter(2*time.Minute), intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RoleImplementer,
-		To: phase.Planning, Reason: "the plan misses a case"})
+	applyRefusingNothing(t, pool, readsAfter(2*time.Minute), checkedMove(t, pool, intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RoleImplementer,
+		To: phase.Planning, Reason: "the plan misses a case"}))
 	if got := issuePhase(t, pool); got != phase.Planning {
 		t.Fatalf("after the move back the issue is in %s, want planning", got)
 	}
@@ -112,8 +112,8 @@ func TestTheMergersMoveBackAsksTheRoleOfThePhaseItEntersOutsideARound(t *testing
 				pool = plannedConflictIssue(t, phase.Merging, settledGreen("lint"), tc.steps...)
 			}
 			confirmsConflict(t, pool, &record.BaseRules{Required: []string{"ci"}})
-			applyRefusingNothing(t, pool, readsAfter(2*time.Minute), intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RoleMerger,
-				To: tc.to, Reason: "the merge needs another look at the base's change"})
+			applyRefusingNothing(t, pool, readsAfter(2*time.Minute), checkedMove(t, pool, intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RoleMerger,
+				To: tc.to, Reason: "the merge needs another look at the base's change"}))
 			if got := issuePhase(t, pool); got != tc.to {
 				t.Fatalf("after the merger's move back the issue is in %s, want %s", got, tc.to)
 			}
@@ -332,8 +332,8 @@ func TestAReadyAsksAgainOnlyWhileTheMergeIsOwed(t *testing.T) {
 		{name: "the ask of implementing, withdrawn by the move back into planning", seed: func(t *testing.T) *pgxpool.Pool {
 			pool := seedConflictIssue(t, phase.Implementing, "in_progress", settledGreen("lint"))
 			confirmsConflict(t, pool, requiresCurrent)
-			applyRefusingNothing(t, pool, readsAfter(2*time.Minute), intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RoleImplementer,
-				To: phase.Planning, Reason: "the plan misses a case"})
+			applyRefusingNothing(t, pool, readsAfter(2*time.Minute), checkedMove(t, pool, intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RoleImplementer,
+				To: phase.Planning, Reason: "the plan misses a case"}))
 			if mf := recordedPR(t, pool, "LEGION-208").MergeForward; mf == nil || !mf.Withdrawn {
 				t.Fatalf("after the move back the record's ask is %+v, want it withdrawn", mf)
 			}
@@ -369,8 +369,8 @@ func TestAPlannerBeforeTheImplementerIsToldAndFencedWhileTheMergeIsOwed(t *testi
 	pool := seedConflictIssue(t, phase.Testing, "testing", settledGreen("lint"))
 	confirmsConflict(t, pool, requiresCurrent)
 	legacyRoundAsk(t, pool, conflictConfirmWait, record.ConflictRequiresCurrent)
-	applyRefusingNothing(t, pool, readsAfter(2*time.Minute), intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RoleTester,
-		To: phase.Planning, Reason: "the plan misses a case"})
+	applyRefusingNothing(t, pool, readsAfter(2*time.Minute), checkedMove(t, pool, intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RoleTester,
+		To: phase.Planning, Reason: "the plan misses a case"}))
 	why := record.ConflictRequiresCurrent
 	asked := mergeForwardMessages(t, pool)
 	if want := []record.MergeForwardMessage{implementerAsked(phase.Testing, why), heldIn(claim.RoleTester, phase.Testing, why),

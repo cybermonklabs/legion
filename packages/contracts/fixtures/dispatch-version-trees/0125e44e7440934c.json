@@ -1,0 +1,216 @@
+{
+  "markdown": "# The design\n\nA paragraph that is no requirement.\n\n:::callout{#note}\nA note that is no requirement.\n:::\n\n:::requirement{#p1}\n**p1.** A requirement.\n:::\n\n:::requirement{#p2}\n**p2.** A requirement.\n:::\n\n:::requirement{#p3}\n**p3.** A requirement.\n:::\n\n:::requirement{#p:4}\n**p:4.** A requirement.\n:::\n\n:::requirement{#p5}\n**p5.** A requirement.\n:::\n\n",
+  "markdown_tree": {
+    "type": "doc",
+    "content": [
+      {
+        "type": "heading",
+        "content": [
+          {
+            "type": "text",
+            "text": "The design"
+          }
+        ]
+      },
+      {
+        "type": "paragraph",
+        "content": [
+          {
+            "type": "text",
+            "text": "A paragraph that is no requirement."
+          }
+        ]
+      },
+      {
+        "type": "callout",
+        "attrs": {
+          "blockId": "note",
+          "kind": "note",
+          "title": ""
+        },
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "A note that is no requirement."
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "requirement",
+        "attrs": {
+          "blockId": "p1"
+        },
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "p1.",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": " A requirement."
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "requirement",
+        "attrs": {
+          "blockId": "p2"
+        },
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "p2.",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": " A requirement."
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "requirement",
+        "attrs": {
+          "blockId": "p3"
+        },
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "p3.",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": " A requirement."
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "requirement",
+        "attrs": {
+          "blockId": "p:4"
+        },
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "p:4.",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": " A requirement."
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "requirement",
+        "attrs": {
+          "blockId": "p5"
+        },
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "p5.",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": " A requirement."
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "typed_blocks": [
+    {
+      "id": "note",
+      "type": "callout"
+    },
+    {
+      "id": "p1",
+      "type": "requirement"
+    },
+    {
+      "id": "p2",
+      "type": "requirement"
+    },
+    {
+      "id": "p3",
+      "type": "requirement"
+    },
+    {
+      "id": "p:4",
+      "type": "requirement"
+    },
+    {
+      "id": "p5",
+      "type": "requirement"
+    }
+  ]
+}

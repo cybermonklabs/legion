@@ -11,12 +11,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/blockaddr"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // referenceTargetsRoute is one route of the batched reference read: its path, and the key its
@@ -178,7 +178,7 @@ func TestReferenceTargetsNameTheAuthorThePartAndTheDocumentOfAPost(t *testing.T)
 	}{
 		{what: "an issue", ref: issueRef, kind: "issue"},
 		{what: "a document", ref: issueRef + "/spec", kind: "artifact"},
-		{what: "a block of a document", ref: issueRef + "/spec#b-" + text.EncodeBlockID(specBlock), kind: "block"},
+		{what: "a block of a document", ref: issueRef + "/spec#b-" + blockaddr.EncodeBlockID(specBlock), kind: "block"},
 		{what: "a comment", ref: commentRef, kind: "comment", author: bob},
 		{what: "a block of a comment", ref: commentRef + "#b-b1", kind: "block", author: bob},
 		{what: "a comment anchored to an issue's document", ref: issueRef + "/comment/" + specComment.ID, kind: "comment", author: bob},
@@ -192,7 +192,7 @@ func TestReferenceTargetsNameTheAuthorThePartAndTheDocumentOfAPost(t *testing.T)
 		{what: "a block of a deleted comment", ref: removedRef + "#b-b1", kind: "block", gone: true},
 		{what: "a comment nothing holds", ref: issueRef + "/comment/00000000-0000-4000-8000-000000000000", kind: "comment", gone: true},
 		{what: "a project document", ref: runbookRef, kind: "artifact"},
-		{what: "a block of a project document", ref: runbookRef + "#b-" + text.EncodeBlockID(runbookBlock), kind: "block"},
+		{what: "a block of a project document", ref: runbookRef + "#b-" + blockaddr.EncodeBlockID(runbookBlock), kind: "block"},
 		{what: "a comment of a project document", ref: documentCommentRef, kind: "comment", author: bob, document: runbookName},
 		{what: "a block of a comment of a project document", ref: documentCommentRef + "#b-b1", kind: "block", author: bob, document: runbookName},
 		{what: "an ask of a project document", ref: documentAskRef, kind: "ask", author: session, document: runbookName},

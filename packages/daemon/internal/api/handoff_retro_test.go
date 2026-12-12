@@ -340,8 +340,8 @@ func TestAnUnratedCompletionAfterARetroReportWaitsForTheSameRunsReturnedPhaseTas
 	}
 	assertIssuePhase(t, h, phase.Merging)
 
-	applyEntryFact(t, h, engine, "merger-move-back", intake.BackwardMove{Issue: key,
-		Requester: claim.RoleMerger, To: phase.Implementing, Reason: "the change needs another implementation pass"})
+	applyEntryFact(t, h, engine, "merger-move-back", checkedMove(t, h.store.Pool(), intake.BackwardMove{Issue: key,
+		Requester: claim.RoleMerger, To: phase.Implementing, Reason: "the change needs another implementation pass"}))
 	assertIssuePhase(t, h, phase.Implementing)
 	if current := issueGeneration(t, h, key); current != run {
 		t.Fatalf("the issue is on run %d, want the retro's run %d: the move back must stay within the run", current, run)

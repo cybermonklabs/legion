@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/blockaddr"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -1388,12 +1389,12 @@ func blockDocuments(ids []string) []string {
 }
 
 // BlockRef is the reference to block blockID of the document whose reference is document:
-// `<document>#b-<text.EncodeBlockID(blockID)>`. A document with no address has none.
+// `<document>#b-<blockaddr.EncodeBlockID(blockID)>`. A document with no address has none.
 func BlockRef(document, blockID string) string {
 	if document == "" {
 		return ""
 	}
-	return document + "#b-" + text.EncodeBlockID(blockID)
+	return document + "#b-" + blockaddr.EncodeBlockID(blockID)
 }
 
 // anchorVersion is the version an item's anchor (alias.anchor) names, null when it names none a

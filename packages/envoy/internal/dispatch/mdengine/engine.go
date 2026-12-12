@@ -131,9 +131,16 @@ type ElementBudget struct {
 // BlockSpan is where the block at Path, the child indices from the document down to it, stands
 // in the Markdown, in byte offsets.
 type BlockSpan struct {
-	Path []int `json:"path"`
-	From int   `json:"from"`
-	To   int   `json:"to"`
+	Path       []int              `json:"path"`
+	From       int                `json:"from"`
+	To         int                `json:"to"`
+	Attributes []WrittenAttribute `json:"attributes,omitempty"`
+}
+
+// WrittenAttribute is an attribute a typed block's opening line wrote, before quoting and escaping.
+type WrittenAttribute struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
 }
 
 // ReadResult is what a read answers.
@@ -163,10 +170,13 @@ type AskBlock struct {
 // WriteResult is what a write answers.
 type WriteResult struct {
 	Markdown string `json:"markdown"`
-	// Blocks holds every block of the document, in document order, at the place its own output
-	// stands in Markdown: after the container markers and indentation before its first line, to
-	// the end of its last line. A block that wrote nothing of its own stands empty where its next
-	// sibling begins, else where its previous sibling ends, else where its parent begins.
+	// Blocks holds every block of the document except unidentified descendants of a table,
+	// in document order, at the place its own output stands in Markdown: after the container
+	// markers and indentation before its first line, to the end of its last line. Table padding
+	// can produce many unidentified cells and paragraphs whose spans no caller needs. A table
+	// descendant with a nonempty string blockId is always included, even under an unidentified
+	// row or cell. A block that wrote nothing of its own stands empty where its next sibling
+	// begins, else where its previous sibling ends, else where its parent begins.
 	Blocks []BlockSpan `json:"blocks"`
 }
 
@@ -227,8 +237,26 @@ type SyntaxFacts struct {
 	// or a definition's label; on each later line, past the `>` or the indentation the container's
 	// continuation takes off, and at the line's start for a blank line that takes none. A lazy line
 	// records none (packages/proof-editor/src/container-content-starts.ts).
-	ContentStarts []int              `json:"contentStarts,omitempty"`
-	QuotePrefixes []QuotePrefixFacts `json:"quotePrefixes,omitempty"`
+	ContentStarts []int `json:"contentStarts,omitempty"`
+	// ContentColumns is the column the run of spaces and tabs at each content start reaches,
+	// counted from 0 on its line by the parser's preprocessed codes, a tab split into its tab
+	// code and virtual spaces. Its order is ContentStarts', or Directive.ContentStarts' on a
+	// directive. It is a column count, not an offset.
+	ContentColumns []int              `json:"contentColumns,omitempty"`
+	QuotePrefixes  []QuotePrefixFacts `json:"quotePrefixes,omitempty"`
+	// ValueStarts is where each line of a code block's code that starts with spaces or tabs starts
+	// past the code's own indentation, in line order, and ValueLeads how each starts, one for one.
+	ValueStarts []int            `json:"valueStarts,omitempty"`
+	ValueLeads  []ValueLeadFacts `json:"valueLeads,omitempty"`
+}
+
+// ValueLeadFacts say how a line of a code block's code starts: Lead, the columns of spaces and
+// tabs it starts with as the parser counts them, and Rest, how many of those are the virtual
+// spaces left of a tab the code's indentation took only part of, which the code holds as spaces.
+// Both are column counts, not offsets.
+type ValueLeadFacts struct {
+	Lead int `json:"lead"`
+	Rest int `json:"rest"`
 }
 
 // ResourceFacts place an inline link's or picture's syntax: LabelEnd is the `]` its words end at,

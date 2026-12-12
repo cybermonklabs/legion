@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/text/plain"
 )
 
 // componentsInput is the decoded `components` field of an issue write. Mode "inherit" deletes
@@ -63,7 +63,7 @@ func parseIssueComponents(raw json.RawMessage) (*componentsInput, bool, error) {
 		seen := make(map[string]struct{}, len(*input.IDs))
 		for _, raw := range *input.IDs {
 			id := strings.TrimSpace(raw)
-			if !text.IsComponentID(id) {
+			if !plain.IsComponentID(id) {
 				return nil, true, errorf(apicode.ComponentsInput, "%q is not a component id (a lowercase slug such as web or dispatch-server)", raw)
 			}
 			if _, dup := seen[id]; dup {

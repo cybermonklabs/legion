@@ -246,9 +246,6 @@ func buildCounted(t *testing.T) error {
 	if len(packages) < 2 {
 		return fmt.Errorf("go list named %d packages to count, want pmdoc and its non-standard dependencies", len(packages))
 	}
-	if _, ok := modules["github.com/yuin/goldmark/extension"]; !ok {
-		return fmt.Errorf("go list did not name github.com/yuin/goldmark/extension among the counted packages")
-	}
 	dir, err := os.MkdirTemp("", "pmdoc-counted-")
 	if err != nil {
 		return err

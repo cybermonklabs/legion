@@ -1824,6 +1824,22 @@ func VersionBlocks(stored string) (string, []model.ArtifactBlock, error) {
 	typed := slices.DeleteFunc(blocks, func(block model.ArtifactBlock) bool {
 		return !pmdoc.IsTypedBlock(block.Type)
 	})
+	// Each typed block's content range comes from the parser's reading of the same rendering
+	// (pmdoc.TypedBlockContents), matched by where the block's opening line starts, so a reader
+	// of a block's text cuts no opening line or fence itself.
+	contents, err := pmdoc.TypedBlockContents(markdown)
+	if err != nil {
+		return "", nil, documentSchemaError(err)
+	}
+	at := make(map[int]pmdoc.TypedBlockContent, len(contents))
+	for _, content := range contents {
+		at[content.Block] = content
+	}
+	for index := range typed {
+		if content, read := at[typed[index].From]; read {
+			typed[index].ContentFrom, typed[index].ContentTo = &content.From, &content.To
+		}
+	}
 	return markdown, typed, nil
 }
 

@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/text/plain"
 )
 
 type adviceAsk struct {
@@ -322,13 +322,13 @@ const declinedAskHeadUnits = 200
 // declinedAskHeadUnits UTF-16 units with an ellipsis where it was cut, so a reader is never
 // shown a sentence that stops for no reason.
 //
-// The cut is text.HeadUnits16's, in the unit the rest of this package bounds a text in, of
+// The cut is plain.HeadUnits16's, in the unit the rest of this package bounds a text in, of
 // whole runes, so a character whose UTF-16 form is a surrogate pair is carried whole or not at all
 // (model.EventBody cuts the same way). A combining sequence can still be cut in two, exactly as
 // textHead's own slice cuts one: the two sides agree, and the mark that is left behind sits on the
 // ellipsis.
 func declinedAskHead(body string) string {
-	head, cut := text.HeadUnits16(strings.Join(strings.Fields(body), " "), declinedAskHeadUnits)
+	head, cut := plain.HeadUnits16(strings.Join(strings.Fields(body), " "), declinedAskHeadUnits)
 	if cut {
 		return head + "…"
 	}

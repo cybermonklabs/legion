@@ -30,8 +30,8 @@ func heldInVerifying(t *testing.T, pool *pgxpool.Pool, key string, hold record.P
 		t.Fatalf("after %s the stored wait of %s holds the pull requests %+v (%v), want %s alone, %s", after, key, stored.PullRequests, err, linkedPR, hold)
 	}
 	doc, err := record.CloseWaitDocument(issue)
-	if line := fmt.Sprintf("- %s (%s), since ", linkedPR, hold); err != nil || !strings.Contains(doc, line) || strings.Contains(doc, "Nothing holds the close now.") {
-		t.Fatalf("after %s close-wait.md of %s is %q (%v), want it to name %s as holding the close (%q)", after, key, doc, err, linkedPR, line)
+	if line := fmt.Sprintf("%s (%s), since ", linkedPR, hold); err != nil || !strings.Contains(doc.PlainText(), line) || strings.Contains(doc.PlainText(), "Nothing holds the close now.") {
+		t.Fatalf("after %s close-wait.md of %s reads %q (%v), want it to name %s as holding the close (%q)", after, key, doc.PlainText(), err, linkedPR, line)
 	}
 	if slotted := slottedIssues(t, pool); len(slotted) != 0 {
 		t.Fatalf("after %s the slotted issues are %v, want none: an issue in verifying holds no slot", after, slotted)

@@ -1,0 +1,21 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "plain",
+    srcs = [
+        "bytes.go",
+        "component.go",
+        "storable.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/text/plain",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "plain_test",
+    srcs = [
+        "bytes_test.go",
+        "storable_test.go",
+    ],
+    embed = [":plain"],
+)

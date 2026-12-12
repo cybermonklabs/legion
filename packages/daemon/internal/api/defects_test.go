@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchbody"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -415,7 +416,10 @@ func TestReportDefectAnswersEachCase(t *testing.T) {
 	} {
 		t.Run(tc.name+" is refused "+tc.code, func(t *testing.T) {
 			t.Parallel()
-			h, _, _ := statusHarness(t)
+			h, _, statuses := statusHarness(t)
+			if tc.code == "DEFECT_TEXT_TOO_LONG" || tc.code == "DEFECT_TEXT_DECISION_BLOCK" {
+				statuses.bodyRefusals = defectBodyRefusals(tc.text)
+			}
 			acceptPhase(t, h, statusRoot, phase.Retro)
 			implementer := newLiveClaim(t, h, statusRoot, claim.RoleImplementer)
 			refused(t, reportDefectAs(h, implementer.grant(t), statusRoot, tc.text, tc.head, tc.check), http.StatusBadRequest, tc.code)
@@ -573,7 +577,11 @@ func TestWithdrawDefectAnswersEachCase(t *testing.T) {
 	} {
 		t.Run(tc.name+" is refused "+tc.code, func(t *testing.T) {
 			t.Parallel()
-			h, id, _ := reported(t)
+			h, _, statuses := statusHarness(t)
+			acceptPhase(t, h, statusRoot, phase.Retro)
+			implementer := newLiveClaim(t, h, statusRoot, claim.RoleImplementer)
+			id := answeredDefect(t, reportDefectAs(h, implementer.grant(t), statusRoot, defectText, defectHead, "")).Defect
+			statuses.bodyRefusals = defectBodyRefusals(tc.reason)
 			architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
 			refused(t, withdrawDefectAs(h, architect.grant(t), statusRoot, id, tc.reason), http.StatusBadRequest, tc.code)
 			if rows := defectRows(t, h, statusRoot); len(rows) != 1 || rows[0].withdrawn {
@@ -707,31 +715,38 @@ func TestAWithdrawalStaysInTheWaitUntilAVersionShowsIt(t *testing.T) {
 			}
 			document := closeWaitDocumentOn(t, h, statusRoot)
 			for _, reason := range []string{reasons[0], "fixed by the retro"} {
-				if !strings.Contains(document, reason) {
-					t.Errorf("close-wait.md lacks the reason %q:\n%s", reason, document)
+				if !strings.Contains(document.PlainText(), reason) {
+					t.Errorf("close-wait.md lacks the reason %q: %+v", reason, document)
 				}
 			}
-			// Dispatch reads the document as it stands after that normalisation
-			// (dispatchbody.LineFeeds): every line of a role's text sits four spaces past its
-			// item's content column, which CommonMark reads as code whatever the line holds, so
-			// none of them is a heading. A block quote would not do: `> ## Closed` is a heading
-			// inside the quote.
-			for _, line := range strings.Split(dispatchbody.LineFeeds(document), "\n") {
-				if strings.TrimSpace(line) == "## Closed" && !strings.HasPrefix(line, "      ") {
-					t.Errorf("close-wait.md holds a line of a reason where CommonMark reads a heading:\n%s", document)
+			// A role's text is a code block's text, whatever its lines hold, with each line
+			// ending as Dispatch normalises it (dispatchbody.LineFeeds): `## Closed` on a line of
+			// a reason is that text, and no heading node.
+			headings, coded := 0, false
+			var walk func(dispatchbody.Node)
+			walk = func(node dispatchbody.Node) {
+				if node.Type == "heading" && len(node.Content) == 1 && node.Content[0].Text == "Closed" {
+					headings++
+				}
+				if node.Type == "code_block" && len(node.Content) == 1 && strings.Contains(node.Content[0].Text, "\n## Closed") {
+					coded = true
+				}
+				for _, child := range node.Content {
+					walk(child)
 				}
 			}
-			if !strings.Contains(dispatchbody.LineFeeds(document), "\n      ## Closed\n") {
-				t.Errorf("close-wait.md = %q, want the reason's second line inside the item's code block", document)
+			walk(document)
+			if headings != 0 || !coded {
+				t.Errorf("close-wait.md holds %d Closed headings, code block holding the reason's second line %t; want none and true: %+v", headings, coded, document)
 			}
 		})
 	}
 }
 
-// closeWaitDocumentOn is close-wait.md as the row that writes it renders issue's record now.
-func closeWaitDocumentOn(t *testing.T, h *harness, issue string) string {
+// closeWaitDocumentOn is close-wait.md's tree as the row that writes it builds issue's record now.
+func closeWaitDocumentOn(t *testing.T, h *harness, issue string) dispatchbody.Node {
 	t.Helper()
-	var document string
+	var document dispatchbody.Node
 	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		held, err := record.NewStore().Issue(ctx, tx, issue)
 		if err != nil || held == nil {
@@ -740,9 +755,20 @@ func closeWaitDocumentOn(t *testing.T, h *harness, issue string) string {
 		document, err = record.CloseWaitDocument(*held)
 		return err
 	}); err != nil {
-		t.Fatalf("render close-wait.md of %s: %v", issue, err)
+		t.Fatalf("build close-wait.md of %s: %v", issue, err)
 	}
 	return document
+}
+
+// defectBodyRefusals is Dispatch's body check refusing the post the outbox makes of text, in the
+// words of the server's own refusals: an ask block where text holds one, else a bound.
+func defectBodyRefusals(text string) map[string]*dispatch.BodyRefusal {
+	refusal := &dispatch.BodyRefusal{Code: "CAP_EXCEEDED", Message: fmt.Sprintf("body is 1 blocks over the %d-block limit (%d/%d)",
+		dispatchbody.ItemBlocks, dispatchbody.ItemBlocks+1, dispatchbody.ItemBlocks)}
+	if strings.Contains(text, theDecisionBlock) {
+		refusal = &dispatch.BodyRefusal{Code: "DECISION_BLOCK_IN_BODY", Message: "body block 2 (ask) holds an ask block, which nobody can answer where it stands"}
+	}
+	return map[string]*dispatch.BodyRefusal{record.LongestPost(text): refusal}
 }
 
 // The goldens of the two calls' answers are real answers of their routes: the implementer's

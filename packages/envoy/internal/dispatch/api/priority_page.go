@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/text/plain"
 )
 
 // A page of one priority's issues is GET /api/v1/issues?advances=<id> with no filter but `open`,
@@ -143,7 +143,7 @@ func parsePriorityPageCursor(values []string) (*priorityPageCursor, error) {
 	if *read.Status < 1 || *read.Status > issueStatusOutsidePlace {
 		return nil, refusal
 	}
-	if !text.Storable(*read.Rank) || !text.Storable(*read.Key) {
+	if !plain.Storable(*read.Rank) || !plain.Storable(*read.Key) {
 		return nil, refusal
 	}
 	return &priorityPageCursor{Status: *read.Status, Rank: *read.Rank, CreatedAt: *read.CreatedAt, Key: *read.Key}, nil

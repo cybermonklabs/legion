@@ -125,7 +125,7 @@ func TestDeleteBlockKeepingKeepsTheBlocksHeldDoesNotName(t *testing.T) {
 		{
 			name: "a list keeps an item it did not hold as a list of its own", doc: items, block: id(list),
 			held: heldExcept(t, items, id(list), id(list.Children[2]), id(list.Children[2].Children[0])),
-			want: "Intro.\n\n- three\n",
+			want: "Intro.\n\n* three\n",
 		},
 		{
 			name: "a nil held keeps nothing", doc: items, block: id(list),
@@ -134,7 +134,7 @@ func TestDeleteBlockKeepingKeepsTheBlocksHeldDoesNotName(t *testing.T) {
 		{
 			name: "a list item whose kept blocks are a list gives way to its items", doc: nested, block: id(item),
 			held: heldExcept(t, nested, id(item), id(nestedItem), id(nestedItem.Children[0])),
-			want: "- nested\n",
+			want: "* nested\n",
 		},
 		{
 			name: "a typed block gives way to its kept paragraph", doc: requirement, block: "r1",
@@ -188,14 +188,14 @@ func TestDeleteBlockKeepingKeepsTheBlocksHeldDoesNotName(t *testing.T) {
 func TestDeleteTextblockRemovesTheBlockWhoseWholeTextIsDeleted(t *testing.T) {
 	sequentialBlockIDs(t)
 	const fixture = "- first item\n- second item\n\nA paragraph.\n\n| Key | Value |\n| --- | --- |\n| A10 | old |\n"
-	const table = "| Key | Value |\n| --- | --- |\n| A10 | old |\n"
+	const table = "| Key | Value |\n| --- | ----- |\n| A10 | old   |\n"
 	for _, test := range []struct {
 		name, quote string
 		removed     bool
 		want        string
 	}{
-		{name: "list item text removes the item", quote: "first item", removed: true, want: "- second item\n\nA paragraph.\n\n" + table},
-		{name: "paragraph text removes the paragraph", quote: "A paragraph.", removed: true, want: "- first item\n- second item\n\n" + table},
+		{name: "list item text removes the item", quote: "first item", removed: true, want: "* second item\n\nA paragraph.\n\n" + table},
+		{name: "paragraph text removes the paragraph", quote: "A paragraph.", removed: true, want: "* first item\n* second item\n\n" + table},
 		{name: "partial text keeps the block", quote: "paragraph"},
 		{name: "table cell text keeps the cell", quote: "old"},
 	} {
@@ -226,7 +226,7 @@ func TestDeleteTextblockHoistsANestedListIntoTheParentBulletsPlace(t *testing.T)
 		{
 			name:     "bullet list",
 			markdown: "- Parent\n  - child one\n  - child two\n- Sibling\n",
-			want:     "- child one\n- child two\n- Sibling\n",
+			want:     "* child one\n* child two\n* Sibling\n",
 			// b1 list, b2 Parent item, b3 paragraph, b4 nested list, b5 child one, b6, b7 child two, b8, b9 Sibling.
 			hoisted: []string{"b5", "b7", "b9"},
 		},
@@ -373,12 +373,12 @@ func TestMoveBlockRelocatesAListItemInsideTheAnchorsList(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertRenderedMarkdown(t, out, "- a\n  - x\n  - b\n  - y\n")
+	assertRenderedMarkdown(t, out, "* a\n  * x\n  * b\n  * y\n")
 	out, err = MoveBlock(doc, "b9", anchor, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertRenderedMarkdown(t, out, "- a\n  - b\n  - x\n  - y\n")
+	assertRenderedMarkdown(t, out, "* a\n  * b\n  * x\n  * y\n")
 }
 
 // A move onto a list's own block takes the item as that list's last or first item.
@@ -395,7 +395,7 @@ func TestMoveBlockOntoAListsOwnBlockTakesTheItemIntoIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertRenderedMarkdown(t, out, "- a\n  - x\n  - b\n")
+	assertRenderedMarkdown(t, out, "* a\n  * x\n  * b\n")
 }
 
 // A caller names a list's item by the paragraph a listing shows it as (documentBlocks lists no
@@ -415,7 +415,7 @@ func TestMoveBlockTakesTheItemAParagraphIsTheWholeOf(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertRenderedMarkdown(t, out, "- a\n  - x\n  - b\n  - y\n")
+	assertRenderedMarkdown(t, out, "* a\n  * x\n  * b\n  * y\n")
 
 	// Item a holds its paragraph and the nested list, so naming its paragraph names that
 	// paragraph alone, and taking it out would leave item a opening with its nested list.
@@ -492,7 +492,7 @@ func TestRetypeBlockRetypesATypedBlock(t *testing.T) {
 	if err != nil {
 		t.Fatalf("retype ask block: %v", err)
 	}
-	assertRenderedMarkdown(t, out, ":::callout{#decision kind=\"note\" title=\"\"}\nWhich?\n\n- A: first\n:::\n")
+	assertRenderedMarkdown(t, out, ":::callout{#decision kind=\"note\" title}\nWhich?\n\n* A: first\n:::\n")
 }
 
 func TestRetypeBlockRejectsBlocksThatAreNeitherParagraphsNorTyped(t *testing.T) {

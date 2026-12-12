@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchbody"
 
+	"github.com/sjawhar/envoy/dispatchblocks"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/credential"
@@ -176,11 +177,17 @@ type statusRecorder struct {
 	// artifacts maps an issue key to the documents and files Dispatch lists for it; reviews maps a
 	// document id to its reviews, newest first, as Dispatch lists them, so a case can give a
 	// document a session's approval or Dispatch's own; and versions maps a document id to the
-	// markdown of each of its versions, by number. An issue or a document a case leaves out has
-	// none, and a version it gives no text is Dispatch's 404. None of these reads is logged in reads.
-	artifacts map[string][]dispatch.Artifact
-	reviews   map[string][]dispatch.Review
-	versions  map[string]map[int]string
+	// markdown of each of its versions, whose tree and blocks Dispatch's fixture records. An issue
+	// or a document a case leaves out has none, and a version it gives no text is Dispatch's 404.
+	// None of these reads is logged in reads. bodyRefusals is Dispatch's refusal of each body it
+	// refuses, by the body checked; every other body is taken.
+	artifacts    map[string][]dispatch.Artifact
+	reviews      map[string][]dispatch.Review
+	versions     map[string]map[int]string
+	bodyRefusals map[string]*dispatch.BodyRefusal
+	// checkErr and blocksErr, when set, are every body check's and every version read's answer
+	// instead: a Dispatch of a build that lacks the route or the field.
+	checkErr, blocksErr error
 	// artifactFails names the issues whose artifacts read fails with the error given, as Dispatch's
 	// trouble.
 	artifactFails map[string]error
@@ -546,17 +553,33 @@ func (r *statusRecorder) Reviews(_ context.Context, artifactID string) ([]dispat
 	return r.reviews[artifactID], nil
 }
 
-// DocumentVersion answers the markdown the case under test gave the document's version, and
-// Dispatch's 404 for a document this fake does not know or a version it holds no text for.
-func (r *statusRecorder) DocumentVersion(_ context.Context, artifactID string, version int) (string, error) {
+// DocumentBlocks answers Dispatch's recorded tree's typed blocks for the version's markdown
+// (dispatchtest.RecordedBlocks), or 404 for a document or version the fake does not know.
+func (r *statusRecorder) DocumentBlocks(_ context.Context, artifactID string, version int) ([]dispatchblocks.Block, error) {
+	if r.blocksErr != nil {
+		return nil, r.blocksErr
+	}
 	if _, ok := r.documents[artifactID]; !ok {
-		return "", &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "artifact not found"}
+		return nil, &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "artifact not found"}
 	}
 	markdown, ok := r.versions[artifactID][version]
 	if !ok {
-		return "", &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "not found"}
+		return nil, &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "not found"}
 	}
-	return markdown, nil
+	return dispatchtest.RecordedBlocks(markdown)
+}
+
+// CheckBody answers the refusal the case gave body, and none for every other body.
+func (r *statusRecorder) CheckBody(_ context.Context, body string) (*dispatch.BodyRefusal, error) {
+	if r.checkErr != nil {
+		return nil, r.checkErr
+	}
+	return r.bodyRefusals[body], nil
+}
+
+// WriteMarkdown is no Dispatch these tests serve: a call to it is a defect of the route.
+func (r *statusRecorder) WriteMarkdown(context.Context, dispatchbody.Node) (string, error) {
+	return "", errors.New("the API's tests serve no markdown write")
 }
 
 func (r *statusRecorder) Handoff(_ context.Context, id string) (dispatch.Handoff, error) {
@@ -1748,6 +1771,12 @@ func TestAnArchitectClosesItsAdmittedRoot(t *testing.T) {
 	// is. Nothing is written or recorded: Dispatch takes no write, no fact reached the intake, and
 	// no outbox row carries the close.
 	overBlock := strings.Repeat("x", dispatchbody.BlockUnits)
+	// Dispatch's body check refuses the post of that reason, as its comment and message routes
+	// refuse that post, in its own words.
+	statuses.bodyRefusals = map[string]*dispatch.BodyRefusal{
+		record.LongestPost(intake.CloseRoot{Issue: "LEGION-208", Reason: overBlock}.Message()): {Code: "CAP_EXCEEDED",
+			Message: fmt.Sprintf("body block 1 (text) is 48 characters over the %d-character block limit (%d/%d)", dispatchbody.BlockUnits, dispatchbody.BlockUnits+48, dispatchbody.BlockUnits)},
+	}
 	// The first close's set-back stands, since this harness's fact handler records the fact and
 	// drops nothing; the refused close adds no row to it.
 	before := outboxRowsOf(t, h, "LEGION-208")
@@ -1801,36 +1830,37 @@ const theDecisionBlock = ":::ask{urgency=\"med\"}\n" +
 // (pmdoc.FindDecisionCard). Each refusal records nothing: no fact and no outbox row, so the
 // architect's corrected close is applied.
 func TestAnArchitectsCloseIsRefusedForWhatItsPostHolds(t *testing.T) {
-	h, facts, _ := newArchitectHarness(t, nil, nil)
+	h, facts, statuses := newArchitectHarness(t, nil, nil)
 	seedTree(t, h, "LEGION-208", "LEGION-209")
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	for _, tc := range []struct {
-		name, reason, code    string
-		takenAlone, postTaken bool
-		want, absent          []string
+		name, reason, code string
+		refusal            dispatch.BodyRefusal
+		want, absent       []string
 	}{
 		{name: "a reason of as many lines with text in them as Dispatch holds a body to blocks",
-			reason: strings.TrimSuffix(strings.Repeat("y\n\n", dispatchbody.ItemBlocks), "\n\n"), code: "CLOSE_REASON_TOO_LONG", takenAlone: true,
-			want: []string{fmt.Sprintf("body is 1 blocks over the %d-block limit", dispatchbody.ItemBlocks)}},
+			reason: strings.TrimSuffix(strings.Repeat("y\n\n", dispatchbody.ItemBlocks), "\n\n"), code: "CLOSE_REASON_TOO_LONG",
+			refusal: dispatch.BodyRefusal{Code: "CAP_EXCEEDED", Message: fmt.Sprintf("body is 1 blocks over the %d-block limit (%d/%d)", dispatchbody.ItemBlocks, dispatchbody.ItemBlocks+1, dispatchbody.ItemBlocks)},
+			want:    []string{fmt.Sprintf("body is 1 blocks over the %d-block limit", dispatchbody.ItemBlocks)}},
 		{name: "a reason that ends inside an open code fence",
-			reason: "see log\n\n```\n" + strings.Repeat("y", 31980), code: "CLOSE_REASON_TOO_LONG", takenAlone: true,
-			want: []string{fmt.Sprintf("block 2 (code_block) is 28 characters over the %d-character block limit", dispatchbody.BlockUnits)}},
-		// The two sentences after the daemon's own are Dispatch's reader's (dispatchbody.Check),
-		// which spells the block its own way; the daemon passes them on as they are.
+			reason: "see log\n\n```\n" + strings.Repeat("y", 31980), code: "CLOSE_REASON_TOO_LONG",
+			refusal: dispatch.BodyRefusal{Code: "CAP_EXCEEDED", Message: fmt.Sprintf("body block 2 (code_block) is 28 characters over the %d-character block limit (%d/%d)", dispatchbody.BlockUnits, dispatchbody.BlockUnits+28, dispatchbody.BlockUnits)},
+			want:    []string{fmt.Sprintf("block 2 (code_block) is 28 characters over the %d-character block limit", dispatchbody.BlockUnits)}},
+		// The sentences after the daemon's own are Dispatch's body check's, which spells the block
+		// its own way; the daemon passes them on as they are.
 		{name: "a reason holding an ask block",
 			reason: "The transport is still open.\n\n" + theDecisionBlock + "\n", code: "CLOSE_REASON_DECISION_BLOCK",
+			refusal: dispatch.BodyRefusal{Code: "DECISION_BLOCK_IN_BODY", Message: "body block 2 (ask) holds an ask block, which nobody can answer where it stands: " +
+				"ask the question in the issue's own document, as an ask block there, or open an ask with `dispatch ask`; to show an ask block as an example, put it in a fenced code block"},
 			want: []string{"the reason holds an ask block", "body block 2 (ask) holds an ask block, which nobody can answer where it stands",
 				"ask the question in the issue's own document, as an ask block there, or open an ask with `dispatch ask`"},
 			absent: []string{"shorten", "quot"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fact := intake.CloseRoot{Issue: "LEGION-208", Reason: tc.reason}
-			if onItsOwn := dispatchbody.Check(fact.Message()); (onItsOwn == nil) != tc.takenAlone {
-				t.Fatalf("the reason on its own = %v, want Dispatch taking it alone %t", onItsOwn, tc.takenAlone)
-			}
-			if post := dispatchbody.Check(record.LongestPost(fact.Message())); (post == nil) != tc.postTaken {
-				t.Fatalf("the post of the reason = %v, want Dispatch taking the post %t", post, tc.postTaken)
-			}
+			// The fake refuses the post the outbox makes alone, not the reason: the route checks
+			// what Dispatch will be sent.
+			statuses.bodyRefusals = map[string]*dispatch.BodyRefusal{record.LongestPost(fact.Message()): &tc.refusal}
 			refusal := refused(t, h.request(http.MethodPost, "/legion/v1/roots/close", map[string]any{
 				"grantId": architect.grant(t), "issue": "LEGION-208", "reason": tc.reason,
 			}, nil), http.StatusBadRequest, tc.code)

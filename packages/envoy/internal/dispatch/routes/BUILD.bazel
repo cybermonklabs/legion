@@ -41,7 +41,7 @@ go_library(
         "//packages/envoy/internal/dispatch/reviewer",
         "//packages/envoy/internal/dispatch/sessionanswers",
         "//packages/envoy/internal/dispatch/store",
-        "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/dispatch/text/plain",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/ratelimit",

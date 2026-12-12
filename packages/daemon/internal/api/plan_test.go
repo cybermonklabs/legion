@@ -356,6 +356,10 @@ func TestRegisterPlanAnswersADocumentItCannotRead(t *testing.T) {
 	refusedSaying(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 1), http.StatusBadGateway, "PLAN_UNREADABLE",
 		"Dispatch gave version 1 of "+planDoc+" without its blocks, so Legion cannot read a plan from it: that Dispatch predates the plan's blocks. "+
 			"Nothing was recorded; give the plan again once Dispatch is upgraded")
+	statuses.planErr = dispatch.ErrNoBlockContent
+	refusedSaying(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 1), http.StatusBadGateway, "PLAN_UNREADABLE",
+		"Dispatch gave version 1 of "+planDoc+" with blocks but without each block's content range, so Legion cannot read a task's text from it: that Dispatch predates the content range. "+
+			"Nothing was recorded; give the plan again once Dispatch is upgraded")
 	statuses.planErr = errors.New("connection reset")
 	refusedSaying(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 1), http.StatusBadGateway, "DISPATCH_FAILED",
 		"Dispatch read of "+planDoc+" at version 1 failed; retry register_plan")

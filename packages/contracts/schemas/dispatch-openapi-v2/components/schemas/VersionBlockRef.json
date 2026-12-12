@@ -1,0 +1,37 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "attribute": {
+      "type": "string"
+    },
+    "block": {
+      "type": "string"
+    },
+    "issue": {
+      "type": "string"
+    },
+    "pin": {
+      "type": "integer"
+    },
+    "primary": {
+      "type": "boolean"
+    },
+    "project": {
+      "type": "string"
+    },
+    "slug": {
+      "type": "string"
+    },
+    "text": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "attribute",
+    "text",
+    "primary",
+    "block",
+    "pin"
+  ],
+  "type": "object"
+}

@@ -34,7 +34,7 @@ import { remarkProofMarks } from "proof-sdk-upstream/src/formats/remark-proof-ma
 import remarkFrontmatter from "remark-frontmatter";
 import remarkGfm from "remark-gfm";
 import remarkInlineLinks from "remark-inline-links";
-import type { Pluggable, PluggableList } from "unified";
+import type { Pluggable, PluggableList, Processor } from "unified";
 import { type BlockSchema, remarkTypedBlocks } from "./block-schema.js";
 import { remarkEscapeDirectiveLikeLines } from "./directive-like-lines.js";
 import { remarkDispatchMarks } from "./dispatch-marks.js";
@@ -55,6 +55,7 @@ import {
 import { remarkSyntaxFacts } from "./syntax-facts.js";
 import { type MdastNode, remarkUnfitTypedBlocks } from "./typed-block-drawing.js";
 import { remarkKeepAddressesWhole } from "./whole-addresses.js";
+import { remarkWrittenValues } from "./written-values.js";
 
 /**
  * What raw HTML in the source becomes (`RawHtml` of ./lib-headless.ts says what each reads as).
@@ -115,15 +116,18 @@ interface ParseRemarkOptions {
 
 /** remark plugin: the raw-HTML step of the list (`RawHtmlPolicy`), which refuses an HTML block
  *  and the other blocks the document service refuses under its checks (`remarkServerRefusals`). */
-function remarkRawHtmlPolicy(options: {
-  readonly rawHtml: RawHtmlPolicy;
-  readonly serverChecks?: ServerChecks;
-  readonly blockSchema?: BlockSchema;
-}) {
+function remarkRawHtmlPolicy(
+  this: Processor,
+  options: {
+    readonly rawHtml: RawHtmlPolicy;
+    readonly serverChecks?: ServerChecks;
+    readonly blockSchema?: BlockSchema;
+  }
+) {
   if (options.rawHtml === "text") return remarkRawHtmlAsText();
   return options.serverChecks === undefined
     ? undefined
-    : remarkServerRefusals(options.serverChecks, options.blockSchema);
+    : remarkServerRefusals(this, options.serverChecks, options.blockSchema);
 }
 
 /** The part of an mdast node `remarkSoftBreakAsInline` reads and writes. */
@@ -271,6 +275,9 @@ const STEPS: readonly RemarkStep[] = [
   { plugin: remarkGfm, writesSyntax: true },
   { plugin: remarkKeepAddressesWhole },
   { plugin: remarkContainerDirectives, writesSyntax: true },
+  // Attribute values decode references but no escapes, and text CR must survive line-ending
+  // normalization by a caller (./written-values.ts).
+  { plugin: remarkWrittenValues, writesSyntax: true },
   // The writer's escape of a paragraph's or a heading's line that a reader would refuse as a
   // directive. It reads nothing (./directive-like-lines.ts).
   { plugin: remarkEscapeDirectiveLikeLines, writesSyntax: true },

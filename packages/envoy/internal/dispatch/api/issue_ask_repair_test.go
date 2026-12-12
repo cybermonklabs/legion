@@ -17,6 +17,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/blockaddr"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -1053,7 +1054,7 @@ func TestTheBlockIndexAfterTheBootRepairIndexesAClosedIssuesDocument(t *testing.
 		t.Fatal("the document has no blocks")
 	}
 	for _, block := range blocks {
-		reference := "dispatch://" + issue.Key + "/spec#b-" + text.EncodeBlockID(block.ID)
+		reference := "dispatch://" + issue.Key + "/spec#b-" + blockaddr.EncodeBlockID(block.ID)
 		ref, ok := text.ParseRef(reference, testOrigins)
 		if !ok {
 			t.Fatalf("%s is no reference", reference)

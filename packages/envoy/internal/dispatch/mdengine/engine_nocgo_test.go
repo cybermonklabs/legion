@@ -25,5 +25,8 @@ func TestABuildWithoutCGOAnswersErrUnavailable(t *testing.T) {
 	if _, err := engine.Write(context.Background(), nil); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("Write answered %v", err)
 	}
+	if _, err := engine.WriteAttributes(context.Background(), "ask", nil); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("WriteAttributes answered %v", err)
+	}
 	engine.Close()
 }

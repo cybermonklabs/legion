@@ -335,8 +335,8 @@ func TestAWorkflowStartStartsAStoppedWorkerAgain(t *testing.T) {
 
 		before := stopTheWorker(t, pool, rt, d, root, implementer)
 
-		applyFact(t, pool, "api", "backward:"+root, intake.BackwardMove{Issue: root, Requester: claim.RoleImplementer,
-			To: phase.Implementing, Reason: "the retro found work the change still needs"}, startedAgainEngine(cfg))
+		applyFact(t, pool, "api", "backward:"+root, checkedMove(t, pool, intake.BackwardMove{Issue: root, Requester: claim.RoleImplementer,
+			To: phase.Implementing, Reason: "the retro found work the change still needs"}), startedAgainEngine(cfg))
 		if stands := d.state().Issues[root].Phase; stands != phase.Implementing {
 			t.Fatalf("%s stands at %s after the move back, want %s: the move is what starts the phase again", root, stands, phase.Implementing)
 		}

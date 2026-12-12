@@ -20,6 +20,9 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/dispatchblocks"
+	"github.com/sjawhar/envoy/dispatchbody"
 )
 
 const dispatchToken = "dispatch-test-token"
@@ -1064,24 +1067,30 @@ func TestReviewsReadsEveryReviewOfADocumentNewestFirst(t *testing.T) {
 	}
 }
 
-// One version of a document is read for the markdown Dispatch stored for it, "" included. A version
-// the document does not have is Dispatch's 404 (Missing), and an answer carrying no markdown is an
-// error, never an empty document. Dispatch answers every stored file's version as an attachment:
-// an image's version, and a file saved as JSON whose bytes spell a document version holding "",
-// are each ErrStoredFile.
-func TestDocumentVersionReadsTheMarkdownOfOneVersion(t *testing.T) {
+// One version of a document is read for the typed blocks Dispatch read from the tree it serves,
+// asked with Dispatch-Trees: 1; an empty version has no tree and an empty list. A version the
+// document does not have is Dispatch's 404 (Missing), an answer carrying no markdown is an error,
+// and an answer of a Dispatch that carries no typed_blocks is dispatchblocks.ErrNoBlockFacts,
+// never a version holding no block. Dispatch answers every stored file's version as an
+// attachment: an image's version, and a file saved as JSON, are each ErrStoredFile.
+func TestDocumentBlocksReadsTheTypedBlocksOfOneVersion(t *testing.T) {
 	const markdown = ":::requirement{#r1}\nThe requirement.\n:::\n"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assertBearer(t, r)
-		if r.Method != http.MethodGet {
-			t.Fatalf("request = %s %s, want GET", r.Method, r.URL.Path)
+		if r.Method != http.MethodGet || r.Header.Get("Dispatch-Trees") != "1" {
+			t.Fatalf("request = %s %s with Dispatch-Trees %q, want GET with 1", r.Method, r.URL.Path, r.Header.Get("Dispatch-Trees"))
 		}
 		switch r.URL.Path {
 		case "/api/v1/artifacts/artifact-6/versions/3":
 			writeJSON(t, w, map[string]any{
 				"markdown": markdown, "number": 3, "named": true, "summary": "Name the requirement", "authors": []any{},
 				"created_at": "2026-11-13T18:00:00Z", "size": len(markdown), "sha256": "abc",
+				"markdown_tree": map[string]any{"type": "doc", "content": []any{map[string]any{"type": "requirement", "attrs": map[string]any{"id": "r1"}}}},
+				"typed_blocks":  []any{map[string]any{"id": "r1", "type": "requirement"}},
 			})
+		case "/api/v1/artifacts/artifact-6/versions/5":
+			writeJSON(t, w, map[string]any{"markdown": markdown, "number": 5,
+				"markdown_tree": map[string]any{"type": "doc"}})
 		case "/api/v1/artifacts/artifact-7/versions/1":
 			w.Header().Set("Content-Type", "image/png")
 			w.Header().Set("Content-Disposition", `attachment; filename="diagram.png"; filename*=UTF-8''diagram.png`)
@@ -1093,7 +1102,7 @@ func TestDocumentVersionReadsTheMarkdownOfOneVersion(t *testing.T) {
 			w.Header().Set("Content-Disposition", `attachment; filename="plan-v1.md"; filename*=UTF-8''plan-v1.md`)
 			_, _ = w.Write([]byte(`{"markdown":"","number":1,"version":{"number":1},"blocks":[]}`))
 		case "/api/v1/artifacts/artifact-9/versions/2":
-			writeJSON(t, w, map[string]any{"markdown": "", "number": 2})
+			writeJSON(t, w, map[string]any{"markdown": "", "number": 2, "typed_blocks": []any{}})
 		default:
 			writeJSONStatus(t, w, http.StatusNotFound, map[string]string{"code": "NOT_FOUND", "error": "not found"})
 		}
@@ -1101,24 +1110,59 @@ func TestDocumentVersionReadsTheMarkdownOfOneVersion(t *testing.T) {
 	defer server.Close()
 	client := New(server.URL, BearerTransport(dispatchToken, nil))
 
-	got, err := client.DocumentVersion(context.Background(), "artifact-6", 3)
-	if err != nil || got != markdown {
-		t.Fatalf("document version = %q, %v; want version 3's markdown %q", got, err, markdown)
+	got, err := client.DocumentBlocks(context.Background(), "artifact-6", 3)
+	if want := []dispatchblocks.Block{{ID: "r1", Type: "requirement"}}; err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("document blocks = %#v, %v; want %#v", got, err, want)
 	}
-	if _, err := client.DocumentVersion(context.Background(), "artifact-6", 4); !Missing(err) {
+	if _, err := client.DocumentBlocks(context.Background(), "artifact-6", 4); !Missing(err) {
 		t.Fatalf("a version the document does not have = %v, want Dispatch's 404", err)
 	}
-	if got, err := client.DocumentVersion(context.Background(), "artifact-7", 1); !errors.Is(err, ErrStoredFile) {
-		t.Fatalf("an image's version = %q, %v; want ErrStoredFile, never a document", got, err)
+	if got, err := client.DocumentBlocks(context.Background(), "artifact-6", 5); !errors.Is(err, dispatchblocks.ErrNoBlockFacts) {
+		t.Fatalf("an answer with no typed_blocks = %#v, %v; want ErrNoBlockFacts, never a version with no block", got, err)
 	}
-	if got, err := client.DocumentVersion(context.Background(), "artifact-8", 1); err == nil {
-		t.Fatalf("an answer with no markdown = %q, want an error", got)
+	if got, err := client.DocumentBlocks(context.Background(), "artifact-7", 1); !errors.Is(err, ErrStoredFile) {
+		t.Fatalf("an image's version = %#v, %v; want ErrStoredFile, never a document", got, err)
 	}
-	if got, err := client.DocumentVersion(context.Background(), "artifact-9", 1); !errors.Is(err, ErrStoredFile) {
-		t.Fatalf("a file saved as JSON = %q, %v; want ErrStoredFile, never a document", got, err)
+	if got, err := client.DocumentBlocks(context.Background(), "artifact-8", 1); err == nil {
+		t.Fatalf("an answer with no markdown = %#v, want an error", got)
 	}
-	if got, err := client.DocumentVersion(context.Background(), "artifact-9", 2); err != nil || got != "" {
-		t.Fatalf("a version that holds \"\" = %q, %v; want \"\"", got, err)
+	if got, err := client.DocumentBlocks(context.Background(), "artifact-9", 1); !errors.Is(err, ErrStoredFile) {
+		t.Fatalf("a file saved as JSON = %#v, %v; want ErrStoredFile, never a document", got, err)
+	}
+	if got, err := client.DocumentBlocks(context.Background(), "artifact-9", 2); err != nil || len(got) != 0 {
+		t.Fatalf("a version that holds \"\" = %#v, %v; want no block and no error", got, err)
+	}
+}
+
+// The body check and the markdown write each answer an older Dispatch's missing route as
+// ErrRouteMissing, which is no Dispatch refusal: a caller retries rather than drop its write or
+// read the body as taken. A body refusal is answered as Dispatch's words and code.
+func TestTheComputationRoutesOfAnOlderDispatchAreRetriedAndARefusalIsDispatchs(t *testing.T) {
+	refusing := false
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assertBearer(t, r)
+		if refusing && r.URL.Path == "/api/v2/body-checks" {
+			writeJSONStatus(t, w, http.StatusBadRequest, map[string]string{"code": "DECISION_BLOCK_IN_BODY", "error": "body block 2 (ask) holds an ask block"})
+			return
+		}
+		writeJSONStatus(t, w, http.StatusNotFound, map[string]string{"code": "NO_ROUTE", "error": "no route for " + r.Method + " " + r.URL.Path})
+	}))
+	defer server.Close()
+	client := New(server.URL, BearerTransport(dispatchToken, nil))
+	if refusal, err := client.CheckBody(context.Background(), "a body"); refusal != nil || !errors.Is(err, ErrRouteMissing) {
+		t.Fatalf("the body check of an older Dispatch = %+v, %v; want ErrRouteMissing", refusal, err)
+	} else if _, permanent := PermanentRefusal(err); permanent {
+		t.Fatalf("the missing body check reads as a permanent refusal: %v", err)
+	}
+	if markdown, err := client.WriteMarkdown(context.Background(), dispatchbody.Node{Type: "doc"}); !errors.Is(err, ErrRouteMissing) {
+		t.Fatalf("the markdown write of an older Dispatch = %q, %v; want ErrRouteMissing", markdown, err)
+	} else if _, permanent := PermanentRefusal(err); permanent {
+		t.Fatalf("the missing markdown write reads as a permanent refusal: %v", err)
+	}
+	refusing = true
+	refusal, err := client.CheckBody(context.Background(), "a body")
+	if err != nil || refusal == nil || !refusal.DecisionBlock() || refusal.Message != "body block 2 (ask) holds an ask block" {
+		t.Fatalf("the refused body = %+v, %v; want Dispatch's ask-block refusal in its words", refusal, err)
 	}
 }
 
@@ -2095,7 +2139,7 @@ func TestEveryWriteNamesTheSessionItsClientWritesAs(t *testing.T) {
 // the two lists hold is a method the client has.
 func TestEveryMethodOfTheClientIsAReadOrAWriteOfTheTable(t *testing.T) {
 	reads := []string{"ListIssues", "ListChildren", "ParkedLabelled", "IssueRow", "IssueChildren", "IssueResults", "IssueResultsAt",
-		"WebhookAppInstalled", "ProjectDefaultRepo", "ForwardMerges", "Artifacts", "ArtifactToken", "Ask", "Reviews", "DocumentVersion", "EventsAfter", "IssueEvent", "ProjectEvent",
+		"WebhookAppInstalled", "ProjectDefaultRepo", "ForwardMerges", "Artifacts", "ArtifactToken", "Ask", "Reviews", "DocumentBlocks", "CheckBody", "WriteMarkdown", "EventsAfter", "IssueEvent", "ProjectEvent",
 		"MessageBodiesSince", "Approval", "ApprovedVersionBefore", "ArtifactChanges", "PlanDocument", "Handoff", "Whoami", "DeliveryRank"}
 	listed := map[string]string{}
 	for _, read := range reads {

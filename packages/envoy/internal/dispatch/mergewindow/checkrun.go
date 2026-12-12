@@ -5,7 +5,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/text/plain"
 )
 
 // The copy of the merge-window check run: its titles, and each pull request's line of its
@@ -61,7 +61,7 @@ func headTitle(verdicts []PullRequestVerdict, defaultBranch string, tops []int) 
 			continue
 		}
 		if len(v.Unread) > 0 {
-			title, _ := text.HeadBytes(prefix+v.Unread[0], maxTitleBytes)
+			title, _ := plain.HeadBytes(prefix+v.Unread[0], maxTitleBytes)
 			return title
 		}
 	}
@@ -106,7 +106,7 @@ func clipTitle(prefix string, names []string) string {
 			return title
 		}
 	}
-	title, _ = text.HeadBytes(title, maxTitleBytes)
+	title, _ = plain.HeadBytes(title, maxTitleBytes)
 	return title
 }
 
@@ -182,7 +182,7 @@ func summary(verdicts []PullRequestVerdict) string {
 		note := fmt.Sprintf("\n\nThe lines of %d more pull requests at this head are left out: a summary holds %d bytes at most.", left, MaxSummaryBytes)
 		if b.Len()+len(line) > MaxSummaryBytes-len(note) && k < len(verdicts)-1 || b.Len()+len(line) > MaxSummaryBytes {
 			if b.Len() == 0 {
-				head, _ := text.HeadBytes(v.Line, MaxSummaryBytes-len(note))
+				head, _ := plain.HeadBytes(v.Line, MaxSummaryBytes-len(note))
 				return head + note
 			}
 			b.WriteString(note)
@@ -202,7 +202,7 @@ func queueStaySummary(v HeadVerdict, stays []int) string {
 	head := fmt.Sprintf("The merge queue could not be read again, and its last read found %s queued at this commit, with no queue move recorded since. "+
 		"This check keeps the result it was given at this commit until a read of the queue says whether %s is still queued. "+
 		"Judged without that queue place:", who, who)
-	result, _ := text.HeadBytes(head+"\n\n"+v.Summary, MaxSummaryBytes)
+	result, _ := plain.HeadBytes(head+"\n\n"+v.Summary, MaxSummaryBytes)
 	return result
 }
 

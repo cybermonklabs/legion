@@ -272,40 +272,36 @@ for (const [markdown, written, emptied] of emptySubItemRows) {
   });
 }
 
-// An emptied task followed by a code block, a quote or a footnote definition is written as the
-// preset writes it, though no Markdown reads the emptied task back as a task:
-// `nonInterruptingSublistJoin` and `withSpreadSubItemsOnMarkerLine` (src/empty-list-paragraph.ts)
-// both leave a task as the preset writes it, so each writer gives the preset's exact bytes. The
-// first six rows are tight documents: three tasks as a task list's second item and three as the
-// first sub-item under words. The last three rows leave the nested task spread, so they also
-// fail if a writer drops the task's empty paragraph. In them the preset puts a blank line after
-// that paragraph, then inserts the task box after the marker's newline: the box's line ends in a
-// space, and the block starts on the following line.
+// An emptied task over a block is written as a plain item, with that block on its marker line.
+// No Markdown reads an empty task back as a task, but its blocks must remain inside the item.
+// The first six rows are tight documents: three tasks as a task list's second item and three as
+// the first sub-item under words. The last three rows leave the nested task spread; a footnote
+// definition opens its content on the next line to keep that spread through its read-back.
 const emptiedTaskBlockRows: readonly (readonly [
   markdown: string,
   written: string,
   spread?: boolean,
 ])[] = [
-  ["- [ ] A\n- [ ] X\n  ```\n  x\n  ```\n", "* [ ] A\n*\n[ ]   ```\n  x\n  ```\n"],
-  ["- [ ] B\n- [ ] X\n  > q\n", "* [ ] B\n*\n[ ]   > q\n"],
-  ["- [ ] C[^n]\n- [ ] X\n  [^n]: note\n", "* [ ] C[^n]\n*\n[ ]   [^n]: note\n"],
-  ["- P\n  - [ ] X\n    ```\n    x\n    ```\n", "* P\n  *\n  [ ]   ```\n    x\n    ```\n"],
-  ["- P\n  - [ ] X\n    > q\n", "* P\n  *\n  [ ]   > q\n"],
-  ["- P[^m]\n  - [ ] X\n    [^m]: note\n", "* P[^m]\n  *\n  [ ]   [^m]: note\n"],
+  ["- [ ] A\n- [ ] X\n  ```\n  x\n  ```\n", "* [ ] A\n* ```\n  x\n  ```\n"],
+  ["- [ ] B\n- [ ] X\n  > q\n", "* [ ] B\n* > q\n"],
+  ["- [ ] C[^n]\n- [ ] X\n  [^n]: note\n", "* [ ] C[^n]\n* [^n]: note\n"],
+  ["- P\n  - [ ] X\n    ```\n    x\n    ```\n", "* P\n  * ```\n    x\n    ```\n"],
+  ["- P\n  - [ ] X\n    > q\n", "* P\n  * > q\n"],
+  ["- P[^m]\n  - [ ] X\n    [^m]: note\n", "* P[^m]\n  * [^m]: note\n"],
   [
     "- P\n  - [ ] X\n\n    ```\n    x\n    ```\n",
-    "* P\n  *\n  [ ] \n    ```\n    x\n    ```\n",
+    "* P\n  * ```\n    x\n    ```\n",
     true,
   ],
-  ["- P\n  - [ ] X\n\n    > q\n", "* P\n  *\n  [ ] \n    > q\n", true],
-  ["- P[^m]\n  - [ ] X\n\n    [^m]: note\n", "* P[^m]\n  *\n  [ ] \n    [^m]: note\n", true],
+  ["- P\n  - [ ] X\n\n    > q\n", "* P\n  * > q\n", true],
+  ["- P[^m]\n  - [ ] X\n\n    [^m]: note\n", "* P[^m]\n  * [^m]:\n        note\n", true],
 ];
 for (const [markdown, written, spread = false] of emptiedTaskBlockRows) {
   test(`an emptied ${spread ? "spread " : "tight "}task before a block keeps its writing: ${JSON.stringify(markdown)}`, async () => {
     const engine = await createHeadlessProof();
     const parsed = engine.parseMarkdown(markdown).toJSON() as Json;
     const read = engine.schema.nodeFromJSON(spread ? parsed : tight(parsed));
-    const [doc] = emptyTask(read, "X");
+    const [doc, items] = emptyTask(read, "X");
     const item = doc.firstChild?.lastChild;
     const sublist = item?.lastChild;
     const task = sublist?.type.name === "bullet_list" ? sublist.firstChild : item;
@@ -313,30 +309,27 @@ for (const [markdown, written, spread = false] of emptiedTaskBlockRows) {
     expect(task?.attrs.spread).toBe(spread);
     expect(task?.firstChild?.content.size).toBe(0);
     expect(engine.serializeMarkdown(doc)).toBe(written);
+    expect(itemTree(engine.parseMarkdown(written))).toEqual(items);
     await withMarksEditor(
       "",
       ({ handle }) => {
         handle.setDocumentJSON(doc.toJSON());
         expect(handle.getMarkdown()).toBe(written);
+        expect(itemTree(engine.parseMarkdown(handle.getMarkdown()))).toEqual(items);
       },
       { proofMarks: false }
     );
   });
 }
 
-// An item with words whose sublist's first item holds an empty paragraph and then another block: a
-// code block, a footnote definition, a quote, a heading, a rule, a table or a typed block, in a
-// bullet and in an ordered list. In the tight rows every list is tight, as the editor's Enter and
-// Tab make it. A bare marker interrupts no paragraph, so the sub-item's marker written alone on
-// the line after the item's words would read back as more of those words, and the sublist would be
-// lost: each writer puts a blank line before that marker. A heading is the exception: each writer
-// writes it on the sub-item's marker line, as Go does, and needs no blank line. In the spread rows
-// the sub-item also holds a paragraph `y` after the block, so it is spread. A blank line after its bare marker would
-// end it there, so each writer writes the block on its marker line, as Go does, and a list whose
-// item opens with a rule with `-`, since `*` would make that line a rule. Each writer gives the
-// exact Markdown `written` builds, and the engine reads it back as the exact tree, block ids left
-// out, and spread too in a tight row (a blank line before the marker spreads the item). pmdoc's
-// sublist_opening_with_a_block_test.go reads the same bytes back in Go.
+// An item with words whose sublist's first item holds an empty paragraph and then another block:
+// a code block, a footnote definition, a quote, a heading, a rule, a table or a typed block, in a
+// bullet and in an ordered list. Both writers put the block on the marker line: a bare marker
+// cannot interrupt a paragraph, and a blank line before it would spread the parent item.
+// A list whose item opens with a rule uses `-`, since `* ***` would read as a rule.
+// In the spread rows the sub-item also holds a paragraph `y` after the block.
+// Every row keeps the whole tree, spread included, and the exact Markdown `written` builds.
+// pmdoc's sublist_opening_with_a_block_test.go reads the same bytes back in Go.
 const sublistBlocks: readonly (readonly [
   name: string,
   node: string,
@@ -358,22 +351,13 @@ const sublistBlocks: readonly (readonly [
   ["callout", "callout", [':::callout{#c1 kind="note" title="T"}', "Body.", ":::"]],
 ];
 
-/** `node`'s JSON as the rows below compare it: block ids left out, and spread too unless
- *  `withSpread`. */
-const exactTree = ({ attrs, content, ...rest }: Json, withSpread: boolean): Json => ({
+/** `node`'s JSON with only block ids left out. */
+const exactTree = ({ attrs, content, ...rest }: Json): Json => ({
   ...rest,
   ...(attrs === undefined
     ? {}
-    : {
-        attrs: Object.fromEntries(
-          Object.entries(attrs).filter(
-            ([key]) => key !== BLOCK_ID_ATTR && (withSpread || key !== "spread")
-          )
-        ),
-      }),
-  ...(content === undefined
-    ? {}
-    : { content: content.map((child) => exactTree(child, withSpread)) }),
+    : { attrs: Object.fromEntries(Object.entries(attrs).filter(([key]) => key !== BLOCK_ID_ATTR)) }),
+  ...(content === undefined ? {} : { content: content.map(exactTree) }),
 });
 
 for (const spread of [false, true]) {
@@ -381,19 +365,13 @@ for (const spread of [false, true]) {
     for (const [name, node, lines, writtenLines = lines, next = "Q"] of sublistBlocks) {
       const [parent, second] = ordered ? ["1. ", "2. "] : ["- ", "- "];
       const [proofParent, proofSecond] = ordered ? ["1. ", "2. "] : ["* ", "* "];
-      const proofSub = !ordered && spread && node === "hr" ? "- " : proofParent;
+      const proofSub = !ordered && node === "hr" ? "- " : proofParent;
       const indent = " ".repeat(parent.length);
       const under = (blockLines: readonly string[]) =>
         blockLines.map((line) => `${indent}${indent}${line}\n`).join("");
       const y = spread ? `\n${indent}${indent}y\n` : "";
-      // The input writes the block's first line on the sub-item's marker line, as Go does.
       const markdown = `${parent}P\n${indent}${parent}${lines[0]}\n${under(lines.slice(1))}${y}${second}${next}\n`;
-      // A heading goes on the sub-item's marker line in a tight row too: each writer writes an
-      // empty first paragraph before a heading as nothing (`writesSecondBlockOnMarkerLine`).
-      const onMarkerLine = spread || node === "heading";
-      const written = onMarkerLine
-        ? `${proofParent}P\n${indent}${proofSub}${writtenLines[0]}\n${under(writtenLines.slice(1))}${y}${proofSecond}${next}\n`
-        : `${proofParent}P\n\n${indent}${proofParent.trimEnd()}\n${under(writtenLines)}${proofSecond}${next}\n`;
+      const written = `${proofParent}P\n${indent}${proofSub}${writtenLines[0]}\n${under(writtenLines.slice(1))}${y}${proofSecond}${next}\n`;
       test(`an item with words keeps a ${spread ? "spread " : ""}sublist item that opens with a ${name}: ${JSON.stringify(markdown)}`, async () => {
         const engine = await createHeadlessProof({ blockSchema: serverBlockSchema });
         const read = engine.parseMarkdown(markdown).toJSON() as Json;
@@ -412,18 +390,18 @@ for (const spread of [false, true]) {
         );
         expect(sub?.firstChild?.content.size).toBe(0);
         expect(sub?.attrs.spread).toBe(spread);
-        const want = exactTree(doc.toJSON() as Json, spread);
+        const want = exactTree(doc.toJSON() as Json);
         // The headless engine's writer, then the live editor's.
         const saved = engine.serializeMarkdown(doc);
         expect(saved).toBe(written);
-        expect(exactTree(engine.parseMarkdown(saved).toJSON() as Json, spread)).toEqual(want);
+        expect(exactTree(engine.parseMarkdown(saved).toJSON() as Json)).toEqual(want);
         await withMarksEditor(
           "",
           ({ handle }) => {
             handle.setDocumentJSON(doc.toJSON());
             const live = handle.getMarkdown();
             expect(live).toBe(written);
-            expect(exactTree(engine.parseMarkdown(live).toJSON() as Json, spread)).toEqual(want);
+            expect(exactTree(engine.parseMarkdown(live).toJSON() as Json)).toEqual(want);
           },
           { blockSchema: serverBlockSchema, proofMarks: false }
         );

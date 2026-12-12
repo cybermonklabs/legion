@@ -620,6 +620,17 @@ filegroup(
 # Files the tests of other packages read, each named in the data of that test.
 # keep
 filegroup(
+    name = "files_fixtures_dispatch_version_trees_any",
+    srcs = glob(["fixtures/dispatch-version-trees/*"]),
+    visibility = [
+        "//packages/daemon/internal/api:__pkg__",
+        "//packages/envoy/internal/dispatch/api:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+filegroup(
     name = "files_fixtures_github_envelopes_all",
     srcs = glob(["fixtures/github-envelopes/**"]),
     visibility = [

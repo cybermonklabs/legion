@@ -1,130 +1,99 @@
-// Package dispatchblocks reads the typed blocks of one version of a Dispatch document, for a
-// caller outside this module: a reader that must know what a named version of a document held -
-// which requirement blocks it marked, and which blocks each of its checks serves - where
-// Dispatch's blocks route (GET /api/v1/artifacts/{id}/blocks) answers only the live document.
-//
-// The reading is the server's own. Read reads a version's markdown with the reader Dispatch shows
-// a past version with (pmdoc.ReadForDisplay in pmdoc.DisplayVersion, the mode the version route
-// reads one in), and takes each typed block's references with the reader Dispatch's pointer check
-// takes them with (pmdoc.BlockPointers, which parses each with text.CanonicalBlockRef), so a
-// caller reads a version exactly as Dispatch reads it rather than approximating it with a parser
-// of its own. Those readers are internal packages, unreachable from another module; this package
-// is the one public door onto them, which is why it exists at all.
+// Package dispatchblocks decodes a Dispatch version's display tree and typed-block facts.
+// The server reads Markdown and its installed block schema; clients decode that answer and
+// never need a Markdown parser or a copy of the server's schema.
 package dispatchblocks
 
 import (
+	"encoding/json"
+	"errors"
+	"fmt"
 	"strconv"
 
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/blockaddr"
 )
 
-// Block is one typed block of a document version: its id as the markdown writes it ("" for a
-// block whose markdown names none), its type as the block schema names it (`requirement`,
-// `check`, `plan_task`, …) and every reference its `block[]` attributes hold, a block's
-// attributes by name and each attribute's references in the order it holds them. A block of no
-// such attribute, or of one holding no reference, has no Refs.
+// Node is the part of a ProseMirror display tree a client reads. Attributes remain JSON so a
+// node added by a newer server does not change a client's decoding of nodes it already knows.
+type Node struct {
+	Type    string                     `json:"type"`
+	Attrs   map[string]json.RawMessage `json:"attrs,omitempty"`
+	Text    string                     `json:"text,omitempty"`
+	Content []Node                     `json:"content,omitempty"`
+}
+
+// Decode decodes the display tree returned beside a version's Markdown, which must be a
+// document node.
+func Decode(data json.RawMessage) (Node, error) {
+	var node Node
+	if err := json.Unmarshal(data, &node); err != nil {
+		return node, fmt.Errorf("decode Dispatch markdown_tree: %w", err)
+	}
+	if node.Type != "doc" {
+		return node, fmt.Errorf("Dispatch markdown_tree has type %q, not doc", node.Type)
+	}
+	return node, nil
+}
+
+// ErrNoBlockFacts is a version answer that carries no typed_blocks: a Dispatch of a build before
+// them, or one that could not read the version's tree. It is no reading of the version, never an
+// empty one, so a caller retries the read.
+var ErrNoBlockFacts = errors.New("Dispatch answered no typed_blocks for the version: retry once the server answers them")
+
+// Read takes the typed-block facts of a version answer beside the tree they were read from. An
+// empty text has no tree and answers an empty list; a tree that is present must decode as a
+// document. Blocks absent is ErrNoBlockFacts.
+func Read(tree json.RawMessage, blocks *[]Block) ([]Block, error) {
+	if blocks == nil {
+		return nil, ErrNoBlockFacts
+	}
+	if len(tree) > 0 && string(tree) != "null" {
+		if _, err := Decode(tree); err != nil {
+			return nil, err
+		}
+	}
+	return *blocks, nil
+}
+
+// Block is one typed block in document order. The server takes the first typed holder of an id
+// and keeps unnamed blocks. Refs lists each block[] attribute's references, attributes by name.
 type Block struct {
-	ID   string
-	Type string
-	Refs []Ref
+	ID   string `json:"id"`
+	Type string `json:"type"`
+	Refs []Ref  `json:"refs,omitempty"`
 }
 
-// Ref is one reference a typed block's `block[]` attribute holds, as Dispatch reads it: the
-// attribute holding it (a check's `serves`), the reference as written, and the block it names.
-// The block is a block of a document of an issue (Issue), or of a project's document a project
-// holds and no issue does (Project, Issue empty). Primary says the document is the issue's
-// primary document, which a reference writes `dispatch://<ISSUE>/spec`; every other document is
-// named by its slug (`dispatch://<ISSUE or PROJECT>/artifact/<slug>`), Slug being empty for the
-// primary document. Block is the block's id as decoded from the reference's `#b-` fragment, and
-// Pin the document version a pinned reference (`@v<N>`) names, 0 for an unpinned one.
+// Ref is a reference decoded by the server from a block[] attribute. Primary names the issue's
+// primary document; Slug names every other document. Block is the decoded block id, and Pin is
+// zero for an unpinned reference.
 type Ref struct {
-	Attribute string
-	Text      string
-	Issue     string
-	Project   string
-	Primary   bool
-	Slug      string
-	Block     string
-	Pin       int
+	Attribute string `json:"attribute"`
+	Text      string `json:"text"`
+	Issue     string `json:"issue,omitempty"`
+	Project   string `json:"project,omitempty"`
+	Primary   bool   `json:"primary"`
+	Slug      string `json:"slug,omitempty"`
+	Block     string `json:"block"`
+	Pin       int    `json:"pin"`
 }
 
-// PinnedTo is the reference pinned to version of the document it names: Dispatch's canonical form
-// of it (text.FormatBlockRef, the form Read takes every reference in) with `@v<version>` in place
-// of the pin it was written with, if any.
+// PinnedTo is the reference in Dispatch's canonical spelling, pinned to version.
 func (r Ref) PinnedTo(version int) string {
 	document := r.Slug
 	if r.Primary {
 		document = "spec"
 	}
-	unpinned, _ := text.FormatBlockRef(text.Ref{Kind: "block", IssueKey: r.Issue, Project: r.Project, ID: document, Block: r.Block})
+	unpinned, _ := blockaddr.Format(r.Issue, r.Project, document, r.Block, 0)
 	return unpinned + "@v" + strconv.Itoa(version)
 }
 
-// Read answers the typed blocks of markdown, one version's text of a Dispatch document, in
-// document order. It never refuses: a block the server's reader does not draw as a typed block
-// reads as the literal text it is, and is no typed block here either. That is a directive of a
-// name the block schema does not know, and a typed block the schema refuses, a `block[]`
-// attribute holding anything but canonical block references (text.CanonicalBlockRef) among them,
-// so every reference a listed block holds is one.
-//
-// A typed block repeating the id of a typed block before it is not listed, since the block index
-// takes the first holder of an id for its node and lists no pointer of the repeat
-// (pmdoc.BlockPointers): what a reader of the version finds under an id is the block listed
-// under it here. A block whose markdown names no id repeats nothing and is always listed.
-func Read(markdown string) []Block {
-	var blocks []Block
-	held := make(map[string]struct{})
-	pmdoc.Walk(pmdoc.ReadForDisplay(markdown, pmdoc.DisplayVersion), func(node *pmdoc.Node) bool {
-		if !pmdoc.IsTypedBlock(node.Type) {
-			return true
-		}
-		id := node.ID()
-		if id != "" {
-			if _, repeated := held[id]; repeated {
-				return true
-			}
-			held[id] = struct{}{}
-		}
-		blocks = append(blocks, Block{ID: id, Type: node.Type, Refs: refsOf(node)})
-		return true
-	})
-	return blocks
-}
-
-// RequirementIDs is the ids of the requirement blocks markdown, one version's text of a Dispatch
-// document, marks, in document order (Read). A requirement block whose markdown names no id is no
-// block a reference can name, so it is left out.
-func RequirementIDs(markdown string) []string {
+// RequirementIDs lists the ids of the requirement blocks the server read, in document order.
+// An unnamed requirement cannot be referenced and is left out.
+func RequirementIDs(blocks []Block) []string {
 	var ids []string
-	for _, block := range Read(markdown) {
+	for _, block := range blocks {
 		if block.Type == "requirement" && block.ID != "" {
 			ids = append(ids, block.ID)
 		}
 	}
 	return ids
-}
-
-// refsOf is every reference node's own `block[]` attributes hold, read by pmdoc.BlockPointers
-// over node alone: its attributes without its content, so a typed block nested inside it is read
-// as a block of its own and lends it none of its references.
-func refsOf(node *pmdoc.Node) []Ref {
-	pointers := pmdoc.BlockPointers(&pmdoc.Node{Type: node.Type, Attrs: node.Attrs})
-	if len(pointers) == 0 {
-		return nil
-	}
-	refs := make([]Ref, len(pointers))
-	for index, pointer := range pointers {
-		target := pointer.Target
-		primary := target.IssueKey != "" && target.ID == "spec"
-		slug := target.ID
-		if primary {
-			slug = ""
-		}
-		refs[index] = Ref{
-			Attribute: pointer.Attribute, Text: pointer.Ref, Issue: target.IssueKey, Project: target.Project,
-			Primary: primary, Slug: slug, Block: target.Block, Pin: target.Pin,
-		}
-	}
-	return refs
 }

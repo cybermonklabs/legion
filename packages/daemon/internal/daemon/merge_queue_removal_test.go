@@ -283,8 +283,8 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 		rig.await(t, "the message to wait for the woken merger's session", func() bool {
 			return rig.listener.refused(issue.topic) >= 1
 		})
-		applyFact(t, rig.pool, "api", "backward:"+issue.key, intake.BackwardMove{Issue: issue.key, Requester: claim.RoleMerger,
-			To: phase.Implementing, Reason: "the head needs work the merge queue showed"}, rig.engine)
+		applyFact(t, rig.pool, "api", "backward:"+issue.key, checkedMove(t, rig.pool, intake.BackwardMove{Issue: issue.key, Requester: claim.RoleMerger,
+			To: phase.Implementing, Reason: "the head needs work the merge queue showed"}), rig.engine)
 		rig.await(t, "the message's row to finish once the issue left merging", func() bool {
 			return outboxRowsOfKind(t, rig.pool, issue.key, record.OutboxKindMergeQueueRemoval) == 0
 		})

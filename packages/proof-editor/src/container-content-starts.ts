@@ -1,9 +1,11 @@
 import { blockQuote, list } from "micromark-core-commonmark";
 import type {
+  Chunk,
   Code,
   Construct,
   Effects,
   Extension,
+  Point,
   State,
   TokenizeContext,
 } from "micromark-util-types";
@@ -14,12 +16,18 @@ declare module "micromark-util-types" {
     /** Where each line of this container starts its content past the container's own prefix,
      *  by the line's number (recordContentStarts). */
     _contentStarts?: (number | undefined)[] | undefined;
+    /** The column the run of spaces and tabs at each of those starts reaches, by the line's
+     *  number (runEndColumn). */
+    _contentColumns?: (number | undefined)[] | undefined;
   }
 
   interface ContainerState {
     /** Where each line of this container starts its content past the container's own prefix,
      *  by the line's number (recordContentStarts). */
     _contentStarts?: (number | undefined)[] | undefined;
+    /** The column the run of spaces and tabs at each of those starts reaches, by the line's
+     *  number (runEndColumn). */
+    _contentColumns?: (number | undefined)[] | undefined;
   }
 }
 
@@ -105,12 +113,70 @@ function record(context: TokenizeContext): void {
   const state = context.containerState;
   if (state === undefined) return;
   state._contentStarts ??= [];
+  state._contentColumns ??= [];
   const point = context.now();
   state._contentStarts[point.line] = point.offset;
+  state._contentColumns[point.line] = runEndColumn(context);
   const opened = openedOnLine(context);
   if (opened !== undefined && opened._contentStarts === undefined) {
     opened._contentStarts = state._contentStarts;
+    opened._contentColumns = state._contentColumns;
   }
+}
+
+/** How many chunks one step of runEndColumn's walk reads. */
+const chunkWindow = 16;
+
+/**
+ * The column the run of spaces and tabs at the point the parse stands at reaches, counted from 0
+ * at the start of the point's line, as the parse counts columns: micromark's preprocess splits
+ * the text into codes, a tab into a tab code and the virtual spaces that fill it to its next stop
+ * of four, and each code but a line ending is one column. So a tab the parse took only part of,
+ * whose rest of virtual spaces the point stands before, counts as the parse counts it, and a
+ * reader of the text takes a run's columns from here rather than counting tabs itself.
+ */
+export function runEndColumn(context: TokenizeContext): number {
+  const point = context.now();
+  // The point's own string chunk holds _bufferIndex characters before it.
+  let column = Math.max(point._bufferIndex, 0);
+  for (let end = point._index; end > 0; ) {
+    const from = Math.max(0, end - chunkWindow);
+    const before = context.sliceStream({ start: at(point, from), end: at(point, end) });
+    let index = before.length - 1;
+    for (; index >= 0 && !endsLine(before[index]); index -= 1) column += width(before[index]);
+    if (index >= 0) break;
+    end = from;
+  }
+  for (let start: Point = point; ; start = at(point, start._index + chunkWindow)) {
+    const after = context.sliceStream({ start, end: at(point, start._index + chunkWindow) });
+    if (after.length === 0) return column;
+    for (const chunk of after) {
+      if (typeof chunk === "string") {
+        const spaces = /^ */.exec(chunk)?.[0].length ?? 0;
+        column += spaces;
+        if (spaces < chunk.length) return column;
+      } else if (chunk === -2 || chunk === -1) {
+        column += 1;
+      } else {
+        return column;
+      }
+    }
+  }
+}
+
+/** A point at the start of the chunk at index, for a slice of the stream. */
+function at(point: Point, index: number): Point {
+  return { ...point, _bufferIndex: -1, _index: index };
+}
+
+/** Whether chunk is a line ending: a carriage return, a line feed or both. */
+function endsLine(chunk: Chunk): boolean {
+  return typeof chunk === "number" && chunk < -2;
+}
+
+/** The columns chunk takes on its line: a string's characters, one for any other code. */
+function width(chunk: Chunk): number {
+  return typeof chunk === "string" ? chunk.length : 1;
 }
 
 /**

@@ -300,8 +300,8 @@ func TestAMoveBackToTheRetroReturnsToPlaceZero(t *testing.T) {
 	stepRoot(t, pool, phase.Retro)
 	engine := stepEngine(nil)
 	move(t, pool, engine, "LEGION-208", TriggerRetroCompleted, record.TaskPlace{}, record.PhaseRow{})
-	applyFacts(t, pool, engine)("merger-moves-back", intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RoleMerger, To: phase.Retro,
-		Reason: "the retro missed a finding"})
+	applyFacts(t, pool, engine)("merger-moves-back", checkedMove(t, pool, intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RoleMerger, To: phase.Retro,
+		Reason: "the retro missed a finding"}))
 	if got := issueAt(t, pool, "LEGION-208"); got != phase.Retro {
 		t.Fatalf("LEGION-208 stands at %s after the merger's move back, want retro", got)
 	}

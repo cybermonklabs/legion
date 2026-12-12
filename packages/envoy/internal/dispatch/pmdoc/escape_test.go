@@ -103,14 +103,14 @@ func TestRenderKeepsTheBlocksAfterALineThatWouldOpenAFenceOrCloseATypedBlock(t *
 func TestRenderWritesALeadingRuleAsAsterisksOnlyWhereDashesAreMisread(t *testing.T) {
 	t.Parallel()
 	for name, test := range map[string]struct{ after, opener string }{
-		"alone":                     {"", "---"},
-		"a paragraph":               {"a\n", "---"},
-		"two paragraphs":            {"a\n\nb\n", "---"},
-		"a heading":                 {"# a\n", "---"},
-		"code":                      {"```\nc\n```\n", "---"},
-		"an image":                  {"![a](https://x.test/i.png)\n", "---"},
+		"alone":                     {"", "***"},
+		"a paragraph":               {"a\n", "***"},
+		"two paragraphs":            {"a\n\nb\n", "***"},
+		"a heading":                 {"# a\n", "***"},
+		"code":                      {"```\nc\n```\n", "***"},
+		"an image":                  {"![a](https://x.test/i.png)\n", "***"},
 		"a callout":                 {":::callout{#c1 kind=\"note\" title=\"T\"}\nx\n:::\n", "***"},
-		"a heading, then text":      {"## title: x\n\nBody.\n", "---"},
+		"a heading, then text":      {"## title: x\n\nBody.\n", "***"},
 		"a second rule":             {"x\n\n***\n\ny\n", "***"},
 		"a code line ---":           {"x\n\n```\n---\n```\n", "***"},
 		"a code line --- and space": {"x\n\n```\n--- \n```\n", "***"},
@@ -206,16 +206,14 @@ func TestRenderKeepsTildesAsTheyWereWritten(t *testing.T) {
 		doc  *Node
 		want string
 	}{
-		{paragraph(text("about ~200ms")), "about ~200ms\n"},
+		{paragraph(text("about ~200ms")), "about \\~200ms\n"},
 		{paragraph(text("done", struck), text(" tail")), "~~done~~ tail\n"},
-		{paragraph(text("a ~b~~ c")), "a &#126;b&#126;&#126; c\n"},
-		{paragraph(text("Plain ~a~~ text.")), "Plain &#126;a&#126;&#126; text.\n"},
-		{paragraph(text("Plain "), text("~", struck), text(" end.")), "Plain ~~&#126;~~ end.\n"},
-		{paragraph(text("approx ~5", struck)), "~~approx &#126;5~~\n"},
-		// The writer before sjawhar/legion#2360 wrote `\~~~x~~`, which the reader before it read
-		// back as this text and the engine reads as a struck `x` after a `~`; the bytes change so
-		// both read the text.
-		{paragraph(text("~~~x~~")), "&#126;&#126;&#126;x&#126;&#126;\n"},
+		{paragraph(text("a ~b~~ c")), "a \\~b\\~\\~ c\n"},
+		{paragraph(text("Plain ~a~~ text.")), "Plain \\~a\\~\\~ text.\n"},
+		{paragraph(text("Plain "), text("~", struck), text(" end.")), "Plain ~~\\~~~ end.\n"},
+		{paragraph(text("approx ~5", struck)), "~~approx \\~5~~\n"},
+		// Each tilde of the text is escaped, so no run of them reads as a strikethrough.
+		{paragraph(text("~~~x~~")), "\\~\\~\\~x\\~\\~\n"},
 	} {
 		if got := mustRender(t, test.doc); got != test.want {
 			t.Errorf("Render() = %q, want %q", got, test.want)
@@ -261,12 +259,12 @@ func TestRenderKeepsHeadingAndTaskTextThatReadsAsSyntax(t *testing.T) {
 		doc  *Node
 		want string
 	}{
-		{heading("C#"), "## C#\n"},
+		{heading("C#"), "## C\\#\n"},
 		{heading("a # b"), "## a # b\n"},
-		{&Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: []*Node{text("[ ] later")}}}}, "[ ] later\n"},
+		{&Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: []*Node{text("[ ] later")}}}}, "\\[ ] later\n"},
 	} {
 		if got := mustRender(t, test.doc); got != test.want {
-			t.Fatalf("Render() = %q, want the bytes the writer before sjawhar/legion#1429 writes, %q", got, test.want)
+			t.Fatalf("Render() = %q, want %q", got, test.want)
 		}
 	}
 }
@@ -341,7 +339,7 @@ func TestRenderKeepsABackslashBeforeACarriageReturn(t *testing.T) {
 	t.Parallel()
 	tree := &Node{Type: "doc", Children: []*Node{paragraph("a\\\rb")}}
 	markdown := mustRender(t, tree)
-	if want := "a\\\\&#13;b\n"; markdown != want {
+	if want := "a\\\\&#xD;b\n"; markdown != want {
 		t.Fatalf("Render() = %q, want %q", markdown, want)
 	}
 	back, err := Parse(markdown)
@@ -401,10 +399,10 @@ func TestRenderKeepsWhitespaceAtAMarksEdges(t *testing.T) {
 	}{
 		{paragraph(text("a "), text(" x ", link), text(" b")), "a [ x ](https://x.test) b\n"},
 		{paragraph(text("a "), text("x y", strong), text(" b")), "a **x y** b\n"},
-		{paragraph(text("*.", strike), text(" b")), "~~*.~~ b\n"},
+		{paragraph(text("*.", strike), text(" b")), "~~\\*.~~ b\n"},
 	} {
 		if got := mustRender(t, test.tree); got != test.want {
-			t.Fatalf("Render() = %q, want the bytes the writer before sjawhar/legion#1429 writes, %q", got, test.want)
+			t.Fatalf("Render() = %q, want %q", got, test.want)
 		}
 	}
 }
@@ -437,17 +435,16 @@ func TestRenderKeepsAsterisksAndUnderscoresThatWouldPair(t *testing.T) {
 			}
 		})
 	}
-	// A run that reads back as written keeps the bytes the writer before sjawhar/legion#1429
-	// writes, snake_case and a lone asterisk included.
+	// These ordinary words keep their text and line breaks when the writer escapes punctuation.
 	for _, test := range []struct {
 		tree *Node
 		want string
 	}{
-		{paragraph(text("user_id and 2 * 3")), "user_id and 2 * 3\n"},
-		{paragraph(text("a * b"), hardBreak, text("c * d")), "a * b\\\nc * d\n"},
+		{paragraph(text("user_id and 2 * 3")), "user\\_id and 2 \\* 3\n"},
+		{paragraph(text("a * b"), hardBreak, text("c * d")), "a \\* b\\\nc \\* d\n"},
 	} {
 		if got := mustRender(t, test.tree); got != test.want {
-			t.Fatalf("Render() = %q, want the bytes the writer before sjawhar/legion#1429 writes, %q", got, test.want)
+			t.Fatalf("Render() = %q, want %q", got, test.want)
 		}
 	}
 }
@@ -512,16 +509,16 @@ func TestRenderKeepsImageAltText(t *testing.T) {
 	}
 	for alt, want := range map[string]string{
 		"a]b":                       "![a\\]b](https://x.test/i.png) after\n",
-		"a*b":                       "![a*b](https://x.test/i.png) after\n",
+		"a*b":                       "![a\\*b](https://x.test/i.png) after\n",
 		"Screenshot 2024-01-01.png": "![Screenshot 2024-01-01.png](https://x.test/i.png) after\n",
 		"~b~~":                      "![\\~b\\~\\~](https://x.test/i.png) after\n",
-		"**a*_":                     "![**a*_](https://x.test/i.png) after\n",
-		"*a**_":                     "![*a**_](https://x.test/i.png) after\n",
-		"_**a*":                     "![_**a*](https://x.test/i.png) after\n",
-		"_*a**":                     "![_*a**](https://x.test/i.png) after\n",
+		"**a*_":                     "![\\*\\*a\\*\\_](https://x.test/i.png) after\n",
+		"*a**_":                     "![\\*a\\*\\*\\_](https://x.test/i.png) after\n",
+		"_**a*":                     "![\\_\\*\\*a\\*](https://x.test/i.png) after\n",
+		"_*a**":                     "![\\_\\*a\\*\\*](https://x.test/i.png) after\n",
 	} {
 		if got := mustRender(t, image(alt)); got != want {
-			t.Fatalf("Render(alt %q) = %q, want the bytes an earlier writer stored, %q", alt, got, want)
+			t.Fatalf("Render(alt %q) = %q, want %q", alt, got, want)
 		}
 	}
 }
@@ -627,7 +624,7 @@ func TestRenderLeavesABlockFinalBackslashAlone(t *testing.T) {
 		{
 			name: "paragraph",
 			doc:  &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: []*Node{{Type: "text", Text: `C:\`}}}}},
-			want: "C:\\\n",
+			want: "C:\\\\\n",
 		},
 		{
 			name: "heading",
@@ -636,7 +633,7 @@ func TestRenderLeavesABlockFinalBackslashAlone(t *testing.T) {
 				Attrs:    Attrs{Core: HeadingAttrs{Level: Some(2.0)}},
 				Children: []*Node{{Type: "text", Text: `C:\`}},
 			}}},
-			want: "## C:\\\n",
+			want: "## C:\\\\\n",
 		},
 		{
 			name: "list item",
@@ -648,7 +645,7 @@ func TestRenderLeavesABlockFinalBackslashAlone(t *testing.T) {
 					Children: []*Node{{Type: "paragraph", Children: []*Node{{Type: "text", Text: `C:\`}}}},
 				}},
 			}}},
-			want: "- C:\\\n",
+			want: "* C:\\\\\n",
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -699,19 +696,18 @@ func TestRenderEscapesBracketsInLinkText(t *testing.T) {
 	}
 }
 
-// Brackets that pair on their own are written as they are: they read back as the link already,
-// and escaping them would change the markdown of every stored document carrying a citation-style
-// link, minting a version on its next anchor or edit.
+// Brackets in a link's text, paired or not, are written escaped, and read back as the link's text
+// under the same link.
 func TestRenderLeavesPairedBracketsInLinkTextAlone(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
 		text string
 		want string
 	}{
-		{text: `Issue [#42]`, want: "[Issue [#42]](https://x.test)\n"},
-		{text: `[1]`, want: "[[1]](https://x.test)\n"},
-		{text: `see [docs] here`, want: "[see [docs] here](https://x.test)\n"},
-		{text: `a[b[c]d]e`, want: "[a[b[c]d]e](https://x.test)\n"},
+		{text: `Issue [#42]`, want: "[Issue \\[#42\\]](https://x.test)\n"},
+		{text: `[1]`, want: "[\\[1\\]](https://x.test)\n"},
+		{text: `see [docs] here`, want: "[see \\[docs\\] here](https://x.test)\n"},
+		{text: `a[b[c]d]e`, want: "[a\\[b\\[c\\]d\\]e](https://x.test)\n"},
 	} {
 		t.Run(test.text, func(t *testing.T) {
 			link := []Mark{{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some("https://x.test")}}}}
@@ -737,16 +733,15 @@ func TestRenderLeavesPairedBracketsInLinkTextAlone(t *testing.T) {
 	}
 }
 
-// A bare URL is written as itself so the parser linkifies it again, and its brackets are part of
-// the address: escaping them would put the backslash in the href. A URL ending in `]`, which GFM
-// leaves out of a bare URL, is written as a link instead, which reads back whole.
+// A bare URL is written as an autolink, `<`, the address and `>`, inside which no reader takes a
+// backslash escape, so its brackets stay part of the address, a `]` at its end among them.
 func TestRenderKeepsBracketsInABareURL(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ url, want string }{
-		{"https://x.test/p?q=[1]&r", "https://x.test/p?q=[1]&r\n"},
-		{"https://x.test/[a]/b", "https://x.test/[a]/b\n"},
-		{"https://x.test/a]b", "https://x.test/a]b\n"},
-		{"https://x.test/p?q=[1]", "[https://x.test/p?q=[1]](https://x.test/p?q=[1])\n"},
+		{"https://x.test/p?q=[1]&r", "<https://x.test/p?q=[1]&r>\n"},
+		{"https://x.test/[a]/b", "<https://x.test/[a]/b>\n"},
+		{"https://x.test/a]b", "<https://x.test/a]b>\n"},
+		{"https://x.test/p?q=[1]", "<https://x.test/p?q=[1]>\n"},
 	} {
 		url := test.url
 		t.Run(url, func(t *testing.T) {
@@ -850,8 +845,8 @@ func TestRenderKeepsLeadingWhitespaceOnAParagraph(t *testing.T) {
 		text string
 		want string
 	}{
-		{text: "    indented code", want: "&#32;   indented code\n"},
-		{text: "\tindented tab", want: "&#9;indented tab\n"},
+		{text: "    indented code", want: "&#x20;   indented code\n"},
+		{text: "\tindented tab", want: "&#x9;indented tab\n"},
 	} {
 		t.Run(test.text, func(t *testing.T) {
 			doc := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: []*Node{{
@@ -910,9 +905,9 @@ func TestRenderEscapesASetextUnderlineAfterAHardBreak(t *testing.T) {
 	}{
 		{name: "a paragraph", blocks: []*Node{paragraph()}, want: "Title\\\n\\==\n"},
 		{name: "a quote", blocks: []*Node{quote(paragraph())}, want: "> Title\\\n> \\==\n"},
-		{name: "a list item", blocks: []*Node{item(paragraph())}, want: "- Title\\\n  \\==\n"},
-		{name: "a quote in a list item", blocks: []*Node{item(quote(paragraph()))}, want: "- > Title\\\n  > \\==\n"},
-		{name: "a list item in a quote", blocks: []*Node{quote(item(paragraph()))}, want: "> - Title\\\n>   \\==\n"},
+		{name: "a list item", blocks: []*Node{item(paragraph())}, want: "* Title\\\n  \\==\n"},
+		{name: "a quote in a list item", blocks: []*Node{item(quote(paragraph()))}, want: "* > Title\\\n  > \\==\n"},
+		{name: "a list item in a quote", blocks: []*Node{quote(item(paragraph()))}, want: "> * Title\\\n>   \\==\n"},
 		{name: "a footnote definition", blocks: []*Node{reference, definition(paragraph())}, want: "x[^n]\n\n[^n]: Title\\\n    \\==\n"},
 		{name: "a quote in a footnote definition", blocks: []*Node{reference, definition(quote(paragraph()))}, want: "x[^n]\n\n[^n]: > Title\\\n    > \\==\n"},
 	} {
@@ -958,15 +953,58 @@ func blockKindsOf(doc *Node) string {
 	return strings.Join(kinds, ",")
 }
 
-// Stored markdown that an earlier writer already rendered byte for byte must come back byte for
-// byte: a changed rendering mints a new version of the document on its next anchor or edit, and
-// on an approved spec a stale approval. Each row is a rendering an earlier writer stored of text
-// that reads back correctly - the first rows the writer before sjawhar/legion#1383's, later rows
-// later writers', some named on their own rows - in a context an escape rule could misjudge - a
-// label split by formatting or a code span, a label beside a different link, a heading, a table
-// cell, the inside of a mark, a paragraph's later line, a typed block.
+// Stored Markdown still reads as the same tree when the one writer changes its spelling. Every
+// input below is an earlier stored rendering, in a context an escape rule could misjudge: a label
+// split by formatting or a code span, a label beside another link, a heading, a table cell, a
+// mark, a paragraph's later line or a typed block. Only the expected bytes change.
 func TestRenderKeepsStoredMarkdownThatReadsBack(t *testing.T) {
 	t.Parallel()
+	written := map[string]string{
+		"See [`pmdoc.Parse` [source]](https://x.test) for details.\n": "See [`pmdoc.Parse` \\[source\\]](https://x.test) for details.\n",
+		"See [**RFC** [7231]](https://x.test) for details.\n": "See [**RFC** \\[7231\\]](https://x.test) for details.\n",
+		"As shown [[1]](https://a.test)[[2]](https://b.test).\n": "As shown [\\[1\\]](https://a.test)[\\[2\\]](https://b.test).\n",
+		"See [Issue [#42]](https://x.test) for details.\n": "See [Issue \\[#42\\]](https://x.test) for details.\n",
+		"*___*\n": "*\\_\\_\\_*\n",
+		"## ~~~ tildes\n": "## \\~\\~\\~ tildes\n",
+		"Plain &#126;a&#126;&#126; text.\n": "Plain \\~a\\~\\~ text.\n",
+		"~~approx &#126;5~~\n": "~~approx \\~5~~\n",
+		"*[~~**é~~*\n": "*\\[~~\\*\\*é~~*\n",
+		"x ~~\\_\\_\\*\\*é\\_b~~**\\ y [~~\\_\\_\\*\\*é\\_b~~**]\\(u) z\n": "x ~~\\_\\_\\*\\*é\\_b~~**\\ y \\[~~\\_\\_\\*\\*é\\_b~~**]\\(u) z\n",
+		"| a | b |\n| :--- | :--- |\n| ::1 | --- |\n": "| a   | b   |\n| :-- | :-- |\n| ::1 | --- |\n",
+		"<br is an element.\n": "\\<br is an element.\n",
+		"<span class is not closed.\n": "\\<span class is not closed.\n",
+		"a | b | c\\\n--- | ---\n": "a | b | c\\\n\\--- | ---\n",
+		":::\n": "\\:::\n",
+		":: a note\n": "\\:: a note\n",
+		"The path is C:\\\n": "The path is C:\\\\\n",
+		"---\\\nnext\n": "\\---\\\nnext\n",
+		"***\\\nnext\n": "\\*\\*\\*\\\nnext\n",
+		"___\\\nnext\n": "\\_\\_\\_\\\nnext\n",
+		"<div\\\nnext\n": "\\<div\\\nnext\n",
+		"- Step one\n\n  ---\n- --dry-run skips the push\n": "* Step one\n\n  ***\n* \\--dry-run skips the push\n",
+		"1. Step one\n\n   ---\n2. -1 means unlimited\n": "1. Step one\n\n   ***\n2. -1 means unlimited\n",
+		"> - a\n>\n>   ---\n> - -b\n": "> * a\n>\n>   ***\n> * -b\n",
+		"- a\\\n  <br>\n- <- x\n": "* a\\\n  <br>\n* <- x\n",
+		":::callout{#c1 kind=\"note\" title=\"T\"}\n> :::\n:::\n": ":::callout{#c1 kind=\"note\" title=\"T\"}\n> \\:::\n:::\n",
+		"::::callout{#c1 kind=\"note\" title=\"T\"}\n- a\\\n  :::\n\n```\n:::\n```\n::::\n": "::::callout{#c1 kind=\"note\" title=\"T\"}\n* a\\\n  \\:::\n\n```\n:::\n```\n::::\n",
+		"::::callout{#c1 kind=\"note\" title=\"T\"}\n1. a\\\n   :::\n\n```\n:::\n```\n::::\n": "::::callout{#c1 kind=\"note\" title=\"T\"}\n1. a\\\n   \\:::\n\n```\n:::\n```\n::::\n",
+		":::callout{#c1 kind=\"note\" title=\"T\"}\n- :::\n:::\n": ":::callout{#c1 kind=\"note\" title=\"T\"}\n* \\:::\n:::\n",
+		":::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich?\n\n- first\n- :::\n:::\n": ":::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich?\n\n* first\n* \\:::\n:::\n",
+		":::callout{#c1 kind=\"note\" title=\"T\"}\n1. :::\n:::\n": ":::callout{#c1 kind=\"note\" title=\"T\"}\n1. \\:::\n:::\n",
+		"- [ ] ::1 answers on port 80\n": "* [ ] \\::1 answers on port 80\n",
+		"- [x] ---\n": "* [x] \\---\n",
+		"- [ ] ~~~ tildes\n": "* [ ] \\~\\~\\~ tildes\n",
+		"- > :::callout{#e kind=\"note\" title=\"T\"}\n  > \n  > :::\n": "* > :::callout{#e kind=\"note\" title=\"T\"}\n  >\n  > :::\n",
+		":::callout{#t1 kind=\"note\" title=\"T\"}\n- ```\n  \n  ```\n:::\n": ":::callout{#t1 kind=\"note\" title=\"T\"}\n* ```\n  ```\n:::\n",
+		"x[^f1]\n\n[^f1]: > ```\n    > \n    > ```\n": "x[^f1]\n\n[^f1]: > ```\n    > ```\n",
+		"x[^f2]\n\n[^f2]: > - a\n    >\n    >   ```\n    >   \n    >   ```\n": "x[^f2]\n\n[^f2]: > * a\n    >\n    >   ```\n    >   ```\n",
+		"- :::callout{#t1 kind=\"note\" title=\"T\"}\n  > ```\n  > \n  > ```\n  :::\n": "* :::callout{#t1 kind=\"note\" title=\"T\"}\n  > ```\n  > ```\n  :::\n",
+		"- a\n\n  :::callout{#t1 kind=\"note\" title=\"T\"}\n  ```\n  \n  ```\n  :::\n": "* a\n\n  :::callout{#t1 kind=\"note\" title=\"T\"}\n  ```\n  ```\n  :::\n",
+		"1. a\n\n   :::callout{#t1 kind=\"note\" title=\"T\"}\n   ```\n   \n   ```\n   :::\n2. b\n": "1. a\n\n   :::callout{#t1 kind=\"note\" title=\"T\"}\n   ```\n   ```\n   :::\n2. b\n",
+		"> - a\n>   - b\n>\n>   - c\n> - z\n": "> * a\n>   * b\n>\n>   * c\n> * z\n",
+		"ref[^n] here.\n\n[^n]: :::callout{#c kind=\"note\" title=\"\"}\n    - a\n\n      > q\n\n    > q\n    :::\n\n    tail\n": "ref[^n] here.\n\n[^n]: :::callout{#c kind=\"note\" title}\n    * a\n\n      > q\n\n    > q\n    :::\n\n    tail\n",
+		"Write to [a@b.test](mailto:a@b.test).\n": "Write to <a@b.test>.\n",
+	}
 	for _, markdown := range []string{
 		"See [`pmdoc.Parse` [source]](https://x.test) for details.\n",
 		"See [**RFC** [7231]](https://x.test) for details.\n",
@@ -1057,8 +1095,12 @@ func TestRenderKeepsStoredMarkdownThatReadsBack(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Parse(%q) = %v", markdown, err)
 			}
-			if got := mustRender(t, tree); got != markdown {
-				t.Fatalf("Render(Parse(%q)) = %q, want the stored bytes", markdown, got)
+			want := markdown
+			if spelling, ok := written[markdown]; ok {
+				want = spelling
+			}
+			if got := mustRender(t, tree); got != want {
+				t.Fatalf("Render(Parse(%q)) = %q, want %q", markdown, got, want)
 			}
 		})
 	}

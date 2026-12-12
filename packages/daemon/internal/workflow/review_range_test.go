@@ -549,8 +549,8 @@ func TestTheReviewedCommitSurvivesEachWayBackIntoReviewing(t *testing.T) {
 	})
 	t.Run("the reviewer's own move back from a round that decided nothing", func(t *testing.T) {
 		pool, engine, apply := reviewRoundTwo(t)
-		if result := apply("move-back", intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RoleReviewer, To: phase.Implementing,
-			Reason: "the change needs the migration first"}); result.Refusal != nil {
+		if result := apply("move-back", checkedMove(t, pool, intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RoleReviewer, To: phase.Implementing,
+			Reason: "the change needs the migration first"})); result.Refusal != nil {
 			t.Fatalf("the reviewer's move back was refused: %+v", result.Refusal)
 		}
 		if got := issuePhase(t, pool); got != phase.Implementing {

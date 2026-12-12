@@ -1,6 +1,12 @@
-import { expect, test } from "bun:test";
+import { beforeAll, expect, test } from "bun:test";
 
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { isQuestionShapedAnswer } from "./question-shaped-answer";
+
+// The quotes are the one parser's reading, so the rows load the engine before their first.
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
 
 test("detects punctuation- and interrogative-led clarification requests", () => {
   for (const answer of [
