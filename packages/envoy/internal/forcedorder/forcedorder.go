@@ -296,7 +296,8 @@ func (s *Servers) ReleaseAndLand(t *testing.T, held Held) {
 
 // Restart stops every server and starts them again on their stores, waits for a cluster to be
 // ready, and answers a new connection of the test's own (testnats.Connect does not reconnect) on
-// which stream answers.
+// which stream answers. On a cluster it has the recovered Raft groups vote while it waits
+// (campaign).
 func (s *Servers) Restart(t *testing.T, stream string) *natsgo.Conn {
 	t.Helper()
 	for _, srv := range s.Servers {
@@ -306,6 +307,7 @@ func (s *Servers) Restart(t *testing.T, stream string) *natsgo.Conn {
 		srv.Start(t)
 	}
 	if s.Cluster != nil {
+		defer s.campaign()()
 		s.Cluster.AwaitReady(t)
 	}
 	conn := testnats.Connect(t, s.URL)
@@ -320,6 +322,34 @@ func (s *Servers) Restart(t *testing.T, stream string) *natsgo.Conn {
 			t.Fatalf("%s's consumers did not all answer within 60 s of the restart: %s", stream, why)
 		}
 		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// campaign has the cluster's Raft groups that know no leader vote now (testnats.Cluster.Campaign),
+// and again each second, until the func it answers is called. Each member recovers its groups at
+// its start, and a recovered group votes first when its 4 to 9 s election timeout runs out: with
+// the meta group's, each stream's and each consumer's group waiting for it, that wait was most of a
+// cluster's restart. A second is longer than a campaign's longest timeout (800 ms), so a group's
+// vote has begun before it is asked again, and a group a member recovers after one call is asked
+// at the next.
+func (s *Servers) campaign() (stop func()) {
+	done, stopped := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(stopped)
+		tick := time.NewTicker(time.Second)
+		defer tick.Stop()
+		for {
+			s.Cluster.Campaign()
+			select {
+			case <-done:
+				return
+			case <-tick.C:
+			}
+		}
+	}()
+	return func() {
+		close(done)
+		<-stopped
 	}
 }
 

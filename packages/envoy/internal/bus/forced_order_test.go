@@ -247,7 +247,8 @@ func requireDelivered(t *testing.T, got, want []uint64, what string) {
 // held on every host, a delete and a create of the same name at the same start, the held writes
 // released after the new consumer's own, and a restart. The new consumer must lose the messages the
 // old one had acked (the measured M4): otherwise this topology does not reproduce the collision,
-// and no row's pass means anything.
+// and no row's pass means anything. Its read after the restart ends once the server holds nothing
+// more for the consumer to deliver (drained), or when forcedWindow passes.
 func (r *forcedRig) sameNameControl(t *testing.T) {
 	t.Helper()
 	const session = "ses_forced_control"
@@ -312,6 +313,9 @@ func (r *forcedRig) sameNameControl(t *testing.T) {
 			}
 			_ = msg.Ack()
 		}
+		if drained(js, name, deadline) {
+			break
+		}
 	}
 	slices.Sort(got)
 	got = slices.Compact(got)
@@ -319,6 +323,21 @@ func (r *forcedRig) sameNameControl(t *testing.T) {
 		t.Fatalf("control: the same-name re-creation delivered %v after the restart, its first message included: the held write did not reach it, so this topology does not reproduce the collision", got)
 	}
 	t.Logf("control: the same-name re-creation delivered %v after the restart, losing %d..%d as measured", got, seqs[0], seqs[forcedAcked])
+}
+
+// drained reports whether the server holds nothing more for consumer name of Stream to deliver: no
+// stored message past the last one it delivered (NumPending) and none it delivered and still awaits
+// an ack of (NumAckPending), whose ack wait running out is the one way it delivers a message again.
+// With nothing published after it, no later read of the consumer gets a message, so a read that has
+// acked every one it got has read all the consumer will deliver. The consumer's leader answers the
+// info; an info not answered by deadline reports nothing.
+func drained(js natsgo.JetStreamContext, name string, deadline time.Time) bool {
+	left := time.Until(deadline)
+	if left <= 0 {
+		return false
+	}
+	info, err := js.ConsumerInfo(Stream, name, natsgo.MaxWait(left))
+	return err == nil && info.NumPending == 0 && info.NumAckPending == 0
 }
 
 // heldSession is a session's consumer, made by the build under test, that has delivered every one of

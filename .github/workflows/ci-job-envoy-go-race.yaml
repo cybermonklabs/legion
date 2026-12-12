@@ -369,7 +369,7 @@ jobs:
   # why: .github/ci-notes/ci-job-envoy-go-race.md#the-forced-order-execution-and-time-budget
   envoy-go-race-forced-order:
     name: envoy-go-race (forced-order share)
-    if: github.event_name != 'pull_request' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-race']['forced-order'] != null
+    if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-race']['forced-order'] != null
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 45
     services:
