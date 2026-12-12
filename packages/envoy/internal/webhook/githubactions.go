@@ -18,10 +18,11 @@ const (
 )
 
 // appEvent is one event of appEvents: its name, why it is among them, and every action
-// octokit/webhooks' schema names for it at commit aa80c24a3f55354465b8b1438d33dd5602956d0d, the
-// commit dispatch://INFRA-8421 pins (testdata/octokit-webhooks-aa80c24a-actions.json). An event's
-// actions are the names of its files payload-schemas/api.github.com/<event>/<action>.schema.json,
-// and an event whose directory holds only event.schema.json has none.
+// octokit/webhooks' schema names for it at the pinned commit
+// aa80c24a3f55354465b8b1438d33dd5602956d0d (testdata/octokit-webhooks-aa80c24a-actions.json).
+// An event's actions are the names of its files
+// payload-schemas/api.github.com/<event>/<action>.schema.json, and an event whose directory holds
+// only event.schema.json has none.
 type appEvent struct {
 	name    string
 	source  eventSource
@@ -30,9 +31,9 @@ type appEvent struct {
 
 // appEvents is the action list: the union of the GitHub events the App's webhook delivers and the
 // events an approved spec subscribes the App to, each with its source and its actions. The
-// `action` label of envoy_webhook_deliveries_total takes its values from it (actionOf), and
-// dispatch://INFRA-8421's corpus takes its mix of events and actions from it, so the label and the
-// corpus read one source. TestTheActionListHoldsEveryActionTheSchemaNamesForEachAppEvent holds it
+// `action` label of envoy_webhook_deliveries_total takes its values from it (actionOf), and a
+// corpus of webhook deliveries that takes its mix of events and actions from it reads the same
+// source as the label. TestTheActionListHoldsEveryActionTheSchemaNamesForEachAppEvent holds it
 // to the schema's files and the App's live events.
 var appEvents = []appEvent{
 	{"check_run", sourceLiveEvents, []string{"completed", "created", "requested_action", "rerequested"}},
@@ -55,7 +56,7 @@ var appEvents = []appEvent{
 	{"installation_repositories", sourceEveryApp, []string{"added", "removed"}},
 	{"github_app_authorization", sourceEveryApp, []string{"revoked"}},
 	{"ping", sourceEveryApp, nil},
-	// R7 of dispatch://INFRA-8063/spec subscribes the App to workflow_job.
+	// An approved spec subscribes the App to workflow_job, outside the App's live events.
 	{"workflow_job", sourceApprovedSpec, []string{"completed", "in_progress", "queued", "waiting"}},
 }
 
