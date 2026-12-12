@@ -20,7 +20,9 @@ name: CI job test
 # tooling-checks builds and checks this repository's own tooling: the Claude Code plugin build and
 # its build-input list, the changelog fold, the guides' layout, and the lint and typecheck of the
 # script directories that are no workspace. Those are build, lint and typecheck checks, which run
-# on a pull request whatever their time. test runs the tests: the `*.test.sh` harness of each
+# on a pull request whatever their time. It also runs Oh My Pi's attempt-order targets
+# (packages/pi-envoy's bun_test_orders_pi_<index>) on a run that changes their inputs. test runs
+# the tests: the `*.test.sh` harness of each
 # script under .github/scripts (and of scripts/daemon-contract-order.sh, scripts/red-at-base.sh
 # and scripts/e2e/leak-guard-image-job.sh), the Bun suites of scripts/ and the live proofs'
 # libraries. .github/ci/pull-request-held-back.json does not hold the native test caller.
@@ -336,7 +338,10 @@ jobs:
     runs-on: ubuntu-24.04-arm
     # The steps the test job ran before the split, less its tests: the same Bun install, and the
     # builds, lints and typechecks that ran beside the harnesses. No run has measured them apart
-    # yet, so the limit stays the one they ran under there.
+    # yet, so the limit stays the one they ran under there. Oh My Pi's four order targets add about
+    # 660 CPU-s in parallel on a run that changes their inputs: 159.8 to 170.1 s each in CI run
+    # 48983710125 at 52a85448, when the job took 253 s.
+    # why: .github/ci-notes/ci.md#what-the-tooling-checks-job-runs
     timeout-minutes: 30
     env:
       JOB_TIMEOUT_MINUTES: 30 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
@@ -364,8 +369,10 @@ jobs:
       # changelog fragment of every listed package rendered (`release-push.sh fold-check`, in the
       # checkout: nothing renders a fragment between the merge and the release that first ships
       # it); the guides' semantic line breaks and their scripts' typecheck; and the lint and
-      # typecheck of each script directory that is no workspace. The Bun targets run on Bazel's
-      # own Bun and install.
+      # typecheck of each script directory that is no workspace; and packages/pi-envoy's
+      # attempt-order targets, each one shard of Oh My Pi's transition-cover eighth and seeded
+      # orders, bounded at 480 s by their own launcher. The Bun targets run on Bazel's own Bun and
+      # install.
       - name: Run the reached tooling checks with Bazel
         uses: ./.github/actions/bazel-test
         with:

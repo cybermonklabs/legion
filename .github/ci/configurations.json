@@ -1848,7 +1848,7 @@
       "architecture": "arm64",
       "execution": "bazel",
       "command": "test",
-      "flags": [],
+      "flags": ["--test_timeout=60,300,300,3600"],
       "executor": {
         "workflow": ".github/workflows/ci-job-pi-shared.yaml",
         "job": "pi-shared",
@@ -1863,6 +1863,16 @@
             "//packages/pi-shared:typecheck",
             "//packages/pi-shared:bun_test",
             "//packages/pi-shared:bun_test_jj_attribution",
+            "//packages/claude-envoy:bun_test_orders_claude_0",
+            "//packages/claude-envoy:bun_test_orders_claude_1",
+            "//packages/claude-envoy:bun_test_orders_claude_2",
+            "//packages/claude-envoy:bun_test_orders_claude_3",
+            "//packages/claude-envoy:bun_test_orders_claude_4",
+            "//packages/claude-envoy:bun_test_orders_claude_5",
+            "//packages/claude-envoy:bun_test_orders_codex_0",
+            "//packages/pi-shared:bun_test_models_claude",
+            "//packages/pi-shared:bun_test_models_codex",
+            "//packages/pi-shared:bun_test_models_pi",
             "//.github/ci/jobs:pi-shared_steps"
           ]
         }
@@ -2112,6 +2122,10 @@
             "//scripts/sessions:lint",
             "//scripts/sessions:typecheck",
             "//scripts/e2e/lib:typecheck",
+            "//packages/pi-envoy:bun_test_orders_pi_0",
+            "//packages/pi-envoy:bun_test_orders_pi_1",
+            "//packages/pi-envoy:bun_test_orders_pi_2",
+            "//packages/pi-envoy:bun_test_orders_pi_3",
             "//.github/ci/jobs:tooling-checks_steps"
           ]
         }

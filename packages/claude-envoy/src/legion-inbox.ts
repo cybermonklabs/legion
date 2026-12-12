@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto"
 import { createConnection, type Socket } from "node:net"
 import type { DeliveryCapability } from "@legion/contracts"
 import type { ChannelNotification, ChannelNotificationOutcome } from "./envoy-channel-server"
+import { inboxAttemptUUID, inboxUserUUID } from "./inbox-uuid"
 
 /**
  * The variable `legion claude-bridge` exports to Claude Code, and so to this server, naming its
@@ -13,6 +14,49 @@ export const INBOX_VARIABLE = "LEGION_CLAUDE_INBOX"
 
 /** A bridge reads stop and turns lines only when this variable names its own inbox socket. */
 export const INBOX_STOP_VARIABLE = "LEGION_CLAUDE_INBOX_STOP"
+
+/** A bridge guards a line that carries an attempt's own row id beside its message's tag
+ *  (`legacy_uuid`) only when this variable names its own inbox socket: it writes no such line
+ *  while a row or line of that tag, which an earlier release wrote, may be the same Send. */
+export const INBOX_ATTEMPT_ROWS_VARIABLE = "LEGION_CLAUDE_INBOX_ATTEMPT_ROWS"
+
+/**
+ * The row ids the bridge's line of a person's Send, and of a card of that Send's attempt, carry.
+ * On a bridge that guards them (`INBOX_ATTEMPT_ROWS_VARIABLE`), `attempt`: the attempt's own id
+ * (`inboxAttemptUUID`), with the message's tag beside it as `legacy_uuid`. On any other bridge,
+ * `message`: the message's tag alone (`inboxUserUUID`), as an earlier release wrote it, which that
+ * bridge matches against an earlier release's row or queued line of the message and so writes
+ * once. A row or answer under that tag can be any attempt's of the message.
+ */
+export type InboxRows = "attempt" | "message"
+
+/** The bridge's answer that whether Claude Code has the Send cannot be told, and that the answer
+ *  proves no write (`UserTurnState.legacyConflict`). A guarded bridge answers `legacy_unknown` for
+ *  a line of an attempt's own id, and `superseded` for a line under the message's tag that came
+ *  after one of an attempt's own id: it held the line back and wrote nothing, since an earlier
+ *  release's row or line of its message, written or still waiting, may be the same Send. A bridge
+ *  answers `transcript_unread` for a Send it wrote whose step ended without the Send's echo once
+ *  no read of Claude Code's transcript has decided the Send within 30 s of that step's end,
+ *  whether the reads failed or one never ended. It gives each later Send of that row id the same
+ *  answer, and refuses a card of that row id plainly, without writing either, until a read that
+ *  started after that step's end succeeds: it wrote the original line, and no such read confirmed
+ *  it. It also answers `transcript_unread` for a Send queued before its first read of the
+ *  transcript that succeeds, once no read has succeeded within 30 s of the Send's arrival: it
+ *  never wrote that Send, and never writes it or a later Send of that row id. A line naming no
+ *  Dispatch message, such as an agent's message or a card, gets a plain refusal at that bound
+ *  instead. The bridge keeps it, writing it once where the first read that succeeds finds no row
+ *  of it: one that started after its step's end, or, for a queued line, the read under way too. */
+export class InboxLegacyConflictError extends Error {
+  override readonly name = "InboxLegacyConflictError"
+
+  constructor(
+    id: string,
+    readonly code: string,
+    reason: string,
+  ) {
+    super(`the Legion inbox held delivery ${id} back (${code}): ${reason}`)
+  }
+}
 
 /**
  * The delivery modes a session whose deliveries go to the bridge's inbox advertises. The bridge
@@ -95,15 +139,29 @@ function connectInbox(
   return socket
 }
 
+/** A session's writer of lines into the bridge's inbox (`createInboxNotifier`). */
+export interface InboxNotifier {
+  /** The row ids it writes a line under (`InboxRows`), which its answers are read by. */
+  readonly rows: InboxRows
+  notification(notification: ChannelNotification): Promise<ChannelNotificationOutcome>
+}
+
 /**
  * Delivery answers come in input order on a persistent socket, which is reopened on next use
  * after a failure. An answer of `withdrawn` is final like `taken`, and carries the bridge's
  * reason; neither the relay ledger nor the inbox list should record that Claude Code saw the
- * message. Missing and refused answers still reject so the relay can send them again.
+ * message. A bridge's answer that whether Claude Code has the Send cannot be told
+ * (`legacy_unknown`, `superseded`, `transcript_unread`) rejects with `InboxLegacyConflictError`.
+ * Missing and refused answers still reject so the relay can send them again. `attemptRows` is
+ * the value of `INBOX_ATTEMPT_ROWS_VARIABLE`: the bridge takes an attempt's own row ids (`rows`,
+ * `InboxRows`) only where it names `socketPath` itself, since a value inherited from an older
+ * bridge's parent advertises nothing.
  */
-export function createInboxNotifier(socketPath: string): {
-  notification(notification: ChannelNotification): Promise<ChannelNotificationOutcome>
-} {
+export function createInboxNotifier(
+  socketPath: string,
+  attemptRows: string | undefined,
+): InboxNotifier {
+  const rows: InboxRows = attemptRows === socketPath ? "attempt" : "message"
   interface Connection {
     readonly socket: Socket
     readonly waiting: {
@@ -134,9 +192,18 @@ export function createInboxNotifier(socketPath: string): {
           })
         } else {
           const reason = typeof answer["error"] === "string" ? answer["error"] : `answered ${line}`
-          pending.settle.reject(
-            new Error(`the Legion inbox refused delivery ${pending.id}: ${reason}`),
-          )
+          if (
+            answer["ok"] === false &&
+            (answer["code"] === "legacy_unknown" ||
+              answer["code"] === "superseded" ||
+              answer["code"] === "transcript_unread")
+          ) {
+            pending.settle.reject(new InboxLegacyConflictError(pending.id, answer["code"], reason))
+          } else {
+            pending.settle.reject(
+              new Error(`the Legion inbox refused delivery ${pending.id}: ${reason}`),
+            )
+          }
         }
       },
       (error) => {
@@ -149,15 +216,26 @@ export function createInboxNotifier(socketPath: string): {
   }
 
   return {
+    rows,
     notification(notification) {
       const id = notification.eventId ?? randomUUID()
+      let row: ReturnType<typeof inboxLineRows>
+      try {
+        row = inboxLineRows(notification, id, rows)
+      } catch (error) {
+        return Promise.reject(error)
+      }
+      const { uuid, legacy } = row
       const settle = Promise.withResolvers<ChannelNotificationOutcome>()
       const connection = connected()
       connection.waiting.push({ id, settle })
-      // The text stays on every line. Older bridges ignore the optional blocks and message id.
+      // The text stays on every line. Older bridges ignore the optional blocks, message id and
+      // legacy tag.
       connection.socket.write(
         `${JSON.stringify({
           id,
+          uuid,
+          ...(legacy === undefined ? {} : { legacy_uuid: legacy }),
           content: notification.content,
           blocks: notification.blocks,
           message: notification.messageId,
@@ -166,6 +244,33 @@ export function createInboxNotifier(socketPath: string): {
       return settle.promise
     },
   }
+}
+
+/** The row id the bridge writes the line of a person's Send of `attempt`, or of a card of that
+ *  attempt, under on a bridge that takes `rows`: the attempt's own row id (`inboxAttemptUUID`) on
+ *  a guarded bridge, and its message's tag (`inboxUserUUID`) on any other. The inbox notifier
+ *  writes the line under it (`inboxLineRows`), and the router takes a row of that id alone as the
+ *  Send's write (`./user-turn-router`). */
+export function inboxLineUUID(
+  attempt: NonNullable<ChannelNotification["nativeAttempt"]>,
+  rows: InboxRows,
+): string {
+  return rows === "attempt" ? inboxAttemptUUID(attempt) : inboxUserUUID(attempt.messageId)
+}
+
+/** The row ids the bridge's line of `notification` carries on a bridge that takes `rows`, `id`
+ *  being the id the bridge answers the line by: `uuid`, the row the bridge writes the line under
+ *  (`inboxLineUUID` for a line of an attempt), and, beside an attempt's own row id, `legacy`, its
+ *  message's tag (`inboxUserUUID`). */
+export function inboxLineRows(
+  notification: Pick<ChannelNotification, "nativeAttempt">,
+  id: string,
+  rows: InboxRows,
+): { readonly uuid: string; readonly legacy?: string } {
+  const attempt = notification.nativeAttempt
+  if (attempt === undefined) return { uuid: inboxUserUUID(id) }
+  const uuid = inboxLineUUID(attempt, rows)
+  return rows === "attempt" ? { uuid, legacy: inboxUserUUID(attempt.messageId) } : { uuid }
 }
 
 /** Never share a stop's socket with an earlier delivery that is still waiting to be taken. */

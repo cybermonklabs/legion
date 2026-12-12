@@ -1549,6 +1549,153 @@ describe("executeDispatchTool", () => {
     expect(byRef.details).toMatchObject({ issue: "LEGION-3", message: "message-9" });
   });
 
+  const replyParent = "6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c";
+  /** One `dispatch message --in-reply-to` of the session `ses_reader` to `replyParent`, against a
+   *  Dispatch whose thread of that message holds the attempts `deliveries` and that answers the
+   *  reply with `answer`, with the requests the call sent. */
+  async function replyOnThread(deliveries: readonly Record<string, unknown>[], answer: unknown) {
+    const calls: { method: string; path: string; body?: unknown }[] = [];
+    const thread = routeAnswer("GET /api/v1/messages/{id}", {
+      message: {
+        id: replyParent,
+        issue_key: null,
+        deliveries: deliveries.map((delivery) =>
+          routeAnswer(
+            "POST /api/v1/messages/{id}/reply",
+            { message_id: replyParent, ...delivery },
+            200
+          )
+        ),
+      },
+      replies: [],
+    });
+    const result = await executeDispatchTool({
+      tool: "dispatch_message",
+      args: { body: "On it.", in_reply_to: replyParent },
+      cwd: "/workspace",
+      host: "omp",
+      sessionId: "ses_reader",
+      config,
+      env: {},
+      exec: repoExec("owner/repo"),
+      fetchImpl: (async (url, init) => {
+        const target = new URL(String(url));
+        const method = init?.method ?? "GET";
+        const body = init?.body === undefined ? undefined : JSON.parse(String(init.body));
+        calls.push({ method, path: `${target.pathname}${target.search}`, body });
+        if (method === "GET" && target.pathname === `/api/v1/messages/${replyParent}`) {
+          return response(thread);
+        }
+        if (method === "POST" && target.pathname === `/api/v1/messages/${replyParent}/reply`) {
+          return response(answer);
+        }
+        throw new Error(`Unexpected request: ${method} ${target.pathname}`);
+      }) as typeof fetch,
+    });
+    return { calls, result };
+  }
+
+  test.each([false, true])(
+    "a reply after withdrawal and retry names this session's latest attempt, withdrawn: %s",
+    async (withdrawRetry) => {
+      const withdrawnAt = "2026-12-01T00:00:01Z";
+      const deliveries = [
+        { attempt: 3, session_id: "ses_other", state: "sent" },
+        { attempt: 1, session_id: "ses_reader", state: "sent", withdrawn_at: withdrawnAt },
+        {
+          attempt: 2,
+          session_id: "ses_reader",
+          state: "sent",
+          ...(withdrawRetry ? { withdrawn_at: withdrawnAt } : {}),
+        },
+      ];
+      const { calls, result } = await replyOnThread(
+        deliveries,
+        withdrawRetry
+          ? routeAnswer(
+              "POST /api/v1/messages/{id}/reply",
+              { message_id: replyParent, ...deliveries[2] },
+              200
+            )
+          : { id: "reply-retry", issue_key: null, body: "On it.", in_reply_to: replyParent }
+      );
+      expect(calls).toMatchObject([
+        {
+          method: "GET",
+          path: `/api/v1/messages/${replyParent}?session=ses_reader`,
+          body: undefined,
+        },
+        {
+          method: "POST",
+          path: `/api/v1/messages/${replyParent}/reply?follow_up=true`,
+          body: { body: "On it.", attempt: 2, actor: { kind: "session", id: "ses_reader" } },
+        },
+      ]);
+      expect(result.details).toMatchObject({ in_reply_to: replyParent, posted: !withdrawRetry });
+      if (withdrawRetry) expect(result.details).toHaveProperty("withdrawn_at", withdrawnAt);
+    }
+  );
+
+  // The attempt a reply names is this session's turn: the attempt it accepted that no Stop
+  // withdrew, else its latest that no Stop withdrew, else its latest. A later attempt a Stop
+  // withdrew, and a retry's card to the same session, whose accept Dispatch refuses because
+  // attempt 1 holds the turn, are not the attempt the session answers.
+  const readerAttempt = { session_id: "ses_reader", state: "sent" };
+  const readerTurn = { accepted_at: "2026-12-01T00:00:00Z", accepted_as: "user_turn" };
+  const readerWithdrawn = { withdrawn_at: "2026-12-01T00:00:02Z" };
+  test.each([
+    {
+      name: "attempt 1 accepted and attempt 2 withdrawn names attempt 1",
+      deliveries: [
+        { attempt: 1, ...readerAttempt, ...readerTurn },
+        { attempt: 2, ...readerAttempt, ...readerWithdrawn },
+      ],
+      named: 1,
+    },
+    {
+      name: "attempt 1 accepted and attempt 2 a card names attempt 1",
+      deliveries: [
+        { attempt: 1, ...readerAttempt, ...readerTurn },
+        { attempt: 2, ...readerAttempt },
+      ],
+      named: 1,
+    },
+    {
+      name: "no accepted attempt names the latest no Stop withdrew",
+      deliveries: [
+        { attempt: 1, ...readerAttempt },
+        { attempt: 2, ...readerAttempt },
+        { attempt: 3, ...readerAttempt, ...readerWithdrawn },
+        { attempt: 4, session_id: "ses_other", state: "sent" },
+      ],
+      named: 2,
+    },
+  ])("a reply with $name", async ({ deliveries, named }) => {
+    const { calls, result } = await replyOnThread(deliveries, {
+      id: "reply-turn",
+      issue_key: null,
+      body: "On it.",
+      in_reply_to: replyParent,
+    });
+    expect(calls).toMatchObject([
+      {
+        method: "GET",
+        path: `/api/v1/messages/${replyParent}?session=ses_reader`,
+        body: undefined,
+      },
+      {
+        method: "POST",
+        path: `/api/v1/messages/${replyParent}/reply?follow_up=true`,
+        body: { body: "On it.", attempt: named, actor: { kind: "session", id: "ses_reader" } },
+      },
+    ]);
+    expect(result.details).toMatchObject({
+      message: "reply-turn",
+      in_reply_to: replyParent,
+      posted: true,
+    });
+  });
+
   /** One `dispatch send-to-agent` call under `env`, against a Dispatch whose first delivery
    *  attempt settles as `attempt`, with the requests the call sent. */
   async function sendToAgent(env: Record<string, string>, attempt: Record<string, unknown>) {
@@ -1757,33 +1904,191 @@ describe("executeDispatchTool", () => {
 
   // A Dispatch that keeps one reply per delivery attempt answers a second call with the stored
   // reply, at 200, and posts nothing. Reporting that as a send would tell a session it answered
-  // a human it never answered - most often over the host's own automatic BTW reply.
-  test("says nothing was posted when the delivery was already answered", async () => {
+  // a human it never answered - most often over the host's own automatic BTW reply. A stored
+  // reply that differs from the sent text only in a character a whole surrogate pair spells is
+  // another reply too: Dispatch stores only a surrogate standing alone as U+FFFD.
+  test.each([
+    { name: "other text", written: "On it.", stored: "The host already answered." },
+    { name: "another emoji", written: "On it 😀", stored: "On it 😁" },
+  ])(
+    "says nothing was posted when the delivery was already answered with $name",
+    async ({ written, stored }) => {
+      const parent = "6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c";
+      const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
+        if (new URL(String(url)).pathname !== `/api/v1/messages/${parent}/reply`) {
+          throw new Error("unexpected request");
+        }
+        return response({ id: "reply-0", issue_key: null, body: stored });
+      };
+
+      const result = await executeDispatchTool({
+        tool: "dispatch_message",
+        args: { body: written, in_reply_to: parent },
+        cwd: "/workspace",
+        host: "omp",
+        sessionId: "ses_reader",
+        config,
+        env: {},
+        exec: repoExec("owner/repo"),
+        fetchImpl: fetchImpl as typeof fetch,
+      });
+
+      expect(result.details).toMatchObject({ message: "reply-0", posted: false });
+      expect(result.text).toBe(
+        `Message ${parent} was already answered by message reply-0; Dispatch kept that reply and ` +
+          "posted nothing. Wait for their next message rather than answering this one again."
+      );
+    }
+  );
+
+  // Dispatch answers a reply with the body it stored, and that body is still the text the session
+  // sent: a Dispatch that stores line feeds alone writes each CR LF and lone carriage return as a
+  // line feed, an older one stores them as sent, and Go's JSON decoder stores an unpaired UTF-16
+  // surrogate, which JSON.stringify sends as an escape, as U+FFFD. Each way, a new reply reads as
+  // posted and a repeat as text Dispatch already has, never as a reply Dispatch held before this
+  // call.
+  test.each([
+    {
+      name: "CR LF and lone CR Dispatch stored as line feeds",
+      written: "First line.\r\nSecond line.\rThird line.",
+      stored: "First line.\nSecond line.\nThird line.",
+    },
+    {
+      name: "CR LF and lone CR Dispatch stored as sent",
+      written: "First line.\r\nSecond line.\rThird line.",
+      stored: "First line.\r\nSecond line.\rThird line.",
+    },
+    {
+      name: "lone high surrogate Dispatch stored as U+FFFD",
+      written: "a\uD800b",
+      stored: "a\uFFFDb",
+    },
+    {
+      name: "lone low surrogate Dispatch stored as U+FFFD",
+      written: "a\uDC00b",
+      stored: "a\uFFFDb",
+    },
+  ])("reports a reply whose $name as the text it sent", async ({ written, stored }) => {
     const parent = "6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c";
-    const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
-      if (new URL(String(url)).pathname !== `/api/v1/messages/${parent}/reply`) {
-        throw new Error("unexpected request");
-      }
-      return response({ id: "reply-0", issue_key: null, body: "The host already answered." });
+    const replyWith = async (answer: Record<string, unknown>) => {
+      const sent: unknown[] = [];
+      const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+        if (new URL(String(url)).pathname !== `/api/v1/messages/${parent}/reply`) {
+          throw new Error("unexpected request");
+        }
+        sent.push(JSON.parse(init?.body as string).body);
+        return response({
+          id: "reply-1",
+          issue_key: null,
+          body: stored,
+          in_reply_to: parent,
+          ...answer,
+        });
+      };
+      const result = await executeDispatchTool({
+        tool: "dispatch_message",
+        args: { body: written, in_reply_to: parent },
+        cwd: "/workspace",
+        host: "omp",
+        sessionId: "ses_reader",
+        config,
+        env: {},
+        exec: repoExec("owner/repo"),
+        fetchImpl: fetchImpl as typeof fetch,
+      });
+      return { sent, result };
     };
 
-    const result = await executeDispatchTool({
-      tool: "dispatch_message",
-      args: { body: "On it.", in_reply_to: parent },
-      cwd: "/workspace",
-      host: "omp",
-      sessionId: "ses_reader",
-      config,
-      env: {},
-      exec: repoExec("owner/repo"),
-      fetchImpl: fetchImpl as typeof fetch,
-    });
-
-    expect(result.details).toMatchObject({ message: "reply-0", posted: false });
-    expect(result.text).toBe(
-      `Message ${parent} was already answered by message reply-0; Dispatch kept that reply and ` +
-        "posted nothing. Wait for their next message rather than answering this one again."
+    const posted = await replyWith({});
+    const repeated = await replyWith({ duplicate: true });
+    expect(posted.sent).toEqual([written]);
+    expect(repeated.sent).toEqual([written]);
+    expect([posted.result.details, repeated.result.details]).toEqual([
+      {
+        message: "reply-1",
+        in_reply_to: parent,
+        posted: true,
+      },
+      {
+        message: "reply-1",
+        in_reply_to: parent,
+        posted: false,
+        duplicate: true,
+      },
+    ]);
+    expect(posted.result.text).toBe(
+      `Replied to message ${parent} with message reply-1. dispatch read --message ${parent} ` +
+        "reads the conversation back."
     );
+    expect(repeated.result.text).toBe(
+      "Dispatch already has this exact text in the conversation (message reply-1); nothing new " +
+        "was posted. Send different text if you have more to say."
+    );
+  });
+
+  // A Stop whose withdrawal of the attempt commits before the session's reply leaves Dispatch
+  // nothing to answer: the route stores no reply and answers 200 with the attempt as the Stop
+  // left it, which is no message. The result says nothing was posted, names no message of its
+  // own, and carries the withdrawal Dispatch recorded; it never reports a reply, nor a write that
+  // landed with its answer lost. The route declares that answer without withdrawn_at too; it
+  // posts nothing either, and names no withdrawal.
+  test("says nothing was posted when Dispatch answers with the delivery attempt a Stop withdrew", async () => {
+    const parent = "6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c";
+    const withdrawnAt = "2026-12-01T00:00:01Z";
+    const replyTo = async (attempt: Record<string, unknown>) => {
+      const calls: Array<{ path: string; body: unknown }> = [];
+      const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+        const target = new URL(String(url));
+        calls.push({
+          path: `${target.pathname}${target.search}`,
+          body: JSON.parse(init?.body as string),
+        });
+        if (target.pathname !== `/api/v1/messages/${parent}/reply`) {
+          throw new Error(`unexpected request: ${target.pathname}`);
+        }
+        return response(
+          routeAnswer(
+            "POST /api/v1/messages/{id}/reply",
+            { message_id: parent, attempt: 1, session_id: "ses_reader", state: "sent", ...attempt },
+            200
+          )
+        );
+      };
+      const result = await executeDispatchTool({
+        tool: "dispatch_message",
+        args: { body: "On it.", in_reply_to: parent },
+        cwd: "/workspace",
+        host: "omp",
+        sessionId: "ses_reader",
+        config,
+        env: {},
+        exec: repoExec("owner/repo"),
+        fetchImpl: fetchImpl as typeof fetch,
+      });
+      return { calls, result };
+    };
+
+    const withdrawn = await replyTo({ withdrawn_at: withdrawnAt });
+    expect(withdrawn.calls).toMatchObject([
+      {
+        path: `/api/v1/messages/${parent}/reply?follow_up=true`,
+        body: { body: "On it.", attempt: 1, actor: { kind: "session", id: "ses_reader" } },
+      },
+    ]);
+    expect(withdrawn.result.details).toEqual({
+      in_reply_to: parent,
+      posted: false,
+      withdrawn_at: withdrawnAt,
+    });
+    expect(withdrawn.result.text).toBe(
+      `A Stop withdrew message ${parent} before Dispatch took this reply, so Dispatch posted ` +
+        "nothing. Wait for their next message rather than answering this one."
+    );
+
+    const standing = await replyTo({});
+    expect(standing.calls).toHaveLength(1);
+    expect(standing.result.details).toEqual({ in_reply_to: parent, posted: false });
+    expect(standing.result.text).not.toContain("Replied");
   });
 
   test("rejects a message in_reply_to referencing a non-message dispatch reference", async () => {

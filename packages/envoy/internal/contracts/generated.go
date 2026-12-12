@@ -880,6 +880,12 @@ const (
 const SessionHeartbeat = 90000 * time.Millisecond
 const SessionLiveWindow = 300000 * time.Millisecond
 
+// SessionGoneHorizon is how long past its last registration a session's record stands for an
+// unresponsive session before the session is gone: session.GoneHorizon, the default of
+// ENVOY_SESSION_GONE_HORIZON. Generated from SESSION_GONE_HORIZON_MS in packages/contracts so the
+// listener's default and the horizon Dispatch falls back to are one number.
+const SessionGoneHorizon = 3600000 * time.Millisecond
+
 // SessionClaimStale is the claim-staleness duration the Legion daemon reads through
 // sessiontiming.ClaimStale for noticeReholdDelays to time its last re-hold of a notice. Listener
 // freshness uses the session registry's live/gone windows instead. Generated from
@@ -1123,6 +1129,7 @@ const (
 	AgentStreamTurnIDChars           = 200
 	AgentStreamStopReasonChars       = 200
 	AgentStreamWithdrawnMessages     = 100
+	AgentStreamWithdrawnAttemptMax   = 2147483647
 )
 
 func AgentStreamFramesSubject(sessionID string) string {

@@ -10,17 +10,21 @@ _SAME_TEST_SCRIPT = same_test_script(
 
 # What both lanes read, the same for both: the whole package (the test file a lane does not run
 # stays in its copy) and, outside it, what daemon-client.test.ts walks (the sources of the packages
-# that read the daemon's answers) and what skills-partition.test.ts reads (it stages the skills
-# with scripts/pi-plugin-prepack.sh and reads the daemon's prompts and release.yaml's skill lists).
+# that read the daemon's answers), what skills-partition.test.ts reads (it stages the skills
+# with scripts/pi-plugin-prepack.sh and reads the daemon's prompts and release.yaml's skill lists),
+# and the test files whose titles attempt-orders.test.ts finds for the attempt table's witnesses.
 _LANE_DATA = glob(["**"]) + [
     "//:reads_pi_shared",
     "//packages/claude-envoy:reads_pi_shared",
     "//packages/claude-envoy:reads_pi_shared_community",
+    "//packages/claude-envoy:witnesses_pi_shared",
     "//packages/contracts:daemon_api_fixtures",
     "//packages/daemon/internal/prompts:markdown",
     "//packages/daemon/internal/workflow:reads_pi_shared",
     "//packages/daemon/internal/workspace:reads_pi_shared",
     "//packages/envoy-client:test_support",
+    "//packages/envoy/internal/dispatch/api:witnesses_pi_shared",
+    "//packages/pi-envoy:witnesses_pi_shared",
     "//packages/pi-legion:reads_pi_shared",
     "//packages/pi-legion:reads_pi_shared_community",
     "//packages/test-fixtures:srcs",
@@ -43,9 +47,10 @@ bun_test(
 )
 
 # Job pi-shared (unit pi-shared/pi-shared): the test script's second command (`bun run test:jj`:
-# src/jj-attribution.test.ts alone, at --timeout 520000, which the package's `"//"` note sizes).
-# It runs the host's jj (on PATH), refusing on GitHub Actions without one. Its Bazel timeout is
-# above that guard, so a hung row ends at the guard the note sizes.
+# src/jj-attribution.test.ts alone, at --timeout 240000, which the package's `"//"` note sizes).
+# It runs the host's jj (on PATH), refusing on GitHub Actions without one. Its Bazel timeout, 300 s
+# for a "long" test under the pi-shared configuration's --test_timeout=60,300,300,3600, is above
+# that guard, so a hung row ends at the guard the note sizes.
 bun_test(
     name = "bun_test_jj_attribution",
     timeout = "long",
@@ -54,6 +59,39 @@ bun_test(
     data = _LANE_DATA,
     script = "test:jj",
 )
+
+# The three models targets, which the pi-shared population runs (.github/ci/configurations.json,
+# configuration pi-shared, job pi-shared of .github/workflows/ci-job-pi-shared.yaml) beside the
+# Claude Code and Codex order targets: each host's model rows and /order-cell witnesses, whole,
+# outside normal Bun discovery. Each target runs the one `test:models` script, and its
+# ATTEMPT_ORDERS_MODEL_HOST alone selects the host. The script sets a 480000 ms row guard for a run
+# outside Bazel, but the population's flags bound a "long" test to 300 s
+# (`--test_timeout=60,300,300,3600`), a bound that
+# starts before Bun does, so it ends a hung row first. :test_support leaves out the model rows and
+# their reference driver, so each target names the rows' file in srcs and
+# test/attempt-orders-reference.ts in data. The rows' other imports, test/attempt-orders.ts,
+# test/attempt-table.ts and the envoy-client, cipher-client, contracts and test-fixtures modules
+# they import, are in :test_support, and none reads a witness's test file. They reach contracts'
+# generated Dispatch API modules only through `import type` and `export type`, which Bun erases,
+# so the copy runs no gen-api.ts (GEN_API).
+[
+    bun_test(
+        name = "bun_test_models_%s" % host,
+        timeout = "long",
+        srcs = ["test/attempt-orders-models.ts"],
+        data = [
+            "test/attempt-orders-reference.ts",
+            ":test_support",
+        ],
+        env = {"ATTEMPT_ORDERS_MODEL_HOST": host},
+        script = "test:models",
+    )
+    for host in [
+        "claude",
+        "codex",
+        "pi",
+    ]
+]
 
 # Job pi-shared (unit pi-shared/pi-shared): the typecheck (`bun run typecheck`: contracts'
 # gen-api.ts, then tsc).
@@ -83,12 +121,20 @@ filegroup(
 )
 
 # The test helpers the exports map names (@legion/pi-shared/test/*), which the suites and
-# typechecks of the plugins import, beside what they import in turn.
+# typechecks of the plugins import, beside what they import in turn. The order model
+# (test/attempt-table.ts) is one of them and not in :srcs, so an edit to it reaches only the
+# plugins' test targets, never their runtime's. It leaves out the model rows and their reference
+# driver, which no plugin imports, so an edit to either reaches no plugin's target through this
+# filegroup.
 filegroup(
     name = "test_support",
     srcs = glob(
         ["test/**"],
-        exclude = ["**/*.test.ts"],
+        exclude = [
+            "**/*.test.ts",
+            "test/attempt-orders-models.ts",
+            "test/attempt-orders-reference.ts",
+        ],
     ) + [
         ":srcs",
         "//packages/envoy-client:test_support",

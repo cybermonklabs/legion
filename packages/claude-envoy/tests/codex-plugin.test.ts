@@ -8,6 +8,7 @@ import { lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "
 import { join, resolve } from "node:path"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { buildCodexPlugin, CODEX_EXPLICIT_SKILLS, codexSkill, parseMode } from "../scripts/build"
+import { admissionHookCommand } from "../src/codex/codex-admission"
 
 const packageRoot = resolve(import.meta.dir, "..")
 
@@ -141,6 +142,7 @@ describe("the built Codex plugin", () => {
       "SessionEnd",
       "SessionStart",
       "Stop",
+      "UserPromptSubmit",
     ])
     const stopHooks = (
       hooks.hooks["Stop"] as { hooks: { type: string; command: string; timeout: number }[] }[]
@@ -162,6 +164,13 @@ describe("the built Codex plugin", () => {
     expect(sessionHooks.length).toBeGreaterThan(0)
     for (const command of sessionHooks) expect(command).toEndWith("--host codex")
     expect(commands.some((command) => command.endsWith('codex-hook.js" session-end'))).toBe(true)
+    // The admission hook's command, as Codex expands it, is the one the server finds in Codex's
+    // hook list: another, and every Send is refused as having no admission hook.
+    const admission = (hooks.hooks.UserPromptSubmit as { hooks: { command: string }[] }[])
+      .flatMap((group) => group.hooks)
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: Codex's literal native hook variable.
+      .map((hook) => hook.command.replaceAll("${PLUGIN_ROOT}", out))
+    expect(admission).toContain(admissionHookCommand(out))
   })
 
   test("has the manifest shape Codex's validator accepts", () => {

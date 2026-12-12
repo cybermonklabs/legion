@@ -4,19 +4,40 @@
  * turned out to be.
  */
 import { expect, test } from "bun:test"
-import { mkdtemp, readdir, rm, utimes, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readdir, readFile, rename, rm, utimes, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
+import {
+  actOnAttempt,
+  STOP_ANSWER_WINDOW_MS,
+  stopAnswerOwed,
+} from "@legion/pi-shared/accept-user-turn"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import { inboxUserUUID } from "../src/inbox-uuid"
 import { STATE_FILE_MAX_AGE_MS } from "../src/session-state"
 import {
+  HANDLED_ATTEMPTS_MAX,
   pruneStaleSessionTurns,
   readUserTurnState,
+  restoredNativeCandidates,
+  UserTurnStateSchema,
   userTurnState,
   userTurnStateFile,
 } from "../src/user-turn-state"
 
 const commandState = temporaryDirectories("claude-envoy-command-state")
+
+/** The row id a guarded Legion bridge writes the Send of attempt 1 of each message these tests
+ *  name under, and a card of that attempt (`inboxAttemptUUID`): the message's tag
+ *  (`inboxUserUUID`) with its low 31 bits XORed with the attempt. Fixed here, apart from the code
+ *  that makes it, so the tests also run against a release that tagged rows by message alone, and
+ *  fail there by their assertions. */
+const FIRST_ATTEMPT_ROW = {
+  "written-message": "42096398-d73f-55df-bf44-becc7e1cc379",
+  "another-message": "39fcda3c-ab22-523b-b4eb-b33ea4b2e290",
+  withdrawn: "fd60c459-d03b-56a8-a00f-5c72ca868c82",
+  own: "5b397565-1c3c-5b92-9044-c096dc30a1c3",
+} as const
 
 test("the record is kept per session id, and a session id that is not a path segment is encoded", () => {
   expect(userTurnStateFile("/data", "ses_a")).toBe("/data/turns/ses_a.json")
@@ -104,7 +125,6 @@ test("a relay that closes before a slash command can start refuses it without ha
     () => {
       throw new Error("the command reached the closed relay")
     },
-    async (start) => start(),
   )
   const closing = state.settleCommand(key, async () => {
     expect((await readUserTurnState(file)).commands).toEqual([[key, "queued"]])
@@ -113,6 +133,10 @@ test("a relay that closes before a slash command can start refuses it without ha
   await expect(starting).rejects.toThrow("the relay closed")
   expect(await closing).toBe(true)
   expect((await readUserTurnState(file)).commands).toEqual([[key, "answered"]])
+  const restored = userTurnState(file, await readUserTurnState(file))
+  expect(restored.receiptAttempts()).toEqual([])
+  expect(restored.canRecover(key)).toBe(false)
+  expect(restored.receiptConfirmed(key)).toBe(true)
 })
 
 test("a record nothing has touched for a month is swept, and a current one is kept", async () => {
@@ -131,4 +155,1402 @@ test("a record nothing has touched for a month is swept, and a current one is ke
   } finally {
     await rm(directory, { recursive: true, force: true })
   }
+})
+
+test("a restarted started command retries its missing reply without running the command again", async () => {
+  const file = userTurnStateFile(commandState(), "interrupted-command")
+  const key = "message#1"
+  const running = userTurnState(file, await readUserTurnState(file))
+  await running.handle(key)
+  await running.queueCommand(key)
+  let handoffs = 0
+  await running.startCommand(
+    key,
+    () => true,
+    () => {
+      handoffs++
+    },
+  )
+  const resumed = userTurnState(file, await readUserTurnState(file))
+  expect(resumed.unansweredCommands()).toEqual([[key, "interrupted"]])
+  expect(await resumed.settleCommand(key, async () => false)).toBe(false)
+  // The on-disk enum stays readable by older plugins. Extra recovery metadata is optional.
+  expect((await readUserTurnState(file)).commands).toEqual([[key, "queued"]])
+  const again = userTurnState(file, await readUserTurnState(file))
+  expect(again.unansweredCommands()).toEqual([[key, "interrupted"]])
+  let replies = 0
+  expect(
+    await again.settleCommand(key, async () => {
+      replies++
+      return true
+    }),
+  ).toBe(true)
+  const answered = userTurnState(file, await readUserTurnState(file))
+  expect(answered.unansweredCommands()).toEqual([])
+  expect(replies).toBe(1)
+  expect(handoffs).toBe(1)
+})
+
+test("a known durable Codex queue item remains distinct from a native write after restart", async () => {
+  const file = userTurnStateFile(commandState(), "native-queue")
+  const state = userTurnState(file, await readUserTurnState(file))
+  await state.handle("message#1")
+  await state.queuedAtHost("message#1")
+  const resumed = userTurnState(file, await readUserTurnState(file))
+  expect(resumed.hostQueued("message#1")).toBe(true)
+  expect(resumed.messageOf("message")).toBeUndefined()
+  expect(resumed.canRecover("message#1")).toBe(true)
+  await resumed.retireReservation("message#1")
+  expect(userTurnState(file, await readUserTurnState(file)).canRecover("message#1")).toBe(false)
+})
+
+test("modern reservations outlive frame settlement until their positive receipt is confirmed", async () => {
+  const file = userTurnStateFile(commandState(), "pending-native-receipt")
+  const state = userTurnState(file, await readUserTurnState(file))
+  await state.handle("message#1")
+  await state.queuedAtHost("message#1")
+  await state.delivered("native-row", "message")
+  const resumed = userTurnState(file, await readUserTurnState(file))
+  expect(resumed.receiptAttempts()).toEqual(["message#1"])
+  await resumed.confirmReceipt("message#1")
+  const confirmed = userTurnState(file, await readUserTurnState(file))
+  expect(confirmed.receiptAttempts()).toEqual([])
+  expect(confirmed.canRecover("message#1")).toBe(false)
+  expect(confirmed.receiptConfirmed("message#1")).toBe(true)
+  expect(confirmed.messageOf("native-row")).toBe("message")
+})
+
+test("later Sends never drop a reservation whose positive receipt is still missing", async () => {
+  const file = userTurnStateFile(commandState(), "receipt-retention")
+  const state = userTurnState(file, await readUserTurnState(file))
+  await state.handle("unconfirmed#1")
+  for (let attempt = 1; attempt <= HANDLED_ATTEMPTS_MAX; attempt++) {
+    await state.handle(`later-${attempt}#1`)
+    await state.confirmReceipt(`later-${attempt}#1`)
+  }
+  const resumed = userTurnState(file, await readUserTurnState(file))
+  expect(resumed.receiptAttempts()).toEqual(["unconfirmed#1"])
+  // Each settled reservation leaves with its confirmation, so the file stays bounded.
+  expect((await readUserTurnState(file)).receipt_states?.length).toBeLessThanOrEqual(
+    HANDLED_ATTEMPTS_MAX,
+  )
+  // A reservation a legacy host downgrades leaves too, and never returns as unresolved work.
+  await resumed.retireReservation("unconfirmed#1")
+  expect(userTurnState(file, await readUserTurnState(file)).receiptAttempts()).toEqual([])
+})
+
+// A retired reservation, such as a legacy accept's, must stay retired when Dispatch's answer
+// later confirms its attempt: a recoverable attempt sends its next frame to the recovery route,
+// which a server without write receipts does not have. Only a refusal records a confirmation
+// for an attempt that holds no reservation, and that one keeps its attempt consumed after a
+// restart without becoming recovery work.
+test("confirming a retired reservation leaves it unrecoverable, while a refusal's confirmation keeps its attempt consumed", async () => {
+  const file = userTurnStateFile(commandState(), "confirmation-without-reservation")
+  const state = userTurnState(file, await readUserTurnState(file))
+  await state.handle("legacy#1")
+  await state.retireReservation("legacy#1")
+  await state.confirmReceipt("legacy#1")
+  await state.handleWithoutReservation("refused#1")
+  await state.confirmRefusal("refused#1")
+  const resumed = userTurnState(file, await readUserTurnState(file))
+  expect(resumed.canRecover("legacy#1")).toBe(false)
+  expect(resumed.receiptConfirmed("legacy#1")).toBe(false)
+  expect(resumed.handled("refused#1")).toBe(true)
+  expect(resumed.receiptConfirmed("refused#1")).toBe(true)
+  expect(resumed.receiptAttempts()).toEqual([])
+})
+
+test("native evidence survives handled and row history pruning until its receipt settles", async () => {
+  const file = userTurnStateFile(commandState(), "native-evidence-retention")
+  const key = "unconfirmed#1"
+  const later = Array.from({ length: HANDLED_ATTEMPTS_MAX }, (_, index) => `later-${index}#1`)
+  const state = userTurnState(file, {
+    handled: [key, ...later],
+    commands: [],
+    rows: [
+      { row: "native-row", message_id: "unconfirmed" },
+      ...later.map((message_id) => ({ row: `row-${message_id}`, message_id })),
+    ],
+    receipt_states: [
+      [key, "reserved"],
+      ...later.map((attempt): [string, "confirmed"] => [attempt, "confirmed"]),
+    ],
+  })
+  await expect(
+    state.settleNativeWrite(key, async () => {
+      expect(
+        (await readUserTurnState(file)).receipt_states?.find(([attempt]) => attempt === key),
+      ).toEqual([key, "written"])
+      throw new Error("receipt failed")
+    }),
+  ).rejects.toThrow("receipt failed")
+  await state.handle("newest#1")
+  await state.confirmReceipt("newest#1")
+  const resumed = userTurnState(file, await readUserTurnState(file))
+  expect(resumed.handled(key)).toBe(false)
+  expect(resumed.messageOf("native-row")).toBeUndefined()
+  expect(resumed.nativeWritten(key)).toBe(true)
+  expect(resumed.receiptAttempts()).toEqual([key])
+  let confirmations = 0
+  await resumed.settleNativeWrite(key, async () => {
+    confirmations++
+  })
+  await resumed.settleNativeWrite(key, async () => {
+    confirmations++
+  })
+  const saved = userTurnState(file, await readUserTurnState(file))
+  expect(saved.receiptAttempts()).toEqual([])
+  expect(confirmations).toBe(1)
+})
+
+test("native confirmation shares pending work, retries a failure and leaves legacy attempts alone", async () => {
+  const file = userTurnStateFile(commandState(), "native-confirmation")
+  const state = userTurnState(file, await readUserTurnState(file))
+  const key = "native#1"
+  await state.handle(key)
+  const posting = Promise.withResolvers<void>()
+  let confirmations = 0
+  const first = state.settleNativeWrite(key, async () => {
+    confirmations++
+    await posting.promise
+    throw new Error("receipt failed")
+  })
+  const again = state.settleNativeWrite(key, async () => {
+    throw new Error("a concurrent confirmation posted twice")
+  })
+  expect(again).toBe(first)
+  posting.resolve()
+  await expect(first).rejects.toThrow("receipt failed")
+  expect(state.receiptAttempts()).toEqual([key])
+  await state.settleNativeWrite(key, async () => {
+    confirmations++
+  })
+  expect(confirmations).toBe(2)
+  const restored = userTurnState(file, await readUserTurnState(file))
+  await restored.settleNativeWrite(key, async () => {
+    throw new Error("a successful confirmation posted after restart")
+  })
+  await restored.handle("legacy#1")
+  await restored.retireReservation("legacy#1")
+  await restored.settleNativeWrite("legacy#1", async () => {
+    throw new Error("legacy metadata gained a native receipt")
+  })
+  expect(restored.nativeWritten("legacy#1")).toBe(false)
+  expect(restored.receiptAttempts()).toEqual([])
+})
+
+test("a native observer records evidence before its owned receipt without confirming the reservation", async () => {
+  const file = userTurnStateFile(commandState(), "native-observer")
+  const state = userTurnState(file, await readUserTurnState(file))
+  const key = "observed#1"
+  await state.handle(key)
+  const recorded = state.recordNativeWrite(key)
+  expect(state.nativeWritten(key)).toBe(true)
+  expect(state.receiptConfirmed(key)).toBe(false)
+  await recorded
+  const restored = userTurnState(file, await readUserTurnState(file))
+  expect(restored.nativeWritten(key)).toBe(true)
+  expect(restored.receiptAttempts()).toEqual([key])
+  let posts = 0
+  await state.settleNativeWrite(
+    key,
+    async () => {
+      expect((await readUserTurnState(file)).receipt_states).toContainEqual([key, "written"])
+      posts++
+    },
+    recorded,
+  )
+  expect(posts).toBe(1)
+  expect((await readUserTurnState(file)).receipt_states).toContainEqual([key, "confirmed"])
+  await state.recordNativeWrite(key)
+  await state.recordNativeWrite("legacy#1")
+  expect(state.receiptConfirmed(key)).toBe(true)
+  expect(state.nativeWritten("legacy#1")).toBe(false)
+})
+
+test("an observer record that cannot persist posts no receipt and a later owned settlement retries it", async () => {
+  const directory = commandState()
+  const file = userTurnStateFile(directory, "native-observer-retry")
+  const blocker = join(directory, "turns")
+  const key = "observed#1"
+  const state = userTurnState(file, {
+    handled: [key],
+    commands: [],
+    rows: [],
+    receipt_states: [[key, "reserved"]],
+  })
+  await writeFile(blocker, "")
+  const recorded = state.recordNativeWrite(key)
+  expect(state.nativeWritten(key)).toBe(true)
+  await expect(recorded).rejects.toThrow()
+  let posts = 0
+  await expect(
+    state.settleNativeWrite(
+      key,
+      async () => {
+        posts++
+      },
+      recorded,
+    ),
+  ).rejects.toThrow()
+  expect(posts).toBe(0)
+  expect(state.receiptAttempts()).toEqual([key])
+  await rm(blocker)
+  await state.settleNativeWrite(key, async () => {
+    expect((await readUserTurnState(file)).receipt_states).toContainEqual([key, "written"])
+    posts++
+  })
+  expect(posts).toBe(1)
+  expect(userTurnState(file, await readUserTurnState(file)).receiptConfirmed(key)).toBe(true)
+})
+
+/** A session file holding one reserved attempt, `key`, as a frame of it left it. */
+const reservedAttempt = (key: string) => ({
+  handled: [key],
+  commands: [],
+  rows: [],
+  receipt_states: [[key, "reserved"]] as [string, "reserved"][],
+})
+
+/** A turn file holding two restored plain reservations, one of a message the bridge wrote and
+ *  one of a message it did not, beside a reserved command and a reserved withdrawal, which
+ *  native evidence never settles. */
+const restoredWithCommandAndWithdrawal = {
+  handled: ["written-message#1", "absent-message#1", "command#1", "withdrawn#1"],
+  commands: [["command#1", "queued"]] as [string, "queued"][],
+  rows: [],
+  receipt_states: [
+    ["written-message#1", "reserved"],
+    ["absent-message#1", "reserved"],
+    ["command#1", "reserved"],
+    ["withdrawn#1", "reserved"],
+  ] as [string, "reserved"][],
+  withdrawn: [["withdrawn#1", ""]] as [string, string][],
+}
+
+// The restore's read of the transcript failed, which proves neither way: only the restored plain
+// reservations wait, unknown. A read made again that fails changes nothing. The next that succeeds
+// is shared by the reads that overlap it, counts the written message's reservation written and the
+// other one unwritten, and leaves no read owed.
+test("a failed restore read leaves only restored plain reservations unknown until a later read succeeds, and overlapping reads share it", async () => {
+  const file = userTurnStateFile(commandState(), "unread-native")
+  let reads = 0
+  let failing = true
+  const rows = Promise.withResolvers<ReadonlySet<string>>()
+  const state = userTurnState(file, restoredWithCommandAndWithdrawal, undefined, {
+    read: async () => {
+      reads++
+      if (failing) throw new Error("the transcript could not be read")
+      return await rows.promise
+    },
+  })
+  let reading: Promise<void> | undefined
+  try {
+    expect(state.nativeUnknown("written-message#1")).toBe(true)
+    expect(state.nativeUnknown("absent-message#1")).toBe(true)
+    expect(state.nativeUnknown("command#1")).toBe(false)
+    expect(state.nativeUnknown("withdrawn#1")).toBe(false)
+    await expect(state.readNativeWrites()).rejects.toThrow("the transcript could not be read")
+    expect(state.nativeUnknown("written-message#1")).toBe(true)
+    expect(state.nativeWritten("written-message#1")).toBe(false)
+
+    failing = false
+    reading = state.readNativeWrites()
+    expect(state.readNativeWrites()).toBe(reading)
+    rows.resolve(new Set([FIRST_ATTEMPT_ROW["written-message"]]))
+    await reading
+    expect(reads).toBe(2)
+    expect(state.nativeUnknown("written-message#1")).toBe(false)
+    expect(state.nativeWritten("written-message#1")).toBe(true)
+    expect(state.nativeUnknown("absent-message#1")).toBe(false)
+    expect(state.nativeWritten("absent-message#1")).toBe(false)
+    expect(state.readNativeWrites()).toBeUndefined()
+    // The row's evidence stays in memory; the next file write keeps the saved reservation.
+    await state.handle("other#1")
+    expect((await readUserTurnState(file)).receipt_states).toContainEqual([
+      "written-message#1",
+      "reserved",
+    ])
+  } finally {
+    rows.resolve(new Set())
+    await reading
+  }
+})
+
+// A user row Claude Code appends under a restored reservation's own row id counts that
+// reservation written at once, also one whose write the failed restore read left unknown, and
+// leaves a withdrawn attempt and an unrelated row alone.
+test("a live user row under a restored reservation's own row id counts it written at once, and leaves a withdrawal alone", () => {
+  const state = userTurnState(
+    userTurnStateFile(commandState(), "live-native"),
+    restoredWithCommandAndWithdrawal,
+    undefined,
+    {
+      read: async () => {
+        throw new Error("the transcript could not be read")
+      },
+    },
+  )
+  state.nativeRow(FIRST_ATTEMPT_ROW["another-message"])
+  expect(state.nativeUnknown("written-message#1")).toBe(true)
+  state.nativeRow(FIRST_ATTEMPT_ROW["written-message"])
+  expect(state.nativeWritten("written-message#1")).toBe(true)
+  expect(state.nativeUnknown("written-message#1")).toBe(false)
+  expect(state.nativeUnknown("absent-message#1")).toBe(true)
+  state.nativeRow(FIRST_ATTEMPT_ROW.withdrawn)
+  expect(state.nativeWritten("withdrawn#1")).toBe(false)
+})
+
+// A row an earlier release wrote names the message alone, so it can be another attempt's, a
+// retry's card included: read at the restore or appended live, it counts no attempt written and
+// leaves each reserved attempt of the message unknown, which no later read settles. Only
+// Dispatch's word that the message holds this one attempt makes it this attempt's write, and the
+// attempt's own row settles it at once.
+test("a row under a message's tag alone counts no restored attempt written and leaves each unknown until Dispatch's thread or its own row settles it", async () => {
+  const restored = {
+    handled: ["held#1", "held#2", "live#1", "own#1"],
+    commands: [],
+    rows: [],
+    receipt_states: [
+      ["held#1", "reserved"],
+      ["held#2", "reserved"],
+      ["live#1", "reserved"],
+      ["own#1", "reserved"],
+    ] as [string, "reserved"][],
+  }
+  const file = userTurnStateFile(commandState(), "legacy-native")
+  const state = userTurnState(
+    file,
+    restored,
+    undefined,
+    new Set([inboxUserUUID("held"), inboxUserUUID("own")]),
+  )
+  for (const key of ["held#1", "held#2", "own#1"]) {
+    expect(state.nativeWritten(key)).toBe(false)
+    expect(state.legacyUnknown(key)).toBe(true)
+    expect(state.nativeUnknown(key)).toBe(true)
+  }
+  expect(state.readNativeWrites()).toBeUndefined()
+  expect(state.nativeUnknown("live#1")).toBe(false)
+  state.nativeRow(inboxUserUUID("live"))
+  expect(state.nativeWritten("live#1")).toBe(false)
+  expect(state.legacyUnknown("live#1")).toBe(true)
+  state.nativeRow(FIRST_ATTEMPT_ROW.own)
+  expect(state.nativeWritten("own#1")).toBe(true)
+  expect(state.nativeUnknown("own#1")).toBe(false)
+  state.acceptLegacyRow("held#1")
+  expect(state.nativeWritten("held#1")).toBe(true)
+  expect(state.nativeUnknown("held#1")).toBe(false)
+  expect(state.legacyUnknown("held#2")).toBe(true)
+  // The evidence stays in memory: the file still holds each reservation as it was.
+  await state.handle("other#1")
+  expect((await readUserTurnState(file)).receipt_states).toContainEqual(["held#1", "reserved"])
+})
+
+// An attempt above `ATTEMPT_MAX`, which a forged frame can name and Dispatch never stores, has no
+// row id of its own (`inboxAttemptUUID` refuses it). A file holding its reservation still
+// restores: the reservation is no native candidate, so it waits on no read of the transcript and
+// stays reserved for recovery, while a candidate beside it is settled by the read.
+test("a restored reservation of an attempt past what a row id holds restores as no native candidate and stays reserved for recovery", async () => {
+  const unnamed = "past-row-ids#2147483648"
+  const file = userTurnStateFile(commandState(), "attempt-past-row-ids")
+  await mkdir(dirname(file), { recursive: true })
+  await writeFile(
+    file,
+    `${JSON.stringify({
+      handled: [unnamed, "written-message#1"],
+      commands: [],
+      rows: [],
+      receipt_states: [
+        [unnamed, "reserved"],
+        ["written-message#1", "reserved"],
+      ],
+    })}\n`,
+  )
+  const restored = await readUserTurnState(file)
+  const state = userTurnState(file, restored, undefined, {
+    read: async () => new Set([FIRST_ATTEMPT_ROW["written-message"]]),
+  })
+  expect(restoredNativeCandidates(restored)).toEqual([
+    { key: "written-message#1", messageId: "written-message", attempt: 1 },
+  ])
+  expect(state.nativeUnknown(unnamed)).toBe(false)
+  expect(state.nativeUnknown("written-message#1")).toBe(true)
+  await state.readNativeWrites()
+  expect(state.nativeWritten("written-message#1")).toBe(true)
+  expect(state.nativeWritten(unnamed)).toBe(false)
+  expect(state.canRecover(unnamed)).toBe(true)
+  expect(state.receiptAttempts()).toContain(unnamed)
+})
+
+// A guarded bridge's hold of an attempt's line proves no write, written or still waiting: the
+// attempt is unknown, and Dispatch's word that the message holds that one attempt does not make it
+// written. A row of the message's tag that Claude Code then appends is message-scoped evidence,
+// which that word settles; so is a bridge's answer taken to a line under the tag alone.
+test("a guarded bridge's hold leaves an attempt unknown that no thread settles until a row of its message's tag appears, and a taken answer under the tag is message-scoped evidence", async () => {
+  const state = userTurnState(userTurnStateFile(commandState(), "legacy-conflict"), {
+    handled: [],
+    commands: [],
+    rows: [],
+  })
+  await state.handle("held#1")
+  await state.handle("answered#1")
+  expect(state.nativeUnknown("held#1")).toBe(false)
+  state.legacyConflict("held#1")
+  expect(state.nativeUnknown("held#1")).toBe(true)
+  expect(state.writeUnknown("held#1")).toBe(true)
+  expect(state.legacyUnknown("held#1")).toBe(false)
+  state.acceptLegacyRow("held#1")
+  expect(state.nativeWritten("held#1")).toBe(false)
+  expect(state.writeUnknown("held#1")).toBe(true)
+  state.nativeRow(inboxUserUUID("held"))
+  expect(state.legacyUnknown("held#1")).toBe(true)
+  state.acceptLegacyRow("held#1")
+  expect(state.nativeWritten("held#1")).toBe(true)
+  expect(state.nativeUnknown("held#1")).toBe(false)
+  state.legacyAnswer("answered#1")
+  expect(state.legacyUnknown("answered#1")).toBe(true)
+  expect(state.nativeWritten("answered#1")).toBe(false)
+  state.acceptLegacyRow("answered#1")
+  expect(state.nativeWritten("answered#1")).toBe(true)
+})
+
+/** The restore's read of Claude Code's transcript, which failed: a later read finds `rows`. */
+const unreadTranscript = (rows: readonly string[] = []) => ({
+  read: async (): Promise<ReadonlySet<string>> => new Set(rows),
+})
+
+// The Stop cannot tell which attempt owned the bridge's line. Save that uncertainty until the
+// attempt settles, so a restart cannot treat a transcript miss as permission to hand it over.
+test("a Stop saves its unknown mark until confirmation or retirement", async () => {
+  const file = userTurnStateFile(commandState(), "stop-left-unknown")
+  const keys = ["own#1", "another-message#1"]
+  const state = userTurnState(
+    file,
+    {
+      handled: keys,
+      commands: [],
+      rows: [],
+      receipt_states: keys.map((key): [string, "reserved"] => [key, "reserved"]),
+    },
+    undefined,
+    unreadTranscript(),
+  )
+  for (const key of keys) {
+    expect(state.transcriptUnread(key)).toBe(true)
+    await state.stopLeftUnknown(key)
+    expect(state.writeUnknown(key)).toBe(true)
+  }
+  expect((await readUserTurnState(file)).unknown_writes).toEqual(keys)
+  await state.confirmReceipt("own#1")
+  expect((await readUserTurnState(file)).unknown_writes).toEqual(["another-message#1"])
+  await actOnAttempt("another-message#1", () => state.retireReservation("another-message#1"))
+  expect((await readUserTurnState(file)).unknown_writes).toBeUndefined()
+})
+
+/** Reads a saved unknown mark through the schema, as a restart does. */
+async function restoreStopLeftUnknown(file: string, keys: readonly string[]) {
+  await mkdir(dirname(file), { recursive: true })
+  await writeFile(
+    file,
+    `${JSON.stringify({
+      handled: keys,
+      commands: [],
+      rows: [],
+      receipt_states: keys.map((key) => [key, "reserved"]),
+      unknown_writes: keys,
+    })}\n`,
+  )
+  return await readUserTurnState(file)
+}
+
+// Restore the mark before applying transcript rows. An attempt's own row still proves its write and
+// drops the mark, but a transcript miss cannot clear the Stop's uncertainty, on restore or on a
+// later read.
+for (const restoreRead of ["succeeds", "fails"] as const) {
+  test(`a saved Stop unknown mark survives a restore whose read ${restoreRead}`, async () => {
+    const file = userTurnStateFile(commandState(), "stop-left-unknown-restore")
+    const unseen = "absent-message#1"
+    const own = "own#1"
+    const restored = await restoreStopLeftUnknown(file, [unseen, own])
+    const rows = [FIRST_ATTEMPT_ROW.own]
+    const state = userTurnState(
+      file,
+      restored,
+      undefined,
+      restoreRead === "fails" ? unreadTranscript(rows) : new Set(rows),
+    )
+    if (restoreRead === "fails") {
+      for (const key of [unseen, own]) {
+        expect(state.transcriptUnread(key)).toBe(true)
+        expect(state.writeUnknown(key)).toBe(true)
+      }
+      await state.readNativeWrites()
+    }
+    expect(state.transcriptUnread(unseen)).toBe(false)
+    expect(state.writeUnknown(unseen)).toBe(true)
+    expect(state.nativeUnknown(unseen)).toBe(true)
+    expect(state.nativeWritten(unseen)).toBe(false)
+    expect(state.nativeWritten(own)).toBe(true)
+    expect(state.nativeUnknown(own)).toBe(false)
+    expect(state.leftUnknownByStop(unseen)).toBe(true)
+    expect(state.leftUnknownByStop(own)).toBe(false)
+    // The own row's evidence stays in memory, as every restored row's does, and the next restart's
+    // read finds the row again; the mark goes with it, so the file keeps the unseen one's alone.
+    await state.handle("other#1")
+    expect((await readUserTurnState(file)).unknown_writes).toEqual([unseen])
+  })
+}
+
+// A Stop left an attempt unknown and saved the mark. The attempt's own row, from a later read of
+// the transcript or appended live, counts it written and drops the mark, so the next save leaves
+// the mark out. A restart whose read then fails waits for a later read, as for any restored Send,
+// rather than holding the mark that would make recovery answer a Send Claude Code wrote with the
+// error that its write cannot be told.
+for (const found of ["a later read", "a live row"] as const) {
+  test(`a Stop's saved unknown mark goes with the attempt's own row from ${found}, so a restart whose read fails holds no mark`, async () => {
+    const live = found === "a live row"
+    const file = userTurnStateFile(
+      commandState(),
+      `stop-left-unknown-own-row-${live ? "live" : "read"}`,
+    )
+    const own = "own#1"
+    const state = userTurnState(
+      file,
+      await restoreStopLeftUnknown(file, [own]),
+      undefined,
+      unreadTranscript(live ? [] : [FIRST_ATTEMPT_ROW.own]),
+    )
+    expect(state.leftUnknownByStop(own)).toBe(true)
+    if (live) state.nativeRow(FIRST_ATTEMPT_ROW.own)
+    else await state.readNativeWrites()
+    expect(state.nativeWritten(own)).toBe(true)
+    expect(state.leftUnknownByStop(own)).toBe(false)
+    await state.handle("other#1")
+    const saved = await readUserTurnState(file)
+    expect(saved.receipt_states).toContainEqual([own, "reserved"])
+    expect(saved.unknown_writes).toBeUndefined()
+    const restarted = userTurnState(file, saved, undefined, unreadTranscript())
+    expect(restarted.transcriptUnread(own)).toBe(true)
+    expect(restarted.leftUnknownByStop(own)).toBe(false)
+    expect(restarted.writeUnknown(own)).toBe(false)
+  })
+}
+
+// A Stop's mark says only that the line the bridge withdrew may be another attempt's: it is no
+// evidence that Claude Code wrote this one. Dispatch's thread holding this one attempt makes a row
+// or answer under the message's tag its write, so with none seen the thread proves nothing, and the
+// attempt stays unknown for recovery's error. A row under the tag that Claude Code appends, or a
+// bridge's answer under it, is such evidence, which the thread then settles.
+test("a Stop's unknown mark alone is no write that Dispatch's thread proves, and a row or answer under the message's tag beside it is", async () => {
+  const file = userTurnStateFile(commandState(), "stop-left-unknown-thread")
+  const keys = ["own#1", "another-message#1"]
+  const state = userTurnState(
+    file,
+    {
+      handled: keys,
+      commands: [],
+      rows: [],
+      receipt_states: keys.map((key): [string, "reserved"] => [key, "reserved"]),
+    },
+    undefined,
+    unreadTranscript(),
+  )
+  for (const key of keys) {
+    await state.stopLeftUnknown(key)
+    expect(state.legacyUnknown(key)).toBe(true)
+    expect(state.acceptLegacyRow(key)).toBe(false)
+    expect(state.nativeWritten(key)).toBe(false)
+    expect(state.writeUnknown(key)).toBe(true)
+    expect(state.leftUnknownByStop(key)).toBe(true)
+  }
+  state.nativeRow(inboxUserUUID("own"))
+  state.legacyAnswer("another-message#1")
+  for (const key of keys) {
+    expect(state.acceptLegacyRow(key)).toBe(true)
+    expect(state.nativeWritten(key)).toBe(true)
+    expect(state.writeUnknown(key)).toBe(false)
+    expect(state.leftUnknownByStop(key)).toBe(false)
+  }
+  await state.handle("other#1")
+  expect((await readUserTurnState(file)).unknown_writes).toBeUndefined()
+})
+
+// Unknown marks cannot override a withdrawal or positive write evidence.
+test("a Stop leaves withdrawn and written attempts unmarked", async () => {
+  const file = userTurnStateFile(commandState(), "stop-left-unknown-settled")
+  const state = userTurnState(
+    file,
+    restoredWithCommandAndWithdrawal,
+    undefined,
+    new Set([FIRST_ATTEMPT_ROW["written-message"]]),
+  )
+  await state.handle("recorded#1")
+  await state.recordNativeWrite("recorded#1")
+  const before = await readFile(file, "utf8")
+  for (const key of ["withdrawn#1", "written-message#1", "recorded#1"]) {
+    await state.stopLeftUnknown(key)
+    expect(state.writeUnknown(key)).toBe(false)
+  }
+  expect(state.withdrawal("withdrawn#1")).toBe("")
+  expect(state.nativeWritten("written-message#1")).toBe(true)
+  expect(state.nativeWritten("recorded#1")).toBe(true)
+  expect(await readFile(file, "utf8")).toBe(before)
+  await state.handle("other#1")
+  expect((await readUserTurnState(file)).unknown_writes).toBeUndefined()
+})
+
+test("unresolved command replies survive the settled-history bound", async () => {
+  const file = userTurnStateFile(commandState(), "command-retention")
+  const pending = Array.from({ length: HANDLED_ATTEMPTS_MAX + 1 }, (_, i) => `pending-${i}#1`)
+  const state = userTurnState(file, {
+    handled: [],
+    commands: pending.map((key) => [key, "queued"]),
+    rows: [],
+  })
+  await state.queueCommand("newest#1")
+  await state.settleCommand("settled#1", async () => true)
+  const resumed = userTurnState(file, await readUserTurnState(file))
+  expect(resumed.unansweredCommands().map(([key]) => key)).toEqual([...pending, "newest#1"])
+  expect(resumed.command("settled#1")).toBeUndefined()
+})
+
+test("a failed receipt-state write remains recoverable and retries persistence", async () => {
+  const file = userTurnStateFile(commandState(), "failed-confirmation")
+  const key = "message#1"
+  const state = userTurnState(file, await readUserTurnState(file))
+  await state.handle(key)
+  await rm(file)
+  await mkdir(file)
+  await expect(state.confirmReceipt(key)).rejects.toThrow()
+  expect(state.receiptAttempts()).toEqual([key])
+  await rm(file, { recursive: true })
+  await state.confirmReceipt(key)
+  expect(userTurnState(file, await readUserTurnState(file)).receiptAttempts()).toEqual([])
+})
+
+/** Blocks state saves during the check, then restores the file, even when the check fails. */
+async function withBlockedStateFile(
+  file: string,
+  check: (backup: string) => Promise<void>,
+): Promise<void> {
+  const backup = `${file}.saved`
+  await rename(file, backup)
+  try {
+    await mkdir(file)
+    await check(backup)
+  } finally {
+    await rm(file, { recursive: true })
+    await rename(backup, file)
+  }
+}
+
+for (const lifecycle of ["reserved", "written", "confirmed"] as const) {
+  test(`failed reservation retirement restores the ${lifecycle} state until deletion persists`, async () => {
+    const file = userTurnStateFile(commandState(), `failed-retirement-${lifecycle}`)
+    const key = "message#1"
+    const state = userTurnState(file, await readUserTurnState(file))
+    await state.handle(key)
+    if (lifecycle === "written") await state.recordNativeWrite(key)
+    if (lifecycle === "confirmed") await state.confirmReceipt(key)
+    await withBlockedStateFile(file, async (backup) => {
+      await expect(actOnAttempt(key, () => state.retireReservation(key))).rejects.toThrow()
+      expect(state.canRecover(key)).toBe(lifecycle !== "confirmed")
+      expect(state.nativeWritten(key)).toBe(lifecycle === "written")
+      expect(state.receiptConfirmed(key)).toBe(lifecycle === "confirmed")
+      expect((await readUserTurnState(backup)).receipt_states).toEqual([[key, lifecycle]])
+    })
+    await actOnAttempt(key, () => state.retireReservation(key))
+    expect(state.canRecover(key)).toBe(false)
+    expect(state.nativeWritten(key)).toBe(false)
+    expect(state.receiptConfirmed(key)).toBe(false)
+    expect(userTurnState(file, await readUserTurnState(file)).receiptAttempts()).toEqual([])
+    expect((await readUserTurnState(file)).receipt_states).toBeUndefined()
+  })
+}
+
+// A started command whose confirmation cannot be written stays started, with its reservation
+// held, in memory and in the file: a later start does not run it again, a later write saves no
+// answered reply and no confirmed reservation, and a restart still owes the reply. The
+// confirmation made again once the file can be written is on disk as any other.
+test("a failed command confirmation keeps the started command and its reservation until the confirmation persists", async () => {
+  const file = userTurnStateFile(commandState(), "failed-command-confirmation")
+  const key = "command#1"
+  const state = userTurnState(file, await readUserTurnState(file))
+  await state.handle(key)
+  await state.queueCommand(key)
+  let handoffs = 0
+  const handoff = (): void => {
+    handoffs++
+  }
+  await state.startCommand(key, () => true, handoff)
+  await withBlockedStateFile(file, async (backup) => {
+    await expect(actOnAttempt(key, () => state.confirmCommand(key))).rejects.toThrow()
+    expect(state.command(key)).toBe("started")
+    expect(state.canRecover(key)).toBe(true)
+    expect(state.receiptConfirmed(key)).toBe(false)
+    const saved = await readUserTurnState(backup)
+    expect(saved.commands).toEqual([[key, "started"]])
+    expect(saved.receipt_states).toEqual([[key, "reserved"]])
+  })
+  await state.startCommand(key, () => true, handoff)
+  expect(handoffs).toBe(1)
+  await state.handle("later#1")
+  const restarted = userTurnState(file, await readUserTurnState(file))
+  expect(restarted.unansweredCommands()).toEqual([[key, "interrupted"]])
+  expect(restarted.receiptAttempts()).toEqual([key, "later#1"])
+  await actOnAttempt(key, () => state.confirmCommand(key))
+  const repaired = userTurnState(file, await readUserTurnState(file))
+  expect(repaired.command(key)).toBe("answered")
+  expect(repaired.unansweredCommands()).toEqual([])
+  expect(repaired.receiptConfirmed(key)).toBe(true)
+  expect(repaired.receiptAttempts()).toEqual(["later#1"])
+})
+
+// The earlier withdrawals are settled: Dispatch holds each attempt's outcome, so the bound drops
+// the oldest of them. A withdrawal still owed its refusal is never one the bound drops.
+test("a Stop's withdrawal outlives a restart, keeps the newest attempts, and a file without it holds none", async () => {
+  const file = userTurnStateFile(commandState(), "withdrawn")
+  const earlier = Array.from({ length: HANDLED_ATTEMPTS_MAX }, (_, index): [string, string] => [
+    `earlier-${index}#1`,
+    "",
+  ])
+  const state = userTurnState(file, {
+    handled: [],
+    commands: [],
+    rows: [],
+    receipt_states: earlier.map(([key]): [string, "confirmed"] => [key, "confirmed"]),
+    withdrawn: earlier,
+  })
+  await state.withdraw("stopped#1", "withdrawn by a stop of turn t1")
+  const saved = await readUserTurnState(file)
+  expect(saved.withdrawn).toHaveLength(HANDLED_ATTEMPTS_MAX)
+  const resumed = userTurnState(file, saved)
+  expect(resumed.withdrawal("stopped#1")).toBe("withdrawn by a stop of turn t1")
+  expect(resumed.withdrawal("earlier-1#1")).toBe("")
+  expect(resumed.withdrawal("earlier-0#1")).toBeUndefined()
+  // A file an earlier build wrote names no withdrawal, and reads as none.
+  await writeFile(file, `${JSON.stringify({ handled: ["stopped#1"], commands: [], rows: [] })}\n`)
+  expect(userTurnState(file, await readUserTurnState(file)).withdrawal("stopped#1")).toBeUndefined()
+})
+
+// A withdrawal stays while its attempt's reservation is held, however many withdrawals come after
+// it: a frame of that attempt can still come back, also after a restart, and must answer the
+// withdrawal again. Once the attempt is settled, its withdrawal is history the bound drops,
+// oldest first, as it drops the later withdrawals, whose attempts are settled from the start.
+test("a withdrawal whose reservation is still held outlives a thousand later withdrawals, also after a restart", async () => {
+  const file = userTurnStateFile(commandState(), "withdrawn-held")
+  const later = Array.from({ length: HANDLED_ATTEMPTS_MAX - 1 }, (_, index): [string, string] => [
+    `later-${index}#1`,
+    "",
+  ])
+  const state = userTurnState(file, {
+    handled: ["held#1"],
+    commands: [],
+    rows: [],
+    receipt_states: [
+      ["held#1", "reserved"],
+      ...later.map(([key]): [string, "confirmed"] => [key, "confirmed"]),
+    ],
+    withdrawn: [["held#1", ""], ...later],
+  })
+  // The thousandth later withdrawal takes the record past its bound.
+  await state.withdraw("newest#1", "withdrawn by a stop of turn t9")
+  const saved = await readUserTurnState(file)
+  expect(saved.withdrawn).toHaveLength(HANDLED_ATTEMPTS_MAX)
+  const resumed = userTurnState(file, saved)
+  expect(resumed.withdrawal("held#1")).toBe("")
+  expect(resumed.withdrawal("later-0#1")).toBeUndefined()
+  expect(resumed.withdrawal("later-1#1")).toBe("")
+  expect(resumed.withdrawal("newest#1")).toBe("withdrawn by a stop of turn t9")
+  // Settled, the held attempt's withdrawal is the oldest history, and the next withdrawal drops it.
+  await resumed.confirmReceipt("held#1")
+  await resumed.withdraw("after-settling#1", "")
+  const settled = userTurnState(file, await readUserTurnState(file))
+  expect(settled.withdrawal("held#1")).toBeUndefined()
+  expect(settled.withdrawal("after-settling#1")).toBe("")
+})
+
+// The withdrawals a Stop makes before the session's file is written share that one write. A
+// write that fails rejects each of them and takes each back, so the session reads none of them: no
+// Send is held back by a withdrawal a restart would not find. A withdrawal made again once the
+// file can be written is on disk as any other.
+test("the withdrawals made before a write share it, and a write that fails takes each of them back", async () => {
+  const directory = commandState()
+  const blocker = join(directory, "turns")
+  const file = userTurnStateFile(directory, "withdrawn-unwritten")
+  await writeFile(blocker, "")
+  const state = userTurnState(file, { handled: [], commands: [], rows: [] })
+  const first = state.withdraw("first#1", "")
+  const second = state.withdraw("second#1", "withdrawn by a stop of turn t1")
+  expect(second).toBe(first)
+  expect(state.withdrawal("first#1")).toBe("")
+  const results = await Promise.allSettled([first, second])
+  expect(results.map(({ status }) => status)).toEqual(["rejected", "rejected"])
+  expect(state.withdrawal("first#1")).toBeUndefined()
+  expect(state.withdrawal("second#1")).toBeUndefined()
+  await rm(blocker)
+  await state.withdraw("first#1", "")
+  expect((await readUserTurnState(file)).withdrawn).toEqual([["first#1", ""]])
+})
+
+// A withdrawal no answer of its Stop names, read back from the file, which holds the times beside
+// the pairs and none for it, is owed its answer at once. Made again, with a write that fails, it is
+// taken back whole: its reason and the time its answer is owed from. So it is still owed at once,
+// not a Stop's answer window later.
+test("a withdrawal read back from the file and made again with a write that fails is still owed its answer at once", async () => {
+  const directory = commandState()
+  const blocker = join(directory, "turns")
+  const file = userTurnStateFile(directory, "withdrawn-again")
+  const key = "again#1"
+  const state = userTurnState(
+    file,
+    { ...reservedAttempt(key), withdrawn: [[key, ""]], withdrawn_recorded_at: [] },
+    () => 1_000_000,
+  )
+  expect(stopAnswerOwed(state.stopAnswerDue(key), state.now())).toBe(true)
+  await writeFile(blocker, "")
+  await expect(state.withdraw(key, "")).rejects.toThrow()
+  expect(state.withdrawal(key)).toBe("")
+  expect(stopAnswerOwed(state.stopAnswerDue(key), state.now())).toBe(true)
+})
+
+// A withdrawal is saved with when it was recorded, beside its pair, so a session that restarts
+// inside the window of the Stop's answer that may name it still waits that window out: the answer
+// may yet reach Dispatch. A file an earlier release wrote gives no time: the restore that reads it
+// gives its withdrawal the restore's time, which owes nothing until it is saved.
+test("a withdrawal's time outlives a restart beside its pair, so a restarted session waits out its Stop answer's window, and a file an earlier release wrote is timed from its restore", async () => {
+  let clock = 1_000_000
+  const key = "timed#1"
+  const file = userTurnStateFile(commandState(), "withdrawn-timed")
+  const state = userTurnState(file, reservedAttempt(key), () => clock)
+  await state.withdraw(key, "")
+  const saved = await readUserTurnState(file)
+  expect(saved.withdrawn).toEqual([[key, ""]])
+  expect(saved.withdrawn_recorded_at).toEqual([[key, 1_000_000]])
+  clock += 1_000
+  const resumed = userTurnState(file, saved, () => clock)
+  expect(resumed.stopAnswerDue(key)).toEqual({ owed: "after-window", recordedAt: 1_000_000 })
+  expect(stopAnswerOwed(resumed.stopAnswerDue(key), resumed.now())).toBe(false)
+  clock = 1_000_000 + STOP_ANSWER_WINDOW_MS
+  expect(stopAnswerOwed(resumed.stopAnswerDue(key), resumed.now())).toBe(true)
+  // The same withdrawal as an earlier release saved it, its pair alone.
+  const earlier = userTurnState(file, { ...saved, withdrawn_recorded_at: undefined }, () => clock)
+  expect(earlier.stopAnswerDue(key)).toBeUndefined()
+  await earlier.saveRestoredTimes()
+  expect(earlier.stopAnswerDue(key)).toEqual({ owed: "after-window", recordedAt: clock })
+})
+
+for (const receipt of ["written", "confirmed"] as const) {
+  test(`a ${receipt} row's withdrawal owes its Stop answer apart from its native write across a restart and a failed confirmation`, async () => {
+    const key = "withdrawn-row#1"
+    const file = userTurnStateFile(commandState(), `withdrawn-after-${receipt}`)
+    const recordedAt = 1_000_000
+    let now = recordedAt
+    const state = userTurnState(
+      file,
+      { handled: [key], commands: [], rows: [], receipt_states: [[key, receipt]] },
+      () => now,
+    )
+    await state.withdraw(key, "")
+    now += 1_000
+    const resumed = userTurnState(file, await readUserTurnState(file), () => now)
+    expect(resumed.stopAnswerDue(key)).toEqual({ owed: "after-window", recordedAt })
+    expect(stopAnswerOwed(resumed.stopAnswerDue(key), now)).toBe(false)
+    now = recordedAt + STOP_ANSWER_WINDOW_MS
+    expect(stopAnswerOwed(resumed.stopAnswerDue(key), now)).toBe(true)
+    resumed.withdrawalUnnamed(key)
+    await resumed.idle()
+    expect(resumed.stopAnswerDue(key)).toEqual({ owed: "at-once" })
+    await withBlockedStateFile(file, async () => {
+      await expect(resumed.confirmRefusal(key)).rejects.toThrow()
+      expect(resumed.stopAnswerDue(key)).toEqual({ owed: "at-once" })
+      expect(resumed.nativeWritten(key)).toBe(receipt === "written")
+      expect(resumed.receiptConfirmed(key)).toBe(receipt === "confirmed")
+    })
+    const retry = userTurnState(file, await readUserTurnState(file), () => now)
+    expect(retry.stopAnswerDue(key)).toEqual({ owed: "at-once" })
+    await retry.confirmRefusal(key)
+    const saved = await readUserTurnState(file)
+    expect(saved.receipt_states).toEqual([[key, receipt]])
+    expect(saved.withdrawn_after_write).toBeUndefined()
+    const answered = userTurnState(file, saved, () => now)
+    expect(answered.stopAnswerDue(key)).toBeUndefined()
+    expect(answered.nativeWritten(key)).toBe(receipt === "written")
+    expect(answered.receiptConfirmed(key)).toBe(receipt === "confirmed")
+  })
+}
+
+test("a confirmed row's unanswered withdrawal outlives the withdrawal bound until its Stop answer is saved", async () => {
+  const key = "withdrawn-row#1"
+  const file = userTurnStateFile(commandState(), "withdrawn-after-write-bound")
+  const later = Array.from({ length: HANDLED_ATTEMPTS_MAX - 1 }, (_, index): [string, string] => [
+    `later-${index}#1`,
+    "",
+  ])
+  const state = userTurnState(file, {
+    handled: [key],
+    commands: [],
+    rows: [],
+    receipt_states: [
+      [key, "confirmed"],
+      ...later.map(([attempt]): [string, "confirmed"] => [attempt, "confirmed"]),
+    ],
+    withdrawn: [[key, ""], ...later],
+    withdrawn_recorded_at: [],
+    withdrawn_after_write: [key],
+  })
+  await state.withdraw("newest#1", "")
+  const resumed = userTurnState(file, await readUserTurnState(file))
+  expect(resumed.withdrawal(key)).toBe("")
+  expect(resumed.stopAnswerDue(key)).toEqual({ owed: "at-once" })
+  expect(resumed.withdrawal("later-0#1")).toBeUndefined()
+  await resumed.confirmRefusal(key)
+  await resumed.withdraw("after-answer#1", "")
+  expect(userTurnState(file, await readUserTurnState(file)).withdrawal(key)).toBeUndefined()
+})
+
+// A Stop's withdrawal of a reserved attempt is on disk. The withdrawal is made again, and the
+// attempt's native write is recorded before that save runs; then the save fails, and the write's
+// own save with it. The failure puts back only the withdrawal's earlier reason, so the duty the
+// write gave it stands, as the write's evidence stays in memory: the Stop's answer is still owed
+// apart from the receipt. Once the file can be written, the next save keeps that duty across a
+// restart.
+test("a replayed withdrawal whose save fails keeps the duty a native write recorded meanwhile gave it", async () => {
+  const key = "replayed#1"
+  const file = userTurnStateFile(commandState(), "withdrawn-replay-written")
+  const recordedAt = 1_000_000
+  let now = recordedAt
+  const state = userTurnState(file, reservedAttempt(key), () => now)
+  await state.withdraw(key, "")
+  expect(state.stopAnswerDue(key)).toEqual({ owed: "after-window", recordedAt })
+  now += 1_000
+  await withBlockedStateFile(file, async () => {
+    const replayed = state.withdraw(key, "")
+    const recorded = state.recordNativeWrite(key)
+    const results = await Promise.allSettled([replayed, recorded])
+    expect(results.map(({ status }) => status)).toEqual(["rejected", "rejected"])
+    expect(state.withdrawal(key)).toBe("")
+    expect(state.nativeWritten(key)).toBe(true)
+    expect(state.stopAnswerDue(key)).toEqual({ owed: "after-window", recordedAt })
+  })
+  await state.settleNativeWrite(key, async () => undefined)
+  const saved = await readUserTurnState(file)
+  expect(saved.withdrawn_after_write).toEqual([key])
+  expect(saved.receipt_states).toEqual([[key, "confirmed"]])
+  const resumed = userTurnState(file, saved, () => now)
+  expect(resumed.receiptConfirmed(key)).toBe(true)
+  expect(resumed.stopAnswerDue(key)).toEqual({ owed: "after-window", recordedAt })
+})
+
+// A Stop's withdrawal is on disk, timed and named. It is made again with another reason, and
+// before that save runs the Stop's answer leaves it unnamed. The save fails, and the unnamed
+// mark's save with it: the failure puts back only the earlier reason, and the unnamed mark
+// stands, so the answer is still owed at once. Once the file can be written, the next save keeps
+// both across a restart.
+test("a replayed withdrawal whose save fails puts back only its earlier reason and keeps an unnamed mark made meanwhile", async () => {
+  const key = "replayed-unnamed#1"
+  const file = userTurnStateFile(commandState(), "withdrawn-replay-unnamed")
+  const recordedAt = 1_000_000
+  const state = userTurnState(file, reservedAttempt(key), () => recordedAt)
+  await state.withdraw(key, "withdrawn by a stop of turn t1")
+  expect(state.stopAnswerDue(key)).toEqual({ owed: "after-window", recordedAt })
+  await withBlockedStateFile(file, async () => {
+    const replayed = state.withdraw(key, "withdrawn by a stop of turn t2")
+    state.withdrawalUnnamed(key)
+    await expect(replayed).rejects.toThrow()
+    await state.idle()
+    expect(state.withdrawal(key)).toBe("withdrawn by a stop of turn t1")
+    expect(state.stopAnswerDue(key)).toEqual({ owed: "at-once" })
+  })
+  await state.handle("later#1")
+  const resumed = userTurnState(file, await readUserTurnState(file), () => recordedAt)
+  expect(resumed.withdrawal(key)).toBe("withdrawn by a stop of turn t1")
+  expect(resumed.stopAnswerDue(key)).toEqual({ owed: "at-once" })
+})
+
+// A withdrawal whose receipt is confirmed is made again, and before that save runs a later outcome
+// takes the receipt out of the bounded history, and the settled withdrawal with it. Both saves
+// fail. The replay's failure puts back no withdrawal the history already retired, and the next
+// save leaves it out of the file.
+test("a replayed withdrawal whose save fails stays retired where settled history dropped it meanwhile", async () => {
+  const key = "replayed-settled#1"
+  const file = userTurnStateFile(commandState(), "withdrawn-replay-retired")
+  const later = Array.from({ length: HANDLED_ATTEMPTS_MAX - 1 }, (_, i) => `later-${i}#1`)
+  await mkdir(dirname(file), { recursive: true })
+  await writeFile(
+    file,
+    `${JSON.stringify({
+      handled: [key, ...later],
+      commands: [],
+      rows: [],
+      receipt_states: [[key, "confirmed"], ...later.map((attempt) => [attempt, "confirmed"])],
+      withdrawn: [[key, "withdrawn by a stop of turn t1"]],
+      withdrawn_recorded_at: [],
+    })}\n`,
+  )
+  const state = userTurnState(file, await readUserTurnState(file))
+  await withBlockedStateFile(file, async () => {
+    const replayed = state.withdraw(key, "withdrawn by a stop of turn t2")
+    const refused = state.confirmRefusal("newest#1")
+    const results = await Promise.allSettled([replayed, refused])
+    expect(results.map(({ status }) => status)).toEqual(["rejected", "rejected"])
+    expect(state.withdrawal(key)).toBeUndefined()
+    expect(state.withdrawnAttempts()).toEqual([])
+  })
+  await state.handle("after#1")
+  expect(userTurnState(file, await readUserTurnState(file)).withdrawal(key)).toBeUndefined()
+})
+
+// A Stop withdrew a reserved attempt long ago: the bounded handled history has since dropped the
+// attempt's mark, though its reservation stays. Retiring that reservation gives the attempt its
+// handled mark back, as only a handled attempt holds one: the withdrawal still guards its frames
+// and reads as settled, owed nothing, also after a restart. A retirement whose save fails keeps
+// the reservation and the withdrawal as they were, beside the true handled mark.
+test("retiring the reservation of a withdrawn attempt whose handled mark aged out keeps its withdrawal settled, also after a failed save and a restart", async () => {
+  const key = "aged#1"
+  const file = userTurnStateFile(commandState(), "withdrawn-retired-aged")
+  await mkdir(dirname(file), { recursive: true })
+  await writeFile(
+    file,
+    `${JSON.stringify({
+      handled: [],
+      commands: [],
+      rows: [],
+      receipt_states: [[key, "reserved"]],
+      withdrawn: [[key, ""]],
+      withdrawn_recorded_at: [],
+    })}\n`,
+  )
+  const state = userTurnState(file, await readUserTurnState(file))
+  expect(state.handled(key)).toBe(false)
+  expect(state.stopAnswerDue(key)).toEqual({ owed: "at-once" })
+  await withBlockedStateFile(file, async (backup) => {
+    await expect(actOnAttempt(key, () => state.retireReservation(key))).rejects.toThrow()
+    expect(state.canRecover(key)).toBe(true)
+    expect(state.withdrawal(key)).toBe("")
+    expect(state.handled(key)).toBe(true)
+    expect(state.stopAnswerDue(key)).toEqual({ owed: "at-once" })
+    expect((await readUserTurnState(backup)).receipt_states).toEqual([[key, "reserved"]])
+  })
+  await actOnAttempt(key, () => state.retireReservation(key))
+  const resumed = userTurnState(file, await readUserTurnState(file))
+  expect(resumed.canRecover(key)).toBe(false)
+  expect(resumed.receiptAttempts()).toEqual([])
+  expect(resumed.withdrawal(key)).toBe("")
+  expect(resumed.handled(key)).toBe(true)
+  expect(resumed.stopAnswerDue(key)).toBeUndefined()
+})
+
+// A recovery settles the native write of a reserved attempt a Stop withdrew, with no record of
+// the write before it (`settleNativeWrite` with no `recorded`). That write gives the withdrawal
+// its duty apart from the receipt, saved with the confirmed receipt: a restart still owes the
+// Stop's answer, a later confirmation of the receipt does not answer it, and the confirmed
+// refusal does, leaving the receipt as it is.
+test("a native write settled with no record before it gives a reserved attempt's withdrawal its duty, which only the confirmed refusal clears", async () => {
+  const key = "settled-direct#1"
+  const file = userTurnStateFile(commandState(), "withdrawn-settled-direct")
+  const recordedAt = 1_000_000
+  const state = userTurnState(file, reservedAttempt(key), () => recordedAt)
+  await state.withdraw(key, "")
+  let receipts = 0
+  await state.settleNativeWrite(key, async () => {
+    receipts++
+  })
+  expect(receipts).toBe(1)
+  expect(state.receiptConfirmed(key)).toBe(true)
+  const saved = await readUserTurnState(file)
+  expect(saved.withdrawn_after_write).toEqual([key])
+  expect(saved.receipt_states).toEqual([[key, "confirmed"]])
+  const resumed = userTurnState(file, saved, () => recordedAt)
+  expect(resumed.stopAnswerDue(key)).toEqual({ owed: "after-window", recordedAt })
+  await resumed.confirmReceipt(key)
+  expect(resumed.stopAnswerDue(key)).toEqual({ owed: "after-window", recordedAt })
+  await resumed.confirmRefusal(key)
+  const answered = await readUserTurnState(file)
+  expect(answered.withdrawn_after_write).toBeUndefined()
+  expect(answered.receipt_states).toEqual([[key, "confirmed"]])
+  expect(userTurnState(file, answered, () => recordedAt).stopAnswerDue(key)).toBeUndefined()
+})
+
+// A Stop withdrew the frame of an attempt before its prepare, so the session neither reserved nor
+// handled it, and the refusal it owes is not yet confirmed. However many settled withdrawals come
+// after it, the bound never drops it, also across a restart; once its refusal is confirmed it is
+// settled history the bound drops.
+test("a withdrawal owed its refusal before any prepare outlives a thousand settled withdrawals, also after a restart, until its refusal is confirmed", async () => {
+  const key = "unprepared#1"
+  const file = userTurnStateFile(commandState(), "withdrawn-unprepared")
+  const settled = Array.from({ length: HANDLED_ATTEMPTS_MAX + 1 }, (_, i) => `settled-${i}#1`)
+  const state = userTurnState(file, {
+    handled: [],
+    commands: [],
+    rows: [],
+    receipt_states: settled.map((attempt): [string, "confirmed"] => [attempt, "confirmed"]),
+    withdrawn: [[key, ""], ...settled.map((attempt): [string, string] => [attempt, ""])],
+    withdrawn_recorded_at: [],
+  })
+  expect(state.stopAnswerDue(key)).toEqual({ owed: "at-once" })
+  await state.withdraw("newest#1", "")
+  const saved = await readUserTurnState(file)
+  expect(saved.withdrawn).toHaveLength(HANDLED_ATTEMPTS_MAX)
+  const resumed = userTurnState(file, saved)
+  expect(resumed.withdrawal(key)).toBe("")
+  expect(resumed.stopAnswerDue(key)).toEqual({ owed: "at-once" })
+  expect(resumed.withdrawal("settled-2#1")).toBeUndefined()
+  expect(resumed.withdrawal("settled-3#1")).toBe("")
+  await resumed.withdraw("later#1", "")
+  expect(resumed.withdrawal(key)).toBe("")
+  await resumed.confirmRefusal(key)
+  expect(resumed.stopAnswerDue(key)).toBeUndefined()
+  await resumed.withdraw("after-refusal#1", "")
+  expect(userTurnState(file, await readUserTurnState(file)).withdrawal(key)).toBeUndefined()
+})
+
+// A withdrawal whose Stop duty is cleared, by its confirmed refusal or by the session handling the
+// attempt with no reservation, stays while the bounded history holds the receipt or handled mark
+// that shows it cleared. When the history drops that record, the withdrawal goes with it: left
+// alone, a withdrawal with neither would read as one of an attempt never prepared, owed its
+// refusal again.
+for (const [cleared, slug] of [
+  ["its refusal confirmed", "refusal"],
+  ["its attempt handled with no reservation", "handled"],
+] as const) {
+  test(`a withdrawal whose Stop duty was cleared, ${cleared}, stays cleared through a thousand later outcomes and a restart`, async () => {
+    const key = "cleared#1"
+    const file = userTurnStateFile(commandState(), `withdrawn-cleared-${slug}`)
+    /** Records one outcome of `attempt`, as the duty of `key` was cleared. */
+    const settle = (on: ReturnType<typeof userTurnState>, attempt: string): Promise<void> =>
+      slug === "refusal" ? on.confirmRefusal(attempt) : on.handleWithoutReservation(attempt)
+    const state = userTurnState(file, {
+      handled: [],
+      commands: [],
+      rows: [],
+      withdrawn: [[key, ""]],
+      withdrawn_recorded_at: [],
+    })
+    expect(state.stopAnswerDue(key)).toEqual({ owed: "at-once" })
+    await settle(state, key)
+    expect(state.stopAnswerDue(key)).toBeUndefined()
+    // The 999 later outcomes before the boundary, as the file holds them once saved: a confirmed
+    // receipt of each, or each handled with no reservation, after the record of the cleared duty.
+    const later = Array.from({ length: HANDLED_ATTEMPTS_MAX - 1 }, (_, i) => `later-${i}#1`)
+    const onDisk = await readUserTurnState(file)
+    const filled = userTurnState(
+      file,
+      slug === "refusal"
+        ? {
+            ...onDisk,
+            receipt_states: [
+              ...(onDisk.receipt_states ?? []),
+              ...later.map((attempt): [string, "confirmed"] => [attempt, "confirmed"]),
+            ],
+          }
+        : { ...onDisk, handled: [...onDisk.handled, ...later] },
+    )
+    expect(filled.withdrawal(key)).toBe("")
+    expect(filled.stopAnswerDue(key)).toBeUndefined()
+    // This outcome takes the record that shows the duty cleared out of the bounded history.
+    await settle(filled, `later-${HANDLED_ATTEMPTS_MAX - 1}#1`)
+    expect(filled.withdrawal(key)).toBeUndefined()
+    expect(filled.stopAnswerDue(key)).toBeUndefined()
+    const resumed = userTurnState(file, await readUserTurnState(file))
+    expect(resumed.withdrawal(key)).toBeUndefined()
+    expect(resumed.stopAnswerDue(key)).toBeUndefined()
+    await settle(resumed, `later-${HANDLED_ATTEMPTS_MAX}#1`)
+    expect(resumed.stopAnswerDue(key)).toBeUndefined()
+    expect(resumed.withdrawnAttempts()).toEqual([])
+  })
+}
+
+// A withdrawal still owed the Stop's answer apart from its write receipt stays when the bounded
+// history drops that receipt. Once that answer is confirmed, the refusal is confirmed as any
+// other, so the answered withdrawal never reads as one of an attempt never prepared, also after a
+// restart. The file holds 999 later confirmed receipts after the row's, and one more confirmed
+// refusal takes the row's receipt out of the bounded history.
+test("an after-write duty outlives its dropped receipt, and once answered stays answered across a restart", async () => {
+  const key = "written-row#1"
+  const file = userTurnStateFile(commandState(), "withdrawn-after-write-dropped")
+  const later = Array.from({ length: HANDLED_ATTEMPTS_MAX - 1 }, (_, i) => `later-${i}#1`)
+  const state = userTurnState(file, {
+    handled: [],
+    commands: [],
+    rows: [],
+    receipt_states: [
+      [key, "confirmed"],
+      ...later.map((attempt): [string, "confirmed"] => [attempt, "confirmed"]),
+    ],
+    withdrawn: [[key, ""]],
+    withdrawn_recorded_at: [],
+    withdrawn_after_write: [key],
+  })
+  await state.confirmRefusal(`later-${HANDLED_ATTEMPTS_MAX - 1}#1`)
+  expect(state.receiptConfirmed(key)).toBe(false)
+  expect(state.withdrawal(key)).toBe("")
+  expect(state.stopAnswerDue(key)).toEqual({ owed: "at-once" })
+  await state.confirmRefusal(key)
+  expect(state.stopAnswerDue(key)).toBeUndefined()
+  const saved = await readUserTurnState(file)
+  expect(saved.withdrawn_after_write).toBeUndefined()
+  expect(userTurnState(file, saved).stopAnswerDue(key)).toBeUndefined()
+})
+
+// A withdrawal made again, such as the bridge's withdrawal of an attempt a Stop already withdrew,
+// keeps the time it was first given, also after a restart read it back: re-recording the attempt
+// never extends the window of the Stop answer that may name it. One recorded before the restart
+// keeps that time, one saved with no time stays owed at once, and one an earlier release saved
+// keeps the time of the restore that read it.
+const FIRST_RECORDED = 1_000_000
+const RESTORED = FIRST_RECORDED + 30_000
+for (const [saved, recordedAt] of [
+  ["recorded before the restart", FIRST_RECORDED],
+  ["saved with no time, as no answer of its Stop names it", undefined],
+  ["saved by an earlier release, so timed from the restore", RESTORED],
+] as const) {
+  test(`a withdrawal made again after a restart keeps the time it was first given, so its Stop answer's window is not extended: ${saved}`, async () => {
+    let clock = RESTORED
+    const key = "again-timed#1"
+    const file = userTurnStateFile(commandState(), `withdrawn-again-${recordedAt ?? "untimed"}`)
+    // The times the file holds: the first record's, none, or no list at all, as an earlier
+    // release wrote it.
+    const times: [string, number][] | undefined =
+      recordedAt === FIRST_RECORDED
+        ? [[key, FIRST_RECORDED]]
+        : recordedAt === undefined
+          ? []
+          : undefined
+    const restored = userTurnState(
+      file,
+      {
+        ...reservedAttempt(key),
+        withdrawn: [[key, ""]],
+        ...(times === undefined ? {} : { withdrawn_recorded_at: times }),
+      },
+      () => clock,
+    )
+    clock += 1_000
+    await restored.withdraw(key, "withdrawn by a stop of turn t2")
+    const onDisk = await readUserTurnState(file)
+    expect(onDisk.withdrawn).toEqual([[key, "withdrawn by a stop of turn t2"]])
+    expect(onDisk.withdrawn_recorded_at).toEqual(
+      recordedAt === undefined ? [] : [[key, recordedAt]],
+    )
+    const resumed = userTurnState(file, onDisk, () => clock)
+    if (recordedAt === undefined) {
+      expect(resumed.stopAnswerDue(key)).toEqual({ owed: "at-once" })
+      return
+    }
+    expect(resumed.stopAnswerDue(key)).toEqual({ owed: "after-window", recordedAt })
+    clock = recordedAt + STOP_ANSWER_WINDOW_MS - 1
+    expect(stopAnswerOwed(resumed.stopAnswerDue(key), resumed.now())).toBe(false)
+    clock += 1
+    expect(stopAnswerOwed(resumed.stopAnswerDue(key), resumed.now())).toBe(true)
+  })
+}
+
+// The times go beside the pairs, not into them: a release before this one parses each pair as
+// exactly two strings, so a third element would make it refuse the whole file and build no router.
+// It reads the file with the times as it read one without them.
+test("a file with withdrawal times stays readable to a release that parses only the reason pairs", async () => {
+  const key = "older-reader#1"
+  const file = userTurnStateFile(commandState(), "withdrawn-older-reader")
+  const state = userTurnState(file, reservedAttempt(key), () => 1_000_000)
+  await state.withdraw(key, "withdrawn by a stop of turn t1")
+  const earlierSchema = UserTurnStateSchema.omit({ withdrawn_recorded_at: true })
+  const onDisk: unknown = JSON.parse(await readFile(file, "utf8"))
+  expect(earlierSchema.parse(onDisk).withdrawn).toEqual([[key, "withdrawn by a stop of turn t1"]])
+  const tripled = { ...reservedAttempt(key), withdrawn: [[key, "", 1]] }
+  expect(earlierSchema.safeParse(tripled).success).toBe(false)
+})
+
+// A withdrawal no answer of its Stop names is owed its answer at once, and the file then gives it
+// no time, so a restart reads it owed at once too, never a Stop's answer window later.
+test("a withdrawal no answer of its Stop names is saved with no time, so a restart reads it owed at once", async () => {
+  const key = "unnamed#1"
+  const file = userTurnStateFile(commandState(), "withdrawn-unnamed")
+  const state = userTurnState(file, reservedAttempt(key), () => 1_000_000)
+  await state.withdraw(key, "")
+  state.withdrawalUnnamed(key)
+  expect(state.stopAnswerDue(key)).toEqual({ owed: "at-once" })
+  await state.idle()
+  const saved = await readUserTurnState(file)
+  expect(saved.withdrawn).toEqual([[key, ""]])
+  expect(saved.withdrawn_recorded_at).toEqual([])
+  expect(userTurnState(file, saved, () => 1_000_001).stopAnswerDue(key)).toEqual({
+    owed: "at-once",
+  })
+})
+
+// The write that drops an unnamed withdrawal's time fails. This process still owes the answer at
+// once. The file keeps the time, so a restart reads the answer owed once the Stop answer's window
+// has passed from it: later than at once, but bounded, and never not at all.
+test("where the write that drops an unnamed withdrawal's time fails, a restart reads its answer owed once its window has passed", async () => {
+  let clock = 1_000_000
+  const key = "unnamed-unwritten#1"
+  const file = userTurnStateFile(commandState(), "withdrawn-unnamed-unwritten")
+  const state = userTurnState(file, reservedAttempt(key), () => clock)
+  await state.withdraw(key, "")
+  await withBlockedStateFile(file, async () => {
+    state.withdrawalUnnamed(key)
+    await state.idle()
+    expect(stopAnswerOwed(state.stopAnswerDue(key), state.now())).toBe(true)
+  })
+  const saved = await readUserTurnState(file)
+  expect(saved.withdrawn_recorded_at).toEqual([[key, 1_000_000]])
+  clock += 1
+  const resumed = userTurnState(file, saved, () => clock)
+  expect(stopAnswerOwed(resumed.stopAnswerDue(key), resumed.now())).toBe(false)
+  clock = 1_000_000 + STOP_ANSWER_WINDOW_MS
+  expect(stopAnswerOwed(resumed.stopAnswerDue(key), resumed.now())).toBe(true)
+})
+
+/** Writes a session file as a release before this one writes it: the withdrawal's pair, no times. */
+const earlierReleaseFile = async (file: string, key: string): Promise<void> => {
+  await mkdir(dirname(file), { recursive: true })
+  await writeFile(file, `${JSON.stringify({ ...reservedAttempt(key), withdrawn: [[key, ""]] })}\n`)
+}
+
+// A file an earlier release wrote holds its withdrawals with no time, and that release's named
+// Stop answer may still have been on its way when it stopped. The restore gives each withdrawal
+// the time of the restore, owes nothing of it until that time is saved, and saves it once; a
+// later restart reads the saved time and starts no new window, and a withdrawal from a file of
+// this release keeps its own time.
+test("a restore of a file an earlier release wrote gives its withdrawals the restore's time, owes nothing until that time is saved, and a later restart keeps it", async () => {
+  let clock = 2_000_000
+  const key = "earlier-release#1"
+  const file = userTurnStateFile(commandState(), "withdrawn-earlier-release")
+  await earlierReleaseFile(file, key)
+  const restored = userTurnState(file, await readUserTurnState(file), () => clock)
+  expect(restored.stopAnswerDue(key)).toBeUndefined()
+  clock += STOP_ANSWER_WINDOW_MS
+  expect(stopAnswerOwed(restored.stopAnswerDue(key), restored.now())).toBe(false)
+  const saving = restored.saveRestoredTimes()
+  expect(restored.saveRestoredTimes()).toBe(saving)
+  await saving
+  expect(restored.saveRestoredTimes()).toBeUndefined()
+  expect((await readUserTurnState(file)).withdrawn_recorded_at).toEqual([[key, 2_000_000]])
+  expect(stopAnswerOwed(restored.stopAnswerDue(key), restored.now())).toBe(true)
+  clock = 2_000_000 + 30_000
+  const again = userTurnState(file, await readUserTurnState(file), () => clock)
+  expect(again.saveRestoredTimes()).toBeUndefined()
+  expect(again.stopAnswerDue(key)).toEqual({ owed: "after-window", recordedAt: 2_000_000 })
+})
+
+// The save of the times a restore gave fails: those withdrawals stay owed nothing, however long
+// after the restore. The next save, once the file can be written, saves the restore's own time,
+// and the window runs from that restore.
+test("a restore whose save of the times it gave fails owes those withdrawals nothing until a later save, which keeps the restore's time", async () => {
+  let clock = 3_000_000
+  const key = "earlier-unsaved#1"
+  const file = userTurnStateFile(commandState(), "withdrawn-earlier-unsaved")
+  await earlierReleaseFile(file, key)
+  const restored = userTurnState(file, await readUserTurnState(file), () => clock)
+  await withBlockedStateFile(file, async () => {
+    await expect(restored.saveRestoredTimes()).rejects.toThrow()
+    clock += 2 * STOP_ANSWER_WINDOW_MS
+    expect(restored.stopAnswerDue(key)).toBeUndefined()
+  })
+  await restored.saveRestoredTimes()
+  expect((await readUserTurnState(file)).withdrawn_recorded_at).toEqual([[key, 3_000_000]])
+  expect(restored.stopAnswerDue(key)).toEqual({ owed: "after-window", recordedAt: 3_000_000 })
+  expect(stopAnswerOwed(restored.stopAnswerDue(key), restored.now())).toBe(true)
 })

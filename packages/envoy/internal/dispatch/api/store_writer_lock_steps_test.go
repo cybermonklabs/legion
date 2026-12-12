@@ -29,7 +29,7 @@ const storeStepWait = 20 * time.Second
 
 // TestEveryApiStoreWriterTakesTheStoreLockOrder is this package's half of the check
 // c-lock-order. graphstore's TestEveryStoreWriteCallSiteIsListed lists every call site of the node
-// and tuple store's writers, beside the test that drives each site's lock steps. Twenty-three of
+// and tuple store's writers, beside the test that drives each site's lock steps. Twenty-four of
 // them live here, and this test drives them all:
 //
 //   - the comment path (createCommentFor, through queueCommentRow, which queues the node through
@@ -43,6 +43,9 @@ const storeStepWait = 20 * time.Second
 //   - the settle of a comment mention's delivery (completeCommentDelivery) and of a targeted
 //     message's (completeMessageDelivery), each of which records the session it reached under
 //     its receipt, in the batch that appends the receipt (graphstore.QueueReached);
+//   - a late native write receipt (writtenDelivery) that moves an attempt Dispatch expired to
+//     sent, which records the session it reached under its receipt, in the batch that appends
+//     the receipt (graphstore.QueueSessionRecorded);
 //   - the follower route (changeAskFollower, through appendCausingEvent), which follows the ask
 //     for a session before the event it appends and moves the node that follow made onto that
 //     event (graphstore.QueueCaused), and an ask's create (createAskFor), whose node write states
@@ -111,7 +114,7 @@ func TestEveryApiStoreWriterTakesTheStoreLockOrder(t *testing.T) {
 			ownerLockStep(store.IssueOwner(rig.issue))),
 		rig.commentCreate("createCommentFor on a project document", "/api/v1/artifacts/"+rig.document+"/comments",
 			ownerLockStep(store.ArtifactOwner(rig.document))),
-		rig.mentionReply(), rig.commentDeliverySettle(), rig.messageDeliverySettle(),
+		rig.mentionReply(), rig.commentDeliverySettle(), rig.messageDeliverySettle(), rig.lateWriteReceipt(),
 		rig.goingRecord(), rig.goingFrame(), rig.goingFrameOfARunWithNoNode(), rig.goingRunGone(),
 		rig.issuePatchForRun(), rig.askEditForRun(), rig.commentEditForRun(),
 		rig.messageEditForRun(), rig.commentDeleteForRun(), rig.messageDeleteForRun(),
@@ -465,6 +468,46 @@ func (r *storeWriterRig) messageDeliverySettle() storeWriter {
 						return fmt.Errorf("the attempt settled %s, want %s", settled.State, model.DeliveryStateSent)
 					}
 					return nil
+				},
+			}
+		},
+	}
+}
+
+// lateWriteReceipt is a session's native write receipt, through its route, for an attempt
+// Dispatch failed as unconfirmed once its session was gone (reconcileWriteReceipt): the receipt
+// moves the attempt to sent and, in one batch, appends its receipt and then the reached session's
+// node with its two base attributes under it, in one statement (graphstore.QueueSessionRecorded
+// over graphstore.LatestEvent). Only a direct message is accepted, so its receipt is an event of
+// no owner and takes no owner lock: the attempt row the route locks orders it. Each run's message
+// is a direct Send of its own whose attempt is left as that expiry leaves it, pinned to a session
+// no write has recorded, so the session's node is new and is held as its row.
+func (r *storeWriterRig) lateWriteReceipt() storeWriter {
+	return storeWriter{
+		name:  "writtenDelivery after an expiry",
+		steps: []storeStep{eventAppendStep(), sessionNodeStep()},
+		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
+			created := postAgentMessage(t, r.handler, "s1", map[string]any{"body": "Was this written?", "delivery": "steer"}, "alice")
+			if created.Code != http.StatusCreated {
+				t.Fatalf("send the direct Send a late receipt confirms: %d %s", created.Code, created.Body.String())
+			}
+			message := decodeBody[model.Message](t, created)
+			session := r.fresh("lock-steps-session")
+			if _, err := r.database.Pool.Exec(ctx, `
+				update message_deliveries
+				set session_id = $2, accepted_at = now(), accepted_as = 'user_turn', state = 'failed', error = $3,
+					write_receipt = 'unconfirmed', write_receipt_expired_at = now()
+				where message_id = $1 and attempt = 1
+			`, message.ID, session, unconfirmedWriteError); err != nil {
+				t.Fatalf("leave the Send's attempt expired at session %s: %v", session, err)
+			}
+			actor := model.Actor{Kind: "session", ID: session}
+			return storeWriterRun{
+				made: graphstore.SessionNode(session, actor, time.Now().UTC(), graphstore.NoEvent),
+				write: func() error {
+					return statusOrError(bearerRequest(t, r.call, http.MethodPost,
+						"/api/v1/messages/"+message.ID+"/deliveries/1/written",
+						map[string]any{"actor": map[string]any{"kind": "session", "id": session}}), http.StatusOK)
 				},
 			}
 		},
@@ -1356,14 +1399,17 @@ func (r *storeWriterRig) issueCreate() storeWriter {
 // keeps the node row and its base tuples naming one event. The node step is therefore also a step
 // whose tuples carry the event, and it comes after it.
 func (r *storeWriterRig) settleSteps() []storeStep {
-	return []storeStep{
-		ownerLockStep(store.IssueOwner(r.issue)),
-		eventAppendStep(),
-		{
-			name: "the session's node", order: nodeStep, caused: true,
-			hold: holdNewNode, at: armsStatement,
-			takes: []tableLock{{"graph_nodes", rowExclusiveMode}, {"graph_tuples", rowExclusiveMode}},
-		},
+	return []storeStep{ownerLockStep(store.IssueOwner(r.issue)), eventAppendStep(), sessionNodeStep()}
+}
+
+// sessionNodeStep is the reached session's node with its two base attributes under the receipt,
+// in one statement right after the receipt in the same batch (graphstore.QueueReached and
+// graphstore.QueueSessionRecorded over graphstore.LatestEvent).
+func sessionNodeStep() storeStep {
+	return storeStep{
+		name: "the session's node", order: nodeStep, caused: true,
+		hold: holdNewNode, at: armsStatement,
+		takes: []tableLock{{"graph_nodes", rowExclusiveMode}, {"graph_tuples", rowExclusiveMode}},
 	}
 }
 

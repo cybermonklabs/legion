@@ -39,6 +39,7 @@ bun_test(
         "//packages/envoy/scripts:reads_scripts_e2e_lib",
         "//packages/pi-envoy:reads_scripts_e2e_lib_shell",
         "//packages/pi-legion:reads_scripts_e2e_lib",
+        "//packages/pi-shared:srcs",
         "//packages/test-fixtures:srcs",
         "//scripts:e2e_files",
     ],

@@ -3243,6 +3243,16 @@ const (
 	DeliveryStateFailed  = "failed"
 )
 
+// Native transcript evidence, independent of a delivery's state, error, reply or withdrawal.
+const (
+	WriteReceiptPending     = "pending"
+	WriteReceiptWritten     = "written"
+	WriteReceiptUnconfirmed = "unconfirmed"
+)
+
+// WriteReceipts are the native-write receipts a message delivery attempt may hold.
+var WriteReceipts = []string{WriteReceiptPending, WriteReceiptWritten, WriteReceiptUnconfirmed}
+
 // DeliveryStates are the states a comment or message delivery attempt may hold.
 var DeliveryStates = []string{DeliveryStatePending, DeliveryStateSent, DeliveryStateQueued, DeliveryStateFailed}
 
@@ -4079,6 +4089,15 @@ type MessageDelivery struct {
 	// "user_turn", the session's own user turn. At most one attempt of a message is ever accepted.
 	AcceptedAt *time.Time `json:"accepted_at"`
 	AcceptedAs *string    `json:"accepted_as"`
+	// WriteReceipt is absent for legacy accepts. A new host reserves an attempt as pending,
+	// confirms a native transcript write as written, or leaves an unconfirmed outcome once gone.
+	WriteReceipt *string    `json:"write_receipt,omitempty" enum:"pending,written,unconfirmed"`
+	WrittenAt    *time.Time `json:"written_at,omitempty"`
+	// WriteReceiptExpiredAt is when Dispatch itself failed the attempt because its session was
+	// gone with neither a native write receipt nor a stored reply. A host failure, a stored reply
+	// or a positive receipt stored later clears it, so a failed attempt without it is the host's
+	// own outcome. Absent when no expiry stands.
+	WriteReceiptExpiredAt *time.Time `json:"write_receipt_expired_at,omitempty"`
 	// WithdrawnAt records that a stop removed this message from the attempt's session queue.
 	WithdrawnAt *time.Time `json:"withdrawn_at,omitempty"`
 }
@@ -4195,8 +4214,13 @@ type MessageDeliveryEventPayload struct {
 	State string `json:"state"`
 	// Duplicate reports that the stream already held this message, so the recipient gained
 	// nothing from this attempt. Absent means false.
-	Duplicate bool   `json:"duplicate,omitempty"`
-	Error     string `json:"error,omitempty"`
+	Duplicate    bool       `json:"duplicate,omitempty"`
+	Error        string     `json:"error,omitempty"`
+	WriteReceipt *string    `json:"write_receipt,omitempty" enum:"pending,written,unconfirmed"`
+	WrittenAt    *time.Time `json:"written_at,omitempty"`
+	// WriteReceiptExpiredAt is the attempt's MessageDelivery.WriteReceiptExpiredAt as the write
+	// that appended this receipt left it.
+	WriteReceiptExpiredAt *time.Time `json:"write_receipt_expired_at,omitempty"`
 }
 
 // MessageAcceptedEventPayload is `message.accepted`: the session an attempt went to took the
@@ -4211,7 +4235,8 @@ type MessageAcceptedEventPayload struct {
 	Target     string `json:"target"`
 }
 
-// MessageWithdrawnEventPayload is message.withdrawn on the latest attempt to SessionID.
+// MessageWithdrawnEventPayload is message.withdrawn on the attempt to SessionID that the Stop's
+// answer names, or, where it names none, the newest attempt to SessionID at the press.
 // Target is the original message target, including the session owning an issue-less event.
 type MessageWithdrawnEventPayload struct {
 	MessageID string `json:"message_id"`

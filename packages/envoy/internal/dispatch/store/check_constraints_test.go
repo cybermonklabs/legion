@@ -93,6 +93,7 @@ var checkKinds = map[string]checkClass{
 	"message_deliveries.message_deliveries_accepted_as_check":                  words("api.MessageDeliveryAcceptances", goWords(&api.MessageDeliveryAcceptances), true),
 	"message_deliveries.message_deliveries_connected_only_check":               words("model.ConnectedOnlyMarks", goWords(&model.ConnectedOnlyMarks), true),
 	"message_deliveries.message_deliveries_state_check":                        words("model.DeliveryStates", goWords(&model.DeliveryStates), false),
+	"message_deliveries.message_write_receipt_valid":                           words("model.WriteReceipts", goWords(&model.WriteReceipts), true),
 	"near_copy_checks.near_copy_checks_outcome_check":                          words("api.NearCopyOutcomes", goWords(&api.NearCopyOutcomes), false),
 	"near_copy_checks.near_copy_checks_read_stage_check":                       words("api.NearCopyReadStages", goWords(&api.NearCopyReadStages), true),
 	"near_copy_checks.near_copy_checks_reason_check":                           words("api.NearCopyNotMadeReasons", goWords(&api.NearCopyNotMadeReasons), true),

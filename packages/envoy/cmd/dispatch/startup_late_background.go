@@ -19,6 +19,7 @@ func (state *startupState) startLateBackgroundLoops() {
 	// suggestion_outcome_cursor row for update, which is what keeps two processes from judging one
 	// page twice.
 	go api.RunSuggestionOutcomeSweep(ctx, database.Pool, background.EventHorizon(), eventsWake)
+	go background.RunWriteReceipts(ctx, wakes.writeReceipts)
 	// dispatch://INFRA-2915: the per-issue Legion facts, computed once and stored as rows of
 	// issue_facts, so the board reads rows and computes nothing but the close of each open part
 	// at its own clock. The consumer recomputes an issue when one of its five inputs moves - the

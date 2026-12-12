@@ -12,6 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 import {
   AGENT_STREAM_INTERRUPT_ANSWER_MS,
   AGENT_STREAM_INTERRUPT_LATE_ANSWER_MS,
@@ -68,8 +69,10 @@ import {
   DedupeIdentitySchema,
   type DeliveryClaim,
   type DeliveryReplyArgs,
+  type DeliveryReplyTarget,
   type DispatchDelivery,
   inboundTimestamp,
+  messageReplyTarget,
   postDeliveryReply,
   type RenderInboundResult,
   renderInbound,
@@ -206,7 +209,11 @@ import {
 import {
   type AcceptedUserTurnDelivery,
   acceptUserTurn,
+  actOnAttempt,
   isUserTurnCandidate,
+  type SavedSendOutcome,
+  savedSendOutcome,
+  UserTurnAcceptanceUnresolvedError,
 } from "@legion/pi-shared/accept-user-turn";
 import {
   AgentStreamPublisher,
@@ -290,10 +297,17 @@ import { type ControllerInbound, controllerInbound, readBackTold } from "../src/
 import {
   COMMAND_RECEIPT_ENTRY,
   type CommandAddress,
+  CommandOutcomes,
   type CommandReceipt,
+  commandAddressKey,
+  commandFinished,
+  commandOutcomeKnown,
   commandReceipts,
+  isShellReceipt,
   readLateCommandReceipt,
   recordLateCommandReceipt,
+  recoveredCommandReply,
+  savedCommandOutcome,
 } from "../src/dispatch-command-receipts";
 import { withDispatchFirst } from "../src/dispatch-first";
 import { sessionDispatchClient } from "../src/dispatch-session";
@@ -309,6 +323,7 @@ import {
   REPLAY_STATE_ENTRY,
   replaySnapshot,
 } from "../src/missed-messages";
+import { NativeWriteReceipts } from "../src/native-write-receipts";
 import { opensAsk } from "../src/opens-ask";
 import {
   createRegistrationState,
@@ -545,17 +560,23 @@ const CONTROLLER_REFUSAL =
 // Use Dispatch's accept window, measured from confirmation on Pi's clock.
 const PENDING_SHELL_MAX_AGE_MS = 60_000;
 
-function commandReply(
+function commandReply<Outcome extends NonNullable<DeliveryReplyArgs["command_outcome"]>>(
   body: string,
-  outcome: DeliveryReplyArgs["command_outcome"]
-): DeliveryReplyArgs {
+  outcome: Outcome | undefined
+): { readonly body: string; readonly command_outcome?: Outcome } {
   return { body, ...(outcome === undefined ? {} : { command_outcome: outcome }) };
 }
+
+/** A typed input's reply, which a `reply-pending` receipt keeps until Dispatch stores it. */
+type TypedInputAnswer = Pick<
+  Extract<CommandReceipt, { state: "reply-pending" }>,
+  "body" | "command_outcome"
+>;
 
 function typedInputAnswer(
   turn: AcceptedUserTurn,
   result: TypedInputOutcome
-): DeliveryReplyArgs | undefined {
+): TypedInputAnswer | undefined {
   const body = typedInputReply(turn.body, result);
   if (body === undefined) return undefined;
   const command = slashCommandFrom(turn.body);
@@ -992,6 +1013,10 @@ function recordLatest<K>(latest: Map<K, Promise<void>>, key: K, pending: Promise
 
 const AGENT_STREAM_STOP_REPLY_LIMIT = 16;
 const NO_AGENT_STREAM_ABORT = "This Oh My Pi build gives its extensions no abort.";
+/** The error reply of a Send a Stop withdrew that no `stopped` answer named
+ *  (`answerUnnamedWithdrawals`). */
+const STOP_WITHDREW_SEND =
+  "Oh My Pi did not run this message: a Stop withdrew it before it reached the session. Send it again to run it.";
 
 type AgentStreamStopReply = {
   readonly transport: SessionInbound;
@@ -1022,7 +1047,12 @@ type AgentStreamTurn = {
   readonly session: string;
   stop?: {
     readonly replies: (AgentStreamStopReply & { readonly expiresAt: number })[];
-    readonly withdrawn: string[];
+    /** The Dispatch inputs and attempts this stop withdrew from Oh My Pi's queue and from the
+     *  plugin's handoff (`withdrawForStop`), which its `stopped` answer names. */
+    readonly withdrawn: Pick<DeliveryReplyTarget, "id" | "attempt">[];
+    /** The person's Sends this stop withdrew while their accept was open or after restore
+     *  without a live host hold (`withdrawHeldSends`), which its `stopped` answer names too. */
+    readonly heldSends: DeliveryReplyTarget[];
     phase: "withdrawing" | "ended" | "waiting";
     timer?: NodeJS.Timeout;
     failure?: string;
@@ -1030,7 +1060,9 @@ type AgentStreamTurn = {
 };
 
 /** When a Stop reply expires: its own deadline, plus the late window while the stop's answer
- *  names withdrawals. The expiry and its timer both read this one rule. */
+ *  names inputs it withdrew from Oh My Pi's queue or the plugin's handoff (`withdrawn`). A held
+ *  Send (`heldSends`) adds no late window: one no answer names gets an error reply instead
+ *  (`answerUnnamedWithdrawals`). The expiry and its timer both read this one rule. */
 function stopReplyCutoff(
   stop: NonNullable<AgentStreamTurn["stop"]>,
   reply: { readonly expiresAt: number }
@@ -1038,6 +1070,14 @@ function stopReplyCutoff(
   return (
     reply.expiresAt + (stop.withdrawn.length === 0 ? 0 : AGENT_STREAM_INTERRUPT_LATE_ANSWER_MS)
   );
+}
+
+/** Whether Dispatch's accept answered the Send written or settled: such an accept hands nothing
+ *  to Oh My Pi. */
+function handsNothing(
+  accepted: AcceptedUserTurnDelivery
+): accepted is Extract<AcceptedUserTurnDelivery, { readonly receipt: "written" | "settled" }> {
+  return accepted.receipt === "written" || accepted.receipt === "settled";
 }
 
 export default async function envoyExtension(hostApi: PiApi): Promise<void> {
@@ -1320,13 +1360,84 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // another branch of the tree, or both keep a delivered attempt from being accepted again.
   let handledDispatchAttempts = new Set<string>();
   let dispatchCommands = new Map<string, CommandReceipt>();
+  const warnDeliveryWrite = (error: unknown): void =>
+    logger.warn("envoy: could not confirm a Dispatch delivery write", {
+      error: messageFor(error),
+    });
+  const commandOutcomes = new CommandOutcomes({
+    save: (command) =>
+      rememberCommand(handledAttemptKey(command.message_id, command.attempt), command),
+    warn: warnDeliveryWrite,
+  });
+  const nativeWrites = new NativeWriteReceipts({
+    env: process.env,
+    dispatch: (session) => timedDispatchClient(USER_TURN_ACCEPT_TIMEOUT_MS, () => session),
+    // An entry for a session whose transcript the host no longer has open is written nowhere,
+    // and the receipts read that answer as no record (`NativeWriteReceipts.retire`).
+    append: (session, type, data) => {
+      if (transcriptSessionID() !== session) return false;
+      pi.appendEntry(type, data);
+      return true;
+    },
+    outcomeSaved: (address) => commandOutcomes.saved(address),
+    commandRunning: (address) => ownedCommands.has(commandAddressKey(address)),
+    warn: warnDeliveryWrite,
+    answerWithdrawal: (session, target) => answerOwedWithdrawal(session, target),
+    // Says when a recovery step waits behind another action on its attempt, and when that step
+    // ends, so a test can wait for the first line before it lets that other action go.
+    queued: (step) => {
+      logger.info("envoy: a recovery of a person's Send waits behind another action on it", {
+        attempt: step.key,
+      });
+      void step.ended.then(() =>
+        logger.info("envoy: a recovery of a person's Send that waited has ended", {
+          attempt: step.key,
+        })
+      );
+    },
+  });
+  // Each event and heartbeat that calls this retries what failed before it: the command outcomes
+  // whose save failed first, then the native write receipts that wait on them.
+  const flushReceipts = (): void => {
+    commandOutcomes.retry();
+    nativeWrites.flush();
+  };
+  const completeCommand = (command: CommandReceipt): void => {
+    if (!commandOutcomes.complete(command)) return;
+    // A command that ran and posted nothing is the evidence that its attempt was delivered.
+    if (command.state === "succeeded") nativeWrites.seen(command);
+    flushReceipts();
+  };
+  // The current record of the command on the attempt `address` names, as a shell launch, a
+  // recovered command reply and a frame's handoff read it. The outcome this process holds comes
+  // first: it outlives the transcript that saved it, so a command that finished after its
+  // transcript closed reads finished on all three. Then the open transcript's receipt, only where
+  // it is `address`'s own session's. Then `fallback`: the record the caller already holds, which
+  // is the receipt it acts on, a returned frame's resumed command, or nothing.
+  const currentCommand = <Fallback extends CommandReceipt | undefined>(
+    address: CommandAddress,
+    fallback: Fallback
+  ): CommandReceipt | Fallback => {
+    const stored = dispatchCommands.get(handledAttemptKey(address.message_id, address.attempt));
+    return (
+      commandOutcomes.get(address) ??
+      (stored?.session_id === address.session_id ? stored : fallback)
+    );
+  };
+  type UserTurnHandoff = AcceptedUserTurnDelivery | "withdrawn" | "deferred" | undefined;
   // A same-id return can receive the frame again before its former relay's accept answers.
   // Wait for that answer to be classified before deciding whether this copy can become a card.
-  const acceptingDispatchAttempts = new Map<
+  const acceptingDispatchAttempts = new Map<string, Promise<UserTurnHandoff>>();
+  // Sends whose accept or recovery is open before a new host handoff, by `commandAddressKey`.
+  // A Stop may withdraw one with no saved outcome, command receipt or live host hold.
+  const openUserTurnAccepts = new Map<
     string,
-    Promise<AcceptedUserTurnDelivery | undefined>
+    { readonly address: CommandAddress; readonly delivery: DispatchDelivery }
   >();
   const movedSendReplies = new Set<Promise<void>>();
+  // The error replies of the Sends a Stop withdrew that no `stopped` answer named
+  // (`answerUnnamedWithdrawals`), which shutdown waits for.
+  const withdrawnSendReplies = new Set<Promise<void>>();
   // The session ids this instance noted a person's turn under (`noteTypedUserTurn`,
   // `noteInjectedUserTurn`). The record is process-wide, and an ACP host serves several top-level
   // sessions in one process, each with its own instance: leaving an id forgets only the turns
@@ -1417,6 +1528,45 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     for (const address of addresses) shown.add(address);
   };
 
+  // Puts on the active branch of the session open here what this process knows of the outcome of
+  // each of its commands, where that branch says otherwise: automatic reference context reads the
+  // branch alone (`receiptsReached` in `../src/session-answers-context`). It can lack a receipt
+  // saved while another transcript was open, a receipt whose append failed, a refusal
+  // (`rememberCommand`), and one another branch of the session file holds. What this process
+  // knows of a command is its best receipt (`dispatchCommands`: memory, else private state for a
+  // command the file leaves unfinished, else the file's latest), or a saved outcome in memory.
+  // A receipt goes on the branch where it carries an outcome (`commandOutcomeKnown`,
+  // `savedCommandOutcome`) and differs from the branch's latest receipt of its command, unless
+  // the file names that command on other branches alone, which it belongs to. An outcome whose
+  // save failed is left to the retry that saves it (`flushReceipts`). A failed append is logged
+  // and changes nothing else. `manager` is the open session's.
+  const keepOutcomesOnBranch = (
+    manager: SessionContext["sessionManager"] | undefined = activeSessionContext?.sessionManager
+  ): void => {
+    if (manager === undefined) return;
+    const entries = manager.getEntries();
+    const named = commandReceipts(entries, sessionID);
+    const onBranch = commandReceipts(manager.getBranch?.() ?? entries, sessionID);
+    const known = new Map(dispatchCommands);
+    for (const outcome of commandOutcomes.savedOf(sessionID))
+      known.set(handledAttemptKey(outcome.message_id, outcome.attempt), outcome);
+    for (const [key, held] of known) {
+      if (!commandOutcomeKnown(held) && savedCommandOutcome(held) === undefined) continue;
+      if (!commandOutcomes.saved(held)) continue;
+      if (!onBranch.has(key) && named.has(key)) continue;
+      if (isDeepStrictEqual(onBranch.get(key), held)) continue;
+      try {
+        pi.appendEntry(COMMAND_RECEIPT_ENTRY, held);
+      } catch (error) {
+        logger.warn("envoy: could not append a privately held command receipt to the transcript", {
+          attempt: held.attempt,
+          error: messageFor(error),
+          messageID: held.message_id,
+        });
+      }
+    }
+  };
+
   const restoreLocalSessionState = (context: SessionContext, starting = false): void => {
     const previousSessionID = sessionID;
     sessionDirectory = context.cwd;
@@ -1458,13 +1608,42 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     legionManagedTranscript = branch.some(isLegionManagedEntry);
     const entries = context.sessionManager.getEntries();
     handledDispatchAttempts = handledAttempts(entries);
+    const live = liveContext(branch);
+    nativeWrites.restore(sessionID, entries, live);
     dispatchCommands = commandReceipts(entries, sessionID);
+    // A completion can outlive its original transcript or a failed persistence call.
+    for (const [key, command] of dispatchCommands) {
+      const memory = commandOutcomes.get(command);
+      if (memory !== undefined) {
+        dispatchCommands.set(key, memory);
+        continue;
+      }
+      if (commandFinished(command)) continue;
+      try {
+        const late = readLateCommandReceipt(process.env, command);
+        if (
+          late !== undefined &&
+          (command.state !== "reply-pending" || commandOutcomeKnown(late))
+        ) {
+          dispatchCommands.set(key, late);
+        }
+      } catch (error) {
+        logger.warn("envoy: could not restore a command's private outcome", {
+          error: messageFor(error),
+        });
+      }
+    }
+    keepOutcomesOnBranch(context.sessionManager);
+    for (const command of dispatchCommands.values()) {
+      if (command.state === "succeeded") nativeWrites.seen(command);
+    }
+    recoverInterruptedCommands();
+    flushReceipts();
     // The turns of the conversation the session's terminal shows, for a viewer who opens the
     // session: a process that takes a session up records none of them itself
     // (`restoreAgentStream`). That is its live context: Oh My Pi draws a resumed session from the
     // latest compaction's cut on (`display.collapseCompacted`, on by default), and no body before
     // the cut is read (`liveContext`).
-    const live = liveContext(branch);
     refreshAgentStreamBranch(sessionID, context, { branch, live, entries });
     // The delivery ledger, from every entry of the session file as handled attempts are: what
     // this session was shown, on any branch, with the cards the host wrote, and the topics it
@@ -1813,7 +1992,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // then goes on as after a post - a BTW's side turn is taken, a person's turn is settled - and
   // none answers the same attempt again with an error, or says the delivery failed.
   const postDispatchReply = async (
-    delivery: DispatchDelivery,
+    delivery: DeliveryReplyTarget,
     result: DeliveryReplyArgs,
     replySessionID: string
   ): Promise<void> => {
@@ -2117,40 +2296,92 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     { readonly command: string; readonly finished: Promise<void>; stop: () => void }
   >();
 
+  // Whether a Stop withdrew the attempt of `delivery` that reached the session `session`
+  // (`NativeWriteReceipts.withdrawn`). Each body answer reads it as the action on the attempt that
+  // would post it, right before the post: a withdrawn attempt gets no body answer, a first one or
+  // a later one, and the log says so. Dispatch stores no reply on an attempt a Stop withdrew, and
+  // moves a follow-up body that names a withdrawn attempt 1 to the session's later attempt of the
+  // message. The Stop's own error reply on such an attempt goes out apart from these answers
+  // (`answerWithdrawnSend`, `answerOwedWithdrawal`).
+  const answersWithdrawn = (delivery: DeliveryReplyTarget, session: string): boolean => {
+    const address = { session_id: session, message_id: delivery.id, attempt: delivery.attempt };
+    if (!nativeWrites.withdrawn(address)) return false;
+    logger.info("envoy: a Stop withdrew this attempt, so the session posts no answer to it", {
+      attempt: delivery.attempt,
+      messageID: delivery.id,
+      sessionID: session,
+    });
+    return true;
+  };
+
   // Posts the session's answer to a person's typed line, and falls back on Dispatch's own words
   // when Dispatch refuses it. Nothing cuts the reply here, so a reply Dispatch refuses - one
   // holding a block longer than it takes, or output it cannot store - would otherwise leave the
   // person who sent the line with no answer at all; Dispatch's words say why, and they are short
   // enough to post in its place. Both the typed path and the `!command` path post through here,
   // so the fallback exists once. Both texts name the one session, so the fallback is signed as
-  // the reply it replaces was.
-  const postTypedInputReply = async (
+  // the reply it replaces was. The answer is one action on the attempt's owner
+  // (`postAttemptReply`), and neither text goes out once a Stop withdrew the attempt
+  // (`answersWithdrawn`), which a Stop records without that owner, so it is read before each.
+  // True once Dispatch has a reply on the attempt, posted or landed; false where the Stop's
+  // withdrawal left it none.
+  const postTypedInputReply = (
     delivery: DispatchDelivery,
     replySessionID: string,
     result: DeliveryReplyArgs
-  ): Promise<void> => {
-    try {
-      await postDispatchReply(delivery, result, replySessionID);
-    } catch (error) {
-      if (
-        !(error instanceof DispatchServiceError) ||
-        !error.fromDispatch ||
-        error.status >= 500 ||
-        error.status === 429
-      ) {
-        throw error;
+  ): Promise<boolean> =>
+    actOnAttempt(handledAttemptKey(delivery.id, delivery.attempt), async () => {
+      if (answersWithdrawn(delivery, replySessionID)) return false;
+      try {
+        await postDispatchReply(delivery, result, replySessionID);
+      } catch (error) {
+        if (
+          !(error instanceof DispatchServiceError) ||
+          !error.fromDispatch ||
+          error.status >= 500 ||
+          error.status === 429
+        ) {
+          throw error;
+        }
+        if (answersWithdrawn(delivery, replySessionID)) return false;
+        await postDispatchReply(
+          delivery,
+          { ...result, body: `Dispatch refused the command report: ${error.message}` },
+          replySessionID
+        );
       }
-      await postDispatchReply(
-        delivery,
-        { ...result, body: `Dispatch refused the command report: ${error.message}` },
-        replySessionID
-      );
-    }
-  };
+      return true;
+    });
+
+  // Each refusal and reply posted on a person's Send or Aside attempt is one action on the
+  // attempt's owner (`actOnAttempt`, `@legion/pi-shared/accept-user-turn`), as its accept and its
+  // handoff to Oh My Pi are, so no two paths of this process answer one attempt at once. A reply
+  // on an attempt a Stop withdrew is not posted (`answersWithdrawn`). The moved-Send reply
+  // (`replyToMovedSend`) goes out as a relay closes without taking the owner, so it does not hold
+  // up returned copies of its frame.
+  const postAttemptReply = (
+    delivery: DeliveryReplyTarget,
+    result: DeliveryReplyArgs,
+    session: string
+  ): Promise<void> =>
+    actOnAttempt(handledAttemptKey(delivery.id, delivery.attempt), async () => {
+      if (answersWithdrawn(delivery, session)) return;
+      await postDispatchReply(delivery, result, session);
+    });
+
+  // The Stop's error reply of a Send whose Stop answer is owed, where Dispatch answers its attempt
+  // accepted and unsettled (`NativeWriteReceipts.withdrawals`), posted as the attempt's
+  // action its caller holds.
+  const answerOwedWithdrawal = (session: string, target: DeliveryReplyTarget): Promise<void> =>
+    underWay(session, () => postDispatchReply(target, { error: STOP_WITHDREW_SEND }, session));
 
   type PendingCommand = Extract<CommandReceipt, { state: "pending" }>;
+  type MarkedCommand = Exclude<
+    CommandReceipt,
+    PendingCommand | { state: "succeeded" | "reply-pending" | "answered" }
+  >;
   type CommandReportAddress = CommandAddress &
-    Pick<Exclude<CommandReceipt, PendingCommand>, "command_outcome">;
+    Pick<Exclude<CommandReceipt, PendingCommand | { state: "succeeded" }>, "command_outcome">;
   interface PendingCommandHandoff {
     readonly receipt: PendingCommand;
     readonly delivery: DispatchDelivery;
@@ -2160,37 +2391,39 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
 
   // A returned frame can join its attempt's reply even when it arrives on a different relay.
   const answeringCommands = new Map<string, Promise<true>>();
-  const commandAnswerKey = (address: CommandAddress): string =>
-    `${address.session_id}\0${handledAttemptKey(address.message_id, address.attempt)}`;
+  // The commands this process runs or answers now: recovery posts no reply of its own for one,
+  // and a returned frame of one that is spent or refused is taken.
+  const ownedCommands = new Set<string>();
   const answerCommand = (
     address: CommandReportAddress,
-    post: () => Promise<void>,
-    privateReceipt = false
+    post: () => Promise<void | false | CommandReportAddress>
   ): Promise<true> => {
-    const key = commandAnswerKey(address);
+    const key = commandAddressKey(address);
     const existing = answeringCommands.get(key);
     if (existing !== undefined) return existing;
     const { promise, resolve, reject } = Promise.withResolvers<true>();
     answeringCommands.set(key, promise);
     void underWay(address.session_id, async () => {
-      // Without a follow-up, Dispatch returns the stored first reply if it already has one.
-      await post();
-      try {
-        markCommand(address, "answered", privateReceipt);
-      } catch (error) {
-        logger.warn("envoy: Dispatch answered a command but Pi could not record its receipt", {
-          attempt: address.attempt,
-          error: messageFor(error),
-          messageID: address.message_id,
-        });
-      }
+      // A recovered command can find a withdrawal or another terminal outcome under its owner.
+      const posted = await post();
+      if (posted === false) return;
+      const { session_id, message_id, attempt, command_outcome } = posted ?? address;
+      completeCommand({
+        session_id,
+        message_id,
+        attempt,
+        state: "answered",
+        ...(command_outcome === undefined ? {} : { command_outcome }),
+      });
     }).then(
       () => {
         answeringCommands.delete(key);
+        ownedCommands.delete(key);
         resolve(true);
       },
       (error: unknown) => {
         answeringCommands.delete(key);
+        ownedCommands.delete(key);
         reject(error);
       }
     );
@@ -2203,28 +2436,24 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     state: "refuse" | "shell-too-late"
   ): Promise<true> => {
     const confirmed = { ...address, command_outcome: "not_sent" } as const;
-    return answerCommand(
-      confirmed,
-      async () => {
-        // A failed reply can be retried; the command cannot become runnable again.
-        markCommand(confirmed, state);
-        if (state === "shell-too-late") {
-          typedPictures.withdraw(address.message_id);
-          await postTypedInputReply(
-            delivery,
-            address.session_id,
-            commandReply(SHELL_COMMAND_LATE_REPLY, confirmed.command_outcome)
-          );
-        } else {
-          await postDispatchReply(
-            delivery,
-            commandReply(MOVED_COMMAND_REFUSAL, confirmed.command_outcome),
-            address.session_id
-          );
-        }
-      },
-      true
-    );
+    return answerCommand(confirmed, async () => {
+      // A failed reply can be retried; the command cannot become runnable again.
+      markCommand(confirmed, state);
+      if (state === "shell-too-late") {
+        typedPictures.withdraw(address.message_id);
+        await postTypedInputReply(
+          delivery,
+          address.session_id,
+          commandReply(SHELL_COMMAND_LATE_REPLY, confirmed.command_outcome)
+        );
+      } else {
+        await postAttemptReply(
+          delivery,
+          commandReply(MOVED_COMMAND_REFUSAL, confirmed.command_outcome),
+          address.session_id
+        );
+      }
+    });
   };
 
   const replyToReturnedCommand = async (
@@ -2276,7 +2505,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       return;
     }
     if (shuttingDown) return;
-    const scoped = commandAnswerKey(command.receipt);
+    const scoped = commandAddressKey(command.receipt);
     const remaining = pendingShellTimeLeft(command.receipt);
     if (remaining <= 0) {
       startReturnedCommandReply(command, "shell-too-late");
@@ -2304,7 +2533,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     command: string
   ): Promise<boolean> => {
     const key = handledAttemptKey(receipt.message_id, receipt.attempt);
-    const scoped = commandAnswerKey(receipt);
+    const scoped = commandAddressKey(receipt);
     while (relayOpen(owner)) {
       const answering = answeringCommands.get(scoped);
       if (answering !== undefined) return answering;
@@ -2331,7 +2560,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // such message gets; and the agent's transcript, which it reads at its next turn with no turn
   // started for it. The command runs on this detached promise and never inside the queued delivery
   // task, which takes a pass deadline a two-minute command would blow, holding every other Dispatch
-  // message for the session behind it.
+  // message for the session behind it. Its launch is one action on the attempt's owner, as every
+  // handoff of a person's Send is, and that action ends with the spawn: the command's run holds no
+  // owner, and its reply (`postTypedInputReply`) is an owned action of its own, taken once the
+  // launch's action has ended.
   const runShellCommandTurn = (
     delivery: DispatchDelivery,
     owner: Relay,
@@ -2344,37 +2576,47 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     typedPictures.withdraw(messageId);
     // The shell, report and reply all belong to the accepting session.
     const session = owner.sessionID;
+    const key = handledAttemptKey(messageId, receipt.attempt);
     return answerCommand(receipt, async () => {
-      // These checks and the spawn share a synchronous segment. Read the directory only
-      // after the relay check proves it still belongs to the recipient.
-      const running = runningShellCommands.get(session);
       const line = receipt.body;
-      let refusal: string | undefined;
-      let outcome: "not_sent" | "refused" = "not_sent";
-      if (shuttingDown) {
-        refusal = shellCommandShutdownReport(line);
-      } else if (!relayOpen(owner)) {
-        refusal = shellCommandMovedReport(line);
-      } else if (running !== undefined) {
-        refusal = shellCommandBusyReport(line, running.command);
-        outcome = "refused";
-      }
-      if (refusal !== undefined) {
-        markCommand({ ...receipt, command_outcome: outcome }, "shell-refused");
-        await postTypedInputReply(delivery, session, commandReply(refusal, outcome));
-        return;
-      }
-      const cwd = sessionDirectory || process.cwd();
-      // If Pi dies between this write and launch, we cannot tell whether the shell started.
-      // Either way the returned frame must not launch it.
-      markCommand(receipt, "shell-launching");
-      const finished = Promise.withResolvers<void>();
-      const claim = { command, finished: finished.promise, stop: () => {} };
-      runningShellCommands.set(session, claim);
-      let report: string;
       let started = false;
-      try {
-        const result = await runShellCommand(command, {
+      const launch = await actOnAttempt(key, () => {
+        // An action that held the attempt may have saved something of it meanwhile. A Stop's
+        // saved withdrawal is answered by its own recovery, as for a recovered command reply
+        // (`recoverCommandReply`), and a command another step refused, launched or answered
+        // never runs again.
+        if (nativeWrites.withdrawn(receipt)) {
+          flushReceipts();
+          return undefined;
+        }
+        const current = currentCommand(receipt, receipt);
+        if (current.state !== "pending") return undefined;
+        // These checks and the spawn share a synchronous segment. Read the directory only
+        // after the relay check proves it still belongs to the recipient.
+        const running = runningShellCommands.get(session);
+        let refusal: string | undefined;
+        let outcome: "not_sent" | "refused" = "not_sent";
+        if (shuttingDown) {
+          refusal = shellCommandShutdownReport(line);
+        } else if (!relayOpen(owner)) {
+          refusal = shellCommandMovedReport(line);
+        } else if (running !== undefined) {
+          refusal = shellCommandBusyReport(line, running.command);
+          outcome = "refused";
+        }
+        if (refusal !== undefined) {
+          markCommand({ ...receipt, command_outcome: outcome }, "shell-refused");
+          return { kind: "refused", refusal, outcome } as const;
+        }
+        const cwd = sessionDirectory || process.cwd();
+        // If Pi dies between this write and launch, we cannot tell whether the shell started.
+        // Either way the returned frame must not launch it.
+        markCommand(receipt, "shell-launching");
+        const finished = Promise.withResolvers<void>();
+        const claim = { command, finished: finished.promise, stop: () => {} };
+        runningShellCommands.set(session, claim);
+        // Spawned before this call's first await (`runShellCommand`), so still as this action.
+        const result = runShellCommand(command, {
           cwd,
           limitMs: SHELL_COMMAND_LIMIT_MS,
           started: (stop) => {
@@ -2392,6 +2634,20 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             }
           },
         });
+        return { kind: "launched", claim, finished, result } as const;
+      });
+      if (launch === undefined) return false;
+      if (launch.kind === "refused") {
+        await postTypedInputReply(delivery, session, commandReply(launch.refusal, launch.outcome));
+        // The answer saves the refusal's outcome itself, so a branch that holds the answer
+        // without the `shell-refused` receipt before it still reads that outcome.
+        const { session_id, message_id, attempt } = receipt;
+        return { session_id, message_id, attempt, command_outcome: launch.outcome };
+      }
+      const { claim, finished } = launch;
+      let report: string;
+      try {
+        const result = await launch.result;
         // Whether the agent of the session the command was asked of is handed a copy: that
         // session counts as open only while this instance and the host alike still name it. A
         // host that moved on is handed nothing, and the report the person and the live view
@@ -2482,6 +2738,15 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         ? []
         : content.filter((block): block is ImageContent => block.type === "image");
     const noted = sessionID;
+    const key = handledAttemptKey(delivery.id, delivery.attempt);
+    // Keep the original command across session changes, which replace dispatchCommands.
+    const command = dispatchCommands.get(key);
+    const address = {
+      session_id: replySessionID,
+      message_id: delivery.id,
+      attempt: delivery.attempt,
+    };
+    const needsReceipt = nativeWrites.awaitsNative(address);
     if (images.length > 0) {
       typedPictures.admit(turn.messageId, {
         addresses: pictureAddresses,
@@ -2522,40 +2787,67 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
               typedPictures.withdraw(turn.messageId);
               void unwritten.turnHandled(turn.messageId);
             }
-            const answer = typedInputAnswer(turn, result);
+            const reply = typedInputAnswer(turn, result);
             // A `/` command the host ran that printed nothing has no reply to post, and reads
             // `not known` in the list, as a command not answered yet does: the host's answer that
             // it handled the command is the command's end, so the session records the take now.
+            // An attempt a Stop withdrew is no take, as no reply goes out on it either.
             if (
-              answer === undefined &&
+              reply === undefined &&
               result.handled === "command" &&
-              slashCommandFrom(turn.body) !== undefined
+              slashCommandFrom(turn.body) !== undefined &&
+              !nativeWrites.withdrawn(address)
             ) {
               recordTake(replySessionID, turn.messageId);
             }
-            return answer;
+            return { reply, submitted, commandRan: result.handled === "command" };
           },
           (error: unknown) => {
             if (input?.cancellation.signal.aborted) return undefined;
             dropInjectedUserTurn(noted, turn.messageId);
             typedPictures.withdraw(turn.messageId);
             void unwritten.turnHandled(turn.messageId);
-            return typedInputAnswer(turn, { error: messageFor(error) });
+            return {
+              reply: typedInputAnswer(turn, { error: messageFor(error) }),
+              submitted: false,
+              commandRan: false,
+            };
           }
         )
-        .then(async (reply) => {
-          if (input?.cancellation.signal.aborted) return;
+        .then(async (outcome) => {
+          if (outcome === undefined || input?.cancellation.signal.aborted) return;
+          const { reply, submitted, commandRan } = outcome;
           // A `/model` or `/effort` has run by now: the viewer's header shows its result before
           // the reply that names it reaches the page.
           refreshAgentStreamSettings(hostSessionID());
-          if (reply === undefined) return;
-          await postTypedInputReply(delivery, replySessionID, reply);
-          // A command's final reply that names no outcome reads `not known` in the list, as a
-          // command not answered yet does, so the session records the take once Dispatch has the
-          // reply. One that names an outcome is the list's own proof.
-          if (slashCommandFrom(turn.body) !== undefined && reply.command_outcome === undefined) {
-            recordTake(replySessionID, turn.messageId);
+          if (commandRan && reply === undefined && command !== undefined && needsReceipt) {
+            completeCommand({ ...address, state: "succeeded" });
+            return;
           }
+          if (reply?.body !== undefined) {
+            if (command !== undefined)
+              completeCommand({ ...address, state: "reply-pending", ...reply });
+            const posted = await postTypedInputReply(delivery, replySessionID, reply);
+            // A command's final reply that names no outcome reads `not known` in the list, as a
+            // command not answered yet does, so the session records the take once Dispatch has the
+            // reply. One that names an outcome is the list's own proof. A Stop that withdrew the
+            // attempt left no reply, so no take either.
+            if (
+              posted &&
+              slashCommandFrom(turn.body) !== undefined &&
+              reply.command_outcome === undefined
+            ) {
+              recordTake(replySessionID, turn.messageId);
+            }
+          }
+          // Prompt and skill completion proves no native write. A failed reply keeps its
+          // actual result for recovery, rather than replacing it with an interruption.
+          if (command !== undefined) completeCommand({ ...address, state: "answered" });
+          // An input that submitted nothing wrote nothing natively. Its cancellation is an action
+          // of its own on the attempt's owner, after the reply's, so a recovery or a reply that
+          // holds the attempt ends first; it then reads what was saved of the Send meanwhile
+          // (`NativeWriteReceipts.retire`) and keeps one written, confirmed or withdrawn as it is.
+          if (!submitted) await actOnAttempt(key, () => nativeWrites.cancel(address));
         })
         .catch((error: unknown) => {
           logger.warn("envoy: the reply to a person's typed input did not reach Dispatch", {
@@ -2564,6 +2856,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             messageID: delivery.id,
           });
         })
+        .finally(() => ownedCommands.delete(commandAddressKey(address)))
     );
   };
 
@@ -2581,9 +2874,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     return undefined;
   };
 
-  // Ask Dispatch whether a direct Send or Aside is a user turn. The shared accept step
-  // records the attempt before the POST. Without a confirmed answer, the frame stays a
-  // card unless the recipient check recorded a command refusal.
+  // Ask Dispatch whether a direct Send or Aside is a user turn. Known refusals keep
+  // their cards once their reservation is retired (`acceptForHandoff`). An uncertain acceptance
+  // keeps its reservation and defers the frame, so recovery cannot duplicate work already started
+  // from a fallback card.
   //
   // What this host puts into it: the attempts it holds in memory and writes to its transcript
   // (`HANDLED_ATTEMPT_ENTRY`, read back on every start, so a restart or a switch to another
@@ -2591,17 +2885,22 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // bounded by `USER_TURN_ACCEPT_TIMEOUT_MS`, and these log lines. The entry goes to the
   // transcript the host has open, the only one this host can write. Every frame is addressed to
   // the session whose consumer relayed it, and that is that session's transcript:
-  // `acceptUserTurn` calls `handle` before its first await, and `deliver` calls it in the same
-  // run as its `sessionOpen` check. An entry that lands in another conversation all
-  // the same, where that session's next start will not read it, is logged. A forged
-  // frame can name an attempt before Dispatch's frame does and so spend it; what that costs is
-  // the record's limit (`packages/pi-envoy/README.md`, "A person's message from Dispatch").
+  // `acceptUserTurn` calls `handle` before its first await when no other action holds the
+  // attempt, and `deliver` calls it in the same run as its `sessionOpen` check. An entry that
+  // lands in another conversation all the same, where that session's next start will not read it,
+  // is logged. A forged frame can name an attempt before Dispatch's frame does and so spend it;
+  // what that costs is the record's limit (`packages/pi-envoy/README.md`, "A person's message from
+  // Dispatch"). `frameDone` settles once `deliver` is done with the frame: the frame's claim on
+  // the attempt's handoff ends then. The Stops' withdrawals the receipts record are read as each
+  // step's action on the attempt, and one whose Stop answer is owed is answered here
+  // (`UserTurnWithdrawals`).
   const acceptedUserTurn = (
     rendered: RenderInboundResult & { readonly delivery: DispatchDelivery },
     owner: Relay,
     address: CommandAddress,
-    frame: ConsumerFrame
-  ): Promise<AcceptedUserTurnDelivery | undefined> =>
+    frame: ConsumerFrame,
+    frameDone: Promise<void>
+  ): Promise<UserTurnHandoff> =>
     acceptUserTurn({
       actorId: owner.sessionID,
       checkRecipient: () => {
@@ -2614,12 +2913,14 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       // two halves of one accept must not name two sessions.
       dispatch: () => timedDispatchClient(USER_TURN_ACCEPT_TIMEOUT_MS, () => owner.sessionID),
       frame,
+      handoffEnds: frameDone,
       handle: (key, delivery) => {
         handledDispatchAttempts.add(key);
         pi.appendEntry(HANDLED_ATTEMPT_ENTRY, {
           attempt: delivery.attempt,
           message_id: delivery.id,
         });
+        nativeWrites.reserve(address);
         const open = hostSessionID();
         if (open !== owner.sessionID) {
           logger.warn("envoy: a handled attempt was written to another session's transcript", {
@@ -2631,6 +2932,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         }
       },
       handled: (key) => handledDispatchAttempts.has(key),
+      canRecover: () => nativeWrites.recoverable(address),
+      // A frame keeps its card only once a store holds the retirement (`retire`); where none
+      // does, the reservation stays and the frame goes back to the listener unresolved.
+      retireReservation: () => nativeWrites.retire(address),
+      withdrawals: nativeWrites.withdrawals(address),
       rendered,
       warn: (refusal) => {
         const fields = { attempt: refusal.delivery.attempt, messageID: refusal.delivery.id };
@@ -2643,36 +2949,66 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         }
         if (refusal.reason === "no-body") {
           logger.warn(
-            "envoy: Dispatch accepted a direct message without the stored body and mode to inject; it arrives as a card",
+            "envoy: Dispatch accepted a direct message without the stored body and mode to inject; the delivery waits for recovery",
             fields
           );
           return;
         }
         if (refusal.reason === "landed") {
           logger.warn(
-            "envoy: Dispatch recorded this session's accept of a direct message and gave no copy of its answer, so no turn follows; it arrives as a card",
+            "envoy: Dispatch recorded this session's accept of a direct message and gave no copy of its answer; the delivery waits for recovery",
             { ...fields, error: refusal.error.message }
           );
           return;
         }
         logger.warn(
-          "envoy: Dispatch did not accept a direct message as this session's turn; it arrives as a card",
+          "envoy: Dispatch acceptance of a direct message failed; no native turn follows",
           { ...fields, error: messageFor(refusal.error) }
         );
       },
+    }).catch((error: unknown) => {
+      if (error instanceof UserTurnAcceptanceUnresolvedError) return "deferred" as const;
+      throw error;
     });
 
-  const rememberCommand = (key: string, mark: CommandReceipt, privateReceipt = false): void => {
+  const rememberCommand = (key: string, mark: CommandReceipt): void => {
     const transcriptOpen = transcriptSessionID() === mark.session_id;
-    // A relay can close before the host changes transcripts. Keep moved refusals and their
-    // answers together in private state, regardless of which transcript is open.
+    if (commandOutcomeKnown(mark)) {
+      if (transcriptOpen) dispatchCommands.set(key, mark);
+      let privateError: unknown;
+      try {
+        recordLateCommandReceipt(process.env, mark);
+      } catch (error) {
+        privateError = error;
+      }
+      // Keep the transcript fallback even if private persistence failed; the lifecycle retains
+      // the original-session outcome and retries the private write on the next wake.
+      if (transcriptOpen) {
+        try {
+          pi.appendEntry(COMMAND_RECEIPT_ENTRY, mark);
+        } catch (error) {
+          logger.warn("envoy: could not append a saved command outcome to the transcript", {
+            attempt: mark.attempt,
+            error: messageFor(error),
+            messageID: mark.message_id,
+          });
+          if (privateError !== undefined) throw privateError;
+        }
+      }
+      if (privateError !== undefined) throw privateError;
+      return;
+    }
+    // A relay can close before the host changes transcripts. Moved refusals and their answers stay
+    // together in private state, whichever transcript is open. While the open transcript is the
+    // refused command's session's, the refusal goes on its active branch too
+    // (`keepOutcomesOnBranch`): automatic reference context reads that branch alone, and the
+    // refusal's reply can fail to post.
     if (
       mark.state === "refuse" ||
       mark.state === "shell-too-late" ||
-      ((privateReceipt || !transcriptOpen) && (mark.state === "spent" || mark.state === "answered"))
+      (!transcriptOpen && mark.state === "spent")
     ) {
       const { session_id, message_id, attempt, state, command_outcome } = mark;
-      if (transcriptOpen && state === "answered") dispatchCommands.set(key, mark);
       recordLateCommandReceipt(process.env, {
         session_id,
         message_id,
@@ -2680,35 +3016,107 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         state,
         ...(command_outcome === undefined ? {} : { command_outcome }),
       });
-      if (transcriptOpen && state !== "answered") dispatchCommands.set(key, mark);
+      if (transcriptOpen) {
+        dispatchCommands.set(key, mark);
+        keepOutcomesOnBranch();
+      }
     } else if (transcriptOpen) {
-      // A failed pending write must not expose the command as a card on retry. Once Dispatch
-      // confirms an answer, an unsuccessful transcript write cannot undo it.
-      if (mark.state === "pending" || mark.state === "answered") dispatchCommands.set(key, mark);
+      // A failed pending write must not expose the command as a card on retry.
+      if (mark.state === "pending") dispatchCommands.set(key, mark);
       pi.appendEntry(COMMAND_RECEIPT_ENTRY, mark);
-      if (mark.state !== "pending" && mark.state !== "answered") dispatchCommands.set(key, mark);
+      if (mark.state !== "pending") dispatchCommands.set(key, mark);
     } else {
       throw new Error("the command's transcript is no longer open");
     }
   };
 
   const markCommand = (
-    address: CommandReportAddress,
-    state: Exclude<CommandReceipt["state"], "pending">,
-    privateReceipt = false
+    address: CommandAddress & Pick<MarkedCommand, "command_outcome">,
+    state: MarkedCommand["state"]
   ): void => {
     const { session_id, message_id, attempt, command_outcome } = address;
-    rememberCommand(
-      handledAttemptKey(message_id, attempt),
-      {
-        session_id,
-        message_id,
-        attempt,
-        state,
-        ...(command_outcome === undefined ? {} : { command_outcome }),
-      },
-      privateReceipt
+    rememberCommand(handledAttemptKey(message_id, attempt), {
+      session_id,
+      message_id,
+      attempt,
+      state,
+      ...(command_outcome === undefined ? {} : { command_outcome }),
+    });
+  };
+
+  // Startup and returned frames share the reply registry before queuing at the attempt owner.
+  // The owned action reads current saved facts after credential lookup too: a Stop can add its
+  // withdrawal while that lookup waits, without taking the owner. A recovered final reply records
+  // the take its live final reply would, for a restart's recovery (`recoverInterruptedCommands`)
+  // and a returned frame alike: one that names no outcome, as for a shell whose result is unknown
+  // or a command a restart interrupted, reads `not known` in the list, as a command not answered
+  // yet does, so the session records the take once Dispatch has the reply, posted or landed. One
+  // that names an outcome is the list's own proof. An attempt the Stop withdrew, and one whose
+  // command finished, get no reply here, so no take either.
+  const recoverCommandReply = (address: CommandReceipt): Promise<true> => {
+    const key = handledAttemptKey(address.message_id, address.attempt);
+    return answerCommand(address, () =>
+      actOnAttempt(key, async () => {
+        if (nativeWrites.withdrawn(address)) {
+          flushReceipts();
+          return false;
+        }
+        const before = currentCommand(address, address);
+        if (commandFinished(before)) return false;
+        const client = await timedDispatchClient(
+          USER_TURN_ACCEPT_TIMEOUT_MS,
+          () => address.session_id
+        );
+        if (client === undefined)
+          throw new Error("Dispatch is not configured for the command reply");
+        if (nativeWrites.withdrawn(address)) {
+          flushReceipts();
+          return false;
+        }
+        const command = currentCommand(address, address);
+        if (commandFinished(command)) return false;
+        const body =
+          command.state === "pending" ? MOVED_COMMAND_REFUSAL : recoveredCommandReply(command);
+        if (body === undefined) return false;
+        const outcome = command.state === "pending" ? "not_sent" : savedCommandOutcome(command);
+        try {
+          await client.deliveryReply("message", address.message_id, {
+            actor: { kind: "session", id: address.session_id },
+            attempt: address.attempt,
+            ...commandReply(body, outcome),
+          });
+        } catch (error) {
+          if (!(error instanceof DispatchWriteLandedError)) throw error;
+        }
+        const posted: CommandReportAddress = {
+          session_id: address.session_id,
+          message_id: address.message_id,
+          attempt: address.attempt,
+          ...(outcome === undefined ? {} : { command_outcome: outcome }),
+        };
+        if (outcome === undefined) recordTake(address.session_id, address.message_id);
+        return posted;
+      })
     );
+  };
+
+  const recoverInterruptedCommands = (): void => {
+    const candidates = new Map<string, CommandReceipt>();
+    for (const recorded of dispatchCommands.values()) {
+      const command = commandOutcomes.get(recorded) ?? recorded;
+      candidates.set(commandAddressKey(command), command);
+    }
+    // A live command may finish after its original transcript closes. Its saved result still
+    // needs a reply on that session's attempt when the first post failed.
+    for (const command of commandOutcomes.unfinished())
+      candidates.set(commandAddressKey(command), command);
+    for (const [key, command] of candidates) {
+      // Only its returned frame answers a shell command's receipt.
+      if (ownedCommands.has(key) || commandFinished(command) || isShellReceipt(command)) continue;
+      void recoverCommandReply(command).catch((error: unknown) =>
+        logger.warn("envoy: could not recover a command reply", { error: messageFor(error) })
+      );
+    }
   };
 
   const replyToMovedSend = (owner: Relay, delivery: DispatchDelivery): void => {
@@ -2793,16 +3201,68 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     if (relayOpen(owner)) owner.delivery.persist();
   };
 
+  // Both a fresh accept and a restored reservation remain visible to Stop until a new handoff.
+  // A second frame whose Send the live host already holds is not a new withdrawal candidate:
+  // Stop removes that Send from Oh My Pi's queue instead (`withdrawForStop`).
+  const canWithdrawSend = (address: CommandAddress): boolean => {
+    const key = handledAttemptKey(address.message_id, address.attempt);
+    return (
+      (!handledDispatchAttempts.has(key) || nativeWrites.recoverable(address)) &&
+      !nativeWrites.withdrawn(address) &&
+      !nativeWrites.written(address) &&
+      !nativeWrites.confirmed(address) &&
+      commandOutcomes.get(address) === undefined &&
+      dispatchCommands.get(key) === undefined &&
+      !unwritten.holdsTurn(address.message_id, address.attempt)
+    );
+  };
   const acceptForHandoff = async (
     owner: Relay,
     rendered: RenderInboundResult & { readonly delivery: DispatchDelivery },
     address: CommandAddress,
     key: string,
     held: DeliveryClaim,
-    frame: ConsumerFrame
-  ): Promise<AcceptedUserTurnDelivery | undefined> => {
-    const accepted = await acceptedUserTurn(rendered, owner, address, frame);
-    if (accepted === undefined) return undefined;
+    frame: ConsumerFrame,
+    frameDone: Promise<void>
+  ): Promise<UserTurnHandoff> => {
+    const scoped = commandAddressKey(address);
+    const withdrawable = canWithdrawSend(address);
+    if (withdrawable) openUserTurnAccepts.set(scoped, { address, delivery: rendered.delivery });
+    let answered: UserTurnHandoff;
+    try {
+      answered = await acceptedUserTurn(rendered, owner, address, frame, frameDone);
+    } finally {
+      if (withdrawable) openUserTurnAccepts.delete(scoped);
+    }
+    // The Stop's withdrawal and the accept's answer, read as one action on the attempt.
+    const accepted = await actOnAttempt(key, (): UserTurnHandoff => {
+      if (nativeWrites.withdrawn(address)) {
+        // A settled answer finishes the withdrawal even inside the Stop's answer window.
+        // Save it before releasing the owner so startup and later flushes ask nothing more.
+        if (typeof answered === "object" && answered.receipt === "settled")
+          nativeWrites.withdrawalAnswered(address);
+        return "withdrawn" as const;
+      }
+      if (answered === undefined) {
+        // A card stands for the Send only once no restart can recover the reservation behind
+        // it. Dispatch's final refusal of a recovery keeps the card even where the reservation
+        // could not be retired (`recoverAttempt`), which leaves it reserved or accepted: the
+        // frame then goes back to the listener with no card, and its next frame retires it again.
+        if (nativeWrites.retirable(address)) {
+          logger.warn("envoy: a direct message's card waits until its reservation is retired", {
+            attempt: address.attempt,
+            messageID: address.message_id,
+          });
+          return "deferred" as const;
+        }
+        nativeWrites.keepCard(address);
+        return undefined;
+      }
+      if (typeof answered === "object" && answered.turn.messageId === address.message_id)
+        nativeWrites.accepted(address, answered);
+      return answered;
+    });
+    if (typeof accepted !== "object") return accepted;
     const { turn, delivery } = accepted;
     if (turn.messageId !== address.message_id) {
       logger.warn("envoy: Dispatch's accept answered for another message", {
@@ -2810,11 +3270,15 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       });
       return undefined;
     }
+    if (handsNothing(accepted)) return accepted;
     const kind = commandKind(turn.body);
+    if (kind !== undefined) ownedCommands.add(commandAddressKey(address));
     if (kind === undefined) {
-      if (relayOpen(owner))
-        owner.waitingHandoffs.set(held, () => replyToMovedSend(owner, delivery));
-      else replyToMovedSend(owner, delivery);
+      if (accepted.receipt === "legacy") {
+        if (relayOpen(owner))
+          owner.waitingHandoffs.set(held, () => replyToMovedSend(owner, delivery));
+        else replyToMovedSend(owner, delivery);
+      }
       return accepted;
     }
 
@@ -2844,7 +3308,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           ? shellCommandShutdownReport(turn.body)
           : shellCommandMovedReport(turn.body);
         await answerCommand(confirmed, () =>
-          postDispatchReply(delivery, commandReply(body, "not_sent"), address.session_id)
+          postAttemptReply(delivery, commandReply(body, "not_sent"), address.session_id)
         );
       } catch (error) {
         logger.warn("envoy: a person's shell command from Dispatch was not answered", {
@@ -3165,6 +3629,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           }
         : undefined;
     if (held !== undefined) owner.waitingHandoffs.set(held, returnBtw);
+    // Settles once this call is done with the frame, or once its relay closes: a Send's claim on
+    // its attempt's handoff ends then at the latest (`acceptedUserTurn`).
+    const frameDone = Promise.withResolvers<void>();
+    owner.frameEnds.add(frameDone.resolve);
     try {
       // A Legion controller is told daemon notices it read back and a person's input, and nothing
       // else: an event it is not told is decided here, before the accept, the inbox, any body or
@@ -3209,6 +3677,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       let accepted: AcceptedUserTurnDelivery | undefined;
       let input: PendingDispatchInput | undefined;
       let resumedCommand: CommandReceipt | undefined;
+      // A withdrawn or confirmed Send settles with nothing handed over. A withdrawal whose
+      // answer is still owed goes on to recovery, which answers it.
+      let settledSend = false;
       if (held !== undefined && claim !== undefined && !repeat && isUserTurnCandidate(rendered)) {
         const address = {
           session_id: session,
@@ -3216,20 +3687,30 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           attempt: rendered.delivery.attempt,
         };
         const key = handledAttemptKey(address.message_id, address.attempt);
-        const scoped = commandAnswerKey(address);
+        const scoped = commandAddressKey(address);
         const inFlight = acceptingDispatchAttempts.get(scoped);
         if (inFlight !== undefined) await inFlight;
-        if (relayOpen(owner)) {
-          resumedCommand = dispatchCommands.get(key) ?? returnedShells.get(scoped)?.receipt;
-          if (resumedCommand?.state !== "answered" && resumedCommand?.state !== "spent") {
-            // A refusal or answer recorded after a switch may not be in the transcript.
+        if (nativeWrites.withdrawn(address) && !nativeWrites.withdrawalOwed(address))
+          settledSend = true;
+        else if (relayOpen(owner)) {
+          resumedCommand = currentCommand(address, returnedShells.get(scoped)?.receipt);
+          if (!commandOutcomeKnown(resumedCommand) && resumedCommand?.state !== "spent") {
+            // A refusal or answer recorded after a switch may not be in the transcript, which the
+            // open relay says is this session's: it goes on its active branch too
+            // (`keepOutcomesOnBranch`).
             const late = readLateCommandReceipt(process.env, address);
             if (late !== undefined) {
               dispatchCommands.set(key, late);
               resumedCommand = late;
+              keepOutcomesOnBranch();
             }
           }
-          if (resumedCommand === undefined) {
+          if (
+            resumedCommand === undefined &&
+            (await actOnAttempt(key, () => nativeWrites.confirmed(address)))
+          )
+            settledSend = true;
+          else if (resumedCommand === undefined) {
             const canWithdraw = typeof activeSessionContext?.withdrawQueued === "function";
             const reserve = (): PendingDispatchInput | undefined => {
               if (owner.pendingInputs.size >= AGENT_STREAM_LIMITS.withdrawnMessages)
@@ -3251,25 +3732,36 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
               return reserved;
             };
             const delivery = rendered.delivery;
+            // The refusal is posted as one action on the attempt's owner, as every reply on an
+            // attempt the session reserved is, and that action reads what is saved of the Send
+            // again first: a Stop's withdrawal, a native write or its confirmation, a command
+            // record or Oh My Pi's hold of the Send saved while the post waited accounts for it.
+            // Nothing is posted then, and the frame goes back to the listener to take the path
+            // that outcome gives.
             const refuseAtBound = async (): Promise<void> => {
               owner.waitingHandoffs.delete(held);
               held.release();
               relayed.release();
-              await underWay(session, () =>
-                postDispatchReply(
-                  delivery,
-                  {
-                    error: `This session already holds ${AGENT_STREAM_LIMITS.withdrawnMessages} pending Dispatch messages. Please resend later.`,
-                  },
-                  session
-                )
+              const refused = await underWay(session, () =>
+                actOnAttempt(key, async () => {
+                  if (!canWithdrawSend(address)) return false;
+                  await postDispatchReply(
+                    delivery,
+                    {
+                      error: `This session already holds ${AGENT_STREAM_LIMITS.withdrawnMessages} pending Dispatch messages. Please resend later.`,
+                    },
+                    session
+                  );
+                  return true;
+                })
               );
-              relayed.done();
+              if (refused) relayed.done();
+              else relayed.nak();
             };
             // Only Dispatch's read can exempt a shell-looking frame. Direct message bodies
             // cannot be edited, so this classification stays valid through accept. A failed
             // read keeps the reservation.
-            const needsReservation = canWithdraw && !handledDispatchAttempts.has(key);
+            const needsReservation = canWithdraw && canWithdrawSend(address);
             let storedShell = false;
             if (needsReservation && commandKind(rendered.delivery.body) === "shell") {
               const dispatch = await timedDispatchClient(WHOLE_BODY_TIMEOUT_MS, () => session);
@@ -3294,14 +3786,37 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
                 return;
               }
             }
-            const accepting = acceptForHandoff(owner, rendered, address, key, held, relayed);
+            const accepting = acceptForHandoff(
+              owner,
+              rendered,
+              address,
+              key,
+              held,
+              relayed,
+              frameDone.promise
+            );
             acceptingDispatchAttempts.set(scoped, accepting);
             try {
-              accepted = await accepting;
+              const result = await accepting;
+              if (result === "deferred") {
+                // Keep this delivery out of the host and its ledger until the dedicated
+                // recovery route resolves the original acceptance.
+                owner.waitingHandoffs.delete(held);
+                claim.release();
+                return;
+              }
+              if (result === "withdrawn") settledSend = true;
+              else accepted = result;
             } finally {
               acceptingDispatchAttempts.delete(scoped);
             }
-            if (accepted === undefined || commandKind(accepted.turn.body) === "shell") {
+            // An accept that answers the Send written or settled hands nothing to Oh My Pi, so
+            // a Stop has nothing of it to withdraw.
+            if (
+              accepted === undefined ||
+              handsNothing(accepted) ||
+              commandKind(accepted.turn.body) === "shell"
+            ) {
               claim.releaseReservation();
               input = undefined;
             } else if (input !== undefined && relayOpen(owner)) {
@@ -3332,6 +3847,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       }
       const handoff = owner.handoff.then(async () => {
         if (returnBtw?.() === true) return;
+        if (settledSend && held !== undefined && claim !== undefined) {
+          owner.waitingHandoffs.delete(held);
+          claim.settle();
+          return;
+        }
         // A removal can change the local follows even if it renders no card. Do not apply
         // removal from a closed relay to the conversation the host has since opened.
         if (
@@ -3403,11 +3923,18 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         error: messageFor(error),
       });
       throw error;
+    } finally {
+      owner.frameEnds.delete(frameDone.resolve);
+      frameDone.resolve();
     }
   };
 
-  // Every reply and read names the addressed session, even if the host moved while the frame
-  // waited to be handed over. The current session is used only for a card with no fixed target.
+  /** Every reply and read names the addressed session, even if the host moved while the frame
+   *  waited to be handed over. Only an untargeted card uses the current session.
+   *  Before a person's Send reaches Oh My Pi, its owner reads the Stop's withdrawal, then the
+   *  pending native write, confirmed outcome and Oh My Pi's hold of the Send (`savedSendOutcome`).
+   *  Dispatch's answer may predate any of them, so a frame with a saved outcome hands nothing
+   *  over. A written Send settles as taken and flushes its receipt; a confirmed one needs no post. */
   const handDelivery = async (
     owner: Relay,
     relayed: ConsumerFrame,
@@ -3538,54 +4065,38 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       // A second frame could have queued behind the first with the same pending receipt.
       // Read the current state again before handing anything to the host.
       const command =
-        commandKey === undefined ? undefined : (dispatchCommands.get(commandKey) ?? resumedCommand);
-      if (commandKey !== undefined && command?.session_id === session && direct !== undefined) {
+        commandKey === undefined || direct === undefined
+          ? undefined
+          : currentCommand(
+              { session_id: session, message_id: direct.id, attempt: direct.attempt },
+              resumedCommand
+            );
+      if (commandKey !== undefined && command !== undefined && direct !== undefined) {
         if (!relayOpen(owner)) {
           returnPendingCommand(owner, commandKey);
           owner.waitingHandoffs.delete(held);
           goBack();
           return;
         }
-        const answering = answeringCommands.get(commandAnswerKey(command));
+        const answering = answeringCommands.get(commandAddressKey(command));
         if (answering !== undefined) {
           finishCommand(answering);
           return;
         }
-        if (command.state === "spent" || command.state === "answered") {
+        if (
+          commandFinished(command) ||
+          ((command.state === "spent" || command.state === "refuse") &&
+            ownedCommands.has(commandAddressKey(command)))
+        ) {
           owner.waitingHandoffs.delete(held);
           await taken();
           return;
         }
         const pendingKind = command.state === "pending" ? commandKind(command.body) : undefined;
-        let reply: string | undefined;
-        if (command.state === "shell-started") {
-          reply =
-            "Pi launched the shell for this command. The original delivery ended before Dispatch confirmed its result. The result is unknown. Pi did not run the command again.";
-        } else if (command.state === "shell-launching") {
-          reply =
-            "Pi could not confirm whether the shell command started. The result is unknown. Pi did not run the command again.";
-        } else if (command.state === "shell-too-late") {
-          reply = SHELL_COMMAND_LATE_REPLY;
-        } else if (command.state === "shell-refused") {
-          reply = "The shell command was not run.";
-        } else if (command.state === "refuse") {
-          reply = MOVED_COMMAND_REFUSAL;
-        }
-        if (command.state !== "pending" && reply !== undefined) {
-          const result = commandReply(reply, command.command_outcome);
-          finishCommand(
-            answerCommand(
-              command,
-              async () => {
-                await postDispatchReply(direct, result, session);
-                // A final reply that names no outcome, as for a shell whose result is unknown,
-                // reads `not known` in the list, as a command not answered yet does, so the
-                // session records the take once Dispatch has the reply.
-                if (result.command_outcome === undefined) recordTake(session, direct.id);
-              },
-              command.state === "refuse" || command.state === "shell-too-late"
-            )
-          );
+        // A pending command runs, or is refused, below.
+        const reply = command.state === "pending" ? undefined : recoveredCommandReply(command);
+        if (reply !== undefined) {
+          finishCommand(recoverCommandReply(command));
           return;
         }
         if (command.state === "pending" && pendingKind === "shell") {
@@ -3595,7 +4106,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           const pending = owner.pendingCommands.get(commandKey);
           if (pending === undefined) {
             const answer = refuseCommand(direct, command, "shell-too-late");
-            cancelReturnedShell(commandAnswerKey(command));
+            cancelReturnedShell(commandAddressKey(command));
             finishCommand(answer);
             return;
           }
@@ -3612,7 +4123,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           return;
         }
         if (command.state === "pending" && resumedCommand !== undefined) {
-          finishCommand(refuseCommand(direct, command, "refuse"));
+          finishCommand(recoverCommandReply(command));
           return;
         }
       }
@@ -3637,7 +4148,21 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           `envoy: rejecting malformed Dispatch targeted delivery ${rendered.rejectedDelivery.id}`
         );
         const rejected = rendered.rejectedDelivery;
-        offWorker(() => refuse(rejected, "Invalid Dispatch targeted delivery frame"));
+        offWorker(() =>
+          actOnAttempt(handledAttemptKey(rejected.id, rejected.attempt), async () => {
+            const address = {
+              session_id: session,
+              message_id: rejected.id,
+              attempt: rejected.attempt,
+            };
+            if (nativeWrites.recoverable(address) || !canWithdrawSend(address)) {
+              owner.waitingHandoffs.delete(held);
+              await taken();
+              return;
+            }
+            await refuse(rejected, "Invalid Dispatch targeted delivery frame");
+          })
+        );
       } else if (rendered.malformedDelivery === true) {
         logger.warn("envoy: dropping malformed Dispatch targeted delivery without a reply address");
         claim.settle();
@@ -3766,6 +4291,40 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           if (outcome !== "closed") markPicturesShown(shownPictures(destination), card.shown);
         } else {
           const { turn } = accepted;
+          if (handsNothing(accepted)) {
+            await taken();
+            return;
+          }
+          const address = {
+            session_id: session,
+            message_id: accepted.delivery.id,
+            attempt: accepted.delivery.attempt,
+          };
+          const key = handledAttemptKey(accepted.delivery.id, accepted.delivery.attempt);
+          const savedOutcome = (): "withdrawn" | SavedSendOutcome | undefined =>
+            nativeWrites.withdrawn(address)
+              ? "withdrawn"
+              : savedSendOutcome({
+                  written: nativeWrites.written(address),
+                  confirmed: nativeWrites.confirmed(address),
+                  held: unwritten.holdsTurn(turn.messageId, accepted.delivery.attempt),
+                });
+          // A frame with a saved outcome settles as taken, with no second handoff; a saved write
+          // still pending gets its receipt flushed.
+          const settleSaved = async (saved: "withdrawn" | SavedSendOutcome): Promise<void> => {
+            owner.waitingHandoffs.delete(held);
+            if (saved === "written") flushReceipts();
+            await taken();
+          };
+          // Dispatch's answer may predate an outcome this process saved: a withdrawal, a native
+          // write, its confirmation or the host's hold of the Send.
+          const saved = await actOnAttempt(key, () =>
+            input?.cancellation.signal.aborted ? undefined : savedOutcome()
+          );
+          if (saved !== undefined) {
+            await settleSaved(saved);
+            return;
+          }
           // Sent exactly as Enter, or an aside, at the terminal sends it, the person's pictures
           // beside their text.
           if (input?.cancellation.signal.aborted) return;
@@ -3787,73 +4346,98 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           if (input?.cancellation.signal.aborted) return;
           const returnSend = owner.waitingHandoffs.get(held);
           owner.waitingHandoffs.delete(held);
-          const open = relayOpen(owner);
-          if (open && envelope !== undefined) noteInbox(envelope);
           const sendUserInput = pi.sendUserInput;
-          if (delivery === undefined || !open) {
+          // One of those outcomes may have been saved while the pictures loaded, so the handoff
+          // reads them again under the attempt's owner.
+          const handed = await actOnAttempt(key, () => {
+            const saved = savedOutcome();
+            if (saved === "withdrawn") return saved;
+            // The Stop settles or releases the claim of an input it cancelled.
+            if (input?.cancellation.signal.aborted) return "cancelled" as const;
+            if (saved !== undefined) return saved;
+            const open = relayOpen(owner);
+            if (open && envelope !== undefined) noteInbox(envelope);
+            if (delivery === undefined || !open) return "gone" as const;
+            // Record the slash handoff before calling the host so a replay cannot run it again.
+            if (commandKey !== undefined && command?.state === "pending") {
+              owner.pendingCommands.delete(commandKey);
+              markCommand(command, "spent");
+            }
+            if (input !== undefined) input.state = "handed";
+            if (sendUserInput === undefined) {
+              // Without typed input, refuse a slash command. Other text goes to the model.
+              const refusal = typedInputAnswer(turn, { hostVersion: VERSION });
+              if (refusal !== undefined) {
+                offWorker(async () => {
+                  await answerCommand(
+                    {
+                      session_id: session,
+                      message_id: accepted.delivery.id,
+                      attempt: accepted.delivery.attempt,
+                    },
+                    () => postAttemptReply(accepted.delivery, refusal, session)
+                  );
+                  await taken();
+                });
+                return "handed" as const;
+              }
+              // Noted right before the send, after the pictures load: a run that ends while
+              // they load clears every text note (endInjectedUserTurns), and this turn must
+              // still be found.
+              const injectionSessionID = sessionID;
+              noteInjectedUserTurn(injectionSessionID, turn.body, turn.messageId);
+              notedSessionIDs.add(injectionSessionID);
+              // Oh My Pi rejects a prompt it dropped before its turn began
+              // (`PiApi.sendUserMessage`): the drop is logged through the tell gate (`logger`),
+              // as every warning of this delivery's own is.
+              void Promise.resolve(
+                pi.sendUserMessage(delivery.content, {
+                  ...(turn.mode === "aside" && { deliverAs: "aside" as const }),
+                  // No `origin`, as `runTypedInput` sends it: the person's turn ends no cooldown.
+                })
+              ).catch((error: unknown) =>
+                logger.warn(
+                  `envoy: Oh My Pi dropped the message ${turn.messageId} before its turn began`,
+                  {
+                    error: messageFor(error),
+                  }
+                )
+              );
+              markPicturesShown(shownPictures(injectionSessionID), delivery.shown);
+              // Done once the host writes the user message its text is found as, or at the
+              // run's end, which stops that search (`endInjectedUserTurns`).
+              unwritten.awaitTurn(turn.messageId, {
+                sessionID: injectionSessionID,
+                identity,
+                claim,
+                via: "text",
+                attempt: accepted.delivery.attempt,
+              });
+            } else {
+              unwritten.awaitTurn(turn.messageId, {
+                sessionID,
+                identity,
+                claim,
+                via: "typed",
+                attempt: accepted.delivery.attempt,
+              });
+              runTypedInput(
+                sendUserInput,
+                accepted.delivery,
+                session,
+                turn,
+                delivery.content,
+                delivery.shown,
+                input
+              );
+            }
+            return "handed" as const;
+          });
+          if (handed === "gone") {
             if (commandKey !== undefined) returnPendingCommand(owner, commandKey);
             returnSend?.();
             goBack();
-            return;
-          }
-          // Record the slash handoff before calling the host so a replay cannot run it again.
-          if (commandKey !== undefined && command?.state === "pending") {
-            owner.pendingCommands.delete(commandKey);
-            markCommand(command, "spent");
-          }
-          if (input !== undefined) input.state = "handed";
-          if (sendUserInput === undefined) {
-            // Without typed input, refuse a slash command. Other text goes to the model.
-            const refusal = typedInputAnswer(turn, { hostVersion: VERSION });
-            if (refusal !== undefined) {
-              offWorker(async () => {
-                await postDispatchReply(accepted.delivery, refusal, session);
-                await taken();
-              });
-              return;
-            }
-            // Noted right before the send, after the pictures load: a run that ends while they
-            // load clears every text note (endInjectedUserTurns), and this turn must still be found.
-            const injectionSessionID = sessionID;
-            noteInjectedUserTurn(injectionSessionID, turn.body, turn.messageId);
-            notedSessionIDs.add(injectionSessionID);
-            // Oh My Pi rejects a prompt it dropped before its turn began
-            // (`PiApi.sendUserMessage`): the drop is logged through the tell gate (`logger`), as
-            // every warning of this delivery's own is.
-            void Promise.resolve(
-              pi.sendUserMessage(delivery.content, {
-                ...(turn.mode === "aside" && { deliverAs: "aside" as const }),
-                // No `origin`, as `runTypedInput` sends it: the person's turn ends no cooldown.
-              })
-            ).catch((error: unknown) =>
-              logger.warn(
-                `envoy: Oh My Pi dropped the message ${turn.messageId} before its turn began`,
-                {
-                  error: messageFor(error),
-                }
-              )
-            );
-            markPicturesShown(shownPictures(injectionSessionID), delivery.shown);
-            // Done once the host writes the user message its text is found as, or at the run's
-            // end, which stops that search (`endInjectedUserTurns`).
-            unwritten.awaitTurn(turn.messageId, {
-              sessionID: injectionSessionID,
-              identity,
-              claim,
-              via: "text",
-            });
-          } else {
-            unwritten.awaitTurn(turn.messageId, { sessionID, identity, claim, via: "typed" });
-            runTypedInput(
-              sendUserInput,
-              accepted.delivery,
-              session,
-              turn,
-              delivery.content,
-              delivery.shown,
-              input
-            );
-          }
+          } else if (handed !== "handed" && handed !== "cancelled") await settleSaved(handed);
         }
       }
     });
@@ -4159,6 +4743,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // callbacks to reply when returned. Closure releases claims so the next relay can take them.
     readonly waitingHandoffs: Map<DeliveryClaim, (() => void) | undefined>;
     readonly pendingCommands: Map<string, PendingCommandHandoff>;
+    // The ends of the frames this relay is still delivering (`deliver`): a frame accepted here
+    // owns its attempt's handoff until its end, and closure ends them all, since no frame of a
+    // closed relay hands anything to Oh My Pi.
+    readonly frameEnds: Set<() => void>;
     // Per delivery attempt, not per message id: a retry must not replace a pending claim.
     readonly pendingInputs: Map<DeliveryClaim, PendingDispatchInput>;
     subscription: InboundSubscription | undefined;
@@ -4251,6 +4839,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       handoff: Promise.resolve(),
       waitingHandoffs: new Map(),
       pendingCommands: new Map(),
+      frameEnds: new Set(),
       pendingInputs: new Map(),
       subscription: undefined,
       missing: undefined,
@@ -4330,6 +4919,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       (owner.pendingInputs.get(claim)?.claim ?? claim).release();
     }
     owner.waitingHandoffs.clear();
+    for (const end of owner.frameEnds) end();
+    owner.frameEnds.clear();
     for (const input of owner.pendingInputs.values()) input.claim.release();
     owner.delivery.close();
     const subscription = owner.subscription;
@@ -4849,7 +5440,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         "envoy: an agent stream stop reply expired",
         stop.withdrawn.length === 0
           ? { sessionID: turn.session }
-          : { sessionID: turn.session, withdrawn: [...stop.withdrawn] }
+          : { sessionID: turn.session, withdrawn: stop.withdrawn.map(({ id }) => id) }
       );
     }
   };
@@ -4870,6 +5461,125 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     );
   };
 
+  // Writes the session's private Stop entry (`STOP_WITHDRAWN_ENTRY`) naming the messages a Stop
+  // withdrew and the attempt of each, which every automatic reference list leaves out while no
+  // other attempt of the message reached the session (`withdrawnMessages`). A failed write is
+  // logged with `warning`, and the Stop goes on.
+  const appendStopWithdrawn = (
+    turn: AgentStreamTurn,
+    withdrawals: readonly Pick<DeliveryReplyTarget, "id" | "attempt">[],
+    warning: string
+  ): void => {
+    try {
+      pi.appendEntry(STOP_WITHDRAWN_ENTRY, {
+        turnId: turn.id,
+        messageIds: withdrawals.map(({ id }) => id),
+        attempts: withdrawals.map(({ attempt }) => attempt),
+        at: Date.now(),
+      } satisfies StopWithdrawn);
+    } catch (error) {
+      logger.warn(warning, { error: messageFor(error), sessionID: turn.session });
+    }
+  };
+
+  // A Stop withdraws each of the session's Sends whose accept is still open, and restored
+  // reservations or acceptances with no saved command outcome or live host hold.
+  // Each withdrawal is on disk in the session's own record before it counts
+  // (`NativeWriteReceipts.withdraw`), whatever the accept answers later,
+  // and takes no turn at the attempt's owner, which an open accept may hold: the record only ever
+  // adds the withdrawal, and the accept's answer reads it as its action on the attempt
+  // (`acceptForHandoff`). Of the Sends the plugin held, the Stop's `stopped` answer names each one
+  // so recorded, and only those, so Dispatch marks Not run no Send this session could still write
+  // after a restart; one that no such answer names, also one past the bound of what an answer can
+  // name (`settleAgentStreamTurn`), is answered with an error reply instead
+  // (`answerWithdrawnSend`). A Send whose record could not be written is not withdrawn, and
+  // goes on as if the Stop came after it. A Send whose accept is open holds no more than a
+  // reservation of its pending input, which `withdrawForStop` leaves alone, so no Send is
+  // withdrawn both here and there. With its record, the Stop writes its id and attempt to the
+  // session's private Stop entry (`STOP_WITHDRAWN_ENTRY`), whatever the abort does next, so every
+  // automatic reference list leaves the Send out as it leaves out the inputs `withdrawForStop`
+  // withdrew, while no other attempt of the message reached the session.
+  const withdrawHeldSends = (turn: AgentStreamTurn): DeliveryReplyTarget[] => {
+    const withdrawn: DeliveryReplyTarget[] = [];
+    const candidates = new Map<
+      string,
+      { readonly address: CommandAddress; readonly delivery: DeliveryReplyTarget }
+    >(openUserTurnAccepts);
+    for (const address of nativeWrites.restoredUnwrittenSends(turn.session)) {
+      const key = commandAddressKey(address);
+      if (candidates.has(key) || !canWithdrawSend(address)) continue;
+      candidates.set(key, {
+        address,
+        delivery: messageReplyTarget({ id: address.message_id, attempt: address.attempt }),
+      });
+    }
+    // The attempts no earlier Stop withdrew: a repeated Stop finds an accept still open again.
+    const fresh: DeliveryReplyTarget[] = [];
+    for (const { address, delivery } of candidates.values()) {
+      if (address.session_id !== turn.session) continue;
+      try {
+        const known = nativeWrites.withdrawn(address);
+        if (!nativeWrites.withdraw(address)) continue;
+        withdrawn.push(delivery);
+        if (!known) fresh.push(delivery);
+      } catch (error) {
+        logger.warn("envoy: could not record that a Stop withdrew a person's Send", {
+          attempt: address.attempt,
+          error: messageFor(error),
+          messageID: address.message_id,
+        });
+      }
+    }
+    if (fresh.length > 0) {
+      appendStopWithdrawn(
+        turn,
+        fresh,
+        "envoy: could not record the person's Sends a Stop withdrew while held"
+      );
+    }
+    return withdrawn;
+  };
+
+  // Answers a Send the Stop of the session `session` withdrew that no `stopped` answer names with
+  // the Stop's error reply on its attempt, as one action on the attempt's owner, which shutdown
+  // waits for (`withdrawnSendReplies`). Dispatch never records that Stop's answer for it, so its
+  // answer is owed at once from here on (`withdrawalUnnamed`). A frame may have finished the
+  // withdrawal while this action waited behind its accept: Dispatch then holds the outcome, so
+  // this action posts nothing. A reply that posts finishes the withdrawal (`withdrawalAnswered`),
+  // so no later flush recovers the attempt to answer it again; one that fails leaves the answer
+  // owed, and the next flush posts it.
+  const answerWithdrawnSend = (session: string, delivery: DeliveryReplyTarget): void => {
+    const address = { session_id: session, message_id: delivery.id, attempt: delivery.attempt };
+    nativeWrites.withdrawalUnnamed(address);
+    const reply = underWay(session, () =>
+      actOnAttempt(handledAttemptKey(delivery.id, delivery.attempt), async () => {
+        if (nativeWrites.withdrawalFinished(address)) return;
+        await postDispatchReply(delivery, { error: STOP_WITHDREW_SEND }, session);
+        nativeWrites.withdrawalAnswered(address);
+      })
+    )
+      .catch((error: unknown) => {
+        logger.warn("envoy: could not tell a person that a Stop withdrew their Send", {
+          attempt: delivery.attempt,
+          error: messageFor(error),
+          messageID: delivery.id,
+        });
+      })
+      .finally(() => withdrawnSendReplies.delete(reply));
+    withdrawnSendReplies.add(reply);
+  };
+
+  // Dispatch marks a withdrawn Send Not run only from a `stopped` answer that names it. Each Send
+  // the turn's Stop withdrew that no such answer names, because the abort failed, every held reply
+  // expired before the turn ended, or the plugin shut down first, is answered with an error reply
+  // on its attempt instead (`answerWithdrawnSend`): its record keeps it from Oh My Pi, so the
+  // person is told it did not run.
+  const answerUnnamedWithdrawals = (turn: AgentStreamTurn): void => {
+    for (const delivery of turn.stop?.heldSends.splice(0) ?? []) {
+      answerWithdrawnSend(turn.session, delivery);
+    }
+  };
+
   const settleAgentStreamTurn = (): void => {
     const turn = agentStreamTurn;
     if (turn === undefined) return;
@@ -4879,49 +5589,132 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
     agentStreamTurn = undefined;
     if (turn.stop?.timer !== undefined) clearTimeout(turn.stop.timer);
-    if (shuttingDown) return;
+    if (shuttingDown) {
+      answerUnnamedWithdrawals(turn);
+      return;
+    }
     publishAgentStreamTurn(turn.session);
     if (turn.stop === undefined) return;
     expireAgentStreamInterrupts(turn, turn.stop);
-    if (turn.stop.replies.length === 0) return;
+    if (turn.stop.replies.length === 0) {
+      answerUnnamedWithdrawals(turn);
+      return;
+    }
+    // The answer names the inputs this Stop withdrew from Oh My Pi's queue or the plugin's
+    // handoff (`withdrawForStop`), then the Sends the plugin still held (`withdrawHeldSends`) while
+    // it holds fewer than the `AGENT_STREAM_LIMITS.withdrawnMessages` Dispatch takes in one answer.
+    // The first fit that bound by themselves: only a turn's first Stop withdraws them, and each is
+    // the message of a slot of its relay's `pendingInputs`, which admits no more than that bound
+    // (`reserve`), since a Send handed to the host as typed input keeps its slot for as long as its
+    // turn waits there (`UnwrittenFrames.typedTurns`). The Sends restored after a restart, and the
+    // accepts a repeated Stop finds open, count against no admission bound: each one past the bound
+    // is left out, and answered with the Stop's error reply on its attempt instead
+    // (`answerWithdrawnSend`).
+    const named = new Map(
+      turn.stop.withdrawn.map((delivery) => [
+        handledAttemptKey(delivery.id, delivery.attempt),
+        delivery,
+      ])
+    );
+    const unnamed: DeliveryReplyTarget[] = [];
+    for (const delivery of turn.stop.heldSends) {
+      const key = handledAttemptKey(delivery.id, delivery.attempt);
+      if (named.has(key)) continue;
+      if (named.size < AGENT_STREAM_LIMITS.withdrawnMessages) named.set(key, delivery);
+      else unnamed.push(delivery);
+    }
+    const withdrawals = [...named.values()];
     const answer = encodeAgentStreamInterruptAnswer({
       v: AGENT_STREAM_PROTOCOL,
       outcome: "stopped",
-      withdrawn: turn.stop.withdrawn,
+      withdrawn: withdrawals.map(({ id }) => id),
+      withdrawn_attempts: withdrawals.map(({ attempt }) => attempt),
     });
     for (const reply of turn.stop.replies) answerAgentStreamInterrupt(turn.session, reply, answer);
+    if (unnamed.length === 0) return;
+    logger.warn("envoy: a Stop withdrew more Sends than its answer can name", {
+      sessionID: turn.session,
+      unnamed: unnamed.map((delivery) => delivery.id),
+    });
+    for (const delivery of unnamed) answerWithdrawnSend(turn.session, delivery);
   };
+
+  interface StopWithdrawal {
+    readonly withdrawn: Map<
+      string,
+      {
+        readonly delivery: Pick<DeliveryReplyTarget, "id" | "attempt">;
+        readonly input: PendingDispatchInput | undefined;
+      }
+    >;
+    readonly interrupted: Set<string>;
+  }
 
   // Host removal and cancellation happen before abort, with no durable disposition yet.
   // A withdrawal failure must never prevent the caller from making the actual abort call.
   const withdrawForStop = (
     context: SessionContext | undefined,
     turn: AgentStreamTurn
-  ): Map<string, PendingDispatchInput | undefined> => {
-    const removed = new Map<string, PendingDispatchInput | undefined>();
+  ): StopWithdrawal => {
+    const removed: StopWithdrawal["withdrawn"] = new Map();
+    const interrupted = new Set<string>();
+    const withdrawal = { withdrawn: removed, interrupted };
     try {
-      if (typeof context?.withdrawQueued !== "function") return removed;
+      if (typeof context?.withdrawQueued !== "function") return withdrawal;
       const owner = relay?.sessionID === turn.session ? relay : undefined;
-      const typed = unwritten.typedTurns(turn.session);
+      const typed = new Map(
+        unwritten.typedTurns(turn.session).map(({ messageID, attempt }) => [messageID, attempt])
+      );
       const inputs = [...(owner?.pendingInputs ?? [])].filter(
         ([, input]) =>
           input.state === "accepted" ||
-          (input.state === "handed" && typed.includes(input.address.message_id))
+          (input.state === "handed" && typed.has(input.address.message_id))
       );
-      const tags = [...new Set([...inputs.map(([, input]) => input.address.message_id), ...typed])];
+      const tags = [
+        ...new Set([...inputs.map(([, input]) => input.address.message_id), ...typed.keys()]),
+      ];
       const withdrawn = new Set(
         context.withdrawQueued(tags, { forInterrupt: true }).withdrawn.map(({ tag }) => tag)
       );
+      // Removing a command's generated prompt interrupts its work, not the Send that already
+      // produced a result. A live spent input can still be in host preparation: only the host's
+      // returned tag proves that input had not started. A saved spent command with no live owner
+      // must instead retain its interruption/result recovery.
+      const reached = new Set<string>();
+      for (const saved of dispatchCommands.values()) {
+        if (saved.session_id !== turn.session) continue;
+        const command = commandOutcomes.get(saved) ?? saved;
+        if (
+          commandOutcomes.hasResult(command) ||
+          command.state === "reply-pending" ||
+          command.state === "succeeded" ||
+          command.state === "shell-started" ||
+          command.state === "shell-launching" ||
+          (command.state === "spent" && !ownedCommands.has(commandAddressKey(command))) ||
+          ("command_outcome" in command && command.command_outcome !== undefined)
+        )
+          reached.add(command.message_id);
+      }
       for (const [held, input] of inputs) {
         const messageID = input.address.message_id;
         if (input.state === "handed" && !withdrawn.has(messageID)) continue;
-        removed.set(messageID, input.state === "accepted" ? input : undefined);
+        if (reached.has(messageID)) {
+          if (withdrawn.has(messageID)) interrupted.add(messageID);
+          continue;
+        }
+        removed.set(messageID, {
+          delivery: { id: messageID, attempt: input.address.attempt },
+          input: input.state === "accepted" ? input : undefined,
+        });
         input.cancellation.abort();
         input.claim.releaseReservation();
         owner?.waitingHandoffs.delete(held);
       }
-      for (const messageID of typed) {
-        if (withdrawn.has(messageID) && !removed.has(messageID)) removed.set(messageID, undefined);
+      for (const [messageID, attempt] of typed) {
+        if (!withdrawn.has(messageID)) continue;
+        if (reached.has(messageID)) interrupted.add(messageID);
+        else if (!removed.has(messageID))
+          removed.set(messageID, { delivery: { id: messageID, attempt }, input: undefined });
       }
     } catch (error) {
       logger.warn("envoy: could not withdraw queued Dispatch inputs for Stop", {
@@ -4929,12 +5722,41 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         sessionID: turn.session,
       });
     }
-    return removed;
+    return withdrawal;
   };
 
+  // A command a Stop withdrew never runs, and the Stop's answer is all Dispatch is told of it:
+  // its receipt is finished as an answered one, so no recovery posts a reply on it
+  // (`recoverInterruptedCommands`) and a returned frame of it is taken with nothing run. Dispatch
+  // accepts one attempt of a message at most, so the message names the one receipt.
+  const finishWithdrawnCommand = (session: string, messageID: string): void => {
+    for (const command of dispatchCommands.values()) {
+      if (command.session_id !== session || command.message_id !== messageID) continue;
+      if (command.state !== "pending" && command.state !== "spent") continue;
+      ownedCommands.delete(commandAddressKey(command));
+      completeCommand({
+        session_id: session,
+        message_id: messageID,
+        attempt: command.attempt,
+        state: "answered",
+      });
+      return;
+    }
+  };
+
+  // Commits the withdrawal of the inputs a Stop took out of Oh My Pi's queue or the plugin's
+  // handoff (`withdrawForStop`) once the abort returned, or gives them back where it threw. Each
+  // committed one that is a person's Send is recorded withdrawn in its native receipt, on disk
+  // before the Stop's answer names it, as a Send the plugin held is (`withdrawHeldSends`): every
+  // later frame of its attempt reads that record as its action on the attempt, also after a
+  // restart, and hands Oh My Pi nothing. Where that record cannot be written, the receipt reads
+  // as withdrawn in this process all the same (`NativeWriteReceipts.withdrawHanded`), so no frame
+  // of the attempt hands the Send to Oh My Pi again, and the Stop's answer leaves the Send out, so
+  // Dispatch does not mark it Not run: it is answered with the Stop's error reply on its attempt
+  // instead (`answerWithdrawnSend`).
   const finishStopWithdrawal = (
     turn: AgentStreamTurn,
-    removed: ReadonlyMap<string, PendingDispatchInput | undefined>,
+    withdrawal: StopWithdrawal,
     aborted: boolean
   ): void => {
     const failed = (messageID: string, error: unknown): void => {
@@ -4944,26 +5766,39 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         sessionID: turn.session,
       });
     };
-    for (const [messageID, input] of removed) {
+    // The queued work is gone in both cases. Only an unstarted Send receives a withdrawal
+    // record or appears in the Stop answer; a command result keeps its own reply and recovery.
+    for (const messageID of withdrawal.interrupted) {
+      if (!aborted) unwritten.releaseTurn(messageID);
+      else
+        void unwritten.turnWithdrawn(messageID).catch((error: unknown) => failed(messageID, error));
+    }
+    const removed = withdrawal.withdrawn;
+    for (const [messageID, { delivery, input }] of removed) {
       try {
         if (!aborted) {
           if (input === undefined) unwritten.releaseTurn(messageID);
           else input.claim.release();
           continue;
         }
+        const handed = nativeWrites.withdrawHanded(turn.session, messageID);
+        if (handed?.recorded === false) {
+          failed(messageID, handed.error);
+          const named = turn.stop?.withdrawn ?? [];
+          const at = named.findIndex(
+            (entry) => entry.id === delivery.id && entry.attempt === delivery.attempt
+          );
+          if (at !== -1) named.splice(at, 1);
+          answerWithdrawnSend(
+            turn.session,
+            messageReplyTarget({ id: messageID, attempt: handed.address.attempt })
+          );
+        }
         if (input !== undefined) {
           const owner = relay?.sessionID === turn.session ? relay : undefined;
-          const key = handledAttemptKey(messageID, input.address.attempt);
-          const command = owner?.pendingCommands.get(key);
-          if (command !== undefined) {
-            owner?.pendingCommands.delete(key);
-            try {
-              markCommand(command.receipt, "spent");
-            } catch (error) {
-              failed(messageID, error);
-            }
-          }
+          owner?.pendingCommands.delete(handledAttemptKey(messageID, input.address.attempt));
         }
+        finishWithdrawnCommand(turn.session, messageID);
         const recorded =
           input === undefined
             ? unwritten.turnWithdrawn(messageID)
@@ -4978,18 +5813,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       }
     }
     if (!aborted || removed.size === 0) return;
-    try {
-      pi.appendEntry(STOP_WITHDRAWN_ENTRY, {
-        turnId: turn.id,
-        messageIds: [...removed.keys()],
-        at: Date.now(),
-      } satisfies StopWithdrawn);
-    } catch (error) {
-      logger.warn("envoy: could not record queued Dispatch inputs withdrawn by Stop", {
-        error: messageFor(error),
-        sessionID: turn.session,
-      });
-    }
+    appendStopWithdrawn(
+      turn,
+      [...removed.values()].map(({ delivery }) => delivery),
+      "envoy: could not record queued Dispatch inputs withdrawn by Stop"
+    );
   };
 
   const interruptAgentStreamTurn = (
@@ -5025,7 +5853,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       return;
     }
     const abortCalled = turn.stop !== undefined;
-    turn.stop ??= { replies: [], withdrawn: [], phase: "withdrawing" };
+    turn.stop ??= { replies: [], withdrawn: [], heldSends: [], phase: "withdrawing" };
     const stop = turn.stop;
     expireAgentStreamInterrupts(turn, stop);
     if (stop.replies.length === AGENT_STREAM_STOP_REPLY_LIMIT) {
@@ -5036,12 +5864,19 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       ...reply,
       expiresAt: performance.now() + AGENT_STREAM_INTERRUPT_ANSWER_MS,
     });
+    // Every Stop, a repeated one too, withdraws open accepts and restored Sends with no live hold.
+    for (const delivery of withdrawHeldSends(turn)) {
+      if (
+        !stop.heldSends.some((held) => held.id === delivery.id && held.attempt === delivery.attempt)
+      )
+        stop.heldSends.push(delivery);
+    }
     if (abortCalled) {
       timeAgentStreamInterrupts(turn, stop);
       return;
     }
     const withdrawal = withdrawForStop(context, turn);
-    stop.withdrawn.push(...withdrawal.keys());
+    stop.withdrawn.push(...[...withdrawal.withdrawn.values()].map(({ delivery }) => delivery));
     // Armed once the answer's withdrawals are known, so the timer reads the cutoff it expires at.
     timeAgentStreamInterrupts(turn, stop);
     try {
@@ -5084,6 +5919,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           reason: stop.failure,
         })
       );
+      answerUnnamedWithdrawals(turn);
       if (ended) settleAgentStreamTurn();
     }
   };
@@ -5313,6 +6149,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       context.sessionManager.getSessionId(),
       () => context.sessionManager.getBranch?.() ?? []
     );
+    const nativeMessage = matchInjectedUserTurn(host, message);
+    if (nativeMessage !== undefined) {
+      nativeWrites.seenMessage(host, nativeMessage);
+      flushReceipts();
+    }
     await unwritten.written(message);
   });
   // The host asks whether any extension handles `session_before_compact`, which turns its
@@ -5894,6 +6735,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       // A held inert card or notice, or a card the host withdrew unwritten, is handed first,
       // while the host is settled (`hostSettled`).
       unwritten.handBackWithdrawn();
+      flushReceipts();
+      recoverInterruptedCommands();
       if (healing) {
         // A pass that has not settled holds the queue, and with it the registration refresh that
         // is its last step. The age is measured from the last registration accepted for the
@@ -7142,7 +7985,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   pi.on("session_tree", (_event, context) => {
     if (!shuttingDown) {
       const session = context.sessionManager.getSessionId();
-      if (sessionOpen(session)) refreshAgentStreamBranch(session, context, undefined, true);
+      if (sessionOpen(session)) {
+        refreshAgentStreamBranch(session, context, undefined, true);
+        // A navigation keeps the id, so no restore runs for the branch it opens.
+        keepOutcomesOnBranch(context.sessionManager);
+      }
     }
     return rebind(undefined, context);
   });
@@ -7299,6 +8146,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       const replies = Promise.allSettled(acceptingDispatchAttempts.values()).then(() =>
         Promise.allSettled([
           ...movedSendReplies,
+          ...withdrawnSendReplies,
           ...movedBtwReplies.values(),
           ...returnedCommandReplies,
         ])

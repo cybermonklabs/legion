@@ -76,7 +76,7 @@ Everything is built from the checkout, by the script itself unless a prebuilt in
 - `dev-oidc-issuer` (`packages/envoy/cmd/dev-oidc-issuer`), the local stand-in for a cluster's ServiceAccount token issuer, which runs for the whole run and writes Dispatch's token into a file of the run's own, rewriting it before it lapses;
 
 - Dispatch (`envoy-dispatch`), on a database the run creates in the Postgres `LEGION_TEST_PG_DSN` names and drops on exit.
-  The script starts no Postgres; in a pod, start one as `docs/solutions/testing/the-real-dispatch-stack-runs-inside-a-legion-pod-with-no-postgres-no-docker-and-no-root-INFRA-42.md` says (Dispatch needs pgvector);
+  The script starts no Postgres; in an issue pod, use the provided `LEGION_TEST_PG_DSN` (Dispatch needs pgvector), never a sessions database.
 
 - an Oh My Pi session, `omp --mode rpc --no-extensions -e <pi-envoy>`, the plugin packed by [`lib/pack-plugin.sh`](./lib/pack-plugin.md#libpack-pluginsh);
 
@@ -174,13 +174,17 @@ For each wrong count, `wrong-counts.txt` lists every transcript line that carrie
 `--build-from <rev>` builds the listener, pi-envoy (packed by that revision's own `lib/pack-plugin.sh`), claude-envoy and the `legion` bridge from `<rev>`, extracted with `git archive <rev> | tar -x` into the run's directory, its `bun install --frozen-lockfile --ignore-scripts`, pack and claude-envoy build run with the `bun` on `PATH` (`c3d09eec` and `926040d9` pin Bun 1.3.14 and both install and pack under 1.4.4).
 claude-envoy is that tree's `scripts/build.ts --out` build when its `build.ts` takes `--out`;
 a revision whose `build.ts` does not (`c3d09eec` and `926040d9` among them) is from before pull requests stopped committing `dist/`, and its committed `dist/` and `legion/` are used.
-natsd and Dispatch stay this checkout's.
+natsd stays this checkout's, and Dispatch does too unless `--dispatch-from-build` is given.
+For a fully pre-fix control, `--dispatch-from-build` also builds Dispatch and its web app from that immutable tree.
+It takes neither `SESSION_DELIVERY_DISPATCH_BIN` nor `SESSION_DELIVERY_WEB_DIST`, which name builds of this checkout, and refuses (exit 2) a run that gives either.
+Without that flag, `--build-from` deliberately leaves Dispatch current and is not a control for Dispatch recovery.
 The bridge's argv carries `--replay-user-messages` only when that revision's `claudelaunch.go` (or, before it existed, `runtime/tmux/claude.go`) does.
 `SESSION_DELIVERY_LISTENER_BIN` and `SESSION_DELIVERY_LEGION_BIN` are each, when given, the caller's build of the listener or the bridge from `<rev>`, which the run then does not build.
 The script still reads `<rev>`'s source for how the listener takes its port and for that argv, so each of the two must be built from that tree.
 `--expect-lost <kinds>` (`agent`, `issue`, `role`, `team`) turns the run into a negative control:
 it exits 0 only when every event of those kinds in window a counted 0 in both sessions.
 It prints the rest of the table and does not judge it.
+The table's build header and the negative-control verdict both name Dispatch's build source, whether it is this checkout or the tree selected by `--dispatch-from-build`.
 Main before sjawhar/legion#2228 (`c3d09eec`) loses agent, issue and role events under a session restart.
 The merge-forward head of #2228 (`926040d9`) recovers agent and issue events through `POST /v1/replay` and still loses role forwards.
 
@@ -203,8 +207,10 @@ It says so only on the evidence of its own `events.jsonl`, read back and holding
 | `SESSION_DELIVERY_MODEL` | `claude-haiku-4-5` | both sessions' model (Oh My Pi gets `anthropic/<model>`) |
 | `SESSION_DELIVERY_CLAUDE_CODE` | the worker image's pin (`packages/daemon/docker/claude-code/package.json`) | the Claude Code version `bunx` runs |
 | `SESSION_DELIVERY_HEARTBEAT_MS` | `10000` | the sessions' `ENVOY_HEARTBEAT_MS` |
+| `SESSION_DELIVERY_LIVE_WINDOW`, `SESSION_DELIVERY_GONE_HORIZON` | unset | optional existing `ENVOY_SESSION_LIVE_WINDOW` and `ENVOY_SESSION_GONE_HORIZON`, passed to both isolated listeners and Dispatch; omission keeps five minutes and one hour |
+| `SESSION_DELIVERY_REAP_INTERVAL` | unset | optional existing `ENVOY_SESSION_REAP_INTERVAL`, passed to both isolated listeners; omission keeps one minute |
 | `SESSION_DELIVERY_SETTLE_S`, `SESSION_DELIVERY_HOLD_S` | `60`, `15` | the per-window waits above; window e waits 60 s longer, the outbox's claim window |
-| `SESSION_DELIVERY_EVIDENCE_DIR` | a fresh directory under `TMPDIR` | kept and printed: `table.txt` (its first line names the listener tree and the plugins' tree, and, when a prebuilt input is given, each part's source, an input by its path and SHA-256), `events.jsonl` (each event's marker, window, kind, the publisher's answer and the expected count), `logs/` (the builds, natsd, both listeners, Dispatch, `dev-oidc-issuer`, the proxies and each port's keeper, `keep-<server>.log`), `ports/` (the keepers' port files) and `sessions/<pi\|cc>/` (each launch's RPC output and stderr, and the transcripts) |
+| `SESSION_DELIVERY_EVIDENCE_DIR` | a fresh directory under `TMPDIR` | kept and printed: `table.txt` (its first line names the listener tree, the plugins' tree and Dispatch's tree, and, when a prebuilt input is given, each part's source, an input by its path and SHA-256), `events.jsonl` (each event's marker, window, kind, the publisher's answer and the expected count), `logs/` (the builds, natsd, both listeners, Dispatch, `dev-oidc-issuer`, the proxies and each port's keeper, `keep-<server>.log`), `ports/` (the keepers' port files) and `sessions/<pi\|cc>/` (each launch's RPC output and stderr, and the transcripts) |
 | `SESSION_DELIVERY_NATSD_BIN` | built here | a prebuilt natsd, which its caller builds from this checkout (`packages/envoy`, `./internal/testnats/cmd/natsd`) |
 | `SESSION_DELIVERY_DISPATCH_BIN` | built here | a prebuilt envoy-dispatch, which its caller builds from this checkout (`packages/envoy`, `./cmd/dispatch`) |
 | `SESSION_DELIVERY_OIDC_ISSUER_BIN` | built here | a prebuilt `dev-oidc-issuer`, which its caller builds from this checkout (`packages/envoy`, `./cmd/dev-oidc-issuer`) |

@@ -195,9 +195,15 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [envoy-session-delivery.sh](docs/envoy-session-delivery.md)
 
+## [envoy-session-recovery.ts](docs/envoy-session-recovery.md)
+
 ## [claude-bridge-stop.sh](docs/claude-bridge-stop.md)
 
 ### [Negative controls](docs/claude-bridge-stop.md#negative-controls)
+
+## [claude-bridge-redelivery.sh](docs/claude-bridge-redelivery.md)
+
+### [Negative control](docs/claude-bridge-redelivery.md#negative-control)
 
 ## [with-managed-settings.sh](docs/with-managed-settings.md)
 

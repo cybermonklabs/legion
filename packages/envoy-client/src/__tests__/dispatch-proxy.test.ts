@@ -2539,6 +2539,8 @@ const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
   sendRoute: "comment",
   // No named command sends these requests, so `dispatch api --method` is the one to use.
   acceptMessageDelivery: "api",
+  recoverMessageDelivery: "api",
+  confirmMessageDeliveryWritten: "api",
   nameArtifactVersion: "api",
 };
 

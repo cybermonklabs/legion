@@ -27,6 +27,7 @@ import { markdownText } from "../ask-body/ask-text";
 import {
   type DeliveryOutcome,
   deliveryMode,
+  deliveryOutcome,
   deliveryOutcomeState,
   duplicateText,
   failureGuidance,
@@ -440,15 +441,11 @@ function ItemControls({
       const mode = deliveryMode(row.delivery) ?? "steer";
       const target = message?.target ?? undefined;
       return {
-        answeredWithError: rowAnsweredWithError(row),
-        createdAt: row.created_at,
-        duplicate: row.duplicate,
-        error: row.error,
+        ...deliveryOutcome(row),
         key: `${row.message_id}:${index}`,
         keptFor: keptForRole(target, row.session_id) ? target : undefined,
         recipient: recipient(row.session_id, undefined, target),
         retry: (bounds: WriteBounds) => api.createMessageDelivery(row.message_id, mode, bounds),
-        state: deliveryOutcomeState(row.state),
         surface: "card" as const,
       };
     }),

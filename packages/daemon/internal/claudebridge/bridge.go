@@ -55,10 +55,13 @@ const (
 )
 
 var (
-	// errClaudeExited answers each Envoy delivery Claude Code had not taken when it exited.
+	// errClaudeExited answers each Envoy delivery still waiting for its answer when Claude Code
+	// exited. It says only that Claude Code exited, not whether it took the delivery.
 	errClaudeExited = errors.New("Claude Code has exited")
 	// errNotTaken answers a delivery sent as a step whose result came with no re-emission of it:
-	// Claude Code dropped the message, which it re-emits before the result of the step taking it.
+	// Claude Code dropped the message. One with a native UUID gets it only once a read of the
+	// transcript that started after that result has succeeded with no user row of it in the loaded
+	// snapshot (answerUnechoed, settleStop).
 	errNotTaken = errors.New("Claude Code ended the step without taking the delivery")
 )
 
@@ -72,20 +75,41 @@ type event struct {
 }
 
 // delivery is one Envoy delivery waiting to be a user turn. answer, buffered, is answered once:
-// with nil once Claude Code has taken it (re-emitted it, --replay-user-messages), else with why it
-// never will. blocks is the delivery as Claude Code's own content blocks where it carries more
-// than its text — a person's own message and the pictures it embeds — and nil where content is
-// the whole of it; the bridge reads none of it (writeUser).
+// with nil once Claude Code has taken it (re-emitted it, --replay-user-messages, or written its
+// user row to the transcript), else with why it never will; it is nil for a delivery whose answer
+// was given already, which is owed no other (respond, refuse). blocks is the delivery as Claude
+// Code's own content blocks where it carries more than its text — a person's own message and the
+// pictures it embeds — and nil where content is the whole of it; the bridge reads none of it
+// (writeUser). seq is its place among the deliveries the loop queued, which is how a stop names
+// those it captured (turnStop). legacy is the legacy UUID an exact line names beside its own uuid
+// (InboxDelivery.LegacyUUID), and empty for every other line; the bridge never writes it to Claude
+// Code. readBound receives once the delivery has waited unreadBound for a read of the native
+// transcript, counted from when it began to: its step's end, where a step left it unechoed
+// (boundReads), and the deliveries one step ended share it; or, before the first snapshot loads,
+// its arrival (deliver), which a queued delivery keeps after a read has loaded the snapshot
+// until it is sent, though from then on no bound reads it (queueBound, sendQueued). It is nil for
+// a delivery that no step has left unechoed and that came after the first snapshot, and for one
+// kept to be written (expireUnechoed, expireQueue). rewrite marks a delivery refused at that bound
+// whose answer was owed and that names no Dispatch message, which waits in unechoed, owed no
+// answer, for a read that succeeds to write it once where Claude Code did not: one that started
+// after its step's end, or, for one that waited for the first snapshot, the read under way too
+// (expireUnechoed, expireQueue, answerUnechoed).
 type delivery struct {
-	id      string
-	message string // Dispatch message id; empty for agent and phase deliveries
-	content string
-	blocks  []json.RawMessage
-	answer  chan<- InboxAnswer
+	id        string
+	uuid      string
+	legacy    string
+	message   string // Dispatch message id; empty for agent and phase deliveries
+	content   string
+	blocks    []json.RawMessage
+	answer    chan<- InboxAnswer
+	seq       uint64
+	readBound <-chan time.Time
+	rewrite   bool
 }
 
-// bridge is Run's state. Everything but the readers, the outputs' writers and end runs on Run's
-// one goroutine, and none of those touches this state, so none of it is locked.
+// bridge is Run's state. Everything but the readers, the native transcript's read (readNative),
+// the outputs' writers and end runs on Run's one goroutine, and none of those touches this state,
+// so none of it is locked.
 type bridge struct {
 	cfg Config
 	log *log.Logger
@@ -94,6 +118,68 @@ type bridge struct {
 	toShim, toClaude *output
 	frames           *shimwire.Writer
 	encoded          lineCopy
+	// native is the user UUIDs of this session's native transcript, read at the first delivery
+	// with a UUID, added to at each echo of one and by each later read, and nil until a read
+	// succeeds. A later read starts whenever a step ends without the echo of a delivery it sent
+	// (unechoed, turnStop.taking), and reads each transcript file on from where the last read that
+	// succeeded ended in it (nativeFiles). reading receives the snapshot of the read under way
+	// (readNative), and is nil when none is; reads is how many reads have started, which makes the
+	// one under way read number reads. nativeFamilies is the family of each UUID native holds
+	// (familyOf), indexed as each is added, so a line of a person's message is matched against
+	// another attempt's row of it after a restart without reading native again (superseded).
+	native         map[string]struct{}
+	nativeFamilies map[uuidFamily]struct{}
+	nativeFiles    map[string]nativeFile
+	reading        <-chan nativeSnapshot
+	reads          uint64
+	// unechoed is the deliveries with a native UUID that a step ended without their echo, each
+	// waiting for a read of the transcript that starts after its step ended and succeeds to say
+	// whether Claude Code wrote it, and each redelivery of one of their UUIDs, behind it
+	// (answeredNatively); one that no read has decided within unreadBound of its step's end is
+	// refused instead, and one that names no Dispatch message waits on, owed no answer, to be
+	// written once (expireUnechoed). So does each delivery that names no Dispatch message and
+	// waited past its bound for a read to load the snapshot, which no step ended (expireQueue). The
+	// first covered of them are the ones the read under way answers (answerUnechoed).
+	unechoed []delivery
+	covered  int
+	// oldestBound is the first bound of a delivery in unechoed, nil where none has one, which
+	// unechoedBound answers; it holds only while oldestBoundKnown. Each change to unechoed clears
+	// oldestBoundKnown, and unechoedBound then scans unechoed again, once: Run asks for the bound
+	// at each input it takes, and the deliveries kept to be written, which have none, can be a long
+	// run at unechoed's head while reads fail.
+	oldestBound      <-chan time.Time
+	oldestBoundKnown bool
+	// arrivals is how many deliveries the loop has queued, the next one's seq.
+	arrivals uint64
+	// settling is the stops whose turn ended while what they withdraw waits for the transcript's
+	// read (awaitsTranscript), in the order they were pressed; reconciled settles them.
+	settling []*turnStop
+	// offered is every native UUID the bridge has written to Claude Code as a user message
+	// (sendQueued), for the bridge's life: Claude Code may have written a row of each whatever an
+	// echo or a read said since, a read that failed or found nothing included, so it is evidence of
+	// a possible write and never proof of one. claimed is every legacy UUID an exact line has
+	// claimed (claimLegacy), for the bridge's life too: a line of that UUID that names no legacy
+	// UUID of its own is superseded, never written (answeredNatively, supersedeQueued). Neither
+	// outlives the bridge; after a restart the transcript's rows of a message's other attempts
+	// supersede such a line instead (nativeFamilies).
+	offered, claimed map[string]struct{}
+	// retryRead receives once rereadDelay has passed after a read that failed left a delivery or a
+	// stop waiting for another (reconciled, readAgain), and is nil when no read is put off so.
+	// readFailure is why the newest read failed, nil once one succeeds, which a refusal at a
+	// delivery's bound names (refuseUnread). unread is the native UUIDs refused because no read
+	// decided them, each with the number of the first read that started after its step's end, the
+	// read under way where that covered it and otherwise the next (expireUnechoed): a later
+	// delivery of one is refused the same way, never written (answeredNatively), until a read of
+	// that number or later succeeds (reconciled). A read that started before the step's end may
+	// have passed the row Claude Code wrote, so its success frees nothing. One refused at its bound
+	// while it waited for a read to load the snapshot has the number of the read under way, or of
+	// the next where none is, and a later delivery of it is refused at the end of a read that fails,
+	// or at its own bound, too (reconciled, expireQueue); a person's Send refused so has
+	// math.MaxUint64, which no read reaches, and so has the legacy UUID it names: the bridge never
+	// wrote the Send, and never writes a line of either UUID afterwards.
+	retryRead   <-chan time.Time
+	readFailure error
+	unread      map[string]uint64
 
 	// Startup holds prompts and queues deliveries until the fresh session's `/rename` result
 	// or the resumed session's initialize answer (or timeout). Neither is a turn.
@@ -130,24 +216,27 @@ type bridge struct {
 	promptRun string
 	// command is the command_uuid of the newest `started` row, for a slash command Claude Code runs
 	// for a mod of the plugin's ($.command.run). A row of that same non-empty command_uuid in
-	// any state but `started` clears it to "", and a later `started` row replaces it; nothing else
-	// changes it, so it stays set when the closing row never comes (commandLifecycle). A command
-	// writes a block of its own on the same stream — a `system` `init` of its own and a `result`
-	// of its own, between the `command_lifecycle` rows that open and close it — and neither is a
-	// turn's. Its `started` row owes one allowance for each (commandInit, commandResult), and the
-	// command's init and result each spend one: that init starts no turn (systemInit), and that
-	// result ends no step and no turn (result). Once an allowance is spent, a later line of its
-	// kind is handled as any other is, even when the closing row never comes.
+	// any state but `started` clears it to "", and a later `started` row replaces it, except one
+	// whose command_uuid is a delivery in taking (the step's own input), which changes nothing and
+	// owes nothing; nothing else changes it, so it stays set when the closing row never comes
+	// (commandLifecycle). A command writes a block of its own on the same stream — a `system`
+	// `init` of its own and a `result` of its own, between the `command_lifecycle` rows that open
+	// and close it — and neither is a turn's. Its `started` row owes one allowance for each
+	// (commandInit, commandResult), and the command's init and result each spend one: that init
+	// starts no turn (systemInit), and that result ends no step and no turn (result). Once an
+	// allowance is spent, a later line of its kind is handled as any other is, even when the
+	// closing row never comes.
 	command string
 	// commandInit and commandResult are that block's own `init` and its own `result`, still
-	// owed: the `started` row owes one of each, since the recorded block holds exactly one of
-	// each between its two rows (testdata/command-block.jsonl), and the first such line after it
-	// spends it. The row that closes the block, of the same command_uuid and any state but
-	// `started` (commandLifecycle), spends both. This is the whole of what a block whose closing
-	// row never came costs the bridge: one init and one result, not every one after them.
+	// owed: a `started` row that replaces command owes one of each, since the recorded block holds
+	// exactly one of each between its two rows (testdata/command-block.jsonl), and the first such
+	// line after it spends it. The row that closes the block, of the same command_uuid and any
+	// state but `started` (commandLifecycle), spends both. This is the whole of what a block whose
+	// closing row never came costs the bridge: one init and one result, not every one after them.
 	commandInit, commandResult bool
-	// queue is the Envoy deliveries waiting for the next step or turn; taking is those sent to
-	// Claude Code that it has yet to re-emit, each answered when it does.
+	// queue is the Envoy deliveries waiting for the next step or turn, in the order they came,
+	// those that wait for the native transcript's read among them (sendable); taking is those sent
+	// to Claude Code that it has yet to re-emit, each answered when it does.
 	queue, taking []delivery
 	// lastResponse is the message id of the newest assistant line of the main conversation. A line
 	// with the same id is a later block of that response, which ends no response (assistant).
@@ -165,9 +254,10 @@ type bridge struct {
 // The loop never waits on a pipe's reader (output.go), and ending Claude Code is end's, so neither
 // waits on the other. A shim that stops reading holds back Claude Code's output and nothing else
 // (framesHighWater): the loop still takes the shim's input, Envoy's deliveries, Claude Code's exit
-// and its own end. Once Claude Code has exited and its stdout is read, every Envoy delivery it has
-// not taken is answered with an error, the inbox is removed, and Run returns once the shim has read
-// every frame queued for it.
+// and its own end. Nor does it wait on the native transcript's read (readNative), which it takes
+// as one more input once the read ends. Once Claude Code has exited and its stdout is read, every
+// Envoy delivery still waiting for its answer is answered with an error, the inbox is removed, and
+// Run returns once the shim has read every frame queued for it.
 //
 // Told to stop (ctx), the bridge returns within Grace + drainTimeout + inboxFlushTimeout +
 // flushTimeout, 4.1 s, its inbox removed by Grace + drainTimeout + inboxFlushTimeout; after its
@@ -187,7 +277,8 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 	// The bridge's own lines pass the URL rule: a turn report's failure quotes the daemon's URL,
 	// its user name among it. Claude Code's stderr is logOut itself, below, so a file stays the
 	// file Claude Code writes to and exec's Wait copies nothing.
-	b := &bridge{cfg: cfg, log: log.New(redact.Writer(logOut), "[claude-bridge] ", 0)}
+	b := &bridge{cfg: cfg, log: log.New(redact.Writer(logOut), "[claude-bridge] ", 0),
+		offered: make(map[string]struct{}), claimed: make(map[string]struct{})}
 	b.frames = shimwire.NewWriter(&b.encoded)
 	b.reports = startTurnReports(cfg, b.log)
 	// stop ends the outputs' writers and every reader's send, once Run returns. It does not
@@ -209,7 +300,8 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 	defer closeInbox()
 
 	cmd := exec.Command(cfg.Argv[0], cfg.Argv[1:]...)
-	cmd.Env = append(slices.Clone(cfg.Env), InboxVariable+"="+inbox.path, InboxStopVariable+"="+inbox.path)
+	cmd.Env = append(slices.Clone(cfg.Env), InboxVariable+"="+inbox.path, InboxStopVariable+"="+inbox.path,
+		InboxAttemptRowsVariable+"="+inbox.path)
 	cmd.Stderr = logOut
 	setParentDeathSignal(cmd)
 	stdin, err := cmd.StdinPipe()
@@ -262,7 +354,7 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 
 	if cfg.Seed {
 		b.seeding = true
-		b.writeUser("/rename "+cfg.Title, nil)
+		b.writeUser("/rename "+cfg.Title, nil, "")
 	} else {
 		b.initializeBound = cfg.clock().After(initializeTimeout)
 		b.writeControl(initializeID, "initialize")
@@ -287,9 +379,15 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 		}
 		if claudeDone {
 			answerAll(b.taking, errClaudeExited)
+			answerAll(b.unechoed, errClaudeExited)
 			answerAll(b.queue, errClaudeExited)
-			b.taking, b.queue = nil, nil
-			b.answerStop("", nil, errClaudeExited)
+			b.taking, b.unechoed, b.covered, b.queue = nil, nil, 0, nil
+			b.oldestBoundKnown = false
+			b.dropStop("", errClaudeExited)
+			for _, p := range b.settling {
+				b.abandonStop(p, "", errClaudeExited)
+			}
+			b.settling = nil
 			b.initializeBound = nil
 			closeInbox()
 			if b.toShim.waiting() == 0 {
@@ -343,7 +441,17 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 			b.expireStopIfReady()
 			b.fromClaude(line)
 		case <-b.stopBound():
-			b.answerStop("not_taken", nil, nil)
+			b.dropStop("not_taken", nil)
+		case snapshot := <-b.reading:
+			b.reconciled(snapshot)
+		case <-b.settleBound():
+			b.expireSettling()
+		case <-b.unechoedBound():
+			b.expireUnechoed()
+		case <-b.retryRead:
+			b.readAgain()
+		case <-b.queueBound():
+			b.expireQueue()
 		case <-initialize:
 			b.initializeBound = nil
 			b.log.Printf("no response to initialize within %v; releasing held input", initializeTimeout)
@@ -523,35 +631,109 @@ func (b *bridge) prompt(p shimwire.Prompt) {
 			Code: shimwire.CodeSessionBusy})
 		return
 	}
-	b.startRun(p.Message, nil, p.ID)
+	b.beginRun(p.ID)
+	b.step(p.Message, nil, "")
 }
 
 // deliver queues Envoy deliveries in arrival order. Startup holds deliveries.
-// With no running turn or startup hold, sendQueued sends the oldest and starts its turn.
+// With no running turn or startup hold, and the oldest queued delivery sendable (sendable),
+// sendQueued sends it and starts its turn.
 // Otherwise result, releaseStartup and stop paths determine later steps, turns or withdrawal.
-// The bridge acknowledges a delivery only when Claude Code takes it (echoed).
+// The bridge acknowledges a delivery only when Claude Code takes it (echoed, or answerUnechoed
+// where its step ended without its echo).
+//
+// Once a snapshot of the transcript is loaded, a delivery with a native UUID is reconciled first:
+// one the session's transcript records, or one of a UUID already waiting, is answered and never
+// queued, and one of a UUID whose step ended without its echo joins the read that answers that one
+// (answeredNatively). So is one of a UUID refused because no read of the transcript decided it,
+// which is refused the same way until a read that covers the refused delivery succeeds, and for
+// good where it was a person's Send the bridge never wrote (refuseUnread). An exact line, one that
+// names a legacy UUID, is checked against the lines of that UUID there too, and where it claims
+// the UUID, an unsent queued line of it is superseded (supersedeQueued). The
+// transcript is read apart from the loop at the first such delivery, again rereadDelay after a
+// read that failed while one waits, or at the next such delivery where that comes first, and
+// after each step that ended without the echo of one (readNative). Until a read succeeds, each
+// delivery with a UUID waits unread in its place in the queue, a delivery of a UUID already
+// refused at a bound included, and each delivery behind one waits behind it (sendable). A read
+// that fails refuses among them only those of a UUID already refused at a bound, the same way and
+// unwritten, and decides none of the rest; reconciled answers them in order once a read succeeds.
+// Each such delivery waits for it no longer than unreadBound from its arrival on the bridge's
+// clock, whether reads fail or one never ends (expireQueue): at its bound a person's Send is
+// refused codeTranscriptUnread, unwritten and never written afterwards, any other delivery is
+// refused and kept to be written once where a read that succeeds finds no row of it, and a
+// delivery with no UUID behind it goes on, while one with a UUID waits on, within its own bound.
+// A line that names no legacy UUID waits so too where a queued exact line names its UUID as its
+// legacy UUID, and the loaded snapshot decides it as it decides a line that comes later: a row of
+// its own answers it taken, a line of its own queued ahead of the exact line has it refused as
+// already waiting beside that line, and otherwise the exact line, which came first, has claimed its
+// UUID, so it is superseded. An exact line refused at its bound before the snapshot loaded has
+// claimed nothing, though: where it names no Dispatch message, the snapshot decides the line as
+// though that exact line had never come (superseded), and where it is a person's Send, its legacy
+// UUID stays refused with it, so the line is taken where a row of its own is and is otherwise
+// refused as that Send was, never written (expireQueue).
 func (b *bridge) deliver(d delivery) {
-	b.queue = append(b.queue, d)
-	if b.turn != "" || b.holdingStartup() {
-		b.log.Printf("Envoy delivery %s waits for the next step", d.id)
-		return
+	if d.uuid != "" {
+		if b.native != nil {
+			answered := b.answeredNatively(d, b.queue)
+			if d.legacy != "" {
+				b.supersedeQueued()
+			}
+			if answered {
+				return
+			}
+		} else {
+			d.readBound = b.cfg.clock().After(unreadBound)
+			if b.reading == nil {
+				b.readNative()
+			}
+		}
 	}
-	b.log.Printf("Envoy delivery %s starts a turn", d.id)
-	b.sendQueued()
+	d.seq = b.arrivals
+	b.arrivals++
+	b.queue = append(b.queue, d)
+	switch {
+	case b.turn != "" || b.holdingStartup():
+		b.log.Printf("Envoy delivery %s waits for the next step", d.id)
+	case !b.sendable():
+		b.log.Printf("Envoy delivery %s waits for the read of the native transcript", d.id)
+	default:
+		b.log.Printf("Envoy delivery %s starts a turn", d.id)
+		b.sendQueued()
+	}
 }
 
-// sendQueued sends the oldest queued delivery as the next user message, a step of the turn running
-// or else the first of a turn, and waits for Claude Code to take it.
+// sendable is whether the oldest queued delivery can be Claude Code's next user message. One
+// with a native UUID waits for the transcript's snapshot to load (reconciled), and every one waits
+// while a stop whose turn has ended may still withdraw it (settling).
+func (b *bridge) sendable() bool {
+	return len(b.queue) > 0 && len(b.settling) == 0 && (b.queue[0].uuid == "" || b.native != nil)
+}
+
+// startQueued starts a turn with the oldest queued delivery where nothing holds it: no turn runs,
+// startup is over, and the delivery can be sent (sendable).
+func (b *bridge) startQueued() {
+	if b.turn == "" && !b.holdingStartup() && b.sendable() {
+		b.sendQueued()
+	}
+}
+
+// sendQueued sends the oldest queued delivery, which sendable allows, as the next user message, a
+// step of the turn running or else the first of a turn, and waits for Claude Code to take it. A
+// native UUID it sends stays offered for the bridge's life, whatever later answers the delivery.
+// The delivery's wait for the first read, if it had one, is over (readBound).
 func (b *bridge) sendQueued() {
 	d := b.queue[0]
 	b.queue[0] = delivery{}
 	b.queue = b.queue[1:]
+	d.readBound = nil
 	b.taking = append(b.taking, d)
-	if b.turn != "" {
-		b.step(d.content, d.blocks)
-		return
+	if d.uuid != "" {
+		b.offered[d.uuid] = struct{}{}
 	}
-	b.startRun(d.content, d.blocks, "")
+	if b.turn == "" {
+		b.beginRun("")
+	}
+	b.step(d.content, d.blocks, d.uuid)
 }
 
 // beginRun marks a turn running and tells the daemon it began. prompt is the request id of the
@@ -567,18 +749,10 @@ func (b *bridge) beginRun(prompt string) {
 	b.publishTurn()
 }
 
-// startRun tells the daemon a turn of the bridge's own starts and sends its first message. prompt
-// is the request id of the daemon's prompt that started it, and "" for a turn nothing of the
-// daemon's did.
-func (b *bridge) startRun(message string, blocks []json.RawMessage, prompt string) {
-	b.beginRun(prompt)
-	b.step(message, blocks)
-}
-
 // step sends one user message of the turn running.
-func (b *bridge) step(message string, blocks []json.RawMessage) {
+func (b *bridge) step(message string, blocks []json.RawMessage, uuid string) {
 	b.stepping, b.stepInitialized = true, false
-	b.writeUser(message, blocks)
+	b.writeUser(message, blocks, uuid)
 }
 
 // fromClaude acts on one stream-json line of Claude Code's.
@@ -588,6 +762,7 @@ func (b *bridge) fromClaude(line []byte) {
 		Subtype  string          `json:"subtype"`
 		Message  json.RawMessage `json:"message"`
 		IsReplay bool            `json:"isReplay"`
+		UUID     string          `json:"uuid"`
 		// ParentToolUseID names the tool call an assistant line of a subagent serves; a line of
 		// the main conversation carries null ("Follow subagent messages" of Claude Code's headless
 		// docs). A subagent can run on a model of its own, so its lines name no model of the worker.
@@ -626,7 +801,7 @@ func (b *bridge) fromClaude(line []byte) {
 		// A user message Claude Code took from stdin comes back marked isReplay; the others are
 		// its own, which the bridge does not read: tool results.
 		if head.IsReplay {
-			b.echoed(head.Message)
+			b.echoed(head.Message, head.UUID)
 		}
 	case "system":
 		if head.Subtype == "init" {
@@ -716,7 +891,19 @@ func httpStatusOf(raw json.RawMessage) int {
 // and writes its result whether or not Claude Code has read that message first, and a block
 // whose closing row is lost costs the one init and the one result its `started` owes and no
 // line after them.
+//
+// Claude Code also emits this lifecycle for a user input carrying its own UUID. An id in taking
+// belongs to the bridge's step, not a separate command: its one result must end that step. That
+// input's `started` row is no evidence that Claude Code took the input, and a stop may still
+// withdraw the delivery. Claude Code 2.1.310 writes the row before the step's `init` (as
+// fakeClaude plays it), and a stop can end a step after its `init` and before Claude Code checks
+// its prompt, with no echo and no turn run (testdata/interrupt-before-prompt-check.jsonl). The
+// echo says Claude Code took the input (echoed), and the native transcript says it was written
+// (nativeWrites).
 func (b *bridge) commandLifecycle(command, state string) {
+	if state == "started" && command != "" && slices.ContainsFunc(b.taking, func(d delivery) bool { return d.uuid == command }) {
+		return
+	}
 	switch {
 	case state == "started":
 		b.command, b.commandInit, b.commandResult = command, true, true
@@ -827,7 +1014,7 @@ func (b *bridge) assistant(message json.RawMessage, subagent bool) {
 // echoed answers the delivery Claude Code has just taken: the oldest one sent, not yet answered,
 // whose text is the re-emitted user message's. The bridge's own user messages (the daemon's prompt,
 // the seed) are no delivery sent, so their echoes answer none.
-func (b *bridge) echoed(message json.RawMessage) {
+func (b *bridge) echoed(message json.RawMessage, uuid string) {
 	var texts []string
 	for _, block := range blocksOf(message) {
 		if block.Type == "text" {
@@ -836,7 +1023,11 @@ func (b *bridge) echoed(message json.RawMessage) {
 	}
 	text := strings.Join(texts, "\n")
 	for i, d := range b.taking {
-		if d.content == text {
+		if d.uuid != "" && d.uuid == uuid || d.uuid == "" && d.content == text {
+			if d.uuid != "" && b.native != nil {
+				b.native[d.uuid] = struct{}{}
+				b.indexFamily(d.uuid)
+			}
 			d.respond(nil)
 			b.taking = slices.Delete(b.taking, i, i+1)
 			return
@@ -861,7 +1052,11 @@ func answerAll(deliveries []delivery, err error) {
 // bridge's open in it.
 //
 // A delivery the step sent that Claude Code ended it
-// without taking never will be. The result a command's `started` owes is that command's
+// without echoing was taken only where Claude Code wrote it to its transcript: Claude Code 2.1.310
+// writes a user message that holds `<local-command-stdout>` or `<bash-stdout>`, and answers it,
+// but echoes none. So one with a native UUID waits for a read of the transcript that starts after
+// this result, which answers it, and one with none is answered not taken (awaitUnechoed). The
+// step ends here whatever the read finds. The result a command's `started` owes is that command's
 // (commandLifecycle), and ends neither the step nor the turn: the command answered no user
 // message of the bridge's, and the turn it was run in, if any, runs on. A user message the
 // bridge writes while that command still runs is answered by a result of Claude Code's own, so
@@ -891,6 +1086,17 @@ func answerAll(deliveries []delivery, err error) {
 // The bridge reports the turn it ended rather than waiting for in-flight input.
 // Such a wait would hold every refused turn open for as long as the inbox might still speak.
 // The daemon's count of refusals is of turns that ended.
+// A delivery that waits for the native transcript's read (sendable) does not hold the outcome
+// either, for the same reason: the read decides whether it is a turn at all.
+//
+// A stop of the turn is settled at its end (settleStop), with what this result says of it. Where
+// what it withdraws waits for that read (awaitsTranscript), the turn's end is still told at once,
+// and the stop is settled once the read ends (reconciled). So is a stop whose step this result
+// ended without the echo of a delivery with a native UUID: that delivery is taken where the loaded
+// snapshot records it once a read of the transcript that starts after this result has ended, and
+// only otherwise the stop's to withdraw or answer not taken, once such a read has succeeded, so
+// the stop waits for such a read (readFrom), which starts here unless one is under way, and, where
+// reads fail, for one that succeeds or for its bound.
 //
 // The turn's end also carries a prompt_result when a prompt of the daemon's started it, and that
 // frame says whether the provider failed the turn (providerFailed). A result that ends a step
@@ -919,20 +1125,22 @@ func (b *bridge) result(res resultLine) {
 	stepped := b.stepping
 	b.stepping, b.stepInitialized = false, false
 	b.refusal = ""
-	pending := b.pendingStop != nil
-	aborted := pending && res.interrupted()
-	stopOutcome := "nothing"
-	var withdrawn []string
-	// A result that ends the step before the interrupt takes it stops the turn only where the
-	// turn would have gone on: in a turn the bridge stepped, the queued delivery would have been
-	// the next step, and the turn ends here instead. A turn Claude Code started by itself ends
-	// here with or without the stop, and its queue starts the next turn, so the stop is nothing
-	// and the queue stays as it is.
-	if pending && (aborted || stepped && len(b.queue) > 0) {
-		stopOutcome = "stopped"
-		withdrawn = b.withdrawForStop(aborted)
+	// Each delivery the step ended unechoed waits for a read of the transcript from here, and its
+	// bound starts now, whether the stop holds it or unechoed does.
+	b.boundReads(b.taking)
+	p := b.pendingStop
+	aborted := p != nil && res.interrupted()
+	if p != nil {
+		b.pendingStop = nil
+		p.aborted, p.stepped, p.ended, p.taking = aborted, stepped, b.arrivals, b.taking
+		if slices.ContainsFunc(p.taking, func(d delivery) bool { return d.uuid != "" }) {
+			p.readFrom = b.reads + 1
+		}
+	} else {
+		for _, d := range b.taking {
+			b.awaitUnechoed(d)
+		}
 	}
-	answerAll(b.taking, errNotTaken)
 	b.taking = nil
 	failure := ""
 	if aborted {
@@ -952,7 +1160,7 @@ func (b *bridge) result(res resultLine) {
 		b.emitRaw(map[string]any{"type": "message_end", "message": map[string]any{
 			"role": "assistant", "stopReason": "error", "errorMessage": failure}})
 	}
-	if !pending && stepped && len(b.queue) > 0 {
+	if p == nil && stepped && b.sendable() {
 		b.sendQueued()
 		return
 	}
@@ -993,12 +1201,20 @@ func (b *bridge) result(res resultLine) {
 		}
 		b.emit(result)
 	}
-	b.answerStop(stopOutcome, withdrawn, nil)
+	switch {
+	case p == nil:
+	case b.awaitsTranscript(p):
+		b.log.Printf("stop %s waits for the native transcript to settle what it withdraws", p.requests[0].id)
+		b.settling = append(b.settling, p)
+		if b.reading == nil {
+			b.readNative()
+		}
+	default:
+		b.settleStop(p)
+	}
 	b.turn = ""
 	b.publishTurn()
-	if len(b.queue) > 0 {
-		b.sendQueued()
-	}
+	b.startQueued()
 }
 
 // writeUser sends text to Claude Code as one user message: blocks as its content where a delivery
@@ -1013,12 +1229,16 @@ func (b *bridge) result(res resultLine) {
 // before its turn had run — and a person's `/compact` runs for 6 to 29 s, long enough for a
 // delivery or the daemon's prompt to arrive inside the block. A block is closed by a row of its
 // own command_uuid in any state but `started` (commandLifecycle).
-func (b *bridge) writeUser(text string, blocks []json.RawMessage) {
+func (b *bridge) writeUser(text string, blocks []json.RawMessage, uuid string) {
 	content := any([]map[string]string{{"type": "text", "text": text}})
 	if len(blocks) > 0 {
 		content = blocks
 	}
-	b.writeClaude(map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": content}})
+	frame := map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": content}}
+	if uuid != "" {
+		frame["uuid"] = uuid
+	}
+	b.writeClaude(frame)
 }
 
 // writeClaude queues v for Claude Code as one stream-json line.

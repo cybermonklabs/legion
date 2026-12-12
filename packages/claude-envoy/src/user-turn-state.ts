@@ -17,16 +17,61 @@
 //     on the live view's frames so a person's own message shows once rather than twice
 //     (`packages/dispatch/web/src/features/agent-view/conversation.ts`). A row is recorded only
 //     once it exists, which is the point of the write order the router keeps.
+//   - native-write evidence for reservations whose receipt still needs confirmation. It is
+//     separate from the bounded row history, so pruning rows cannot force another host handoff.
+//     A restored plain reservation also counts as written where Claude Code's transcript, or a
+//     live row after the restore, holds the user row a guarded Legion bridge wrote for its own
+//     attempt (`inboxAttemptUUID`): a person's Send, or a card of that same attempt. A row an
+//     earlier release, or a bridge without the guard, wrote names the message alone
+//     (`inboxUserUUID`), and can be any attempt's, a later attempt's card included; so can such a
+//     bridge's answer `taken`. Neither counts an attempt as written: each reserved attempt of the
+//     message with no row of its own stays unknown (`legacyUnknown`) until Dispatch's thread of
+//     the message shows it holds that one attempt. A guarded bridge's hold of an attempt's line
+//     for such a row or line (`legacyConflict`) leaves the attempt unknown too, and is no write
+//     whatever the thread holds. This evidence stays in memory and is never saved as an
+//     attempt's own write. Claude Code has each restored Send it counts written, and each Send a
+//     guarded bridge held back that a row and the thread then prove written; no answer of the
+//     bridge is sure to have recorded the take of either, so the router records that Send's take
+//     once (`newWrittenEvidence`). A take marker is written once (`recordTakenMessage` ignores one
+//     already there), so where a bridge's answer recorded the take too, that costs nothing.
+//   - the reserved attempts a Stop left unknown beside another attempt of the same message
+//     (`stopLeftUnknown`): the bridge withdrew a line, but the Stop cannot tell whose it was.
+//     The saved mark keeps them unknown across a restart, even if a later transcript read finds
+//     no row of their own; a row of their own settles them and drops the mark. The mark is no
+//     evidence of a write: with no row or answer under the message's tag, Dispatch's thread of
+//     the message cannot make it one, and recovery answers the attempt with its error.
+//   - the attempts whose write a Stop withdrew before Claude Code took it, each with the
+//     bridge's reason, or "" for a withdrawal the Stop recorded itself, also while the Send's
+//     accept was still open, and when it was recorded, beside them (`withdrawn_recorded_at`). A
+//     frame of one redelivered after a restart answers the same withdrawal again rather than
+//     writing the Send after its Stop (`./user-turn-router`, `prepare`), and a Stop's own
+//     withdrawal is owed its answer until Dispatch holds the attempt's outcome: at once where no
+//     answer of the Stop names it, and otherwise once Dispatch can no longer record the Stop's
+//     answer, timed from when it was recorded, also across a restart (`stopAnswerDue`). A file an
+//     earlier release wrote holds no times: the restore that reads it gives each of its
+//     withdrawals the restore's time and saves it before any answer of them is owed
+//     (`saveRestoredTimes`), so the next restart keeps that time. A withdrawal of an attempt
+//     whose native write is recorded, before the withdrawal or after it, a terminal row the mod's
+//     note withdrew among them, owes its answer apart from that receipt
+//     (`withdrawn_after_write`), until Dispatch is seen holding the withdrawal or a reply, or this
+//     session posts the Stop's error reply (`confirmRefusal`).
 //
-// These records are bounded, by the rule the package writes once (`rememberBounded` and
-// `rememberBoundedEntry` in `./bounded-set`): a session that runs for weeks must not grow a file
-// without end, and entries thousands of messages old no longer help.
+// Settled records are bounded (`rememberBounded` and `rememberBoundedEntry` in `./bounded-set`).
+// An unresolved reservation stays until positive evidence settles it, even after later Sends:
+// dropping it would prevent recovery when its session resumes. A withdrawal stays while its
+// attempt's reservation is held, while the session has neither a reservation of the attempt nor
+// has handled it (a Stop withdrew its frame before prepare), or while its answer is owed apart
+// from that receipt, for the same reason: a frame of that attempt can still come back, or its
+// answer is still owed.
 import { lstat, readdir, rm } from "node:fs/promises"
 import { join } from "node:path"
 import { sessionDirectory, writeAtomically } from "@legion/envoy-client/dispatch-session-directory"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
+import type { StopAnswerDue } from "@legion/pi-shared/accept-user-turn"
+import { parseAttemptKey } from "@legion/pi-shared/dispatch-user-turn"
 import { z } from "zod"
 import { rememberBounded, rememberBoundedEntry } from "./bounded-set"
+import { ATTEMPT_MAX, inboxAttemptUUID, inboxUserUUID } from "./inbox-uuid"
 import { replayStateFile } from "./replay-state"
 import { roleStateFile } from "./session-identity"
 import {
@@ -48,7 +93,7 @@ const SESSION_ENTRY_SUFFIXES = [TURNS_FILE_SUFFIX, TAKEN_SUFFIX, QUEUED_SUFFIX] 
 /** The most handled attempts one session's file keeps, oldest dropped first. A person sends far
  *  fewer than this to one session, and an attempt this old can no longer be accepted: Dispatch
  *  accepts only an attempt a person asked for within the last minute. */
-const HANDLED_ATTEMPTS_MAX = 1_000
+export const HANDLED_ATTEMPTS_MAX = 1_000
 
 /** The most delivered rows one session's file keeps. It only has to outlive the live view's own
  *  ring, which holds far fewer messages than this. */
@@ -56,16 +101,54 @@ const DELIVERED_ROWS_MAX = 1_000
 
 const DeliveredRowSchema = z.object({ row: z.string(), message_id: z.string() })
 const CommandReceiptSchema = z.enum(["queued", "started", "answered"])
-type CommandReceipt = z.infer<typeof CommandReceiptSchema>
+type CommandReceipt = z.infer<typeof CommandReceiptSchema> | "interrupted"
+const ReceiptLifecycleSchema = z.enum(["reserved", "written", "confirmed"])
+type ReceiptLifecycle = z.infer<typeof ReceiptLifecycleSchema>
+
+/** A Stop's withdrawal of an attempt: the reason it gave (`UserTurnState.withdrawal`), when it was
+ *  first recorded, on the state's clock, by this process or one before it, or when the restore that
+ *  read it from a file an earlier release wrote did, whether no answer of the Stop names it
+ *  (`withdrawalUnnamed`), whether the restore read it back from the file
+ *  (`withdrawalRestored`), and whether the attempt's native write is recorded, before the
+ *  withdrawal or after it, which owes its Stop's answer apart from that receipt until Dispatch is
+ *  seen holding the answer (`afterWrite`, `confirmRefusal`). One no answer of its Stop names is
+ *  read back with no time. */
+interface Withdrawal {
+  readonly reason: string
+  readonly recordedAt?: number
+  readonly unnamed?: true
+  readonly restored?: true
+  readonly afterWrite?: true
+}
 
 /**
  * A session's file. The lists are oldest first, and a reader of a file written by another
  * release takes what it knows: an unknown key is left alone, and a missing one is empty.
+ * `withdrawn_recorded_at` gives the time of each withdrawal in `withdrawn` whose Stop's answer
+ * names it, beside that list rather than in its pairs, which a reader of an earlier release
+ * parses as two strings each. This release writes it wherever it writes `withdrawn`, empty or
+ * not: a withdrawal it gives no time is one no answer of its Stop names, and a file with
+ * `withdrawn` and no `withdrawn_recorded_at` is an earlier release's. `withdrawn_after_write` names
+ * the withdrawals whose Stop answer is owed apart from the attempt's receipt. A reader of an
+ * earlier release ignores it and writes none, so its next save drops it, and it owes such a
+ * withdrawal nothing once the receipt is written or confirmed. After a rollback to it and an
+ * upgrade back, a dropped entry cannot be rebuilt: the file then holds the withdrawal beside a
+ * written or confirmed receipt, which owes nothing (`stopAnswerDue`).
  */
 export const UserTurnStateSchema = z.object({
   handled: z.array(z.string()).default([]),
   commands: z.array(z.tuple([z.string(), CommandReceiptSchema])).default([]),
   rows: z.array(DeliveredRowSchema).default([]),
+  interrupted: z.array(z.string()).optional(),
+  receipt_states: z.array(z.tuple([z.string(), ReceiptLifecycleSchema])).optional(),
+  host_queued: z.array(z.string()).optional(),
+  withdrawn: z.array(z.tuple([z.string(), z.string()])).optional(),
+  withdrawn_recorded_at: z.array(z.tuple([z.string(), z.number()])).optional(),
+  /** Reserved attempts a Stop left unknown, saved so a restart keeps them unknown. */
+  unknown_writes: z.array(z.string()).optional(),
+  /** Withdrawals of an attempt whose native write is recorded, before the withdrawal or after it,
+   *  whose Stop's answer is still owed apart from that receipt (`Withdrawal.afterWrite`). */
+  withdrawn_after_write: z.array(z.string()).optional(),
 })
 
 export type UserTurnStateFile = z.infer<typeof UserTurnStateSchema>
@@ -103,38 +186,497 @@ export interface UserTurnState {
    * the disk must not be spent.
    */
   handle(key: string): Promise<void>
+  /** Records the attempt `key` as handled, as `handle` does, and holds no reservation of it: an
+   *  attempt this session refuses before any accept, which no recovery may accept. */
+  handleWithoutReservation(key: string): Promise<void>
   /** The Dispatch-confirmed command this attempt names, if any. */
   command(key: string): CommandReceipt | undefined
+  /** An owned settlement already knows the command's outcome and is posting its reply. */
+  commandReplyPending(key: string): boolean
   /** Records a confirmed command before the channel releases the next accept. */
   queueCommand(key: string): Promise<void>
-  /** Waits for `guardStart`, then checks the relay, records the start and hands off without yielding. */
-  startCommand(
-    key: string,
-    checkRecipient: () => void,
-    handoff: () => void,
-    guardStart: (start: () => void) => Promise<void>,
-  ): Promise<void>
+  /** Called under the attempt owner. After earlier file writes, rechecks saved outcomes and
+   *  `mayStart`, then records the start and hands off without yielding. It waits for no host result. */
+  startCommand(key: string, mayStart: () => boolean, handoff: () => void): Promise<void>
   /** Resolves true for a started or answered command, or once Dispatch confirms the refusal of
-   *  a queued one and the file records that fact. A replay can retry the same first reply. */
+   *  a queued one and the file records that fact. A command a Stop withdrew never ran: it is
+   *  recorded answered with no reply, and its reservation stays for the recovery of the
+   *  withdrawal, which posts the Stop's error reply where the Stop's answer is owed
+   *  (`stopAnswerDue`). A replay can retry the same first reply. Each caller holds the
+   *  attempt's owner (`actOnAttempt`, `@legion/pi-shared/accept-user-turn`), so two settlements
+   *  of one attempt never post at once. */
   settleCommand(key: string, reply: () => Promise<boolean>): Promise<boolean>
-  /** The Dispatch message a delivered row is, or undefined for a row of the session's own. */
+  /** Records an answered command reply and confirms its reservation before releasing the owner. */
+  confirmCommand(key: string): Promise<void>
+  canRecover(key: string): boolean
+  /** Drops the reservation of the attempt `key` names: its frame keeps the card, Dispatch refused
+   *  the attempt for good, or a server without write receipts accepted it. Restores the reservation
+   *  in memory if its deletion cannot be persisted. */
+  retireReservation(key: string): Promise<void>
+  hostQueued(key: string): boolean
+  queuedAtHost(key: string): Promise<void>
+  /** Modern reservations still needing reconciliation, even after their Envoy frame settled.
+   *  A reservation stays until a native write, a stored reply or Dispatch's own answer settles
+   *  it: the bound on this file's other lists never drops one. */
+  receiptAttempts(): readonly string[]
+  /** Records that Dispatch holds the outcome of the reservation `key` names, which leaves nothing
+   *  to recover. An attempt that holds no reservation is left as it is. A withdrawal that owes its
+   *  Stop's answer apart from the receipt still owes it (`stopAnswerDue`). */
+  confirmReceipt(key: string): Promise<void>
+  /** Records that Dispatch holds the reply refusing the attempt `key` names, which this session
+   *  refused before any accept and holds no reservation of, or holds the answer of a Stop that
+   *  withdrew it after its write (`stopAnswerDue`): no frame of it acts on it again, and no
+   *  answer of its withdrawal is owed once the file holds that. Its native-write receipt stays
+   *  as it is; a write that fails rejects and leaves the answer owed. */
+  confirmRefusal(key: string): Promise<void>
+  /** Whether Dispatch holds the outcome of the attempt `key` names (`confirmReceipt`,
+   *  `confirmRefusal`). */
+  receiptConfirmed(key: string): boolean
+  /** Positive native evidence, retained independently of the bounded row history. */
+  nativeWritten(key: string): boolean
+  /** Whether the reservation `key` names is still reserved and its native write unknown: the
+   *  restore's read of Claude Code's transcript failed, and neither a later read
+   *  (`readNativeWrites`) nor a live row of its own (`nativeRow`) has settled it
+   *  (`transcriptUnread`); or the bridge's evidence of it cannot be tied to this attempt
+   *  (`writeUnknown`). Neither proves that Claude Code has the Send or that it does not, so no
+   *  frame hands such an attempt to Claude Code, and no Stop withdraws it but where
+   *  `transcriptUnread` says. */
+  nativeUnknown(key: string): boolean
+  /** Whether the reservation `key` names is still reserved and was restored while the restore's
+   *  read of Claude Code's transcript failed, and neither a later read (`readNativeWrites`) nor a
+   *  live row of its own (`nativeRow`) has settled it. A Stop the Legion bridge answers by the
+   *  message's id withdraws such an attempt only where it is the one unsettled attempt of its
+   *  message, since the line the bridge withdrew can then only be its own; beside another, the
+   *  Stop leaves it unknown (`stopLeftUnknown`). */
+  transcriptUnread(key: string): boolean
+  /** Whether the reservation `key` names is still reserved and whether Claude Code has the Send
+   *  cannot be told from what the bridge gave of it: a row or answer under its message's tag
+   *  alone (`legacyUnknown`), or a guarded bridge's hold of its line for an earlier release's row
+   *  or line of the message (`legacyConflict`). No Stop withdraws or names such an attempt, and
+   *  recovery answers it with an error unless Dispatch's thread settles its row. */
+  writeUnknown(key: string): boolean
+  /** Whether the reservation `key` names is still reserved and its native evidence is only
+   *  message-scoped: a row Claude Code's transcript holds, read at the restore or appended live,
+   *  under its message's tag (`inboxUserUUID`) and no row of its own attempt
+   *  (`inboxAttemptUUID`), a bridge's answer under that tag alone (`legacyAnswer`), or a Stop that
+   *  left it unknown beside another attempt (`stopLeftUnknown`). No read of the transcript
+   *  settles it but one that finds its own row: it is this attempt's write only where Dispatch's
+   *  thread of the message holds this one attempt and a row or answer under the message's tag was
+   *  seen (`acceptLegacyRow`). A Stop's mark alone proves no write, whatever the thread holds, so
+   *  recovery's error is the only answer of such an attempt. */
+  legacyUnknown(key: string): boolean
+  /** Takes the message-scoped evidence of the reservation `key` names (`legacyUnknown`) as its
+   *  own write, in memory (`nativeWritten`), and answers whether it took it: Dispatch's thread of
+   *  the message holds this one attempt, so the row can be no other attempt's. A restored
+   *  reservation it takes, or one whose line a guarded bridge held back, is one
+   *  `newWrittenEvidence` names. A guarded bridge's hold of its line (`legacyConflict`) with no
+   *  such row or answer beside it is no write, and is left as it is; so is a Stop's mark
+   *  (`stopLeftUnknown`) where no row or answer under the message's tag was seen, since the
+   *  thread then proves nothing of the attempt's write. */
+  acceptLegacyRow(key: string): boolean
+  /** Takes a bridge's answer that names the reserved attempt `key` names by its message's tag
+   *  alone as message-scoped evidence (`legacyUnknown`), in memory: its answer `taken` to a line
+   *  that carried that tag (`InboxRows` `message`), which the bridge matches against every row
+   *  and line of the message, another attempt's included. A later read that finds its own row
+   *  counts it written, and one that finds none leaves it unknown. A withdrawn attempt, and one
+   *  already counted written, is left as it is. */
+  legacyAnswer(key: string): void
+  /** Records that a Stop left the reserved attempt `key` names unknown (`legacyUnknown`): its
+   *  transcript read failed (`transcriptUnread`), and another attempt of the message may own the
+   *  line the bridge withdrew. A later read, or a live row, that finds its own row counts it
+   *  written and drops the mark, and a read that finds none leaves it unknown, also after a
+   *  restart. Resolves once the mark is saved; a failed write leaves it in memory. A withdrawn
+   *  attempt, and one already counted written, is left as it is. */
+  stopLeftUnknown(key: string): Promise<void>
+  /** Whether the reservation `key` names is still reserved and a Stop left it unknown
+   *  (`stopLeftUnknown`), in this process or before a restart, and no row of its own or proof of
+   *  its write has settled it since. */
+  leftUnknownByStop(key: string): boolean
+  /** Takes a guarded bridge's hold of the line of the reserved attempt `key` names
+   *  (`InboxLegacyConflictError`): an earlier release's row or line of its message, written or
+   *  still waiting, may be the same Send, so the attempt is neither written nor unwritten
+   *  (`writeUnknown`), in memory, and nothing hands it over again. A row under its message's tag
+   *  that Claude Code appends later is message-scoped evidence of it (`nativeRow`). A withdrawn
+   *  attempt, and one already counted written, is left as it is. */
+  legacyConflict(key: string): void
+  /** Takes a user row Claude Code appended with the id `uuid`. A restored reservation's own row
+   *  (`inboxAttemptUUID`) counts it as written at once, in memory, as the restore's read of the
+   *  transcript counts it (`restoredNativeCandidates`, `newWrittenEvidence`), its native write is
+   *  no longer unknown, and a Stop's mark of it (`stopLeftUnknown`) is dropped. A row under a
+   *  message's tag alone (`inboxUserUUID`), which a line of an earlier release or of a bridge
+   *  without the guard carries, counts no attempt as written: each restored reservation of that
+   *  message with no row of its own, and each attempt of it the bridge held back
+   *  (`legacyConflict`), gets that row as message-scoped evidence (`legacyUnknown`). A withdrawn
+   *  attempt is left as it is. */
+  nativeRow(uuid: string): void
+  /** Reads Claude Code's transcript again where the restore's read failed: each restored
+   *  reservation whose own row it holds counts as written (`newWrittenEvidence`), and loses a
+   *  Stop's mark of it, one with only a row under its message's tag becomes unknown
+   *  (`legacyUnknown`), and every other one is known unwritten unless a Stop left it unknown
+   *  (`stopLeftUnknown`). Reads that overlap share one. A failed read rejects and changes
+   *  nothing. Undefined where no restored reservation waits on a read. */
+  readNativeWrites(): Promise<void> | undefined
+  /** The reservations counted written since the last call, each named once, that were still
+   *  reserved when counted and that no Stop withdrew, and whose take no answer of the bridge is
+   *  sure to have recorded: a restored plain reservation, by its own row, which the restore's read
+   *  of Claude Code's transcript, a later read (`readNativeWrites`) or a live row (`nativeRow`)
+   *  found, or by a row or answer under its message's tag that Dispatch's thread proved its own
+   *  (`acceptLegacyRow`); and a reservation whose line a guarded bridge held back
+   *  (`legacyConflict`), by such a proved row. Claude Code has each such Send, so the router
+   *  records its take. A bridge's answer can record it as well: a restored Send the restore's read
+   *  did not find is handed to the bridge again, and its row can come before the answer `taken`.
+   *  That second record costs nothing, since a take marker is written once
+   *  (`recordTakenMessage`). */
+  newWrittenEvidence(): readonly string[]
+  /** Records positive native evidence of the attempt `key` names at once, in memory and then on
+   *  disk, without posting its receipt. An attempt that holds no reservation, or whose outcome
+   *  Dispatch holds, is left as it is. A Stop's withdrawal of the attempt recorded before the
+   *  write then owes its answer apart from the receipt, as one recorded after it does
+   *  (`stopAnswerDue`), and is saved so with the evidence. A write that fails rejects and leaves
+   *  both in memory, and the next write saves them: `settleNativeWrite` writes again before it
+   *  posts the receipt. */
+  recordNativeWrite(key: string): Promise<void>
+  /** Persists a native write before confirming it, sharing an in-flight or successful receipt,
+   *  and marks a withdrawal of the attempt as `recordNativeWrite` does. An observer that already
+   *  started `recordNativeWrite` supplies that same promise as `recorded`, so confirmation waits
+   *  for the record without writing the evidence twice. */
+  settleNativeWrite(
+    key: string,
+    receipt: () => Promise<void>,
+    recorded?: Promise<void>,
+  ): Promise<void>
+  unansweredCommands(): readonly (readonly [string, CommandReceipt])[]
+  /** The Dispatch message a delivered row is: one recorded as delivered (`delivered`), or a row of
+   *  the bridge for a restored reservation, read at the restore or appended live with no handoff
+   *  of this process waiting for it: its attempt's own row (`inboxAttemptUUID`), or a row under its
+   *  message's tag (`inboxUserUUID`), which names the message alone and no attempt. Undefined for
+   *  a row of the session's own. It says which message a row shows, and proves no write. */
   messageOf(row: string): string | undefined
   delivered(row: string, messageId: string): Promise<void>
   idle(): Promise<void>
+  /** The reason a Stop gave when it withdrew the write of the attempt `key` names: the bridge's
+   *  words, or "" where the Stop held the write back before the host was asked. Undefined for an
+   *  attempt no Stop withdrew. */
+  withdrawal(key: string): string | undefined
+  /** Whether the restore read the withdrawal of the attempt `key` names back from the file: a
+   *  process before this one recorded it, so whether a stopped answer of that process names it,
+   *  and whether that answer reached Dispatch, this process knows only from when its answer is
+   *  owed (`stopAnswerDue`) and from Dispatch's outcome of the attempt. A withdrawal made again
+   *  here stays one the restore read. False for an attempt no Stop withdrew. */
+  withdrawalRestored(key: string): boolean
+  /** Every attempt a Stop withdrew that this file still records (`withdrawal`). */
+  withdrawnAttempts(): readonly string[]
+  /** When the answer of the Stop that withdrew the attempt `key` names is owed
+   *  (`UserTurnWithdrawals.stopAnswerDue`, `@legion/pi-shared/accept-user-turn`), while its
+   *  reservation is held and not confirmed, or while the session has not handled the attempt at
+   *  all: a Stop withdrew its frame before the frame's prepare, so no reservation of it exists
+   *  yet and Dispatch holds no answer of it either. A withdrawal of an attempt whose native write
+   *  is recorded, before the withdrawal or after it (`recordNativeWrite`), owes its answer apart
+   *  from that receipt, until Dispatch is seen holding the answer (`confirmRefusal`): a confirmed
+   *  write receipt shows the Send delivered, and says nothing of the Stop. One no answer of its
+   *  Stop names (`withdrawalUnnamed`), which the file holds with no time, is owed at once; any
+   *  other is timed from when it was recorded, on `now`'s clock, by this process or by one
+   *  before a restart, so a restart inside the window of a Stop's answer still waits it out. One
+   *  read from a file an earlier release wrote is timed from the restore that read it, and is
+   *  owed nothing until that time is saved (`saveRestoredTimes`). A bridge withdrawal named by
+   *  this server's Stop follows the same answer window. */
+  stopAnswerDue(key: string): StopAnswerDue | undefined
+  /** The clock this state times its withdrawals by, in milliseconds. */
+  now(): number
+  /** Records that a Stop withdrew the write of the attempt `key` names, for `withdrawal`, and
+   *  resolves once the file holding it is in place. The withdrawals made before that write starts
+   *  share it. A write that fails rejects each of them and takes each back, so `withdrawal` no
+   *  longer reads it: the Send goes on as if no Stop had withdrawn it. A new withdrawal of an
+   *  attempt whose receipt is written or confirmed owes its answer apart from that receipt
+   *  (`stopAnswerDue`). A withdrawal made again, also one the restore read back, keeps its Stop's
+   *  word that no answer names it (`withdrawalUnnamed`), whether it owes its answer apart from
+   *  the receipt, and the time it was first given, or none where it had none, so re-recording it
+   *  cannot extend the window of its Stop's answer (`stopAnswerDue`). Only a new withdrawal is
+   *  timed from now. */
+  withdraw(key: string, reason: string): Promise<void>
+  /** Records that no answer of the Stop that withdrew the attempt `key` names it, so Dispatch
+   *  never records that answer for it: the withdrawal's answer is owed at once
+   *  (`stopAnswerDue`). The file then gives the withdrawal no time, so a restart reads it owed at
+   *  once too; that write runs behind the state's other writes, the marks made before it starts
+   *  share it, and one that fails leaves the time, after which a restart reads it owed once its
+   *  window has passed. An attempt no Stop withdrew is left as it is. */
+  withdrawalUnnamed(key: string): void
+  /** Saves the times this restore gave the withdrawals of a file an earlier release wrote, which
+   *  saved none: each was given the time of the restore, and is owed nothing (`stopAnswerDue`)
+   *  until that time is in the file, so a later restart reads it and starts no new window. The
+   *  calls made while one save runs share it. A save that fails rejects and leaves them owed
+   *  nothing, and the next call saves them again, with the same time. Undefined where no such
+   *  time waits to be saved. */
+  saveRestoredTimes(): Promise<void> | undefined
 }
 
-export function userTurnState(file: string, restored: UserTurnStateFile): UserTurnState {
+/** Restored plain reservations whose native write still needs evidence. Commands have their
+ *  own saved outcome, and withdrawals must finish their Stop answer, not a write receipt. An
+ *  attempt above `ATTEMPT_MAX`, which only a forged frame names, has no row id of its own
+ *  (`inboxAttemptUUID` refuses it), so no transcript holds evidence of its write: it is left to
+ *  recovery as a reservation with no native evidence. */
+export function restoredNativeCandidates(
+  restored: UserTurnStateFile,
+): readonly { readonly key: string; readonly messageId: string; readonly attempt: number }[] {
+  const commands = new Set(restored.commands.map(([key]) => key))
+  const withdrawn = new Set(restored.withdrawn?.map(([key]) => key))
+  const candidates: { key: string; messageId: string; attempt: number }[] = []
+  for (const [key, status] of restored.receipt_states ?? []) {
+    if (status !== "reserved" || commands.has(key) || withdrawn.has(key)) continue
+    const parsed = parseAttemptKey(key)
+    if (parsed !== undefined && parsed.attempt <= ATTEMPT_MAX) candidates.push({ key, ...parsed })
+  }
+  return candidates
+}
+
+/** The restore's read of Claude Code's transcript that failed: `read` makes it again, for the
+ *  session id the record was restored for (`UserTurnState.readNativeWrites`). */
+export interface UnreadNativeRows {
+  readonly read: () => Promise<ReadonlySet<string>>
+}
+
+/** `nativeRows` is what the restore read of Claude Code's transcript for the restored plain
+ *  reservations (`restoredNativeCandidates`): the user row ids it holds, or the read that failed
+ *  (`UnreadNativeRows`), or undefined for a host whose transcript gives no such evidence. */
+export function userTurnState(
+  file: string,
+  restored: UserTurnStateFile,
+  now: () => number = () => Date.now(),
+  nativeRows?: ReadonlySet<string> | UnreadNativeRows,
+): UserTurnState {
   const handled = new Set(restored.handled)
-  const commands = new Map(restored.commands.slice(-HANDLED_ATTEMPTS_MAX))
-  const refusing = new Map<string, Promise<boolean>>()
+  const commands = new Map<string, CommandReceipt>(
+    restored.commands.map(([key, receipt]) => [
+      key,
+      receipt === "started" || restored.interrupted?.includes(key) ? "interrupted" : receipt,
+    ]),
+  )
+  const recoveryKeys = new Set(restored.commands.map(([key]) => key))
+  const receipts = new Map<string, ReceiptLifecycle>(restored.receipt_states ?? [])
+  // A restored reservation's own row names its message and attempt (`inboxAttemptUUID`), and is
+  // evidence of its write. A row an earlier release wrote names the message alone
+  // (`inboxUserUUID`), and can be any attempt's, also a card's of a later attempt: it is no
+  // evidence of a write until Dispatch's thread shows the message holds one attempt
+  // (`acceptLegacyRow`). Either evidence stays in memory until Dispatch authorizes that attempt
+  // through recovery, and is never saved as the attempt's own write.
+  const recoverNative = new Set<string>()
+  /** Each restored plain reservation's own row id and its message's tag, read from the
+   *  transcript or appended live (`nativeRow`). */
+  const restoredRows = new Map<string, { readonly own: string; readonly legacy: string }>()
+  /** The restored plain reservations by their own row id. */
+  const restoredByRow = new Map<string, string>()
+  /** The restored plain reservations by their message's tag. */
+  const restoredByLegacyRow = new Map<string, string[]>()
+  for (const { key, messageId, attempt } of restoredNativeCandidates(restored)) {
+    const own = inboxAttemptUUID({ messageId, attempt })
+    const legacy = inboxUserUUID(messageId)
+    restoredRows.set(key, { own, legacy })
+    restoredByRow.set(own, key)
+    const keys = restoredByLegacyRow.get(legacy)
+    if (keys === undefined) restoredByLegacyRow.set(legacy, [key])
+    else keys.push(key)
+  }
+  /** The reservations counted written whose take the router has not been told of
+   *  (`newWrittenEvidence`). */
+  const newlyWritten = new Set<string>()
+  /** Counts the reservation `key` written by evidence of its own (`recoverNative`). The first
+   *  count of one that is still reserved, and that is restored or whose line a guarded bridge
+   *  held back (`legacyConflicts`), so that no answer of the bridge is sure to have recorded its
+   *  take, is kept for the router (`newWrittenEvidence`), so this evidence records its take once. */
+  const countWritten = (key: string): void => {
+    if (recoverNative.has(key)) return
+    recoverNative.add(key)
+    if (receipts.get(key) !== "reserved") return
+    if (restoredRows.has(key) || legacyConflicts.has(key)) newlyWritten.add(key)
+  }
+  /** The reservations whose native evidence is only message-scoped (`legacyUnknown`): a row under
+   *  their message's tag alone, a bridge's answer to a line under it, or a Stop's unknown mark. */
+  const legacyUnknown = new Set<string>()
+  /** The reservations a Stop left unknown, saved while their receipts are still reserved. */
+  const stopUnknown = new Set<string>()
+  for (const key of restored.unknown_writes ?? []) {
+    if (!restoredRows.has(key)) continue
+    stopUnknown.add(key)
+    legacyUnknown.add(key)
+  }
+  /** The tags (`inboxUserUUID`) of restored reservations' messages under which a row Claude Code
+   *  holds, or a bridge's answer, was seen: message-scoped evidence that some attempt of the
+   *  message was written, which a Stop's mark is not (`acceptLegacyRow`). Only a restored
+   *  reservation is ever left unknown by a Stop (`transcriptUnread`), so no other tag is kept. */
+  const seenTags = new Set<string>()
+  /** The tag of the message the attempt `key` names, or undefined for a key that names none. */
+  const messageTag = (key: string): string | undefined => {
+    const parsed = parseAttemptKey(key)
+    return parsed === undefined ? undefined : inboxUserUUID(parsed.messageId)
+  }
+  /** The reservations whose line a guarded bridge held back (`legacyConflict`), each with its
+   *  message's tag (`inboxUserUUID`), which a row under it matches (`nativeRow`), or undefined
+   *  for a key that names no attempt. */
+  const legacyConflicts = new Map<string, string | undefined>()
+  /** Takes the rows `found`, a read of the transcript, holds of the restored reservations `keys`. */
+  const takeRows = (found: ReadonlySet<string>, keys: Iterable<string>): void => {
+    for (const key of keys) {
+      const rows = restoredRows.get(key)
+      if (rows === undefined) continue
+      if (found.has(rows.own)) {
+        countWritten(key)
+        legacyUnknown.delete(key)
+        stopUnknown.delete(key)
+      } else if (found.has(rows.legacy)) {
+        seenTags.add(rows.legacy)
+        legacyUnknown.add(key)
+      }
+    }
+  }
+  /** The restored plain reservations whose native write is unknown while the restore's failed
+   *  read (`readNative`) waits to be made again (`readNativeWrites`). */
+  const nativeUnknown = new Set<string>()
+  let readNative: (() => Promise<ReadonlySet<string>>) | undefined
+  let readingNative: Promise<void> | undefined
+  if (nativeRows !== undefined && "read" in nativeRows) {
+    readNative = nativeRows.read
+    for (const key of restoredRows.keys()) nativeUnknown.add(key)
+  } else if (nativeRows !== undefined) {
+    takeRows(nativeRows, restoredRows.keys())
+  }
+  const hostQueued = new Set(restored.host_queued ?? [])
+  /** Each withdrawal by its attempt key: the reason the Stop gave, and when it was recorded, for
+   *  one whose Stop's answer may name it (`stopAnswerDue`). The file holds `[key, reason]` in
+   *  `withdrawn` and `[key, time]` in `withdrawn_recorded_at`, which a file of this release holds
+   *  wherever it holds a withdrawal: a withdrawal it gives no time is one no answer of its Stop
+   *  names. A file with no `withdrawn_recorded_at` at all is an earlier release's, which saved no
+   *  time: each of its withdrawals is given the time of this restore, held owed nothing until
+   *  that time is saved (`unsavedTimes`, `saveRestoredTimes`), so a later restart keeps it rather
+   *  than starting a new window. Each is one the restore read (`withdrawalRestored`), and one
+   *  `withdrawn_after_write` names still owes its answer apart from its receipt. */
+  const restoredAt = now()
+  const earlierRelease = restored.withdrawn_recorded_at === undefined
+  const recordedTimes = new Map(restored.withdrawn_recorded_at ?? [])
+  const owedApart = new Set(restored.withdrawn_after_write ?? [])
+  const unsavedTimes = new Set<string>()
+  const withdrawals = new Map<string, Withdrawal>(
+    (restored.withdrawn ?? []).map(([key, reason]): [string, Withdrawal] => {
+      const afterWrite = owedApart.has(key) ? { afterWrite: true as const } : {}
+      if (earlierRelease) {
+        unsavedTimes.add(key)
+        return [key, { reason, recordedAt: restoredAt, restored: true, ...afterWrite }]
+      }
+      const recordedAt = recordedTimes.get(key)
+      return [
+        key,
+        recordedAt === undefined
+          ? { reason, restored: true, ...afterWrite }
+          : { reason, recordedAt, restored: true, ...afterWrite },
+      ]
+    }),
+  )
+  /** The write that saves the times this restore gave (`saveRestoredTimes`), while it runs. */
+  let savingTimes: Promise<void> | undefined
+  const confirmingNative = new Map<string, Promise<void>>()
+  const commandReplies = new Set<string>()
   const rows = new Map(restored.rows.map(({ row, message_id }) => [row, message_id]))
   let lastWrite: Promise<void> = Promise.resolve()
   let settled = lastWrite
+  /** The write the withdrawals made since the last one started wait for (`withdraw`). */
+  let withdrawalWrite: Promise<void> | undefined
+  /** Each withdrawal that write carries, with the withdrawal it replaced: what a failed write puts
+   *  back, reason and time together. */
+  const unwrittenWithdrawals = new Map<string, Withdrawal | undefined>()
+  /** The write the marks of `withdrawalUnnamed` made since the last one started share. */
+  let unnamedWrite: Promise<void> | undefined
+
+  /** Bounds apply only to settled history, never to work a restart still has to finish.
+   *  `onDrop`, where given, is called with each key dropped, after its deletion. */
+  const pruneSettled = <Status>(
+    records: Map<string, Status>,
+    settled: Status,
+    onDrop?: (key: string) => void,
+  ): void => {
+    for (const [key, status] of records) {
+      if (records.size <= HANDLED_ATTEMPTS_MAX) break
+      if (status !== settled) continue
+      records.delete(key)
+      onDrop?.(key)
+    }
+  }
+  const rememberCommand = (key: string, status: CommandReceipt): void => {
+    commands.set(key, status)
+    pruneSettled(commands, "answered")
+  }
+  /** The oldest withdrawals past the bound go, each only once the Stop's answer it may owe is
+   *  settled: its reservation confirmed, or no reservation of an attempt the session handled. A
+   *  frame of a reserved attempt can still come back, a withdrawal of an attempt neither reserved
+   *  nor handled is still owed its refusal (`stopAnswerDue`), and a Stop's answer owed apart from
+   *  the receipt must still be posted. */
+  const pruneWithdrawals = (): void => {
+    for (const [key, withdrawal] of withdrawals) {
+      if (withdrawals.size <= HANDLED_ATTEMPTS_MAX) break
+      if (withdrawal.afterWrite === true) continue
+      const reservation = receipts.get(key)
+      if (reservation === "confirmed" || (reservation === undefined && handled.has(key))) {
+        withdrawals.delete(key)
+      }
+    }
+  }
+  /** Drops the withdrawal of `key` once the record that showed its Stop's answer settled leaves
+   *  the bounded history: with neither a receipt nor a handled mark, it would read as one of an
+   *  attempt never prepared, whose refusal is still owed (`stopAnswerDue`). One that still owes
+   *  its answer apart from the receipt (`afterWrite`) stays. */
+  const retireSettledWithdrawal = (key: string): void => {
+    if (withdrawals.get(key)?.afterWrite !== true) withdrawals.delete(key)
+  }
+  /** Drops the oldest confirmed receipts past the bound (`pruneSettled`), and with each the
+   *  withdrawal of its attempt it settled (`retireSettledWithdrawal`). */
+  const pruneReceipts = (): void => pruneSettled(receipts, "confirmed", retireSettledWithdrawal)
+  /** Retires the withdrawal of an attempt the handled history dropped that holds no reservation
+   *  (`retireSettledWithdrawal`): only its handled mark showed that withdrawal settled. */
+  const retireDroppedHandled = (dropped: string): void => {
+    if (!receipts.has(dropped)) retireSettledWithdrawal(dropped)
+  }
+  /** Remembers that the session handled `key` (`rememberBounded`), retiring the withdrawal of
+   *  each attempt the bounded history drops with no reservation (`retireDroppedHandled`), `key`
+   *  itself among them where a restored set already past the bound holds it oldest. */
+  const rememberHandled = (key: string): void =>
+    rememberBounded(handled, key, HANDLED_ATTEMPTS_MAX, retireDroppedHandled)
 
   const snapshot = (): string => {
+    // Wherever the file holds a withdrawal it holds the times too, an empty list included, so a
+    // withdrawal given no time is one no answer of its Stop names, owed at once after a restart as
+    // in this process, and a file with no times at all is an earlier release's.
+    const recordedAt = [...withdrawals].flatMap(([key, withdrawal]): [string, number][] =>
+      withdrawal.recordedAt === undefined || withdrawal.unnamed === true
+        ? []
+        : [[key, withdrawal.recordedAt]],
+    )
+    const unknownWrites = [...stopUnknown].filter((key) => receipts.get(key) === "reserved")
+    const afterWrite = [...withdrawals]
+      .filter(([, withdrawal]) => withdrawal.afterWrite === true)
+      .map(([key]) => key)
     const state: UserTurnStateFile = {
       handled: [...handled].slice(-HANDLED_ATTEMPTS_MAX),
-      commands: [...commands],
+      ...(receipts.size === 0 ? {} : { receipt_states: [...receipts] }),
+      ...(hostQueued.size === 0 ? {} : { host_queued: [...hostQueued] }),
+      ...(unknownWrites.length === 0 ? {} : { unknown_writes: unknownWrites }),
+      ...(withdrawals.size === 0
+        ? {}
+        : {
+            withdrawn: [...withdrawals].map(([key, { reason }]): [string, string] => [key, reason]),
+            withdrawn_recorded_at: recordedAt,
+          }),
+      ...(afterWrite.length === 0 ? {} : { withdrawn_after_write: afterWrite }),
+      // Deployed plugins parse only queued|started|answered. Preserve their enum; the optional
+      // interrupted list distinguishes an unknown result without making the whole file unreadable.
+      commands: [...commands].map(([key, receipt]) => [
+        key,
+        receipt === "interrupted" ? "queued" : receipt,
+      ]),
+      ...([...commands.values()].includes("interrupted")
+        ? {
+            interrupted: [...commands]
+              .filter(([, receipt]) => receipt === "interrupted")
+              .map(([key]) => key),
+          }
+        : {}),
       rows: [...rows].slice(-DELIVERED_ROWS_MAX).map(([row, message_id]) => ({ row, message_id })),
     }
     return `${JSON.stringify(state)}\n`
@@ -147,57 +689,361 @@ export function userTurnState(file: string, restored: UserTurnStateFile): UserTu
     return run
   }
   const write = (): Promise<void> => afterWrites(() => writeAtomicStateFile(file, snapshot()))
+  const confirm = async (key: string): Promise<void> => {
+    const previous = receipts.get(key)
+    const command = commands.get(key)
+    // Confirmation settles the withdrawal, including the queued command that never ran.
+    if (withdrawals.has(key) && command === "queued") rememberCommand(key, "answered")
+    receipts.set(key, "confirmed")
+    if (previous === undefined) pruneReceipts()
+    try {
+      await write()
+    } catch (error) {
+      if (previous === undefined) receipts.delete(key)
+      else receipts.set(key, previous)
+      if (command !== undefined) commands.set(key, command)
+      throw error
+    }
+  }
+  // Confirms the reservation of `key`. An attempt that holds none, such as one retired while its
+  // native write was being posted, stays as it is.
+  const confirmReceipt = (key: string): Promise<void> =>
+    receipts.has(key) ? confirm(key) : settled
+  // Confirms the refusal of `key`, which also answers a withdrawal that owed its Stop's answer
+  // apart from the receipt (`afterWrite`): taken away in memory, and put back if the write fails.
+  // Such a withdrawal keeps its receipt as it is; where the bounded history already dropped that
+  // receipt, the refusal is confirmed as any other, so the answered withdrawal never reads as one
+  // of an attempt never prepared.
+  const confirmRefusal = async (key: string): Promise<void> => {
+    const withdrawal = withdrawals.get(key)
+    if (withdrawal?.afterWrite !== true) return confirm(key)
+    const { afterWrite: _, ...answered } = withdrawal
+    withdrawals.set(key, answered)
+    try {
+      await (receipts.has(key) ? write() : confirm(key))
+    } catch (error) {
+      const current = withdrawals.get(key)
+      if (current !== undefined) withdrawals.set(key, { ...current, afterWrite: true })
+      throw error
+    }
+  }
+  // Records the native write of `key` in memory. A withdrawal recorded while the Send was still
+  // unwritten owes its Stop's answer apart from the receipt from then on (`afterWrite`), keeping
+  // its time and unnamed mark, and the next write saves both: whichever came first, a written row
+  // the Stop withdrew owes it. Only the step from reserved marks it, so a write recorded again
+  // after `confirmRefusal` answered the withdrawal owes nothing more.
+  const recordWritten = (key: string): void => {
+    const unwritten = receipts.get(key) === "reserved"
+    receipts.set(key, "written")
+    const withdrawal = withdrawals.get(key)
+    if (unwritten && withdrawal !== undefined && withdrawal.afterWrite !== true) {
+      withdrawals.set(key, { ...withdrawal, afterWrite: true })
+    }
+  }
 
+  const confirmCommand = async (key: string): Promise<void> => {
+    const status = commands.get(key)
+    rememberCommand(key, "answered")
+    // A withdrawn command leaves its reservation to withdrawal recovery, not a command reply.
+    const receipt = withdrawals.has(key) ? undefined : receipts.get(key)
+    if (receipt !== undefined) receipts.set(key, "confirmed")
+    try {
+      await write()
+    } catch (error) {
+      if (commands.has(key)) commands.set(key, status ?? "queued")
+      if (receipt !== undefined) receipts.set(key, receipt)
+      throw error
+    }
+  }
+  const writeUnknown = (key: string): boolean =>
+    (legacyUnknown.has(key) || legacyConflicts.has(key)) && receipts.get(key) === "reserved"
+  const transcriptUnread = (key: string): boolean =>
+    nativeUnknown.has(key) && receipts.get(key) === "reserved"
+  /** Whether the attempt `key` names may be held neither written nor unwritten (`legacyAnswer`,
+   *  `stopLeftUnknown`, `legacyConflict`): reserved, no Stop withdrew it, and not counted written. */
+  const mayMarkUnknown = (key: string): boolean =>
+    receipts.get(key) === "reserved" && !withdrawals.has(key) && !recoverNative.has(key)
   return {
     handled: (key) => handled.has(key),
     handle(key) {
-      rememberBounded(handled, key, HANDLED_ATTEMPTS_MAX)
+      rememberHandled(key)
+      if (!receipts.has(key)) receipts.set(key, "reserved")
+      pruneReceipts()
       return write()
     },
-    command: (key) => commands.get(key),
-    queueCommand(key) {
-      rememberBoundedEntry(commands, key, "queued", HANDLED_ATTEMPTS_MAX)
+    handleWithoutReservation(key) {
+      rememberHandled(key)
       return write()
     },
-    startCommand(key, checkRecipient, handoff, guardStart) {
-      return afterWrites(() =>
-        guardStart(() => {
-          checkRecipient()
-          rememberBoundedEntry(commands, key, "started", HANDLED_ATTEMPTS_MAX)
-          try {
-            // Do not yield between recording the start and handing the command to the host.
-            writeAtomically(file, snapshot())
-          } catch (error) {
-            commands.set(key, "queued")
-            throw error
-          }
-          handoff()
-        }),
-      )
-    },
-    settleCommand(key, reply) {
-      const pending = refusing.get(key)
-      if (pending !== undefined) return pending
-      const refusal = (async () => {
-        const status = commands.get(key)
-        if (status === "started" || status === "answered") return true
-        rememberBoundedEntry(commands, key, "queued", HANDLED_ATTEMPTS_MAX)
-        // The previous queue write may have failed after recording the receipt in memory.
+    canRecover: (key) => receipts.has(key) && receipts.get(key) !== "confirmed",
+    async retireReservation(key) {
+      const previous = receipts.get(key)
+      if (previous === undefined) return settled
+      // Only `handle` makes a reservation, so the attempt was handled. A withdrawn attempt whose
+      // handled mark the bounded history already dropped gets it back, the newest entry: with
+      // neither mark nor receipt, its withdrawal would read as one of an attempt never
+      // prepared, owed its refusal again. The mark stays where the write fails, being true.
+      if (!handled.has(key) && withdrawals.has(key)) rememberHandled(key)
+      receipts.delete(key)
+      try {
         await write()
-        if (!(await reply())) return false
-        rememberBoundedEntry(commands, key, "answered", HANDLED_ATTEMPTS_MAX)
+      } catch (error) {
+        receipts.set(key, previous)
+        throw error
+      }
+    },
+    hostQueued: (key) => hostQueued.has(key),
+    queuedAtHost(key) {
+      rememberBounded(hostQueued, key, HANDLED_ATTEMPTS_MAX)
+      return write()
+    },
+    withdrawal: (key) => withdrawals.get(key)?.reason,
+    withdrawalRestored: (key) => withdrawals.get(key)?.restored === true,
+    withdrawnAttempts: () => [...withdrawals.keys()],
+    stopAnswerDue(key) {
+      const withdrawal = withdrawals.get(key)
+      if (withdrawal === undefined || unsavedTimes.has(key)) return undefined
+      if (withdrawal.afterWrite !== true) {
+        const receipt = receipts.get(key)
+        if (receipt === undefined ? handled.has(key) : receipt !== "reserved") return undefined
+      }
+      return withdrawal.recordedAt === undefined || withdrawal.unnamed === true
+        ? { owed: "at-once" }
+        : { owed: "after-window", recordedAt: withdrawal.recordedAt }
+    },
+    saveRestoredTimes() {
+      if (unsavedTimes.size === 0) return undefined
+      savingTimes ??= write().then(
+        () => {
+          savingTimes = undefined
+          unsavedTimes.clear()
+        },
+        (error: unknown) => {
+          savingTimes = undefined
+          throw error
+        },
+      )
+      return savingTimes
+    },
+    now,
+    withdraw(key, reason) {
+      const previous = withdrawals.get(key)
+      if (!unwrittenWithdrawals.has(key)) unwrittenWithdrawals.set(key, previous)
+      // A withdrawal made again keeps the time it was first given, or none, so re-recording it
+      // never extends the window of the Stop answer that may name it.
+      const recordedAt = previous === undefined ? now() : previous.recordedAt
+      // A new withdrawal of an attempt whose receipt no longer says the Send is unwritten owes the
+      // Stop's answer apart from that receipt; one made again keeps what the first said.
+      const receipt = receipts.get(key)
+      const afterWrite =
+        previous === undefined
+          ? receipt === "written" || receipt === "confirmed"
+          : previous.afterWrite === true
+      withdrawals.set(key, {
+        reason,
+        ...(recordedAt === undefined ? {} : { recordedAt }),
+        ...(previous?.unnamed === true ? { unnamed: true as const } : {}),
+        ...(previous?.restored === true ? { restored: true as const } : {}),
+        ...(afterWrite ? { afterWrite: true as const } : {}),
+      })
+      pruneWithdrawals()
+      withdrawalWrite ??= afterWrites(async () => {
+        withdrawalWrite = undefined
+        const carried = new Map(unwrittenWithdrawals)
+        unwrittenWithdrawals.clear()
         try {
-          await write()
+          await writeAtomicStateFile(file, snapshot())
         } catch (error) {
-          if (commands.has(key)) commands.set(key, "queued")
+          for (const [key, previous] of carried) {
+            // A withdrawal made again since this write started rides the next one, whose failure
+            // puts back what came before both. A brand-new withdrawal goes, since no file holds
+            // it. A withdrawal made again changed its reason alone, so the failure puts back only
+            // that reason: what else happened to the withdrawal since stands, a duty a native
+            // write gave it or a confirmed refusal took away (`afterWrite`), a Stop's word that
+            // no answer names it (`unnamed`), and its retirement once settled history dropped it.
+            const current = withdrawals.get(key)
+            if (unwrittenWithdrawals.has(key)) unwrittenWithdrawals.set(key, previous)
+            else if (previous === undefined || current === undefined) withdrawals.delete(key)
+            else withdrawals.set(key, { ...current, reason: previous.reason })
+          }
           throw error
         }
-        return true
-      })().finally(() => refusing.delete(key))
-      refusing.set(key, refusal)
-      return refusal
+      })
+      return withdrawalWrite
     },
-    messageOf: (row) => rows.get(row),
+    withdrawalUnnamed(key) {
+      const withdrawal = withdrawals.get(key)
+      if (withdrawal === undefined || withdrawal.unnamed === true) return
+      withdrawals.set(key, { ...withdrawal, unnamed: true })
+      // The file then gives the withdrawal no time. A write that fails leaves the time, and a
+      // restart then reads the answer owed once its window has passed rather than at once. A mark
+      // made before the shared write starts rides it; one made after queues the next.
+      if (withdrawal.recordedAt === undefined || unnamedWrite !== undefined) return
+      unnamedWrite = afterWrites(() => {
+        unnamedWrite = undefined
+        return writeAtomicStateFile(file, snapshot())
+      })
+      void unnamedWrite.catch(() => undefined)
+    },
+    receiptAttempts: () =>
+      [...receipts].filter(([, status]) => status !== "confirmed").map(([key]) => key),
+    confirmReceipt,
+    confirmRefusal,
+    receiptConfirmed: (key) => receipts.get(key) === "confirmed",
+    nativeWritten: (key) =>
+      receipts.get(key) === "written" ||
+      (receipts.get(key) === "reserved" && recoverNative.has(key)),
+    nativeUnknown: (key) => transcriptUnread(key) || writeUnknown(key),
+    transcriptUnread,
+    writeUnknown,
+    legacyUnknown: (key) => legacyUnknown.has(key) && receipts.get(key) === "reserved",
+    acceptLegacyRow(key) {
+      if (!legacyUnknown.has(key)) return false
+      // A Stop's mark is no evidence of a write: where no row or answer under the message's tag
+      // was seen, a thread that holds this one attempt proves nothing of it.
+      const tag = restoredRows.get(key)?.legacy
+      if (stopUnknown.has(key) && (tag === undefined || !seenTags.has(tag))) return false
+      legacyUnknown.delete(key)
+      stopUnknown.delete(key)
+      countWritten(key)
+      legacyConflicts.delete(key)
+      nativeUnknown.delete(key)
+      return true
+    },
+    legacyAnswer(key) {
+      const tag = messageTag(key)
+      if (tag !== undefined && restoredByLegacyRow.has(tag)) seenTags.add(tag)
+      if (mayMarkUnknown(key)) legacyUnknown.add(key)
+    },
+    stopLeftUnknown(key) {
+      if (!mayMarkUnknown(key)) return Promise.resolve()
+      legacyUnknown.add(key)
+      stopUnknown.add(key)
+      return write()
+    },
+    leftUnknownByStop: (key) => stopUnknown.has(key) && receipts.get(key) === "reserved",
+    legacyConflict(key) {
+      if (!mayMarkUnknown(key) || legacyConflicts.has(key)) return
+      legacyConflicts.set(key, messageTag(key))
+    },
+    nativeRow(uuid) {
+      const own = restoredByRow.get(uuid)
+      if (own !== undefined && !withdrawals.has(own)) {
+        countWritten(own)
+        nativeUnknown.delete(own)
+        legacyUnknown.delete(own)
+        stopUnknown.delete(own)
+        legacyConflicts.delete(own)
+      }
+      // A read of the transcript still under way may hold an attempt's own row, so a row of an
+      // earlier release leaves that read to settle it (`nativeUnknown`) as well.
+      const tagged = restoredByLegacyRow.get(uuid)
+      if (tagged !== undefined) seenTags.add(uuid)
+      for (const key of tagged ?? []) {
+        if (!withdrawals.has(key) && !recoverNative.has(key)) legacyUnknown.add(key)
+      }
+      for (const [key, tag] of legacyConflicts) {
+        if (tag === uuid) legacyUnknown.add(key)
+      }
+    },
+    readNativeWrites() {
+      const read = readNative
+      if (read === undefined || nativeUnknown.size === 0) return undefined
+      readingNative ??= Promise.resolve()
+        .then(read)
+        .then((rows) => {
+          takeRows(rows, nativeUnknown)
+          nativeUnknown.clear()
+          readNative = undefined
+        })
+        .finally(() => {
+          readingNative = undefined
+        })
+      return readingNative
+    },
+    newWrittenEvidence() {
+      // A Stop may have withdrawn an attempt before a later read found its row (`takeRows`).
+      const keys = [...newlyWritten].filter((key) => !withdrawals.has(key))
+      newlyWritten.clear()
+      return keys
+    },
+    recordNativeWrite(key) {
+      if (!receipts.has(key) || receipts.get(key) === "confirmed") return settled
+      recordWritten(key)
+      return write()
+    },
+    settleNativeWrite(key, receipt, recorded) {
+      const pending = confirmingNative.get(key)
+      if (pending !== undefined) return pending
+      if (!receipts.has(key) || receipts.get(key) === "confirmed") return settled
+      const confirmation = (async () => {
+        recordWritten(key)
+        // Write again after a failed persistence attempt, even when the evidence is in memory.
+        await (recorded ?? write())
+        await receipt()
+        await confirmReceipt(key)
+      })().finally(() => confirmingNative.delete(key))
+      confirmingNative.set(key, confirmation)
+      return confirmation
+    },
+    command: (key) => commands.get(key),
+    commandReplyPending: (key) => commandReplies.has(key),
+    queueCommand(key) {
+      rememberCommand(key, "queued")
+      return write()
+    },
+    startCommand(key, mayStart, handoff) {
+      return afterWrites(() => {
+        if (
+          !mayStart() ||
+          withdrawals.has(key) ||
+          receipts.get(key) === "written" ||
+          receipts.get(key) === "confirmed" ||
+          commands.get(key) !== "queued"
+        )
+          return
+        rememberCommand(key, "started")
+        try {
+          // Do not yield between recording the start and handing the command to the host.
+          writeAtomically(file, snapshot())
+        } catch (error) {
+          commands.set(key, "queued")
+          throw error
+        }
+        handoff()
+      })
+    },
+    async settleCommand(key, reply) {
+      const status = commands.get(key)
+      if (status === "started" || status === "answered") return true
+      commandReplies.add(key)
+      try {
+        rememberCommand(key, status === "interrupted" ? status : "queued")
+        // The previous queue write may have failed after recording the receipt in memory.
+        await write()
+        // A command a Stop withdrew never ran, and gets no reply here: Dispatch is told of it by
+        // the Stop's answer, which the recovery of its withdrawal finishes where it is owed
+        // (`stopAnswerDue`), so its reservation stays for that recovery.
+        const withdrawnCommand = withdrawals.has(key)
+        if (!withdrawnCommand && !(await reply())) return false
+        await confirmCommand(key)
+        return true
+      } finally {
+        commandReplies.delete(key)
+      }
+    },
+    confirmCommand,
+    messageOf: (row) => {
+      const recorded = rows.get(row)
+      if (recorded !== undefined) return recorded
+      const key = restoredByRow.get(row) ?? restoredByLegacyRow.get(row)?.[0]
+      return key === undefined ? undefined : parseAttemptKey(key)?.messageId
+    },
+    unansweredCommands: () =>
+      [...commands].filter(
+        ([key, status]) =>
+          recoveryKeys.has(key) && (status === "queued" || status === "interrupted"),
+      ),
     delivered(row, messageId) {
       // The router records the same pair twice by design - the append event the session reported
       // and the call that delivered it, whichever wins - and the second call has nothing to add.

@@ -31,6 +31,7 @@ import {
   ExternalLinkSchema,
   InboundActorSchema,
   issueFields,
+  messageDeliveryFields,
   messageFields,
   versionFields,
 } from "@legion/contracts";
@@ -252,6 +253,16 @@ const updatedIssue = writeObject({
   advice,
 });
 
+const acceptedDelivery = writeObject({
+  message_id: z.string(),
+  body: z.string(),
+  delivery: z.string(),
+  write_receipt: messageDeliveryFields.write_receipt,
+  written_at: messageDeliveryFields.written_at,
+  answered: z.boolean().optional(),
+  reply_id: messageDeliveryFields.reply_id.optional(),
+});
+
 export const WRITE_ROWS = {
   /** `issueCommand` reads `project` on a created issue's check lines (`relatedCheckLines`, which
    *  prints it where no check was made), so the row names it. It reads `components` only inside
@@ -422,19 +433,27 @@ export const WRITE_ROWS = {
       )
       .nullish(),
   }),
-  messageReply: writeObject({
-    id: messageFields.id,
-    body: messageFields.body,
-    in_reply_to: messageFields.in_reply_to.optional(),
-    duplicate: z.boolean().optional(),
-  }),
+  /** A body reply's answer: the message Dispatch posted or keeps, or the delivery attempt as it
+   *  stands, which the route answers where it stored nothing because a Stop withdrew the attempt
+   *  before the reply (`answerMessageDelivery`). `messageCommand` tells the attempt apart by its
+   *  `message_id`, and reads `withdrawn_at` behind a guard of its own. */
+  messageReply: z.union([
+    writeObject({
+      id: messageFields.id,
+      body: messageFields.body,
+      in_reply_to: messageFields.in_reply_to.optional(),
+      duplicate: z.boolean().optional(),
+    }),
+    writeObject({
+      message_id: messageDeliveryFields.message_id,
+      withdrawn_at: messageDeliveryFields.withdrawn_at,
+    }),
+  ]),
   /** `postDeliveryReply` reads nothing of the answer: any object Dispatch answers is the row. */
   deliveryReply: writeObject({}),
-  acceptMessageDelivery: writeObject({
-    message_id: z.string(),
-    body: z.string(),
-    delivery: z.string(),
-  }),
+  acceptMessageDelivery: acceptedDelivery,
+  recoverMessageDelivery: acceptedDelivery,
+  confirmMessageDeliveryWritten: acceptedDelivery,
   docEdit: writeObject({
     applied: z.number().int(),
     version: z.looseObject({ number: versionFields.number }).nullable(),

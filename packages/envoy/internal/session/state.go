@@ -30,8 +30,9 @@ const (
 	// messages stored for it, and gets no replacement started for it. Only past this is the
 	// session gone, which is the only state in which the session reaper deletes its record and
 	// the role reaper releases its claims. A box under load stalls a session for minutes at a
-	// time, and reading such a stall as death is what this horizon stops.
-	GoneHorizon = time.Hour
+	// time, and reading such a stall as death is what this horizon stops. It is declared once as
+	// SESSION_GONE_HORIZON_MS (packages/contracts/src/envoy-session.ts), which Dispatch reads too.
+	GoneHorizon = contracts.SessionGoneHorizon
 	// LastSeenMemory is how long after a session left the cache the registry still answers its
 	// final registration time (WithLastSeenRetention). It is longer than the gone horizon, so a
 	// caller told a session is gone can still say when that session was last seen.

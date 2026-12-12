@@ -4,7 +4,7 @@ import { type FileHandle, lstat, open, readdir, stat, unlink } from "node:fs/pro
 import { join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { AGENT_STREAM_LIMITS, AGENT_STREAM_REPLAY_TIMEOUT_MS } from "@legion/contracts"
-import { messageFor } from "@legion/envoy-client/errors"
+import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
 import type { AgentStreamHistoryRead } from "@legion/pi-shared/agent-stream"
 import type { ModContentBlock, ModEvent } from "../hooks/mod-protocol"
 import {
@@ -207,6 +207,7 @@ async function refreshIndex<Row>(
   path: string,
   cached: JsonlIndex<Row> | undefined,
   describe: (data: JsonObject, range: RowRange, body: Buffer) => readonly [string, Row] | undefined,
+  strict = false,
 ): Promise<JsonlIndex<Row>> {
   // The mod writes regular files. Do not wait for a writer if a path now names a pipe.
   const file = await open(path, READ_FLAGS)
@@ -249,7 +250,10 @@ async function refreshIndex<Row>(
           const body = range.start < offset ? await bytesAt(file, range) : chunk.subarray(from, end)
           from = end + 1
           const data = parseRow(body.toString("utf8"))
-          if (data === undefined) continue
+          if (data === undefined) {
+            if (strict) throw new Error("the native transcript holds an invalid complete row")
+            continue
+          }
           const row = describe(data, range, body)
           if (row === undefined) continue
           updates.set(row[0], row[1])
@@ -860,6 +864,55 @@ export async function pruneClaudeTranscriptAnnotations(configDir: string): Promi
       // An index may have disappeared during cleanup. Continue with the others.
     }
   }
+}
+
+/** Native user UUIDs across every project copy of this session's transcript. Reuse the JSONL
+ *  reader's complete-row cutoff and file-change checks, without applying the display's branch
+ *  or visibility filters. A missing transcript or a failed read rejects: neither can prove a
+ *  reserved Send unwritten. */
+export async function readClaudeNativeUserRows(
+  configDir: string,
+  sessionId: string,
+): Promise<ReadonlySet<string>> {
+  if (!isNativeClaudeSessionId(sessionId))
+    throw new Error("the native transcript needs a session id")
+  const projects = join(configDir, "projects")
+  const entries = await readdir(projects, { withFileTypes: true })
+  const written = new Set<string>()
+  let found = false
+  for (const entry of entries) {
+    const reading = readClaudeProject(projects, entry, async (project) => {
+      const index = await refreshIndex(
+        join(project, `${sessionId}.jsonl`),
+        undefined,
+        (data): readonly [string, true] | undefined => {
+          const message = data["message"]
+          const uuid = data["uuid"]
+          return data["type"] === "user" &&
+            isObject(message) &&
+            message["role"] === "user" &&
+            typeof uuid === "string" &&
+            uuid !== ""
+            ? [uuid, true]
+            : undefined
+        },
+        true,
+      )
+      return index.rows
+    })
+    if (reading === undefined) continue
+    try {
+      const rows = await reading
+      if (rows !== undefined) {
+        found = true
+        for (const uuid of rows.keys()) written.add(uuid)
+      }
+    } catch (error) {
+      if (!hasErrnoCode(error, "ENOENT")) throw error
+    }
+  }
+  if (!found) throw new Error("this session's native transcript could not be found")
+  return written
 }
 
 export function createClaudeTranscript(options: TranscriptOptions): ClaudeTranscript {

@@ -32,7 +32,7 @@ _TEST_DATA = _PACK_DATA + [
 
 # Job pi-envoy (unit pi-envoy/pi-envoy): the package's test script (`bun run test`), with
 # LEGION_E2E on, which runs the reply-grant row of extensions/envoy.test.ts under the runner's
-# Docker. The eight *-omp.test.ts files run the pinned Oh My Pi (LEGION_TEST_OMP, which --config=ci
+# Docker. The nine *-omp.test.ts files run the pinned Oh My Pi (LEGION_TEST_OMP, which --config=ci
 # passes), one in a tmux of its own (tmux on PATH), and refuse on GitHub Actions without them;
 # four of them (card-delivery, live-stop, session-surface, tmux-place) deliver through the job's
 # NATS service (LEGION_TEST_NATS_URL, which --config=ci passes). The Docker row talks to the
@@ -116,6 +116,72 @@ bun_test(
     ],
 )
 
+# The digest of the Oh My Pi order targets' inputs, which gives their eighth of the transition
+# cover and their second seed (packages/pi-shared/test/attempt-order-shards.ts): the SHA-256 of one
+# line per input file, its content's SHA-256 and its path with any bazel-out/<config>/bin/ prefix
+# removed, the lines sorted, so the digest is the same in every build configuration. A directory
+# among the inputs (a tree artifact) gives a line for each file under it. It is the command of
+# packages/claude-envoy/BUILD.bazel's digest of the Claude Code and Codex order targets.
+_ORDER_INPUTS_DIGEST = """
+set -euo pipefail
+for f in $(SRCS); do
+  if [ -d "$$f" ]; then find -L "$$f" -type f -print0; else printf '%s\\0' "$$f"; fi
+done | xargs -0 sha256sum | sed -E 's#^([0-9a-f]{64})  bazel-out/[^/]+/bin/#\\1  #' |
+  LC_ALL=C sort -u | sha256sum | cut -d ' ' -f 1 > $@
+"""
+
+# The digest of the inputs the Oh My Pi order targets name, their srcs and data, and the inputs
+# every Bun test target holds through its macro (bazel/bun/defs.bzl's _PINS and _INSTALL, and its
+# runner), all source files, so a change to the install, the Bun version, the Bazel pins or the
+# runner draws another eighth as well; it leaves out @bun//:bun, a binary that differs by
+# platform, and @bun_deps//:package.json, which bun.lock decides. Each target reads it through
+# ATTEMPT_ORDERS_DIGEST_FILE; _TEST_DATA holds the transitions file, through the package's files.
+genrule(
+    name = "attempt_orders_pi_digest",
+    srcs = _TEST_DATA + [
+        "//:.bun-version",
+        "//:bazel_pins",
+        "//:bun_install_inputs",
+        "//bazel/bun:runner.sh",
+    ],
+    outs = ["attempt-orders-pi.sha256"],
+    cmd = _ORDER_INPUTS_DIGEST,
+)
+
+# The Oh My Pi order targets, which the tooling-checks population runs
+# (.github/ci/configurations.json, configuration tooling-checks, job tooling-checks of
+# .github/workflows/ci-job-test.yaml): one shard of the real Pi driver per target. On a run that
+# changes their inputs, the targets together run one
+# eighth of Oh My Pi's transition cover and the seeded orders of two seeds: 2471, which each
+# target's env passes, and a second seed. The eighth and the second seed come from the digest of
+# the targets' own inputs (attempt_orders_pi_digest above), so a test result is a pure function of
+# its inputs and Bazel's cache holds. GEN_API assembles the document listener-stand-in's
+# route-answers reads. The script's launcher (test/attempt-orders-pi-batches.ts) runs the shard in
+# batches of 300 orders, one after another, each a `bun test` process of its own, and takes the
+# JUnit reporter flags the runner appends: the one report it writes there holds every batch's
+# rows. Each order remains a separate row under the script's 60000 ms guard. The population keeps
+# Bazel's default bounds, so the launcher holds the targets' 480 s bound: it ends the run 480 s
+# after its start. _ORDER_SHARDS, the count of targets, is each target's denominator (the
+# attempt-order section of .github/ci-notes/ci.md says what sets it).
+_ORDER_SHARDS = 4
+
+[
+    bun_test(
+        name = "bun_test_orders_pi_%d" % shard,
+        timeout = "long",
+        srcs = ["test/attempt-orders-pi-transitions.ts"],
+        before = GEN_API,
+        data = _TEST_DATA + [":attempt_orders_pi_digest"],
+        env = {
+            "ATTEMPT_ORDERS_DIGEST_FILE": "attempt-orders-pi.sha256",
+            "ATTEMPT_ORDERS_SEED": "2471",
+            "ATTEMPT_ORDERS_SHARD": "%d/%d" % (shard, _ORDER_SHARDS),
+        },
+        script = "test:orders:pi",
+    )
+    for shard in range(_ORDER_SHARDS)
+]
+
 # Job envoy-session-stall (unit envoy-session-stall/envoy-session-stall): role topics across a
 # relaunch (the test script on extensions/role-topics.test.ts).
 bun_test(
@@ -171,6 +237,18 @@ filegroup(
         "src/stop-withdrawn.ts",
     ],
     visibility = ["//scripts/e2e/lib:__pkg__"],
+)
+
+# The test files whose titles the attempt table's cells name as witnesses
+# (packages/pi-shared/test/attempt-table.ts), which pi-shared's attempt-orders.test.ts reads.
+filegroup(
+    name = "witnesses_pi_shared",
+    srcs = [
+        "extensions/attempt-orders-pi.test.ts",
+        "extensions/envoy.test.ts",
+        "src/native-write-receipts.test.ts",
+    ],
+    visibility = ["//packages/pi-shared:__pkg__"],
 )
 
 # The shell library scripts/e2e/nats-callout-sessions.sh sources, which the scan of the e2e scripts

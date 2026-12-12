@@ -22,14 +22,27 @@ const InboxVariable = "LEGION_CLAUDE_INBOX"
 // lines. An inherited value naming an older bridge's parent socket does not advertise support.
 const InboxStopVariable = "LEGION_CLAUDE_INBOX_STOP"
 
+// InboxAttemptRowsVariable equals InboxVariable's value only when this bridge reads a delivery's
+// legacy UUID (InboxDelivery.LegacyUUID) and guards the message's write with it. An inherited
+// value naming an older bridge's socket does not advertise the guard.
+const InboxAttemptRowsVariable = "LEGION_CLAUDE_INBOX_ATTEMPT_ROWS"
+
 // InboxDelivery is one line a client writes to the inbox: an Envoy delivery, already rendered, that
 // becomes a user turn. InboxAnswer is the line the bridge writes back once Claude Code has taken the
 // delivery, re-emitting it as the user message it reads (--replay-user-messages), or with an error
 // once it never will: the delivery is in the transcript, which is what claude-envoy's `done` says.
 type InboxDelivery struct {
-	ID      string `json:"id"`
-	Content string `json:"content"`
-	Message string `json:"message,omitempty"` // Dispatch id of a person's message
+	ID string `json:"id"`
+	// UUID joins this delivery to its native user row, including after a lost acknowledgement.
+	UUID string `json:"uuid,omitempty"`
+	// LegacyUUID is the native UUID a client that predates attempt rows gives the same message's
+	// line. A line that carries an attempt's own UUID names it beside that UUID, and only where the
+	// two differ: an exact line. The bridge writes an exact line with its UUID alone, and never
+	// beside a line of LegacyUUID that the transcript records, that it wrote, or that waits to be
+	// written (answeredNatively).
+	LegacyUUID string `json:"legacy_uuid,omitempty"`
+	Content    string `json:"content"`
+	Message    string `json:"message,omitempty"` // Dispatch id of a person's message
 	// Blocks is the delivery as Claude Code's own content blocks, which a line carries where the
 	// delivery is more than its text: a person's own message and the pictures it embeds
 	// (packages/claude-envoy, src/legion-inbox.ts). The bridge reads none of it — each block goes
@@ -46,6 +59,32 @@ type InboxAnswer struct {
 	Outcome   string    `json:"outcome,omitempty"`
 	Withdrawn *[]string `json:"withdrawn,omitempty"` // present (possibly empty) for stopped only
 }
+
+const (
+	// codeLegacyUnknown answers an exact line the bridge did not write because a line of its
+	// legacy UUID is in the transcript, was written to Claude Code, or waits to be: which attempt
+	// was written is unknown. It is no proof that this line or its attempt was written.
+	codeLegacyUnknown = "legacy_unknown"
+	// codeSuperseded answers a line with no legacy UUID of its own that another attempt of its
+	// message came before: an exact line claimed its UUID as its legacy UUID (claimLegacy), as one
+	// queued before a read of the transcript first succeeds does once that read ends, unless it is
+	// refused at its bound first, which claims nothing and, where it is a person's Send, leaves the
+	// line to codeTranscriptUnread, or the transcript records another attempt's row of the same
+	// message (superseded). It is never written, since that attempt's line writes the message, and
+	// the answer proves no write.
+	codeSuperseded = "superseded"
+	// codeTranscriptUnread answers a person's Send, a line that names its Dispatch message, that
+	// the bridge wrote to Claude Code and whose step ended without its echo, where no read of the
+	// native transcript decided it within unreadBound of that step's end, whether reads failed or
+	// the read under way never ended (expireUnechoed), and each later person's Send of its UUID
+	// until a read that started after that step's end succeeds: whether Claude Code wrote it is
+	// unknown. It is not written again, and the answer proves no write. It also answers a person's
+	// Send that waited unreadBound from its arrival for a read to load the snapshot, which the
+	// bridge never wrote, and each later person's Send of its UUID or of the legacy UUID it names
+	// (expireQueue): its reason says the bridge never wrote it, and the bridge never writes it
+	// afterwards.
+	codeTranscriptUnread = "transcript_unread"
+)
 
 // inbox is the bridge's listener: a unix socket in a directory of its own, 0700, so only this user
 // reaches it, made under the system's temporary directory because a socket's path is bounded (108
@@ -131,12 +170,27 @@ type turnWatch struct {
 	peerGone chan struct{}
 }
 
+// respond answers d, nil once Claude Code has taken it and err otherwise. A delivery whose answer
+// was given already, which the bridge kept to write (delivery.rewrite), has no answer channel and
+// is owed no other answer: nothing is sent.
 func (d delivery) respond(err error) {
+	if d.answer == nil {
+		return
+	}
 	answer := InboxAnswer{ID: d.id, OK: err == nil}
 	if err != nil {
 		answer.Error = err.Error()
 	}
 	d.answer <- answer
+}
+
+// refuse answers d with a refusal that carries code, and reason as its error, where an answer is
+// owed (respond).
+func (d delivery) refuse(code, reason string) {
+	if d.answer == nil {
+		return
+	}
+	d.answer <- InboxAnswer{ID: d.id, Error: reason, Code: code}
 }
 
 // serveInbox reads a client's lines as they arrive and writes each response in input order.
@@ -196,8 +250,10 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 				refusal = malformedDelivery
 			case d.Kind == "" && (d.ID == "" || d.Content == ""):
 				refusal = malformedDelivery
+			case d.Kind == "" && d.LegacyUUID != "" && (d.UUID == "" || d.LegacyUUID == d.UUID):
+				refusal = "an inbox delivery's legacy_uuid needs a uuid of the line's own that differs from it"
 			case d.Kind == "":
-				request = event{delivery: &delivery{id: d.ID, message: d.Message, content: d.Content, blocks: d.Blocks, answer: answer}}
+				request = event{delivery: &delivery{id: d.ID, uuid: d.UUID, legacy: d.LegacyUUID, message: d.Message, content: d.Content, blocks: d.Blocks, answer: answer}}
 			case d.Kind == "turns" && d.ID == "":
 				refusal = "an inbox turns line has no id"
 			case d.Kind == "turns":

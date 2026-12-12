@@ -171,9 +171,9 @@ test("a delivery the session's own error reply later fails is the session's answ
   const sent = switchMessage("s1", "/model anthropic/model-b");
   await pick(hook, MODEL_B, sent);
 
-  // An attempt the session accepted as its user's turn has not failed, whatever came after.
+  // The session taking the attempt as its user's turn is not yet its answer.
   const accepted = switchMessage("s1", "/model anthropic/model-b", [
-    attempt({ accepted_as: "user_turn", error: "listener closed", state: "failed" }),
+    attempt({ accepted_as: "user_turn" }),
   ]);
   hook.rerender({ thread: [{ message: accepted, replies: [] }] });
   expect(hook.result.current.pending).toBe(true);
@@ -282,4 +282,81 @@ test("a send Dispatch refuses drops the switch and hands the refusal back", asyn
   expect(refusal).toEqual(new Error("only a person can send this"));
   expect(hook.result.current.status).toBeUndefined();
   expect(hook.result.current.pending).toBe(false);
+});
+
+test("an expired native switch releases Send without calling it a session refusal and follows late evidence", async () => {
+  const hook = renderSwitch();
+  const pending = switchMessage("s1", "/model anthropic/model-b", [
+    attempt({ accepted_as: "user_turn", write_receipt: "pending" }),
+  ]);
+  await pick(hook, MODEL_B, pending);
+  expect(hook.result.current.pending).toBe(true);
+  const expired = switchMessage("s1", pending.body, [
+    attempt({
+      accepted_as: "user_turn",
+      error: "not confirmed",
+      state: "failed",
+      write_receipt: "unconfirmed",
+      write_receipt_expired_at: "2026-09-27T22:00:00Z",
+    }),
+  ]);
+  hook.rerender({ thread: [{ message: expired, replies: [] }] });
+  expect(hook.result.current.pending).toBe(false);
+  expect(hook.result.current.status?.words).toMatch(/No answer came/);
+  expect(hook.result.current.status?.words).toMatch(/may still arrive if the session resumes/);
+  expect(hook.result.current.status?.words).not.toMatch(/session answered:/i);
+
+  const written = switchMessage("s1", pending.body, [
+    attempt({
+      accepted_as: "user_turn",
+      error: "listener closed",
+      state: "failed",
+      write_receipt: "written",
+    }),
+  ]);
+  hook.rerender({ thread: [{ message: written, replies: [] }] });
+  expect(hook.result.current.status?.words).toMatch(/Delivered/);
+  hook.rerender({ thread: [{ message: expired, replies: [reply("r1", "s1", "Model set.")] }] });
+  expect(hook.result.current.status).toEqual(answered("r1", "Model set."));
+});
+
+test("a latest failed switch is not hidden by an earlier accepted attempt", async () => {
+  const hook = renderSwitch();
+  await pick(hook, MODEL_B, switchMessage("s1", "/model anthropic/model-b"));
+  hook.rerender({
+    thread: [
+      {
+        message: switchMessage("s1", "/model anthropic/model-b", [
+          attempt({ accepted_as: "user_turn" }),
+          attempt({ attempt: 2, envelope_id: null, error: "no live session", state: "failed" }),
+        ]),
+        replies: [],
+      },
+    ],
+  });
+  expect(hook.result.current.pending).toBe(false);
+  expect(hook.result.current.status?.words).toMatch(/No answer came/);
+});
+
+test("a failed pending native switch releases Send without inferring who failed it", async () => {
+  const hook = renderSwitch();
+  const pending = switchMessage("s1", "/model anthropic/model-b", [
+    attempt({ accepted_as: "user_turn", write_receipt: "pending" }),
+  ]);
+  await pick(hook, MODEL_B, pending);
+  expect(hook.result.current.pending).toBe(true);
+  const error = "The session did not answer the listener.";
+  const failed = switchMessage("s1", pending.body, [
+    attempt({
+      accepted_as: "user_turn",
+      envelope_id: null,
+      error,
+      state: "failed",
+      write_receipt: "pending",
+    }),
+  ]);
+  hook.rerender({ thread: [{ message: failed, replies: [] }] });
+  expect(hook.result.current.pending).toBe(false);
+  expect(hook.result.current.status?.words).toContain(error);
+  expect(hook.result.current.status?.words).not.toMatch(/Waiting for|session answered:/i);
 });

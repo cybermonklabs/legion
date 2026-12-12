@@ -165,6 +165,7 @@ import {
   LISTENER_CALL_RETRY_DELAY_MS,
   LISTENER_CALL_TIMEOUT_MS,
   SESSION_CLAIM_STALE_MS,
+  SESSION_GONE_HORIZON_MS,
   SESSION_HEARTBEAT_MS,
   SESSION_LIVE_WINDOW_MS,
 } from "../src/envoy-session";
@@ -1140,6 +1141,12 @@ ${goNamedValues("HistoricalTreeMember", HISTORICAL_TREE_MEMBER_CLASSES)}
 const SessionHeartbeat = ${SESSION_HEARTBEAT_MS} * time.Millisecond
 const SessionLiveWindow = ${SESSION_LIVE_WINDOW_MS} * time.Millisecond
 
+// SessionGoneHorizon is how long past its last registration a session's record stands for an
+// unresponsive session before the session is gone: session.GoneHorizon, the default of
+// ENVOY_SESSION_GONE_HORIZON. Generated from SESSION_GONE_HORIZON_MS in packages/contracts so the
+// listener's default and the horizon Dispatch falls back to are one number.
+const SessionGoneHorizon = ${SESSION_GONE_HORIZON_MS} * time.Millisecond
+
 // SessionClaimStale is the claim-staleness duration the Legion daemon reads through
 // sessiontiming.ClaimStale for noticeReholdDelays to time its last re-hold of a notice. Listener
 // freshness uses the session registry's live/gone windows instead. Generated from
@@ -1383,6 +1390,7 @@ const (
 	AgentStreamTurnIDChars = ${AGENT_STREAM_LIMITS.turnIdChars}
 	AgentStreamStopReasonChars = ${AGENT_STREAM_LIMITS.stopReasonChars}
 	AgentStreamWithdrawnMessages = ${AGENT_STREAM_LIMITS.withdrawnMessages}
+	AgentStreamWithdrawnAttemptMax = ${AGENT_STREAM_LIMITS.withdrawnAttemptMax}
 )
 
 func AgentStreamFramesSubject(sessionID string) string {

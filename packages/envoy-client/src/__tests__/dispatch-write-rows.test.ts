@@ -45,8 +45,6 @@ interface WriteRowCase {
   /** The operation of the OpenAPI document the method sends. */
   readonly route: string;
   readonly call: (client: DispatchClient) => Promise<unknown>;
-  /** Branches of a status's answer this method's request is never answered with, and why. */
-  readonly never?: { readonly status: number; readonly branch: number; readonly why: string };
   /** An operation the client sends first, answered with no route, so the call falls back. */
   readonly noRouteFirst?: string;
   /** What tells this case from another of the same method and route. */
@@ -254,16 +252,13 @@ const CASES: readonly WriteRowCase[] = [
     route: "POST /api/v1/agents/{session_id}/messages",
     call: (client) => client.agentMessage("session-2", { body: "Hello", delivery: "queue" }),
   },
+  // Its 200's second branch, the delivery attempt as it stands, is the answer to a body reply on
+  // an attempt a Stop withdrew first (answerMessageDelivery): Dispatch stored nothing.
   {
     method: "messageReply",
     route: "POST /api/v1/messages/{id}/reply",
     call: (client) =>
       client.messageReply("message-1", { body: "A reply", attempt: 1, actor }, { followUp: true }),
-    never: {
-      status: 200,
-      branch: 1,
-      why: "the delivery attempt is the answer to a reply that names a reason and no body (deliveryReply); messageReply always sends a body",
-    },
   },
   {
     method: "editMessage",
@@ -286,6 +281,16 @@ const CASES: readonly WriteRowCase[] = [
     method: "acceptMessageDelivery",
     route: "POST /api/v1/messages/{id}/deliveries/{attempt}/accept",
     call: (client) => client.acceptMessageDelivery("message-1", 1, { actor }),
+  },
+  {
+    method: "recoverMessageDelivery",
+    route: "POST /api/v1/messages/{id}/deliveries/{attempt}/recover",
+    call: (client) => client.recoverMessageDelivery("message-1", 1, { actor }),
+  },
+  {
+    method: "confirmMessageDeliveryWritten",
+    route: "POST /api/v1/messages/{id}/deliveries/{attempt}/written",
+    call: (client) => client.confirmMessageDeliveryWritten("message-1", 1, { actor }),
   },
   {
     method: "docEdit",
@@ -563,7 +568,7 @@ test("accept sends optional timing as flat fields on the existing v1 request", a
     plugin_receipt_to_accept_ms: 0,
   };
 
-  await client.acceptMessageDelivery("message-1", 1, { actor }, undefined, timing);
+  await client.acceptMessageDelivery("message-1", 1, { actor }, { timing });
   await client.acceptMessageDelivery("message-1", 1, { actor });
 
   expect(sent).toEqual([{ actor, ...timing }, { actor }]);
@@ -599,6 +604,8 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
       messageReply: true,
       editMessage: true,
       acceptMessageDelivery: true,
+      recoverMessageDelivery: true,
+      confirmMessageDeliveryWritten: true,
     };
     const withdrawnAt = "2026-12-01T00:00:01Z";
     const rows = CASES.filter((row) => methods[row.method]);
@@ -608,7 +615,11 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
       if (answer === undefined) throw new Error(`${row.route} declares no 2xx`);
       const original = instance(answer.schema, "most") as Record<string, unknown>;
       let body: Record<string, unknown>;
-      if (row.method === "acceptMessageDelivery") {
+      if (
+        row.method === "acceptMessageDelivery" ||
+        row.method === "recoverMessageDelivery" ||
+        row.method === "confirmMessageDeliveryWritten"
+      ) {
         body = { ...original, withdrawn_at: withdrawnAt };
       } else {
         const [delivery] = original.deliveries as Record<string, unknown>[];
@@ -755,9 +766,7 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
   for (const row of CASES) {
     const label = `${row.method} (${row.route}${row.variant === undefined ? "" : `, ${row.variant}`})`;
     const [verb, template] = row.route.split(" ") as [string, string];
-    const answers = answersOf(row.route).filter(
-      (answer) => !(row.never?.status === answer.status && row.never.branch === answer.branch)
-    );
+    const answers = answersOf(row.route);
     for (const answer of answers) {
       for (const extent of ["least", "most"] as const) {
         const which = `${extent} ${answer.status} answer${answer.branch === 0 ? "" : ` (branch ${answer.branch})`}`;

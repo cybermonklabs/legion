@@ -54,6 +54,7 @@ import {
   executeEnvoyTool,
   MCP_SERVER_INFO,
   mcpResult,
+  postDispatchReply,
   startChannelSession,
 } from "../envoy-channel-server"
 import { inboundOffChannelSession } from "../envoy-off"
@@ -61,8 +62,15 @@ import { channelConnectionName, installedPluginVersion } from "../installed-buil
 import { processStarted, SessionIdentity } from "../session-identity"
 import { sessionTitle } from "../session-title"
 import { gatedStderr } from "../stop-gates"
+import { admissionHeld, nativeAdmissionReady } from "./codex-admission"
 import { type CodexAgentStream, startCodexAgentStream } from "./codex-agent-stream"
-import { askSideQuestion, type CodexCommand, codexProcessEnv } from "./codex-cli"
+import {
+  askSideQuestion,
+  type CodexCommand,
+  codexProcessEnv,
+  listNativeHooks,
+  readNativeConfigLayers,
+} from "./codex-cli"
 import { createCodexDelivery } from "./codex-delivery"
 import { codexInboxDirectory, discardWaiting } from "./codex-inbox"
 import {
@@ -79,6 +87,7 @@ import {
 } from "./codex-owner"
 import {
   type CodexSessionRecord,
+  codexArguments,
   codexEndedFile,
   codexHome,
   codexPluginDataDirectory,
@@ -88,6 +97,7 @@ import {
   readSharedCodexState,
   reclaimEndedSharedCodexRecords,
   recordOfProcess,
+  resumedSessionRecord,
   type SharedCodexState,
   sessionEnded,
   sharedAppServer,
@@ -589,6 +599,7 @@ function waitForRecord(
   signal: AbortSignal,
   ended: (sessionId: string) => Promise<boolean>,
 ): Promise<CodexSessionRecord | undefined> {
+  if (signal.aborted) return Promise.resolve(undefined)
   return new Promise((done) => {
     const look = (): void => {
       void readCodexSessionRecord(file)
@@ -596,8 +607,8 @@ function waitForRecord(
           // A record an earlier process with the same id left behind names no session of this
           // one, and a session that has ended is not registered again (a takeover after `/new`,
           // before the new thread's first prompt).
-          if (record === undefined || !recordOfProcess(record, pid)) return
-          if (await ended(record.session_id)) return
+          if (signal.aborted || record === undefined || !recordOfProcess(record, pid)) return
+          if ((await ended(record.session_id)) || signal.aborted) return
           unwatchFile(file, look)
           done(record)
         })
@@ -611,6 +622,39 @@ function waitForRecord(
     })
     look()
   })
+}
+
+/** Resolves with the record of the session the host already runs, once it holds that session's
+ *  transcript open: a resume names its session that way, whether the person gave its id, asked
+ *  for the last one, or picked it from the list a moment later. */
+export function waitForResumedSession(
+  pid: number,
+  env: Readonly<Record<string, string | undefined>>,
+  signal: AbortSignal,
+  ended: (sessionId: string) => Promise<boolean>,
+  readRecord: typeof resumedSessionRecord = resumedSessionRecord,
+): Promise<CodexSessionRecord | undefined> {
+  if (signal.aborted) return Promise.resolve(undefined)
+  const { promise, resolve } = Promise.withResolvers<CodexSessionRecord | undefined>()
+  const timer = setInterval(() => {
+    void readRecord(pid, env)
+      .then(async (record) => {
+        if (signal.aborted || record === undefined || (await ended(record.session_id))) return
+        if (signal.aborted) return
+        clearInterval(timer)
+        resolve(record)
+      })
+      .catch(() => undefined) // Leave it unbound and retry after a read/ended-state failure.
+  }, RECORD_POLL_MS)
+  signal.addEventListener(
+    "abort",
+    () => {
+      clearInterval(timer)
+      resolve(undefined)
+    },
+    { once: true },
+  )
+  return promise
 }
 
 export async function runCodexEnvoyServer(): Promise<void> {
@@ -768,11 +812,20 @@ export async function runCodexEnvoyServer(): Promise<void> {
       )
     }, OWNER_RECHECK_MS)
     recheck.unref?.()
-    const options = { stateDirectory, codexPid, configFile, bundlePath, warn }
+    const options = { stateDirectory, codexPid, configFile, bundlePath, pluginRoot, warn }
     if (shared) {
       await runSharedCodexOwner(serversDirectory, owning, options, stopping.signal)
     } else {
-      const record = await waitForRecord(recordFile, codexPid, stopping.signal, endedNow)
+      // A resumed terminal already runs a session whose `SessionStart` hook runs only at the
+      // next prompt. It holds that session's transcript open, so the session's Envoy side starts
+      // now and a Send accepted before the stop is reconciled without waiting for the person.
+      const binding = new AbortController()
+      const signal = AbortSignal.any([stopping.signal, binding.signal])
+      const record = await Promise.race([
+        waitForRecord(recordFile, codexPid, signal, endedNow),
+        waitForResumedSession(codexPid, codexProcessEnv(codexPid, process.env), signal, endedNow),
+      ])
+      binding.abort()
       if (record === undefined) return
       legacy = startCodexThreadRuntime(record, options, { recordFile, endedNow })
       const abort = (): void => legacy?.stop()
@@ -806,6 +859,7 @@ export async function runCodexEnvoyStandby(
     codexPid,
     configFile: sessionConfigFile("codex", process.env),
     bundlePath: resolve(pluginRoot, process.argv[1] ?? ""),
+    pluginRoot,
     warn: (text) => void process.stderr.write(`envoy-channel: ${text}\n`),
   }
   if (!appServerRuns(codexPid, appServerStart)) {
@@ -930,6 +984,8 @@ interface CodexRuntimeOptions {
   readonly codexPid: number
   readonly configFile: ReturnType<typeof sessionConfigFile>
   readonly bundlePath: string
+  /** The plugin's install directory, which names the admission hook Codex must resolve. */
+  readonly pluginRoot: string
   readonly warn: (text: string) => void
 }
 
@@ -1231,7 +1287,7 @@ export async function cleanEndedSharedRegistrations(
  *  change thread id via a `/new` hand-off. */
 function startCodexThreadRuntime(
   bound: CodexSessionRecord,
-  { stateDirectory, codexPid, configFile, bundlePath, warn }: CodexRuntimeOptions,
+  { stateDirectory, codexPid, configFile, bundlePath, pluginRoot, warn }: CodexRuntimeOptions,
   legacy?: { recordFile: string; endedNow: (thread: string) => Promise<boolean> },
 ): CodexThreadRuntime {
   let record = bound
@@ -1365,8 +1421,10 @@ function startCodexThreadRuntime(
         ) {
           follow(transcript, target.session_id)
         }
+        // The queue's own tag of the Send's row is view-only (`legacy`): it never replaces the
+        // write receipt the router expected the Send with at its handoff.
         await takes.queue(command(), target.session_id, item, transcript, (text, messageId) =>
-          stream?.expect(text, messageId),
+          stream?.expect(text, messageId, { receipt: "legacy" }),
         )
       },
       sessionId: runningSession,
@@ -1374,27 +1432,32 @@ function startCodexThreadRuntime(
       warn,
     })
     delivery = codexDelivery
+    /** Defers an unready frame without accepting it or substituting a fallback card. */
+    const nativeReady = async (): Promise<void> => {
+      stopping.signal.throwIfAborted()
+      if (follower?.caughtUp === true) return
+      const readiness = Promise.withResolvers<boolean>()
+      const cancel = follower?.onCaughtUp(() => readiness.resolve(true))
+      const timer = new AbortController()
+      try {
+        const caughtUp = await Promise.race([
+          readiness.promise,
+          delay(TRANSCRIPT_CATCH_UP_MS, false, {
+            signal: AbortSignal.any([stopping.signal, timer.signal]),
+          }),
+        ])
+        if (!caughtUp) throw new Error("the Codex transcript is still being read")
+        stopping.signal.throwIfAborted()
+      } finally {
+        cancel?.()
+        timer.abort()
+      }
+    }
     const deliver = async (item: Parameters<typeof codexDelivery.deliver>[0]): Promise<void> => {
       if (legacy === undefined) {
         // A new owner may register a thread that is already in a turn. Classify its first
         // delivery after replaying that turn, without delaying its registration.
-        if (follower !== undefined && !follower.caughtUp) {
-          const readiness = Promise.withResolvers<boolean>()
-          const cancel = follower.onCaughtUp(() => readiness.resolve(true))
-          const timer = new AbortController()
-          try {
-            const caughtUp = await Promise.race([
-              readiness.promise,
-              delay(TRANSCRIPT_CATCH_UP_MS, false, {
-                signal: AbortSignal.any([stopping.signal, timer.signal]),
-              }),
-            ])
-            if (!caughtUp) throw new Error("the Codex transcript is still being read")
-          } finally {
-            cancel()
-            timer.abort()
-          }
-        }
+        if (follower !== undefined) await nativeReady()
         await requireActive()
       }
       await codexDelivery.deliver(item)
@@ -1537,16 +1600,12 @@ function startCodexThreadRuntime(
           ? {}
           : { reportOutagesTo: dialled.reportOutagesTo }),
         notifier: {
-          notification: ({ content, eventId, take }) =>
-            deliver({
-              content,
-              ...(eventId === undefined ? {} : { eventId }),
-              ...(take === undefined ? {} : { take }),
-            }),
+          notification: ({ content, eventId, take }) => deliver({ content, eventId, take }),
         },
         pluginVersion: installedPluginVersion(bundlePath) ?? "source",
         pluginName: CODEX_PACKAGE_NAME,
-        router: (state, reply, taken) =>
+        // The server's own reply below freezes the reply's actor, so the one handed here is unused.
+        router: (state, _reply, taken) =>
           createCodexUserTurnRouter({
             ask: async (question) => {
               if (legacy === undefined) await requireActive()
@@ -1560,11 +1619,52 @@ function startCodexThreadRuntime(
               )
               return active === null ? undefined : codexDispatchClient(active, ms)
             },
+            expect: (text, messageId, receipt) => stream?.expect(text, messageId, receipt),
             taken,
-            reply,
+            // Freeze the reply's actor before a credential lookup can move the live identity.
+            reply: (delivery, result, acceptingSessionId) =>
+              postDispatchReply(
+                { id: id.id, directory: id.directory },
+                configFile,
+                delivery,
+                result,
+                CODEX_ENVOY_USER_AGENT,
+                acceptingSessionId,
+              ),
             sessionId: () => id.id,
             state,
+            nativeReady,
+            nativeAdmission: {
+              ready: async () => {
+                const current = record
+                if (current.transcript_path === null || current.codex_started === null) return false
+                const cwd = (await latestTurnCwd(current.transcript_path)) ?? current.cwd
+                return nativeAdmissionReady(
+                  { stateDirectory, sessionId: id.id, transcriptPath: current.transcript_path },
+                  { pid: codexPid, started: current.codex_started },
+                  cwd,
+                  pluginRoot,
+                  { ...command().env, CODEX_HOME: current.codex_home },
+                  codexArguments(codexPid),
+                  (overrides) => listNativeHooks(command(), cwd, overrides),
+                  (overrides) => readNativeConfigLayers(command(), cwd, overrides),
+                )
+              },
+              held: (messageId) => {
+                if (record.transcript_path === null) throw new Error("no native transcript")
+                return admissionHeld(
+                  {
+                    stateDirectory,
+                    sessionId: id.id,
+                    transcriptPath: record.transcript_path,
+                  },
+                  messageId,
+                )
+              },
+            },
+            wasWritten: (messageId) => stream?.hasWritten(messageId) === true,
             warn,
+            log: warn,
           }),
         reopen,
         // Cancel a start still flushing through connection redials when this runtime stops.

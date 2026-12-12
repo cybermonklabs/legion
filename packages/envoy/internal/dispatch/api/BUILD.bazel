@@ -157,6 +157,7 @@ go_library(
         "message_corrections.go",
         "message_delivery.go",
         "message_queue_publish.go",
+        "message_write_receipts.go",
         "messages.go",
         "mounted_paths.go",
         "near_copy_checks.go",
@@ -419,6 +420,8 @@ go_library(
         "route_api_v1_messages_{id}_blocks+get.go",
         "route_api_v1_messages_{id}_deliveries+post.go",
         "route_api_v1_messages_{id}_deliveries_{attempt}_accept+post.go",
+        "route_api_v1_messages_{id}_deliveries_{attempt}_recover+post.go",
+        "route_api_v1_messages_{id}_deliveries_{attempt}_written+post.go",
         "route_api_v1_messages_{id}_history+get.go",
         "route_api_v1_messages_{id}_reply+post.go",
         "route_api_v1_messages_~test_queued+get.go",
@@ -1357,7 +1360,10 @@ go_test(
         "message_corrections_test.go",
         "message_queue_publish_test.go",
         "message_reply_block_repeat_test.go",
+        "message_reply_stop_order_test.go",
         "message_unknown_session_no_bus_test.go",
+        "message_write_receipt_recovery_failure_test.go",
+        "message_write_receipts_test.go",
         "messages_test.go",
         "mixed_concurrency_stress_test.go",
         "module_source_test.go",
@@ -2248,6 +2254,18 @@ filegroup(
     name = "reads_envoy_client",
     srcs = glob(["testdata/**"]),
     visibility = ["//packages/envoy-client:__pkg__"],
+)
+
+# The Go test files whose test functions the attempt table's cells name as witnesses
+# (packages/pi-shared/test/attempt-table.ts), which pi-shared's attempt-orders.test.ts reads.
+# keep
+filegroup(
+    name = "witnesses_pi_shared",
+    srcs = [
+        "message_accept_test.go",
+        "message_reply_stop_order_test.go",
+    ],
+    visibility = ["//packages/pi-shared:__pkg__"],
 )
 
 # The commands the tests run or inspect with the host go (cmd/cipher-refgen via `go run`,

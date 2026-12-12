@@ -267,9 +267,96 @@ text. Other messages stay cards unless the recipient check stops an accept for a
 candidate. The attempt record keys on the attempt a frame names. A client on the bus that
 reads the `message.created` event and names that attempt first can prevent the person's turn.
 
-If Pi closes the relay before handing an accepted plain Send or Aside to the host, it replies
-from the original session. The message can still appear as a card when that session resumes,
-without a second accept.
+Acceptance reserves the attempt but does not prove that Pi wrote it.
+New plugins request optional write receipts.
+For a prompt or skill, the native tagged `message_end`, or its tagged row anywhere in the host's own transcript, proves a write even if the process died before the plugin saved it.
+The pre-accept handled marker and a successful typed-input queue call do not confirm one.
+A slash command that ran and printed nothing confirms delivery without a native user row or reply.
+`src/native-write-receipts.ts` binds that evidence to an accepted attempt, not every handled attempt of the same message.
+Restore reads this evidence before any Stop can withdraw a restored Send, so the Stop neither withdraws nor names it and no frame hands it over again.
+It reads custom receipt records on both sides of a compaction cut, then scans live message roles and tags.
+For unresolved restored candidates only, it scans older rows newest first, reading role before tag.
+It stops at each candidate's first handled record, which the plugin writes before handing the Send to Oh My Pi, or once every candidate is found.
+It never reads message content; with no candidate it opens no older message.
+Old transcripts with only a tag and a reservation must first recover that exact accepted attempt from Dispatch before confirming its receipt.
+A refused attempt that kept its card cannot become a user turn through a later frame.
+An accept whose commit or answer is uncertain keeps its reservation and returns the frame for retry without showing its body as a card.
+After restart, that handled attempt first uses the dedicated recovery route.
+Each step acting on a Send or Aside attempt first takes its owner (`actOnAttempt`).
+This includes acceptance, recovery, attempt replies, the launch of a person's `!` command, and handoff to Pi.
+Recovered command replies use that owner and read saved outcomes too.
+A moved-Send reply takes no owner while its relay closes, so it does not delay returned frames.
+A shell launch checks saved withdrawal and command state before spawning.
+It launches nothing already withdrawn, refused, launched or answered.
+The launch releases the owner after spawning.
+Execution waits outside that owner, and the command's reply acquires the owner separately.
+Each answer the session posts to an attempt, a first one or a later one, reads whether a Stop withdrew that attempt as its action on the attempt, and nothing is posted on a withdrawn attempt: Dispatch stores no reply there, and the Stop's own error reply goes out apart from those answers.
+A BTW reply takes no owner: no accept, recovery or handoff acts on its attempt.
+A Stop withdraws a Send without taking the owner, and every path that would hand the Send to Pi, settle a frame of it or show it as a card reads that withdrawal, its record on disk or the cancellation of its pending input, as its action on the attempt.
+A Stop that withdraws a Send from Pi's own queue records that withdrawal on disk too, before its answer names the Send.
+So a frame whose recovery answer Dispatch computed before the Stop does not hand the Send to Pi again.
+Where that record cannot be written, the plugin keeps the withdrawal in memory and retries its record on the next flush.
+No frame in that process hands the Send to Pi.
+The Stop's answer leaves the Send out, so Dispatch does not mark it Not run.
+The Stop posts its error reply under the attempt's owner.
+That answer is owed at once because no Stop answer names the Send.
+If the post fails, the next flush queues recovery behind it and either finds the attempt settled or posts the reply once.
+A successful post finishes the withdrawal under the same owner, so later flushes need no recovery call for it.
+Every stopped answer carries `withdrawn_attempts`, parallel to `withdrawn`, from the same withdrawal records.
+The pair is the message id and the attempt Pi withdrew, not the message's latest attempt.
+Withdrawing a restored older attempt therefore leaves a newer handed attempt alone.
+If Stop withdraws both attempts, it names the message twice with their distinct attempts.
+The 100-entry answer bound counts attempts, not distinct message ids.
+Before a handoff, the attempt's owner reads its saved withdrawal, native write, confirmed outcome and the Send Pi still holds unwritten.
+A second frame hands Pi nothing when any of those stands, even if Dispatch computed its recovery answer before the saved outcome.
+A saved native write settles the frame as taken and flushes its pending write receipt.
+A confirmed outcome needs no post.
+The owner checks every saved outcome before loading pictures, so a frame with a stale recovery answer loads no pictures it would drop.
+The handoff checks the saved outcomes again after the load.
+A withdrawal this process recorded is owed the Stop's answer 65 seconds after its record.
+That is the live view's 5-second wait plus its 60-second late window.
+A withdrawal an earlier process recorded is owed at once.
+Before the answer is owed, a frame of the attempt settles without handing it to Pi.
+Once it is owed, startup, a heartbeat or a frame whose request starts after that posts the error reply if Dispatch holds the attempt accepted and unsettled.
+A request that started earlier posts nothing.
+An attempt Dispatch already settled gets no reply.
+For an attempt whose unaccepted path this process took, the heartbeat's step makes that path's accept again, as a frame of it does, and reads its answer the same way.
+The record saves that the withdrawal's answer is finished (`answered`), so a restart asks Dispatch nothing more of it; an older build reads such a record as a plain withdrawal.
+A recovery step for an attempt another step holds waits its turn without holding up the rest, and the log says so (`a recovery of a person's Send waits behind another action on it`) and says again when it has ended; when its turn comes it leaves alone an attempt whose accepting frame has not ended yet.
+When Dispatch finds no acceptance (`RECOVER_NO_ACCEPTANCE`), recovery makes the ordinary accept, also for a withdrawn attempt.
+Dispatch serializes that request with the earlier process's request on the message's lock.
+The accepts are idempotent for this session, regardless of which acquires the lock first.
+Its answer supplies the turn, or the card on a final refusal, unless a Stop withdrew the attempt.
+A withdrawn Send reaches neither Pi nor card.
+The accepted answer finishes its withdrawal when the answer is owed, also for an attempt Dispatch never accepted before recovery.
+After that ordinary accept settles, answered or refused for good, this process asks the recovery route about that attempt no more, and confirms its native write directly.
+A final refusal retires its reservation without a card.
+The one exception is the unaccepted path's accept returning `ACCEPT_STALE` for a saved withdrawn attempt: Dispatch judges an accept stale only where no session holds the attempt accepted, and no later accept can commit, so Pi keeps the reservation until the owed Stop error reply posts and confirms.
+Another accepted attempt of the message (`ACCEPT_ALREADY_ACCEPTED`) retires the reservation.
+A definite token-check refusal, or a local failure before the first POST, can keep its card without giving a later frame recovery authority.
+All three hosts use the shared acceptance boundary and the client's write certainty: a handler's echoed 401, or an authentication refusal after a potentially committed presentation, remains deferred.
+Pi persists that card boundary separately from retiring a reservation.
+Pi delivers a fallback card only after recording reservation retirement in private state or the session's open transcript.
+A transcript belonging to another session records no retirement for this attempt.
+If neither store accepts the record, the frame returns to the listener without a card and keeps its recoverable reservation.
+This also applies after a final recovery refusal.
+A typed input that submitted nothing and wrote nothing natively (a command that ran, or an input Pi refused or failed to take) cancels its reservation after its reply, where it has one.
+The cancellation is an action of its own on the attempt's owner: a recovery or a reply holding the attempt ends first, and a Send saved meanwhile as written, confirmed or withdrawn stays so.
+The next flush retries any cancellation record that neither store accepted.
+Pi releases the current delivery claim and NAKs an unresolved frame without waiting in its ordered handoff queue.
+Later Sends to the same session can arrive while recovery fails; listener redelivery delivers the original once recovery answers.
+Pi persists successful confirmations and starts at most four confirmations at once.
+A heartbeat, session switch or restart retries only unfinished work.
+
+Dispatch first reconciles an unresolved reservation one hour after acceptance, using the listener's existing gone horizon.
+It never expires a live or unresponsive session during a long model step.
+A failed listener lookup is not proof that the session is gone.
+Once the session is gone, the attempt becomes `write_receipt=unconfirmed` with a failed delivery.
+The person can send the message again.
+The original message may still arrive if its session resumes.
+Pi recovers accepted-but-unwritten reservations on resume, before or after this deadline.
+A late native write receipt corrects the outcome without another host turn.
+Legacy accepts without receipt metadata keep their previous behavior and receive no new expiry.
 
 If a confirmed `!` loses its relay and returns before 60 seconds from confirmation on the host
 clock, Pi runs it once. Waiting for an earlier shell does not block cards or turns. If it has
@@ -288,6 +375,22 @@ command again on return. The Dispatch reply says the result is unknown. If Dispa
 stored a reply, that reply stands. A reply still in flight across a session switch can finish
 before Pi settles the returned frame. The agent does not receive the raw line of a command
 Pi handles as a command on return.
+
+A restart also retries a missing slash-command reply without running the slash command again.
+It reports an unknown result when the process stopped after handoff.
+Dispatch returns an existing stored reply instead of posting a second one.
+
+A successful slash prompt or skill with no reply records local completion without confirming a native write.
+Its tracker waits for the tagged row.
+A slash command that ran and printed nothing records a `succeeded` command receipt.
+Pi stores that positive outcome atomically in the original session's private state before it posts the write receipt.
+It also appends the marker to that session's transcript if the transcript is still open.
+Heartbeat and restart recovery retry the write receipt, never the command.
+Dispatch shows the command as delivered while the host lives and after the listener declares it gone.
+Completion belongs only to the original session, even when the command changes sessions.
+A non-prompt input with a reply releases its native tracker only after Dispatch stores that reply.
+A failed reply post keeps its actual text and the command's outcome in a `reply-pending` command receipt for heartbeat or restart recovery.
+If private persistence fails, Pi retains the original-session outcome, attempts the transcript fallback and retries private persistence without running the command again.
 
 The live view tags the person's message with its Dispatch id, read from the injected-user-turn
 record (`matchInjectedUserTurn` in `@legion/pi-shared/injected-user-turns`), and Dispatch's page
@@ -313,20 +416,46 @@ On a host with `ctx.withdrawQueued`, Stop first withdraws that session's pending
 and Asides, then aborts the turn without awaiting anything between those steps.
 This includes accepted inputs whose pictures are still loading or whose ordered handoff has not
 started.
-The stopped answer names each withdrawn message once, and Dispatch shows it as **Not run**.
+The stopped answer names each withdrawn attempt once, and Dispatch shows it as **Not run**.
 Cards and inputs the host already wrote or sent to the model stay untouched.
 Once the abort call returns successfully, the plugin records the withdrawn frames as finished,
 so they do not return as cards, and writes one private `envoy-stop-withdrawn` transcript entry
-with the turn id, message ids and time. That entry reaches neither the model nor a card.
+with the turn id, the message ids, the attempt of each and the time. That entry reaches neither
+the model nor a card.
 If abort throws synchronously, the frames are released for redelivery without either record,
 as after Escape. Their canceled preparation cannot later hand them to the host.
+A slash input withdrawn this way never runs, and no heartbeat or restart posts a recovered
+command reply on it.
 A stopped answer carrying withdrawals can arrive through Dispatch's late-answer window:
 the initial five-second deadline plus sixty seconds. Past that cutoff the reply expires, and its
 warning names each withdrawn message id, since those messages neither run nor show as **Not run**.
-Replies without withdrawals expire at the initial deadline. Neither path waits on the promise
-returned by abort.
-Automatic reference context also excludes those message ids, including fresh reads, cached lists
-and lists rebuilt after a restart.
+Replies without these withdrawals expire at the initial deadline, including one that names only
+Sends the plugin held (below). Neither path waits on the promise returned by abort.
+Automatic reference context also excludes those messages, including fresh reads, cached lists
+and lists rebuilt after a restart, while no other attempt of a message reached the session.
+A message stays in that context where another attempt of it did: the session's branch holds its
+tagged user row, before the stop or after it; a take entry (below) names it; another attempt's
+saved write receipt says the session wrote it, Dispatch holds its outcome, or the plugin holds it
+accepted for the host; or another attempt's saved command receipt says Dispatch holds the
+command's reply and that the command ran or Pi refused it.
+A take entry names no attempt, but no attempt a Stop withdrew gets one, so a BTW the session
+answered, or a command whose final reply named no outcome, keeps its message in that context.
+A command Pi never sent keeps no message in that context once a command receipt in the session's
+branch says so.
+While the session's transcript is open, Pi appends that receipt as it refuses the command, before
+it posts the refusal's reply, so a reply that fails to post leaves the message out as well.
+When the session is restored, on a return to it or a restart, and when a tree navigation opens
+another of its branches, Pi appends to the active branch each command receipt it knows that
+carries an outcome and differs from that branch's latest receipt of the command: the one Pi holds
+in memory, else the one in its private state for a command the session file leaves unfinished,
+else the file's latest, which another branch may hold.
+A command the file names on other branches alone gets nothing on this one.
+One exception remains: after a restart, an attempt whose command the file names in no receipt, as
+when the relay closed during its accept, gets its private receipt appended only once a frame of
+that attempt reaches the session again.
+Until then, a saved write receipt of that attempt on the branch keeps the message in that context.
+An entry an earlier build wrote names no attempt, and keeps its message out until a tagged user
+row of it follows that entry in the session's branch.
 A subagent's inherited list uses its parent's withdrawal records.
 Other messages, answers and comments remain available.
 The filter changes no Dispatch history or stored message, and a later tagged delivery can run.
@@ -335,14 +464,36 @@ These hosts reserve at most 100 pending model inputs before accepting them from 
 At the bound, a new input gets a delivery error asking the person to resend later, without being
 accepted or queued.
 Writing, withdrawing or refusing an input frees its slot.
+The queue-bound refusal takes the attempt's owner before checking withdrawal, native write, confirmation, command state and Pi's live hold.
+When a saved fact already accounts for the Send, no refusal is posted.
+The frame returns to the listener for normal outcome processing.
 Shell commands and cards use no slot.
 Before exempting a shell-looking frame, the plugin reads the message from Dispatch.
 Direct-message bodies cannot be edited, so that stored classification stays valid through
 acceptance; the frame's text alone never exempts model input from the bound.
 You can send a new message immediately after Stop, even while a withdrawn picture load finishes.
 
-On a host without the withdrawal operation, Stop only aborts, as before.
+On a host without the withdrawal operation, Stop withdraws nothing from the host's queue and
+reserves no slot: it aborts, as before, and withdraws only a Send whose accept is still open
+(below).
 Its queued Send can start another turn, and its queued follow-up waits for the next turn.
+
+A Send the plugin still holds, because Dispatch has not answered its accept yet, is withdrawn by
+a stop on every host: the plugin records the withdrawal on disk before the stop's answer names it,
+Dispatch marks the Send **Not run**, and no later answer of its accept, frame of it or restart
+hands it to Oh My Pi. On a host with the withdrawal operation such a Send holds only a reserved
+slot, which the withdrawal above leaves alone, so no Send is withdrawn twice, and one stopped
+answer names the Sends of both. Where no `stopped` answer names the Send, because Oh My Pi's abort
+failed, the stop's wait for the turn's end ran out (at the initial deadline, or at the late cutoff
+when the answer also names inputs withdrawn above), or the plugin shut down first, the Send is
+answered instead with an error saying a stop withdrew it and to send it again. Unlike those
+inputs, it stays withdrawn when the abort fails. With its record, the plugin writes its id and
+attempt to an `envoy-stop-withdrawn` entry of its own at once, whatever the abort does, so
+automatic reference context leaves it out as it leaves out those inputs. A Send whose record
+could not be written is not withdrawn, and reaches Oh My Pi as if the stop came after it. Only a
+Send's first accept counts: a frame that recovers an attempt this session already handled is not
+withdrawn here, and the Send it recovers is withdrawn from the host's queue as above when it
+waits there.
 
 ## The live view after a restart
 
@@ -455,6 +606,8 @@ The rule goes by the message's Dispatch id, never by its words, and reads only t
 The proof is a message the host wrote: a typed turn whose tag names the message, or a card whose details name it.
 A local shell-report card can be written while its final reply POST is pending, so its details identify new input but prove no take.
 The plugin writes a take entry (`envoy-dispatch-message-taken`) for a `pi.sendUserMessage` turn, a BTW whose answer Dispatch took, a command whose final reply Dispatch took without an outcome, and a `/` command the host ran that printed nothing, which posts no reply: the host's answer that it handled the command is the command's end.
+An attempt a Stop withdrew gets no take entry, since no answer posts on it.
+A restart's recovery of a command's final reply records the take the live final reply would, so one that names no outcome gets the take entry once Dispatch has it.
 The entry holds the session's id and the Dispatch message's id; a text turn's entry also holds its message key so new input is recognized after resume.
 A command whose outcome reads `ran`, `refused` or `not_sent` is taken whatever the file holds; `not_known` is also what a command still running reads, so it needs the entry.
 A handled attempt, a claim or a frame received proves nothing: a message the host still holds, one whose frame has not reached the plugin, as at a start or a resume, and one an older release took on a path that left no proof, are all left out until the session takes them or they leave the 72 hours.

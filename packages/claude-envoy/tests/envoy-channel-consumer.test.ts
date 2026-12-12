@@ -29,23 +29,22 @@ import {
   recordingClient,
   sessionOptions,
   settled,
-  useScratchState,
   waitFor,
 } from "./channel-session-harness"
 import { isolatePaneEnvironment } from "./pane-environment"
 
 isolatePaneEnvironment()
 
-const scratchState = useScratchState()
-// The inbox's unix socket stands in for `legion claude-bridge`'s, which Go binds
-// (packages/daemon/internal/claudebridge/inbox.go) and so holds to the 107 bytes a socket path holds
-// on Linux (`socketPathRefusal`); Bun's own server binds past that. So it goes in a directory of its
-// own, made under TMPDIR when its path fits there and under /tmp otherwise, which says so
-// (`socketRoot`). The maker names a directory <prefix>-XXXXXX.
-const inboxPrefix = "claude-envoy-inbox"
-const inboxDirectory = temporaryDirectories(inboxPrefix, {
+// Each row's directories come from this one maker, so one removal process runs after each row:
+// the session's, and the inbox's where a row has one. The inbox's unix socket stands in for
+// `legion claude-bridge`'s, which Go binds (packages/daemon/internal/claudebridge/inbox.go) and so
+// holds to the 107 bytes a socket path holds on Linux (`socketPathRefusal`); Bun's own server binds
+// past that. So every directory is made under TMPDIR when that path fits there and under /tmp
+// otherwise, which says so (`socketRoot`). The maker names a directory <prefix>-XXXXXX.
+const prefix = "claude-envoy-state"
+const scratchState = temporaryDirectories(prefix, {
   root: socketRoot("envoy-channel-consumer.test.ts's inbox", (root) =>
-    socketPathRefusal(join(root, `${inboxPrefix}-XXXXXX`, "inbox.sock")),
+    socketPathRefusal(join(root, `${prefix}-XXXXXX`, "inbox.sock")),
   ),
 })
 
@@ -137,7 +136,7 @@ async function heldInbox() {
     stopped(withdrawn: readonly string[]): void
   }[] = []
   const sockets = new Set<Socket>()
-  const path = join(inboxDirectory(), "inbox.sock")
+  const path = join(scratchState(), "inbox.sock")
   const server = createServer((socket: Socket) => {
     sockets.add(socket)
     let buffered = ""
@@ -179,7 +178,8 @@ async function heldInbox() {
   return {
     lines,
     path,
-    notifier: createInboxNotifier(path),
+    // A guarded bridge, whose guard variable names its own inbox.
+    notifier: createInboxNotifier(path, path),
     close() {
       for (const socket of sockets) socket.destroy()
       server.close()
@@ -299,7 +299,7 @@ test("bridge mode answers done for a delivery this server's Stop withdrew, and r
             },
             warn: () => undefined,
           }),
-          inbox: inbox.notifier.notification,
+          inbox: inbox.notifier,
           refreshSettings: () => undefined,
           effortPicked: () => undefined,
           warn: () => undefined,
@@ -312,14 +312,19 @@ test("bridge mode answers done for a delivery this server's Stop withdrew, and r
     nats.emitRelay(SESSION, { subject: DIRECT, seq: 1, raw, reply: "_INBOX.withdrawn" })
     await waitFor(async () => inbox.lines.length === 1, "the inbox line")
     expect(inbox.lines[0]).toMatchObject({ message: messageId, content: "Dispatch's stored body" })
-    // The stop's answer names the message, which Dispatch marks Not run from; so the bridge's
-    // withdrawal of it, answered on the delivery's own connection, settles the frame unshown.
+    // The stop's answer names the message and the attempt the bridge withdrew, which Dispatch marks
+    // Not run from; so the bridge's withdrawal of it, answered on the delivery's own connection,
+    // settles the frame unshown.
     const stopped = turnStop.stopTurn("bridge-turn")
     await waitFor(async () => inbox.lines.length === 2, "the stop line")
     expect(inbox.lines[1]).toMatchObject({ kind: "stop", turn: "bridge-turn" })
     inbox.lines[0]?.answer("withdrawn")
     inbox.lines[1]?.stopped([messageId])
-    expect(await stopped).toEqual({ outcome: "stopped", withdrawn: [messageId] })
+    expect(await stopped).toEqual({
+      outcome: "stopped",
+      withdrawn: [messageId],
+      withdrawn_attempts: [1],
+    })
     expect(await nats.settled("_INBOX.withdrawn")).toBe("done")
     expect(nats.repliesOn("_INBOX.withdrawn")).toEqual(["received", "done"])
 

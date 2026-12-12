@@ -13,6 +13,7 @@ import {
   issueTopic,
   parseDispatchRef,
 } from "../dispatch-owner";
+import { LONE_SURROGATE } from "../frame-json";
 import { ToolInputError } from "../tool-input-errors";
 import { legionRunsPostedIssue, renderAdvice } from "./advice";
 import { movedApprovalLine, resolveReplyToAsk, setAskFollow } from "./asks";
@@ -303,8 +304,8 @@ export async function editCommentCommand(context: CommandContext): Promise<Dispa
   );
   const { label, details } = await commentOwnerResult(client, comment, document);
   // The answer proves the edit landed and nothing else. A build that takes the edit and keeps no
-  // earlier body answers the same way (dispatch://INFRA-1523), so a sentence here about the kept
-  // body would be this command telling a person something its own answer does not show.
+  // earlier body answers the same way, so a sentence here about the kept body would be this
+  // command telling a person something its own answer does not show.
   return withWriteRecipients(
     { text: `Edited comment ${comment.id} on ${label}.`, details },
     comment
@@ -596,23 +597,81 @@ export async function messageCommand(context: CommandContext): Promise<DispatchT
     // No owner beside an `in_reply_to`: `resolveOwnerArguments` left it that way because the
     // caller named only the message it answers, which is a human's direct message to this
     // session - a conversation with no issue to post into. `POST /messages/{id}/reply` is
-    // the route for it, and it names the delivery attempt being answered. A direct message
-    // is delivered as attempt 1 when it is created, and a later retry never retires that
-    // row, so 1 is the attempt this session was handed. Dispatch takes the reply as proof
-    // the message arrived whatever that attempt's receipt says.
+    // the route for it, and it names this session's attempt of the message: the one it accepted
+    // that no Stop withdrew, which is its turn; else its latest that no Stop withdrew, such as a
+    // retry after a Stop; else its latest. A later attempt that is a card or that a Stop withdrew
+    // is not the one the session answers. The thread read carries each message's own deliveries.
+    let accepted: number | undefined;
+    let open: number | undefined;
+    let latest: number | undefined;
+    if (actor.kind === "session") {
+      const thread = await client.getMessageThread(inReplyTo, actor.id).catch(() => undefined);
+      // The read checks no shape, so an answer with no `message` member names no attempt through
+      // it; where its replies name none either, the reply names attempt 1, as for a failed read.
+      const message =
+        thread?.message?.id === inReplyTo
+          ? thread.message
+          : thread?.replies?.find((reply) => reply.id === inReplyTo);
+      for (const delivery of message?.deliveries ?? []) {
+        if (delivery.session_id !== actor.id) continue;
+        const withdrawn = delivery.withdrawn_at != null;
+        if (!withdrawn && delivery.accepted_at != null) accepted = delivery.attempt;
+        if (!withdrawn && (open === undefined || delivery.attempt > open)) open = delivery.attempt;
+        if (latest === undefined || delivery.attempt > latest) latest = delivery.attempt;
+      }
+    }
+    // If the read gives no attempt, 1 still works: Dispatch answers a follow-up body naming
+    // attempt 1, where a Stop withdrew attempt 1 or it is another session's that this session may
+    // not answer, on this session's later attempt where it has one, chosen by the same rule.
+    const attempt = accepted ?? open ?? latest ?? 1;
     // A model calling dispatch_message means to post, so it asks to follow up: once the
     // attempt is answered, Dispatch posts new text as this session's follow-up, threaded
     // under its first reply. The host's automatic BTW answer never asks (delivery.ts), so a
     // frame handed to the session twice cannot post a second answer.
     const reply = await client.messageReply(
       inReplyTo,
-      { body, attempt: 1, actor },
+      { body, attempt, actor },
       { followUp: true }
     );
+    // An attempt a Stop withdrew before this reply takes none: Dispatch stores nothing and
+    // answers the attempt as it stands, which is no message. So the session is told nothing was
+    // posted, and that a Stop withdrew the message where the attempt says so.
+    if ("message_id" in reply) {
+      const withdrawnAt = reply.withdrawn_at;
+      if (withdrawnAt == null) {
+        return withWriteRecipients(
+          {
+            text:
+              `Dispatch posted nothing in reply to message ${inReplyTo}: it answered with the ` +
+              "message's delivery attempt as it stands, not a reply. " +
+              conversationReadBack(inReplyTo),
+            details: { in_reply_to: inReplyTo, posted: false },
+          },
+          reply
+        );
+      }
+      return withWriteRecipients(
+        {
+          text:
+            `A Stop withdrew message ${inReplyTo} before Dispatch took this reply, so Dispatch ` +
+            "posted nothing. Wait for their next message rather than answering this one.",
+          details: { in_reply_to: inReplyTo, posted: false, withdrawn_at: withdrawnAt },
+        },
+        reply
+      );
+    }
+    // Dispatch answers with the reply it stored, so its body and the sent text are compared in
+    // the form Dispatch stores: each CR LF and lone CR a line feed, as a newer Dispatch stores
+    // them, and each unpaired UTF-16 surrogate U+FFFD, as Go's JSON decoder reads the escape
+    // JSON.stringify sends for one. An older Dispatch answers with the CRs it was sent, so its
+    // answer is read in that form too.
+    const storedForm = (text: string) =>
+      text.replace(/\r\n?/g, "\n").replace(LONE_SURROGATE, "\uFFFD");
+    const matchesSentText = storedForm(reply.body) === storedForm(body);
     // Text this session already posted in the conversation (its first reply or an earlier
     // follow-up) posts nothing, and Dispatch says so, so the session is not told it sent
     // something new.
-    if (reply.duplicate === true && reply.body === body) {
+    if (reply.duplicate === true && matchesSentText) {
       return withWriteRecipients(
         {
           text:
@@ -626,9 +685,9 @@ export async function messageCommand(context: CommandContext): Promise<DispatchT
     // A Dispatch that predates follow-ups ignores `?follow_up=true` and keeps one reply per
     // attempt: it answers any second call with the stored reply - often the host's own
     // automatic BTW answer, sent before the model got here - and posts nothing. The stored
-    // body is how that reads apart from a send, so this says what happened instead of
-    // reporting a send that did not occur.
-    if (reply.body !== body) {
+    // body is how that reads apart from a send, so this says what happened instead of reporting
+    // a send that did not occur.
+    if (!matchesSentText) {
       return withWriteRecipients(
         {
           text:

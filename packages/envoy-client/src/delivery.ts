@@ -144,6 +144,35 @@ function dispatchReplyPath(resource: DispatchDelivery["resource"], id: string): 
   return `/api/v1/${collection}/${encodeURIComponent(id)}/reply`;
 }
 
+/** What a reply to a delivery reads of it (`postDeliveryReply`): the item and attempt it answers,
+ *  and the fields its reply carries. A caller that holds no delivery, only the attempt it
+ *  answers, builds this and nothing more: a message's with `messageReplyTarget`. */
+export type DeliveryReplyTarget = Pick<
+  DispatchDelivery,
+  "resource" | "id" | "attempt" | "replyFields"
+>;
+
+/** The reply target of attempt `attempt` of the Dispatch message `id`, whose reply carries no
+ *  field beyond the actor and the attempt `postDeliveryReply` sends. */
+export function messageReplyTarget(
+  message: Pick<DispatchDelivery, "id" | "attempt">
+): DeliveryReplyTarget {
+  return { resource: "message", id: message.id, attempt: message.attempt, replyFields: {} };
+}
+
+/** The delivery of attempt `attempt` of the Dispatch message `id`: its reply posts to the
+ *  message's reply route with the reply target of the attempt (`messageReplyTarget`). A frame's
+ *  message delivery and a delivery a recovery rebuilds from Dispatch's answer are both this one. */
+export function messageDelivery(
+  message: Omit<DispatchDelivery, "resource" | "replyPath" | "replyFields">
+): DispatchDelivery {
+  return {
+    ...message,
+    ...messageReplyTarget(message),
+    replyPath: dispatchReplyPath("message", message.id),
+  };
+}
+
 export type DeliveryReplyArgs = Readonly<Pick<MessageReplyInput, "command_outcome">> & {
   readonly body?: string;
   readonly error?: string;
@@ -171,7 +200,7 @@ export type DeliveryReplyArgs = Readonly<Pick<MessageReplyInput, "command_outcom
 export async function postDeliveryReply(
   config: Pick<ActiveDispatchConfig, "url" | "credential">,
   sessionId: string,
-  delivery: DispatchDelivery,
+  delivery: DeliveryReplyTarget,
   result: DeliveryReplyArgs,
   userAgent?: string
 ): Promise<void> {
@@ -1544,20 +1573,17 @@ export function renderInbound(
           const message = DispatchTargetedMessagePayloadSchema.safeParse(frame.event.payload);
           const requested = frame.delivery;
           if (message.success && requested !== undefined && !isCommentTargetedDelivery(requested)) {
-            delivery = {
-              resource: "message",
+            delivery = messageDelivery({
               id: message.data.id,
               attempt: requested.attempt,
               mode: requested.mode,
-              replyPath: dispatchReplyPath("message", message.data.id),
-              replyFields: {},
               issueKey: frame.event.issue_key,
               body: message.data.body,
               ...(message.data.body_truncated === true ? { bodyTruncated: true } : {}),
               ...(typeof message.data.broadcast_id === "string"
                 ? { broadcastId: message.data.broadcast_id }
                 : {}),
-            };
+            });
             // A human's direct message to this session carries no issue key, and
             // `dispatch message` answers it with `--in-reply-to` alone; every other targeted
             // message names the issue the reply posts into.

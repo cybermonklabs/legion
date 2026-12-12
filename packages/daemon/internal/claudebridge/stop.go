@@ -19,16 +19,33 @@ type stopRequest struct {
 	answer   chan<- InboxAnswer
 }
 
-// turnStop belongs to the current step of the named turn. No step can start until the
-// result resolves the stop (or its bound expires), so the queue prefix and the current,
-// still unechoed taking deliveries are all the deliveries the press can withdraw.
+// turnStop belongs to the current step of the named turn. It captures the deliveries queued
+// before its press, those whose seq is below before. No step can start until the result resolves
+// the stop (or its bound expires), so those still queued and the current, still unechoed taking
+// deliveries are all the deliveries the press can withdraw. A captured delivery the transcript's
+// read shows written leaves the queue, and the capture with it (reconciled); a delivery queued
+// after the press is never captured.
+//
+// The result fills in what the stop is settled with (settleStop): whether it aborted the step,
+// whether a step of the bridge's was open, the deliveries queued by then (seq below ended) and the
+// taking deliveries it ended without their echo. readFrom is the first read of the transcript
+// that can settle the stop, one that starts after the result, where a taking delivery carries a
+// native UUID, and 0 where none does (reconciled). withdrawn is the Dispatch message ids of the
+// deliveries it has withdrawn, which its one answer names: those it captured, withdrawn at once
+// where a read that failed reached it (withdrawCaptured), and those it withdraws as it settles.
 type turnStop struct {
 	requests        []stopRequest
-	queued          int
+	before          uint64
 	deferred, retry bool
 	probeFailed     bool
 	bound           <-chan time.Time
 	started         time.Time
+
+	aborted, stepped bool
+	ended            uint64
+	taking           []delivery
+	readFrom         uint64
+	withdrawn        []string
 }
 
 func (b *bridge) holdingStartup() bool { return b.seeding || b.initializeBound != nil }
@@ -42,9 +59,7 @@ func (b *bridge) releaseStartup() {
 	for _, line := range held {
 		b.fromDaemon(line)
 	}
-	if b.turn == "" && len(b.queue) > 0 {
-		b.sendQueued()
-	}
+	b.startQueued()
 }
 
 func (b *bridge) writeControl(id, subtype string) {
@@ -79,7 +94,7 @@ func (b *bridge) requestStop(req stopRequest, deferred bool) {
 		b.log.Printf("stop %s joins stop %s", req.id, b.pendingStop.requests[0].id)
 	default:
 		b.pendingStop = &turnStop{
-			requests: []stopRequest{req}, queued: len(b.queue), deferred: deferred,
+			requests: []stopRequest{req}, before: b.arrivals, deferred: deferred,
 			bound: b.cfg.clock().After(turnStopTimeout), started: time.Now(),
 		}
 		if deferred {
@@ -119,17 +134,142 @@ func (b *bridge) stopBound() <-chan time.Time {
 func (b *bridge) expireStopIfReady() {
 	select {
 	case <-b.stopBound():
-		b.answerStop("not_taken", nil, nil)
+		b.dropStop("not_taken", nil)
 	default:
 	}
 }
 
-func (b *bridge) answerStop(outcome string, withdrawn []string, err error) {
-	p := b.pendingStop
-	if p == nil {
-		return
+// dropStop answers the pending stop, if one is, with outcome or err, withdrawing nothing.
+func (b *bridge) dropStop(outcome string, err error) {
+	if p := b.pendingStop; p != nil {
+		b.pendingStop = nil
+		b.answerStop(p, outcome, nil, err)
 	}
-	b.pendingStop = nil
+}
+
+// settleStop answers p as its result decides. A result that aborted the step stopped the turn. One
+// that ends the step before the interrupt takes it stops the turn only where the turn would have
+// gone on: in a turn the bridge stepped, a delivery queued by then would have been the next step,
+// and the turn ends there instead. A turn Claude Code started by itself ends there with or without
+// the stop, and its queue starts the next turn, so the stop is nothing and the queue stays as it
+// is. A stop that has withdrawn a delivery already stopped its turn (stopsTurn). The taking
+// deliveries the stop does not withdraw were never taken: the read p waited for took out those the
+// loaded snapshot records (takeWritten).
+func (b *bridge) settleStop(p *turnStop) {
+	outcome := "nothing"
+	if b.stopsTurn(p) {
+		outcome = "stopped"
+		b.withdrawForStop(p, false)
+	}
+	answerAll(p.taking, errNotTaken)
+	b.answerStop(p, outcome, p.withdrawn, nil)
+}
+
+// stopsTurn is whether p stopped its turn (settleStop): its result aborted the step, it has
+// withdrawn a delivery already, or, in a turn the bridge stepped, a delivery queued by then would
+// have been the next step.
+func (b *bridge) stopsTurn(p *turnStop) bool {
+	return p.aborted || len(p.withdrawn) > 0 || p.stepped && len(b.queue) > 0 && b.queue[0].seq < p.ended
+}
+
+// withdrawCaptured withdraws the person's deliveries p captured from the queue, as settleStop
+// would, where a read that failed reached p while a delivery its step ended unechoed is still
+// undecided (reconciled): none of them was written, whatever Claude Code did with that one. Each
+// is answered withdrawn now, and p's one answer, once that delivery is decided or p's bound passes,
+// names it (turnStop.withdrawn). The taking deliveries stay p's.
+func (b *bridge) withdrawCaptured(p *turnStop) {
+	if b.stopsTurn(p) {
+		b.withdrawForStop(p, true)
+	}
+}
+
+// takeWritten answers as taken each delivery of p.taking whose user row the loaded snapshot
+// records, and takes it out of p.taking: Claude Code wrote it, so the stop neither withdraws it
+// nor answers it not taken.
+func (b *bridge) takeWritten(p *turnStop) {
+	p.taking = slices.DeleteFunc(p.taking, func(d delivery) bool {
+		if _, written := b.native[d.uuid]; d.uuid == "" || !written {
+			return false
+		}
+		b.log.Printf("Envoy delivery %s is in the native transcript, so Claude Code took it before stop %s", d.id, p.requests[0].id)
+		d.respond(nil)
+		return true
+	})
+}
+
+// awaitsTranscript is whether settling p, whose result has come, must wait for a read of the
+// native transcript. It must where its result ended a delivery with a native UUID unechoed
+// (readFrom): the delivery is taken where the loaded snapshot records it once a read that started
+// after that result ends. It must also wait for the first read that succeeds, while no snapshot is
+// loaded, where a delivery that read has yet to reconcile decides it: a captured person's
+// delivery, which the stop withdraws only where the transcript does not record it, or, for a step
+// of the bridge's that ended by itself, a queue of such deliveries alone, which is a next step
+// only where one of them is unwritten. Until a read succeeds, every queued delivery with a native
+// UUID is one it has yet to reconcile, between a read that failed and the next too (rereadDelay):
+// an earlier process may have written it, so a read that fails decides none of them but a
+// delivery of a UUID already refused at a bound, which it refuses the same way, unwritten, and the
+// stop keeps waiting past it (reconciled). Once a snapshot is loaded, each queued delivery has
+// been checked against it (answeredNatively), as deliver took it or as the read that loaded it
+// ended, so the stop waits for no later read.
+func (b *bridge) awaitsTranscript(p *turnStop) bool {
+	if p.readFrom != 0 {
+		return true
+	}
+	if b.native != nil {
+		return false
+	}
+	if slices.ContainsFunc(b.captured(p), func(d delivery) bool { return d.uuid != "" && d.message != "" }) {
+		return true
+	}
+	return !p.aborted && p.stepped && len(b.queue) > 0 && !slices.ContainsFunc(b.queue, func(d delivery) bool { return d.uuid == "" })
+}
+
+// abandonStop answers p, whose result has come, without the withdrawals it waited for: its bound
+// passed first (not_taken), or Claude Code is done (err). Every delivery it captured and has not
+// withdrawn keeps its place. A stop that withdrew what it captured already, where a read that
+// failed reached it (withdrawCaptured), stopped its turn, so it is answered stopped, naming those,
+// whether its bound passed or Claude Code is done: each of them was answered withdrawn, and its
+// one answer names every withdrawal. The taking deliveries its result ended are no longer the
+// stop's: where its bound passed, each is what any step that ended without its echo leaves
+// (awaitUnechoed), with the bound of its wait for a read that its step's end started
+// (boundReads), and where Claude Code is done, no read will settle it, so each is answered err, as
+// Run answers each delivery in unechoed then.
+func (b *bridge) abandonStop(p *turnStop, outcome string, err error) {
+	for _, d := range p.taking {
+		if err != nil {
+			d.respond(err)
+		} else {
+			b.awaitUnechoed(d)
+		}
+	}
+	if len(p.withdrawn) > 0 {
+		outcome, err = "stopped", nil
+	}
+	b.answerStop(p, outcome, p.withdrawn, err)
+}
+
+// settleBound is the bound of the oldest stop in settling. They wait in the order they were
+// pressed, so it is the first to pass.
+func (b *bridge) settleBound() <-chan time.Time {
+	if len(b.settling) > 0 && !b.claudeExited {
+		return b.settling[0].bound
+	}
+	return nil
+}
+
+// expireSettling answers the oldest stop in settling not_taken once its bound has passed before
+// the transcript's read ended: like a stop no result answered in time, it withdraws nothing, and
+// the deliveries it held back go on (sendable) once no stop holds them.
+func (b *bridge) expireSettling() {
+	p := b.settling[0]
+	b.settling = slices.Delete(b.settling, 0, 1)
+	b.abandonStop(p, "not_taken", nil)
+	b.startQueued()
+}
+
+// answerStop sends the same answer to every request that p holds. A stopped answer always carries
+// a withdrawn list, empty where the stop withdrew nothing.
+func (b *bridge) answerStop(p *turnStop, outcome string, withdrawn []string, err error) {
 	answer := InboxAnswer{OK: err == nil, Outcome: outcome}
 	label := outcome
 	if err != nil {
@@ -158,35 +298,50 @@ func (res resultLine) interrupted() bool {
 	return false
 }
 
-// withdrawForStop removes only captured person deliveries, leaving everything else in
-// order. A step of the bridge's that ended by itself, with no captured person delivery
-// queued, withdraws nothing: the next delivery starts its own turn.
-func (b *bridge) withdrawForStop(aborted bool) []string {
-	captured := b.queue[:b.pendingStop.queued]
+// captured is the deliveries p may withdraw that are still queued: the oldest, those queued before
+// its press.
+func (b *bridge) captured(p *turnStop) []delivery {
+	n := 0
+	for n < len(b.queue) && b.queue[n].seq < p.before {
+		n++
+	}
+	return b.queue[:n]
+}
+
+// withdrawForStop removes only captured person deliveries, and, unless capturedAlone, the person
+// deliveries of p.taking, leaving everything else in order, and adds their Dispatch message ids to
+// p.withdrawn. A step of the bridge's that ended by itself, with no captured person delivery
+// queued or withdrawn, withdraws nothing: the next delivery starts its own turn.
+func (b *bridge) withdrawForStop(p *turnStop, capturedAlone bool) {
+	captured := b.captured(p)
 	person := func(d delivery) bool { return d.message != "" }
-	if len(b.taking) == 0 && len(captured) == 0 {
-		return nil
+	if len(p.taking) == 0 && len(captured) == 0 {
+		return
 	}
-	if !aborted && !slices.ContainsFunc(captured, person) {
-		return nil
+	if !p.aborted && len(p.withdrawn) == 0 && !slices.ContainsFunc(captured, person) {
+		return
 	}
-	var ids []string
 	var reason string
 	withdraw := func(d delivery) bool {
 		if d.message == "" {
 			return false
 		}
 		if reason == "" {
-			reason = "withdrawn by a stop of turn " + b.turn
+			// Every request of p names its turn (requestStop), which may have ended since.
+			reason = "withdrawn by a stop of turn " + p.requests[0].turn
 		}
 		d.answer <- InboxAnswer{ID: d.id, Error: reason, Code: "withdrawn"}
-		ids = append(ids, d.message)
+		// A redelivery that joined its delivery's wait (answeredNatively) names the same message.
+		if !slices.Contains(p.withdrawn, d.message) {
+			p.withdrawn = append(p.withdrawn, d.message)
+		}
 		return true
 	}
-	b.taking = slices.DeleteFunc(b.taking, withdraw)
-	n := len(slices.DeleteFunc(captured, withdraw))
-	b.queue = slices.Delete(b.queue, n, len(captured))
-	return ids
+	if !capturedAlone {
+		p.taking = slices.DeleteFunc(p.taking, withdraw)
+	}
+	kept := len(slices.DeleteFunc(captured, withdraw))
+	b.queue = slices.Delete(b.queue, kept, len(captured))
 }
 
 func (b *bridge) addWatch(w *turnWatch) {
