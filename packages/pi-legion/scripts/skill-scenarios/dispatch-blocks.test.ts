@@ -1209,10 +1209,13 @@ test("the written-ask glue selects buildable forms and refuses a mix", () => {
 });
 
 /** The docs package's functions the layout glue reads, each as a commit declares it:
- *  refuseCICheckBlocks in each of the two signatures commits declared it with. */
+ *  renderTreeWithLayout in its four-result and its renderedTree signature, and refuseCICheckBlocks
+ *  in each of the two signatures commits declared it with. */
 const LAYOUT_DECLARATIONS = {
   renderTreeWithLayout:
     'func renderTreeWithLayout(tree *pmdoc.Node) (string, []pmdoc.BlockOffset, *pmdoc.Layout, error) { return "renderTreeWithLayout " + tree.Type, nil, nil, nil }',
+  renderTreeWithLayoutRendered:
+    'type renderedTree struct{ markdown string }\n\nfunc renderTreeWithLayout(tree *pmdoc.Node) (renderedTree, error) { return renderedTree{markdown: "renderedTree " + tree.Type}, nil }',
   adviseRemovedPreconditionBlock:
     'func adviseRemovedPreconditionBlock(tree *batchTree, ops []model.EditOp, err error) error { return fmt.Errorf("advised %d ops: %w", len(ops), err) }',
   refuseCICheckBlocks:
@@ -1261,10 +1264,12 @@ function layoutModule(...names: (keyof typeof LAYOUT_DECLARATIONS)[]): string {
 }
 
 // Both refuseCICheckBlocks signatures select the layout render, precondition advice and check
-// rule; the undeclared form uses the plain render and refusal and answers no check rule.
+// rule, with the four-result render's form or the renderedTree render's form as the package
+// declares renderTreeWithLayout; the undeclared form uses the plain render and refusal and answers
+// no check rule.
 test("the layout glue selects buildable forms and refuses a mix", () => {
   const commit = "b".repeat(40);
-  const { declared, undeclared } = LAYOUT_GLUE.forms;
+  const { declared, rendered, undeclared } = LAYOUT_GLUE.forms;
   const withTrees = layoutModule(
     "renderTreeWithLayout",
     "adviseRemovedPreconditionBlock",
@@ -1275,12 +1280,15 @@ test("the layout glue selects buildable forms and refuses a mix", () => {
     "adviseRemovedPreconditionBlock",
     "refuseIntroducedCIChecks"
   );
+  const withRendered = layoutModule(
+    "renderTreeWithLayoutRendered",
+    "adviseRemovedPreconditionBlock",
+    "refuseIntroducedCIChecks"
+  );
   const none = layoutModule();
-  expect([withTrees, withIntroduced, none].map((module) => layoutGlue(module, commit))).toEqual([
-    declared.source,
-    declared.source,
-    undeclared.source,
-  ]);
+  expect(
+    [withTrees, withIntroduced, withRendered, none].map((module) => layoutGlue(module, commit))
+  ).toEqual([declared.source, declared.source, rendered.source, undeclared.source]);
   const mix = layoutModule("renderTreeWithLayout", "adviseRemovedPreconditionBlock");
   expect(() => layoutGlue(mix, commit)).toThrow(
     `dispatch-blocks.go does not build against ${mix} at ${commit}: no one form of its layout glue matches what ${path.join(mix, "internal", "dispatch", "docs")} declares of renderTreeWithLayout, adviseRemovedPreconditionBlock, refuseCICheckBlocks: ${LAYOUT_DECLARATIONS.renderTreeWithLayout}; ${LAYOUT_DECLARATIONS.adviseRemovedPreconditionBlock}`
@@ -1290,6 +1298,7 @@ test("the layout glue selects buildable forms and refuses a mix", () => {
   for (const [module, answered] of [
     [withTrees, ["renderTreeWithLayout doc", true, "advised 1 ops: stale", true]],
     [withIntroduced, ["renderTreeWithLayout doc", true, "advised 1 ops: stale", true]],
+    [withRendered, ["renderedTree doc", true, "advised 1 ops: stale", true]],
     [none, ["renderTree doc", true, "stale", false]],
   ] as const) {
     const called = probe(module, layoutGlue(module, commit));
@@ -1299,6 +1308,9 @@ test("the layout glue selects buildable forms and refuses a mix", () => {
   const mismatched = probe(layoutModule(), declared.source);
   expect(mismatched.exitCode).not.toBe(0);
   expect(mismatched.stderr).toContain("undefined: renderTreeWithLayout");
+  const fourResultsOverRendered = probe(withRendered, declared.source);
+  expect(fourResultsOverRendered.exitCode).not.toBe(0);
+  expect(fourResultsOverRendered.stderr).toContain("assignment mismatch");
 });
 
 /** The read-back glue's declarations, as a commit declares each: editBatch's readBack, answering
