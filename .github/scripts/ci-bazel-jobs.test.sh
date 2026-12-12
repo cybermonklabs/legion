@@ -980,7 +980,6 @@ run_case() {
   set -e
   report_duration "case $name" "$started"
   if [ -n "$out" ]; then
-    # shellcheck disable=SC2001 # Prefix every output line, not only the string's first line.
     sed 's/^/    /' <<< "$out"
   fi
   check "$name" "$(is "$status" 0)"
@@ -1077,7 +1076,6 @@ for name in "${cases[@]}"; do
         status=1
       fi
       if [ -n "$out" ]; then
-        # shellcheck disable=SC2001 # Prefix every output line, not only the string's first line.
         sed 's/^/    /' <<< "$out"
       fi
       check "$name" "$(is "$status" 0)"

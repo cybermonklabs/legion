@@ -8,12 +8,6 @@ inside a `run:` body stays beside its command, in the workflow file, or in the s
 runs.
 In the text moved here, "this workflow" refers to `.github/workflows/release.yaml`.
 
-## Why the push paths name the workspace modules
-
-Every module that go.work uses contributes to the versions legion builds with.
-The push paths already include packages/daemon and packages/envoy, whose subtree also holds packages/envoy/infra.
-The tools module is outside those trees, so the paths name tools/go.mod and tools/go.sum separately.
-
 ## Why the workflow level permissions block is empty, and the stages a release waits for
 
 Every job declares its own permissions; nothing runs under this

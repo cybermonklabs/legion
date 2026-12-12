@@ -542,9 +542,8 @@ leak_guard() {
       on_exit_remove "$dir"
       archive=$dir/gitleaks.tar.gz
       if [ -n "$cached" ] && { [ -e "$cached" ] || [ -L "$cached" ]; }; then
-        if ! { [ -f "$cached" ] && [ ! -L "$cached" ] && cp -- "$cached" "$archive"; }; then
+        [ -f "$cached" ] && [ ! -L "$cached" ] && cp -- "$cached" "$archive" ||
           fail_error "$setup the job's scanner archive could not be read"
-        fi
         reused=true
       else
         curl --fail --silent --show-error --location --retry 3 --retry-all-errors --max-time 120 \
@@ -1467,7 +1466,6 @@ case "$command" in
     # would meet the same budget: gh-read.sh has named it, and nothing is written.
     [ "$viewed" -ne 75 ] || exit 1
     if [ "$viewed" -ne 0 ]; then
-      # shellcheck disable=SC2016 # $owner, $name and $tag are GraphQL variables.
       is_draft=$(gh_wait_reset --stderr /dev/null gh api graphql \
         -f query='query($owner: String!, $name: String!, $tag: String!) { repository(owner: $owner, name: $name) { release(tagName: $tag) { isDraft } } }' \
         -f owner="${repo%%/*}" -f name="${repo#*/}" -f tag="$tag" \
