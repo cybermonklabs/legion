@@ -160,7 +160,8 @@ func TestAnAskAnOlderBuildWritesAfterTheFirstReadyIsStatedByTheCandidatesTick(t 
 // The candidate reads ready though the earlier build opens an ask after the migrate step, while
 // the candidate waits to register. The ask's facts and marking are the decisions tick's;
 // the independent block-index pass may create its bare node first (requireAskTick). The ask is
-// written before the candidate's first /readyz 200, so this test sets no tick-start bound.
+// written before the candidate's first /readyz 200, so this test sets no tick-start bound, and
+// requireFirstAskTick has no 201 to judge an earlier tick's read that missed the ask by.
 func TestTheFirstCandidateIsReadyThoughAnOlderBuildWroteAnAskAfterTheStep(t *testing.T) {
 	b, old, issue := mixedDecisionPair(t)
 	reads := startLaneReadStream(t, old, laneReadProjects, 25*time.Millisecond)
@@ -259,12 +260,16 @@ func markedAsk(t *testing.T, db *store.Store, ask string) bool {
 }
 
 // requireAskTick joins the ask's committed node, fact and marker witnesses to the source-side
-// batch logs by ask ID, backend and transaction, then requires the first tick whose actual
-// batch membership includes ask to be its facts writer. An empty asks-pass read before the
-// bare node exists is not eligible, even if it ran after the older build's commit.
-// Where answered is set, the insert trigger and the older build's 201 bracket that commit,
-// and the stating tick must start within one interval after the 201. The wait still allows
-// two intervals so that a late writer's evidence is present when that tighter bound fails.
+// batch logs (requireAskWriteSource): by ask ID, backend and transaction, or, for the
+// block-index pass's bare-node line, which names no transaction, by ask ID, backend and a commit
+// no earlier than the witness. It then requires the first tick whose actual batch membership
+// includes ask to be its facts writer. An empty asks-pass read before the bare node exists is
+// not eligible, even if it ran after the older build's commit.
+// Where answered is set, the insert trigger and the older build's 201 bracket that commit; no
+// tick before the stating one may have read the asks owed after the 201, in a pass that can find
+// the ask, without it (requireFirstAskTick); and the stating tick must start within one interval
+// after the 201. The wait still allows two intervals so that a late writer's evidence is present
+// when that tighter bound fails.
 func requireAskTick(t *testing.T, b *twoBuilds, ask string, answered time.Time) {
 	t.Helper()
 	opened := readAskWrite(t, b.database, ask, "INSERT")
@@ -313,7 +318,8 @@ func requireAskTick(t *testing.T, b *twoBuilds, ask string, answered time.Time) 
 	t.Logf("ask %s bare node source: %s", ask, nodeSource)
 	t.Logf("ask %s facts and marking source: %s", ask, factsSource)
 
-	firstTick := requireFirstAskTick(t, output, ask, opened.At, started)
+	firstTick := requireFirstAskTick(t, output, ask, opened.At, answered, node,
+		decisionStepLogTime(t, nodeSource, "committed_at"), started)
 	if !firstTick.Equal(started) {
 		t.Errorf("the first eligible tick did not state ask %s: first read it on tick %s, facts and marking were written by tick %s", ask, firstTick, started)
 	}
@@ -403,30 +409,57 @@ func askBatchWriteLines(output, ask, writer string) []string {
 	return found
 }
 
+// requireAskWriteSource answers the one committed-write line of writer that holds ask and joins
+// witness: its backend_pid is the witness's, and either its transaction_id is the witness's or,
+// for a line that names no transaction (an object pass batch off a decisions tick), its
+// committed_at is no earlier than the witness at the log's millisecond precision.
 func requireAskWriteSource(t *testing.T, output, ask, writer string, witness askWriteWitness) string {
 	t.Helper()
+	// The log carries milliseconds and the witness microseconds, so a commit logged in the
+	// millisecond of its write compares at the log's precision.
+	written := witness.At.Truncate(time.Millisecond)
 	var matches []string
 	for _, line := range askBatchWriteLines(output, ask, writer) {
-		if decisionStepLogAttr(t, line, "backend_pid") == witness.Backend &&
-			decisionStepLogAttr(t, line, "transaction_id") == witness.Transaction {
+		if decisionStepLogAttr(t, line, "backend_pid") != witness.Backend {
+			continue
+		}
+		transaction, named := logAttributes(line)["transaction_id"]
+		if named && transaction == witness.Transaction ||
+			!named && !decisionStepLogTime(t, line, "committed_at").Before(written) {
 			matches = append(matches, line)
 		}
 	}
 	if len(matches) != 1 {
 		t.Fatalf("ask %s's committed %s witness %+v matches %d source writes, want one:\n%s", ask, writer, witness, len(matches), output)
 	}
-	// The log carries milliseconds and the witness microseconds, so a commit logged in the
-	// millisecond of its write compares at the log's precision.
-	if committed := decisionStepLogTime(t, matches[0], "committed_at"); committed.Before(witness.At.Truncate(time.Millisecond)) {
+	if committed := decisionStepLogTime(t, matches[0], "committed_at"); committed.Before(written) {
 		t.Errorf("ask %s's source claims commit at %s before its SQL write at %s", ask, committed, witness.At)
 	}
 	return matches[0]
 }
 
-// requireFirstAskTick uses actual membership, not an aggregate count or the time of a
-// different read. Seeing ask proves its insert committed before that read's SQL snapshot,
-// including a read that began while the older build's request was still committing.
-func requireFirstAskTick(t *testing.T, output, ask string, opened, stating time.Time) time.Time {
+// requireFirstAskTick answers the first tick whose read holds ask. It uses actual membership,
+// not an aggregate count or the time of a different read: seeing ask proves its insert committed
+// before that read's SQL snapshot, including a read that began while the older build's request
+// was still committing.
+//
+// Where answered (the test's time after the older build's 201) is set, it also fails each read
+// of a tick before stating that could not have missed ask, and did:
+//   - it succeeded;
+//   - it started after the 201, which follows the insert's commit: read_at is logged truncated
+//     to the millisecond, so a read_at after answered proves it;
+//   - it began below the ask's id: its after, in the uuid text order the reads page in;
+//   - it ran in a pass that can find the ask: the object pass while the ask had no node (node,
+//     its NODE witness, at or after read_done plus the millisecond the log drops), or the asks
+//     pass once that node was committed (nodeCommitted, the node source line's committed_at,
+//     plus that millisecond at or before read_at; the witness's own time is the insert's,
+//     before its transaction commits);
+//   - and its ask_ids do not hold the ask.
+//
+// Where answered is zero that rule has no bound and is skipped: the INSERT witness is the
+// trigger's time inside the older build's transaction, which commits later, so nothing the test
+// records proves that a read after it could see the ask.
+func requireFirstAskTick(t *testing.T, output, ask string, opened, answered time.Time, node askWriteWitness, nodeCommitted, stating time.Time) time.Time {
 	t.Helper()
 	type reads struct{ objects, asks int }
 	byTick := map[time.Time]reads{}
@@ -443,11 +476,13 @@ func requireFirstAskTick(t *testing.T, output, ask string, opened, stating time.
 		if at.IsZero() || at.Before(tick) || done.Before(at) {
 			t.Errorf("ask batch read has invalid times: %s", line)
 		}
-		if decisionStepLogAttr(t, line, "succeeded") != "true" {
+		succeeded := decisionStepLogAttr(t, line, "succeeded") == "true"
+		if !succeeded {
 			t.Errorf("the candidate failed to read an ask batch: %s", line)
 		}
 		read := byTick[tick]
-		switch pass := decisionStepLogAttr(t, line, "pass"); pass {
+		pass := decisionStepLogAttr(t, line, "pass")
+		switch pass {
 		case "objects":
 			read.objects++
 		case "asks":
@@ -467,6 +502,18 @@ func requireFirstAskTick(t *testing.T, output, ask string, opened, stating time.
 			}
 			if first.IsZero() || tick.Before(first) {
 				first = tick
+			}
+		} else if !answered.IsZero() && tick.Before(stating) && succeeded && at.After(answered) &&
+			decisionStepLogAttr(t, line, "after") < ask {
+			var finds bool
+			switch pass {
+			case "objects":
+				finds = !node.At.Before(done.Add(time.Millisecond))
+			case "asks":
+				finds = !at.Before(nodeCommitted.Add(time.Millisecond))
+			}
+			if finds {
+				t.Errorf("tick %s read the asks owed after ask %s was written, in a pass that can find it, and missed it: %s", tick, ask, line)
 			}
 		}
 		t.Logf("ask %s per-read evidence: %s", ask, line)

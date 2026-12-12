@@ -107,9 +107,11 @@ type DecisionStep struct {
 	// stated-rows line, Run's finished-tick line and each ask batch read and write line carry it.
 	// Run's goroutine alone writes it, and reads it through the Tick it calls; Boot, which reads
 	// it as zero, runs before Run starts. So it needs no lock.
+	// kept for one release: decisions-step
 	tickStarted time.Time
 	// backfillStatus is the tick's phase-1 outcome: not_run, complete or failed. Run resets it
 	// before Tick, Tick sets it, and Run logs it in its finished-tick line.
+	// kept for one release: decisions-step
 	backfillStatus string
 	// catchUpOwed is whether phase 2 owes a pass on a tick that finds the fleet one build: true
 	// until the first such tick runs it, and again after any tick that finds another build live or
@@ -400,6 +402,8 @@ func (s *DecisionStep) Tick(ctx context.Context) error {
 	// count reads: the next tick counts again.
 	s.recount = true
 	if work.backfill {
+		// The status this sets is Run's finished-tick line's (backfillStatus).
+		// kept for one release: decisions-step
 		if err := s.backfill(ctx); err != nil {
 			s.backfillStatus = "failed"
 			s.log().Error("dispatch: decisions step backfill; the next tick tries again", "error", err)
@@ -468,12 +472,14 @@ func (s *DecisionStep) UseDocuments(documents *Service) {
 // kept for one release: decisions-step
 func (s *DecisionStep) Run(ctx context.Context) {
 	runEvery(ctx, s.interval, func(ctx context.Context) {
+		// kept for one release: decisions-step
 		s.tickStarted = time.Now()
 		s.backfillStatus = "not_run"
 		err := s.Tick(ctx)
 		if err != nil && ctx.Err() == nil {
 			s.log().Warn("dispatch: decisions step tick; the next tick tries again", "error", err)
 		}
+		// kept for one release: decisions-step
 		s.log().Info("dispatch: decisions step finished tick", "tick_started", s.tickStarted,
 			"backfill_status", s.backfillStatus, "succeeded", err == nil, "error", err)
 		s.tickStarted = time.Time{}
@@ -677,6 +683,8 @@ func (s *DecisionStep) recountOwed(ctx context.Context, other bool) error {
 // BackfillAsks answers neither that kind nor any pass after it, so no line names them.
 // kept for one release: decisions-step
 func (s *DecisionStep) backfill(ctx context.Context) error {
+	// The ask batch read and committed-write lines name this tick (WithAskBackfillLogger).
+	// kept for one release: decisions-step
 	done, err := graphcensus.BackfillAsks(graphcensus.WithAskBackfillLogger(ctx, s.logger, s.tickStarted), s.database)
 	for _, kind := range done.Kinds {
 		if kind.Rows == 0 {
@@ -689,6 +697,7 @@ func (s *DecisionStep) backfill(ctx context.Context) error {
 		// tick_started tells a reader which tick of Run stated these rows and when that
 		// tick started. The boot's pass, and a tick called outside Run, have no such tick
 		// and leave it out.
+		// kept for one release: decisions-step
 		if !s.tickStarted.IsZero() {
 			line = append(line, "tick_started", s.tickStarted)
 		}
