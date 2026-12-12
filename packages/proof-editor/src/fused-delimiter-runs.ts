@@ -4,11 +4,14 @@
  * closer and opener into one run. mdast judges those delimiters separately. A fused run needs
  * matching letter classes on both sides in both Goldmark and micromark. References supply
  * punctuation to both readers and can require a reference at the other end of a one-character
- * text or outside its mark too. Each component of boundaries keeps, whole or not at all, the first
- * closure that names every character it references: by both readers' letters; then the standard
- * alternate markers, strong written with `_` and emphasis with `*`, then strong with `*` and
- * emphasis with `_`, each a palette of markers and references together (`tryPalette`); then
- * micromark's letters alone, as Go's mathAttentionFlanks does. Where none does, Go's writer tries
+ * text or outside its mark too. Each component of boundaries is one transaction, met in the unit's
+ * order, and keeps, whole or not at all, the first of these that holds: the closure by both
+ * readers' letters, completed and checked with the writer's own markers (`closeBoth`); then the
+ * standard alternate markers, strong written with `_` and emphasis with `*`, then strong with `*`
+ * and emphasis with `_`, each a palette of markers and references together (`tryPalette`); then
+ * micromark's letters alone, as Go's mathAttentionFlanks does. The first two stand only where every
+ * boundary of the component, and each unit edge its spans reach, holds in both readers' own
+ * classes, whitespace apart from punctuation (`settle`). Where none holds, Go's writer tries
  * Goldmark's closure too, which its own reader needs, and keeps it only where its own reader reads
  * it back; this one keeps the base writer's spelling of that component, with no reference. A
  * Goldmark reference can put punctuation just inside a run whose outside character micromark reads
@@ -18,14 +21,22 @@
  *
  * A palette's markers are this write's own choice for whole strong and emphasis nodes, never a
  * document attribute: the scanner, the strong and emphasis handlers and their `peek` read one
- * node-to-marker map (`spellMarkers`). A tree with no formula keeps the base writer's bytes.
+ * node-to-marker map (`spellMarkers`). A tree with no formula keeps the base writer's bytes. The
+ * readers' rules for a character beside a run are `./attention-rules`'s; this module walks the
+ * tree and plans with them.
  */
 import type { Handle, State } from "mdast-util-to-markdown";
 import {
-  markdownLineEndingOrSpace,
-  unicodePunctuation,
-  unicodeWhitespace,
-} from "micromark-util-character";
+  encodes,
+  goldmarkClass,
+  letter,
+  losslessReference,
+  micromarkClass,
+  punctuation,
+  runHolds,
+  type Side,
+  space,
+} from "./attention-rules";
 
 const referenceFirst = 1;
 const referenceLast = 2;
@@ -55,7 +66,7 @@ interface WrittenNode {
 }
 
 /**
- * A junction a palette meets: the syntax between two siblings, `previous` and `after`, and the
+ * A junction a transaction reads: the syntax between two siblings, `previous` and `after`, and the
  * edges they show there, or the unit's start, with no `previous`, or its end, with no `after`.
  */
 interface Junction {
@@ -73,8 +84,10 @@ interface Boundary extends Junction {
   after: WriteNode;
   left: WrittenEdge;
   right: WrittenEdge;
-  /** Whether this boundary's component is gathered already. */
-  grouped?: boolean;
+  /** How many leaves stand before the junction: its place in the unit's order. */
+  position: number;
+  /** The component this boundary belongs to, once gathered (`gather`). */
+  group?: number;
 }
 
 type AttentionMarker = "*" | "_";
@@ -107,6 +120,23 @@ interface SpanIndex {
   closes: Map<object, Span[]>;
 }
 
+/**
+ * A component whose transaction holds but for the unit's end, which a later component may still
+ * make hold (`endWaits`): its boundaries and group, its try, and the references and spans that
+ * transaction kept, which `resume` takes back where the end fails once every component of the
+ * unit has settled. Go's mathWait.
+ */
+interface Wait {
+  boundaries: Boundary[];
+  group: number;
+  attempt: number;
+  staged: WrittenEdge[];
+  switched: Span[];
+}
+
+/** How many tries a component makes: `closeBoth`, each palette, then micromark's closure. */
+const tries = palettes.length + 2;
+
 /** The nodes whose phrasing is one unit: the inline run Go's mathAttentionFlanks takes. */
 const unitTypes = new Set(["paragraph", "heading", "tableCell", "root"]);
 
@@ -120,21 +150,6 @@ const unitEnd = {};
 /** A text's own characters no palette's run may touch, as in Go's junctionHolds. */
 const attentionCharacters = new Set(["*", "_"]);
 
-/** The classes an attention run's flanking reads beside it; Go's attentionClass. */
-const letter = 0;
-const space = 1;
-const punctuation = 2;
-
-/** What stands beside a run: its class to each reader, and whether it is syntax that widens it. */
-interface Side {
-  goldmark: number;
-  micromark: number;
-  marker: boolean;
-  known: boolean;
-  /** A text's own character, unreferenced. */
-  character?: string;
-}
-
 const lineEdge: Side = { goldmark: space, micromark: space, marker: false, known: true };
 const syntax: Side = { goldmark: punctuation, micromark: punctuation, marker: false, known: true };
 const unknownSide: Side = { goldmark: letter, micromark: letter, marker: false, known: false };
@@ -145,6 +160,17 @@ function edgeCharacter(value: string, last: boolean): string | undefined {
   if (last && at > 0 && (value.codePointAt(at - 1) ?? 0) > 0xffff) at--;
   const code = value.codePointAt(at);
   return code === undefined ? undefined : String.fromCodePoint(code);
+}
+
+/** Whether a text is one code point, whose two ends are one character. */
+function oneCodePoint(text: WriteNode): boolean {
+  const value = text.value ?? "";
+  return value !== "" && edgeCharacter(value, false)?.length === value.length;
+}
+
+/** The unit's order of two boundaries, in which Go's mathAttentionFlanks meets its junctions. */
+function byPosition(a: Boundary, b: Boundary): number {
+  return a.position - b.position;
 }
 
 /** Literal syntax beside a run; a tilde lets micromark's attention run flank both ways. */
@@ -209,86 +235,12 @@ function runEdge(node: WrittenNode | undefined, runMarker: string, last: boolean
   return last ? node?.last : node?.first;
 }
 
-// Goldmark's IsPunctRune and IsSpaceRune classify the whole code point, not a UTF-16 unit.
-const goldmarkSpace = /\p{White_Space}/u;
-const goldmarkPunctuation = /[\p{P}\p{S}]/u;
-
 /** The mask names each reader that sees a letter rather than whitespace or punctuation. */
 function letterReaders(edge: WrittenEdge): number {
   if (edge.referenced) return 0;
   return (
     (goldmarkClass(edge.character) === letter ? goldmarkLetter : 0) |
     (micromarkClass(edge.character) === letter ? micromarkLetter : 0)
-  );
-}
-
-/** Goldmark's class of the whole code point; Go's goldmarkClass. */
-function goldmarkClass(character: string): number {
-  if (goldmarkSpace.test(character)) return space;
-  if (goldmarkPunctuation.test(character)) return punctuation;
-  return letter;
-}
-
-/** micromark's classifyCharacter of one UTF-16 unit, a surrogate a letter; Go's micromarkClass. */
-function micromarkClass(character: string): number {
-  const code = character.charCodeAt(0);
-  if (markdownLineEndingOrSpace(code) || unicodeWhitespace(code)) return space;
-  if (unicodePunctuation(code)) return punctuation;
-  return letter;
-}
-
-/**
- * Whether a run of `marker` between `beside` and `after` can open where `opens` and close where
- * `closes`, in `reader`'s classes, as micromark's attention judges it: by its flanking, widened by
- * mark syntax of `*`, `_` or `~` on either side, and for `_`, which opens only with no letter
- * before it, or where it cannot close, and closes only with no letter after it, or where it cannot
- * open. Go's attentionRunHolds, which its editorRules reader shares.
- */
-function runHolds(
-  marker: string,
-  opens: boolean,
-  closes: boolean,
-  beside: Side,
-  after: Side,
-  reader: "goldmark" | "micromark"
-): boolean {
-  const left = beside[reader];
-  const right = after[reader];
-  let open = (right !== space && (right !== punctuation || left !== letter)) || after.marker;
-  let close = (left !== space && (left !== punctuation || right !== letter)) || beside.marker;
-  if (marker === "_") {
-    [open, close] = [open && (left !== letter || !close), close && (right !== letter || !open)];
-  }
-  return (!opens || open) && (!closes || close);
-}
-
-/**
- * Whether the base writer's encodeInfo writes a character beside a marker as a reference of its
- * own, given the classes outside and inside it: Go writes no such reference, so a palette is kept
- * only where none of its markers asks for one. Go's attentionEncodes.
- */
-function encodes(outside: number, inside: number, marker: string): boolean {
-  return outside === letter ? inside !== letter || marker === "_" : inside === space;
-}
-
-/**
- * Whether a numeric reference to `character` reads back as it: Go's numericReferenceCharacter and
- * micromark's decodeNumericCharacterReference both decode a C0 control other than tab, line feed,
- * form feed and carriage return, U+007F to U+009F, a surrogate, a noncharacter and a code past
- * U+10FFFF to U+FFFD. This is that rule, clause for clause.
- */
-function losslessReference(character: string): boolean {
-  const code = character.codePointAt(0) ?? 0;
-  return !(
-    code < 9 ||
-    code === 11 ||
-    (code > 13 && code < 32) ||
-    (code > 126 && code < 160) ||
-    (code > 55295 && code < 57344) ||
-    (code > 64975 && code < 65008) ||
-    (code & 0xffff) === 0xffff ||
-    (code & 0xffff) === 0xfffe ||
-    code > 0x10ffff
   );
 }
 
@@ -370,9 +322,15 @@ function spellMarkers(
 
 export function flankFusedRuns(node: WriteNode, state: State): void {
   const pending: Boundary[] = [];
-  // One component's boundaries, and after them those its closure queues again.
+  // One component's boundaries, in the unit's order, and after them those its closure queues again.
   const component: Boundary[] = [];
-  // The edges the closure running now has referenced, staged until it ends.
+  // How many components the walk has gathered, and the group of the one whose transactions run
+  // now, which each of its boundaries holds.
+  let groups = 0;
+  let group = 0;
+  // How many leaves the walk has collected, which places each boundary in the unit's order.
+  let leaves = 0;
+  // The edges the transaction running now has referenced, staged until it ends.
   const staged: WrittenEdge[] = [];
   const references = new Map<WriteNode, number>();
   const baseline: Palette = {
@@ -390,7 +348,8 @@ export function flankFusedRuns(node: WriteNode, state: State): void {
     outside: WrittenEdge | undefined,
     fused: boolean,
     previous: WrittenNode,
-    current: WrittenNode
+    current: WrittenNode,
+    position: number
   ) {
     if (inside === undefined || outside === undefined) return;
     // In every kind of boundary the left edge is the earlier sibling's last, the right one the
@@ -405,6 +364,7 @@ export function flankFusedRuns(node: WriteNode, state: State): void {
       after: current.node,
       left,
       right,
+      position,
     };
     inside.boundaries ??= [];
     outside.boundaries ??= [];
@@ -417,22 +377,25 @@ export function flankFusedRuns(node: WriteNode, state: State): void {
    * a text's own code point that some reader sees as a letter. Syntax, whitespace, punctuation and
    * a reference already written never change, and only a one-code-point text's edge stands beside
    * two boundaries, one on each side, so a longer text's two ends join nothing. A component by both
-   * readers' letters is a union of whole components by either reader's letters.
+   * readers' letters is a union of whole components by either reader's letters. Its boundaries go
+   * in the unit's order, in which Go's mathAttentionFlanks meets a component's junctions.
    */
   function gather(seed: Boundary): void {
-    seed.grouped = true;
+    group = ++groups;
+    seed.group = group;
     component.length = 0;
     component.push(seed);
     for (let at = 0; at < component.length; at++) {
       join(component[at].inside);
       join(component[at].outside);
     }
+    component.sort(byPosition);
   }
   function join(edge: WrittenEdge): void {
     if (edge.text === undefined || letterReaders(edge) === 0) return;
     for (const pair of edge.boundaries ?? []) {
-      if (pair.grouped) continue;
-      pair.grouped = true;
+      if (pair.group !== undefined) continue;
+      pair.group = group;
       component.push(pair);
     }
   }
@@ -446,7 +409,7 @@ export function flankFusedRuns(node: WriteNode, state: State): void {
    */
   function closeComponent(readers: number): boolean {
     const size = component.length;
-    staged.length = 0;
+    begin();
     let lossless = true;
     for (let index = 0; index < component.length; index++) {
       const { inside, outside, fused } = component[index];
@@ -462,11 +425,11 @@ export function flankFusedRuns(node: WriteNode, state: State): void {
       }
       if (edge.text === undefined) continue;
       if (!losslessReference(edge.character)) {
-        for (const selected of staged) selected.referenced = false;
+        unstage();
         lossless = false;
         break;
       }
-      edge.referenced = true;
+      markReferenced(edge, true);
       staged.push(edge);
       // Each text edge becomes a reference at most once. Only its dependent boundaries re-enter
       // the worklist, at most once per endpoint, including the other end of a one-code-point text.
@@ -475,7 +438,7 @@ export function flankFusedRuns(node: WriteNode, state: State): void {
     component.length = size;
     return lossless;
   }
-  /** Keeps the references of the closure that ran last. */
+  /** Keeps the references of the transaction that ran last. */
   function keep(): void {
     for (const { text, last } of staged) {
       if (text === undefined) continue;
@@ -483,7 +446,7 @@ export function flankFusedRuns(node: WriteNode, state: State): void {
       references.set(text, (references.get(text) ?? 0) | end);
     }
   }
-  // The spans of the unit a palette last read, by the junctions they open and close at.
+  // The spans of the unit a transaction last read, by the junctions they open and close at.
   let spans: SpanIndex | undefined;
   function spansOf(unit: WriteNode) {
     if (spans?.unit === unit) return spans;
@@ -521,27 +484,51 @@ export function flankFusedRuns(node: WriteNode, state: State): void {
     spans = { unit, opens, closes };
     return spans;
   }
-  // A palette's working state: the spans it writes with its markers, the references it stages
-  // beside the edges (staged), by text and end, made at its first reference, and one junction's
-  // syntax.
+  // A transaction's working state: the spans a palette writes with its markers; the references it
+  // stages beside the edges (staged), by text and end, made at the first reference staged; the
+  // boundaries it still meets; whether it reads the unit's start and end once the component's own
+  // boundaries hold, and the unit's first and last leaves, whose one code point a reference can
+  // change there; whether the unit's first pass lets it wait for the unit's end, and whether it
+  // waits; the components that wait, and the unit's boundaries; and one junction's syntax.
   const switched: Span[] = [];
-  let paletteEnds: Map<WriteNode, number> | undefined;
+  let stagedEnds: Map<WriteNode, number> | undefined;
+  const queue: Boundary[] = [];
+  let checkStart = false;
+  let checkEnd = false;
+  let unitFirst: WriteNode | undefined;
+  let unitLast: WriteNode | undefined;
+  let deferring = true;
+  let waiting = false;
+  const waits: Wait[] = [];
+  let unitBoundaries: Boundary[] = [];
   const tokens: (string | undefined)[] = [];
   const opening: boolean[] = [];
-  /** Whether a text's end is a reference now: kept, or staged by the palette running now. */
+  /** Starts a transaction, with no reference staged, no unit edge to read yet, and no wait. */
+  function begin(): void {
+    staged.length = 0;
+    stagedEnds?.clear();
+    checkStart = false;
+    checkEnd = false;
+    waiting = false;
+  }
+  /** Takes back every reference the transaction running now staged. */
+  function unstage(): void {
+    for (const edge of staged) markReferenced(edge, false);
+    staged.length = 0;
+  }
+  /** Whether a text's end is a reference now: kept, or staged by the transaction running now. */
   function referencedEnd(text: WriteNode, last: boolean): boolean {
-    const ends = (references.get(text) ?? 0) | (paletteEnds?.get(text) ?? 0);
-    const value = text.value ?? "";
-    if (edgeCharacter(value, false)?.length === value.length) return ends !== 0;
+    const ends = (references.get(text) ?? 0) | (stagedEnds?.get(text) ?? 0);
+    if (oneCodePoint(text)) return ends !== 0;
     return (ends & (last ? referenceLast : referenceFirst)) !== 0;
   }
   function markReferenced(edge: WrittenEdge, referenced: boolean): void {
     const text = edge.text as WriteNode;
     const end = edge.last ? referenceLast : referenceFirst;
     edge.referenced = referenced;
-    paletteEnds ??= new Map();
-    const ends = paletteEnds.get(text) ?? 0;
-    paletteEnds.set(text, referenced ? ends | end : ends & ~end);
+    stagedEnds ??= new Map();
+    const ends = stagedEnds.get(text) ?? 0;
+    stagedEnds.set(text, referenced ? ends | end : ends & ~end);
   }
   /**
    * The syntax of `node` and its first or last descendants down to the leaf whose edge stands at
@@ -637,15 +624,11 @@ export function flankFusedRuns(node: WriteNode, state: State): void {
     return true;
   }
   /**
-   * Whether a palette may write `edge`, a junction's own edge of its `leaf`, as a reference: it is
-   * that text's edge as the boundary shows it, unreferenced, shows some reader a letter, its
+   * Whether a transaction may write `edge`, a junction's own edge of its `leaf`, as a reference: it
+   * is that text's edge as the boundary shows it, unreferenced, shows some reader a letter, its
    * reference names it, and every boundary beside it is the component's.
    */
-  function fixable(
-    edge: WrittenEdge | undefined,
-    leaf: WriteNode | undefined,
-    owned: Set<Boundary>
-  ): boolean {
+  function fixable(edge: WrittenEdge | undefined, leaf: WriteNode | undefined): boolean {
     return (
       edge !== undefined &&
       edge.text !== undefined &&
@@ -653,20 +636,22 @@ export function flankFusedRuns(node: WriteNode, state: State): void {
       !edge.referenced &&
       letterReaders(edge) !== 0 &&
       losslessReference(edge.character) &&
-      (edge.boundaries ?? []).every((pair) => owned.has(pair))
+      (edge.boundaries ?? []).every((pair) => pair.group === group)
     );
   }
   /**
    * Gives a junction the first of its fixable edges, the left, the right, or both, whose
-   * references make it hold, queues the boundaries beside each, and reports whether one did. The
-   * unit's start and end take no reference. Go's mathAttentionClosure.fixJunction.
+   * references make it hold, and reports whether one did. A referenced text of one code point
+   * changes at its other end too: the boundary there goes back on the queue, and a unit edge there
+   * is read once the component's own boundaries hold (`reachUnitEdge`). The unit's start and end
+   * take no reference. Go's mathAttentionClosure.fixJunction.
    */
-  function fixJunction(junction: Junction, owned: Set<Boundary>, queue: Junction[]): boolean {
+  function fixJunction(junction: Junction): boolean {
     if (junction.previous === undefined || junction.after === undefined) return false;
-    const left = fixable(junction.left, leafOf(junction.previous, true), owned)
+    const left = fixable(junction.left, leafOf(junction.previous, true))
       ? junction.left
       : undefined;
-    const right = fixable(junction.right, leafOf(junction.after, false), owned)
+    const right = fixable(junction.right, leafOf(junction.after, false))
       ? junction.right
       : undefined;
     for (const [useLeft, useRight] of [
@@ -682,7 +667,10 @@ export function flankFusedRuns(node: WriteNode, state: State): void {
       if (junctionHolds(junction)) {
         for (const edge of edges) {
           staged.push(edge);
-          for (const pair of edge.boundaries ?? []) queue.push(pair);
+          for (const pair of edge.boundaries ?? []) {
+            if (pair !== junction) queue.push(pair);
+          }
+          reachUnitEdge(edge);
         }
         return true;
       }
@@ -690,29 +678,115 @@ export function flankFusedRuns(node: WriteNode, state: State): void {
     }
     return false;
   }
+  /**
+   * Marks the unit's start or end, which takes no reference, for `settle` to read where a
+   * reference to `edge` changes it: the edge's text is one code point and the unit's first or last
+   * leaf, so its other end, the same character, stands there. Go's
+   * mathAttentionClosure.readsRunEdge.
+   */
+  function reachUnitEdge(edge: WrittenEdge): void {
+    const text = edge.text;
+    if (text === undefined || !oneCodePoint(text)) return;
+    if (text === unitFirst) checkStart = true;
+    if (text === unitLast) checkEnd = true;
+  }
+  /**
+   * Completes the transaction staged for the component, its markers and the references staged so
+   * far, and reports whether it holds. The component's boundaries are met in the unit's order, and
+   * each boundary beside an edge a reference changes again after those queued before it; one that
+   * does not hold (`junctionHolds`) takes the first of its own edges whose references make it hold
+   * (`fixJunction`). The unit's edges take no reference, so they are read only once every boundary
+   * holds, never before a reference still queued could make them hold: the start where a span with
+   * an end at a boundary of the component opens there, or where a reference changed the unit's
+   * first leaf of one code point, and the end alike, a span whose marker the transaction keeps
+   * among them. A junction another component owns is that component's to read. Where the end is
+   * the one read that fails, and a later component may still reference the character beside it
+   * (`endWaits`), the transaction holds for now and waits for every component to settle
+   * (`decide`), while the unit's first pass lets it (`deferring`). Each reference takes an edge no
+   * reference had and queues at most one boundary, and the queue is read once, from its front.
+   * Go's mathAttentionClosure.settle.
+   */
+  function settle(unit: WriteNode): boolean {
+    const index = spansOf(unit);
+    for (const pair of component) {
+      for (const span of index.opens.get(pair.after) ?? []) {
+        if (span.close === unitEnd) checkEnd = true;
+      }
+      for (const span of index.closes.get(pair.after) ?? []) {
+        if (span.open === unitStart) checkStart = true;
+      }
+    }
+    unitFirst = leafOf(unit, false);
+    unitLast = leafOf(unit, true);
+    for (const edge of staged) reachUnitEdge(edge);
+    queue.length = 0;
+    for (const pair of component) queue.push(pair);
+    for (let at = 0; at < queue.length; at++) {
+      const junction = queue[at];
+      if (!junctionHolds(junction) && !fixJunction(junction)) return false;
+    }
+    // Every boundary a reference changed was met again after it, so each holds; read them once
+    // more before the unit's edges and the transaction stand.
+    if (!component.every(junctionHolds)) return false;
+    if (checkStart && !junctionHolds({ after: edgeChild(unit, false) })) return false;
+    if (!checkEnd || junctionHolds({ previous: edgeChild(unit, true) })) return true;
+    waiting = deferring && endWaits();
+    return waiting;
+  }
+  /**
+   * Whether the unit's end, read and failing, may still hold once the later components have
+   * settled: the unit's last leaf is a text of one code point, unreferenced, that shows some
+   * reader a letter its reference names, and the unit's last boundary, which shows it, belongs to
+   * a component not gathered yet, which may reference it there. Only that component can change
+   * the end's character. The unit's start never waits: only the unit's first component can change
+   * the start's character, and no component comes before it. Go's mathAttentionClosure.endWaits.
+   */
+  function endWaits(): boolean {
+    const last = unitLast;
+    if (last === undefined || last.type !== "text" || !oneCodePoint(last)) return false;
+    if (unitBoundaries.length === 0) return false;
+    const pair = unitBoundaries[unitBoundaries.length - 1];
+    const edge = pair.right;
+    return (
+      edge.text === last &&
+      pair.group === undefined &&
+      letterReaders(edge) !== 0 &&
+      losslessReference(edge.character)
+    );
+  }
+  /**
+   * The component's transaction by both readers' letters. That closure (`closeComponent`) proves
+   * only that each fused run shows the same letters on both its sides and that no unfused mark's
+   * outside shows a letter its inside lacks: whitespace and punctuation are alike to it, and it
+   * never references an unfused mark's inside edge. Its references stand only once `settle`
+   * completes them with the writer's own markers, and where either fails every reference of the
+   * transaction is taken back, the closure's own among them. Go's mathAttentionClosure.closeBoth.
+   */
+  function closeBoth(unit: WriteNode): boolean {
+    if (!closeComponent(goldmarkLetter | micromarkLetter)) return false;
+    if (settle(unit)) return true;
+    unstage();
+    return false;
+  }
   /** Takes back the references and markers of a palette that failed. */
   function dropPalette(): void {
-    for (const edge of staged) markReferenced(edge, false);
-    staged.length = 0;
+    unstage();
     for (const span of switched) markers?.delete(span.node);
   }
   /**
    * Writes with `palette` each span the component owns, both its ends at the component's
-   * boundaries or the unit's edges, where that changes its marker, then runs a closure of
-   * references over the component's junctions, and the unit's edges such a span reaches, so that
-   * each holds (`junctionHolds`). The markers and references stand together or not at all, and a
-   * palette that changes no span fails. Go's mathAttentionClosure.tryPalette.
+   * boundaries or the unit's edges, where that changes its marker, then settles the transaction
+   * (`settle`). The markers and references stand together or not at all, and a palette that
+   * changes no span fails. Go's mathAttentionClosure.tryPalette.
    */
   function tryPalette(unit: WriteNode, palette: Palette): boolean {
     const index = spansOf(unit);
-    const owned = new Set<Boundary>(component);
     const keys = new Set<object>();
     for (const pair of component) keys.add(pair.after);
     markers ??= new Map();
     const chosen = markers;
     switched.length = 0;
-    staged.length = 0;
-    paletteEnds?.clear();
+    begin();
     const write = (span: Span) => {
       const wanted = palette[span.node.type as keyof Palette];
       if (markerOf(span.node) === wanted) return;
@@ -728,78 +802,107 @@ export function flankFusedRuns(node: WriteNode, state: State): void {
       }
     }
     if (switched.length === 0) return false;
-    const junctions: Junction[] = [...component];
-    if (switched.some((span) => span.open === unitStart)) {
-      junctions.push({ after: edgeChild(unit, false) });
-    }
-    if (switched.some((span) => span.close === unitEnd)) {
-      junctions.push({ previous: edgeChild(unit, true) });
-    }
-    const queue = junctions.slice();
-    for (let junction = queue.pop(); junction !== undefined; junction = queue.pop()) {
-      if (!junctionHolds(junction) && !fixJunction(junction, owned, queue)) {
-        dropPalette();
-        return false;
-      }
-    }
-    // Every junction a reference changed was met again after it, so each holds; read them once
-    // more, the unit's edges among them, before the palette stands.
-    if (!junctions.every(junctionHolds)) {
-      dropPalette();
-      return false;
-    }
-    return true;
-  }
-  /** Tries the palettes that differ from the writer's own markers, in order. */
-  function retryMarkers(unit: WriteNode): boolean {
-    for (const palette of palettes) {
-      if (palette.strong === baseline.strong && palette.emphasis === baseline.emphasis) continue;
-      if (tryPalette(unit, palette)) return true;
-    }
+    if (settle(unit)) return true;
+    dropPalette();
     return false;
   }
+  /** Whether the component's try `attempt` holds; a palette equal to the writer's own is no try. */
+  function attemptHolds(unit: WriteNode, attempt: number): boolean {
+    if (attempt === 0) return closeBoth(unit);
+    if (attempt > palettes.length) return closeComponent(micromarkLetter);
+    const palette = palettes[attempt - 1];
+    if (palette.strong === baseline.strong && palette.emphasis === baseline.emphasis) return false;
+    return tryPalette(unit, palette);
+  }
   /**
-   * Flanks one unit's boundaries, those pending from `from` on, a component at a time, so the
-   * order of its components decides nothing. Each component is one transaction: it keeps the first
-   * that names every character it references of the closure by both readers' letters, the
-   * alternate markers' palettes, and the closure by micromark's letters alone, which this reader
-   * needs, and none where all fail, so that component keeps the base writer's spelling. A reference
-   * that reads back as U+FFFD loses its character, and the rest of a failed closure could break a
-   * run that the raw writing reads, so a failed closure keeps none of its references, as Go's
-   * mathAttentionFlanks does.
+   * Makes the component's tries from `from` on, in order, until one holds, and keeps it. A
+   * transaction that holds but waits for the unit's end (`settle`) is kept for now, with what
+   * `resume` needs to take it back. Go's mathAttentionClosure.decide.
+   */
+  function decide(unit: WriteNode, from: number): void {
+    for (let attempt = from; attempt < tries; attempt++) {
+      waiting = false;
+      if (!attemptHolds(unit, attempt)) continue;
+      keep();
+      if (waiting) {
+        waits.push({
+          boundaries: component.slice(),
+          group,
+          attempt,
+          staged: staged.slice(),
+          switched: attempt === 0 ? [] : switched.slice(),
+        });
+      }
+      return;
+    }
+  }
+  /**
+   * Decides, once every component of the unit has settled, the component of a transaction that
+   * waited for the unit's end: where the end now holds, the transaction stands; otherwise exactly
+   * its references and spans are taken back, and the component makes its later tries, which wait
+   * no more, every other component's choice standing. Go's mathAttentionClosure.resume.
+   */
+  function resume(unit: WriteNode, wait: Wait): void {
+    if (junctionHolds({ previous: edgeChild(unit, true) })) return;
+    for (const edge of wait.staged) {
+      const text = edge.text as WriteNode;
+      const ends = (references.get(text) ?? 0) & ~(edge.last ? referenceLast : referenceFirst);
+      edge.referenced = false;
+      if (ends === 0) references.delete(text);
+      else references.set(text, ends);
+    }
+    for (const span of wait.switched) markers?.delete(span.node);
+    component.length = 0;
+    for (const pair of wait.boundaries) component.push(pair);
+    group = wait.group;
+    decide(unit, wait.attempt + 1);
+  }
+  /**
+   * Flanks one unit's boundaries, those pending from `from` on, a component at a time, in the
+   * unit's order, as Go's mathAttentionFlanks meets them. Each component is one transaction: it
+   * keeps the first that holds of the closure by both readers' letters, completed and checked
+   * (`closeBoth`), the alternate markers' palettes, and the closure by micromark's letters alone,
+   * which this reader needs, and none where all fail, so that component keeps the base writer's
+   * spelling. A reference that reads back as U+FFFD loses its character, and the rest of a failed
+   * closure could break a run that the raw writing reads, so a failed transaction keeps none of its
+   * references, as Go's mathAttentionFlanks does. Once every component has settled, each one that
+   * waits for the unit's end is decided again, in the unit's order (`resume`). Only the first pass
+   * lets a transaction wait, so no component waits twice, and each makes each of its tries at most
+   * once.
    */
   function flank(from: number, unit: WriteNode): void {
-    for (let index = from; index < pending.length; index++) {
-      const seed = pending[index];
-      if (seed.grouped) continue;
+    unitBoundaries = pending.splice(from);
+    unitBoundaries.sort(byPosition);
+    for (const seed of unitBoundaries) {
+      if (seed.group !== undefined) continue;
       gather(seed);
-      if (
-        closeComponent(goldmarkLetter | micromarkLetter) ||
-        retryMarkers(unit) ||
-        closeComponent(micromarkLetter)
-      ) {
-        keep();
-      }
+      decide(unit, 0);
     }
-    pending.length = from;
+    deferring = false;
+    for (const wait of waits) resume(unit, wait);
+    waits.length = 0;
+    deferring = true;
   }
   // Cache each subtree's edges on the way up. Nested marks never cause another descent.
   function collect(node: WriteNode): WrittenNode {
     const from = pending.length;
     let first: WrittenNode | undefined;
     let previous: WrittenNode | undefined;
+    if (node.children === undefined) leaves++;
     for (const child of node.children ?? []) {
+      // The junction before this child stands after every leaf collected so far.
+      const position = leaves;
       const current = collect(child);
       if (emptyText(child)) continue;
       if (previous !== undefined) {
         if (previous.marker !== undefined && previous.marker === current.marker) {
-          boundary(previous.last, current.first, true, previous, current);
+          boundary(previous.last, current.first, true, previous, current, position);
         } else {
           if (previous.marker !== undefined && child.type === "text") {
-            boundary(previous.last, current.first, false, previous, current);
+            boundary(previous.last, current.first, false, previous, current, position);
           }
           if (current.marker !== undefined && previous.node.type === "text") {
-            boundary(current.first, previous.last, false, previous, current);
+            boundary(current.first, previous.last, false, previous, current, position);
           }
         }
       }

@@ -911,35 +911,56 @@ func TestMathDigitRightAfterAFormulaIsWrittenAsAReference(t *testing.T) {
 }
 
 // A run the writer writes again in another spelling (inlineWithEscapes) writes each formula of it
-// as its source between dollars in every spelling it tries. Here the run's strong text holds a
-// formula and ends in a `.` before a letter, so the run's first writing, `a **$x$.**b`, closes no
-// strong text: its `**` stands between punctuation and a letter. The writer writes the run again,
-// and the writing it keeps reads back as the tree, the formula's source with it.
+// as its source between dollars in every spelling it tries. Tildes before and after a formula make
+// the run's first writing, `~q~ $x$ ~r~`, read back as another tree, so the writer writes the run
+// again, and the writing it keeps reads back as the tree, the formula's source with it. A strong
+// formula and a `.` before a letter are held too: written `a **$x$.**b`, the `**` stands between
+// punctuation and a letter and closes no strong text. The attention plan (mathAttentionFlanks)
+// already references that letter in the run's first writing, so that row asks no second spelling
+// of the writer; it holds that the run is not written so, and that what it is written as reads
+// back as the tree, the formula's source with it.
 func TestMathARunWrittenAgainWritesItsFormulaAsItsSource(t *testing.T) {
 	restore := CreateStagedForTest()
 	defer restore()
 	strong := []Mark{{Type: "strong", Attrs: MarkAttrs{Core: StrongAttrs{Marker: Some("*")}}}}
-	tree := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: []*Node{
-		{Type: "text", Text: "a "},
-		{Type: "math_inline", Marks: strong, Children: mathText("x")},
-		{Type: "text", Text: ".", Marks: strong},
-		{Type: "text", Text: "b"},
-	}}}}
-	EnsureBlockIDs(tree)
-	written, err := Render(tree)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if first := "a **$x$.**b\n"; written == first {
-		t.Fatalf("the run is written %q, its first writing, whose `**` closes nothing", written)
-	}
-	back, err := ReadBack(tree)
-	if err != nil || !back.Equal(tree) {
-		again, _ := Render(back)
-		t.Fatalf("%q reads back as a tree written %q, %v", written, again, err)
-	}
-	if got := formulaSources(back, "math_inline"); !slices.Equal(got, []string{"x"}) {
-		t.Fatalf("%q reads back the formulas %q, want %q", written, got, []string{"x"})
+	formula := func(marks []Mark) *Node { return &Node{Type: "math_inline", Marks: marks, Children: mathText("x")} }
+	// Each row's lost is a writing of its run that does not read back as the tree, and why says why.
+	for _, row := range []struct {
+		name, lost, why string
+		content         []*Node
+	}{
+		{
+			name:    "a strong formula and a period before a letter",
+			content: []*Node{{Type: "text", Text: "a "}, formula(strong), {Type: "text", Text: ".", Marks: strong}, {Type: "text", Text: "b"}},
+			lost:    "a **$x$.**b\n",
+			why:     "whose `**` closes nothing",
+		},
+		{
+			name:    "tildes before and after a formula",
+			content: []*Node{{Type: "text", Text: "~q~ "}, formula(nil), {Type: "text", Text: " ~r~"}},
+			lost:    "~q~ $x$ ~r~\n",
+			why:     "its first writing, which reads back as another tree",
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			tree := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: row.content}}}
+			EnsureBlockIDs(tree)
+			written, err := Render(tree)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if written == row.lost {
+				t.Fatalf("the run is written %q, %s", written, row.why)
+			}
+			back, err := ReadBack(tree)
+			if err != nil || !back.Equal(tree) {
+				again, _ := Render(back)
+				t.Fatalf("%q reads back as a tree written %q, %v", written, again, err)
+			}
+			if got := formulaSources(back, "math_inline"); !slices.Equal(got, []string{"x"}) {
+				t.Fatalf("%q reads back the formulas %q, want %q", written, got, []string{"x"})
+			}
+		})
 	}
 }
 

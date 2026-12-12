@@ -4,13 +4,16 @@ import "github.com/yuin/goldmark/util"
 
 // A document holding a formula writes its attention boundaries so that both readers, Go's
 // (Goldmark's character classes) and the browser editor's (micromark's), read every strong and
-// emphasis mark back (mathAttentionFlanks). Where no closure of references does that with the
-// writer's own markers, a component of boundaries tries the standard alternate markers, written
-// spans of strong with `_` and emphasis with `*`, then strong with `*` and emphasis with `_`
-// (mathPalettes), each with a closure of references of its own. These are spellings, never
-// document attributes: a mark's stored marker stays out of the writing, and the choice lives in
-// the writer's own copies of each text's marks (withAttentionMarkers). The browser's
-// flankFusedRuns (packages/proof-editor/src/fused-delimiter-runs.ts) makes the same choices.
+// emphasis mark back (mathAttentionFlanks). Each component of boundaries is one transaction. Its
+// closure of references by both readers' letters, with the writer's own markers, stands only once
+// every junction the component owns, and each edge of the run its spans reach, holds in both
+// readers' own classes (closeBoth, settle). Where it does not, the component tries the standard
+// alternate markers, written spans of strong with `_` and emphasis with `*`, then strong with `*`
+// and emphasis with `_` (mathPalettes), each with a closure of references of its own that the
+// same check settles. These are spellings, never document attributes: a mark's stored marker stays
+// out of the writing, and the choice lives in the writer's own copies of each text's marks
+// (withAttentionMarkers). The browser's flankFusedRuns
+// (packages/proof-editor/src/fused-delimiter-runs.ts) makes the same choices in the same order.
 
 // mathMarkers is which attention marks of one node of a run a document holding a formula writes
 // with `_`: the whole of each such mark's written span.
@@ -30,9 +33,9 @@ var mathPalettes = [...]mathMarkers{mathStrongUnderscore, mathEmphasisUnderscore
 // mathMarkerTypes is the mark type each palette of mathPalettes writes with `_`.
 var mathMarkerTypes = [len(mathPalettes)]string{"strong", "emphasis"}
 
-// mathRetry is which fallbacks mathAttentionFlanks tries for a component whose closure by both
-// readers' letters fails: the alternate markers (mathPalettes), and after the preferred reader's
-// closure, the other reader's.
+// mathRetry is which fallbacks mathAttentionFlanks tries for a component whose transaction by both
+// readers' letters fails (closeBoth): the alternate markers (mathPalettes), and after the preferred
+// reader's closure, the other reader's.
 type mathRetry uint8
 
 const (
@@ -237,14 +240,24 @@ type mathToken struct {
 	opens bool
 }
 
-// retryMarkers tries mathPalettes on the component of boundaries lo through hi, whose closure by
-// both readers' letters failed, and reports whether one holds (tryPalette).
-func (c *mathAttentionClosure) retryMarkers(lo, hi int) bool {
-	for kind, palette := range mathPalettes {
-		if c.tryPalette(lo, hi, kind, palette) {
-			return true
-		}
+// closeBoth is the transaction of the component of boundaries lo through hi by both readers'
+// letters. That closure (run) proves only that each fused run shows the same letters on both its
+// sides and that no unfused mark's outside shows a letter its inside lacks: whitespace and
+// punctuation are alike to it, and it never references an unfused mark's inside edge. Its
+// references stand only once settle completes them, with the writer's own markers and the choices
+// a palette's closure makes, so that every junction the component owns, and each edge of the run
+// its spans reach, holds in both readers' own classes. Where the closure or settle fails, every
+// reference of the transaction is taken back, the closure's own among them, and the component goes
+// on to its fallbacks.
+func (c *mathAttentionClosure) closeBoth(lo, hi int) bool {
+	if !c.run(lo, hi, mathGoldmarkLetter|mathMicromarkLetter) {
+		return false
 	}
+	c.checkStart, c.checkEnd = false, false
+	if c.settle(lo, hi) {
+		return true
+	}
+	c.unstage()
 	return false
 }
 
@@ -294,17 +307,13 @@ func (c *mathAttentionClosure) exposes(j int, left bool) bool {
 }
 
 // tryPalette writes with `_` each span of palette's kind that the component lo through hi owns,
-// both its ends at boundaries of the component or at the run's edges, then runs a closure of
-// references over the component's junctions, and those of the run's edges such a span reaches,
-// that keeps every delimiter run there able to open and close as its marks need in both readers
-// and asks the browser's base writer for no reference of its own (junctionHolds). A junction that
-// does not hold takes the first of its own text edges, its left, its right, or both, whose
-// references make it hold (fixJunction); each such edge shows a letter, names its character
-// (numericReferenceCharacter) and stands beside no other component's boundary. A reference only
-// takes a letter away, and each one a junction takes is the one it needs, so the closure is the
-// same in whatever order it meets the junctions. The markers and references stand together or
-// not at all: where a junction cannot hold, both are taken back and the palette fails, as it does
-// where it changes no span.
+// both its ends at boundaries of the component or at the run's edges, then settles the
+// transaction (settle): every junction the component owns, and each edge of the run that a span
+// with an end at one of them reaches, must let every delimiter run there open and close as its
+// marks need in both readers and ask the browser's base writer for no reference of its own
+// (junctionHolds); a junction that does not hold takes references to its own text edges
+// (fixJunction). The markers and references stand together or not at all: where a junction cannot
+// hold, both are taken back and the palette fails, as it does where it changes no span.
 func (c *mathAttentionClosure) tryPalette(lo, hi, kind int, palette mathMarkers) bool {
 	if c.spans == nil {
 		c.spans = newMathSpans(c.marks)
@@ -315,14 +324,12 @@ func (c *mathAttentionClosure) tryPalette(lo, hi, kind int, palette mathMarkers)
 	first, last := c.spans.first[kind], c.spans.last[kind]
 	c.staged = c.staged[:0]
 	c.switched = c.switched[:0]
-	start, end := false, false
+	c.checkStart, c.checkEnd = false, false
 	write := func(from, to int) {
 		for index := from; index <= to; index++ {
 			c.markers[index] |= palette
 		}
 		c.switched = append(c.switched, [2]int{from, to})
-		start = start || from == 0
-		end = end || to == len(c.nodes)-1
 	}
 	for j := lo; j <= hi; j++ {
 		if !c.owned(j, lo, hi) {
@@ -340,43 +347,113 @@ func (c *mathAttentionClosure) tryPalette(lo, hi, kind int, palette mathMarkers)
 	if len(c.switched) == 0 {
 		return false
 	}
+	if !c.settle(lo, hi) {
+		c.dropPalette(palette)
+		return false
+	}
+	return true
+}
+
+// settle completes the transaction the closure has staged for the component of boundaries lo
+// through hi, its markers and the references staged so far, and reports whether it holds. The
+// junctions the component owns are met in the run's order, as the browser's settle meets them,
+// each owned junction beside an edge a reference changes again after the junctions queued before
+// it; one that does not hold (junctionHolds) takes the first of its own text edges whose
+// references make it hold (fixJunction). The run's edges take no reference, so they are read only
+// once every owned junction holds, never before a reference still queued could make them hold:
+// the start where a written span of strong or emphasis that closes at an owned junction opens
+// there, or where a reference changed the first node's one code point (checkStart), and the end
+// alike (checkEnd). A span keeps its marker where the transaction does not change it, and its
+// other end is read all the same. A junction another component owns is that component's to read:
+// no reference or marker of this transaction changes it, and its own transaction decides it.
+// Where the end is the one read that fails, and a later component may still reference the
+// character beside it (endWaits), the transaction holds for now and waits (waiting) for every
+// component to settle (mathAttentionClosure.decide), while the main pass lets it (deferring).
+//
+// Each reference takes an edge no reference had and queues at most one junction, so the queue
+// holds fewer junctions than the component's owned junctions and edges together, read once.
+func (c *mathAttentionClosure) settle(lo, hi int) bool {
 	c.queue = c.queue[:0]
 	for j := lo; j <= hi; j++ {
-		if c.owned(j, lo, hi) {
-			c.queue = append(c.queue, j)
+		if !c.owned(j, lo, hi) {
+			continue
+		}
+		if c.spans == nil {
+			c.spans = newMathSpans(c.marks)
+		}
+		c.queue = append(c.queue, j)
+		for kind := range mathMarkerTypes {
+			first, last := c.spans.first[kind], c.spans.last[kind]
+			c.checkStart = c.checkStart || last[j-1] == j-1 && first[j-1] == 0
+			c.checkEnd = c.checkEnd || first[j] == j && last[j]+1 == len(c.nodes)
 		}
 	}
-	if start {
-		c.queue = append(c.queue, 0)
-	}
-	if end {
-		c.queue = append(c.queue, len(c.nodes))
+	for _, edge := range c.staged {
+		c.readsRunEdge(c.otherEnd(edge.index, edge.side))
 	}
 	held := len(c.queue)
 	for at := 0; at < len(c.queue); at++ {
-		if j := c.queue[at]; !c.junctionHolds(j) && !c.fixJunction(j, lo, hi, start, end) {
-			c.dropPalette(palette)
+		if j := c.queue[at]; !c.junctionHolds(j) && !c.fixJunction(j, lo, hi) {
 			return false
 		}
 	}
 	// Every junction a reference changed was met again after it, so each one holds; read them once
-	// more, the run's edges among them, before the palette stands.
+	// more before the run's edges and the transaction stand.
 	for _, j := range c.queue[:held] {
 		if !c.junctionHolds(j) {
-			c.dropPalette(palette)
 			return false
 		}
 	}
-	c.markersKept = true
-	return true
+	if c.checkStart && !c.junctionHolds(0) {
+		return false
+	}
+	if !c.checkEnd || c.junctionHolds(len(c.nodes)) {
+		return true
+	}
+	c.waiting = c.deferring && c.endWaits(hi)
+	return c.waiting
+}
+
+// otherEnd is the junction at the other end of nodes[index] from its side edge, where the text is
+// one code point, whose two ends are one character that a reference changes for both, or -1.
+func (c *mathAttentionClosure) otherEnd(index int, side mathEdges) int {
+	if !mathOneCodePoint(c.nodes[index].Text) {
+		return -1
+	}
+	if side == mathReferenceLast {
+		return index
+	}
+	return index + 1
+}
+
+// readsRunEdge has settle read junction k once the component's own junctions hold, where it is
+// the run's start or end, which takes no reference.
+func (c *mathAttentionClosure) readsRunEdge(k int) {
+	c.checkStart = c.checkStart || k == 0
+	c.checkEnd = c.checkEnd || k == len(c.nodes)
+}
+
+// endWaits reports whether the run's end, read and failing, may still hold once the later
+// components have settled: the last node is a text of one code point, unreferenced and not a digit
+// written as a reference, that shows some reader a letter its reference names, and the junction
+// before it, which shows it, belongs to a component after the one whose boundaries end at hi,
+// which may reference it there. Only that component can change the end's character. The run's
+// start never waits: only the run's first component can change the start's character, and no
+// component comes before it.
+func (c *mathAttentionClosure) endWaits(hi int) bool {
+	k := len(c.nodes) - 1
+	node := c.nodes[k]
+	if k <= hi || node.Type != "text" || !mathOneCodePoint(node.Text) || c.referenced(k, mathReferenceFirst) ||
+		c.writesDigit(k, true) || !c.exposes(k, false) {
+		return false
+	}
+	char := firstRune(node.Text)
+	return (goldmarkClass(char) == attentionLetter || micromarkClass(char) == attentionLetter) && numericReferenceCharacter(int(char)) == char
 }
 
 // dropPalette takes back the references and the markers of a palette that failed.
 func (c *mathAttentionClosure) dropPalette(palette mathMarkers) {
-	for _, edge := range c.staged {
-		c.references[edge.index] &^= edge.side
-	}
-	c.staged = c.staged[:0]
+	c.unstage()
 	for _, span := range c.switched {
 		for index := span[0]; index <= span[1]; index++ {
 			c.markers[index] &^= palette
@@ -385,10 +462,11 @@ func (c *mathAttentionClosure) dropPalette(palette mathMarkers) {
 }
 
 // fixJunction gives the junction before nodes[j] the first of its fixable text edges, the left,
-// the right, or both, whose references make it hold, queues the junctions of the component
-// (start, end: and of the run's edges) beside each edge it references, and reports whether one
-// did. The run's edges themselves take no reference.
-func (c *mathAttentionClosure) fixJunction(j, lo, hi int, start, end bool) bool {
+// the right, or both, whose references make it hold, and reports whether one did. A referenced
+// text of one code point changes at its other end too: settle meets the junction there again
+// where the component owns it, and reads it once the owned ones hold where it is the run's start
+// or end. The run's edges themselves take no reference.
+func (c *mathAttentionClosure) fixJunction(j, lo, hi int) bool {
 	if j <= 0 || j >= len(c.nodes) {
 		return false
 	}
@@ -416,40 +494,39 @@ func (c *mathAttentionClosure) fixJunction(j, lo, hi int, start, end bool) bool 
 			}
 			continue
 		}
-		queue := func(k int) {
-			if c.owned(k, lo, hi) || k == 0 && start || k == len(c.nodes) && end {
+		follow := func(k int) {
+			if c.owned(k, lo, hi) {
 				c.queue = append(c.queue, k)
+			} else {
+				c.readsRunEdge(k)
 			}
 		}
 		if choice[0] {
 			c.staged = append(c.staged, mathStagedEdge{j - 1, mathReferenceLast})
-			if mathOneCodePoint(c.nodes[j-1].Text) {
-				queue(j - 1)
-			}
+			follow(c.otherEnd(j-1, mathReferenceLast))
 		}
 		if choice[1] {
 			c.staged = append(c.staged, mathStagedEdge{j, mathReferenceFirst})
-			if mathOneCodePoint(c.nodes[j].Text) {
-				queue(j + 1)
-			}
+			follow(c.otherEnd(j, mathReferenceFirst))
 		}
 		return true
 	}
 	return false
 }
 
-// fixable reports whether the palette's closure may write side of nodes[index], a text edge at the
+// fixable reports whether the transaction may write side of nodes[index], a text edge at the
 // junction before nodes[j], as a reference: the junction shows it to the browser's scanner as
-// well (exposes); it is unreferenced and shows some reader a letter, whose reference names it; and
-// no boundary outside the component shows it, so no other component's choice changes. Both ends
-// of a one-code-point text are its one character.
+// well (exposes); it is unreferenced, not a digit written as a reference right after a formula
+// (writesDigit), and shows some reader a letter, whose reference names it; and no boundary
+// outside the component shows it, so no other component's choice changes. Both ends of a
+// one-code-point text are its one character.
 func (c *mathAttentionClosure) fixable(index int, side mathEdges, j, lo, hi int) bool {
 	node := c.nodes[index]
 	left := side == mathReferenceLast
 	if node.Type != "text" || node.Text == "" || c.referenced(index, side) || !c.exposes(j, left) {
 		return false
 	}
-	if !left && mathWrittenDigit(c.nodes, c.marks, index) != 0 {
+	if c.writesDigit(index, left) {
 		return false
 	}
 	char := firstRune(node.Text)
@@ -471,9 +548,18 @@ func (c *mathAttentionClosure) fixable(index int, side mathEdges, j, lo, hi int)
 	return true
 }
 
+// writesDigit reports whether writeInlineText writes the first edge of nodes[index], or its last
+// edge where last says so, as a reference right after a formula (mathWrittenDigit): the first
+// edge of such a text, and its last too where the text is that one digit. The browser writes that
+// digit as a reference node before it flanks attention runs (writeDigitsAfterFormulas), so to its
+// scanner both edges are punctuation.
+func (c *mathAttentionClosure) writesDigit(index int, last bool) bool {
+	return mathWrittenDigit(c.nodes, c.marks, index) != 0 && (!last || mathOneCodePoint(c.nodes[index].Text))
+}
+
 // leafSide is what stands beside a run at side of nodes[index]: the line's start or end beyond
 // the run, punctuation for a formula's `$` or a referenced edge (a digit right after a formula
-// among them, mathWrittenDigit), a text's character, or nothing known.
+// among them, writesDigit), a text's character, or nothing known.
 func (c *mathAttentionClosure) leafSide(index int, last bool) mathSide {
 	if index < 0 || index >= len(c.nodes) {
 		return mathLineEdge
@@ -489,7 +575,7 @@ func (c *mathAttentionClosure) leafSide(index int, last bool) mathSide {
 	if last {
 		side = mathReferenceLast
 	}
-	if c.referenced(index, side) || !last && mathWrittenDigit(c.nodes, c.marks, index) != 0 {
+	if c.referenced(index, side) || c.writesDigit(index, last) {
 		return mathSyntax
 	}
 	char := firstRune(node.Text)
@@ -572,16 +658,22 @@ func (c *mathAttentionClosure) junctionHolds(j int) bool {
 	return true
 }
 
-// delimiter is the delimiter mark writes for nodes[index] under the closure's markers.
+// delimiter is the delimiter mark writes for nodes[index] under the closure's markers: the
+// writer's own `*` for strong and emphasis where no palette has made the markers yet, so the
+// transaction by both readers' letters reads its junctions without them.
 func (c *mathAttentionClosure) delimiter(mark Mark, index int) byte {
+	var markers mathMarkers
+	if c.markers != nil {
+		markers = c.markers[index]
+	}
 	switch mark.Type {
 	case "strong":
-		if c.markers[index]&mathStrongUnderscore != 0 {
+		if markers&mathStrongUnderscore != 0 {
 			return '_'
 		}
 		return '*'
 	case "emphasis":
-		if c.markers[index]&mathEmphasisUnderscore != 0 {
+		if markers&mathEmphasisUnderscore != 0 {
 			return '_'
 		}
 		return '*'

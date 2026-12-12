@@ -271,29 +271,44 @@ func fusesBeforePunctuation(nodes []*Node, index int, next, following []Mark) bo
 // reference already written never change, and a longer text's two ends are apart, so none of them
 // joins two components.
 //
-// Each component is one transaction. It keeps the references of the first closure over all of its
-// boundaries that selects only references naming their characters (numericReferenceCharacter):
-// by both readers' letters; then, where retry asks for the alternate markers, the first palette
-// of them that holds (mathAttentionClosure.retryMarkers), its markers and references together;
-// then by preferred's letters alone; then, where retry asks for it, by the other's alone. The
-// default prefers micromark, as the browser's flankFusedRuns does, and tries the alternate
-// markers before micromark's closure, as that one does; the other reader's closure, which no
-// browser writes, is the plan's fallback, which only a read-back keeps (inlineWithEscapes). Only a
-// failed Go read-back tries a Goldmark-preferred vector. Where every closure fails it keeps none,
-// and its characters stay raw: a reference that reads back as U+FFFD loses its character. A
-// closure stages each reference it makes and clears every one of them where it fails, so a
-// component never keeps part of a closure, whose other references could break a run the raw
-// writing reads. A component by both readers' letters is a union of whole components by either
-// reader's letters, so one closure by a reader's letters over it is that reader's closure over
-// each of those parts, and it fails where any part fails. A closure references only an edge that
-// shows one of its readers a letter, and such an edge joins every boundary at which it shows one,
-// so no closure sets or clears a reference another component kept, and each component's choice is
-// the same in whatever order the walk meets them; a palette changes only spans whose ends are the
-// component's own boundaries or the run's edges.
+// Each component is one transaction. It keeps the first of these that holds: the closure over all
+// of its boundaries by both readers' letters, completed and checked
+// (mathAttentionClosure.closeBoth); then, where retry asks for the alternate markers, the first
+// palette of them that holds (mathAttentionClosure.tryPalette), its markers and references
+// together; then the closure by preferred's letters alone; then, where retry asks for it, by the
+// other's alone. The closure by both readers' letters stands only where every junction the
+// component owns, and each edge of the run its spans reach, holds in both readers' own classes,
+// whitespace apart from punctuation, and asks the browser's base writer for no reference of its
+// own; a junction that does not hold takes references to its own text edges as a palette's does,
+// and where one cannot hold the whole closure is taken back. Only the first two are plans both
+// readers hold; the closures by one reader's letters are that reader's fallbacks. The default
+// prefers micromark, as the browser's flankFusedRuns does, and tries the alternate markers before
+// micromark's closure, as that one does; the other reader's closure, which no browser writes, is
+// the plan's fallback, which only a read-back keeps (inlineWithEscapes). Only a failed Go
+// read-back tries a Goldmark-preferred vector. Where every closure fails it keeps none, and its
+// characters stay raw: a reference that reads back as U+FFFD loses its character. A transaction
+// stages each reference it makes and clears every one of them where it fails, so a component never
+// keeps part of a closure, whose other references could break a run the raw writing reads. A
+// component by both readers' letters is a union of whole components by either reader's letters,
+// so one closure by a reader's letters over it is that reader's closure over each of those parts,
+// and it fails where any part fails. A closure references only an edge that shows one of its
+// readers a letter, and such an edge joins every boundary at which it shows one, so no closure
+// sets or clears a reference another component kept; a palette changes only spans whose ends are
+// the component's own boundaries or the run's edges, and a transaction reads no junction another
+// component owns, which that component decides. The components are met in the run's order, as the
+// browser meets them.
 //
-// Each edge changes at most once in a closure, and each component runs at most five closures;
-// backtracking one boundary per change keeps the walk linear, and a palette meets each junction a
-// bounded number of times.
+// A transaction whose one failing read is the run's end, while a later component may still
+// reference the character beside that end (mathAttentionClosure.endWaits), holds for now and waits.
+// Once every component has settled, each waiting component, in the run's order, reads the end
+// again: where it holds the transaction stands, and otherwise exactly that transaction is taken
+// back and the component makes its later tries, every other component's choice standing
+// (mathAttentionClosure.resume). Only the main pass lets a transaction wait, so no component waits
+// twice and none is met a third time.
+//
+// Each edge changes at most once in a transaction, and each component makes each of its five tries
+// at most once, those after a wait included; the closure's backtracking of one boundary per change
+// keeps its walk linear, and settle meets each junction a bounded number of times.
 func mathAttentionFlanks(nodes []*Node, escapePipes bool, preferred mathReaders, retry mathRetry) mathAttentionPlan {
 	if len(nodes) < 2 {
 		return mathAttentionPlan{}
@@ -314,33 +329,107 @@ func mathAttentionFlanks(nodes []*Node, escapePipes bool, preferred mathReaders,
 			marks[index] = writtenMarks(node, escapePipes, true)
 		}
 	}
-	closure := mathAttentionClosure{nodes: nodes, marks: marks, boundaries: make([]mathBoundary, len(nodes))}
+	closure := mathAttentionClosure{nodes: nodes, marks: marks, boundaries: make([]mathBoundary, len(nodes)), deferring: true}
 	for index := 1; index < len(nodes); index++ {
 		closure.boundaries[index] = mathBoundaryAt(nodes, marks, index)
 	}
-	both := mathGoldmarkLetter | mathMicromarkLetter
 	var plan mathAttentionPlan
-	kept := false
 	for lo := 1; lo < len(nodes); {
 		hi := closure.extent(lo)
-		switch {
-		case closure.run(lo, hi, both),
-			retry&mathRetryMarkers != 0 && closure.retryMarkers(lo, hi),
-			closure.run(lo, hi, preferred):
-			kept = kept || len(closure.staged) > 0
-		case retry&mathRetryOther != 0 && closure.run(lo, hi, both&^preferred):
-			kept = kept || len(closure.staged) > 0
-			plan.fallback = plan.fallback || len(closure.staged) > 0
-		}
+		plan.fallback = closure.decide(lo, hi, mathTryBoth, preferred, retry) || plan.fallback
 		lo = hi + 1
 	}
-	if kept {
+	closure.deferring = false
+	for _, wait := range closure.waits {
+		plan.fallback = closure.resume(wait, preferred, retry) || plan.fallback
+	}
+	if slices.ContainsFunc(closure.references, func(edges mathEdges) bool { return edges != 0 }) {
 		plan.references = closure.references
 	}
-	if closure.markersKept {
+	if slices.ContainsFunc(closure.markers, func(markers mathMarkers) bool { return markers != 0 }) {
 		plan.markers = closure.markers
 	}
 	return plan
+}
+
+// The tries a component makes, in order (mathAttentionFlanks): its closure by both readers'
+// letters (closeBoth), each palette of mathPalettes (tryPalette), its closure by the preferred
+// reader's letters, and that by the other reader's.
+const (
+	mathTryBoth      = 0
+	mathTryPalette   = 1
+	mathTryPreferred = mathTryPalette + len(mathPalettes)
+	mathTryOther     = mathTryPreferred + 1
+	mathTries        = mathTryOther + 1
+)
+
+// mathWait is a component whose transaction holds but for the run's end, which a later
+// component may still make hold (mathAttentionClosure.endWaits): its boundaries lo through hi,
+// its try, and the references and spans that transaction staged, which resume takes back where
+// the end fails once every component has settled.
+type mathWait struct {
+	lo, hi, try int
+	staged      []mathStagedEdge
+	switched    [][2]int
+}
+
+// decide makes the tries of the component of boundaries lo through hi from try from on, in
+// order, until one holds, and reports whether that one is the other reader's closure with a
+// reference, the plan's fallback. The alternate markers are tried only where retry asks for them,
+// and the other reader's closure only where it asks for that. A transaction that holds but waits
+// for the run's end (settle) stands for now, and the closure keeps what resume needs to take it
+// back.
+func (c *mathAttentionClosure) decide(lo, hi, from int, preferred mathReaders, retry mathRetry) bool {
+	for try := from; try < mathTries; try++ {
+		c.waiting = false
+		var holds bool
+		switch {
+		case try == mathTryBoth:
+			holds = c.closeBoth(lo, hi)
+		case try < mathTryPreferred:
+			kind := try - mathTryPalette
+			holds = retry&mathRetryMarkers != 0 && c.tryPalette(lo, hi, kind, mathPalettes[kind])
+		case try == mathTryPreferred:
+			holds = c.run(lo, hi, preferred)
+		default:
+			holds = retry&mathRetryOther != 0 && c.run(lo, hi, (mathGoldmarkLetter|mathMicromarkLetter)&^preferred)
+		}
+		if !holds {
+			continue
+		}
+		if c.waiting {
+			wait := mathWait{lo: lo, hi: hi, try: try, staged: slices.Clone(c.staged)}
+			if try != mathTryBoth {
+				wait.switched = slices.Clone(c.switched)
+			}
+			c.waits = append(c.waits, wait)
+		}
+		return try == mathTryOther && len(c.staged) > 0
+	}
+	return false
+}
+
+// resume decides, once every component has settled, the component of a transaction that waited
+// for the run's end: where the end now holds, the transaction stands; otherwise exactly its
+// references and spans are taken back, and the component makes its later tries, which wait no
+// more, every other component's choice standing. It reports whether the try it keeps then is the
+// plan's fallback (decide).
+func (c *mathAttentionClosure) resume(wait mathWait, preferred mathReaders, retry mathRetry) bool {
+	if c.junctionHolds(len(c.nodes)) {
+		return false
+	}
+	for _, edge := range wait.staged {
+		c.references[edge.index] &^= edge.side
+	}
+	if wait.try != mathTryBoth {
+		palette := mathPalettes[wait.try-mathTryPalette]
+		for _, span := range wait.switched {
+			for index := span[0]; index <= span[1]; index++ {
+				c.markers[index] &^= palette
+			}
+		}
+	}
+	return c.decide(wait.lo, wait.hi, wait.try+1, preferred, retry)
 }
 
 // mathBoundary is the attention boundary between two nodes of a run as mathAttentionFlanks reads
@@ -372,25 +461,29 @@ func mathBoundaryAt(nodes []*Node, marks [][]Mark, index int) mathBoundary {
 }
 
 // mathAttentionClosure is mathAttentionFlanks's reference closure over one run: each node's
-// written marks and each boundary, the references and markers kept so far, the edges the closure
-// running now has referenced, staged until it ends, and a palette's working state (tryPalette):
-// the spans it writes with `_`, the junctions it still meets, each span's ends, made at the run's
-// first palette, and one junction's syntax.
+// written marks and each boundary, the references and markers kept so far, the edges the
+// transaction running now has referenced, staged until it ends, the run's edges it reads once its
+// own junctions hold (settle), whether the main pass lets a transaction wait for the run's end,
+// whether the one running now waits, and the components that wait (decide), and a palette's
+// working state (tryPalette): the spans it writes with `_`, the junctions it still meets, each
+// span's ends, made at the run's first transaction that reads them, and one junction's syntax.
 type mathAttentionClosure struct {
-	nodes       []*Node
-	marks       [][]Mark
-	boundaries  []mathBoundary
-	references  []mathEdges
-	staged      []mathStagedEdge
-	markers     []mathMarkers
-	markersKept bool
-	switched    [][2]int
-	queue       []int
-	spans       *mathSpans
-	tokens      []mathToken
+	nodes                []*Node
+	marks                [][]Mark
+	boundaries           []mathBoundary
+	references           []mathEdges
+	staged               []mathStagedEdge
+	checkStart, checkEnd bool
+	deferring, waiting   bool
+	waits                []mathWait
+	markers              []mathMarkers
+	switched             [][2]int
+	queue                []int
+	spans                *mathSpans
+	tokens               []mathToken
 }
 
-// mathStagedEdge is the side of nodes[index] that a component's closure referenced.
+// mathStagedEdge is the side of nodes[index] that a component's transaction referenced.
 type mathStagedEdge struct {
 	index int
 	side  mathEdges
@@ -427,9 +520,7 @@ func (c *mathAttentionClosure) run(lo, hi int, readers mathReaders) bool {
 			char = lastRune(c.nodes[target].Text)
 		}
 		if numericReferenceCharacter(int(char)) != char {
-			for _, edge := range c.staged {
-				c.references[edge.index] &^= edge.side
-			}
+			c.unstage()
 			return false
 		}
 		if c.references == nil {
@@ -440,6 +531,14 @@ func (c *mathAttentionClosure) run(lo, hi int, readers mathReaders) bool {
 		index = max(lo, index-1)
 	}
 	return true
+}
+
+// unstage takes back every reference the transaction running now staged.
+func (c *mathAttentionClosure) unstage() {
+	for _, edge := range c.staged {
+		c.references[edge.index] &^= edge.side
+	}
+	c.staged = c.staged[:0]
 }
 
 // pick is the node and side that the boundary between nodes[index-1] and nodes[index] needs

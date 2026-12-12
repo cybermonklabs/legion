@@ -1624,7 +1624,42 @@ func mathFusedDelimiterRunRows() []mathWrittenTreeRow {
 		tree := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: row.content}}}
 		rows = append(rows, mathWrittenTreeRow{name: row.name, tree: tree, written: row.written, reads: tree})
 	}
-	return append(rows, mathAttentionBlockRow())
+	return append(rows, mathAttentionBlockRow(), mathAttentionWhitespaceInsideRow(), mathAttentionWaitingRow())
+}
+
+// mathAttentionWhitespaceInsideRow holds U+FEFF, a letter to Goldmark and whitespace to
+// micromark, just inside a strong run that stands after an emoji, in a paragraph apart from the
+// formula. The closure by both readers' letters references only the emoji, which leaves
+// punctuation outside that run and whitespace inside it to micromark: the run would not open in
+// micromark, and the browser's base writer would spell U+FEFF as a hexadecimal reference of its
+// own. The completed closure references U+FEFF as well, and the run's end, beside that same
+// character, is read once it does.
+func mathAttentionWhitespaceInsideRow() mathWrittenTreeRow {
+	afterFormula, _ := mathAttentionMarkerTrees()
+	text := mathAttentionText
+	tree := afterFormula(text(".", "strong"), text("😀"), text("\uFEFF", "strong"))
+	return mathWrittenTreeRow{
+		name: "a reference to U+FEFF just inside a strong run completes the emoji's closure", tree: tree, reads: tree,
+		written: "$x$\n\n**.**&#128512;**&#65279;**\n",
+	}
+}
+
+// mathAttentionWaitingRow holds one strong span over two components, in a paragraph apart from the
+// formula: U+FEFF, a letter to Goldmark and whitespace to micromark, ends the text before the span,
+// and an emphasized U+FEFF ends the span and the run. ".a" is two code points, so the span's
+// opener and the emphasis's opener are two components. The opener's component references the
+// U+FEFF before it and then reads the run's end, which fails while the emphasized U+FEFF, which
+// only the later component references, stands raw beside it; so that transaction waits until every
+// component has settled, and stands then, beside the later component's references to "a" and to
+// the emphasized U+FEFF.
+func mathAttentionWaitingRow() mathWrittenTreeRow {
+	afterFormula, _ := mathAttentionMarkerTrees()
+	text := mathAttentionText
+	tree := afterFormula(text("p\uFEFF"), text(".a", "strong"), text("\uFEFF", "strong", "emphasis"))
+	return mathWrittenTreeRow{
+		name: "a component waits for the run's end until a later component references its character", tree: tree, reads: tree,
+		written: "$x$\n\np&#65279;**.&#97;*&#65279;***\n",
+	}
 }
 
 // A text that ends in a backslash right before a formula is written with that backslash escaped,
@@ -1882,17 +1917,19 @@ func mathAttentionMarkerTrees() (afterFormula, block func(...*Node) *Node) {
 }
 
 // mathAttentionMarkerRows holds components whose closure of references by both readers' letters
-// would reference U+0085, which no numeric reference names, where the closure by micromark's
-// letters alone leaves a run Goldmark misreads. Each takes the first palette of alternate markers
-// that holds in both readers: strong written with `_`, or else emphasis written with `_` where a
-// `__` would stand between letters to micromark, U+0085 being whitespace to Goldmark and a letter
-// to micromark; each palette changes whole written spans, a span of strong shared by two texts
-// and holding an emphasis among them; a `_` that closes before a letter takes that letter's
-// reference; a formula's `$` beside the alternate run stays as it is; a neighbouring component
-// keeps its own references; and a tilde text before the component is written in the spelling
-// that escapes every tilde, which the browser escapes otherwise. A longer text's two ends are
-// apart, so the same marks with one there keep the closure by both readers' letters and their
-// markers.
+// would reference U+0085 or U+FDD0, which no numeric reference names, where the closure by
+// micromark's letters alone leaves a run Goldmark misreads. Each takes the first palette of
+// alternate markers that holds in both readers: strong written with `_`, or else emphasis written
+// with `_` where a `__` would stand between letters to micromark, U+0085 being whitespace to
+// Goldmark and a letter to micromark; each palette changes whole written spans, a span of strong
+// shared by two texts and holding an emphasis among them; a `_` that closes before a letter takes
+// that letter's reference; a formula's `$` beside the alternate run stays as it is; a neighbouring
+// component keeps its own references; and a tilde text before the component is written in the
+// spelling that escapes every tilde, which the browser escapes otherwise. A longer text's two ends
+// are apart, so the same marks with one there keep the closure by both readers' letters and their
+// markers. Where U+FEFF, whitespace to micromark, ends the run inside a strong written with `_`,
+// the reference it takes at the junction before it lets the run's end close, so strong written
+// with `_` holds though that end, read first, would not.
 func mathAttentionMarkerRows() []mathAttentionMarkerRow {
 	text := mathAttentionText
 	afterFormula, block := mathAttentionMarkerTrees()
@@ -1945,6 +1982,11 @@ func mathAttentionMarkerRows() []mathAttentionMarkerRow {
 			tree:    afterFormula(text("a", "emphasis"), text("\uFDD0\u0085"), text("ww", "emphasis"), text("x", "strong"), text("😀", "emphasis")),
 			written: "$x$\n\n*a*\uFDD0\u0085*w&#119;***&#120;***&#128512;*\n",
 		},
+		{
+			name:    "strong written with underscores holds once U+FEFF's reference lets the run's end close",
+			tree:    afterFormula(text("a", "strong"), text("\uFDD0", "emphasis"), text("\uFEFF", "strong")),
+			written: "$x$\n\n__a__*\uFDD0*__&#65279;__\n",
+		},
 	}
 }
 
@@ -1972,18 +2014,23 @@ func TestMathAttentionMarkersReadBackInBothReaders(t *testing.T) {
 	}
 }
 
-// mathAttentionUnmarkedRows holds components no palette of alternate markers holds in: U+0085
-// stands just inside an emphasis, where Goldmark reads whitespace, so no marker of that emphasis
-// or of the strong beside it can open there. The first keeps no reference: the closure by
-// Goldmark's letters alone would reference the letter before the run, which Go's reader does not
-// read back either, so Go writes the browser's bytes. The second keeps the reference its other
-// component's closure by both readers' letters takes. Both writers write each row's text.
+// mathAttentionUnmarkedRows holds components no palette of alternate markers holds in: U+0085,
+// whitespace to Goldmark, stands just inside an emphasis, so no marker of that emphasis or of the
+// strong beside it can open there, or just inside the strong that ends the run, which no marker
+// can close there, though a palette that changes only the emphasis before it holds at every
+// junction of the component: that strong's end is read all the same. The first keeps no
+// reference: the closure by Goldmark's letters alone would reference the letter before the run,
+// which Go's reader does not read back either, so Go writes the browser's bytes. The second keeps
+// the reference its other component's closure by both readers' letters takes. The third, in a
+// paragraph apart from the formula, keeps none: each closure would reference U+FDD0. Both writers
+// write each row's text.
 func mathAttentionUnmarkedRows() []mathAttentionMarkerRow {
 	text := mathAttentionText
 	apart := func(content ...*Node) *Node {
 		children := append([]*Node{{Type: "math_inline", Children: mathText("x")}, text(" and ")}, content...)
 		return &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: children}}}
 	}
+	afterFormula, _ := mathAttentionMarkerTrees()
 	return []mathAttentionMarkerRow{
 		{
 			name:    "an unverified Goldmark reference does not outlive a failed read-back",
@@ -1995,11 +2042,17 @@ func mathAttentionUnmarkedRows() []mathAttentionMarkerRow {
 			tree:    apart(text("a", "strong"), text(".", "emphasis"), text("\u0085", "strong")),
 			written: "$x$ and **&#97;***.***\u0085**\n",
 		},
+		{
+			name:    "emphasis written with underscores does not hold where the strong after it cannot close",
+			tree:    afterFormula(text(".", "strong"), text("a", "emphasis"), text("\uFDD0\u0085", "strong")),
+			written: "$x$\n\n**.***a***\uFDD0\u0085**\n",
+		},
 	}
 }
 
 // On both builds Go writes each row's text, as the browser editor's writers do
-// (testdata/math-canonical-source.json).
+// (testdata/math-canonical-source.json), and plans no alternate marker for its last paragraph, as
+// the browser plans none.
 func TestMathAttentionWithoutAMarkerKeepsTheBrowsersWriting(t *testing.T) {
 	for _, build := range mathBuilds {
 		t.Run(build.name, func(t *testing.T) {
@@ -2009,6 +2062,10 @@ func TestMathAttentionWithoutAMarkerKeepsTheBrowsersWriting(t *testing.T) {
 			for _, row := range mathAttentionUnmarkedRows() {
 				if written, err := Render(row.tree); err != nil || written != row.written {
 					t.Errorf("%s: Render = %q, %v; want %q", row.name, written, err, row.written)
+				}
+				nodes := row.tree.Children[len(row.tree.Children)-1].Children
+				if plan := mathAttentionFlanks(nodes, false, mathMicromarkLetter, mathRetryMarkers|mathRetryOther); plan.markers != nil {
+					t.Errorf("%s: plans markers %v; want the writer's own", row.name, plan.markers)
 				}
 			}
 		})
