@@ -326,6 +326,30 @@ describe("what reaches a Legion controller", () => {
     }
   });
 
+  // An answer the bus refused reaches each named party as the outbox's stand-in: no answer text,
+  // `payload_omitted`, and the short fields beside the ones it keeps whole whatever their size,
+  // `named_targets` among them (outbox's standInWholeFields), here past the 256 bytes a stand-in
+  // keeps of any other field.
+  test("a stand-in of an agent's answer whose long list of named parties names the controller reaches it; one of the same size that does not is dropped", () => {
+    const others = Array.from(
+      { length: 7 },
+      (_, i) => `session:01a1e182-0be0-7786-b3f7-${String(i + 1).padStart(12, "0")}`
+    );
+    const standIn = (named: string[]): Envelope =>
+      dispatchEvent(
+        "ask.answered",
+        { id: "ask-3", opened_event_id: 7, named_targets: named, payload_omitted: true },
+        agent
+      );
+    const naming = [`session:${SESSION}`, ...others];
+    // `ses_bystanders` is as long as `ses_controller`, so the two lists encode to the same size.
+    const notNaming = ["session:ses_bystanders", ...others];
+    expect(JSON.stringify(notNaming).length).toBe(JSON.stringify(naming).length);
+    expect(new TextEncoder().encode(JSON.stringify(naming)).length).toBeGreaterThan(256);
+    expect(classify(standIn(naming))).toEqual({ kind: "agent" });
+    expect(classify(standIn(notNaming)).kind).toBe("drop");
+  });
+
   test("an agent's targeted Dispatch delivery to the controller reaches it", () => {
     expect(classify(targetedAgentComment())).toEqual({ kind: "agent" });
   });
