@@ -3,13 +3,13 @@ import { mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { sessionDirectory, writeAtomically } from "@legion/envoy-client/dispatch-session-directory";
 import { hasErrnoCode } from "@legion/envoy-client/errors";
+import { customEntries } from "@legion/pi-shared/custom-entry";
 import {
   handledAttemptKey,
   INTERRUPTED_COMMAND_REPLY,
   MOVED_COMMAND_REFUSAL,
 } from "@legion/pi-shared/dispatch-user-turn";
 import { z } from "zod";
-import { customEntries } from "./custom-entries";
 import { SHELL_COMMAND_LATE_REPLY } from "./typed-shell";
 
 export const COMMAND_RECEIPT_ENTRY = "envoy-dispatch-command-receipt";

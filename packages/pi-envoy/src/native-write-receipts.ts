@@ -16,6 +16,7 @@ import {
   type UserTurnReservations,
   type UserTurnWithdrawals,
 } from "@legion/pi-shared/accept-user-turn";
+import { customEntries } from "@legion/pi-shared/custom-entry";
 import {
   firstHandledPositions,
   handledAttemptKey,
@@ -27,7 +28,6 @@ import {
   writtenUserTurnAttempts,
 } from "@legion/pi-shared/dispatch-user-turn";
 import { z } from "zod";
-import { customEntries } from "./custom-entries";
 import { type CommandAddress, commandAddressKey } from "./dispatch-command-receipts";
 
 export const NATIVE_WRITE_RECEIPT_ENTRY = "envoy-dispatch-native-write-receipt";

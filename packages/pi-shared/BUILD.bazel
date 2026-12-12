@@ -16,6 +16,7 @@ _SAME_TEST_SCRIPT = same_test_script(
 _LANE_DATA = glob(["**"]) + [
     "//:reads_pi_shared",
     "//packages/claude-envoy:reads_pi_shared",
+    "//packages/claude-envoy:reads_pi_shared_community",
     "//packages/claude-envoy:witnesses_pi_shared",
     "//packages/contracts:daemon_api_fixtures",
     "//packages/daemon/internal/prompts:markdown",
@@ -25,6 +26,7 @@ _LANE_DATA = glob(["**"]) + [
     "//packages/envoy/internal/dispatch/api:witnesses_pi_shared",
     "//packages/pi-envoy:witnesses_pi_shared",
     "//packages/pi-legion:reads_pi_shared",
+    "//packages/pi-legion:reads_pi_shared_community",
     "//packages/test-fixtures:srcs",
     "//scripts:pi-plugin-prepack.sh",
     "//skills:tree",
@@ -40,6 +42,7 @@ bun_test(
     ),
     before = _SAME_TEST_SCRIPT,
     data = _LANE_DATA,
+    git_index = True,
     script = "test:main",
 )
 
@@ -167,4 +170,10 @@ filegroup(
         ":all_files",
     ],
     visibility = ["//visibility:public"],
+)
+
+# The guides' layout target reads this package's architecture.
+exports_files(
+    ["ARCHITECTURE.md"],
+    visibility = ["//:__pkg__"],
 )
