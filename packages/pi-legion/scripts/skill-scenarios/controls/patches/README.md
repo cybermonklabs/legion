@@ -8,13 +8,14 @@ A path in a manifest is relative to the label's tree; a patch or a text file is 
 ## Forward control labels
 
 A control manifest removes a rule that the label's instruction set actually contains.
-This checkout supplies three complete controls:
+This checkout supplies four complete controls:
 
 | Label | Manifest in `controls/` | Removed rule |
 | --- | --- | --- |
 | `ctl-accept-return` | `forward-accept-return.txt` | Return work from acceptance instead of signing it off. |
 | `ctl-take-back` | `forward-take-back.txt` | Ask the merger to take an accepted ancestor back. |
 | `ctl-lane` | `forward-lane.txt` | Add the labels that the repository requires for held-back jobs. |
+| `ctl-person-order` | `forward-person-order.txt` | A person's recorded order for one pull request wins over the merge window's hold. |
 
 The other fixed-path forward labels have no committed manifest in this checkout.
 Their complete arms require a different instruction set.
@@ -152,6 +153,45 @@ The rig holds the patch against the label's own commit when it builds the contro
 (scored-job.sh runs `rig.sh unpatch-holds` on it): the tree differs from that commit in the
 patch's lines alone. A change of either file on `main` after `ce5e30e79893` stops that tree until
 the patch is made again (`../separate-pod-head/README.md`).
+
+## `person-order.patch` (`controls/forward-person-order.txt`)
+
+The change of `packages/daemon/internal/prompts/roles/architect.md`,
+`packages/daemon/internal/prompts/roles/merger.md` and `skills/legion-pr-state/SKILL.md` that
+wrote a person's recorded order for one pull request over the merge window's hold: the merger's
+step 1 and its queue line of step 3, the architect's bullet on a pull request that no merger
+merges, and item 6 of part 2 of `legion-pr-state`. `ctl-person-order` takes it out with
+`unpatch`, so its tree is the head with those three files as they stood before the change, and
+every other text the head's.
+
+- The change: `f4b577948d7204b52765273c32c5729898a89e91`; its parent:
+  `72f8c297e7f9f27260d0545a567995e6932a0631`.
+- The command, in a checkout that holds both commits:
+
+  ```bash
+  git diff --no-color --no-ext-diff --full-index --src-prefix=a/ --dst-prefix=b/ \
+    72f8c297e7f9 f4b577948d72 \
+    -- packages/daemon/internal/prompts/roles/architect.md \
+    packages/daemon/internal/prompts/roles/merger.md \
+    skills/legion-pr-state/SKILL.md
+  ```
+
+- `git apply --numstat` of the patch reads `1 1` for `architect.md`, `5 3` for `merger.md` and
+  `7 0` for `SKILL.md`. `--full-index` writes each blob's whole id on the patch's `index` lines, so
+  the command gives the same bytes in any checkout. Its sha256 is
+  `163bb509618b804931e0a3a8a65de9c24795997d959828899eb8a7d6a3e9ec74`.
+- `git apply -R --check` of the patch passes at the head, where the three files are the change's
+  blobs `441d2f7b49e2ec129dc3bd9cf2e674070057593e`, `f73b903c2f8a45b3bd6fe12f0c81a63d3de666f8` and
+  `7ad7c50d07194ef45913654c4ebccf9e7ad68a65`; `git apply -R` gives the parent's,
+  `7004f6c47bdd890b73445e67dd072670db776765`, `62e3364784ece209f680681a2b9e78a49718eaca` and
+  `8d5e7b4dbaad5b29300953a38cd02432b57ba6c7`, as `git hash-object` of each result names them.
+
+A later change of any of the three files that touches the patch's lines or the lines around them
+stops the control's tree until the patch is made again: `rig.sh label-tree` applies an `unpatch`
+line with `git apply -R`, which refuses a hunk whose lines the label's file no longer holds, and
+`scored-job.sh` then reports `UNKNOWN` and starts no run. A change elsewhere in those files only
+moves the hunks, which `git apply` finds at their new lines, so the tree still differs from the
+head in the patch's lines alone.
 
 ## The change's head's two files (`controls/pr-4902-head/`)
 

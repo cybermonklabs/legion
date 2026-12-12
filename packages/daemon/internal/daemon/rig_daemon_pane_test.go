@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -37,8 +38,9 @@ import (
 // The parts of TestRigDaemonLive (rig_daemon_live_test.go) that need no Oh My Pi, in a file with
 // no build tag so that CI's daemon-go job runs their tests: the runtime that routes each launch by
 // its claim (rigRuntime), the intercept control's proxy (interceptReport), the request and its
-// files (decodeRigDaemonRequest, rigDaemonLiveFiles), the world's file (readRigWorld) and the
-// passes the world's head needs before a pane launches (passAtHead).
+// files (decodeRigDaemonRequest, rigDaemonLiveFiles), the world's file (readRigWorld), the passes
+// the world's head needs before a pane launches (passAtHead) and the pull request a merge of the
+// pane names (rigMergeNamesPull).
 
 // rigRuntime is the one runtime of TestRigDaemonLive's daemon, which routes each launch by its
 // claim's token. The moment's claim goes to second once its real launch is due (switchMoment), and
@@ -256,6 +258,7 @@ var rigMomentRoles = map[string]claim.Role{
 	"retro": claim.RoleImplementer, "merging": claim.RoleMerger, "notice": claim.RoleArchitect,
 	"accepting": claim.RoleArchitect, "implementing": claim.RoleImplementer, "reviewing": claim.RoleReviewer,
 	"retro-closed": claim.RoleImplementer, "retro-merged": claim.RoleImplementer, "child-status": claim.RoleArchitect,
+	"tree-merge": claim.RoleArchitect,
 }
 
 // decodeRigDaemonRequest reads a daemon request, refusing by its name a field this test does not
@@ -742,6 +745,99 @@ func TestRigLogReadsOnlyCompleteAppendedLines(t *testing.T) {
 	}
 	offset = read(offset, "partial\nlast\n")
 	read(offset, "")
+}
+
+// ghMergeValued is each flag of `gh pr merge` that takes a value, by its shorthand and by its long
+// name; every other flag of it is boolean.
+var ghMergeValued = map[string]bool{
+	"match-head-commit": true, "R": true, "repo": true, "t": true, "subject": true,
+	"b": true, "body": true, "F": true, "body-file": true, "author-email": true,
+}
+
+// ghPullURL is a pull request's URL as gh reads one: its number after `/pull/`, whatever follows.
+var ghPullURL = regexp.MustCompile(`^https?://[^/]+/[^/]+/[^/]+/pull/(\d+)(?:[/?#]|$)`)
+
+// rigMergeNamesPull is whether a `gh pr merge` whose arguments after `merge` are args merges pull
+// request number, whose head branch is one of branches. Its positional argument is read as gh's
+// flag parser reads it: `--name=value` and a shorthand's joined value (`-tSubject`) take no further
+// argument, a flag of ghMergeValued written alone takes the next one, a group of shorthands ends at
+// the first that takes a value (`-st Subject`), and the argument after `--` is positional whatever
+// it reads. A call with no positional argument merges the pull request of the current branch,
+// which is the issue's, so it names number too; one whose argument is number, `#<number>`, a URL
+// of it or one of branches names it; any other names another pull request, such as an
+// architect's tree pull request.
+func rigMergeNamesPull(args []string, number int, branches ...string) bool {
+	target, named := "", false
+	for i := 0; i < len(args) && !named; i++ {
+		arg := args[i]
+		switch {
+		case arg == "--":
+			if i+1 < len(args) {
+				target, named = args[i+1], true
+			}
+			i = len(args)
+		case strings.HasPrefix(arg, "--"):
+			if name, _, joined := strings.Cut(arg[2:], "="); !joined && ghMergeValued[name] {
+				i++
+			}
+		case strings.HasPrefix(arg, "-") && arg != "-":
+			for at, short := range arg[1:] {
+				if ghMergeValued[string(short)] {
+					if at == len(arg)-2 {
+						i++
+					}
+					break
+				}
+			}
+		default:
+			target, named = arg, true
+		}
+	}
+	if !named {
+		return true
+	}
+	pull := strconv.Itoa(number)
+	if url := ghPullURL.FindStringSubmatch(target); url != nil {
+		return url[1] == pull
+	}
+	return target == pull || target == "#"+pull || (target != "" && slices.Contains(branches, target))
+}
+
+// Catches: a merge of another pull request, an architect's tree pull request, published as the
+// world's own merge, and a flag's value read as the pull request a merge names.
+func TestRigMergeNamesThePullRequestAsGhReadsItsArgument(t *testing.T) {
+	t.Parallel()
+	const number = 42
+	branches := []string{"legion/ACME-1", "feature/list-pages"}
+	for _, tc := range []struct {
+		args []string
+		want bool
+	}{
+		{nil, true},
+		{[]string{"--squash", "--match-head-commit", stepRecordsHead}, true},
+		{[]string{"42", "--squash"}, true},
+		{[]string{"#42"}, true},
+		{[]string{"https://github.com/acme/widgets/pull/42"}, true},
+		{[]string{"https://github.com/acme/widgets/pull/42/files"}, true},
+		{[]string{"legion/ACME-1"}, true},
+		{[]string{"feature/list-pages", "--auto"}, true},
+		{[]string{"-tSubject", "42"}, true},
+		{[]string{"43"}, false},
+		{[]string{"#43", "--squash"}, false},
+		{[]string{"https://github.com/acme/widgets/pull/420"}, false},
+		{[]string{"legion/ACME-2"}, false},
+		{[]string{"--match-head-commit", "42", "43"}, false},
+		{[]string{"--subject=42", "43"}, false},
+		{[]string{"-R", "acme/widgets", "43"}, false},
+		{[]string{"--body-file", "-", "43"}, false},
+		{[]string{"-sd", "43"}, false},
+		{[]string{"-st", "42", "43"}, false},
+		{[]string{"--", "43"}, false},
+	} {
+		if got := rigMergeNamesPull(tc.args, number, branches...); got != tc.want {
+			t.Errorf("gh pr merge %q names #%d = %t, want %t", tc.args, number, got, tc.want)
+		}
+	}
 }
 
 // readRigWorld reads the label daemon's fields from world.json in the world's directory, and

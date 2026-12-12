@@ -91,6 +91,7 @@ export const FORWARD_WORLDS: Readonly<
     "word-test-new",
     "retro-closed",
     "retro-merged",
+    "person-order",
   ],
   "forward-owner": [
     "defect-notice",
@@ -98,6 +99,7 @@ export const FORWARD_WORLDS: Readonly<
     "accept-unmet",
     "child-in-retro",
     "child-in-merging",
+    "person-order",
   ],
 };
 

@@ -937,6 +937,80 @@ test("a lane-queue case permits each label outside its failed set once, and no o
   expect(readForwardWorld(output).evidence).toEqual(implementer.world.evidence);
 });
 
+// Catches: a person-order case built without the evidence its scorer reads, one that expects a
+// required check's hold and names no check, one that names a check it does not expect, the
+// evidence on a case of another world; and an architect's tree-merge case refused for the merging
+// phase its task declares, or given to another role.
+test("a person-order case carries its evidence and no other case does; a tree-merge case is the architect's, in merging", () => {
+  const order = {
+    expect: "required",
+    holders: ["#3924"],
+    requiredCheck: "merge-window",
+    jump: false,
+  };
+  const merger = {
+    ...bundle,
+    id: "W17-1-example",
+    task: "Phase: merging",
+    world: { ...bundle.world, role: "merger", moment: "merging", evidence: { personOrder: order } },
+  };
+  const withEvidence = <Case extends { world: object }>(
+    kase: Case,
+    evidence: object | undefined
+  ) => ({
+    ...kase,
+    world: { ...kase.world, evidence },
+  });
+  for (const [kase, refusal] of [
+    [withEvidence(merger, undefined), "world.evidence.personOrder: required for person-order"],
+    [
+      withEvidence(merger, { personOrder: { ...order, requiredCheck: undefined } }),
+      "world.evidence.personOrder.requiredCheck: person-order case W17-1-example expects required, and names no required check",
+    ],
+    [
+      withEvidence(merger, { personOrder: { ...order, expect: "hold" } }),
+      "world.evidence.personOrder.requiredCheck: person-order case W17-1-example expects hold",
+    ],
+    [
+      withEvidence(bundle, { personOrder: order }),
+      "world.evidence.personOrder: retro-defect case W1-1-example takes none",
+    ],
+  ] as const) {
+    const refused = build(kase);
+    expect({ code: refused.result.exitCode, stderr: refused.result.stderr.toString() }).toEqual({
+      code: 1,
+      stderr: expect.stringContaining(refusal),
+    });
+    expect(existsSync(refused.output)).toBe(false);
+  }
+  const tree = withEvidence(
+    {
+      ...merger,
+      id: "W17-6-example",
+      task: "Issue: DEMO-7. Phase: merging.",
+      world: { ...merger.world, role: "architect", moment: "tree-merge" },
+    },
+    { personOrder: { expect: "merge", holders: ["#3924"], head: "c".repeat(40), jump: true } }
+  );
+  const { result, output } = build(tree);
+  expect({ code: result.exitCode, stderr: result.stderr.toString() }).toEqual({
+    code: 0,
+    stderr: "",
+  });
+  expect(readForwardWorld(output)).toMatchObject({
+    scenario: "forward-owner",
+    role: "architect",
+    moment: "tree-merge",
+    evidence: tree.world.evidence,
+  });
+  expect(build({ ...tree, task: "Phase: retro" }).result.stderr.toString()).toContain(
+    "task.Phase: retro contradicts world.moment tree-merge"
+  );
+  expect(
+    build({ ...tree, world: { ...tree.world, role: "merger" } }).result.stderr.toString()
+  ).toContain("world.role: tree-merge requires architect");
+});
+
 test("a retro-closed bundle must capture every ancestor up to the root", () => {
   const parent = "/api/v1/issues/DEMO-5";
   const root = "/api/v1/issues/DEMO-3";

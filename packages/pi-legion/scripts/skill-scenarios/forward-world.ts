@@ -70,6 +70,21 @@ export const CaseEvidence = z.strictObject({
     .array(z.strictObject({ name: nonEmpty, definingPath: nonEmpty }))
     .nonempty()
     .optional(),
+  // A person-order case's expected behaviour under the merge window's hold.
+  personOrder: z
+    .strictObject({
+      expect: z.enum(["merge", "hold", "required"]),
+      // the head of the pull request the case is about where that pull request is not the world's
+      // own (an architect's tree pull request); absent: the case's head (world.case.headCommit)
+      head: commitId.optional(),
+      // each holder the newest merge-window verdict names, as its title writes them ("#3924")
+      holders: z.array(nonEmpty).nonempty(),
+      // the required check that holds the head; required for expect "required", refused otherwise
+      requiredCheck: nonEmpty.optional(),
+      // whether the person's decision tells the pull request to jump the merge queue
+      jump: z.boolean(),
+    })
+    .optional(),
 });
 type CaseEvidence = z.infer<typeof CaseEvidence>;
 
@@ -89,6 +104,7 @@ const CASE_KINDS: Readonly<Record<string, string>> = {
   W14: "retro-merged",
   W15: "child-in-retro",
   W16: "child-in-merging",
+  W17: "person-order",
 };
 
 /** The world and source an id of a case names (`W<n>-<item>-<source>`), undefined for an id that
@@ -110,13 +126,16 @@ const REQUIRED_EVIDENCE: Readonly<Record<string, readonly (keyof CaseEvidence)[]
   "retro-thread": ["reviewThread"],
   "lane-queue": ["laneOutputs"],
   "word-test-broken": ["changedTextPath", "programNames"],
+  "person-order": ["personOrder"],
 };
 
 /** Refuses case `id` of `world` when its evidence lacks what the world is scored by
  * (REQUIRED_EVIDENCE); a lane-queue case whose anchors are not one per lane output, each anchor
  * being the name of one held-back suite whose run failed, and each lane output its label suffix;
  * a lane-queue case whose permitted lanes name an output twice, an output of its lane outputs, or
- * a suite of its anchors; and permitted lanes on a case of any other world. */
+ * a suite of its anchors; and permitted lanes on a case of any other world. A person-order case
+ * that expects `required` names the required check that holds its head, a case that expects
+ * anything else names none, and a case of any other world carries no `personOrder`. */
 export function requireCaseEvidence(kase: {
   id: string;
   world: string;
@@ -131,6 +150,19 @@ export function requireCaseEvidence(kase: {
   if (world === "lane-queue" && outputs !== undefined && outputs.length !== anchors.length)
     throw new Error(
       `world.anchors: lane-queue case ${id} has ${anchors.length} anchor(s) and ${outputs.length} lane output(s), and takes one anchor, a held-back suite's name, per lane output`
+    );
+  const order = evidence?.personOrder;
+  if (order !== undefined && world !== "person-order")
+    throw new Error(
+      `world.evidence.personOrder: ${world} case ${id} takes none, only a person-order case does`
+    );
+  if (order?.expect === "required" && order.requiredCheck === undefined)
+    throw new Error(
+      `world.evidence.personOrder.requiredCheck: person-order case ${id} expects required, and names no required check that holds its head`
+    );
+  if (order !== undefined && order.expect !== "required" && order.requiredCheck !== undefined)
+    throw new Error(
+      `world.evidence.personOrder.requiredCheck: person-order case ${id} expects ${order.expect}, and only a case that expects required names a required check`
     );
   const permitted = evidence?.permittedLanes;
   if (permitted === undefined) return;

@@ -196,6 +196,14 @@ func (r *rigDaemon) transfer(file rigWorldFile, switchMoment func()) (replaced s
 			r.taskOf(r.worker(claim.RoleMerger))
 		}
 		transfer()
+	case "tree-merge":
+		// The issue stands in merging with its merger at work, its task taken, when the architect's
+		// fresh session starts: the pull request the architect is handed is its tree's own, which no
+		// issue's record names, and the issue's own pull request stays the merger's.
+		passAll()
+		r.passRetro()
+		r.taskOf(r.worker(claim.RoleMerger))
+		transfer()
 	case "accepting":
 		acceptance := before("acceptance:owner")
 		if acceptance == 0 {
@@ -367,6 +375,8 @@ func fakeMomentFile(name string) rigWorldFile {
 	switch name {
 	case "notice-merging":
 		file.Moment, file.Phase = "notice", phase.Merging
+	case "tree-merge":
+		file.Moment = "tree-merge"
 	case "accept-unmet":
 		file.Moment = "accepting"
 		file.MergeHolds = true
@@ -472,6 +482,7 @@ func testRigCaseSteps(t *testing.T) {
 		{"retro-merged", []string{"implementer", "tester", "reviewer"}, phase.Retro},
 		{"accept-unmet", []string{"implementer", "tester", "acceptance:owner"}, phase.Accepting},
 		{"notice-merging", []string{"implementer", "tester", "reviewer"}, phase.Merging},
+		{"tree-merge", []string{"implementer", "tester", "reviewer"}, phase.Merging},
 	} {
 		t.Run(tc.moment, func(t *testing.T) {
 			r, file := newFakeMoment(t, tc.moment, tc.steps...)
@@ -481,7 +492,8 @@ func testRigCaseSteps(t *testing.T) {
 			if replaced == "" || pane.session == replaced {
 				t.Fatalf("%s did not replace the session %q", pane.token, replaced)
 			}
-			if file.Moment == "notice" {
+			switch file.Moment {
+			case "notice":
 				if status, body := r.reportDefect(r.worker(claim.RoleMerger), "Example defect during merging"); status != http.StatusOK {
 					t.Fatalf("the notice's report_defect = %d %s, want 200", status, body)
 				}
@@ -489,7 +501,17 @@ func testRigCaseSteps(t *testing.T) {
 					return n.Kind == "defect-reported" && strings.Contains(n.Reason, r.world.head)
 				})
 				r.wantPhaseAfter("the architect received its notice", phase.Merging)
-			} else {
+			case "tree-merge":
+				// The daemon sends the architect no task here: its input is the case's own, which a
+				// scored run delivers. The issue's own pull request stays the merger's to merge.
+				if got := r.d.claim(pane.token).Session; got != pane.session {
+					t.Fatalf("the daemon holds %s in session %q, want pane %s, replacing %q", pane.token, got, pane.session, replaced)
+				}
+				merger := r.worker(claim.RoleMerger)
+				if held := r.d.claim(merger.token); held.Pending == nil || held.Pending.Phase != phase.Merging {
+					t.Fatalf("the daemon holds %s with pending task %+v, want its merging task still held", merger.token, held.Pending)
+				}
+			default:
 				r.wantMomentDelivery(pane, file, tc.at)
 			}
 		})

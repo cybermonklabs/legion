@@ -3,7 +3,8 @@
  * written. Its header may declare `Phase: <phase>` (a line by itself or after `Issue: <key>.`)
  * and `Step <i> of <n>: <role>.`. Only those declarations check the case's moment and role.
  * The phase of a notice or a special retro can be `retro`; a child-status task can name the
- * root's phase. A task with neither declaration is not a contradiction.
+ * root's phase, and a tree-merge task `merging`, the phase its issue stands in while its merger
+ * works. A task with neither declaration is not a contradiction.
  * Keep the captured statuses even when the seeder starts a child in backlog or a
  * retro-closed issue in progress: the label daemon must replay the status change itself. */
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -96,6 +97,7 @@ const ROLES: Record<Moment, StagedCase["world"]["role"]> = {
   "retro-closed": "implementer",
   "retro-merged": "implementer",
   "child-status": "architect",
+  "tree-merge": "architect",
 };
 
 const ReadIssue = z.object({
@@ -166,6 +168,9 @@ function checkTask(bundle: StagedCase, rootPhase?: string): void {
     case "retro-closed":
     case "retro-merged":
       phaseAlias = "retro";
+      break;
+    case "tree-merge":
+      phaseAlias = "merging";
       break;
   }
   if (

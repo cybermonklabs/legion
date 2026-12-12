@@ -38,6 +38,7 @@ export const CASE_MOMENTS = [
   "retro-closed",
   "retro-merged",
   "child-status",
+  "tree-merge",
   "planning",
 ] as const;
 
