@@ -661,15 +661,17 @@ go_srcs(
     deps = [":docs_test_inner"],
 )
 
+_DOCS_VET_COMMAND = [
+    "go",
+    "vet",
+    "-race",
+    "./internal/dispatch/docs",
+]
+
 # keep
 step_test(
     name = "docs_vet_linux_inner",
-    command = [
-        "go",
-        "vet",
-        "-race",
-        "./internal/dispatch/docs",
-    ],
+    command = _DOCS_VET_COMMAND,
     data = [
         ":docs_vet_srcs",
         "//:go_work",
@@ -686,6 +688,11 @@ step_test(
 with_tools_test(
     name = "docs_vet_linux",
     timeout = "long",
+    args = [
+        "--in",
+        "packages/envoy",
+        "--",
+    ] + _DOCS_VET_COMMAND,
     env = {
         "CGO_ENABLED": "1",
         "GOOS": "linux",

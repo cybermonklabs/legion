@@ -32,6 +32,12 @@ go_sdk_tool(
     visibility = ["//visibility:public"],
 )
 
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)
+
 go_test(
     name = "with_tools_fixture_test",
     srcs = ["testdata/with_tools_fixture_test.go"],
@@ -49,10 +55,4 @@ harness_test(
     env = {
         "LEGION_WITH_TOOLS_FIXTURE": "$(rlocationpath :with_tools_fixture_test)",
     },
-)
-
-filegroup(
-    name = "all_files",
-    srcs = glob(["**"]),
-    visibility = ["//visibility:public"],
 )
