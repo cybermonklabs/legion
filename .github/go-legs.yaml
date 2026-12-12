@@ -455,6 +455,7 @@ packages/envoy:
     internal/integration: envoy-go-natslive
     internal/fanout/fanouttest: envoy-go-natslive
     internal/fanout/protocol: envoy-go-natslive
+    internal/fanout/router: envoy-go-natslive
     internal/fanout/scan: envoy-go-natslive
     internal/fanout/store: envoy-go-natslive
     cmd/fanoutproto: envoy-go-natslive

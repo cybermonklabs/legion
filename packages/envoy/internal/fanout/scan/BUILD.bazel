@@ -4,6 +4,7 @@ go_library(
     name = "scan",
     srcs = [
         "partition.go",
+        "routed.go",
         "scan.go",
         "state.go",
     ],

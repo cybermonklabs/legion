@@ -1,0 +1,392 @@
+package router
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/fanout/protocol"
+	"github.com/sjawhar/envoy/internal/fanout/scan"
+	"github.com/sjawhar/envoy/internal/fanout/store"
+	"github.com/sjawhar/envoy/internal/softlimit"
+	"github.com/sjawhar/envoy/listenerwire"
+)
+
+// Owner is one partition's owner as the read-once arm runs it: a scan arm owner with no durable
+// and no tail reader (scan.ActivateRouted), which takes its sources from the router's routes on
+// RouteSubject(partition) and answers each on the router's inbox. Its route steps run on one
+// goroutine (Run), its core's; the router's presence and position writes go straight to its fed
+// readers.
+type Owner struct {
+	p         *scan.Partition
+	cfg       Config
+	partition uint32
+	log       *slog.Logger
+	clock     clock.Clock
+	conn      *nats.Conn
+	js        jetstream.JetStream
+
+	sub *nats.Subscription
+	// routes are the copy and commit steps the subscription received, for Run's goroutine; done is
+	// closed once the owner takes no more.
+	routes    chan *nats.Msg
+	done      chan struct{}
+	closeOnce sync.Once
+
+	// routerTerm is the router term the owner last read from the router's owner key; a route of a
+	// lower term is refused.
+	routerTerm uint64
+	// waiting are the copy steps answered once the owner has decided their source.
+	waiting []waiter
+	// tailed is whether the router has answered the owner's tail request, asking whether one is out,
+	// and askAt the earliest the next is sent.
+	tailed, asking atomic.Bool
+	askAt          time.Time
+}
+
+// waiter is a copy step of source seq, answered once the owner has decided it.
+type waiter struct {
+	seq uint64
+	msg *nats.Msg
+}
+
+// ActivateOwner acquires partition of cfg on conn, a connection as fan-out's storage user, and
+// recovers it as the scan arm's owner does, with no durable and no tail reader
+// (scan.ActivateRouted), and subscribes to the routes of its partition, which Run serves.
+func ActivateOwner(ctx context.Context, conn *nats.Conn, cfg Config, partition uint32) (*Owner, error) {
+	if err := cfg.check(); err != nil {
+		return nil, err
+	}
+	js, err := jetstream.New(conn)
+	if err != nil {
+		return nil, fmt.Errorf("router: open JetStream: %w", err)
+	}
+	p, err := scan.ActivateRouted(ctx, conn, cfg.Config, partition)
+	if err != nil {
+		return nil, err
+	}
+	o := &Owner{
+		p: p, cfg: cfg, partition: partition, conn: conn, js: js, clock: cfg.clock(),
+		log:    cfg.logger().With("partition", partition, "holder", cfg.Holder, "term", p.Term()),
+		routes: make(chan *nats.Msg, 64), done: make(chan struct{}),
+	}
+	if o.sub, err = conn.Subscribe(RouteSubject(partition), o.handle); err != nil {
+		p.Close()
+		return nil, fmt.Errorf("router: subscribe to partition %d's routes: %w", partition, err)
+	}
+	flush, cancel := o.clock.WithTimeout(ctx, o.cfg.routeWait())
+	defer cancel()
+	if err := conn.FlushWithContext(flush); err != nil {
+		o.Close()
+		return nil, fmt.Errorf("router: subscribe to partition %d's routes: %w", partition, err)
+	}
+	return o, nil
+}
+
+// Partition is the owner's partition.
+func (o *Owner) Partition() uint32 { return o.partition }
+
+// Term is the owner's term.
+func (o *Owner) Term() uint64 { return o.p.Term() }
+
+// Counts are what the owner counted (scan.Partition.Counts).
+func (o *Owner) Counts() scan.Counts { return o.p.Counts() }
+
+// Fill is the owner's newest reading of ENVOY_MAILBOXES and of ENVOY_NOTIFICATIONS
+// (scan.Partition.Fill).
+func (o *Owner) Fill() (mailboxes, notifications softlimit.Fill) { return o.p.Fill() }
+
+// handle takes a route the subscription received: a presence or position write goes to the
+// owner's fed readers at once, and a copy or commit step to Run's goroutine.
+func (o *Owner) handle(msg *nats.Msg) {
+	var route Route
+	if err := json.Unmarshal(msg.Data, &route); err != nil {
+		o.respond(msg, Confirmation{Status: StatusRefused, Reason: "not a route"})
+		return
+	}
+	switch route.Step {
+	case StepPresence:
+		if route.Write != nil {
+			o.p.TakePresence(route.Write.value())
+		}
+	case StepPosition:
+		if route.Write != nil {
+			o.p.TakePosition(route.Write.value())
+		}
+	default:
+		select {
+		case o.routes <- msg:
+		case <-o.done:
+		}
+	}
+}
+
+// Run serves the routes of the owner's partition until ctx ends or the owner stops, and answers
+// why: each copy and commit step in the order received, and between them a turn of the owner's
+// work (scan.Partition.Turn), so a held source is read for again and an unsettled one stored again;
+// once each checkpoint interval it checks absence, once the router has handed it the presence
+// tail, which it asks the router for until the router answers.
+func (o *Owner) Run(ctx context.Context) error {
+	every := o.cfg.checkpointEvery()
+	absenceAt := o.clock.Now().Add(every)
+	for {
+		if err := o.stopped(ctx); err != nil {
+			return err
+		}
+		o.askTail(ctx)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case msg := <-o.routes:
+			o.serve(ctx, msg)
+		case <-o.clock.After(o.cfg.retryEvery()):
+		}
+		if err := o.p.Turn(ctx); err != nil {
+			return err
+		}
+		o.answer()
+		if now := o.clock.Now(); !now.Before(absenceAt) {
+			if err := o.p.CheckAbsence(ctx, now); err != nil {
+				return err
+			}
+			absenceAt = now.Add(every)
+		}
+	}
+}
+
+// serve serves one copy or commit step: it refuses a route whose term is below the router term it
+// last read (admit) or that names another stream identity than the owner's.
+func (o *Owner) serve(ctx context.Context, msg *nats.Msg) {
+	var route Route
+	if err := json.Unmarshal(msg.Data, &route); err != nil {
+		return
+	}
+	refusal, ok := o.admit(ctx, route.Term)
+	switch {
+	case refusal != "":
+		o.respond(msg, o.confirmation(StatusRefused, 0, refusal))
+		return
+	case !ok:
+		return
+	case route.StreamID != o.p.Identity():
+		o.respond(msg, o.confirmation(StatusRefused, 0, fmt.Sprintf("the route names stream identity %q, not the owner's %q", route.StreamID, o.p.Identity())))
+		return
+	}
+	switch route.Step {
+	case StepCopy:
+		o.copy(ctx, msg, route)
+	case StepCommit:
+		o.commit(ctx, msg, route)
+	default:
+		o.respond(msg, o.confirmation(StatusRefused, 0, fmt.Sprintf("no step %q", route.Step)))
+	}
+}
+
+// admit weighs a route of the router's term against the router term the owner last read: a lower
+// term is refused, with why; a higher one has the owner read the router's owner key again first,
+// and a route of a term the key does not hold yet is left unanswered (false), as is one whose read
+// failed, so the router sends it again.
+func (o *Owner) admit(ctx context.Context, term uint64) (string, bool) {
+	if term > o.routerTerm {
+		read, err := o.readRouterTerm(ctx)
+		if err != nil {
+			o.log.Warn("the owner could not read the router's term; it answers the route once it can", "route_term", term, "error", err)
+			return "", false
+		}
+		o.routerTerm = max(o.routerTerm, read)
+	}
+	switch {
+	case term < o.routerTerm:
+		return fmt.Sprintf("the route's router term %d is below the router term %d the owner last read", term, o.routerTerm), false
+	case term > o.routerTerm:
+		return "", false
+	}
+	return "", true
+}
+
+// readRouterTerm is the term the router's owner key holds, read at envoy_fanout's leader; 0 where
+// the router never had an owner.
+func (o *Owner) readRouterTerm(ctx context.Context) (uint64, error) {
+	msg, err := bus.LastBySubject(ctx, o.js, stateStream, stateSubject(store.OwnerKey(store.RouterSlot)))
+	if errors.Is(err, jetstream.ErrMsgNotFound) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	owner, err := listenerwire.DecodeFanout[listenerwire.FanoutOwner](msg.Data)
+	if err != nil {
+		return 0, err
+	}
+	return owner.Term, nil
+}
+
+// copy serves a copy step of route.Seq: a source the owner has already is answered once it is
+// decided; a route naming a source the owner has not taken is answered behind; any other source is
+// read at ENVOY_NOTIFICATIONS' leader and handed to the owner in turn, and answered once decided.
+// A source the stream no longer holds is passed over. A read that fails is left unanswered, for
+// the router to send again.
+func (o *Owner) copy(ctx context.Context, msg *nats.Msg, route Route) {
+	switch {
+	case route.Seq <= o.p.Seen():
+		o.waiting = append(o.waiting, waiter{seq: route.Seq, msg: msg})
+	case route.After > o.p.Seen():
+		o.respond(msg, o.confirmation(StatusBehind, o.p.Seen(), ""))
+	default:
+		src, held, err := o.read(ctx, route.Seq)
+		switch {
+		case err != nil:
+			o.log.Warn("the owner could not read a routed source; it answers when the router routes it again", "seq", route.Seq, "error", err)
+		case !held:
+			if o.p.Skip(route.Seq) {
+				o.log.Warn("the stream no longer holds a routed source; the owner passes over it", "seq", route.Seq)
+				o.respond(msg, o.confirmation(StatusCopied, o.p.Settled(), ""))
+			}
+		default:
+			if err := o.p.Offer(src); err != nil {
+				o.log.Warn("the owner did not take a routed source", "seq", route.Seq, "error", err)
+				return
+			}
+			o.waiting = append(o.waiting, waiter{seq: route.Seq, msg: msg})
+		}
+	}
+}
+
+// commit serves a commit step through route.Seq: an owner that has not taken route.After answers
+// behind; one with a source routed to it still undecided answers nothing yet; otherwise it commits
+// its checkpoint (scan.Partition.CommitThrough) and answers it.
+func (o *Owner) commit(ctx context.Context, msg *nats.Msg, route Route) {
+	if route.After > o.p.Seen() {
+		o.respond(msg, o.confirmation(StatusBehind, o.p.Seen(), ""))
+		return
+	}
+	if err := o.p.Turn(ctx); err != nil {
+		return
+	}
+	o.answer()
+	if o.p.DecidedThrough() < route.After {
+		return
+	}
+	if err := o.p.CommitThrough(ctx, route.Seq); err != nil {
+		if o.p.Err() == nil {
+			o.log.Warn("the owner could not commit its checkpoint; it commits when the router asks again", "error", err)
+		}
+		return
+	}
+	o.respond(msg, o.confirmation(StatusCommitted, o.p.Committed(), ""))
+}
+
+// answer answers each waiting copy step whose source the owner has decided.
+func (o *Owner) answer() {
+	through := o.p.DecidedThrough()
+	kept := o.waiting[:0]
+	for _, w := range o.waiting {
+		if w.seq > through {
+			kept = append(kept, w)
+			continue
+		}
+		o.respond(w.msg, o.confirmation(StatusCopied, o.p.Settled(), ""))
+	}
+	clear(o.waiting[len(kept):])
+	o.waiting = kept
+}
+
+// read is the source at seq of ENVOY_NOTIFICATIONS, read at the stream's leader, and false where
+// the stream no longer holds it.
+func (o *Owner) read(ctx context.Context, seq uint64) (protocol.Source, bool, error) {
+	msg, err := bus.NextBySubject(ctx, o.js, bus.Stream, ">", seq)
+	if errors.Is(err, jetstream.ErrMsgNotFound) {
+		return protocol.Source{}, false, nil
+	}
+	if err != nil {
+		return protocol.Source{}, false, err
+	}
+	if msg.Sequence != seq {
+		return protocol.Source{}, false, nil
+	}
+	return protocol.Source{StreamID: o.p.Identity(), Seq: seq, Subject: msg.Subject, StoredAt: msg.Time, Header: msg.Header, Data: msg.Data}, true, nil
+}
+
+// askTail asks the router, once each route bound until it answers, for the newest value of each of
+// the partition's keys of envoy_presence and envoy_session_positions, which it publishes to the
+// partition's route subject (TailSubject).
+func (o *Owner) askTail(ctx context.Context) {
+	if o.tailed.Load() || o.clock.Now().Before(o.askAt) || !o.asking.CompareAndSwap(false, true) {
+		return
+	}
+	o.askAt = o.clock.Now().Add(o.cfg.routeWait())
+	go func() {
+		defer o.asking.Store(false)
+		body, err := json.Marshal(TailRequest{Partition: o.partition})
+		if err != nil {
+			return
+		}
+		wait, cancel := o.clock.WithTimeout(ctx, o.cfg.routeWait())
+		defer cancel()
+		msg, err := o.conn.RequestWithContext(wait, TailSubject, body)
+		if err != nil {
+			return
+		}
+		var answer Confirmation
+		if json.Unmarshal(msg.Data, &answer) == nil && answer.Status == StatusSent {
+			o.tailed.Store(true)
+		}
+	}()
+}
+
+// confirmation is the owner's answer of status with seq and reason.
+func (o *Owner) confirmation(status Status, seq uint64, reason string) Confirmation {
+	return Confirmation{Status: status, Partition: o.partition, Term: o.p.Term(), Seq: seq, Reason: reason}
+}
+
+// respond answers msg with answer, reporting a failure.
+func (o *Owner) respond(msg *nats.Msg, answer Confirmation) {
+	body, err := json.Marshal(answer)
+	if err == nil {
+		err = msg.Respond(body)
+	}
+	if err != nil {
+		o.log.Warn("the owner could not answer a route", "status", answer.Status, "error", err)
+	}
+}
+
+// stopped is the owner's stop, or ctx's error once ctx ended.
+func (o *Owner) stopped(ctx context.Context) error {
+	if err := o.p.Err(); err != nil {
+		return err
+	}
+	return ctx.Err()
+}
+
+// Drain ends the owner's activation: it takes no more routes, then drains its partition
+// (scan.Partition.Drain), committing a checkpoint through its last settled source and taking its
+// liveness key out.
+func (o *Owner) Drain(ctx context.Context) error {
+	o.unsubscribe()
+	return o.p.Drain(ctx)
+}
+
+// Close takes no more routes and stops the owner's intervals (scan.Partition.Close).
+func (o *Owner) Close() {
+	o.unsubscribe()
+	o.p.Close()
+}
+
+func (o *Owner) unsubscribe() {
+	o.closeOnce.Do(func() {
+		if o.sub != nil {
+			_ = o.sub.Unsubscribe()
+		}
+		close(o.done)
+	})
+}

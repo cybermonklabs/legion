@@ -353,7 +353,7 @@ func (o *Owner) RenewLiveness(ctx context.Context) error {
 		return err
 	}
 	if _, err := o.h.liveness.Put(ctx, LivenessKey(o.cfg.Partition), value); err != nil {
-		return fmt.Errorf("store: renew partition %d's liveness: %w", o.cfg.Partition, err)
+		return fmt.Errorf("store: renew %s's liveness: %w", slotName(o.cfg.Partition), err)
 	}
 	return nil
 }

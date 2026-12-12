@@ -24,8 +24,8 @@ import (
 
 // The settings of the program's table (settings), which readSettings alone reads.
 const (
-	// layoutSetting is the arm the program runs: scan, the partition-scanning arm. The read-once
-	// router arm, router, is refused until it is built.
+	// layoutSetting is the arm the program runs: scan, the partition-scanning arm, or router, the
+	// read-once router arm.
 	layoutSetting = "ENVOY_FANOUT_LAYOUT"
 	// natsURLsSetting is the store account's NATS servers.
 	natsURLsSetting = "ENVOY_FANOUT_NATS_URLS"
@@ -75,7 +75,7 @@ const (
 func settings() []serviceboot.Setting {
 	bytesRule := "positive whole number of bytes"
 	return []serviceboot.Setting{
-		{Name: layoutSetting, Type: "word", Default: "none", RuleText: layoutScan + "; " + layoutRouter + " is refused until the router arm is built", Required: "always", Description: "the fan-out arm the replica runs"},
+		{Name: layoutSetting, Type: "word", Default: "none", RuleText: layoutScan + " or " + layoutRouter, Required: "always", Description: "the fan-out arm the replica runs"},
 		{Name: natsURLsSetting, Type: "URL list", Default: "none", RuleText: "nonempty comma-separated NATS server URLs", Required: "always", Description: "the NATS servers of the store account"},
 		{Name: credentialsFileSetting, Type: "file", Default: "none", RuleText: "readable file holding a user nkey seed", Required: "always", Description: "fan-out's storage identity"},
 		{Name: holderSetting, Type: "string", Default: "none", RuleText: "nonempty, no white space", Required: "always", Description: "the replica's name, the holder of its owner records"},
@@ -135,15 +135,13 @@ func readSettings(environ []string) (values, error) {
 	}
 	v := values{drainLimit: defaultDrainLimit}
 	var err error
-	if v.layout, err = required(layoutSetting, "the arm to run, "+layoutScan); err != nil {
+	if v.layout, err = required(layoutSetting, "the arm to run, "+layoutScan+" or "+layoutRouter); err != nil {
 		return values{}, err
 	}
 	switch v.layout {
-	case layoutScan:
-	case layoutRouter:
-		return values{}, fmt.Errorf("%s %q is not in this build: the read-once router arm is not built yet; want %s", layoutSetting, v.layout, layoutScan)
+	case layoutScan, layoutRouter:
 	default:
-		return values{}, fmt.Errorf("invalid %s %q: want %s", layoutSetting, v.layout, layoutScan)
+		return values{}, fmt.Errorf("invalid %s %q: want %s or %s", layoutSetting, v.layout, layoutScan, layoutRouter)
 	}
 	if v.natsURLs, err = readNATSURLs(set); err != nil {
 		return values{}, err

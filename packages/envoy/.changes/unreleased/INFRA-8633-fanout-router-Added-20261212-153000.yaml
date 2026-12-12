@@ -1,0 +1,28 @@
+kind: Added
+body: |-
+  `internal/fanout/router` is fan-out's read-once router arm. One router reads every source of
+  ENVOY_NOTIFICATIONS once, through one durable, `router.Durable()` (`envoy-fanout-router`, made by
+  provisioning from `router.ConsumerConfig`), and holds a slot of its own in the store
+  (`store.RouterSlot`): the owner key `owner.router` and checkpoint `checkpoint.router` in
+  `envoy_fanout`, its own term and liveness key, and its own copy fence
+  `notifications.envoy.fanout.owner.router`, taken by the same acquisition as a partition's, with
+  no mailbox fence. It routes each source to the owners of the partitions it concerns (direct mail,
+  an agent input and a sender notice to the session's partition, a topic and a repository event to
+  each partition with a registered context that follows it, a context record to its session's
+  partition, and authority change and pass records to every partition) as a core NATS request on
+  `envoy.fanout.v1.route.partition.<partition>` carrying the source's stream identity and sequence
+  and the router's term, answered on `_INBOX_envoy_fanout`. Each owner is a scan arm owner with no
+  durable and no tail reader (`scan.ActivateRouted`): `CopyStep` routes a source and every
+  concerned owner decides it and stores its copies, moving no checkpoint and no acknowledgement;
+  `CommitStep` has each owner commit a checkpoint and answer once it is durable, then commits the
+  router's checkpoint through the last source every concerned owner's checkpoint passes, a source
+  no partition concerns included, and acknowledges what it covers. A route with no answer is sent
+  again with the same source; an owner refuses a route whose term is below the router term it last
+  read, and one that has not taken the last source routed to it is routed each later one again.
+  The router reads `envoy_presence` and `envoy_session_positions` once and hands each owner the
+  writes of its sessions' keys, which the owners' fed readers take (`store.Owner.ReadTail`,
+  `FeedPresence`, `FeedPositions`). A replica's `router.Arm` contends for the router and for
+  partitions. `cmd/fanoutproto` runs this arm under `ENVOY_FANOUT_LAYOUT=router`.
+time: 2026-12-12T15:30:00Z
+custom:
+    Issue: INFRA-8633

@@ -14,7 +14,8 @@
 // revision it wrote. Only that activation makes an Owner, so nothing is processed before all three
 // are installed. A contender that stops part way is superseded by the next one's higher term: its
 // later fence installs find a higher term's version and are refused, and its activation finds the
-// owner key moved and is refused.
+// owner key moved and is refused. The read-once arm's router holds a slot of its own by the same
+// steps (RouterSlot), with no mailbox fence.
 //
 // # Fences
 //
@@ -140,11 +141,24 @@ type StopError struct {
 }
 
 func (e *StopError) Error() string {
-	return fmt.Sprintf("store: the owner of partition %d at term %d stopped: %v: %v", e.Partition, e.Term, e.Cause, e.Err)
+	return fmt.Sprintf("store: the owner of %s at term %d stopped: %v: %v", slotName(e.Partition), e.Term, e.Cause, e.Err)
 }
 
 // Unwrap is the stop's Cause and Err.
 func (e *StopError) Unwrap() []error { return []error{e.Cause, e.Err} }
+
+// RouterSlot is the Partition of the read-once arm's router in Config: the router holds the slot
+// as a partition owner holds its partition, by the same acquisition, under keys and a fence of its
+// own, owner.router and checkpoint.router in topology.FanoutStateBucket, router in
+// topology.FanoutLivenessBucket and the copy fence notifications.envoy.fanout.owner.router in
+// ENVOY_NOTIFICATIONS. It holds no mailbox fence, since it writes no copy, and so its acquisition
+// installs one fence; it writes no copy, marker, control record or authority, and reads no
+// presence or position tail as a partition's. No partition has this number: a partition is below
+// the partition count, itself at most this.
+const RouterSlot uint32 = 1<<32 - 1
+
+// routerToken is RouterSlot's token in its keys and its fence's subject.
+const routerToken = "router"
 
 // OwnerKey is partition's owner key in topology.FanoutStateBucket (listenerwire.FanoutOwner).
 func OwnerKey(partition uint32) string { return "owner." + partitionToken(partition) }
@@ -156,7 +170,21 @@ func CheckpointKey(partition uint32) string { return "checkpoint." + partitionTo
 // LivenessKey is partition's key in topology.FanoutLivenessBucket (listenerwire.FanoutLiveness).
 func LivenessKey(partition uint32) string { return partitionToken(partition) }
 
-func partitionToken(partition uint32) string { return strconv.FormatUint(uint64(partition), 10) }
+// partitionToken is partition's token in its keys: its number, or router for RouterSlot.
+func partitionToken(partition uint32) string {
+	if partition == RouterSlot {
+		return routerToken
+	}
+	return strconv.FormatUint(uint64(partition), 10)
+}
+
+// slotName is partition as a message names it.
+func slotName(partition uint32) string {
+	if partition == RouterSlot {
+		return "the router"
+	}
+	return "partition " + strconv.FormatUint(uint64(partition), 10)
+}
 
 // Fence is one of an owner's fences as a write it guards names it: the write expects Seq to be the
 // last sequence of Subject in Stream (Nats-Expected-Last-Subject-Sequence, with

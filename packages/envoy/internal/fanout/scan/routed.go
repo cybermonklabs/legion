@@ -1,0 +1,147 @@
+package scan
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/fanout/protocol"
+	"github.com/sjawhar/envoy/internal/fanout/store"
+)
+
+// A routed owner is a partition's owner as the read-once router arm (internal/fanout/router) runs
+// it: the same Partition, core, store and steps as this arm's, with no durable of its own and no
+// tail reader. The router reads every source once and hands the owner of each partition it
+// concerns that source (Offer), and the presence and position writes of its sessions' keys
+// (TakePresence, TakePosition); the owner decides and stores in turn (Turn), and commits its
+// checkpoint at the router's commit step (CommitThrough). The router alone acknowledges a source,
+// once every owner it concerns has committed a checkpoint that passes it. The methods below run on
+// the owner's one goroutine, as CopyStep and CommitStep do, but TakePresence and TakePosition,
+// which any goroutine may call.
+
+// ActivateRouted acquires partition of cfg on conn and recovers it as Activate does, for the
+// read-once router arm: it opens no durable, and its presence and positions readers read no bucket
+// but take what the router hands them (store.Owner.FeedPresence, store.Owner.FeedPositions).
+func ActivateRouted(ctx context.Context, conn *nats.Conn, cfg Config, partition uint32) (*Partition, error) {
+	return activate(ctx, conn, cfg, partition, true)
+}
+
+// Identity is ENVOY_NOTIFICATIONS' identity as the owner's recovery read it: every source it takes
+// is a source of this identity.
+func (p *Partition) Identity() string { return p.identity }
+
+// Term is the owner's term.
+func (p *Partition) Term() uint64 { return p.owner.Term() }
+
+// Err is the owner's stop, nil while it runs.
+func (p *Partition) Err() error { return p.owner.Err() }
+
+// Seen is the last source the owner has taken, or was handed, or recovered to: a source at or
+// below it is no new source of the owner's.
+func (p *Partition) Seen() uint64 { return p.seen }
+
+// DecidedThrough is the last source at and below which the owner has decided every source it was
+// handed, the one its core holds for a read among them: below the first handed source still
+// waiting for its turn, or Seen.
+func (p *Partition) DecidedThrough() uint64 {
+	if len(p.incoming) > 0 {
+		return p.incoming[0].Seq - 1
+	}
+	return p.seen
+}
+
+// Settled is the last source every copy and marker of which, and of each source before it, is
+// stored: where the next checkpoint goes.
+func (p *Partition) Settled() uint64 { return p.settled }
+
+// Committed is the source sequence of the last checkpoint the owner committed.
+func (p *Partition) Committed() uint64 { return p.accepted }
+
+// Offer hands the owner src, the next source of its partition that the router routed to it,
+// after every source it was handed before: src waits for its turn (Turn). A source at or below
+// Seen, or of another stream identity, is refused.
+func (p *Partition) Offer(src protocol.Source) error {
+	if src.Seq <= p.seen {
+		return fmt.Errorf("scan: partition %d was handed source %d, at or below the last it has, %d", p.partition, src.Seq, p.seen)
+	}
+	if src.StreamID != p.identity {
+		return fmt.Errorf("scan: partition %d was handed source %d of identity %q, not %q", p.partition, src.Seq, src.StreamID, p.identity)
+	}
+	p.incoming = append(p.incoming, src)
+	p.seen = src.Seq
+	return nil
+}
+
+// Skip passes over seq, a source the router routed that ENVOY_NOTIFICATIONS no longer holds, so
+// no source is left to decide for it. It answers false, and passes over nothing, while a source
+// handed before it still waits for its turn: the router routes seq again, and it is passed over
+// once those are decided.
+func (p *Partition) Skip(seq uint64) bool {
+	if len(p.incoming) > 0 {
+		return false
+	}
+	p.seen = max(p.seen, seq)
+	return true
+}
+
+// Turn is the owner's work but a pull: partition 0's pass where it is due; a read again for the
+// source the core holds; each handed source in turn while the core holds none, each decided as
+// CopyStep decides the source it takes; and the stores the queue owes, as drain says. It neither
+// moves the checkpoint nor acknowledges anything.
+func (p *Partition) Turn(ctx context.Context) error {
+	if err := p.stopped(ctx); err != nil {
+		return err
+	}
+	if err := p.passIfDue(ctx); err != nil {
+		return err
+	}
+	if p.held != nil {
+		if err := p.resolve(ctx); err != nil {
+			return err
+		}
+	}
+	for len(p.incoming) > 0 && p.held == nil {
+		src := p.incoming[0]
+		p.incoming = p.incoming[1:]
+		if err := p.decide(ctx, src); err != nil {
+			return err
+		}
+	}
+	return p.drain(ctx)
+}
+
+// CommitThrough is CommitStep at the router's commit step, which asks for a checkpoint through
+// through. Where the owner holds no source undecided, held or unsettled, every source it was
+// handed is settled, and since the router hands an owner each source of its partition, none
+// between the last it handed and through is the partition's: Seen and Settled move to through,
+// where through is above them, so a partition no source concerned keeps its checkpoint beside the
+// router's. Otherwise the checkpoint goes where CommitStep puts it.
+func (p *Partition) CommitThrough(ctx context.Context, through uint64) error {
+	if p.held == nil && len(p.incoming) == 0 && len(p.queue) == 0 {
+		p.seen = max(p.seen, through)
+		p.settled = max(p.settled, p.seen)
+	}
+	return p.CommitStep(ctx)
+}
+
+// CheckAbsence applies the presence the owner's fed reader took and checks absence at now, as Run
+// does once each checkpoint interval, once that reader has read envoy_presence to its tail; before
+// then it checks nothing, so a routed owner never waits for a tail the router has not handed it
+// yet. The retirement records an absence owes are the core's decision alone.
+func (p *Partition) CheckAbsence(ctx context.Context, now time.Time) error {
+	if !p.presence.Tailed() {
+		return nil
+	}
+	_, err := p.presence.CheckAbsence(ctx, p.core, now)
+	return err
+}
+
+// TakePresence hands the owner's fed presence reader v, a value of envoy_presence of a key of its
+// partition, or one that marks the bucket's tail read (store.PresenceReader.Take).
+func (p *Partition) TakePresence(v store.TailValue) { p.presence.Take(v) }
+
+// TakePosition hands the owner's fed positions reader v, a value of envoy_session_positions of a
+// key of its partition (store.PositionReader.Take).
+func (p *Partition) TakePosition(v store.TailValue) { p.positions.Take(v) }

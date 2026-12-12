@@ -1,0 +1,54 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "router",
+    srcs = [
+        "arm.go",
+        "owner.go",
+        "route.go",
+        "router.go",
+        "tail.go",
+        "wire.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/fanout/router",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/fanout/protocol",
+        "//packages/envoy/internal/fanout/scan",
+        "//packages/envoy/internal/fanout/store",
+        "//packages/envoy/internal/softlimit",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+go_test(
+    name = "router_test",
+    srcs = [
+        "rig_live_test.go",
+        "router_live_test.go",
+    ],
+    deps = [
+        ":router",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/cipher/wire",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/fanout/fanouttest",
+        "//packages/envoy/internal/fanout/protocol",
+        "//packages/envoy/internal/fanout/scan",
+        "//packages/envoy/internal/fanout/store",
+        "//packages/envoy/internal/softlimit",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)

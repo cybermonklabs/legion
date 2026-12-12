@@ -1,0 +1,774 @@
+package router
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/fanout/protocol"
+	"github.com/sjawhar/envoy/internal/fanout/store"
+	"github.com/sjawhar/envoy/internal/softlimit"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/topology"
+)
+
+// stateStream is envoy_fanout's stream.
+const stateStream = "KV_" + topology.FanoutStateBucket
+
+// stateSubject is key's subject in envoy_fanout.
+func stateSubject(key string) string { return "$KV." + topology.FanoutStateBucket + "." + key }
+
+// kvOperationHeader is the header of a message that deletes or purges its key.
+const kvOperationHeader = "KV-Operation"
+
+// Router is the read-once arm's router at one term: the store's owner of the router slot, its
+// durable, its index of follows and the sources it routed since its last checkpoint. Its steps
+// (CopyStep, CommitStep, Run) run on one goroutine at a time.
+type Router struct {
+	cfg   Config
+	log   *slog.Logger
+	clock clock.Clock
+	conn  *nats.Conn
+	js    jetstream.JetStream
+
+	owner   *store.Owner
+	durable jetstream.Consumer
+	// identity is ENVOY_NOTIFICATIONS' identity, every source's StreamID; mailboxes is
+	// ENVOY_MAILBOXES', which the router's checkpoint names as every checkpoint does.
+	identity, mailboxes string
+
+	// running ends the router's intervals, its writer's readings, its tail readers and its answers
+	// to tail requests; halted is closed once they have ended.
+	running  context.Context
+	halt     context.CancelFunc
+	halted   chan struct{}
+	haltOnce sync.Once
+	tails    []*tailRouter
+	tailSub  *nats.Subscription
+
+	// follows is each registered context's topics as the router's index holds them.
+	follows map[protocol.ContextKey][]string
+
+	// incoming are the sources taken from deliveries, or read from the stream where a delivery
+	// skipped them, in stream order, that the router has not routed yet; seen is the last sequence
+	// among them or routed.
+	incoming []protocol.Source
+	seen     uint64
+	// deliveries are the durable's deliveries since the last CommitStep, each held by the router's
+	// owner there until a committed checkpoint covers it.
+	deliveries []delivery
+	// window are the sources routed since the last checkpoint that concern a partition, in stream
+	// order; last is the last source routed to each partition in this term; copied is the last
+	// source CopyStep routed, a source no partition concerns among them.
+	window []routedSource
+	last   map[uint32]uint64
+	copied uint64
+	// committed is the router's last committed checkpoint, and once whether this term has
+	// committed one.
+	committed uint64
+	once      bool
+
+	stored, routes atomic.Uint64
+}
+
+// delivery is one delivery of the router's durable: its source's sequence and its acknowledgement.
+type delivery struct {
+	seq uint64
+	ack func() error
+}
+
+// routedSource is a source the router routed, and the partitions it concerns.
+type routedSource struct {
+	seq        uint64
+	partitions []uint32
+}
+
+// ActivateRouter acquires the router slot of cfg on conn, a connection as fan-out's storage user,
+// and returns the router ready for its first source. It makes its writer of ENVOY_NOTIFICATIONS,
+// through which its copy fence is admitted, and takes its first reading; acquires the slot in
+// every step (store.Acquire) and keeps the slot's intervals from then on, its liveness among them;
+// reads both streams' identities, its checkpoint and the follows of every context the owners
+// committed; opens its durable; starts its readers of envoy_presence and envoy_session_positions
+// and its answers to tail requests; and commits its first checkpoint, the one it recovered, so its
+// later batches accept it.
+func ActivateRouter(ctx context.Context, conn *nats.Conn, cfg Config) (*Router, error) {
+	if err := cfg.check(); err != nil {
+		return nil, err
+	}
+	js, err := jetstream.New(conn)
+	if err != nil {
+		return nil, fmt.Errorf("router: open JetStream: %w", err)
+	}
+	running, halt := context.WithCancel(context.Background())
+	r := &Router{
+		cfg: cfg, log: cfg.logger().With("router", cfg.Holder), clock: cfg.clock(), conn: conn, js: js,
+		running: running, halt: halt, halted: make(chan struct{}),
+		follows: map[protocol.ContextKey][]string{}, last: map[uint32]uint64{},
+	}
+	var runs sync.WaitGroup
+	go func() {
+		<-running.Done()
+		runs.Wait()
+		close(r.halted)
+	}()
+	ok := false
+	defer func() {
+		if !ok {
+			r.Close()
+		}
+	}()
+	writer, err := softlimit.New(bus.Stream, cfg.Notifications, softlimit.LeaderBytes(js, bus.Stream))
+	if err != nil {
+		return nil, err
+	}
+	if err := writer.Read(ctx); err != nil {
+		r.log.Warn("the router's first reading of its stream failed", "stream", bus.Stream, "error", err)
+	}
+	runs.Add(1)
+	go func() {
+		defer runs.Done()
+		_ = writer.Run(running)
+	}()
+	owner, err := store.Acquire(ctx, conn, store.Config{
+		Partition: store.RouterSlot, Holder: cfg.Holder,
+		CheckpointEvery: cfg.CheckpointEvery, LivenessEvery: cfg.LivenessEvery, FenceRefreshEvery: cfg.FenceRefreshEvery,
+		Clock: cfg.Clock, Logger: cfg.Logger, Notifications: writer,
+	})
+	if err != nil {
+		return nil, err
+	}
+	r.owner = owner
+	r.log = r.log.With("term", owner.Term())
+	runs.Add(1)
+	go func() {
+		defer runs.Done()
+		if err := owner.Run(running); err != nil && running.Err() == nil {
+			r.log.Warn("the router's slot owner stopped", "error", err)
+		}
+	}()
+	if r.identity, err = streamIdentity(ctx, js, bus.Stream); err != nil {
+		return nil, err
+	}
+	if r.mailboxes, err = streamIdentity(ctx, js, native.MailboxStream); err != nil {
+		return nil, err
+	}
+	if r.committed, err = r.readCheckpoint(ctx); err != nil {
+		return nil, err
+	}
+	r.seen, r.copied = r.committed, r.committed
+	if err := r.readFollows(ctx); err != nil {
+		return nil, err
+	}
+	if r.durable, err = js.Consumer(ctx, bus.Stream, Durable()); err != nil {
+		return nil, fmt.Errorf("router: open its durable %s: %w", Durable(), err)
+	}
+	for _, t := range []struct {
+		bucket string
+		step   Step
+	}{{native.PresenceBucket, StepPresence}, {native.PositionsBucket, StepPosition}} {
+		tail, err := r.startTail(ctx, &runs, t.bucket, t.step)
+		if err != nil {
+			return nil, err
+		}
+		r.tails = append(r.tails, tail)
+	}
+	if r.tailSub, err = conn.Subscribe(TailSubject, r.answerTail); err != nil {
+		return nil, fmt.Errorf("router: answer tail requests on %s: %w", TailSubject, err)
+	}
+	if err := r.commit(ctx, r.committed); err != nil {
+		return nil, err
+	}
+	ok = true
+	r.log.Info("the router took its term", "checkpoint", r.committed)
+	return r, nil
+}
+
+// streamIdentity is stream's identity, from its configuration's metadata.
+func streamIdentity(ctx context.Context, js jetstream.JetStream, stream string) (string, error) {
+	s, err := js.Stream(ctx, stream)
+	if err != nil {
+		return "", fmt.Errorf("router: read %s: %w", stream, err)
+	}
+	identity := s.CachedInfo().Config.Metadata[bus.StreamIDMetadataKey]
+	if identity == "" {
+		return "", fmt.Errorf("router: %s names no stream identity", stream)
+	}
+	return identity, nil
+}
+
+// readCheckpoint is the router's checkpoint, read at envoy_fanout's leader: its source sequence, or
+// 0 with none, or where it names another identity of ENVOY_NOTIFICATIONS than the stream's now,
+// whose sequences a restore made another stream's.
+func (r *Router) readCheckpoint(ctx context.Context) (uint64, error) {
+	msg, err := bus.LastBySubject(ctx, r.js, stateStream, stateSubject(store.CheckpointKey(store.RouterSlot)))
+	if errors.Is(err, jetstream.ErrMsgNotFound) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("router: read its checkpoint: %w", err)
+	}
+	checkpoint, err := listenerwire.DecodeFanout[listenerwire.FanoutCheckpoint](msg.Data)
+	if err != nil {
+		return 0, fmt.Errorf("router: its checkpoint: %w", err)
+	}
+	if checkpoint.SourceStreamID != r.identity {
+		r.log.Warn("the router's checkpoint names another identity of its stream; it routes from the stream's first source",
+			"checkpoint_identity", checkpoint.SourceStreamID, "identity", r.identity)
+		return 0, nil
+	}
+	return checkpoint.SourceSeq, nil
+}
+
+// readFollows fills the index of follows from the context states of envoy_fanout, read at the
+// stream's leader, each message on context.<sid>.<ctx> in the stream's order, as the owners
+// committed them: each registered context's topics. An owner commits a context's state with a
+// checkpoint at or past its record, and the router's checkpoint passes no record before that
+// owner's does, so the index holds each record at or below the router's checkpoint, and a record
+// above it that an owner applied already, which only names a partition the router routes again
+// to an owner past the source anyway.
+func (r *Router) readFollows(ctx context.Context) error {
+	prefix := stateSubject("context.")
+	for next := uint64(1); ; {
+		msg, err := bus.NextBySubject(ctx, r.js, stateStream, prefix+">", next)
+		if errors.Is(err, jetstream.ErrMsgNotFound) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("router: read the context states: %w", err)
+		}
+		next = msg.Sequence + 1
+		sid, ctxID, ok := strings.Cut(strings.TrimPrefix(msg.Subject, prefix), ".")
+		if !ok {
+			continue
+		}
+		key := protocol.ContextKey{Session: sid, Context: ctxID}
+		if msg.Header.Get(kvOperationHeader) != "" {
+			delete(r.follows, key)
+			continue
+		}
+		value, err := listenerwire.DecodeFanout[listenerwire.FanoutContextState](msg.Data)
+		if err != nil {
+			return fmt.Errorf("router: the context state of %s/%s: %w", sid, ctxID, err)
+		}
+		if value.Status == listenerwire.FanoutContextStatusRegistered {
+			r.follows[key] = value.Topics
+		} else {
+			delete(r.follows, key)
+		}
+	}
+}
+
+// Term is the router's term.
+func (r *Router) Term() uint64 { return r.owner.Term() }
+
+// Counts are what the router counted: each source it took, once, and each route it sent.
+func (r *Router) Counts() Counts {
+	return Counts{Stored: r.stored.Load(), Routes: r.routes.Load()}
+}
+
+// CopyStep is the first of a source's two steps. It takes the router's next source (receive) and
+// routes it to the owner of each partition it concerns, which takes it after every source routed
+// to it before, decides it, stores every copy and marker its admission allows and confirms; it
+// returns once each has. Neither any checkpoint nor any acknowledgement moves: CommitStep moves
+// them. It returns once it has routed one source, or once ctx ends.
+func (r *Router) CopyStep(ctx context.Context) error {
+	for {
+		if err := r.stopped(ctx); err != nil {
+			return err
+		}
+		if len(r.incoming) > 0 {
+			src := r.incoming[0]
+			r.incoming = r.incoming[1:]
+			return r.route(ctx, src)
+		}
+		if err := r.receive(ctx, 1, r.cfg.checkpointEvery()); err != nil {
+			return err
+		}
+	}
+}
+
+// CommitStep is the second of a source's two steps. It asks the owner of each partition a routed
+// source concerns for a checkpoint through the last source routed, and waits for each: an owner
+// answers once its copies and a checkpoint that passes every source routed to it are durable, or,
+// where a source waits unsettled at a soft limit, with the checkpoint before it. An owner no source
+// since the router's last checkpoint concerns is asked once, and not again where it does not
+// answer within the route bound, so its checkpoint keeps beside the router's, which does not wait
+// on its answer. The router then commits its own checkpoint through the last source below the
+// first one an owner has not checkpointed, a source no partition concerns included, and holds each
+// delivery since the last CommitStep, acknowledging each the committed checkpoint covers
+// (store.Owner.Hold), and the rest at the commit that covers them. A step with nothing routed since
+// the last commits nothing, and still holds the deliveries.
+func (r *Router) CommitStep(ctx context.Context) error {
+	if err := r.stopped(ctx); err != nil {
+		return err
+	}
+	through := r.copied
+	if !r.once || through != r.committed || len(r.window) > 0 {
+		need := map[uint32]uint64{}
+		for _, w := range r.window {
+			for _, p := range w.partitions {
+				need[p] = w.seq
+			}
+		}
+		checkpoints := make([]uint64, r.cfg.Partitions)
+		all := make([]uint32, r.cfg.Partitions)
+		for p := range all {
+			all[p] = uint32(p)
+		}
+		target := through
+		err := r.each(ctx, all, func(ctx context.Context, p uint32) error {
+			if need[p] == 0 {
+				r.commitOnce(ctx, p, target)
+				return nil
+			}
+			c, err := r.commitTo(ctx, p, target)
+			checkpoints[p] = c
+			return err
+		})
+		if err != nil {
+			return err
+		}
+		for p, seq := range need {
+			if checkpoints[p] < seq {
+				through = min(through, r.firstAbove(p, checkpoints[p])-1)
+			}
+		}
+		through = max(through, r.committed)
+		if !r.once || through != r.committed {
+			if err := r.commit(ctx, through); err != nil {
+				return err
+			}
+		}
+		r.window = slices.DeleteFunc(r.window, func(w routedSource) bool { return w.seq <= through })
+	}
+	deliveries := r.deliveries
+	r.deliveries = nil
+	for _, d := range deliveries {
+		if err := r.owner.Hold(d.seq, d.ack); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// commit commits the router's checkpoint through through, conditional on the router's owner key
+// (store.Owner.Advance, store.Owner.Checkpoint), which acknowledges each held delivery it covers.
+func (r *Router) commit(ctx context.Context, through uint64) error {
+	checkpoint := listenerwire.FanoutCheckpoint{SourceStreamID: r.identity, SourceSeq: through, MailboxStreamID: r.mailboxes}
+	if err := r.owner.Advance(ctx, checkpoint, nil); err != nil {
+		return err
+	}
+	if err := r.owner.Checkpoint(ctx); err != nil {
+		return err
+	}
+	r.committed, r.once = through, true
+	return nil
+}
+
+// firstAbove is the first source of the window routed to partition above seq.
+func (r *Router) firstAbove(partition uint32, seq uint64) uint64 {
+	for _, w := range r.window {
+		if w.seq > seq && slices.Contains(w.partitions, partition) {
+			return w.seq
+		}
+	}
+	return r.copied + 1
+}
+
+// Run takes the router's two steps until ctx ends or its slot's owner stops, and answers why:
+// CopyStep for each source its last pull delivered, and CommitStep once each checkpoint interval.
+// A pull waits at most until the next checkpoint is due.
+func (r *Router) Run(ctx context.Context) error {
+	every := r.cfg.checkpointEvery()
+	commitAt := r.clock.Now().Add(every)
+	for {
+		if err := r.stopped(ctx); err != nil {
+			return err
+		}
+		if len(r.incoming) == 0 {
+			if err := r.receive(ctx, r.cfg.batch(), max(commitAt.Sub(r.clock.Now()), 10*time.Millisecond)); err != nil {
+				return err
+			}
+		}
+		for len(r.incoming) > 0 && r.clock.Now().Before(commitAt) {
+			src := r.incoming[0]
+			r.incoming = r.incoming[1:]
+			if err := r.route(ctx, src); err != nil {
+				return err
+			}
+		}
+		if now := r.clock.Now(); !now.Before(commitAt) {
+			if err := r.CommitStep(ctx); err != nil {
+				if stop := r.stopped(ctx); stop != nil {
+					return stop
+				}
+				r.log.Warn("the router could not commit its checkpoint; it commits at its next interval", "error", err)
+			}
+			commitAt = now.Add(every)
+		}
+	}
+}
+
+// Drain ends the router's term in order: it stops its intervals, its writer's readings, its tail
+// readers and its answers to tail requests, and takes its liveness key out where it still names
+// this term, so another replica takes the router over at once. It commits nothing more: the owners
+// a commit step asks may be draining beside it, and the next router routes again each source
+// routed since this one's last checkpoint, which every owner past it answers at once.
+func (r *Router) Drain(ctx context.Context) error {
+	r.Close()
+	<-r.halted
+	liveness, err := r.js.KeyValue(ctx, topology.FanoutLivenessBucket)
+	if err != nil {
+		return fmt.Errorf("router: open %s: %w", topology.FanoutLivenessBucket, err)
+	}
+	key := store.LivenessKey(store.RouterSlot)
+	entry, err := liveness.Get(ctx, key)
+	if errors.Is(err, jetstream.ErrKeyNotFound) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("router: read its liveness: %w", err)
+	}
+	value, err := listenerwire.DecodeFanout[listenerwire.FanoutLiveness](entry.Value())
+	if err != nil || value.Holder != r.cfg.Holder || value.Term != r.owner.Term() {
+		return nil
+	}
+	if err := liveness.Delete(ctx, key, jetstream.LastRevision(entry.Revision())); err != nil && !errors.Is(err, jetstream.ErrKeyExists) {
+		return fmt.Errorf("router: take its liveness out: %w", err)
+	}
+	return nil
+}
+
+// Close stops the router's intervals, its writer's readings, its tail readers and its answers to
+// tail requests. The router then renews nothing, and its liveness key ages out.
+func (r *Router) Close() {
+	r.haltOnce.Do(func() {
+		r.halt()
+		for _, t := range r.tails {
+			t.stop()
+		}
+		if r.tailSub != nil {
+			_ = r.tailSub.Unsubscribe()
+		}
+	})
+}
+
+// stopped is the slot owner's stop, or ctx's error once ctx ended.
+func (r *Router) stopped(ctx context.Context) error {
+	if r.owner != nil {
+		if err := r.owner.Err(); err != nil {
+			return err
+		}
+	}
+	return ctx.Err()
+}
+
+// receive pulls up to batch deliveries of the router's durable, waiting at most wait for the first
+// and taking the rest it has ready at once. Every delivery is kept for the next CommitStep to hold.
+// A delivery of a source the router has taken already is a delivery again, and adds nothing else;
+// a delivery past the next source it has not taken comes after sources a former router's
+// deliveries hold, which it reads from the stream directly (store.Owner.ReadSkipped) and takes
+// before it. A pull that ends with no delivery is no error.
+func (r *Router) receive(ctx context.Context, batch int, wait time.Duration) error {
+	first, err := r.durable.Next(jetstream.FetchMaxWait(wait))
+	switch {
+	case errors.Is(err, nats.ErrTimeout) || errors.Is(err, jetstream.ErrNoMessages):
+		return nil
+	case err != nil:
+		if stop := r.stopped(ctx); stop != nil {
+			return stop
+		}
+		r.log.Warn("a pull of the router's durable failed; it pulls again", "error", err)
+		return r.clock.Sleep(ctx, r.cfg.retryEvery())
+	}
+	taking, err := r.take(ctx, first, true)
+	if err != nil || batch <= 1 {
+		return err
+	}
+	rest, err := r.durable.FetchNoWait(batch - 1)
+	if err != nil {
+		if stop := r.stopped(ctx); stop != nil {
+			return stop
+		}
+		r.log.Warn("a pull of the router's durable failed; it pulls again", "error", err)
+		return nil
+	}
+	for msg := range rest.Messages() {
+		if taking, err = r.take(ctx, msg, taking); err != nil {
+			return err
+		}
+	}
+	if err := rest.Error(); err != nil && !errors.Is(err, jetstream.ErrNoMessages) {
+		if stop := r.stopped(ctx); stop != nil {
+			return stop
+		}
+		r.log.Warn("a pull of the router's durable ended in an error; it pulls again", "error", err)
+	}
+	return nil
+}
+
+// take keeps msg, a delivery of the router's durable, for the next CommitStep to hold, and, while
+// taking, takes its source and any a former router's deliveries hold before it. It answers whether
+// it still takes sources: a read of skipped sources that fails takes none of this pull's later
+// ones, which a later delivery's read takes again.
+func (r *Router) take(ctx context.Context, msg jetstream.Msg, taking bool) (bool, error) {
+	meta, err := msg.Metadata()
+	if err != nil {
+		r.log.Warn("a delivery of the router's durable carried no metadata", "subject", msg.Subject(), "error", err)
+		return taking, nil
+	}
+	seq := meta.Sequence.Stream
+	r.deliveries = append(r.deliveries, delivery{seq: seq, ack: msg.Ack})
+	if !taking || seq <= r.seen {
+		return taking, nil
+	}
+	if seq > r.seen+1 {
+		skipped, err := r.owner.ReadSkipped(ctx, ">", r.seen, seq)
+		if err != nil {
+			if stop := r.stopped(ctx); stop != nil {
+				return false, stop
+			}
+			r.log.Warn("the router could not read the sources a delivery skipped; it reads them at a later delivery", "after", r.seen, "before", seq, "error", err)
+			return false, nil
+		}
+		for _, raw := range skipped {
+			r.incoming = append(r.incoming, r.sourceOf(raw.Sequence, raw.Subject, raw.Time, raw.Header, raw.Data))
+		}
+	}
+	r.incoming = append(r.incoming, r.sourceOf(seq, msg.Subject(), meta.Timestamp, msg.Headers(), msg.Data()))
+	r.seen = seq
+	return true, nil
+}
+
+// sourceOf is a stored message of ENVOY_NOTIFICATIONS as the router takes it.
+func (r *Router) sourceOf(seq uint64, subject string, storedAt time.Time, header nats.Header, data []byte) protocol.Source {
+	return protocol.Source{StreamID: r.identity, Seq: seq, Subject: subject, StoredAt: storedAt, Header: header, Data: data}
+}
+
+// route routes src to the owner of each partition it concerns (concerns), in parallel, and
+// returns once each has confirmed its copy step.
+func (r *Router) route(ctx context.Context, src protocol.Source) error {
+	partitions := r.concerns(src)
+	r.stored.Add(1)
+	err := r.each(ctx, partitions, func(ctx context.Context, p uint32) error {
+		return r.copyTo(ctx, p, src.Seq, r.last[p])
+	})
+	if err != nil {
+		return err
+	}
+	for _, p := range partitions {
+		r.last[p] = src.Seq
+	}
+	if len(partitions) > 0 {
+		r.window = append(r.window, routedSource{seq: src.Seq, partitions: partitions})
+	}
+	r.copied = src.Seq
+	return nil
+}
+
+// concerns are the partitions src concerns, in ascending order: a context record's session's,
+// which the index of follows takes first; every partition for an authority change or pass record;
+// the session's for direct mail, an agent input or a sender notice; each partition with a
+// registered context whose topics hold a topic's or a repository event's subject; and none for any
+// other source. Whether a context's scope permits a copy, or a cut or the authority withholds it,
+// the owner's core decides.
+func (r *Router) concerns(src protocol.Source) []uint32 {
+	cls := protocol.Classify(src.Subject)
+	switch cls.Class {
+	case protocol.ClassContextRecord:
+		r.follow(src, cls)
+		return []uint32{native.FanoutPartition(cls.Session, r.cfg.Partitions)}
+	case protocol.ClassAuthorityChange, protocol.ClassAuthorityPass:
+		all := make([]uint32, r.cfg.Partitions)
+		for p := range all {
+			all[p] = uint32(p)
+		}
+		return all
+	case protocol.ClassDirect, protocol.ClassProjectlessDirect, protocol.ClassAgentInput, protocol.ClassSenderNotice:
+		return []uint32{native.FanoutPartition(cls.Session, r.cfg.Partitions)}
+	case protocol.ClassTopic, protocol.ClassGitHub:
+		var out []uint32
+		for key, topics := range r.follows {
+			if slices.ContainsFunc(topics, func(topic string) bool { return bus.SubjectContains(topic, src.Subject) }) {
+				out = append(out, native.FanoutPartition(key.Session, r.cfg.Partitions))
+			}
+		}
+		slices.Sort(out)
+		return slices.Compact(out)
+	}
+	return nil
+}
+
+// follow applies src, a context record, to the index of follows, read through the arm's adapter: a
+// registration, follow or unfollow sets its context's topics, and a retirement takes the context
+// out. An owner retirement leaves the context in, since only the owner's core knows whether it
+// takes effect, and a record the adapter cannot read changes nothing, as the core applies nothing
+// of it.
+func (r *Router) follow(src protocol.Source, cls protocol.Classification) {
+	rec, err := r.cfg.Contexts.Record(src)
+	if err != nil {
+		return
+	}
+	key := protocol.ContextKey{Session: cls.Session, Context: cls.Context}
+	switch rec.Kind {
+	case protocol.RecordRegistration, protocol.RecordFollow, protocol.RecordUnfollow:
+		r.follows[key] = slices.Clone(rec.Topics)
+	case protocol.RecordRetirement:
+		delete(r.follows, key)
+	}
+}
+
+// each runs f for each partition, each in a goroutine of its own, and waits for all; the first
+// error ends the context the others run under, and each error is answered.
+func (r *Router) each(ctx context.Context, partitions []uint32, f func(context.Context, uint32) error) error {
+	if len(partitions) == 0 {
+		return nil
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	errs := make([]error, len(partitions))
+	var wg sync.WaitGroup
+	for i, p := range partitions {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if errs[i] = f(ctx, p); errs[i] != nil {
+				cancel()
+			}
+		}()
+	}
+	wg.Wait()
+	return errors.Join(errs...)
+}
+
+// errRefused wraps an owner's refusal of a route: the router's term is below the one the owner last
+// read, so a higher term holds the router.
+var errRefused = errors.New("router: an owner refused a route")
+
+// copyTo routes source seq to partition's owner, naming after, the last source routed to it
+// before, and sends the route again until the owner confirms its copy step. An owner behind after
+// is routed again each source since the router's last checkpoint that concerns its partition, in
+// order (reroute), before seq.
+func (r *Router) copyTo(ctx context.Context, partition uint32, seq, after uint64) error {
+	for {
+		answer, err := r.ask(ctx, partition, Route{Step: StepCopy, Term: r.owner.Term(), StreamID: r.identity, Seq: seq, After: after})
+		if err != nil {
+			if stop := r.stopped(ctx); stop != nil {
+				return stop
+			}
+			continue
+		}
+		switch answer.Status {
+		case StatusCopied:
+			return nil
+		case StatusBehind:
+			if err := r.reroute(ctx, partition, answer.Seq, seq); err != nil {
+				return err
+			}
+		case StatusRefused:
+			return fmt.Errorf("%w: partition %d's owner at term %d refused source %d at router term %d: %s", errRefused, partition, answer.Term, seq, r.owner.Term(), answer.Reason)
+		default:
+			r.log.Warn("an owner answered a copy step with no status the router knows", "partition", partition, "seq", seq, "status", answer.Status)
+			if err := r.clock.Sleep(ctx, r.cfg.retryEvery()); err != nil {
+				return err
+			}
+		}
+	}
+}
+
+// commitTo asks partition's owner for a checkpoint through through, naming the last source routed
+// to it, until it answers with the checkpoint it committed; an owner behind that source is routed
+// again each source since the router's last checkpoint that concerns its partition first.
+func (r *Router) commitTo(ctx context.Context, partition uint32, through uint64) (uint64, error) {
+	for {
+		answer, err := r.ask(ctx, partition, Route{Step: StepCommit, Term: r.owner.Term(), StreamID: r.identity, Seq: through, After: r.last[partition]})
+		if err != nil {
+			if stop := r.stopped(ctx); stop != nil {
+				return 0, stop
+			}
+			continue
+		}
+		switch answer.Status {
+		case StatusCommitted:
+			return answer.Seq, nil
+		case StatusBehind:
+			if err := r.reroute(ctx, partition, answer.Seq, through+1); err != nil {
+				return 0, err
+			}
+		case StatusRefused:
+			return 0, fmt.Errorf("%w: partition %d's owner at term %d refused a checkpoint through %d at router term %d: %s", errRefused, partition, answer.Term, through, r.owner.Term(), answer.Reason)
+		default:
+			r.log.Warn("an owner answered a commit step with no status the router knows", "partition", partition, "status", answer.Status)
+			if err := r.clock.Sleep(ctx, r.cfg.retryEvery()); err != nil {
+				return 0, err
+			}
+		}
+	}
+}
+
+// commitOnce asks partition's owner once for a checkpoint through through, where no source since
+// the router's last checkpoint concerns the partition, and waits for no answer it does not get.
+func (r *Router) commitOnce(ctx context.Context, partition uint32, through uint64) {
+	if _, err := r.ask(ctx, partition, Route{Step: StepCommit, Term: r.owner.Term(), StreamID: r.identity, Seq: through, After: r.last[partition]}); err != nil && ctx.Err() == nil {
+		r.log.Debug("an owner no routed source concerned did not answer a commit step", "partition", partition, "error", err)
+	}
+}
+
+// reroute routes partition's owner, which answered that it has nothing after from, each source of
+// the window above from and below before that concerns the partition, in order, each naming the
+// one before it.
+func (r *Router) reroute(ctx context.Context, partition uint32, from, before uint64) error {
+	prev := from
+	for _, w := range r.window {
+		if w.seq <= from || w.seq >= before || !slices.Contains(w.partitions, partition) {
+			continue
+		}
+		if err := r.copyTo(ctx, partition, w.seq, prev); err != nil {
+			return err
+		}
+		prev = w.seq
+	}
+	if prev == from {
+		// Nothing of the window was routed again: wait a turn before the route that found the owner
+		// behind is sent again.
+		return r.clock.Sleep(ctx, r.cfg.retryEvery())
+	}
+	return nil
+}
+
+// ask sends route to partition's owner and answers its confirmation, waiting at most the route
+// bound. With no owner subscribed, it waits a retry interval before it answers the error.
+func (r *Router) ask(ctx context.Context, partition uint32, route Route) (Confirmation, error) {
+	body, err := json.Marshal(route)
+	if err != nil {
+		return Confirmation{}, err
+	}
+	wait, cancel := r.clock.WithTimeout(ctx, r.cfg.routeWait())
+	defer cancel()
+	r.routes.Add(1)
+	msg, err := r.conn.RequestWithContext(wait, RouteSubject(partition), body)
+	if err != nil {
+		if errors.Is(err, nats.ErrNoResponders) {
+			_ = r.clock.Sleep(ctx, r.cfg.retryEvery())
+		}
+		return Confirmation{}, err
+	}
+	var answer Confirmation
+	if err := json.Unmarshal(msg.Data, &answer); err != nil {
+		return Confirmation{}, fmt.Errorf("router: partition %d's owner answered %q: %w", partition, msg.Data, err)
+	}
+	return answer, nil
+}

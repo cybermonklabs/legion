@@ -39,7 +39,13 @@ type fenceVersion struct {
 // (bus.PublishIfLastSubjectSequence): a fence version must never be dropped as a duplicate of a
 // message another writer stored under an id it could predict, nor expire out of ENVOY_MAILBOXES,
 // which keeps every message without a TTL for ever.
+//
+// A Fence with no subject is one its holder does not hold, the router slot's mailbox fence:
+// install stores nothing for it and answers 0.
 func install(ctx context.Context, js jetstream.JetStream, f Fence, version listenerwire.FanoutFence, admission *softlimit.Writer, log *slog.Logger) (uint64, error) {
+	if f.Subject == "" {
+		return 0, nil
+	}
 	var moved error
 	for range maxAttempts {
 		current, err := currentVersion(ctx, js, f)

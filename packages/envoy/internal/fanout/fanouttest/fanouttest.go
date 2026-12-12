@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/fanout/router"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
@@ -151,13 +152,15 @@ type RigConfig struct {
 	DaemonTokens, SessionIDs []string
 }
 
-// fanoutInboxPrefix is the inbox prefix of fan-out's storage connections: every answer to one,
-// JetStream's and a route request's, comes under it, the one reply family its grant lets it take.
-const fanoutInboxPrefix = "_INBOX_envoy_fanout"
+// fanoutInboxPrefix is the inbox prefix of fan-out's storage connections (router.InboxPrefix):
+// every answer to one, JetStream's and a route request's, comes under it, the one reply family its
+// grant lets it take.
+const fanoutInboxPrefix = router.InboxPrefix
 
-// fanoutRoutes are the router arm's route requests, which a router publishes and a partition
-// owner subscribes to, both as the storage user.
-const fanoutRoutes = "envoy.fanout.v1.route.>"
+// fanoutRoutes are the router arm's route requests (router.RouteFamily), which a router publishes
+// and a partition owner subscribes to, and a new owner's tail request, which an owner publishes
+// and the router subscribes to, all as the storage user.
+const fanoutRoutes = router.RouteFamily
 
 // jetStreamAPI is the prefix of every subject of JetStream's API.
 const jetStreamAPI = "$JS.API."

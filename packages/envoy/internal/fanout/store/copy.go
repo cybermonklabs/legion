@@ -119,6 +119,9 @@ type CopyWriter struct {
 // an identity it cannot read (ErrNoMailboxIdentity) refuse it, so an owner with no identity writes
 // nothing. The chains it reads are those its owner's activation recovers from (Recover).
 func (o *Owner) CopyWriter(ctx context.Context, cfg WriterConfig) (*CopyWriter, error) {
+	if o.cfg.Partition == RouterSlot {
+		return nil, errors.New("store: the router writes no copy")
+	}
 	if _, err := native.FanoutCopyHeaderMaxBytes(cfg.ContextCap); err != nil {
 		return nil, fmt.Errorf("store: a copy writer's context cap: %w", err)
 	}

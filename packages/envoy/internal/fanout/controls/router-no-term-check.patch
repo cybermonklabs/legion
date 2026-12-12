@@ -1,0 +1,17 @@
+Control router-no-term-check of fanout-v-bench-run: an owner takes a route whatever its router
+term, so a route of a router a higher term superseded is copied.
+It must fail TestAnOwnerRefusesARouteBelowTheRouterTermItLastRead:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestAnOwnerRefusesARouteBelowTheRouterTermItLastRead$' ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/router/owner.go
++++ b/packages/envoy/internal/fanout/router/owner.go
+@@ -209,8 +209,7 @@ func (o *Owner) admit(ctx context.Context, term uint64) (string, bool) {
+ 		o.routerTerm = max(o.routerTerm, read)
+ 	}
+ 	switch {
+-	case term < o.routerTerm:
+-		return fmt.Sprintf("the route's router term %d is below the router term %d the owner last read", term, o.routerTerm), false
++	// Control router-no-term-check: a route below the router term the owner last read is taken.
+ 	case term > o.routerTerm:
+ 		return "", false
+ 	}

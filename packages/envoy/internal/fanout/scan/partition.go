@@ -144,6 +144,12 @@ func (o *owed) wait(sessions map[string]bool) {
 // and starts both tail readers; and commits its first checkpoint, through the rebuild's end, so
 // its later batches accept it.
 func Activate(ctx context.Context, conn *nats.Conn, cfg Config, partition uint32) (*Partition, error) {
+	return activate(ctx, conn, cfg, partition, false)
+}
+
+// activate is Activate, or, where routed, ActivateRouted: an owner that opens no durable and whose
+// presence and positions readers are fed.
+func activate(ctx context.Context, conn *nats.Conn, cfg Config, partition uint32, routed bool) (*Partition, error) {
 	if err := cfg.check(); err != nil {
 		return nil, err
 	}
@@ -250,14 +256,23 @@ func Activate(ctx context.Context, conn *nats.Conn, cfg Config, partition uint32
 	if n := len(rec.Restores); n > 0 {
 		p.restore = rec.Restores[n-1]
 	}
-	if p.durable, err = js.Consumer(ctx, bus.Stream, Durable(partition)); err != nil {
-		return nil, fmt.Errorf("scan: open partition %d's durable %s: %w", partition, Durable(partition), err)
-	}
-	if p.presence, err = owner.ReadPresence(ctx, cfg.Partitions); err != nil {
-		return nil, err
-	}
-	if p.positions, err = owner.ReadPositions(ctx, cfg.Partitions); err != nil {
-		return nil, err
+	if routed {
+		if p.presence, err = owner.FeedPresence(cfg.Partitions); err != nil {
+			return nil, err
+		}
+		if p.positions, err = owner.FeedPositions(cfg.Partitions); err != nil {
+			return nil, err
+		}
+	} else {
+		if p.durable, err = js.Consumer(ctx, bus.Stream, Durable(partition)); err != nil {
+			return nil, fmt.Errorf("scan: open partition %d's durable %s: %w", partition, Durable(partition), err)
+		}
+		if p.presence, err = owner.ReadPresence(ctx, cfg.Partitions); err != nil {
+			return nil, err
+		}
+		if p.positions, err = owner.ReadPositions(ctx, cfg.Partitions); err != nil {
+			return nil, err
+		}
 	}
 	if err := p.CommitStep(ctx); err != nil {
 		return nil, err

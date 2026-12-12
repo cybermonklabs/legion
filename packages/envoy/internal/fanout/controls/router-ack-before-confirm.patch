@@ -1,0 +1,23 @@
+Control router-ack-before-confirm of fanout-v-bench-run: the router commits its checkpoint, and
+acknowledges, through the last source it routed once each owner has answered its commit step,
+whatever checkpoint the owner committed, so it acknowledges a source whose copy an owner holds
+unstored at a soft limit before that owner confirms a durable copy and a checkpoint that passes it.
+It must fail TestTheRouterAcknowledgesNoSourceBeforeEveryConcernedOwnerConfirms:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestTheRouterAcknowledgesNoSourceBeforeEveryConcernedOwnerConfirms$' ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/router/route.go
++++ b/packages/envoy/internal/fanout/router/route.go
+@@ -343,11 +343,8 @@ func (r *Router) CommitStep(ctx context.Context) error {
+ 		if err != nil {
+ 			return err
+ 		}
+-		for p, seq := range need {
+-			if checkpoints[p] < seq {
+-				through = min(through, r.firstAbove(p, checkpoints[p])-1)
+-			}
+-		}
++		// Control router-ack-before-confirm: the router's checkpoint goes to the last source routed,
++		// whatever checkpoint each owner committed.
+ 		through = max(through, r.committed)
+ 		if !r.once || through != r.committed {
+ 			if err := r.commit(ctx, through); err != nil {

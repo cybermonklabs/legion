@@ -1,9 +1,10 @@
 // Command fanoutproto is the fan-out benchmark's program: one replica of the fan-out arm its
-// layout names, with its partition count, which contends for partitions, runs each it acquires,
-// and drains on SIGINT or SIGTERM. The scan arm (internal/fanout/scan) is the one layout it runs;
-// the read-once router arm is refused until it is built. It reads its settings from one table
-// (settings) and nothing else of its environment, and serves no port: the benchmark reads its
-// costs from the NATS servers, and it logs its counts.
+// layout names, with its partition count, which contends for what its arm runs, runs each it
+// acquires, and drains on SIGINT or SIGTERM: the scan arm (internal/fanout/scan), which contends
+// for partitions, or the read-once router arm (internal/fanout/router), which contends for the
+// router and for partitions. It reads its settings from one table (settings) and nothing else of
+// its environment, and serves no port: the benchmark reads its costs from the NATS servers, and it
+// logs its counts.
 package main
 
 import (
@@ -26,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
+	"github.com/sjawhar/envoy/internal/fanout/router"
 	"github.com/sjawhar/envoy/internal/fanout/scan"
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/serviceboot"
@@ -35,9 +37,12 @@ import (
 
 const name = "envoy-fanoutproto"
 
-// inboxPrefix is the inbox prefix of fan-out's storage connection: its grant lets it take the
-// answers to its requests under this prefix alone.
-const inboxPrefix = "_INBOX_envoy_fanout"
+// layoutArm is the layout the program runs: the scan arm or the read-once router arm, each a
+// replica's contention for what its arm runs (scan.Arm, router.Arm).
+type layoutArm interface {
+	Run(ctx context.Context) error
+	Drain(ctx context.Context) error
+}
 
 // countsEvery is how often the program logs its arm's counts.
 const countsEvery = 30 * time.Second
@@ -92,7 +97,7 @@ func run(parent context.Context, args, environ []string, stdout, stderr io.Write
 		logger.Error("fan-out prototype connection failed", "error", err)
 		return 1
 	}
-	arm, err := scan.New(conn, armConfig(v, js, logger))
+	arm, err := newArm(conn, v, js, logger)
 	if err != nil {
 		logger.Error("fan-out prototype settings refused", "error", err)
 		return 2
@@ -121,8 +126,8 @@ wait:
 			logCounts(logger, arm)
 		}
 	}
-	// The drain: the arm's partition loops end, then each owner commits through its last settled
-	// source and takes its liveness out, so another replica acquires its partitions at once.
+	// The drain: the arm's loops end, then each owner commits through its last settled source and
+	// takes its liveness out, and so does the router, so another replica acquires them at once.
 	if err := serviceboot.Run(ctx, v.drainLimit, func(ctx context.Context) error {
 		select {
 		case <-done:
@@ -142,12 +147,38 @@ wait:
 	return 0
 }
 
-// logCounts logs what arm's owners counted, and the partitions it runs.
-func logCounts(logger *slog.Logger, arm *scan.Arm) {
-	c := arm.Counts()
-	logger.Info("fan-out prototype counts", "partitions", arm.Owned(), "stored", c.Stored, "receipts", c.Receipts,
-		"refused_receipts", c.RefusedReceipts, "delivered_again", c.DeliveredAgain,
-		"foreign_duplicates", c.ForeignDuplicates, "msg_id_refused", c.MsgIDRefused)
+// newArm is the arm of v's layout on conn, configured by armConfig.
+func newArm(conn *nats.Conn, v values, js jetstream.JetStream, logger *slog.Logger) (layoutArm, error) {
+	cfg := armConfig(v, js, logger)
+	if v.layout == layoutRouter {
+		a, err := router.New(conn, router.Config{Config: cfg})
+		if err != nil {
+			return nil, err
+		}
+		return a, nil
+	}
+	a, err := scan.New(conn, cfg)
+	if err != nil {
+		return nil, err
+	}
+	return a, nil
+}
+
+// logCounts logs what a's owners, and a router arm's routers, counted, and what it runs.
+func logCounts(logger *slog.Logger, a layoutArm) {
+	switch a := a.(type) {
+	case *scan.Arm:
+		c := a.Counts()
+		logger.Info("fan-out prototype counts", "partitions", a.Owned(), "stored", c.Stored, "receipts", c.Receipts,
+			"refused_receipts", c.RefusedReceipts, "delivered_again", c.DeliveredAgain,
+			"foreign_duplicates", c.ForeignDuplicates, "msg_id_refused", c.MsgIDRefused)
+	case *router.Arm:
+		c := a.Counts()
+		logger.Info("fan-out prototype counts", "partitions", a.Owned(), "routing", a.Routing(), "stored", c.Stored,
+			"routes", c.Routes, "router_terms", c.RouterTerms, "receipts", c.Receipts,
+			"refused_receipts", c.RefusedReceipts, "delivered_again", c.DeliveredAgain,
+			"foreign_duplicates", c.ForeignDuplicates, "msg_id_refused", c.MsgIDRefused)
+	}
 }
 
 // dial is a connection to v's NATS servers as the identity whose user nkey seed v's credentials
@@ -167,15 +198,16 @@ func dial(v values, logger *slog.Logger) (*nats.Conn, error) {
 		}
 		return "", false
 	}
-	return bus.Dial(name, v.natsURLs, lookup, bus.WithInboxPrefix(inboxPrefix),
+	return bus.Dial(name, v.natsURLs, lookup, bus.WithInboxPrefix(router.InboxPrefix),
 		bus.WithRemoteNATSAuthorization(true), bus.WithConnectInBackground(), bus.WithSilentCutDetection(), bus.WithLogger(logger))
 }
 
-// armConfig is the scan arm's configuration of v: its partition count and holder, the soft limits,
-// τ and B_w of both streams, the context cap, the agent-input cut, partition 0's authority writer
-// reading v's projects from Cipher as the projected token the token file holds, the contracts'
-// scope predicate with the private projects bucket's visibility, and the program's adapter of
-// context records; every interval the store's and the arm's own constant.
+// armConfig is the owners' configuration of v, which the router arm's router runs with too: its
+// partition count and holder, the soft limits, τ and B_w of both streams, the context cap, the
+// agent-input cut, partition 0's authority writer reading v's projects from Cipher as the
+// projected token the token file holds, the contracts' scope predicate with the private projects
+// bucket's visibility, and the program's adapter of context records; every interval the store's
+// and the arm's own constant.
 func armConfig(v values, js jetstream.JetStream, logger *slog.Logger) scan.Config {
 	admission := func(softLimit uint64) softlimit.Settings {
 		return softlimit.Settings{SoftLimit: softLimit, ReadingAge: v.readingAge, WriterBytes: v.writerBytes}

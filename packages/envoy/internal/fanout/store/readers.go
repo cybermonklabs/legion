@@ -20,7 +20,9 @@ import (
 // value of each key (jetstream.DeliverLastPerSubjectPolicy) and then each later write, and drops
 // the keys of other partitions' sessions (native.FanoutPartition). A bucket's tail is what it held
 // once the consumer existed: the values a reader reads at or below the stream's last sequence then,
-// read from the stream's leader with its information.
+// read from the stream's leader with its information. In the read-once arm the router alone reads
+// each bucket so (ReadTail), and hands each owner the values of its partition's keys, which the
+// owner's fed readers take (FeedPresence, FeedPositions).
 
 // tailConsumer is an owner's ordered consumer of one bucket's stream, which ends when the owner
 // stops or its reader stops it.
@@ -41,6 +43,29 @@ type tailMessage struct {
 	storedAt    time.Time
 	inTail      bool
 	reachesTail bool
+}
+
+// TailValue is one value of a bucket's stream a tail reader read (ReadTail): its key, its body,
+// whether it deletes or purges its key, its stream sequence and stored time, whether it is a value
+// of the bucket's tail (InTail), and whether the reader has read the bucket to its tail with it
+// (ReachesTail). The read-once arm's router hands each to the owner of its key's partition, whose
+// fed readers take it (FeedPresence, FeedPositions); a value with no key only marks the tail read.
+type TailValue struct {
+	Key         string
+	Data        []byte
+	Removes     bool
+	Seq         uint64
+	StoredAt    time.Time
+	InTail      bool
+	ReachesTail bool
+}
+
+func (m tailMessage) value() TailValue {
+	return TailValue{Key: m.key, Data: m.data, Removes: m.removes, Seq: m.seq, StoredAt: m.storedAt, InTail: m.inTail, ReachesTail: m.reachesTail}
+}
+
+func (v TailValue) message() tailMessage {
+	return tailMessage{key: v.Key, data: v.Data, removes: v.Removes, seq: v.Seq, storedAt: v.StoredAt, inTail: v.InTail, reachesTail: v.ReachesTail}
 }
 
 // consumeTail starts the owner's ordered consumer of bucket's stream from the newest value of each
@@ -98,8 +123,27 @@ func (o *Owner) consumeTail(ctx context.Context, bucket string, take func(tailMe
 	return c, empty, nil
 }
 
-// end stops the consumer.
-func (c *tailConsumer) end() { c.once.Do(func() { close(c.stop) }) }
+// end stops the consumer; a fed reader has none, and end does nothing.
+func (c *tailConsumer) end() {
+	if c == nil {
+		return
+	}
+	c.once.Do(func() { close(c.stop) })
+}
+
+// ReadTail reads bucket's stream as each tail reader reads it, through one ordered consumer from
+// the newest value of each key and then each later write, every key's values whatever its
+// partition, and hands each to take, one at a time and in stream order: the read-once arm's router
+// reads envoy_presence and envoy_session_positions once so, for every partition. It reports whether
+// the bucket held nothing when the consumer was made, its tail read already. stop ends the read,
+// and the owner's stop ends it too.
+func (o *Owner) ReadTail(ctx context.Context, bucket string, take func(TailValue)) (stop func(), empty bool, err error) {
+	consumer, empty, err := o.consumeTail(ctx, bucket, func(m tailMessage) { take(m.value()) })
+	if err != nil {
+		return nil, false, err
+	}
+	return consumer.end, empty, nil
+}
 
 // Presence is one presence record a presence reader read: its session and the time the bucket
 // stored it, which the protocol core weighs absence by.
@@ -142,6 +186,31 @@ func (o *Owner) ReadPresence(ctx context.Context, partitions uint32) (*PresenceR
 		r.tailedOnce.Do(func() { close(r.tailed) })
 	}
 	return r, nil
+}
+
+// FeedPresence is a presence reader of the owner's partition of partitions that reads no bucket
+// itself: in the read-once arm, the router reads envoy_presence once for every partition and hands
+// the owner each value of a key of its partition's sessions, which Take takes as ReadPresence's
+// reader takes what its consumer delivers, and a value that reaches the tail.
+func (o *Owner) FeedPresence(partitions uint32) (*PresenceReader, error) {
+	if partitions == 0 || o.cfg.Partition >= partitions {
+		return nil, fmt.Errorf("store: partition %d is no partition of %d", o.cfg.Partition, partitions)
+	}
+	return &PresenceReader{owner: o, partitions: partitions, tailed: make(chan struct{})}, nil
+}
+
+// Take takes v, a value of envoy_presence, as the reader takes each value its consumer delivers.
+func (r *PresenceReader) Take(v TailValue) { r.take(v.message()) }
+
+// Tailed reports whether the reader has read envoy_presence to its tail, after which
+// CheckAbsence weighs absence at once.
+func (r *PresenceReader) Tailed() bool {
+	select {
+	case <-r.tailed:
+		return true
+	default:
+		return false
+	}
 }
 
 // take keeps m where it is a presence of a session of the reader's partition, and marks the tail
@@ -248,6 +317,21 @@ func (o *Owner) ReadPositions(ctx context.Context, partitions uint32) (*Position
 	r.consumer = consumer
 	return r, nil
 }
+
+// FeedPositions is a position reader of the owner's partition of partitions that reads no bucket
+// itself: in the read-once arm, the router reads envoy_session_positions once for every partition
+// and hands the owner each value of a key of its partition's sessions, which Take weighs as
+// ReadPositions' reader weighs what its consumer delivers.
+func (o *Owner) FeedPositions(partitions uint32) (*PositionReader, error) {
+	if partitions == 0 || o.cfg.Partition >= partitions {
+		return nil, fmt.Errorf("store: partition %d is no partition of %d", o.cfg.Partition, partitions)
+	}
+	return &PositionReader{owner: o, partitions: partitions, position: map[string]native.NativePosition{}}, nil
+}
+
+// Take weighs v, a value of envoy_session_positions, as the reader weighs each value its consumer
+// delivers.
+func (r *PositionReader) Take(v TailValue) { r.take(v.message()) }
 
 // errLegacyPosition is a position key of the legacy path, which no receipt series reads.
 var errLegacyPosition = errors.New("a legacy position")

@@ -16,9 +16,8 @@ body: |-
   positions tail readers and the backfill executor. A replica's `scan.Arm` contends for the
   partitions no live owner holds, up to its share, and drains each on stop. Context records reach
   the core only through the arm's `scan.ContextRecords` adapter. `cmd/fanoutproto` is the
-  benchmark's program: one replica of the arm `ENVOY_FANOUT_LAYOUT` names (`scan`; `router` is
-  refused until it is built), its settings read from one table, stopping on SIGINT or SIGTERM
-  through the shared drain.
+  benchmark's program: one replica of the arm `ENVOY_FANOUT_LAYOUT` names, its settings read from
+  one table, stopping on SIGINT or SIGTERM through the shared drain.
 time: 2026-12-12T14:30:00Z
 custom:
     Issue: INFRA-8633
