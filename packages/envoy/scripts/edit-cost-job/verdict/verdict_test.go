@@ -89,6 +89,29 @@ func TestTheVerdictJudgesEachSubtest(t *testing.T) {
 			}
 		})
 	}
+	t.Run("a row name holding ': ' is matched whole", func(t *testing.T) {
+		t.Parallel()
+		const row = "folded labels: one definition deleted"
+		colon := expectation{Row: parent, Subtests: []string{row}}
+		events := func(marked string) []event {
+			name := parent + "/" + strings.ReplaceAll(row, " ", "_")
+			return []event{
+				{Action: "run", Test: parent},
+				{Action: "run", Test: name},
+				{Action: "output", Test: name, Output: "    edit_cost_test.go:1: EDITCOST-EXPECTED c-same-answers " + parent + "/" + marked + ": Layout.Splice spliced \"a: b\"\n"},
+				{Action: "fail", Test: name},
+				{Action: "fail", Test: parent},
+			}
+		}
+		if got := judge(outcomeEvents(t, events(row)), parent, colon); got != "" {
+			t.Fatalf("judge = %q for the marker of the row %q", got, row)
+		}
+		for _, other := range []string{"folded labels", "folded labels: the two definitions reversed", "one definition deleted"} {
+			if got := judge(outcomeEvents(t, events(other)), parent, colon); got == "" {
+				t.Errorf("accepted the marker of the row %q for the row %q", other, row)
+			}
+		}
+	})
 	t.Run("the acceptance head and all its children pass", func(t *testing.T) {
 		t.Parallel()
 		events := baseEvents()

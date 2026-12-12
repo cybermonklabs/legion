@@ -133,10 +133,19 @@ var plannedTests = []plannedTest{
 	{"TestTheBlocksMentionsEqualTheWholeScan", pmdocPkg, parity, "", nil},
 	{"TestTheBlocksSinceEqualsDocumentSince", pmdocPkg, parity, "", nil},
 	{"TestThePrimitivesAllocateInProportion", pmdocPkg, newBehaviour, "TestThePrimitivesAllocateInProportion/the-streamed-token-on-a-1-MiB-document", nil},
+	// Each subtest named here is one of R1's decline cases - a first front-matter node the parser
+	// does not read whole as closed front matter, or two labels the parser reads as one - which
+	// the base's room splice takes and the head's declines.
 	{"TestTheRoomSpliceBesideVerbatimTextEqualsTheWholeRender", pmdocPkg, newBehaviour, "TestTheRoomSpliceBesideVerbatimTextEqualsTheWholeRender", []string{
 		"a first front-matter node with no closing fence that a later rule closes",
 		"a first front-matter node with no opener",
 		"a first front-matter node with text after its closing fence",
+		"no splice: a paragraph and a rule inserted beside an unclosed first front matter",
+		"no splice: an unclosed front matter inserted first",
+		"no splice: the closer of the first front matter deleted in place",
+		"no splice: the first front matter closed in its own block",
+		"folded labels: the two definitions reversed",
+		"folded labels: one definition deleted",
 	}},
 	{"TestTheReadBackRendersNoWholeDocument", pmdocPkg, headOnly, "", nil},
 	{"TestEveryVerbatimWriterIsFlagged", pmdocPkg, headOnly, "", nil},

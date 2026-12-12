@@ -158,13 +158,28 @@ func readReading(path string) (*reading, error) {
 
 // markerMatches holds the emitted row, excluding any failure detail after ": ", to Row.
 // Row may omit the check's prefix, but must name the whole row, not a different row's substring.
+// A row's own name can hold ": ", so each ": " boundary, and the line's end, is tried as the end
+// of the emitted row; what stands before the row is the check's prefix alone, which holds no ": ".
 func markerMatches(line, row string) bool {
 	payload, found := strings.CutPrefix(line, marker+" ")
 	if !found || row == "" {
 		return false
 	}
-	payload, _, _ = strings.Cut(payload, ": ")
-	return payload == row || strings.HasSuffix(payload, " "+row)
+	for end := 0; ; {
+		cut := strings.Index(payload[end:], ": ")
+		emitted := payload
+		if cut >= 0 {
+			emitted = payload[:end+cut]
+		}
+		check, named := strings.CutSuffix(emitted, row)
+		if named && (check == "" || strings.HasSuffix(check, " ") && !strings.Contains(check, ": ")) {
+			return true
+		}
+		if cut < 0 {
+			return false
+		}
+		end += cut + 2
+	}
 }
 
 // judge holds the parent and every observed subtest to their expected outcomes.
