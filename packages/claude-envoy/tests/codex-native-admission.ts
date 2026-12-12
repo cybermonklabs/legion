@@ -19,6 +19,7 @@ import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import type { RenderInboundResult } from "@legion/envoy-client/delivery"
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
+import { completeLines } from "@legion/test-fixtures/transcript-lines"
 import type { Subprocess } from "bun"
 import { z } from "zod"
 import {
@@ -40,6 +41,7 @@ import {
 import { CODEX_ADMISSION_REFUSAL, createCodexUserTurnRouter } from "../src/codex/codex-user-turns"
 import { processStarted } from "../src/session-identity"
 import { readUserTurnState, userTurnState, userTurnStateFile } from "../src/user-turn-state"
+import { rolloutRows } from "./codex-rollout-rows"
 
 const codex = z.string().min(1).parse(process.env["LEGION_TEST_CODEX"])
 const built = z.string().min(1).parse(process.env["LEGION_TEST_CODEX_PLUGIN"])
@@ -156,7 +158,7 @@ async function prepare(
   renameSync(hook, `${hook}.real.js`)
   writeFileSync(
     hook,
-    `import {appendFileSync,existsSync,writeFileSync} from 'node:fs';
+    `import {appendFileSync,existsSync,renameSync,writeFileSync} from 'node:fs';
 const input=await Bun.stdin.text();const value=JSON.parse(input);
 const child=Bun.spawn([process.execPath,${JSON.stringify(`${hook}.real.js`)}],{stdin:new TextEncoder().encode(input),stdout:'pipe',stderr:'pipe'});
 const [output,error,code]=await Promise.all([new Response(child.stdout).text(),new Response(child.stderr).text(),child.exited]);
@@ -164,7 +166,7 @@ if(error)process.stderr.write(error);if(code!==0)throw new Error('shipped hook f
 const blocked=output ? JSON.parse(output).continue===false : false;
 const marked=value.prompt.startsWith('[[dispatch-message:');
 appendFileSync(${JSON.stringify(decisions)},JSON.stringify({marked,blocked,session:value.session_id})+'\\n');
-if(marked&&!blocked&&existsSync(${JSON.stringify(gate)})){writeFileSync(${JSON.stringify(held)},JSON.stringify({pid:process.pid}));await Bun.sleep(60_000);}
+if(marked&&!blocked&&existsSync(${JSON.stringify(gate)})){writeFileSync(${JSON.stringify(`${held}.tmp`)},JSON.stringify({pid:process.pid}));renameSync(${JSON.stringify(`${held}.tmp`)},${JSON.stringify(held)});await Bun.sleep(60_000);}
 process.stdout.write(output);`,
   )
   if (missing) {
@@ -286,12 +288,9 @@ async function start(rig: Rig, sessionId?: string) {
     for (const file of new Bun.Glob(`**/*${sessionId}.jsonl`).scanSync(
       join(rig.codexHome, "sessions"),
     )) {
-      completedBefore += readFileSync(join(rig.codexHome, "sessions", file), "utf8")
-        .split("\n")
-        .filter((line) => {
-          if (!line) return false
-          return JSON.parse(line).payload?.type === "task_complete"
-        }).length
+      completedBefore += rolloutRows(join(rig.codexHome, "sessions", file)).filter(
+        (row) => row.payload?.type === "task_complete",
+      ).length
     }
   }
   const { child } = spawnHost(rig, [...(sessionId ? ["resume", sessionId] : []), "native-control"])
@@ -307,9 +306,9 @@ async function start(rig: Rig, sessionId?: string) {
     transcriptPath: record.transcript_path ?? "",
   }
   await until(() => {
-    const completed = readFileSync(options.transcriptPath, "utf8")
-      .split("\n")
-      .filter((line) => line && JSON.parse(line).payload?.type === "task_complete").length
+    const completed = rolloutRows(options.transcriptPath).filter(
+      (row) => row.payload?.type === "task_complete",
+    ).length
     return posts > beforeStart && completed > completedBefore ? true : undefined
   }, "native control turn completion")
   return { child, record, options }
@@ -324,26 +323,18 @@ async function queue(rig: Rig, session: string, message: string): Promise<void> 
 }
 function decisions(rig: Rig): { marked: boolean; blocked: boolean }[] {
   return existsSync(rig.decisions)
-    ? readFileSync(rig.decisions, "utf8")
-        .trim()
-        .split("\n")
-        .filter(Boolean)
-        .map((line) => JSON.parse(line))
+    ? completeLines(readFileSync(rig.decisions, "utf8")).map((line) => JSON.parse(line))
     : []
 }
 function userCopies(path: string, messageId: string): number {
-  return readFileSync(path, "utf8")
-    .split("\n")
-    .filter(Boolean)
-    .map((line) => JSON.parse(line))
-    .filter(
-      (row) =>
-        row.type === "response_item" &&
-        row.payload?.role === "user" &&
-        row.payload?.content?.some((part: { text?: string }) =>
-          part.text?.startsWith(dispatchPrompt(messageId, "")),
-        ),
-    ).length
+  return rolloutRows(path).filter(
+    (row) =>
+      row.type === "response_item" &&
+      row.payload?.role === "user" &&
+      row.payload?.content?.some((part: { text?: string }) =>
+        part.text?.startsWith(dispatchPrompt(messageId, "")),
+      ),
+  ).length
 }
 
 /** The router the plugin's MCP server builds, with the server's own admission decision for the
@@ -478,9 +469,7 @@ async function startCapability(rig: Rig, capability: string, profiled = false) {
   const sessionId = z.string().parse(/rollout-.*-([0-9a-f-]{36})\.jsonl$/.exec(transcript)?.[1])
   await until(
     () =>
-      readFileSync(transcript, "utf8")
-        .split("\n")
-        .some((line) => line && JSON.parse(line).payload?.type === "task_complete")
+      rolloutRows(transcript).some((row) => row.payload?.type === "task_complete")
         ? true
         : undefined,
     `the ${capability} control host's first turn`,

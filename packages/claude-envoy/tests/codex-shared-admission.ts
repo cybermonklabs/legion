@@ -56,7 +56,6 @@ import { tmpdir } from "node:os"
 import { basename, dirname, join, resolve } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
-import { completeLines } from "@legion/test-fixtures/transcript-lines"
 import type { Subprocess } from "bun"
 import { z } from "zod"
 import { admissionHookResolved } from "../src/codex/codex-admission"
@@ -69,6 +68,7 @@ import {
 import { dispatchPrompt } from "../src/codex/codex-message-id"
 import { sharedCodexRecordFile } from "../src/codex/codex-session-record"
 import { CODEX_ADMISSION_REFUSAL, codexCommandRefusal } from "../src/codex/codex-user-turns"
+import { rolloutRows } from "./codex-rollout-rows"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const USAGE = "usage: codex-shared-admission.ts trusted|untrusted|control [--force-ready]"
@@ -375,11 +375,6 @@ async function resolvedPluginHooks() {
     admissionHooks: hooks.filter((listed) => listed.event === "userPromptSubmit"),
     admissionResolved: admissionHookResolved(resolved, installed),
   }
-}
-
-/** Rollout rows, each complete line of the thread's transcript. */
-function rolloutRows(path: string): { type?: string; payload?: { type?: string } }[] {
-  return completeLines(readFileSync(path, "utf8")).map((line) => JSON.parse(line))
 }
 
 const ESCAPE = String.fromCharCode(27)
