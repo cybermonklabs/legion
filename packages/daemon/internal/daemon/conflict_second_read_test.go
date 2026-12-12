@@ -81,10 +81,9 @@ func rulesStandIn(t *testing.T, routes map[string]rulesAnswer) (*httptest.Server
 	}
 }
 
-// appliedRead applies GitHub's read of CAPTURE-1's pull request 86 at head code on base, its
-// `mergeable` as given, through applyMergeability with the implement App's client of acme/widgets
-// at api, as every read of the daemon applies it, and answers the one fact the read applied as the
-// workflow's handler receives it, with the log the read wrote.
+// appliedRead applies GitHub's non-merged answer for CAPTURE-1's pull request 86 at head code on
+// base, its `mergeable` as given, through applyMergeabilityAnswer with the implement App's client
+// of acme/widgets at api, and answers the fact the workflow's handler receives and the read's log.
 func appliedRead(t *testing.T, pool *store.Pool, api, base string, mergeable bool, eventID string) (intake.PullRequestMergeability, string) {
 	t.Helper()
 	logs := &syncBuffer{}
@@ -95,7 +94,7 @@ func appliedRead(t *testing.T, pool *store.Pool, api, base string, mergeable boo
 	pull.Base.Ref, pull.Head.Ref, pull.Head.SHA = base, "legion/CAPTURE-1", "code"
 	github := githubrest.Client{Token: "outbox-token", API: githubrest.RepositoryAPI(api, ghrepo.MustParse("acme/widgets"))}
 	pr := record.PullRequest{State: record.PullRequestOpen, Issue: "CAPTURE-1", Repo: "acme/widgets", Number: 86, Base: base, HeadSHA: "code"}
-	if _, err := w.applyMergeability(context.Background(), github, pr, pull, time.Now().UTC(), eventID); err != nil {
+	if _, err := w.applyMergeabilityAnswer(context.Background(), github, pr, pull, time.Now().UTC(), eventID); err != nil {
 		t.Fatalf("apply the read: %v", err)
 	}
 	applied := facts.facts()
@@ -230,6 +229,8 @@ func TestAConflictSecondReadCarriesTheBaseRules(t *testing.T) {
 func secondReadRunner(w *workflowRuntime) *outbox {
 	return &outbox{pool: w.pool, records: record.NewStore(), handlers: w.handlers, dispatchProject: w.dispatchProject, log: w.log,
 		readPullRequest: w.readPullRequest, applyMergeability: w.applyMergeability, mergeStateWait: w.mergeStateWait,
+		followHead:             w.followHead,
+		readMergeabilityAnswer: w.readMergeabilityAnswer, applyMergeabilityAnswer: w.applyMergeabilityAnswer,
 		queueMergeStateFollow: w.queueMergeStateFollow, now: time.Now}
 }
 
@@ -283,6 +284,7 @@ type readRig struct {
 	runner     *outbox
 	logs       *syncBuffer
 	reads      atomic.Int32
+	requests   pathReads
 	refuseREST atomic.Bool
 }
 
@@ -298,7 +300,7 @@ func newReadRig(t *testing.T, seed func(*testing.T, *store.Pool), answer func(re
 	t.Helper()
 	rig := &readRig{pool: isolatedOutboxPool(t), logs: &syncBuffer{}}
 	seed(t, rig.pool)
-	api := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+	api := githubtest.Server(t, githubtest.Spec{Record: func(r *http.Request) { rig.requests.add(r.URL.Path) }, Handle: func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/repos/acme/widgets/pulls/86":
 			read := rig.reads.Add(1)

@@ -28,16 +28,17 @@ const capPromptHead = "26973163c4b8a90d2e5f1736a8b0c4d9e2f51637"
 // took among them (workflow's recordRound, the daemon's capPrompt). The issue stands in reviewing
 // with two counted rounds behind it, its tester's claim released, and the review App's request for
 // changes, applied through the workflow engine as the daemon applies it, is the third: the move
-// writes the cap's prompt to each of the implementer, the tester and the reviewer. The outbox then
-// runs the rows as the daemon does. The reviewer and the implementer hold their topics
-// (holderPublisher), each on a claim that has said it is ready: the reviewer's from before the
-// review, the implementer's once the start the move queued launches and registers, since a row
-// that waits for a role publishes nothing to a claim that cannot take it yet (roleWaitGate).
-// Each is handed the prompt once. The tester's first
-// attempt wakes its released pod and publishes nothing. The woken launch then registers its
-// session, which has not claimed the Envoy role yet, so the attempt after the wake publishes with
-// keep, the one publish a registered launch takes before its ready, and the listener keeps the
-// prompt for the role's next holder, which is the woken session. No row of the prompt is left.
+// writes the cap's prompt to each of the planner, the implementer, the tester and the reviewer of
+// the default steps. The outbox then runs the rows as the daemon does. The planner, the
+// implementer and the reviewer hold their topics (holderPublisher), each on a claim that has said
+// it is ready: the planner's and the reviewer's from before the review, the implementer's once the
+// start the move queued launches and registers, since a row that waits for a role publishes
+// nothing to a claim that cannot take it yet (roleWaitGate). Each is handed the prompt once. The
+// tester's first attempt wakes its released pod and publishes nothing. The woken launch then
+// registers its session, which has not claimed the Envoy role yet, so the attempt after the wake
+// publishes with keep, the one publish a registered launch takes before its ready, and the
+// listener keeps the prompt for the role's next holder, which is the woken session. No row of the
+// prompt is left.
 //
 // The control is the prompt sent as a role_message row, which the daemon drops for a role whose
 // pod is released, with no wake (roleMessage): the tester's claim stays released and nothing keeps
@@ -71,6 +72,7 @@ func TestTheCapPromptReachesAReleasedRole(t *testing.T) {
 	}
 	seedReviewerSession(t, pool, "LEGION", "LEGION-208", "ses-reviewer")
 	launchedClaimAs(t, sup, "LEGION-208", "LEGION-208", claim.RoleReviewer, "ses-reviewer", reviewer)
+	launchedClaimAs(t, sup, "LEGION-208", "LEGION-208", claim.RolePlanner, "ses-planner", mustClaimToken(t, "LEGION-208", claim.RolePlanner))
 	sup.deps.Conns.(*fake.Conns).Register(implementer, fake.NewConn())
 	tester := recordedReleasedClaim(t, runner, claim.RoleTester)
 	testerToken := mustClaimToken(t, "LEGION-208", claim.RoleTester)
@@ -129,8 +131,10 @@ func TestTheCapPromptReachesAReleasedRole(t *testing.T) {
 	if len(reviewed) != 1 {
 		t.Fatalf("the reviewer's topic was handed the cap's prompt %d times (%q), want once", len(reviewed), reviewed)
 	}
-	if implemented := handed(claim.RoleImplementer); len(implemented) != 1 || implemented[0] != reviewed[0] {
-		t.Fatalf("the implementer's topic was handed %q, want the cap's prompt once, the reviewer's words", implemented)
+	for _, role := range []claim.Role{claim.RolePlanner, claim.RoleImplementer} {
+		if said := handed(role); len(said) != 1 || said[0] != reviewed[0] {
+			t.Fatalf("the %s's topic was handed %q, want the cap's prompt once, the reviewer's words", role, said)
+		}
 	}
 	kept := publisher.keptCopies()
 	if len(kept) != 1 || kept[0].topic != testerTopic || !kept[0].keep || kept[0].key != keyOf[claim.RoleTester] || kept[0].message != reviewed[0] {

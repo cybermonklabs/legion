@@ -1151,14 +1151,14 @@ func gateFactOf(fact intake.DispatchArtifact) classify.GateFact {
 }
 
 // personHandover says which of three outcomes fact comes to as a person's handover of its root
-// (handoverDecision). A person's handover is a person's own approval (not a changes request, a
-// version, an approval Dispatch does not record as a person's, or Dispatch's carry of an earlier
-// approval: intake.DispatchArtifact.PersonApproval), of the primary document of a root (an issue
-// with no Dispatch parent) or of an issue at the top of a tree of its own (one whose parent is of
-// another project, whose own daemon runs that parent's tree), that carries the legion label and is
-// parked (backlog or icebox) in Dispatch's view (intake.DispatchArtifact.MayQueueHandover), whose
-// tree is not live: it queues the issue (handoverQueued) unless its status changed after it, which
-// refuses it (handoverRefused, below). Every other fact is no handover (handoverNone). The
+// (handoverDecision). A person's handover is an artifact.approved event whose actor.kind is user
+// with a nonempty id, whose payload.kind is person or whose payload has no kind key
+// (intake.DispatchArtifact.PersonApproval), and whose payload.carries_version is null or absent.
+// The issue has no parent or a parent in another project, and payload.artifact_id equals its
+// primary_artifact_id. Dispatch's view must show the legion label and a parked status (backlog or
+// icebox: intake.DispatchArtifact.MayQueueHandover), and the tree must not be live. It queues the
+// issue (handoverQueued) unless its status changed after the approval, which refuses it
+// (handoverRefused, below). Every other fact is no handover (handoverNone). The
 // approval is the person's newer act
 // than the park: a person who approves a parked labelled root's spec wants it run, whoever parked
 // it and whether or not it ran before. An unrecorded root is queued by the write; a recorded root
@@ -1185,10 +1185,8 @@ func gateFactOf(fact intake.DispatchArtifact) classify.GateFact {
 // the server-owned attributes of the ask's block, and Dispatch's carry of the approval across it
 // is a carry like any other, so it queues nothing either.
 //
-// The controller's parked-root walk (skill://legion-controller/references/parked-decisions.md,
-// "The walk", step 3) repeats this decision in prose to skip the approvals it queues, on an issue
-// with no parent or with a parent of another project: a change to what queues changes that step
-// too.
+// The controller prompt's tick procedure skips the approvals this queues.
+// A change to which approvals queue needs the same change in that procedure.
 //
 // The view is Dispatch's issue as it is when the fact is prepared, not as it was at the approval,
 // so it cannot say whether the park it shows came before the approval or after it. Dispatch's own
@@ -1201,8 +1199,7 @@ func gateFactOf(fact intake.DispatchArtifact) classify.GateFact {
 // daemon applies the issue's other events changes nothing. It is refused rather than dropped
 // (handoverRefused), so dispatchArtifact tells the controller of it, and only for a root the
 // approval would otherwise queue: a live tree's gate hears the approval itself. Any other later
-// event, a rename say, changes no status and leaves the approval queuing the root, as the walk
-// expects.
+// event, a rename say, changes no status and leaves the approval queuing the root.
 //
 // dispatchArtifact ties its skip of the root's own gate to this decision, any outcome but
 // handoverNone, rather than to the tree being live: a lingering root that is not parked — closed
@@ -1593,7 +1590,9 @@ func (e *Engine) seedOlderReview(ctx context.Context, tx pgx.Tx, gate record.Des
 // version and mark, and no actor, since the row stores no reviewer and the digest's actor is
 // Dispatch's fill; a carried copy's reason names the verdict where it would name a human's
 // approval. On a parked tree an actor that is no person relays nothing to the controller
-// (record.RelayParkedDecision).
+// (record.RelayParkedDecision). The design-approved notice tells
+// the architect that it now owns the work (designApproved); a carried copy's notice is no switch,
+// since that tree's design was approved before the carry.
 //
 // The notice tells a person's approval, so it is asked first whether that approval is still the
 // person's word (SupersedingApproval), as every sender of one asks and as the relay of the notice
@@ -1614,7 +1613,7 @@ func (e *Engine) tellArtifactOpening(ctx context.Context, tx pgx.Tx, gate, updat
 			version, review = approval.Version, approval.Mark
 		}
 	}
-	notice := record.Notice{Kind: "design-approved", Version: version, Actor: actor, Ref: stepRef(key, gate.Step), Review: review, Artifact: gate.ArtifactID}
+	notice := e.designApproved(record.Notice{Kind: "design-approved", Version: version, Actor: actor, Ref: stepRef(key, gate.Step), Review: review, Artifact: gate.ArtifactID})
 	if carried {
 		var reason string
 		if withApproval {
@@ -1632,6 +1631,19 @@ func (e *Engine) tellArtifactOpening(ctx context.Context, tx pgx.Tx, gate, updat
 		return nil
 	}
 	return e.notice(ctx, tx, key, notice)
+}
+
+// ownsTheWork is what a root's architect reads where its design gate
+// opens: on the design-approved notice (designApproved) and on the resume task that stands for that
+// notice (resumeTaskFor). The opening is its switch from writing the spec to owning the work.
+// A child's switch is its parent's approving review, which the rebuilt child architect's own
+// text names, so no daemon text carries it.
+const ownsTheWork = "You now own this work: your goal is to deliver it as fast as you can without compromising the spec's goals."
+
+// designApproved adds the root architect's ownership message to the design-approved notice.
+func (e *Engine) designApproved(notice record.Notice) record.Notice {
+	notice.Reason = strings.TrimSpace(notice.Reason + " " + ownsTheWork)
+	return notice
 }
 
 // artifactReview is the changes request fact carries, on the document of step, as SupersedingApproval
@@ -1655,28 +1667,32 @@ func artifactReview(step record.DesignStep, fact intake.DispatchArtifact) Decisi
 // (dispatch://INFRA-3320, R2), so the opening then says which approval each such step stands on,
 // and never that a person approved it: gateOpenedMessage writes the opening either way.
 //
-// No phase is moved and no turn is interrupted: the gate holds the merger's start while it is
-// closed (the daemon's supervise row) and releases it at the opening, when putGateTold makes due at
-// once, in the same transaction, every outbox row that waits for the tree's gate to open
-// (record.WaitForGate, record.Store.ExpediteWaits): the
-// merger's start, and a held message to a released role (the daemon's deliverHeld). Every other worker
-// decides for itself what the version means for the work in hand. A phase no worker holds names
-// nobody. The gate is the root's, so the root's architect is told, once. A member in accepting is
-// passed over, since that phase is an architect's own: the root's is the root's architect, told
-// once as such, and a child's own architect is sent no message of the root's gate (the opening
-// reaches it only by the news it is owed, settleChildArchitectOpenings); that gate's merge hold
-// reaches the child's merger once it holds merging.
+// No phase is moved and no turn is interrupted: the gate holds the start of a merger that has not
+// started while it is closed (the daemon's supervise row) and releases it at the opening, when
+// putGateTold makes due at once, in the same transaction, every outbox row that waits for the
+// tree's gate to open (record.WaitForGate, record.Store.ExpediteWaits): the merger's start, and a
+// held message to a released role (the daemon's deliverHeld). A merger at work goes on as every
+// other phase does, and every worker decides for itself what the version means for the work in
+// hand. A phase no worker holds names nobody. The gate is the root's, so the root's architect is
+// told, once. A member in accepting is passed over, since that phase is an architect's own: the
+// root's is the root's architect, told once as such, and a child's own architect is sent no
+// message of the root's gate (the opening reaches it only by the news it is owed,
+// settleChildArchitectOpenings); that gate's hold of a merger's start reaches the child's merger
+// once it holds merging.
 //
 // Linger holds a member of a closed tree where it stood (record.TreeLingers): every role of it is
 // suspended there, so a gate that moves then tells nobody, as a CI settlement tells nobody.
 //
-// The closed message is sent to each of them alike. The opening is decided for each of them by
-// openingDelivery, over what the tree owes of its approved design as this transaction leaves the
-// record (record.OwedNews): a holder owed news is sent no message, and its told row records the
-// opening as owed, so the task that carries its news leads with the opening; every other holder is
-// sent the opened message, which says as well that nothing its issue holds changed since the
-// version its phase took. So each holder is told the opening once. A member in accepting that a
-// child's architect holds is told the opening by its news alone (settleChildArchitectOpenings).
+// The closed message is sent to each of them, with the ending of its recipient
+// (gateClosedSentence): a merger at work is told that its phase goes on, and every other holder
+// and the root's architect that a merger that has not started waits. The opening is decided for
+// each of them by openingDelivery, over what the tree owes of its approved design as this
+// transaction leaves the record (record.OwedNews): a holder owed news is sent no message, and its
+// told row records the opening as owed, so the task that carries its news leads with the opening;
+// every other holder is sent the opened message, which says as well that nothing its issue holds
+// changed since the version its phase took. So each holder is told the opening once. A member in
+// accepting that a child's architect holds is told the opening by its news alone
+// (settleChildArchitectOpenings).
 //
 // Each of those deliveries settles the told row's owed opening here, in the transaction that moves
 // the gate, through the one rule every writer of the owed opening calls (the SQL function
@@ -1733,8 +1749,13 @@ func (e *Engine) tellGateMoved(ctx context.Context, tx pgx.Tx, key string, step 
 	// version this event carries is that step's document's, and a message naming the spec would
 	// send a reader to the wrong one (INFRA-1272).
 	if !open {
-		body := gateClosedSentence(root.Tree, step, document, version)
+		closed := gateClosedSentence(root.Tree, step, document, version, false)
+		mergerClosed := gateClosedSentence(root.Tree, step, document, version, true)
 		for _, to := range addressed {
+			body := closed
+			if to.role == claim.RoleMerger {
+				body = mergerClosed
+			}
 			if err := e.enqueue(ctx, tx, to.issue, record.RoleMessage{Role: string(to.token), Body: body}); err != nil {
 				return err
 			}
@@ -1803,14 +1824,12 @@ func (e *Engine) tellGateMoved(ctx context.Context, tx pgx.Tx, key string, step 
 // approved an older version than that, which Dispatch reports current for it (dispatch://INFRA-6065
 // R3), the approval is named with the clause `, which Dispatch reports current for version
 // <current>,` after it. onBasis is the gated steps that stand open on an ancestor's approval.
-// Every opening keeps the two parts that roles/merger.md quotes as the release of a merge: `The
-// design gate of <tree> opened:` and `every step the deployment gates now stands open`, and the
-// person's clause keeps the words it quotes before them (`a person approved version <n> of its
-// <step> document (<id>)`). Where the step whose move opened the gate stands on a person's
-// approval, that approval is named first, as the person's clause. Where onBasis is empty, that
-// clause is the whole cause of the opening, and the message says the design worked to is the
-// approved one. Otherwise each step on a basis is named after it with the ancestor's approval it
-// stands on, and with the root's version that no person approved.
+// The merger's guidance (prompts/roles/merger.md) says that a closed design gate holds only work
+// that has not started: it does not hold a merge already at work. Where the step whose move opened
+// the gate stands on a person's approval, that approval is named first, as the person's clause.
+// Where onBasis is empty, that clause is the whole cause of the opening, and the message says the
+// design worked to is the approved one. Otherwise each step on a basis is named after it with the
+// ancestor's approval it stands on, and with the root's version that no person approved.
 func gateOpenedMessage(tree string, step record.DesignStep, document string, approved, current int, onBasis []record.DesignGate) string {
 	var body strings.Builder
 	fmt.Fprintf(&body, "The design gate of %s opened: ", tree)
@@ -1994,11 +2013,18 @@ func nothingChangedSince(took int) string {
 // version of step's document, now with its reviewer. Its two senders are gateOpenedMessage's: the
 // role message at the close, and a news task composed while the gate stood open and sent after a
 // later version closed it (RenderNews), which says closed rather than an opening that no longer
-// stands. The merger's prompt quotes its opening words as what holds a merge.
-func gateClosedSentence(tree string, step record.DesignStep, document string, version int) string {
+// stands. merger is whether the recipient is a merger: a merger that reads the message is at work,
+// which the gate does not stop, so it is told that its phase goes on. Every other phase holder and
+// the root's architect are told that their phase goes on and that a merger that has not started
+// waits until every gated step stands open again, as the daemon holds its start
+// (mergerWaitsForTheDesignGate).
+func gateClosedSentence(tree string, step record.DesignStep, document string, version int, merger bool) string {
+	end := "Your phase goes on; a merger that has not started waits until every gated step stands open again."
+	if merger {
+		end = "Your phase goes on."
+	}
 	return fmt.Sprintf("The design gate of %s closed: version %d of its %s document (%s) is with its reviewer, "+
-		"so the design you are working to may change. Your phase goes on; the merge waits until every gated step "+
-		"stands open again.", tree, version, step, document)
+		"so the design you are working to may change. %s", tree, version, step, document, end)
 }
 
 // putGateTold writes gate's row and, when that write moves the standing gate of its tree, tells
