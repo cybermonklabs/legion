@@ -1,0 +1,1031 @@
+#!/usr/bin/env python3
+"""One scratch-only prototype using the existing engine, store and native command.
+
+No ownership check is proven. Only --supervise runs privileged operations. launch
+keeps the original identity/environment private, then execs sudo; the supervisor
+enters only a new network namespace, and drops back to that exact identity for
+EVERY Bazel call. Original application output is retained privately, without rewriting.
+"""
+import ctypes
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import traceback
+from urllib.parse import unquote, urlparse
+
+sys.dont_write_bytecode = True
+from pi_netns_protocol import (CONTROLS, ENDPOINTS, LABEL, REF, HeldProcess, Unsupported,
+                               canary_identity, check_links, check_routes, control_pass, firewall_rules,
+                               hashed, lifecycle_rows, live, loopback, native_command, process, require, tcp)
+
+HERE = Path(__file__).resolve().parent
+CLONE_NEWNET = 0x40000000
+LIBC = ctypes.CDLL(None, use_errno=True)
+UNIT_CONFIG = ("ExecStart", "Environment", "FragmentPath", "DropInPaths", "RootDirectory", "RootImage",
+               "PrivateMounts", "BindPaths", "BindReadOnlyPaths", "MountFlags", "NetworkNamespacePath",
+               "PrivateNetwork", "JoinsNamespaceOf")
+TCP_PROGRAM = """import errno,json,os,socket,sys
+f=int(sys.argv[1]); s=socket.socket(socket.AF_INET if f==4 else socket.AF_INET6,socket.SOCK_STREAM); s.settimeout(5)
+r={'family':f,'netns':os.stat('/proc/self/ns/net').st_ino}
+try:
+ s.connect((sys.argv[2],443)); r.update(outcome='connected',errno=0)
+except OSError as e:
+ r.update(outcome='rejected' if e.errno in (1,13,101,111,113) else 'unknown',errno=e.errno)
+print(json.dumps(r))
+"""
+LOOPBACK_PROGRAM = """import json,socket
+r=[]
+for address in ('127.0.0.1','127.73.29.11','::1'):
+ f=socket.AF_INET6 if ':' in address else socket.AF_INET
+ with socket.socket(f,socket.SOCK_STREAM) as s:
+  s.bind((address,0)); s.listen(1)
+  with socket.socket(f,socket.SOCK_STREAM) as c:
+   c.settimeout(2); c.connect(s.getsockname()); a,_=s.accept()
+   with a:
+    c.sendall(b'loopback')
+    if a.recv(8)!=b'loopback': raise RuntimeError('loopback-unhealthy')
+ r.append({'address':address,'healthy':True})
+print(json.dumps(r))
+"""
+
+
+def file_hash(path):
+    digest = hashlib.sha256()
+    size = 0
+    with Path(path).open("rb") as source:
+        while True:
+            block = source.read(1024 * 1024)
+            if not block:
+                return digest.hexdigest(), size
+            digest.update(block)
+            size += len(block)
+
+
+def syscall(name, *args):
+    require(getattr(LIBC, name)(*args) == 0, "namespace-syscall-unavailable")
+
+
+def original_environment():
+    # Python can coerce the C locale in os.environ. Preserve the kernel's
+    # pre-interpreter environment instead, including byte-valued strings.
+    result = {}
+    for value in Path("/proc/self/environ").read_bytes().split(b"\0"):
+        if value:
+            key, content = os.fsdecode(value).split("=", 1)
+            require(key not in result, "duplicate-native-environment-name")
+            result[key] = content
+    return result
+
+
+def launch(words):
+    require(os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch" and os.environ.get("GITHUB_REF") == REF,
+            "unauthorized-prototype-ref")
+    require(not any(name in os.environ for name in ("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "ACTIONS_ID_TOKEN_REQUEST_URL")),
+            "credential-carrier-present")
+    root = Path(os.environ["GITHUB_WORKSPACE"]).resolve()
+    require(Path.cwd().resolve() == root and os.getuid() != 0, "changed-native-identity")
+    scratch = Path(tempfile.mkdtemp(prefix="pi-netns-private-", dir=os.environ["RUNNER_TEMP"]))
+    context = {"uid": os.getuid(), "gid": os.getgid(), "groups": os.getgroups(), "env": original_environment(),
+               "cwd": str(Path.cwd()), "bazel": shutil.which("bazel"), "argv": words,
+               "launcher": process(os.getpid())}
+    # Carry the environment over a private pipe, not sudo's filtered environment
+    # and not a credential-bearing file. The source command never reads stdin.
+    reader, writer = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        os.close(reader)
+        try:
+            with os.fdopen(writer, "w") as target:
+                json.dump(context, target)
+            os._exit(0)
+        except BaseException:
+            os._exit(2)
+    os.close(writer)
+    os.dup2(reader, 0)
+    os.close(reader)
+    # sudo forwards cancellation to the supervisor, which restores before exit.
+    os.execvp("sudo", ["sudo", "-n", "--", sys.executable, str(Path(__file__).resolve()), "--supervise", str(scratch)])
+
+
+class Prototype:
+    def __init__(self, directory):
+        self.directory = Path(directory)
+        self.context = json.load(sys.stdin)
+        self.env = self.context["env"]
+        self.uid, self.gid, self.groups = (self.context[k] for k in ("uid", "gid", "groups"))
+        require(os.geteuid() == 0 and self.uid > 0, "privileged-supervisor-unavailable")
+        require(self.directory.stat().st_uid == self.uid and self.directory.stat().st_mode & 0o777 == 0o700,
+                "unsafe-private-context")
+        self.root = Path(self.context["cwd"])
+        self.words = self.context["argv"]
+        self.bazel = self.context["bazel"]
+        require(self.bazel is not None and Path(self.bazel).is_absolute(), "missing-native-bazel")
+        self.cancelled = None
+        self.restoring = False
+        self.restored = False
+        self.mutated = False
+        self.nsfd = None
+        self.keeper = None
+        self.keeper_pid = None
+        self.keeper_pipe = None
+        self.dropins = []
+        self.created_dirs = []
+        self.canaries = {}
+        self.canary_intents = {}
+        self.services_restored = False
+        self.owned = {}
+        self.observed = {}
+        self.executable_hashes = {}
+        self.sample_gaps = 0
+        self.before = None
+        self.image = None
+        self.image_id = None
+        self.image_was_present = True
+        self.client = None
+        self.server = None
+        self.bazel_private_started = False
+        self.events = []
+        self.report = {"schema": 1, "prototype_only": True, "ownership_proven": False,
+                       "disposition": "incomplete", "restoration": "not-needed", "facts": self.events,
+                       "sampling": "descendant-sampling-with-gaps-not-every-process",
+                       "runner_lease": "unobserved-use-completed-hosted-run-as-independent-control-evidence",
+                       "browser_container_confinement": {"observed": False, "uid": 1001,
+                           "ipc_init_mounts": "unchanged-browser-contract-not-exercised",
+                           "coverage": "unproved-by-pi-only-execution"}}
+        self.out = None
+        for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            signal.signal(number, self.cancel)
+
+    def cancel(self, number, _frame):
+        self.cancelled = self.cancelled or number
+
+    def fact(self, kind, **fields):
+        # Call sites supply only fixed field names, enum strings, numbers and hashes.
+        self.events.append({"kind": kind, "monotonic_ns": time.monotonic_ns(), **fields})
+        self.save()
+
+    def save(self):
+        if self.out is not None:
+            path = self.out / "namespace-prototype.json"
+            temporary = self.out / "namespace-prototype.json.new"
+            temporary.write_text(json.dumps(self.report, indent=2) + "\n")
+            os.chown(temporary, self.uid, self.gid)
+            os.replace(temporary, path)
+
+    def enter(self, user=False):
+        if self.nsfd is not None:
+            syscall("setns", self.nsfd, CLONE_NEWNET)
+            os.close(self.nsfd)
+        if user:
+            os.setgroups(self.groups)
+            os.setgid(self.gid)
+            os.setuid(self.uid)
+    def client_identity(self, pid):
+        values = dict(line.split(":", 1) for line in Path(f"/proc/{pid}/status").read_text().splitlines() if ":" in line)
+        groups = [int(value) for value in values["Groups"].split()]
+        require([int(v) for v in values["Uid"].split()] == [self.uid] * 4 and
+                [int(v) for v in values["Gid"].split()] == [self.gid] * 4 and sorted(groups) == sorted(self.groups),
+                "changed-native-client-credentials")
+        environment = dict(os.fsdecode(value).split("=", 1) for value in Path(f"/proc/{pid}/environ").read_bytes().split(b"\0") if value)
+        cwd = os.readlink(f"/proc/{pid}/cwd")
+        require(environment == self.env and cwd == str(self.root), "changed-native-client-environment")
+        return {"uid": self.uid, "gid": self.gid, "groups": groups, "env_sha256": hashed(environment), "cwd_sha256": hashed(cwd)}
+
+    def executable_hash(self, pid):
+        path = Path(f"/proc/{pid}/exe")
+        before = path.stat()
+        key = (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns)
+        if key not in self.executable_hashes:
+            digest = file_hash(path)[0]
+            after = path.stat()
+            require(key == (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns),
+                    "executable-changed-during-observation")
+            self.executable_hashes[key] = digest
+        return self.executable_hashes[key]
+
+
+    def run(self, argv, *, user=False, seconds=20, native=False, check=True):
+        if self.cancelled and not self.restoring:
+            raise Unsupported("cancelled")
+        gate_r, gate_w = os.pipe() if native else (None, None)
+        launched = [sys.executable, str(Path(__file__).resolve()), "--exec-gated", str(gate_r), *argv] if native else argv
+        stdout_file = (self.directory / "native.stdout").open("wb") if native else None
+        stderr_file = (self.directory / "native.stderr").open("wb") if native else None
+        command = None
+        held = None
+        try:
+            command = subprocess.Popen(launched, cwd=self.root, env=self.env, preexec_fn=lambda: self.enter(user),
+                                       pass_fds=tuple(fd for fd in (self.nsfd, gate_r) if fd is not None), stdin=subprocess.DEVNULL,
+                                       stdout=stdout_file if native else subprocess.PIPE,
+                                       stderr=stderr_file if native else subprocess.PIPE)
+            if native:
+                os.close(gate_r)
+                gate_r = None
+                # The already-execed gate waits until its pidfd and incarnation
+                # are bound. It then execs exactly argv, with no env/cwd rebuild.
+                held = HeldProcess(command.pid)
+                require(held.identity["netns"] == self.namespace, "native-client-not-confined")
+                self.client = command
+                self.owned[command.pid] = held
+                self.fact("native-client", **held.identity, **self.client_identity(command.pid))
+                os.write(gate_w, b"go")
+                os.close(gate_w)
+                gate_w = None
+                while command.poll() is None:
+                    self.observe()
+                    if self.cancelled:
+                        held.signal(self.cancelled)
+                        raise Unsupported("cancelled")
+                    time.sleep(0.1)
+                return command.returncode
+            deadline = time.monotonic() + seconds
+            while True:
+                try:
+                    stdout, stderr = command.communicate(timeout=min(0.1, max(0, deadline - time.monotonic())))
+                    break
+                except subprocess.TimeoutExpired:
+                    cancelled = self.cancelled and not self.restoring
+                    if cancelled or time.monotonic() >= deadline:
+                        # An unreaped direct child's PID cannot have been reused.
+                        command.kill()
+                        command.communicate()
+                        raise Unsupported("cancelled" if cancelled else "control-command-timeout") from None
+            if command.returncode and check:
+                with (self.directory / "diagnostics").open("ab") as private:
+                    private.write(stdout + b"\n" + stderr + b"\n")
+                raise Unsupported("control-command-failed")
+            return command.returncode, stdout
+        finally:
+            for descriptor in (gate_r, gate_w):
+                if descriptor is not None:
+                    os.close(descriptor)
+            if command is not None and command.poll() is None:
+                if held is not None:
+                    held.stop()
+                else:
+                    command.kill()
+                command.wait()
+            if native and command is not None and command.returncode is not None:
+                self.report["native_status"] = command.returncode
+                self.save()
+            for target in (stdout_file, stderr_file):
+                if target is not None:
+                    target.close()
+
+    def text(self, argv, **kw):
+        return self.run(argv, **kw)[1].decode().strip()
+
+    def document(self, argv, **kw):
+        return json.loads(self.text(argv, **kw))
+
+    def system(self, *args):
+        # systemd's manager stays on the host; only these units' netns placement changes.
+        return self.text(["systemctl", *args])
+
+    def unit(self, name):
+        values = self.system("show", name, "--property=" + ",".join(
+            (*UNIT_CONFIG, "MainPID", "ActiveState", "SubState", "NeedDaemonReload", "LoadState")))
+        values = dict(line.split("=", 1) for line in values.splitlines() if "=" in line)
+        require(values.get("LoadState") == "loaded" and values.get("NeedDaemonReload") == "no", "unit-pending-reload")
+        return values
+
+    def docker(self, *args, **kw):
+        return self.text(["docker", *args], **kw)
+
+    def host_state(self):
+        # Read the host by an explicit host nsfd: run() otherwise enters the private netns.
+        fd = self.nsfd
+        self.nsfd = None
+        try:
+            links = self.document(["ip", "-j", "address", "show"])
+            stable = [{k: row.get(k) for k in ("ifindex", "ifname", "flags", "mtu", "master", "address")}
+                      | {"addresses": [{k: a.get(k) for k in ("family", "local", "prefixlen", "scope", "label")}
+                                       for a in row.get("addr_info", [])]} for row in links]
+            return {"interfaces": hashed(stable), "routes4": hashed(self.document(["ip", "-j", "route", "show", "table", "all"])),
+                    "routes6": hashed(self.document(["ip", "-6", "-j", "route", "show", "table", "all"])),
+                    "firewall4": hashed(self.run(["iptables-save"])[1]), "firewall6": hashed(self.run(["ip6tables-save"])[1])}
+        finally:
+            self.nsfd = fd
+
+    def objects(self):
+        containers = sorted(self.docker("ps", "-aq", "--no-trunc").splitlines())
+        networks = sorted(self.docker("network", "ls", "-q", "--no-trunc").splitlines())
+        volumes = sorted(self.docker("volume", "ls", "-q").splitlines())
+        metadata = {}
+        for cid in containers:
+            row = self.document(["docker", "container", "inspect", cid])[0]
+            require(row["Id"] == cid and row["State"]["Status"] in ("created", "exited") and
+                    not row["State"]["Running"] and not row["State"]["Restarting"], "unrelated-live-container")
+            require(row["HostConfig"]["RestartPolicy"]["Name"] in ("", "no"), "container-may-auto-restart")
+            metadata[cid] = hashed({k: row[k] for k in ("Id", "Created", "Name", "Image", "Config", "HostConfig", "Mounts")} |
+                                   {"status": row["State"]["Status"], "networks": row["NetworkSettings"]["Networks"]})
+        return {"containers": containers, "container_config": metadata, "networks": networks, "volumes": volumes,
+                "network_config": hashed(self.document(["docker", "network", "inspect", *networks])) if networks else hashed([]),
+                "volume_config": hashed(self.document(["docker", "volume", "inspect", *volumes])) if volumes else hashed([])}
+
+    def images(self):
+        ids = sorted(set(self.docker("image", "ls", "-aq", "--no-trunc").splitlines()))
+        result = {}
+        for identity in ids:
+            row = self.document(["docker", "image", "inspect", identity])[0]
+            result[identity] = hashed({k: row.get(k) for k in ("Id", "RepoTags", "RepoDigests", "Config", "RootFS", "Architecture", "Os")})
+        return result
+
+    def snapshot(self):
+        units = {name: self.unit(name) for name in ("docker.service", "containerd.service", "docker.socket")}
+        services = {}
+        for name in ("docker.service", "containerd.service"):
+            unit = units[name]
+            require(unit["ActiveState"] == "active" and unit["SubState"] == "running", "inactive-existing-engine")
+            pid = int(unit["MainPID"])
+            held = HeldProcess(pid)
+            try:
+                require(held.identity["netns"] == self.host_ns and unit["NetworkNamespacePath"] == "",
+                        "existing-engine-not-restored")
+                require(Path(os.readlink(f"/proc/{pid}/exe")).name ==
+                        {"docker.service": "dockerd", "containerd.service": "containerd"}[name],
+                        "unsupported-existing-service-executable")
+                services[name] = {"identity": held.identity, "config": {k: hashed(unit[k]) for k in UNIT_CONFIG},
+                                  "unit_bytes": hashed(self.system("cat", name)),
+                                  "exe": file_hash(Path(f"/proc/{pid}/exe"))[0],
+                                  "argv": hashed(Path(f"/proc/{pid}/cmdline").read_bytes())}
+                require(process(pid) == held.identity, "service-incarnation-changed")
+            finally:
+                held.close()
+        info = self.document(["docker", "info", "--format", "{{json .}}"])
+        store = Path(info["DockerRootDir"]).resolve()
+        require(store.is_dir(), "missing-existing-store")
+        containerd_pid = services["containerd.service"]["identity"]["pid"]
+        arguments = Path(f"/proc/{containerd_pid}/cmdline").read_bytes().split(b"\0")[:-1]
+        require(not any(word in (b"--root", b"-r") or word.startswith(b"--root=") for word in arguments),
+                "unsupported-containerd-root-override")
+        config = "/etc/containerd/config.toml"
+        for i, word in enumerate(arguments):
+            if word in (b"--config", b"-c"):
+                config = os.fsdecode(arguments[i + 1])
+            elif word.startswith(b"--config="):
+                config = os.fsdecode(word.split(b"=", 1)[1])
+        import tomllib
+        parsed = tomllib.loads(Path(config).read_text()) if Path(config).exists() else {}
+        require(not parsed.get("imports"), "unsupported-imported-containerd-config")
+        containerd_store = Path(parsed.get("root", "/var/lib/containerd")).resolve()
+        require(containerd_store.is_dir(), "missing-existing-store")
+        settings = {}
+        docker_pid = services["docker.service"]["identity"]["pid"]
+        docker_args = Path(f"/proc/{docker_pid}/cmdline").read_bytes().split(b"\0")[:-1]
+        docker_config = "/etc/docker/daemon.json"
+        for i, word in enumerate(docker_args):
+            if word == b"--config-file":
+                docker_config = os.fsdecode(docker_args[i + 1])
+            elif word.startswith(b"--config-file="):
+                docker_config = os.fsdecode(word.split(b"=", 1)[1])
+        for path in (config, docker_config):
+            settings[hashed(path)] = file_hash(path)[0] if Path(path).exists() else None
+        return {"services": services, "socket": {k: units["docker.socket"][k] for k in ("ActiveState", "SubState")},
+                "socket_config": hashed(self.system("cat", "docker.socket")), "settings": settings,
+                "store": {"docker": [store.stat().st_dev, store.stat().st_ino, hashed(str(store)), info["ID"]],
+                          "containerd": [containerd_store.stat().st_dev, containerd_store.stat().st_ino, hashed(str(containerd_store))]},
+                "objects": self.objects(), "images": self.images(), "host": self.host_state()}
+
+    def runner(self):
+        current = self.context["launcher"]["parent"]
+        found = []
+        for _ in range(64):
+            if current <= 1:
+                break
+            row = process(current)
+            name = Path(os.readlink(f"/proc/{current}/exe")).name
+            if name in ("Runner.Worker", "Runner.Listener"):
+                found.append({"role": name, **row})
+            current = row["parent"]
+        require({r["role"] for r in found} == {"Runner.Worker", "Runner.Listener"}, "runner-ancestry-unavailable")
+        require(all(r["netns"] == self.host_ns for r in found), "runner-left-host-namespace")
+        return found
+
+    def preflight(self):
+        require(self.env.get("GITHUB_REF") == REF and self.env.get("GITHUB_EVENT_NAME") == "workflow_dispatch", "unauthorized-prototype-ref")
+        bep = [word.partition("=")[2] for word in self.words if word.startswith("--build_event_json_file=")]
+        require(len(bep) == 1 and Path(bep[0]).is_absolute(), "missing-native-evidence")
+        self.out = Path(bep[0]).parent
+        require(self.out.is_relative_to(Path(self.env["RUNNER_TEMP"]) / "bazel-test"), "unsafe-native-evidence")
+        plan_path = Path(self.env["RUNNER_TEMP"]) / "configured-plan/configured-plan.json"
+        plan = json.loads(plan_path.read_text())
+        selection = json.loads((self.out / "selection.json").read_text())
+        invocation = json.loads((self.out / "invocation.json").read_text())
+        group = native_command(self.words, plan, selection)
+        require(selection["selection"] == file_hash(plan_path)[0] == invocation["plan_sha256"] and
+                plan["head"] == invocation["head"] == self.env["GITHUB_SHA"] and
+                plan["run_id"] == invocation["run_id"] == self.env["GITHUB_RUN_ID"] and
+                plan["run_attempt"] == invocation["run_attempt"] == self.env["GITHUB_RUN_ATTEMPT"], "wrong-run-identity")
+        labels = Path(self.words[-1].partition("=")[2])
+        require(labels.read_text() == LABEL + "\n" and file_hash(labels)[0] == group["labels_sha256"], "changed-native-labels")
+        self.host_ns = Path("/proc/self/ns/net").stat().st_ino
+        self.runner_before = self.runner()
+        self.fact("source", head=self.env["GITHUB_SHA"], ref=REF, run_id=int(self.env["GITHUB_RUN_ID"]),
+                  attempt=int(self.env["GITHUB_RUN_ATTEMPT"]), selection_sha256=selection["selection"],
+                  argv_sha256=hashed(self.words), env_sha256=hashed(self.env), cwd_sha256=hashed(str(self.root)),
+                  uid=self.uid, gid=self.gid, groups=self.groups, controls=CONTROLS,
+                  source_resolution="numeric-loopback-fixtures-no-demonstrated-localhost-lookup",
+                  fake_fixture_names_are_not_allowlisted=True)
+        require(not self.env.get("DOCKER_HOST") and not self.env.get("DOCKER_CONTEXT"), "nondefault-existing-engine")
+        endpoint = self.document(["docker", "context", "inspect"])[0]["Endpoints"]["docker"]["Host"]
+        require(endpoint in ("unix:///var/run/docker.sock", "unix:///run/docker.sock"), "nonlocal-existing-engine")
+        self.before = self.snapshot()
+        for service in self.before["services"].values():
+            require(service["identity"]["netns"] == self.host_ns, "existing-engine-not-host")
+        for name in ("docker.service", "containerd.service"):
+            unit = self.unit(name)
+            require(unit["NetworkNamespacePath"] == "" and unit["PrivateNetwork"] == "no" and unit["JoinsNamespaceOf"] == "", "existing-namespace-override")
+        # Explicitly inspect all containerd namespaces, not only Docker's moby namespace.
+        args = Path(f"/proc/{self.before['services']['docker.service']['identity']['pid']}/cmdline").read_bytes().split(b"\0")
+        sockets = [os.fsdecode(a.split(b"=", 1)[1]) for a in args if a.startswith(b"--containerd=")]
+        require(sockets == ["/run/containerd/containerd.sock"] or sockets == ["/var/run/containerd/containerd.sock"], "unsupported-engine-service-relationship")
+        self.ctr = ["ctr", "--address", sockets[0]]
+        containerd_pid = self.before["services"]["containerd.service"]["identity"]["pid"]
+        socket_inodes = {line.split()[6] for line in Path("/proc/net/unix").read_text().splitlines()[1:]
+                         if len(line.split()) >= 8 and line.split()[-1] in (sockets[0], str(Path(sockets[0]).resolve()))}
+        descriptors = set()
+        for path in Path(f"/proc/{containerd_pid}/fd").iterdir():
+            try:
+                descriptors.add(os.readlink(path))
+            except FileNotFoundError:
+                pass
+        require(any("socket:[" + inode + "]" in descriptors for inode in socket_inodes),
+                "containerd-mainpid-does-not-own-engine-socket")
+        self.idle_engine()
+        versions = self.document(["docker", "version", "--format", "{{json .}}"])
+        docker_versions = {key.lower(): versions[key]["Version"] for key in ("Client", "Server")}
+        containerd_versions = re.findall(r"^\s*Version:\s*(\S+)\s*$", self.text(self.ctr + ["version"]), re.M)
+        require(len(containerd_versions) == 2 and
+                all(re.fullmatch(r"v?[0-9]+(?:\.[0-9]+){1,3}(?:[-+~.][A-Za-z0-9.-]+)?", value)
+                    for value in [*docker_versions.values(), *containerd_versions]), "unreadable-engine-versions")
+        self.fact("existing-engine", docker_versions=docker_versions, containerd_versions=containerd_versions,
+                  services=self.before["services"], store_sha256=hashed(self.before["store"]),
+                  images_sha256=hashed(self.before["images"]), objects_sha256=hashed(self.before["objects"]),
+                  host=self.before["host"], socket=self.before["socket"])
+
+    def idle_engine(self):
+        require(not self.docker("ps", "-q", "--no-trunc"), "unrelated-live-container")
+        for namespace in self.text(self.ctr + ["namespaces", "list", "--quiet"]).splitlines():
+            require(not self.text(self.ctr + ["--namespace", namespace, "tasks", "list", "--quiet"]), "unrelated-containerd-tasks")
+        for path in Path("/proc").iterdir():
+            if path.name.isdecimal():
+                try:
+                    require(not Path(os.readlink(path / "exe")).name.startswith("containerd-shim"), "unrelated-containerd-shim")
+                except (FileNotFoundError, ProcessLookupError):
+                    pass
+
+    def preload(self):
+        output = self.directory / "judge-inputs"
+        expected = self.document(["bash", str(self.root / "packages/pi-legion/scripts/skill-scenarios/rig.sh"), "judge-inputs"], user=True)
+        require(set(expected["images"]) == {"judge"} and
+                re.fullmatch(r"[^\s]+@sha256:[0-9a-f]{64}", expected["images"]["judge"]), "invalid-source-image")
+        self.image = expected["images"]["judge"]
+        self.image_was_present = self.run(["docker", "image", "inspect", self.image], check=False)[0] == 0
+        # Reuse the source-owned image helper, never another image or a local build.
+        original_output = self.env.get("GITHUB_OUTPUT")
+        self.env["GITHUB_OUTPUT"] = str(output)
+        try:
+            self.run(["bash", str(HERE / "pi-legion-runtime-inputs.sh")], user=True, seconds=300)
+        finally:
+            if original_output is None:
+                self.env.pop("GITHUB_OUTPUT", None)
+            else:
+                self.env["GITHUB_OUTPUT"] = original_output
+        values = dict(line.split("=", 1) for line in output.read_text().splitlines())
+        images = json.loads(values["images"])
+        require(images == expected["images"], "changed-source-image")
+        image = self.document(["docker", "image", "inspect", self.image])[0]
+        require(not image["Config"].get("Volumes"), "canary-image-creates-unowned-volumes")
+        self.image_id = image["Id"]
+        self.image_env = image["Config"].get("Env")
+        self.preloaded_images = self.images()
+        require(set(self.preloaded_images) == set(self.before["images"]) | {self.image_id}, "unrelated-preloaded-image")
+        build = ["build", *self.words[1:]]
+        for i, word in enumerate(build):
+            for name in ("--build_event_json_file", "--execution_log_compact_file"):
+                if word.startswith(name + "="):
+                    build[i] = name + "=" + str(self.directory / name[2:])
+        self.run([self.bazel, *build], user=True, seconds=300)
+        execution_root = Path(self.text([self.bazel, "info", "execution_root"], user=True))
+        outputs = self.text([self.bazel, "cquery", "--config=ci", "--output=files", "deps(" + LABEL + ")"], user=True, seconds=120).splitlines()
+        require(bool(outputs), "missing-declared-output-bytes")
+        digest, count, size = hashlib.sha256(), 0, 0
+        for relative in sorted(set(outputs)):
+            path = execution_root / relative
+            paths = sorted(path.rglob("*")) if path.is_dir() else [path]
+            for item in paths:
+                if item.is_dir():
+                    continue
+                sha, length = file_hash(item)
+                digest.update(json.dumps([hashed(str(item)), sha, length]).encode())
+                count += 1
+                size += length
+        require(count > 0, "missing-declared-output-bytes")
+        self.fact("preloaded", files=count, bytes=size, declared_bytes_sha256=digest.hexdigest(),
+                  image_id_sha256=hashed(self.image_id), image_sha256=hashed(image), settings_sha256=hashed(json.loads(values["settings"])))
+        self.old_server = HeldProcess(int(self.text([self.bazel, "info", "server_pid"], user=True)))
+        self.run([self.bazel, "shutdown"], user=True, seconds=30)
+        require(not live(self.old_server.fd), "old-bazel-server-survived")
+        self.old_server.close()
+        self.baselines = {}
+        for mode in ("local", "bridge", "host"):
+            for family in (4, 6):
+                row = self.probe(mode, family, "before")
+                self.baselines[(mode, family)] = row
+                require(row["outcome"] == "connected" and row["errno"] == 0, "outside-baseline-unknown")
+        self.dns("before")
+
+    def keep_namespace(self):
+        ready_r, ready_w = os.pipe()
+        life_r, life_w = os.pipe()
+        pid = os.fork()
+        if pid == 0:
+            try:
+                os.close(ready_r)
+                os.close(life_w)
+                syscall("unshare", CLONE_NEWNET)
+                os.write(ready_w, str(Path("/proc/self/ns/net").stat().st_ino).encode())
+                os.close(ready_w)
+                token = b""
+                while token != b"release":
+                    block = os.read(life_r, 7)
+                    if block:
+                        token += block
+                    else:
+                        # A killed supervisor cannot assert restoration by EOF.
+                        time.sleep(1)
+                os._exit(0)
+            except BaseException:
+                os._exit(2)
+        os.close(ready_w)
+        os.close(life_r)
+        self.keeper_pipe = life_w
+        self.keeper_pid = pid
+        namespace = os.read(ready_r, 64)
+        os.close(ready_r)
+        require(namespace.isdigit(), "namespace-keeper-failed")
+        self.keeper = HeldProcess(pid)
+        self.namespace = int(namespace)
+        require(self.namespace != self.host_ns and self.keeper.identity["netns"] == self.namespace, "namespace-not-fresh")
+        self.netpath = f"/proc/{pid}/ns/net"
+        self.nsfd = os.open(self.netpath, os.O_RDONLY)
+        self.run(["ip", "link", "set", "lo", "up"])
+        self.run(["ip", "-4", "address", "replace", "127.0.0.1/8", "dev", "lo"])
+        self.run(["ip", "-6", "address", "replace", "::1/128", "dev", "lo"])
+        self.fact("namespace-keeper", **self.keeper.identity)
+
+    def transition(self):
+        current = self.snapshot()
+        for key in ("services", "socket", "socket_config", "settings", "store", "objects", "host"):
+            require(current[key] == self.before[key], "existing-state-changed-before-transition")
+        require(current["images"] == self.preloaded_images, "existing-images-changed-before-transition")
+        self.idle_engine()
+        self.mutated = True
+        self.report["restoration"] = "required"
+        self.save()
+        # Stop activation BEFORE stopping either service. Both drop-ins exist before
+        # any start, including a dependency start, can activate either daemon.
+        self.system("stop", "docker.socket")
+        self.system("stop", "docker.service")
+        self.system("stop", "containerd.service")
+        for name in ("containerd.service", "docker.service"):
+            directory = Path("/run/systemd/system") / (name + ".d")
+            if not directory.exists():
+                directory.mkdir()
+                self.created_dirs.append((directory, directory.lstat()))
+            path = directory / (f"90-pi-netns-{self.directory.name}-net-{self.namespace}-pid-{self.keeper_pid}.conf")
+            body = ("[Service]\nNetworkNamespacePath=" + self.netpath + "\n").encode()
+            with path.open("xb", buffering=0) as target:
+                index = len(self.dropins)
+                identity = os.fstat(target.fileno())
+                require(identity.st_uid == 0 and stat.S_ISREG(identity.st_mode), "unsafe-owned-dropin")
+                self.dropins.append((path, identity, hashed(b"")))
+                written = 0
+                while written < len(body):
+                    count = target.write(body[written:])
+                    require(count is not None and count > 0, "owned-dropin-write-incomplete")
+                    written += count
+                    self.dropins[index] = (path, identity, hashed(body[:written]))
+        self.system("daemon-reload")
+        self.system("start", "containerd.service")
+        self.system("start", "docker.service")
+        for name in ("containerd.service", "docker.service"):
+            unit = self.unit(name)
+            identity = process(int(unit["MainPID"]))
+            require(identity["netns"] == self.namespace and unit["NetworkNamespacePath"] == self.netpath,
+                    "engine-not-confined")
+            for key in UNIT_CONFIG:
+                if key not in ("NetworkNamespacePath", "DropInPaths"):
+                    require(hashed(unit[key]) == self.before["services"][name]["config"][key], "daemon-setting-changed")
+            require(file_hash(Path(f"/proc/{identity['pid']}/exe"))[0] == self.before["services"][name]["exe"] and
+                    hashed(Path(f"/proc/{identity['pid']}/cmdline").read_bytes()) == self.before["services"][name]["argv"], "daemon-executable-changed")
+            self.fact("confined-service", service=name, **identity)
+        bridge = self.document(["docker", "network", "inspect", "bridge"])[0]
+        self.bridge = bridge.get("Options", {}).get("com.docker.network.bridge.name", "docker0")
+        require(self.bridge == "docker0", "unsupported-existing-bridge")
+        self.subnets = [r["Subnet"] for r in bridge["IPAM"]["Config"] if r.get("Subnet")]
+        require(bool(self.subnets), "missing-private-bridge")
+        for family, binary in ((4, "iptables"), (6, "ip6tables")):
+            for hook, rules in firewall_rules(family, self.bridge, self.subnets).items():
+                chain = "PI_NETNS_" + hook
+                self.run([binary, "-w", "-N", chain])
+                for rule in rules:
+                    self.run([binary, "-w", "-A", chain, *rule])
+                self.run([binary, "-w", "-I", hook, "1", "-j", chain])
+        self.network_state()
+        self.fact("loopback", controls=self.document([sys.executable, str(Path(__file__).resolve()), "--loopback"], user=True))
+        for mode in ("local", "bridge", "host"):
+            for family in (4, 6):
+                row = self.probe(mode, family, "during")
+                require(control_pass(self.baselines[(mode, family)], row), "outside-control-unknown")
+        self.dns("during")
+        self.bazel_private_started = True
+        server_pid = int(self.text([self.bazel, "info", "server_pid"], user=True))
+        self.server = HeldProcess(server_pid)
+        require(self.server.identity["netns"] == self.namespace and
+                (server_pid, self.server.identity["start_ticks"]) !=
+                (self.old_server.identity["pid"], self.old_server.identity["start_ticks"]), "bazel-server-not-fresh-confined")
+        self.owned[server_pid] = self.server
+        server_path = Path(f"/proc/{server_pid}")
+        credentials = dict(line.split(":", 1) for line in (server_path / "status").read_text().splitlines() if ":" in line)
+        groups = [int(value) for value in credentials["Groups"].split()]
+        require(int(credentials["Uid"].split()[0]) == self.uid and int(credentials["Gid"].split()[0]) == self.gid and
+                sorted(groups) == sorted(self.groups), "changed-bazel-server-credentials")
+        self.fact("fresh-bazel-server", **self.server.identity, uid=self.uid, gid=self.gid, groups=groups,
+                  env_sha256=hashed((server_path / "environ").read_bytes()),
+                  cwd_sha256=hashed(os.readlink(server_path / "cwd")),
+                  argv_sha256=hashed((server_path / "cmdline").read_bytes()))
+
+    def network_state(self):
+        require(live(self.keeper.fd) and process(self.keeper.identity["pid"])["netns"] == self.namespace, "lost-namespace-keeper")
+        interfaces = check_links(self.document(["ip", "-d", "-j", "link", "show"]), self.bridge)
+        for family in (4, 6):
+            args = ["ip", *(["-6"] if family == 6 else []), "-j", "route", "show", "table", "all"]
+            check_routes(self.document(args), self.subnets, interfaces)
+        for binary in ("iptables", "ip6tables"):
+            for hook in ("OUTPUT", "FORWARD"):
+                rules = self.text([binary, "-w", "-S", hook]).splitlines()
+                actual = [line for line in rules if line.startswith("-A ")]
+                require(actual and actual[0] == f"-A {hook} -j PI_NETNS_{hook}", "firewall-precedence-changed")
+                counters = self.text([binary, "-w", "-L", "PI_NETNS_" + hook, "-n", "-v", "-x"])
+                rows = [line.split()[:2] for line in counters.splitlines()[2:]]
+                require(all(len(r) == 2 and all(v.isdigit() for v in r) for r in rows), "unreadable-firewall-counters")
+                self.fact("supplementary-counters", family=4 if binary == "iptables" else 6, hook=hook,
+                          counters=[[int(v) for v in r] for r in rows], zero_does_not_prove_blocking=True)
+
+    def probe(self, mode, family, phase):
+        if mode == "local":
+            row = self.document([sys.executable, str(Path(__file__).resolve()), "--tcp", str(family)], user=True)
+        else:
+            name = "pi-netns-" + self.directory.name + "-" + mode + "-" + str(family)
+            argv = ["create", "--pull=never", "--name=" + name, "--network=" + mode,
+                    "--cpus=0.25", "--memory=128m", "--user=0:0", "--read-only", "--cap-drop=ALL",
+                    "--security-opt=no-new-privileges", "--pids-limit=32", "--label=org.legion.namespace-prototype=canary",
+                    "--entrypoint=python3", self.image, "-c", "import time; time.sleep(120)"]
+            self.canary_intents[name] = mode
+            cid = self.docker(*argv)
+            require(re.fullmatch(r"[0-9a-f]{64}", cid) is not None, "invalid-canary-id")
+            inspect = self.document(["docker", "inspect", cid])[0]
+            self.canaries[cid] = canary_identity(inspect, self.image, self.image_id, self.image_env, mode, name)
+            try:
+                self.docker("start", cid)
+                inspect = self.document(["docker", "inspect", cid])[0]
+                held = HeldProcess(int(inspect["State"]["Pid"]))
+                try:
+                    namespace = held.identity["netns"]
+                    if mode == "host":
+                        require(namespace == (self.namespace if self.nsfd is not None else self.host_ns), "host-container-wrong-namespace")
+                    else:
+                        require(namespace != (self.namespace if self.nsfd is not None else self.host_ns), "bridge-container-wrong-namespace")
+                        if self.nsfd is not None:
+                            networks = inspect["NetworkSettings"]["Networks"]
+                            require(set(networks) == {"bridge"}, "canary-outside-network")
+                            self.network_state()
+                    healthy = json.loads(self.docker("exec", cid, "python3", "-c", LOOPBACK_PROGRAM, seconds=10))
+                    require(healthy == [{"address": a, "healthy": True} for a in ("127.0.0.1", "127.73.29.11", "::1")],
+                            "container-loopback-unhealthy")
+                    self.fact("container-loopback", phase=phase, mode=mode, controls=healthy)
+                    row = json.loads(self.docker("exec", cid, "python3", "-c", TCP_PROGRAM, str(family), ENDPOINTS[family], seconds=10))
+                    require(row["netns"] == namespace, "container-exec-wrong-namespace")
+                    self.fact("container-namespace", phase=phase, mode=mode, id_sha256=hashed(cid), image_id_sha256=hashed(self.image_id), **held.identity)
+                finally:
+                    held.close()
+            finally:
+                self.remove_canary(cid)
+            self.canary_intents.pop(name, None)
+        require(set(row) == {"family", "netns", "outcome", "errno"} and row["family"] == family and
+                type(row["netns"]) is int and row["outcome"] in ("connected", "rejected", "unknown") and
+                (row["errno"] is None or type(row["errno"]) is int), "unsafe-outside-control")
+        self.fact("outside-control", phase=phase, mode=mode, family=family,
+                  outcome=row["outcome"], errno=row["errno"], netns=row.get("netns"))
+        return row
+
+    def remove_canary(self, cid):
+        if cid not in self.canaries:
+            return
+        status, raw = self.run(["docker", "inspect", cid], check=False)
+        if status:
+            require(cid not in self.docker("ps", "-aq", "--no-trunc").splitlines(), "canary-inspection-unavailable")
+        else:
+            row = json.loads(raw)[0]
+            require(hashed({k: row[k] for k in ("Id", "Created", "Image", "Config", "HostConfig")}) == self.canaries[cid], "canary-identity-changed")
+            self.docker("rm", "--force", "--volumes", cid)
+        del self.canaries[cid]
+
+    def dns(self, phase):
+        for database, name in (("ahostsv4", "localhost"), ("ahostsv6", "localhost"), ("hosts", "example.com")):
+            try:
+                status, raw = self.run(["getent", database, name], user=True, seconds=6, check=False)
+                self.fact("resolver-control", phase=phase, database=database, name=name, status=status,
+                          output_sha256=hashed(raw), lines=len(raw.splitlines()), required_by_inspected_source=False)
+            except Unsupported:
+                self.fact("resolver-control", phase=phase, database=database, name=name, status=None,
+                          outcome="unknown", required_by_inspected_source=False)
+
+    def observe(self):
+        # Sampling corroborates entry/inheritance. Missed short-lived children
+        # remain gaps; only descriptor-bound ancestry grants cleanup ownership.
+        for pid, held in list(self.owned.items()):
+            if not live(held.fd) and held is not self.server and (self.client is None or pid != self.client.pid):
+                held.close()
+                del self.owned[pid]
+        candidates = {}
+        for path in Path("/proc").iterdir():
+            if path.name.isdecimal():
+                try:
+                    row = process(int(path.name))
+                    candidates[row["pid"]] = row
+                except (OSError, Unsupported, ValueError):
+                    self.sample_gaps += 1
+        roots = {pid for pid, held in self.owned.items() if live(held.fd)}
+        changed = True
+        while changed:
+            changed = False
+            for pid, row in candidates.items():
+                if pid in roots or row["parent"] not in roots:
+                    continue
+                held = None
+                try:
+                    held = HeldProcess(pid, row)
+                    parent = self.owned[row["parent"]]
+                    actual_parent = process(row["parent"])
+                    require(live(parent.fd) and all(actual_parent[k] == parent.identity[k]
+                                                   for k in ("pid", "start_ticks", "netns")), "parent-incarnation-changed")
+                except (OSError, Unsupported):
+                    if held is not None:
+                        held.close()
+                    self.sample_gaps += 1
+                    continue
+                self.owned[pid] = held
+                require(held.identity["netns"] == self.namespace, "native-descendant-left-namespace")
+                roots.add(pid)
+                changed = True
+        for pid in roots:
+            try:
+                row = process(pid)
+                require(all(row[k] == self.owned[pid].identity[k] for k in ("pid", "start_ticks", "netns")),
+                        "native-process-identity-changed")
+                row["exe_sha256"] = self.executable_hash(pid)
+                self.observed[(pid, row["start_ticks"])] = row
+            except (FileNotFoundError, ProcessLookupError):
+                self.sample_gaps += 1
+            except Unsupported as error:
+                if str(error) != "process-exited":
+                    raise
+                self.sample_gaps += 1
+
+    def native_evidence(self):
+        events = [json.loads(line) for line in (self.out / "bep.json").read_text().splitlines()]
+        require(events and events[-1].get("lastMessage") is True and not any("aborted" in e for e in events), "incomplete-native-bep")
+        results = [e["testResult"] for e in events if e.get("id", {}).get("testResult", {}).get("label") == LABEL]
+        require(len(results) == 1 and results[0].get("cachedLocally", False) is False and
+                results[0].get("executionInfo", {}).get("cachedRemotely", False) is False, "native-target-not-executed")
+        logs = [o["uri"] for o in results[0]["testActionOutput"] if o["name"] == "test.log"]
+        require(len(logs) == 1 and urlparse(logs[0]).scheme == "file", "missing-native-log")
+        directory = Path(unquote(urlparse(logs[0]).path)).parent
+        entries = list(directory.rglob("netns-test-entry.json"))
+        require(len(entries) == 1, "missing-actual-test-entry")
+        entry = json.loads(entries[0].read_text())
+        require(entry["netns"] == self.namespace and entry["uid"] == self.uid and entry["gid"] == self.gid and
+                sorted(entry["groups"]) == sorted(self.groups), "changed-test-entry-identity")
+        require(set(entry) == {"prototype_only", "ownership_proven", "pid", "start_ticks", "netns", "uid", "gid", "groups",
+                               "argv_sha256", "env_sha256", "cwd_sha256"} and entry["prototype_only"] is True and
+                entry["ownership_proven"] is False and
+                all(type(entry[k]) is int for k in ("pid", "start_ticks", "netns", "uid", "gid")) and
+                all(type(g) is int for g in entry["groups"]) and
+                all(re.fullmatch("[0-9a-f]{64}", entry[k]) for k in ("argv_sha256", "env_sha256", "cwd_sha256")),
+                "unsafe-test-entry-receipt")
+        self.fact("actual-test-entry", **entry)
+        rows = []
+        for path in directory.rglob("services-lifecycle.jsonl"):
+            rows.extend(json.loads(line) for line in path.read_text().splitlines())
+        self.fact("native-services", services=lifecycle_rows(rows, self.observed, self.namespace))
+        from bun_test_record import read_report
+        cases, failures, reason = read_report(directory / "test.xml", "packages/pi-envoy/test.xml")
+        require(reason is None and bool(cases), "missing-native-cases")
+        require(all(row["status"] in ("pass", "fail", "skip", "todo") for row in cases), "filtered-native-case")
+        safe_cases = [{"ordinal": i, "case_sha256": hashed([row["file"], row["name"], row["line"]]),
+                       "status": row["status"], "seconds": row["seconds"]} for i, row in enumerate(cases)]
+        self.fact("native-cases", count=len(cases), passed=sum(r["status"] == "pass" for r in cases),
+                  failed=sum(r["status"] == "fail" for r in cases), skipped=sum(r["status"] == "skip" for r in cases),
+                  todo=sum(r["status"] == "todo" for r in cases), cases=safe_cases,
+                  hook_failures=len(failures), cases_sha256=hashed(cases), report_sha256=file_hash(directory / "test.xml")[0])
+        self.fact("native-descendant-samples", processes=list(self.observed.values()), every_process_observed=False,
+                  observed_read_gaps=self.sample_gaps, unobserved_short_lived_processes="unknown")
+
+    def cleanup(self):
+        if self.restored:
+            return
+        self.restoring = True
+        errors = []
+        def attempt(operation):
+            try:
+                operation()
+            except BaseException:
+                errors.append("restoration-operation-failed")
+                with (self.directory / "restoration-diagnostics").open("a") as private:
+                    traceback.print_exc(file=private)
+        # Engine confinement is retained until all owned clients/tests/canaries end.
+        for held in reversed(list(self.owned.values())):
+            if held is not self.server:
+                attempt(held.stop)
+        if self.nsfd is not None and self.bazel_private_started:
+            attempt(lambda: self.run([self.bazel, "shutdown"], user=True, seconds=30))
+            if self.server is not None:
+                attempt(self.server.stop)
+        for name, mode in list(self.canary_intents.items()):
+            def recover(name=name, mode=mode):
+                status, raw = self.run(["docker", "container", "inspect", name], check=False)
+                if status == 0:
+                    row = json.loads(raw)[0]
+                    self.canaries[row["Id"]] = canary_identity(row, self.image, self.image_id, self.image_env, mode, name)
+                self.canary_intents.pop(name, None)
+            attempt(recover)
+        for cid in list(self.canaries):
+            attempt(lambda cid=cid: self.remove_canary(cid))
+        if self.mutated:
+            attempt(lambda: self.system("stop", "docker.socket"))
+            attempt(lambda: self.system("stop", "docker.service"))
+            attempt(lambda: self.system("stop", "containerd.service"))
+            for path, identity, digest in reversed(self.dropins):
+                def remove(path=path, identity=identity, digest=digest):
+                    try:
+                        actual = path.lstat()
+                    except FileNotFoundError:
+                        return
+                    require(stat.S_ISREG(actual.st_mode) and
+                            all(getattr(actual, key) == getattr(identity, key)
+                                for key in ("st_dev", "st_ino", "st_uid", "st_gid", "st_mode")) and
+                            file_hash(path)[0] == digest, "owned-dropin-changed")
+                    path.unlink()
+                attempt(remove)
+            for directory, identity in reversed(self.created_dirs):
+                def remove_directory(directory=directory, identity=identity):
+                    try:
+                        actual = directory.lstat()
+                    except FileNotFoundError:
+                        return
+                    require(stat.S_ISDIR(actual.st_mode) and
+                            all(getattr(actual, key) == getattr(identity, key)
+                                for key in ("st_dev", "st_ino", "st_uid", "st_gid", "st_mode")),
+                            "owned-directory-changed")
+                    directory.rmdir()
+                attempt(remove_directory)
+            attempt(lambda: self.system("daemon-reload"))
+            attempt(lambda: self.system("start", "containerd.service"))
+            attempt(lambda: self.system("start", "docker.service"))
+            if self.before["socket"]["ActiveState"] != "active":
+                attempt(lambda: self.system("stop", "docker.socket"))
+        # No Bazel operation occurs after this point. Original services are back
+        # in their original netns; Docker API calls cannot activate an unplanned unit.
+        if self.before is not None:
+            def restore_image():
+                if self.image is not None and not self.image_was_present:
+                    for name in ("docker.service", "containerd.service"):
+                        unit = self.unit(name)
+                        require(unit["ActiveState"] == "active" and unit["NetworkNamespacePath"] == "" and
+                                process(int(unit["MainPID"]))["netns"] == self.host_ns, "unplanned-socket-activation-refused")
+                    status, raw = self.run(["docker", "image", "inspect", self.image], check=False)
+                    if status == 0:
+                        identity = json.loads(raw)[0]["Id"]
+                        require(self.image_id is None or identity == self.image_id, "preloaded-image-identity-changed")
+                        self.docker("image", "rm", self.image)
+            attempt(restore_image)
+            def verify():
+                after = self.snapshot()
+                for name, old in self.before["services"].items():
+                    actual = after["services"][name]
+                    require(actual["identity"]["netns"] == old["identity"]["netns"], "service-placement-not-restored")
+                    require(all(actual[k] == old[k] for k in ("config", "unit_bytes", "exe", "argv")), "service-config-not-restored")
+                self.services_restored = True
+                for key in ("socket", "socket_config", "settings", "store", "objects", "images", "host"):
+                    require(after[key] == self.before[key], "existing-state-not-restored")
+                require(self.runner() == self.runner_before, "runner-control-identity-changed")
+                self.fact("exact-restoration", matched=True, host=after["host"], store_sha256=hashed(after["store"]),
+                          images_sha256=hashed(after["images"]), objects_sha256=hashed(after["objects"]), runner=self.runner_before)
+            attempt(verify)
+        release = not self.mutated or self.services_restored
+        if release and self.nsfd is not None:
+            def no_leftovers():
+                for path in Path("/proc").iterdir():
+                    if path.name.isdecimal() and int(path.name) != self.keeper_pid:
+                        try:
+                            namespace = (path / "ns/net").stat().st_ino
+                        except (FileNotFoundError, ProcessLookupError):
+                            continue
+                        require(namespace != self.namespace, "private-process-remains")
+            attempt(no_leftovers)
+            release = not errors
+        if release:
+            if self.keeper_pipe is not None:
+                os.write(self.keeper_pipe, b"release")
+                os.close(self.keeper_pipe)
+                self.keeper_pipe = None
+            if self.keeper_pid is not None:
+                attempt(lambda: os.waitpid(self.keeper_pid, 0))
+                self.keeper_pid = None
+                if self.keeper is not None:
+                    self.keeper.close()
+            if self.nsfd is not None:
+                os.close(self.nsfd)
+                self.nsfd = None
+            for held in self.owned.values():
+                held.close()
+        self.report["keeper_release"] = "released-last" if release else "retained-restoration-unproven"
+        self.restored = not errors
+        self.report["restoration"] = "verified" if not errors else "failed-or-unknown"
+        self.save()
+        require(not errors, "restoration-failed")
+
+    def execute(self):
+        status = 2
+        try:
+            self.preflight()
+            self.preload()
+            self.keep_namespace()
+            self.transition()
+            status = self.run([self.bazel, *self.words], user=True, native=True, seconds=None)
+            self.observe()
+            self.network_state()
+            require(self.objects() == self.before["objects"], "unexpected-native-docker-objects")
+            require(self.runner() == self.runner_before, "runner-control-identity-changed")
+            self.native_evidence()
+            self.report["disposition"] = "native-completed-prototype-only" if status == 0 else "native-failed"
+        except BaseException as error:
+            with (self.directory / "failure").open("a") as private:
+                traceback.print_exc(file=private)
+            self.report["disposition"] = "unsupported-or-incomplete"
+            self.report["failure_class"] = type(error).__name__ if isinstance(error, (Unsupported, OSError, ValueError, KeyError)) else "internal-error"
+            if isinstance(error, Unsupported):
+                self.report["failure_code"] = str(error)
+            status = 2
+        finally:
+            try:
+                self.cleanup()
+            except BaseException:
+                self.report["disposition"] = "restoration-failed"
+                status = 2
+            self.save()
+            # A nonempty directory retains native streams and diagnostics privately
+            # on this ephemeral runner, never in the artifact directory.
+            if not any(self.directory.iterdir()):
+                self.directory.rmdir()
+        return 128 + self.cancelled if self.cancelled else status
+
+
+def main():
+    if sys.argv[1:2] == ["--exec-gated"]:
+        descriptor = int(sys.argv[2])
+        require(os.read(descriptor, 2) == b"go", "native-launch-not-acknowledged")
+        os.close(descriptor)
+        os.execvpe(sys.argv[3], sys.argv[3:], original_environment())
+    if sys.argv[1:2] == ["--tcp"]:
+        print(json.dumps(tcp(int(sys.argv[2])) | {"netns": Path("/proc/self/ns/net").stat().st_ino}))
+        return 0
+    if sys.argv[1:] == ["--loopback"]:
+        print(json.dumps(loopback()))
+        return 0
+    if sys.argv[1:2] == ["--supervise"]:
+        return Prototype(sys.argv[2]).execute()
+    launch(sys.argv[1:])
+    return 2
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except BaseException as error:
+        if isinstance(error, SystemExit):
+            raise
+        print("namespace prototype unsupported or incomplete; no ownership check proven", file=sys.stderr)
+        sys.exit(2)

@@ -34,6 +34,10 @@ inputs:
       the targets this step read.
     required: false
     default: "false"
+  bazel:
+    description: Scratch executable transport for the unchanged native command; non-default transports retain raw evidence privately.
+    required: false
+    default: bazel
 outputs:
   labels:
     description: >-
@@ -60,8 +64,11 @@ runs:
         UNIT: ${{ inputs.unit }}
         LEG: ${{ inputs.leg }}
         LIST_ONLY: ${{ inputs.list-only }}
+        BAZEL_EXECUTABLE: ${{ inputs.bazel }}
       run: |
         set -euo pipefail
+        bazel_executable=$BAZEL_EXECUTABLE
+        unset BAZEL_EXECUTABLE
         # Bazel records its client's environment in the uploaded build events.
         unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
         if [ ! -s "$WORKFLOW_FILE" ]; then
@@ -112,8 +119,15 @@ runs:
         fi
         bazel build --config=ci //tools/bazelci/cmd/bazel-cache
         reader="$(bazel info bazel-bin)/tools/bazelci/cmd/bazel-cache/bazel-cache_/bazel-cache"
-        "${command[@]}" run --plan "$plan" --workflow "$WORKFLOW_FILE" --source "$JOB/$UNIT" --leg "$LEG" \
+        native=("${command[@]}" run --plan "$plan" --workflow "$WORKFLOW_FILE" --source "$JOB/$UNIT" --leg "$LEG"
           --selection "$(jq -er .selection "$out/selection.json")" --keep "$out" --verdict-reader "$reader"
+          --bazel "$bazel_executable")
+        if [ "$bazel_executable" = bazel ]; then
+          "${native[@]}"
+        else
+          private=$(mktemp -d "$RUNNER_TEMP/pi-netns-transport.XXXXXX")
+          "${native[@]}" >"$private/stdout" 2>"$private/stderr"
+        fi
 
 
     # Each target's testlogs directory, found by the test.log the BEP file names for it, so the
@@ -224,7 +238,7 @@ runs:
     # testlogs/.github/, which upload-artifact leaves out by default. The directory holds only the
     # BEP file, the leg's lists of targets and the testlogs directories the step
     # "Keep each target's test.xml, test.log and outputs beside the BEP file" copied there.
-    - if: always() && inputs.list-only != 'true'
+    - if: always() && inputs.list-only != 'true' && inputs.bazel == 'bazel'
       uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
       with:
         name: bazel-bep-${{ inputs.job }}-${{ inputs.unit }}-${{ inputs.leg }}

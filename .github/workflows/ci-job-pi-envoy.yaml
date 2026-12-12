@@ -88,6 +88,15 @@ jobs:
           job: pi-envoy
           changes: ${{ inputs.ci-ok-changes }}
           unit: pi-envoy
+          bazel: ${{ fromJSON(inputs.ci-ok-changes).outputs.namespace_prototype == 'true' && format('{0}/.github/scripts/pi-netns-prototype.py', github.workspace) || 'bazel' }}
+      - name: Keep prototype-only typed namespace facts; no ownership check proven
+        if: always() && fromJSON(inputs.ci-ok-changes).outputs.namespace_prototype == 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: pi-envoy-namespace-prototype-only
+          path: ${{ runner.temp }}/bazel-test/pi-envoy-pi-envoy-1/namespace-prototype.json
+          retention-days: 7
+          if-no-files-found: error
       # The pack target's tarball, from its undeclared outputs, which the step above keeps beside
       # its BEP file; a pass Bazel reused keeps its tarball there too. A run that does not reach the
       # pack target has no tarball, and uploads none. Nothing in CI reads it.

@@ -55,21 +55,22 @@ type comparison struct {
 }
 
 type shardPlan struct {
-	Schema            int                         `json:"schema"`
-	SelectionComplete bool                        `json:"selection_complete"`
-	PlacementError    string                      `json:"placement_error,omitempty"`
-	Head              string                      `json:"head"`
-	Event             string                      `json:"event"`
-	Profile           string                      `json:"profile"`
-	Scope             string                      `json:"scope,omitempty"`
-	RunID             string                      `json:"run_id"`
-	Attempt           string                      `json:"run_attempt"`
-	CIBaseSHA         string                      `json:"ci_base_sha,omitempty"`
-	Comparison        *comparison                 `json:"comparison,omitempty"`
-	RegistryMode      string                      `json:"registry_mode"`
-	Entries           []entry                     `json:"entries"`
-	Outputs           map[string]string           `json:"outputs"`
-	Requested         map[string]map[string][]int `json:"requested"`
+	Schema             int                         `json:"schema"`
+	SelectionComplete  bool                        `json:"selection_complete"`
+	PlacementError     string                      `json:"placement_error,omitempty"`
+	Head               string                      `json:"head"`
+	Event              string                      `json:"event"`
+	Profile            string                      `json:"profile"`
+	Scope              string                      `json:"scope,omitempty"`
+	RunID              string                      `json:"run_id"`
+	Attempt            string                      `json:"run_attempt"`
+	CIBaseSHA          string                      `json:"ci_base_sha,omitempty"`
+	Comparison         *comparison                 `json:"comparison,omitempty"`
+	RegistryMode       string                      `json:"registry_mode"`
+	NamespacePrototype *namespacePrototypeReceipt  `json:"namespace_prototype,omitempty"`
+	Entries            []entry                     `json:"entries"`
+	Outputs            map[string]string           `json:"outputs"`
+	Requested          map[string]map[string][]int `json:"requested"`
 }
 
 type entry struct {
@@ -145,6 +146,11 @@ func runPlan(args []string, stdout, stderr io.Writer, d dependencies) int {
 	only, deep, scopeErr := eventScope(*event, *eventPath)
 	if scopeErr != nil {
 		fmt.Fprintln(stderr, scopeErr)
+		return 2
+	}
+	prototype, prototypeErr := namespacePrototypeRequested(*event, *eventPath)
+	if prototypeErr != nil {
+		fmt.Fprintln(stderr, prototypeErr)
 		return 2
 	}
 	baseGiven := false
@@ -229,6 +235,13 @@ func runPlan(args []string, stdout, stderr io.Writer, d dependencies) int {
 			p.Outputs["pull_request_legs"] = ""
 		} else {
 			err = p.applyPlacement()
+		}
+	}
+	if err == nil && prototype {
+		if placementErr != nil {
+			err = fmt.Errorf("namespace prototype refuses incomplete placement")
+		} else {
+			err = prepareNamespacePrototype(p, file)
 		}
 	}
 	if err == nil {
@@ -373,8 +386,8 @@ func plan(file *configurations.File, opts planOptions, d dependencies) (*shardPl
 		if len(units[caller][unit]) > 0 {
 			p.Outputs[output] = "true"
 		}
-		if unit == "go-notices" || unit == "dispatch-two-builds-go" {
-			p.Outputs[strings.ReplaceAll(unit, "-", "_")] = strconv.FormatBool(len(units[caller][unit]) > 0)
+		if output := unitOutput(unit); output != "" {
+			p.Outputs[output] = strconv.FormatBool(len(units[caller][unit]) > 0)
 		}
 	}
 	if opts.quality && !qualityMarked {
@@ -400,6 +413,15 @@ func callerOutput(caller string) string {
 		return "tool_fallback"
 	default:
 		return strings.ReplaceAll(caller, "-", "_")
+	}
+}
+
+func unitOutput(unit string) string {
+	switch unit {
+	case "go-notices", "dispatch-two-builds-go":
+		return strings.ReplaceAll(unit, "-", "_")
+	default:
+		return ""
 	}
 }
 

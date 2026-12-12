@@ -1377,6 +1377,32 @@ exports_files(
         "//bazel:__pkg__",
     ],
 )
+filegroup(
+    name = "pi_netns_prototype_sources",
+    srcs = [
+        "bun_test_record.py",
+        "pi-netns-prototype.py",
+        "pi_netns_protocol.py",
+    ],
+    visibility = ["//.github/ci/jobs:__pkg__"],
+)
+
+harness_test(
+    name = "pi_netns_prototype_test",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "pi_netns_prototype_test",
+    ],
+    data = [
+        ":pi_netns_prototype_sources",
+        "pi_netns_prototype_test.py",
+        "workflow_expressions.py",
+        "//:.github/workflows/ci.yaml",
+        "//bazel/bun:runner.sh",
+    ],
+)
+
 
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
