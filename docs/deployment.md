@@ -1518,7 +1518,8 @@ A resume uses the backend's ordinary session-resume path, with no reviewer-speci
 A review role can inspect and edit tracked and untracked files, build, run tests and debug with normal tools.
 
 The recorded head is the head of the review role's current task pull request: the pull request of the task whose step the claim's agent runs as that role, a task branch's included.
-A claim whose agent runs no step of its plan as that role is given no head.
+A claim whose agent runs a step of another role is given no head.
+When the agent runs no step, including after its review step in accepting, merging or retro, it is given the issue pull request's head and base.
 The daemon takes the pull request's base tip from the same GitHub response that confirms its recorded head.
 Before it starts the review role, the daemon fills missing commits in the issue's object store with the existing read credential.
 It fetches each commit by its full ID, never by a branch, so the last head of a merged pull request whose branch was deleted is still read.

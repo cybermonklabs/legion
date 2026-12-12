@@ -51,9 +51,10 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 		"TestAMissingPullRequestIsOfTheCompletingTask", "TestAHeldTaskIsNotToldItsPullRequestIsMissing"}},
 	// The running step of the launching or supervised claim's token agent, not another agent of
 	// the same review role, read once for the launch's head and base (reviewCommits) and for the
-	// fence of each send (reviewHead). An inactive claim reads no planned task head.
+	// fence of each send (reviewHead). With no running step it follows the issue's head instead.
 	{file: "internal/daemon/specs.go", fn: "workflowRuntime.recordedReviewPR"}: {calls: 1, tests: []string{
-		"TestAReviewRoleReadsItsStepsTaskPullRequestHead", "TestAReviewersHeadIsThePullRequestHeadTheStoreRecords"}},
+		"TestAReviewRoleReadsItsStepsTaskPullRequestHead", "TestAReviewersHeadIsThePullRequestHeadTheStoreRecords",
+		"TestAReviewerPastItsStepReadsTheIssuesPullRequestHead", "TestAReviewersTurnInMergingRelaunchesAtTheIssuesNewHead"}},
 	{file: "internal/daemon/workflow.go", fn: "workflowRuntime.phaseRole"}: {calls: 1, tests: []string{"TestPhaseRoleAnswersTheRoleOfTheRunningStep"}},
 	{file: "internal/intake/facts.go", fn: "EntryFence"}: {calls: 1, tests: []string{
 		"TestACompletionOfALeftPhaseOfAnEntryRaisedSinceIsRefused"}},

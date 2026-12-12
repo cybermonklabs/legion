@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
@@ -232,8 +233,8 @@ func TestAReviewersHeadIsThePullRequestHeadTheStoreRecords(t *testing.T) {
 // whose step its claim's agent runs as that role (record.Issue.StepOfClaimAgent), never the issue's
 // own nor another task's, whichever agent holds the role and whichever role's phases row is newer.
 // The launch is given that head (specs.reviewCommits), and the base is read for that same pull
-// request (readReviewBase), which refuses a recorded head that is no full commit ID by its number. A
-// claim whose agent runs no step of its plan as the role reviews no head and reads no pull request.
+// request (readReviewBase), which refuses a recorded head that is no full commit ID by its number.
+// A claim whose agent runs a step of another role reviews no head and reads no pull request.
 func TestAReviewRoleReadsItsStepsTaskPullRequestHead(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -337,7 +338,7 @@ func TestAReviewRoleReadsItsStepsTaskPullRequestHead(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	launchHead(reviewer, "")
+	launchHead(reviewer, "issue-head")
 	launchHead(second, "task-head")
 	wrongRole := second
 	wrongRole.Role = "critic"
@@ -345,6 +346,72 @@ func TestAReviewRoleReadsItsStepsTaskPullRequestHead(t *testing.T) {
 	if head, base, err := w.reviewCommits(ctx, "CAPTURE-1", "critic", second.Token); err != nil || head != "" || base != "" {
 		t.Fatalf("launch commits of a claim whose agent runs no step as critic = %q..%q, %v; want none, unread", base, head, err)
 	}
+}
+
+// A review claim past its step still follows the issue's pull request in merging, and its
+// launch reads the base for that same head.
+func TestAReviewerPastItsStepReadsTheIssuesPullRequestHead(t *testing.T) {
+	t.Parallel()
+	const first = "1111111111111111111111111111111111111111"
+	const second = "2222222222222222222222222222222222222222"
+	const base = "3333333333333333333333333333333333333333"
+	pool := isolatedOutboxPool(t)
+	token := seedMergingReviewer(t, pool, first)
+	records := record.NewStore()
+	ctx := context.Background()
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		pr, err := records.PullRequest(ctx, tx, "CAPTURE-1")
+		if err != nil {
+			return err
+		}
+		pr.HeadSHA = second
+		return records.PutPullRequest(ctx, tx, *pr)
+	}); err != nil {
+		t.Fatalf("record the merge forward's new head: %v", err)
+	}
+	github := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/repos/acme/widgets/pulls/86" {
+			http.NotFound(w, r)
+			return
+		}
+		fmt.Fprintf(w, `{"number":86,"head":{"sha":%q},"base":{"sha":%q}}`, second, base)
+	}})
+	w := readRuntime(pool, github, quietLogger())
+	if head, err := w.reviewHead(ctx, "CAPTURE-1", claim.RoleReviewer, token); err != nil || head != second {
+		t.Fatalf("the reviewer's head in merging = %q, %v; want the issue's new head %s", head, err, second)
+	}
+	if head, gotBase, err := w.reviewCommits(ctx, "CAPTURE-1", claim.RoleReviewer, token); err != nil || head != second || gotBase != base {
+		t.Fatalf("the reviewer's commits in merging = %q..%q, %v; want %s..%s", gotBase, head, err, base, second)
+	}
+}
+
+// seedMergingReviewer records a one-task plan whose reviewer's step has ended and whose task now
+// stands at merging, with the reviewer's own phases row kept for its claim.
+func seedMergingReviewer(t *testing.T, pool *store.Pool, head string) claim.Token {
+	t.Helper()
+	seedTasks(t, pool, []string{"default"}, "default", openOn(86, "legion/CAPTURE-1", head))
+	records := record.NewStore()
+	ctx := context.Background()
+	token := mustClaimToken(t, "CAPTURE-1", claim.RoleReviewer)
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: "CAPTURE-1", Role: claim.RoleReviewer,
+			Claim: token, StepTask: "default", StepPlace: 2, Entry: 1}); err != nil {
+			return err
+		}
+		issue, err := records.Issue(ctx, tx, "CAPTURE-1")
+		if err != nil {
+			return err
+		}
+		issue.Phase = phase.Merging
+		if err := records.PutIssue(ctx, tx, *issue); err != nil {
+			return err
+		}
+		return records.MoveTask(ctx, tx, issue.Key, issue.Generation, "default",
+			record.TaskPlace{Kind: record.PlaceMerge}, record.TaskRunning)
+	}); err != nil {
+		t.Fatalf("move the reviewer's task past its step into merging: %v", err)
+	}
+	return token
 }
 
 // The base comes from the same answer as the head, and only where that answer names the recorded

@@ -3841,7 +3841,9 @@ The contract floor remains the `reviewer-own-clone` entry (id 20261130013039).
 The reviewer, and each deployment role of type `review`, starts in the ordinary writable issue workspace that `LEGION_WORKSPACE` names.
 Fresh and resumed review roles use the ordinary workspace launch and backend session-resume paths.
 A review role can use normal Git, jj, shell and file tools, edit tracked and untracked files, build, test and debug.
-The recorded head and base are those of the pull request of the review role's own step's task, a task branch's included; a claim whose agent runs no step of its plan as that role is given no head.
+The recorded head and base are those of the pull request of the review role's own step's task, a task branch's included.
+A claim whose agent runs a step of another role is given no head.
+When the agent runs no step, including after its review step in accepting, merging or retro, it is given the issue pull request's head and base.
 
 Role initialization fills missing pull request commits in the existing object store and refuses an unverifiable launch head or base.
 It does so for every role told `LEGION_REVIEW_HEAD`, which the runtime tells review roles alone; it reads that variable, not its `--role` flag, which names the agent's pod slot and may differ when an agent is numbered or runs another role's step.

@@ -3,23 +3,30 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/wait"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // pullRequestHead is the head of an issue's pull request as a test's record holds it: the daemon
@@ -154,6 +161,108 @@ func TestAReviewersNextRoundWaitsForAProcessAtTheNewHead(t *testing.T) {
 	prompts := conn.Prompts()
 	if len(prompts) != 2 || !strings.Contains(prompts[1].Message, "review round two") {
 		t.Fatalf("the reviewer was sent %+v, want round two once its process at the second head is ready", prompts)
+	}
+}
+
+// A reviewer's claim outlives its step. In merging, a merge-forward request starts a turn at
+// the old launch head; its end must relaunch the same session with the issue's new head and base.
+func TestAReviewersTurnInMergingRelaunchesAtTheIssuesNewHead(t *testing.T) {
+	t.Parallel()
+	const first = "1111111111111111111111111111111111111111"
+	const second = "2222222222222222222222222222222222222222"
+	const base = "3333333333333333333333333333333333333333"
+	pool := isolatedOutboxPool(t)
+	token := seedMergingReviewer(t, pool, first)
+	records := record.NewStore()
+	ctx := context.Background()
+	github := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/repos/acme/widgets/pulls/86" {
+			http.NotFound(w, r)
+			return
+		}
+		fmt.Fprintf(w, `{"number":86,"head":{"sha":%q},"base":{"sha":%q}}`, second, base)
+	}})
+	w := readRuntime(pool, github, quietLogger())
+	composer, err := prompts.New(t.TempDir())
+	if err != nil {
+		t.Fatalf("compose the shipped prompts: %v", err)
+	}
+	builder := specs{
+		stateDir: t.TempDir(), project: "legion", prompts: composer, appOwners: noAppOwners,
+		repository: func(context.Context, string) (launchRepository, error) {
+			return launchRepository{Repo: ghrepo.MustParse("acme/widgets"), DefaultBranch: "main"}, nil
+		},
+		hostWorkspaces:  true,
+		ensureWorkspace: func(context.Context, string, ghrepo.Repository, string) error { return nil },
+		reviewCommits:   w.reviewCommits,
+	}
+	rt, conns := fake.NewRuntime(), fake.NewConns()
+	sup := newSupervisor(ctx, nil, "legion", t.TempDir(), quietLogger())
+	sup.deps = supervise.Deps{
+		Runtime: rt, Conns: conns, Store: &outboxClaimStore{}, Specs: builder, Clock: stillClock{}, Log: quietLogger(),
+		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
+		Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
+		PluginContract: api.DaemonAPIVersion(),
+		RefreshGate:    supervise.NewRefreshGate(0),
+		ReviewHead:     w.reviewHead,
+	}
+	t.Cleanup(sup.stop)
+	live := liveClaim(1, token, sup.deps.PluginContract)
+	live.Token, live.Project, live.Tree, live.Issue, live.Role, live.State = token, "legion", "CAPTURE-1", "CAPTURE-1", claim.RoleReviewer, supervise.StateIdle
+	live.ReviewLaunchHead, live.ReviewLaunchGeneration = first, live.Generation
+	machine, _, err := sup.Create(ctx, live, "")
+	if err != nil {
+		t.Fatalf("re-adopt the reviewer past its step: %v", err)
+	}
+	conn := fake.NewConn()
+	conns.Register(token, conn)
+	handle := func(events ...supervise.Event) {
+		t.Helper()
+		for _, ev := range events {
+			if err := machine.Handle(ctx, ev); err != nil {
+				t.Fatalf("handle %T: %v", ev, err)
+			}
+		}
+		machine.Wait()
+	}
+
+	handle(supervise.StreamTurnStart{Claim: token})
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		pr, err := records.PullRequest(ctx, tx, "CAPTURE-1")
+		if err != nil {
+			return err
+		}
+		pr.HeadSHA = second
+		return records.PutPullRequest(ctx, tx, *pr)
+	}); err != nil {
+		t.Fatalf("record the merge forward's new head: %v", err)
+	}
+	handle(supervise.StreamTurnEnd{Claim: token})
+	resumes := rt.CallsOf("Resume")
+	if len(resumes) != 1 {
+		t.Fatalf("the reviewer's turn in merging resumed it %d times; want once at the new head", len(resumes))
+	}
+	launch := resumes[0].Spec
+	if launch.ReviewHead != second || launch.ReviewBase != base || launch.ResumeSessionFile != live.SessionFile {
+		t.Fatalf("the reviewer's relaunch = head %q, base %q, session %q; want %s, %s, %s",
+			launch.ReviewHead, launch.ReviewBase, launch.ResumeSessionFile, second, base, live.SessionFile)
+	}
+	if launch.Env[workspace.ReviewHeadEnv] != second || launch.Env[workspace.ReviewBaseEnv] != base {
+		t.Fatalf("the reviewer's relaunch environment = %+v; want the new head and base", launch.Env)
+	}
+	if sent := conn.Prompts(); len(sent) != 0 {
+		t.Fatalf("the old reviewer process was sent %+v before the relaunch was ready; want nothing", sent)
+	}
+	generation := machine.Claim().Generation
+	handle(supervise.RequestRegister{Claim: token, Generation: generation, Session: live.Session,
+		SessionFile: live.SessionFile, PluginContract: sup.deps.PluginContract},
+		supervise.RequestReady{Claim: token, Generation: generation, Session: live.Session})
+	if holds, err := machine.ReviewHeadHolds(ctx); err != nil || !holds {
+		t.Fatalf("the relaunched reviewer's head holds = %t, %v; want true at the new head", holds, err)
+	}
+	if got := machine.Claim(); got.ReviewLaunchHead != second || got.ReviewLaunchGeneration != got.Generation {
+		t.Fatalf("the reviewer records launch head %q at generation %d; want %s at %d",
+			got.ReviewLaunchHead, got.ReviewLaunchGeneration, second, got.Generation)
 	}
 }
 

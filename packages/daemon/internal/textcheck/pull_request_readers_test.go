@@ -18,8 +18,8 @@ type pullRequestReader struct {
 	test  string
 }
 
-// pullRequestClass is what a reader of an issue's pull request must read. Every class but theIssues
-// names whose pull request among the tasks of the issue the reader reads.
+// pullRequestClass is what a reader of an issue's pull request must read: the issue's own,
+// one or more tasks', or the running review task's with the issue's as its fallback.
 type pullRequestClass string
 
 const (
@@ -58,6 +58,10 @@ const (
 	// the agent sends, Engine.scopePullRequestRow); the issue's own for a plan of one task and a run
 	// with no plan rows.
 	itsAgent pullRequestClass = "the task its role's agent works"
+	// itsReview is the running step's task pull request when a review claim's agent runs as its
+	// role (TaskPullRequestRows), none for a step of another role, and the issue's pull request
+	// (PullRequest) when its agent runs no step, including after its review step has ended.
+	itsReview pullRequestClass = "the task its agent reviews, else the issue's outside its step"
 	// itsAct is the pull request of the task an act moves, read as its row alone through the act's
 	// scope (Engine.scopePullRequestRow): the task a move back or a sign-off names, else the one
 	// task that stands at the owner's act (workflow's actScope, which refuses TASK_REQUIRED where
@@ -88,7 +92,7 @@ var pullRequestReads = []string{
 }
 
 // issuePullRequestReads are the two reads of pullRequestReads of the issue's own pull request,
-// which a reader of class theIssues reads and no reader of another class does.
+// which readers of class theIssues and the fallback of class itsReview read.
 var issuePullRequestReads = []string{"PullRequest", "PullRequestRow"}
 
 // pullRequestReaders is every non-test reader of an issue's pull request in the daemon, with the
@@ -96,8 +100,8 @@ var issuePullRequestReads = []string{"PullRequest", "PullRequestRow"}
 // reader is a call of one of pullRequestReads, or such a read passed as a value to a function that
 // calls it (workflow's mergeForwardPullRequest). The readers of class theIssues read the issue's own
 // pull request, which is the one pull request of an issue of one task, and each later part
-// changes the class of the rows it moves; part P8 deletes the issue's reads, and from then no row
-// of class theIssues is left.
+// changes the class of the rows it moves; part P8 removes the remaining rows of class theIssues.
+// The issue fallback of class itsReview stays.
 //
 // A reader this list does not hold fails the test, and so does a row whose function no longer
 // reads what the row pins, so a new reader is decided rather than reading whichever row of the
@@ -109,8 +113,8 @@ var pullRequestReaders = map[readerSite]pullRequestReader{
 		test: "TestACompletionsKeyNamesItsTasksPhase"},
 	{file: "internal/daemon/issue_reads.go", fn: "issueRecord"}: {reads: []string{"TaskPullRequestRows"}, class: itsRead, part: "P5",
 		test: "TestTheReadJudgesTheNamedTaskElseTheImplementersElseTheOneThatMerges"},
-	{file: "internal/daemon/specs.go", fn: "workflowRuntime.recordedReviewPR"}: {reads: []string{"TaskPullRequestRows"}, class: itsAgent, part: "P7",
-		test: "TestAReviewRoleReadsItsStepsTaskPullRequestHead"},
+	{file: "internal/daemon/specs.go", fn: "workflowRuntime.recordedReviewPR"}: {reads: []string{"PullRequest", "TaskPullRequestRows"}, class: itsReview, part: "P7",
+		test: "TestAReviewerPastItsStepReadsTheIssuesPullRequestHead"},
 	{file: "internal/record/record.go", fn: "FillIdleClaims"}: {reads: []string{"MergePullRequestRow"}, class: theMerge, part: "P2",
 		test: "TestTheIdleViewReadsTheMergingTasksPullRequest"},
 	{file: "internal/workflow/awaiting_children.go", fn: "Engine.childrenHoldingSamePhaseStart"}: {reads: []string{"scopePullRequest"}, class: itsScope, part: "P4",
@@ -195,8 +199,9 @@ var pullRequestReaders = map[readerSite]pullRequestReader{
 
 // The reader list is complete, each reader reads what its row pins,
 // and nothing reads an issue's pull request that this test does not hold. A row of class theIssues
-// reads only the issue's own pull request and names the later part that moves it; a row of any
-// other class reads none of it and names a behaviour test that a test file of the daemon declares.
+// reads only the issue's own pull request and names the later part that moves it. Class itsReview
+// pins both the running task's read and the issue fallback; every other class reads no issue
+// pull request. Every class but theIssues names a behaviour test that the daemon declares.
 // The daemon's packages are parsed from the module root by the walk the test of the readers of
 // RoleFor parses them with (walkDaemonSources); test files are left out of the reader list and read
 // for the test names the list points at.
@@ -221,7 +226,9 @@ func TestEveryReaderOfAnIssuesPullRequestNamesWhichTasksItReads(t *testing.T) {
 		switch {
 		case pinned.class == theIssues && (pinned.part == "P2" || slices.ContainsFunc(pinned.reads, func(read string) bool { return !slices.Contains(issuePullRequestReads, read) })):
 			t.Errorf("%s's %s is of the class %q and pins %v of part %s, want the issue's own reads alone and the later part that moves it", site.file, site.fn, pinned.class, pinned.reads, pinned.part)
-		case pinned.class != theIssues && issues:
+		case pinned.class == itsReview && !slices.Equal(pinned.reads, []string{"PullRequest", "TaskPullRequestRows"}):
+			t.Errorf("%s's %s pins %v, want the issue fallback and the running review task's read", site.file, site.fn, pinned.reads)
+		case pinned.class != theIssues && pinned.class != itsReview && issues:
 			t.Errorf("%s's %s is of the class %q and pins %v, which read the issue's own pull request: read the pull request its class names", site.file, site.fn, pinned.class, pinned.reads)
 		case pinned.class != theIssues && !declared[pinned.test]:
 			t.Errorf("%s's %s names the behaviour test %s, which no test file of the daemon declares", site.file, site.fn, pinned.test)

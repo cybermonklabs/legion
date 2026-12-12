@@ -426,10 +426,11 @@ func (s specs) reviewerEnvironment(ctx context.Context, c supervise.Claim, spec 
 
 // recordedReviewPR reads the pull request whose head a claim of role reviews: that of the task of
 // the running step of token's agent (record.Issue.StepOfClaimAgent), provided the step runs as
-// role. With no plan rows, or no record of the issue at all, it reads the no-plan-rows task's, as
-// before plans. reviews is false for a claim that runs no step of its plan as role, which reviews
-// no head; pr is nil where the store records no pull request of the task. A task branch never
-// borrows the issue PR's head.
+// role. A running step of another role reviews no head (reviews false); a task branch never
+// borrows the issue PR's head. An agent with no running step reads the issue's pull request, so a
+// reviewer past its step still follows that head in accepting, merging and retro. With no plan
+// rows, or no record of the issue, it reads the no-plan-rows task's. pr is nil where the store
+// records no pull request.
 func (w *workflowRuntime) recordedReviewPR(ctx context.Context, issue string, role claim.Role, token claim.Token) (pr *record.PullRequest, reviews bool, err error) {
 	err = store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		pr, reviews = nil, false
@@ -446,7 +447,12 @@ func (w *workflowRuntime) recordedReviewPR(ctx context.Context, issue string, ro
 			if planned {
 				_, agent, _ := token.Cut()
 				step, running := recorded.StepOfClaimAgent(agent)
-				if !running || step.Role != role {
+				if !running {
+					reviews = true
+					pr, err = w.records.PullRequest(ctx, tx, issue)
+					return err
+				}
+				if step.Role != role {
 					return nil
 				}
 				task = step.Task
@@ -469,8 +475,9 @@ func (w *workflowRuntime) recordedReviewPR(ctx context.Context, issue string, ro
 }
 
 // reviewHead reads the local record to fence delivery to a review claim (supervise's
-// Deps.ReviewHead): the head of its task's pull request (recordedReviewPR), "" for a claim that
-// reviews no head or whose task records no pull request. It does not call GitHub.
+// Deps.ReviewHead): its running step's task pull request head, or the issue's head when its agent
+// runs no step (recordedReviewPR). It answers "" for a step of another role or a missing pull
+// request, and does not call GitHub.
 func (w *workflowRuntime) reviewHead(ctx context.Context, issue string, role claim.Role, token claim.Token) (string, error) {
 	pr, _, err := w.recordedReviewPR(ctx, issue, role, token)
 	if err != nil || pr == nil {
@@ -479,10 +486,10 @@ func (w *workflowRuntime) reviewHead(ctx context.Context, issue string, role cla
 	return pr.HeadSHA, nil
 }
 
-// reviewCommits is the head of a review claim's task pull request (recordedReviewPR) and the base
-// tip GitHub answers for that pull request (readReviewBase), "" and "" for a claim that runs no
-// step of its plan as role. A claim that reviews a task whose pull request the store does not
-// record is refused.
+// reviewCommits is the head of the pull request recordedReviewPR selects and the base tip GitHub
+// answers for it (readReviewBase): the running step's task pull request, or the issue's when the
+// agent runs no step. It answers "" and "" for a running step of another role. A claim that
+// reviews a pull request the store does not record is refused.
 func (w *workflowRuntime) reviewCommits(ctx context.Context, issue string, role claim.Role, token claim.Token) (head, base string, err error) {
 	pr, reviews, err := w.recordedReviewPR(ctx, issue, role, token)
 	if err != nil || !reviews {
