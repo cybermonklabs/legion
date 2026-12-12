@@ -1840,8 +1840,10 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		defer cancelBudget()
 		ctx, cancel := clock.WithShownDeadline(budget)
 		defer cancel()
-		if refuseTooLargeToPublish(w, d, record, item) {
-			return
+		if !isRole {
+			if refuseTooLargeToPublish(w, d, record, item) {
+				return
+			}
 		}
 		// Every topic that would deliver to no session is refused by name: a session reads
 		// only what its own consumer holds, so such a publish would reach nobody, now or later;

@@ -906,10 +906,6 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, re
 	send.item.Sender = senderStamp(ctx, d.clk(), d.registry, d.sessions, item.SourceSession)
 	// The stamp can put the message itself past the physical bound. That refusal still precedes
 	// resolution, including when there will be no holder and no kept copy.
-	if err := d.client.TooLargeToPublish(send.item); err != nil {
-		send.refused(err)
-		return
-	}
 	budget, cancelBudget := d.clk().WithDeadline(ctx, arrived.Add(listenerSendRequestBudget))
 	firstCtx, cancelFirst := clock.WithShownDeadline(budget)
 	resolvedAt := d.delivery.now()
@@ -922,6 +918,10 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, re
 	}
 	if first.State != roles.Live {
 		send.noHolder(first)
+		return
+	}
+	if err := d.client.TooLargeToPublish(send.item); err != nil {
+		send.refused(err)
 		return
 	}
 	send.hold(first)
