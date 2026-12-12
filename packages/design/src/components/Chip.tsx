@@ -15,8 +15,8 @@ import { type SurfaceLooks, useSurface } from "./surface";
 import { TruncatedText } from "./TruncatedText";
 
 /** The fill a chip of `Chip`'s own shape or the page's pill takes while selected: the neutral
- *  fill, or one of the raised tones (`chipTone`). At rest every tone is the same quiet outlined
- *  pill. */
+ *  fill, or one of four tones, drawn from `chipTone` without `SurfaceProvider` and from the host's
+ *  looks under it. At rest every tone is the same quiet outlined pill. */
 type ChipTone = "neutral" | keyof typeof chipTone;
 
 /** How much room `Chip`'s own shape takes, with or without supplied surface looks: a control's

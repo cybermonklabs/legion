@@ -446,10 +446,10 @@ export const badgePrimary = {
   text: "text-badge-info-ink",
 };
 
-/** The chip's raised tones: a badge tone lifted one step, so a chip on a tinted card stays
- * visible in dark mode. The badge tones' dark backgrounds are the same `*-950` shades as the
- * tint, so a chip built from `badge*` would vanish there; these lift it to `*-900` on dark and
- * keep the badge text. Low sits on the recessed surface and keeps the plain badge. */
+/** The chip's raised tones: a badge tone lifted one step, for a pill on a tinted background. The
+ * badge tones' dark backgrounds are the same `*-950` shades as a tint, so a pill built from
+ * `badge*` would vanish there in dark mode; these lift it to `*-900` on dark and keep the badge
+ * text. Low keeps the plain badge, whose fill is no tint's shade. */
 export const CHIP_TONE_BLOCKING_BG = THEME_COLORS["badge-danger-raised"];
 export const CHIP_TONE_HIGH_BG = THEME_COLORS["badge-warning-raised"];
 export const CHIP_TONE_MED_BG = THEME_COLORS["badge-info-raised"];
