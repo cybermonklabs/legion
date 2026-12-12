@@ -195,12 +195,42 @@ func expertPressIssueDistribution(table string) string {
 
 // reportDistributions prints every figure the spec states as a distribution rather than a row
 // count: a row count cannot show any of them, so without these lines nothing a run prints says
-// whether the data set it wrote has the shape the measurements were designed on.
+// whether the data set it wrote has the shape the measurements were designed on. Each figure of
+// distributionReadings prints a line also where no row feeds it, as a run at a small --scale can
+// leave a table: a reading that answers no row prints noRow.
 func (r *seedRun) reportDistributions(ctx context.Context) error {
-	type reading struct {
-		label string
-		query string
+	for _, item := range distributionReadings(r.sizes.expertPress, r.tableRow) {
+		rows, err := r.database.Pool.Query(ctx, item.query)
+		if err != nil {
+			return fmt.Errorf("%s: %w", item.label, err)
+		}
+		values, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return fmt.Errorf("%s: %w", item.label, err)
+		}
+		// A reading that groups its rows, as issues per project does by project, answers no row
+		// where none feeds it, and its line would stop at its label.
+		if len(values) == 0 {
+			values = []string{noRow}
+		}
+		fmt.Fprintf(r.out, "  %-32s %s\n", item.label, strings.Join(values, ", "))
 	}
+	fmt.Fprintf(r.out, "  %-32s %s\n", "versions written per band", bandReport(r.bands))
+	return nil
+}
+
+// reading is one figure of the report: its label and the query whose rows, as text, follow the
+// label on its line.
+type reading struct {
+	label string
+	query string
+}
+
+// distributionReadings are the figures reportDistributions prints, in the order it prints them:
+// those of every profile, then the expert-press ones where expertPress is set. tableRow is the
+// block id a table-row anchor names (seedRun.tableRow). Each aggregate a reading takes with no
+// group by, where a small data set can hold none of the rows it reads, goes through orNone.
+func distributionReadings(expertPress bool, tableRow string) []reading {
 	readings := []reading{
 		{"issues per project", `select project_key || '=' || count(*) from issues group by project_key order by count(*) desc, project_key`},
 		{"parent chain depth", `with recursive chain as (
@@ -208,13 +238,14 @@ func (r *seedRun) reportDistributions(ctx context.Context) error {
 			union all
 			select i.key, c.depth + 1 from issues i join chain c on i.parent_key = c.key)
 			select 'depth ' || depth || '=' || count(*) from chain group by depth order by depth`},
-		{"children per parent", `select 'max=' || max(children) || ' issues with children=' || count(*)
+		{"children per parent", `select 'max=' || ` + orNone(`max(children)`) + ` || ' issues with children=' || count(*)
 			from (select parent_key, count(*) as children from issues where parent_key is not null group by parent_key) p`},
 		{"issues with 3 or more blockers", `select count(*)::text from (
 			select issue_key from issue_links where kind = 'blocked_by' group by issue_key having count(*) >= 3) b`},
 		{"documents with 28 versions", `select count(*)::text from (
 			select artifact_id from artifact_versions group by artifact_id having count(*) = 28) v`},
-		{"versions per document", `select 'min=' || min(versions) || ' max=' || max(versions) || ' mean=' || round(avg(versions), 2)
+		{"versions per document", `select 'min=' || ` + orNone(`min(versions)`) + ` || ' max=' || ` + orNone(`max(versions)`) +
+			` || ' mean=' || ` + orNone(`round(avg(versions), 2)`) + `
 			from (select artifact_id, count(*) as versions from artifact_versions group by artifact_id) v`},
 		{"latest version size bands", `with latest as (
 			select distinct on (artifact_id) artifact_id, length(markdown) as bytes
@@ -234,7 +265,7 @@ func (r *seedRun) reportDistributions(ctx context.Context) error {
 		{"anchored comments and asks", `select 'comments=' || (select count(*) from comments where anchor is not null) ||
 			' of ' || (select count(*) from comments) || ' asks=' || (select count(*) from asks where anchor is not null) ||
 			' of ' || (select count(*) from asks) || ' on a table row=' ||
-			(select count(*) from comments where anchor->>'block_id' = ` + store.QuoteLiteral(r.tableRow) + `)`},
+			(select count(*) from comments where anchor->>'block_id' = ` + store.QuoteLiteral(tableRow) + `)`},
 		{"open asks", `select count(*) || ' of ' || (select count(*) from asks) from asks where state = 'open'`},
 		{"root messages", `select count(*) || ' of ' || (select count(*) from messages) from messages where in_reply_to is null`},
 		{"events with a session actor", `select count(*) || ' of ' || (select count(*) from events) || ' over ' ||
@@ -288,7 +319,7 @@ func (r *seedRun) reportDistributions(ctx context.Context) error {
 			from events e join issues i on i.key = e.issue_key
 			where e.type = 'issue.updated' and not (` + statusMoveEvent + `)`},
 	}
-	if r.sizes.expertPress {
+	if expertPress {
 		readings = append(readings,
 			reading{"expert-press asks per issue", expertPressIssueDistribution("asks")},
 			reading{"expert-press comments per issue", expertPressIssueDistribution("comments")},
@@ -296,32 +327,39 @@ func (r *seedRun) reportDistributions(ctx context.Context) error {
 				with replies as (select ask_id, count(*) n from comments where ask_id is not null group by ask_id),
 				     counts as (select coalesce(r.n, 0) n from asks a left join replies r on r.ask_id = a.id)
 				select 'zero=' || count(*) filter (where n = 0) ||
-				       ' p50=' || percentile_disc(0.50) within group (order by n) ||
-				       ' p95=' || percentile_disc(0.95) within group (order by n) ||
-				       ' p99=' || percentile_disc(0.99) within group (order by n) ||
-				       ' max=' || max(n)
+				       ' p50=' || ` + orNone(`percentile_disc(0.50) within group (order by n)`) + ` ||
+				       ' p95=' || ` + orNone(`percentile_disc(0.95) within group (order by n)`) + ` ||
+				       ' p99=' || ` + orNone(`percentile_disc(0.99) within group (order by n)`) + ` ||
+				       ' max=' || ` + orNone(`max(n)`) + `
 				from counts`},
 			reading{"expert-press blocks per document", `select n || ' blocks=' || count(*)
 				from (select count(*) n from document_blocks group by artifact_id) b group by n order by n`},
 			reading{"expert-press refs by source", `select from_kind || '=' || count(*) from refs group by from_kind order by from_kind`},
 		)
 	}
-	for _, item := range readings {
-		rows, err := r.database.Pool.Query(ctx, item.query)
-		if err != nil {
-			return fmt.Errorf("%s: %w", item.label, err)
-		}
-		values, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil {
-			return fmt.Errorf("%s: %w", item.label, err)
-		}
-		fmt.Fprintf(r.out, "  %-32s %s\n", item.label, strings.Join(values, ", "))
-	}
-	fmt.Fprintf(r.out, "  %-32s %s\n", "versions written per band", bandReport(r.bands))
-	return nil
+	return readings
 }
 
+// noRow is what a figure of the report reads where no row feeds it: a reading that answers no
+// row (reportDistributions), an aggregate over no row (orNone) and the band count of a run that
+// wrote no version (bandReport). A 0 there would read as a measured value, such as a document
+// with 0 versions or a median of 0 replies.
+const noRow = "none"
+
+// orNone is aggregate, an aggregate a reading takes with no group by, as text that reads noRow
+// where the aggregate meets no row. Over no row max, min, avg and percentile_disc answer NULL,
+// and a NULL concatenated into a figure makes its whole line NULL, which pgx.RowTo[string]
+// refuses, failing the run after every row is written.
+func orNone(aggregate string) string {
+	return `coalesce((` + aggregate + `)::text, '` + noRow + `')`
+}
+
+// bandReport is the versions written in each markdown size band as band=count pairs in band
+// order, or noRow where the run wrote none.
 func bandReport(bands map[string]int) string {
+	if len(bands) == 0 {
+		return noRow
+	}
 	names := make([]string, 0, len(bands))
 	for name := range bands {
 		names = append(names, name)
@@ -487,6 +525,11 @@ func (r *seedRun) reportExpertPressSubjects(ctx context.Context) error {
 		values, err := pgx.CollectRows(rows, pgx.RowTo[string])
 		if err != nil {
 			return fmt.Errorf("%s subjects: %w", subject.label, err)
+		}
+		// A small data set can hold no such subject, as at --scale 0.0001, where the one ask is
+		// closed: the line then reads noRow, as a figure of reportDistributions does.
+		if len(values) == 0 {
+			values = []string{noRow}
 		}
 		fmt.Fprintf(r.out, "  %-32s %s\n", subject.label, strings.Join(values, ", "))
 	}

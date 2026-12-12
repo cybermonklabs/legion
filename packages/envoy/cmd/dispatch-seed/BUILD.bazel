@@ -67,6 +67,7 @@ go_test(
         "expert_press_test.go",
         "keyword_fill_test.go",
         "refusal_test.go",
+        "report_test.go",
         "seed_shapes_test.go",
         "seed_test.go",
         "write_deliveries_lock_steps_test.go",
