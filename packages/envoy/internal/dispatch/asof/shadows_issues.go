@@ -185,12 +185,17 @@ func issuesShadow(cut string) string {
 // revision, since the table holds a row only for an issue whose revision has advanced. The
 // append stores the revision the issue holds at the write into each of the issue's payloads
 // (events.Broker.QueueAppend, model.IssueEventPayload.WithRankRevision), and Dispatch's writes of
-// a rank input (rank, priority, status, parent and the issue's blocked_by set, the triggers of
-// migrations 20261212070505 and 20261212070521) append the issue's whole-issue event in the same
-// transaction. A link removed by the cascade of its target issue's delete advances the revision
-// of the issue it blocked with no event of that issue, which then reads at a later cut with the
-// revision of its last event. A payload written before the revisions existed holds none, and
-// the issue has no row, which reads as 0 (store.IssueRankRevisionOf).
+// a rank input (rank, priority, a status into or out of done, parent and the issue's blocked_by
+// set, the triggers of migrations 20261212070505 and 20261212070521) append the issue's
+// whole-issue event in the same transaction. Two writes leave the shadow behind the table, and
+// only reads at a cut (?as_of=) see it; no daemon reads a revision at a cut:
+//   - During the rollout the migrations apply before the new pods start, so an older Dispatch
+//     pod's write of a rank input advances the revision through the trigger and appends a payload
+//     with no rank_revision. A cut after it reads 0 (no row, store.IssueRankRevisionOf) while the
+//     table holds the advanced revision, until the issue's next whole-issue event.
+//   - A link removed by the cascade of its target issue's delete advances the revision of the
+//     issue it blocked with no event of that issue, which then reads at a later cut with the
+//     revision of its last event.
 func deliveryRankIssueRevisionsShadow(cut string) string {
 	return `select i.key as issue_key,
 		(s.payload->>'rank_revision')::bigint as revision
