@@ -161,9 +161,9 @@ type knownSessionsOpts struct {
 	touches KnownSessionTouches
 	// counters are WithKnownSessionCounters', none unless the listener passes them.
 	counters KnownSessionCounters
-	// bucketWrap wraps the bucket's legacy handle (WithKnownSessionBucketWrap), nil unless a test
-	// sets it.
-	bucketWrap func(nats.KeyValue) nats.KeyValue
+	// bucketWrap wraps the bucket's handle (WithKnownSessionBucketWrap), nil unless a test sets
+	// it.
+	bucketWrap func(bus.KeyValue) bus.KeyValue
 }
 
 // WithKnownSessionReplicas sets the copies the bucket is created with, as the deployment's replica
@@ -234,13 +234,15 @@ func WithKnownSessionCounters(counters KnownSessionCounters) KnownSessionsOption
 	return func(o *knownSessionsOpts) { o.counters = counters }
 }
 
-// WithKnownSessionBucketWrap wraps the legacy handle of the bucket each attempt of the store opens
+// WithKnownSessionBucketWrap wraps the handle of the bucket each attempt of the store opens
 // (openBucket), at the start and in the background repair alike, so a test sees or holds each call
-// the store makes through it: wrap is given the handle the attempt opened, and what it answers is
-// paired with that handle's own connection (bus.NewKeyValue). A watcher's move to another
-// connection (Rewatch) opens a handle of its own, which the wrap does not reach. The listener
-// passes none.
-func WithKnownSessionBucketWrap(wrap func(nats.KeyValue) nats.KeyValue) KnownSessionsOption {
+// the store makes through it: wrap is given the handle the attempt opened, and answers the handle
+// the store uses in its place, which a test builds over the given handle's own jetstream handle
+// and connection (bus.NewKeyValue), wrapping its legacy handle and the jetstream handle a write
+// under its caller's context goes through (bus.KeyValue.WatchHandle) alike. A watcher's move to
+// another connection (Rewatch) opens a handle of its own, which the wrap does not reach. The
+// listener passes none.
+func WithKnownSessionBucketWrap(wrap func(bus.KeyValue) bus.KeyValue) KnownSessionsOption {
 	return func(o *knownSessionsOpts) { o.bucketWrap = wrap }
 }
 
@@ -330,7 +332,7 @@ type KnownSessions struct {
 	// the handle each attempt opens (WithKnownSessionBucketWrap); neither is set unless the
 	// listener or a test passed it.
 	counters   KnownSessionCounters
-	bucketWrap func(nats.KeyValue) nats.KeyValue
+	bucketWrap func(bus.KeyValue) bus.KeyValue
 
 	// mu guards records, chunks, markers, topics and unknown, which are kept in step: every record
 	// the copy stores or removes for the bucket's sake is indexed or unindexed, and its unknown keys
@@ -1000,8 +1002,8 @@ func (s *KnownSessions) writeWithin(ctx context.Context, record KnownSession, th
 	}
 	kv, epoch := watcher.Handle()
 	if admission != nil {
-		written, err := s.writeRecord(ctx, watcher, kv, epoch, record.SessionID, record, buf, unknown, held.stored(), func(value []byte) (uint64, error) {
-			return kv.Update(record.SessionID, value, admission.revision)
+		written, err := s.writeRecord(ctx, watcher, kv, epoch, record.SessionID, record, buf, unknown, held.stored(), func(ctx context.Context, value []byte) (uint64, error) {
+			return kv.UpdateWithin(ctx, record.SessionID, value, admission.revision)
 		}, nil)
 		if err != nil {
 			return err
@@ -1024,11 +1026,11 @@ func (s *KnownSessions) writeWithin(ctx context.Context, record KnownSession, th
 		if buf, err = store.EncodeKeeping(record, unknown); err != nil {
 			return err
 		}
-		head := func(value []byte) (uint64, error) {
+		head := func(ctx context.Context, value []byte) (uint64, error) {
 			if stored.Kind == bus.LeaderAbsent {
-				return kv.Create(record.SessionID, value)
+				return kv.CreateWithin(ctx, record.SessionID, value)
 			}
-			return kv.Update(record.SessionID, value, stored.Revision)
+			return kv.UpdateWithin(ctx, record.SessionID, value, stored.Revision)
 		}
 		written, err := s.writeRecord(ctx, watcher, kv, epoch, record.SessionID, record, buf, unknown, held.stored(), head, nil)
 		if errors.Is(err, ErrKnownSessionsUnavailable) {
@@ -1047,16 +1049,17 @@ func (s *KnownSessions) writeWithin(ctx context.Context, record KnownSession, th
 	}
 }
 
-// writeRecord writes record, encoded as buf, under key through kv with head, the write
-// of the record's head - a compare-and-swap, or a put (kvchunk.Write) - and replaced the layout of
-// the record head replaces, and puts a record the bucket stored in the copy, with unknown, the
-// keys of it this build does not name that buf carries (store.EncodeKeeping). A head the bucket
-// refused as a compare-and-swap another write beat stores nothing, and is Written.Stored false
-// with no error. sent counts each bucket write the write sends (kvchunk.Sent): the sweep's touch
-// passes its Refreshes counter, and every other caller nil.
+// writeRecord writes record, encoded as buf, under key through kv with head, the write of the
+// record's head - a compare-and-swap, or a put (kvchunk.Write) - sent under the context
+// kvchunk.Write hands it, ctx, and replaced the layout of the record head replaces, and puts a
+// record the bucket stored in the copy, with unknown, the keys of it this build does not name that
+// buf carries (store.EncodeKeeping). A head the bucket refused as a compare-and-swap another write
+// beat stores nothing, and is Written.Stored false with no error. sent counts each bucket write the
+// write sends (kvchunk.Sent): the sweep's touch passes its Refreshes counter, and every other
+// caller nil.
 // key is separate from the record's SessionID so a touch keeps a copied record's stored fields.
 func (s *KnownSessions) writeRecord(ctx context.Context, watcher *kvwatch.Watcher, kv bus.KeyValue, epoch uint64, key string, record KnownSession, buf []byte,
-	unknown map[string]json.RawMessage, replaced kvchunk.Layout, head func(value []byte) (uint64, error), sent kvchunk.Sent) (kvchunk.Written, error) {
+	unknown map[string]json.RawMessage, replaced kvchunk.Layout, head func(ctx context.Context, value []byte) (uint64, error), sent kvchunk.Sent) (kvchunk.Written, error) {
 	// A chunked record's manifest carries the record with the topics it can fit in place of its
 	// full list (store.ChunkedRecordView), which a listener of an earlier build reads as this
 	// session: such a listener does not join chunks, and would otherwise know nothing of a
@@ -1429,8 +1432,8 @@ func (s *KnownSessions) touch(ctx context.Context, watcher *kvwatch.Watcher, ses
 	if err != nil {
 		return err
 	}
-	_, err = s.writeRecord(ctx, watcher, kv, epoch, sessionID, record, buf, unknown, layout, func(value []byte) (uint64, error) {
-		return kv.Update(sessionID, value, revision)
+	_, err = s.writeRecord(ctx, watcher, kv, epoch, sessionID, record, buf, unknown, layout, func(ctx context.Context, value []byte) (uint64, error) {
+		return kv.UpdateWithin(ctx, sessionID, value, revision)
 	}, s.counters.Refreshes)
 	return err
 }

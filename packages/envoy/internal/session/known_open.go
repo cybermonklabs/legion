@@ -74,15 +74,15 @@ func knownGrantWait(conn *nats.Conn, err error) time.Duration {
 
 // openBucket makes one attempt to open the bucket on conn within ctx (openKnownBucket) and records
 // whether it found the bucket missing (bucketMissing), which a write then reads: the start's
-// attempt and the background repair's alike. A test's WithKnownSessionBucketWrap wraps the
-// legacy handle it opens.
+// attempt and the background repair's alike. A test's WithKnownSessionBucketWrap wraps the handle
+// it opens.
 func (s *KnownSessions) openBucket(ctx context.Context, conn *nats.Conn) (bus.KeyValue, error) {
 	kv, err := openKnownBucket(ctx, conn, s.replicas, s.openWait, s.serveWait)
 	if !errors.Is(err, bus.ErrCopiedBucketGrantBackoff) {
 		s.bucketMissing.Store(errors.Is(err, bus.ErrBucketMissing))
 	}
 	if err == nil && s.bucketWrap != nil {
-		kv = bus.NewKeyValue(s.bucketWrap(kv.Legacy()), kv.WatchHandle(), kv.Streams())
+		kv = s.bucketWrap(kv)
 	}
 	return kv, err
 }
