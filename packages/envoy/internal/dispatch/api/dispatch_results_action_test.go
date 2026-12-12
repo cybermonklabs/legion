@@ -484,8 +484,8 @@ var resultsActionExpression = regexp.MustCompile(`\$\{\{\s*([^}]*?)\s*\}\}`)
 // writes nothing; a config that lacks a field the run needs fails naming the field and no value;
 // a write the route refuses is an error annotation that names the check and the answer; each run
 // that read its token prints one notice of the run the token names, after the token's mask; and
-// the secret DISPATCH_RESULTS reaches each job of ci.yaml that calls the action from
-// large-pr-lanes.yaml's job that calls ci.yaml, and no other secret does.
+// the secret DISPATCH_RESULTS reaches each job of ci.yaml that calls the action from ci.yaml's job
+// that calls its file, and no other secret but the remote cache's does.
 func TestTheResultsActionWritesTheChecksOfItsCheckRunsJob(t *testing.T) {
 	t.Parallel()
 	text, err := os.ReadFile(resultsActionPath)

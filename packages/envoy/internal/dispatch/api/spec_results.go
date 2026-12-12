@@ -165,7 +165,8 @@ func (s *server) recordResultsTokenResult(w http.ResponseWriter, r *http.Request
 
 // actionsResultEvents are the events whose runs a GitHub Actions token writes the results of: a
 // pull request's, a merge queue's and a scheduled run of ci.yaml, and a pull request review's run
-// of large-pr-lanes.yaml, which runs a large pull request's slow jobs of ci.yaml at its approval.
+// of large-pr-lanes.yaml, a caller of ci.yaml at a large pull request's approval, which this
+// repository no longer has.
 var actionsResultEvents = []string{"pull_request", "merge_group", "schedule", "pull_request_review"}
 
 // actionsResultWorkflow is the workflow file whose pull_request, merge_group and schedule runs a

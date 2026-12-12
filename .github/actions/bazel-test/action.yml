@@ -166,7 +166,7 @@ runs:
     # time for package Elapsed, where a reused result may give none, and drop conversion-time Time
     # stamps, so go_cpu_record.py still takes its window from CPU rows.
     - name: Keep each Go test target's test2json events
-      if: always() && inputs.list-only != 'true' && inputs.command == 'test'
+      if: always() && inputs.list-only != 'true'
       shell: bash
       env:
         OUT: ${{ runner.temp }}/bazel-test/${{ inputs.job }}-${{ inputs.unit }}-${{ inputs.leg }}
