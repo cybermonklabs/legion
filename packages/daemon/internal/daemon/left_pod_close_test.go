@@ -21,8 +21,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
-	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -624,8 +624,8 @@ func TestTwoRunsOfALeftPodCloseCheckAfterALostLeaseDoNotDeadlock(t *testing.T) {
 		t.Fatalf("begin the lane's transaction: %v", err)
 	}
 	defer func() { _ = lane.Rollback(context.Background()) }()
-	if err := treelifecycle.Serialize(ctx, lane); err != nil {
-		t.Fatalf("take the lifecycle serializer: %v", err)
+	if err := testpg.TakeExclusive(ctx, lane); err != nil {
+		t.Fatalf("take the project barrier: %v", err)
 	}
 	ran := make(chan error, 1)
 	go func() { ran <- rig.runner.checkIssueWorkspace(context.Background(), row, check) }()

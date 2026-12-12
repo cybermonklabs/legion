@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // The log lines of the second read's row (conflictConfirm) and of the workflow's answer to it that
@@ -626,7 +627,7 @@ func recordCapture(t *testing.T, pool *store.Pool, change func(*record.PullReque
 	ctx := context.Background()
 	records := record.NewStore()
 	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := intake.SerializeFacts(ctx, tx); err != nil {
+		if err := testpg.TakeExclusive(ctx, tx); err != nil {
 			return err
 		}
 		pr, err := records.PullRequest(ctx, tx, "CAPTURE-1")

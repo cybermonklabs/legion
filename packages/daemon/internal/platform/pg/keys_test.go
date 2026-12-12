@@ -44,7 +44,6 @@ func TestEveryKeyOfMainKeepsItsValue(t *testing.T) {
 		name, registry, legacy string
 		args, legacyArgs       []any
 	}{
-		{"apply fact", expression(takeApplyFact, "pg_advisory_xact_lock"), `hashtext('legion.apply_fact')`, nil, nil},
 		{"give up", expression(takeGiveUp, "pg_advisory_xact_lock"), `hashtext('legion.intake_give_up_notice:' || $1::text)`, []any{"INFRA"}, []any{"INFRA"}},
 		{"lifecycle", expression(takeLifecycle, "pg_advisory_xact_lock"), `hashtext('legion.outbox.lifecycle:' || $1::text)`, []any{"LEGION-1"}, []any{"LEGION-1"}},
 		{"catch up", expression(takeCatchUp, "pg_advisory_xact_lock"), `hashtext('legion.outbox.catch-up:' || $1::text)`, []any{"LEGION-1"}, []any{"LEGION-1"}},
@@ -93,7 +92,6 @@ func TestEveryKeyOfMainKeepsItsValue(t *testing.T) {
 		probe      string
 		probeArgs  []any
 	}{
-		{"fact", KeyApplyFact, nil, `select pg_try_advisory_xact_lock(hashtext('legion.apply_fact'))`, nil},
 		{"give up", KeyIntakeGiveUpNotice, []any{"INFRA"}, `select pg_try_advisory_xact_lock(hashtext('legion.intake_give_up_notice:' || $1::text))`, []any{"INFRA"}},
 		{"lifecycle", KeyOutboxLifecycle, []any{"LEGION-1"}, `select pg_try_advisory_xact_lock(hashtext('legion.outbox.lifecycle:' || $1::text))`, []any{"LEGION-1"}},
 		{"catch up", KeyOutboxCatchUp, []any{"LEGION-1"}, `select pg_try_advisory_xact_lock(hashtext('legion.outbox.catch-up:' || $1::text))`, []any{"LEGION-1"}},
@@ -103,13 +101,7 @@ func TestEveryKeyOfMainKeepsItsValue(t *testing.T) {
 	}
 	for _, row := range cases {
 		t.Run(row.name, func(t *testing.T) {
-			var tx pgx.Tx
-			var err error
-			if row.key == KeyApplyFact {
-				tx, err = counted.BeginRaw(Track(ctx, ClassFacts), pgx.TxOptions{})
-			} else {
-				tx, err = first.Begin(ctx)
-			}
+			tx, err := first.Begin(ctx)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -232,55 +224,3 @@ func TestEveryKeyOfMainKeepsItsValue(t *testing.T) {
 		}
 	})
 }
-
-func TestTheFactLockRequiresTheHandedOutConnectionToCountAsFacts(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name  string
-		class Class
-		raw   bool
-		wrap  bool
-		want  bool
-	}{
-		{name: "facts", class: ClassFacts, want: true},
-		{name: "api", class: ClassAPI},
-		{name: "wrapped facts", class: ClassFacts, wrap: true, want: true},
-		{name: "wrapped api", class: ClassAPI, wrap: true},
-		{name: "unmarked", class: ClassUnmarked},
-		{name: "uncounted raw transaction", raw: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			pool := classPool(t, 2)
-			ctx := Track(context.Background(), tc.class)
-			var tx pgx.Tx
-			var err error
-			if tc.raw {
-				tx, err = pool.pool.Begin(ctx)
-			} else {
-				tx, err = pool.BeginRaw(ctx, pgx.TxOptions{})
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer func() { _ = tx.Rollback(context.Background()) }()
-			savepoint, err := tx.Begin(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer func() { _ = savepoint.Rollback(context.Background()) }()
-			var q pgx.Tx = savepoint
-			if tc.wrap {
-				q = lockTestWrapper{Tx: q}
-			}
-			err = TakeLock(InClass(ctx, ClassFacts), q, KeyApplyFact)
-			if (err == nil) != tc.want {
-				t.Fatalf("fact lock on %s connection with a facts context = %v, want success %t", tc.name, err, tc.want)
-			}
-		})
-	}
-}
-
-type lockTestWrapper struct{ pgx.Tx }
-
-func (t lockTestWrapper) Unwrap() pgx.Tx { return t.Tx }

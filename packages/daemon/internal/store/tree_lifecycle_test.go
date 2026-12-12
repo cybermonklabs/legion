@@ -333,7 +333,7 @@ func holdSerializerThenLock(t *testing.T, store *Store, lock string, step func()
 		t.Fatal(err)
 	}
 	defer func() { _ = fact.Rollback(ctx) }()
-	if err := treelifecycle.Serialize(ctx, fact); err != nil {
+	if err := takeExclusiveForTest(ctx, fact); err != nil {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)

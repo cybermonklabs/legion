@@ -108,15 +108,28 @@ func emptyDatabase(t *testing.T) string {
 	return testURL.String()
 }
 
-// migratedStore is an empty database with the schema applied.
+// testProject is the project whose barrier the transactions of a test store's pool take
+// (migratedStore): a pool that names no project refuses every barrier (treelock.ErrNoHeld).
+const testProject = "TEST"
+
+// migratedStore is an empty database with the schema applied, its pool's transactions taking
+// testProject's barrier.
 func migratedStore(t *testing.T) *Store {
 	t.Helper()
 	store, err := Open(context.Background(), migratedStoreTemplate.Clone(t, "legion_store_test"))
 	if err != nil {
 		t.Fatalf("open the cloned database: %v", err)
 	}
+	store.Pool().UseProject(testProject)
 	t.Cleanup(store.Close)
 	return store
+}
+
+// takeExclusiveForTest takes the project barrier exclusive in tx, as a write the store runs under
+// treelock.Exclusive does, so the store's writes wait for tx.
+func takeExclusiveForTest(ctx context.Context, tx pgx.Tx) error {
+	_, err := tx.Exec(ctx, `select legion_take_exclusive($1)`, testProject)
+	return err
 }
 
 func randomSuffix(t *testing.T) string {

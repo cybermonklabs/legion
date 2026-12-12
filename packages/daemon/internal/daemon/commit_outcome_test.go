@@ -36,7 +36,7 @@ import (
 
 // faultMatch is the SQL every transaction that serializes with the facts sends (intake's
 // SerializeFacts): an admission reconcile's and a fact's.
-const faultMatch = "legion.apply_fact"
+const faultMatch = "legion_take_exclusive"
 
 // noticesReleasedMessage is what a release of the notices waiting for a ready architect logs
 // once its transaction has committed (outbox.releaseWaiting).

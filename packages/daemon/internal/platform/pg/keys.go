@@ -43,7 +43,6 @@ const NamespaceLeader int32 = 1208002
 
 // keyTable is the complete inventory. New keys add a two-key namespace here.
 var keyTable = []Key{
-	{&keyData{id: 1, name: "apply_fact", label: "apply_fact", form: oneFixed, namespace: `hashtext('legion.apply_fact')`, scope: transaction, mode: exclusive, sql: takeApplyFact}},
 	{&keyData{id: 2, name: "intake_give_up_notice", label: "give_up_notice", form: oneText, namespace: "legion.intake_give_up_notice:", scope: transaction, mode: exclusive, sql: takeGiveUp}},
 	{&keyData{id: 3, name: "outbox.lifecycle", label: "outbox_lifecycle", form: oneText, namespace: "legion.outbox.lifecycle:", scope: transaction, mode: exclusive, sql: takeLifecycle}},
 	{&keyData{id: 4, name: "outbox.catch-up", label: "catch_up", form: oneText, namespace: "legion.outbox.catch-up:", scope: transaction, mode: exclusive, sql: takeCatchUp}},
@@ -54,19 +53,24 @@ var keyTable = []Key{
 	// The migration lock's number is arbitrary and fixed: all daemons must agree.
 	{&keyData{id: 9, name: "migrate", label: "migrate", form: oneFixed, namespace: "1208001", scope: transaction, mode: exclusive, sql: takeMigrate}},
 	{&keyData{id: 10, name: "leader", label: "leader", form: twoKey, namespace: "1208002", scope: transaction, mode: sharedAndExclusive, sql: takeLeader}},
+	// The tree key and the project barrier are taken only by the tree_locks migration's functions,
+	// which treelock.Take calls: TakeLock refuses both.
+	{&keyData{id: 11, name: "tree", label: "tree", form: twoKey, namespace: "1208003", scope: transaction, mode: exclusive, sql: takeTree}},
+	{&keyData{id: 12, name: "barrier", label: "barrier", form: twoKey, namespace: "1208004", scope: transaction, mode: sharedAndExclusive, sql: takeBarrier}},
 }
 
 var (
-	KeyApplyFact          = keyTable[0]
-	KeyIntakeGiveUpNotice = keyTable[1]
-	KeyOutboxLifecycle    = keyTable[2]
-	KeyOutboxCatchUp      = keyTable[3]
-	KeyHookPromptsMessage = keyTable[4]
-	KeyMergeRead          = keyTable[5]
-	KeyPauseIssue         = keyTable[6]
-	KeyDaemon             = keyTable[7]
-	KeyMigrate            = keyTable[8]
-	KeyLeader             = keyTable[9]
+	KeyIntakeGiveUpNotice = keyTable[0]
+	KeyOutboxLifecycle    = keyTable[1]
+	KeyOutboxCatchUp      = keyTable[2]
+	KeyHookPromptsMessage = keyTable[3]
+	KeyMergeRead          = keyTable[4]
+	KeyPauseIssue         = keyTable[5]
+	KeyDaemon             = keyTable[6]
+	KeyMigrate            = keyTable[7]
+	KeyLeader             = keyTable[8]
+	KeyTree               = keyTable[9]
+	KeyBarrier            = keyTable[10]
 )
 
 // Keys returns a copy of the complete registry.

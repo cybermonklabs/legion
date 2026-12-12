@@ -445,8 +445,8 @@ func lockReleaseMark(ctx context.Context, tx pgx.Tx, project, issue string) (boo
 // (PauseOfWake's LockOpenPauseByTokenTx) and before it writes a resume. The stop transaction of a
 // project's pause (internal/daemon's projectPause.stopTx), whose owed launch is a take, locks the
 // mark first (LockReleaseMark), before the issue's pause lock (LockIssueForPause), the pause's row
-// and its writes. The workflow's take and the cancel both take the global fact serializer first
-// (treelifecycle.Serialize), then the mark. The cancel takes the issue's pause lock and the pause's
+// and its writes. The workflow's take and the cancel both take the project barrier first
+// (TransactScoped), then the mark. The cancel takes the issue's pause lock and the pause's
 // row after the mark, and before it writes or deletes a start or a resume (CancelIssueRelease).
 // The outbox's delivery take holds no lock when it locks the mark. The record holds no lock when
 // it locks the mark. It locks the pause's row after the mark, and before it writes a resume or a
@@ -467,7 +467,7 @@ func lockReleaseMark(ctx context.Context, tx pgx.Tx, project, issue string) (boo
 // words of a pod the pause kept, in a pod that is gone. Every writer of a hold takes the issue's
 // pause lock (LockIssueForPause) before it writes the hold's row, and no wake that locks the row
 // holds that lock. Of the other locks a writer holds by then, a wake asks only for the fact
-// serializer a tree's cleanup holds (treelifecycle.Serialize), and a workflow wake takes it before
+// barrier a tree's cleanup holds (the project barrier), and a workflow wake takes it before
 // the row, so a wait for the row closes no cycle.
 //
 // Every wake runs through here — the four the workflow applies inside a fact's transaction, the

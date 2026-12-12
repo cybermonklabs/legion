@@ -44,8 +44,8 @@ func rankAsk(t *testing.T, a *Admission) intake.RankAsk {
 
 func rankBoot(t *testing.T, pool *pgxpool.Pool, a *Admission) {
 	t.Helper()
-	if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), testpg.Counted(pool), func(ctx context.Context, tx pgx.Tx) error {
-		if err := intake.SerializeFacts(ctx, tx); err != nil {
+	if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), testpg.ForProject(pool, testpg.Project), func(ctx context.Context, tx pgx.Tx) error {
+		if err := testpg.TakeExclusive(ctx, tx); err != nil {
 			return err
 		}
 		_, err := a.Reconcile(ctx, tx, nil, 0, intake.DispatchConsumerPosition{})

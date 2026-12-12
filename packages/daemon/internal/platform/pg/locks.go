@@ -2,7 +2,6 @@ package pg
 
 import (
 	"context"
-	"errors"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
@@ -15,7 +14,10 @@ type Querier interface {
 }
 
 const (
-	takeApplyFact     = `select pg_advisory_xact_lock(hashtext('legion.apply_fact'))`
+	// takeTree and takeBarrier record the values the tree_locks migration's functions lock; Go
+	// never sends them (takeSQL).
+	takeTree          = `select pg_advisory_xact_lock(1208003, hashtext('tree/' || $1::text))`
+	takeBarrier       = `select pg_advisory_xact_lock(1208004, hashtext($1::text))`
 	takeGiveUp        = `select pg_advisory_xact_lock(hashtext('legion.intake_give_up_notice:' || $1::text))`
 	takeLifecycle     = `select pg_advisory_xact_lock(hashtext('legion.outbox.lifecycle:' || $1::text))`
 	takeCatchUp       = `select pg_advisory_xact_lock(hashtext('legion.outbox.catch-up:' || $1::text))`
@@ -31,16 +33,8 @@ const (
 	unlockDaemon      = `select pg_advisory_unlock(hashtextextended('legion.daemon:' || $1::text, 0))`
 )
 
-// errFactLockClass refuses the fact lock (KeyApplyFact) on a transaction whose connection does not
-// count in facts, before anything is sent. TakeLock and a typed transaction's Lock statement return
-// it alike.
-var errFactLockClass = errors.New("pg: fact lock requires a connection counted in facts")
-
 // TakeLock takes key, a transaction key of the registry, in q's transaction.
 func TakeLock(ctx context.Context, q pgx.Tx, key Key, params ...any) error {
-	if key == KeyApplyFact && !factCounted(q) {
-		return errFactLockClass
-	}
 	sql, err := takeSQL(key)
 	if err != nil {
 		return err
@@ -52,25 +46,13 @@ func TakeLock(ctx context.Context, q pgx.Tx, key Key, params ...any) error {
 	return err
 }
 
-func factCounted(q pgx.Tx) bool {
-	if counted, ok := q.(*storeTx); ok {
-		return counted.handout != nil && counted.handout.class == ClassFacts
-	}
-	wrapped, ok := q.(interface{ Unwrap() pgx.Tx })
-	if !ok {
-		return false
-	}
-	inner := wrapped.Unwrap()
-	return inner != nil && inner.Conn() == q.Conn() && factCounted(inner)
-}
-
 // takeSQL is the statement that takes key in a transaction: one constant for each transaction key
 // of the registry, picked by key, so that the static walk of the daemon's SQL (claimwalk) reads
 // each text.
 func takeSQL(key Key) (string, error) {
 	switch key {
-	case KeyApplyFact:
-		return takeApplyFact, nil
+	case KeyTree, KeyBarrier:
+		return "", fmt.Errorf("pg: key %q is taken only by the tree_locks migration's functions (treelock.Take)", key.Name())
 	case KeyIntakeGiveUpNotice:
 		return takeGiveUp, nil
 	case KeyOutboxLifecycle:

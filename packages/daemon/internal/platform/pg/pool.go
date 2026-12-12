@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/poolguard"
+
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 )
 
@@ -89,6 +90,20 @@ type Pool struct {
 	refused refusalSites
 	// counts holds each class's connections in use and its waits for a hand-out (Acquire).
 	counts classCounters
+	// project is the project whose barrier the pool's transactions take (UseProject).
+	project atomic.Pointer[string]
+}
+
+// UseProject sets the project whose barrier and tree keys this pool's transactions take
+// (treelock.Take). The daemon sets it once at boot; a pool with none refuses every barrier.
+func (p *Pool) UseProject(project string) { p.project.Store(&project) }
+
+// Project is the project UseProject set, or "".
+func (p *Pool) Project() string {
+	if project := p.project.Load(); project != nil {
+		return *project
+	}
+	return ""
 }
 
 // Wrap applies the daemon's connection guard and argument rule to an open pgx pool.

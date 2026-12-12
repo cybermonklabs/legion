@@ -5,14 +5,21 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 var shared testdb.Template
+
+// Project is the project whose barrier the transactions of a test's pool take (ForProject,
+// CloneStore): a pool that names no project refuses every barrier (treelock.ErrNoHeld), as the
+// daemon's does before its boot names cfg.Project.
+const Project = "TEST"
 
 // Clone returns a separate database carrying every migration. Main migrates one initial
 // schema; testdb.Template clones it, bounds the pools, and waits for all cleanup.
@@ -21,13 +28,15 @@ func Clone(t testing.TB, prefix string) string {
 	return shared.Clone(t, prefix)
 }
 
-// CloneStore opens a clone, closing its pool before the clone is dropped.
+// CloneStore opens a clone, closing its pool before the clone is dropped. Its pool's
+// transactions take Project's barrier.
 func CloneStore(t testing.TB, prefix string) *store.Store {
 	t.Helper()
 	st, err := store.Open(context.Background(), Clone(t, prefix))
 	if err != nil {
 		t.Fatalf("open the cloned database: %v", err)
 	}
+	st.Pool().UseProject(Project)
 	t.Cleanup(st.Close)
 	return st
 }
@@ -53,6 +62,31 @@ func Counted(pool store.TxPool) store.TxPool {
 		return store.NewPool(raw)
 	}
 	return pool
+}
+
+// ForProject is pool through Counted, naming project as the project whose barrier its
+// transactions take (store.Pool.UseProject): a pool that names no project refuses every barrier
+// (treelock.ErrNoHeld). A daemon pool that names a project already keeps it, and any other pool is
+// answered as it is.
+func ForProject(pool store.TxPool, project string) store.TxPool {
+	counted := Counted(pool)
+	if p, ok := counted.(*store.Pool); ok && p.Project() == "" {
+		p.UseProject(project)
+	}
+	return counted
+}
+
+// TakeExclusive takes the project barrier exclusive in tx, as a write the daemon runs under
+// treelock.Exclusive does, so the writes of the code under test wait for tx: under ctx's held
+// record where tx is a transaction of a pool that names its project, else under a record of
+// Project's own. Every exclusive holder also takes the one lock every project's exclusive holders
+// share, so a test of a daemon of another project waits for it too.
+func TakeExclusive(ctx context.Context, tx pgx.Tx) error {
+	if held := treelock.HeldOf(ctx); held == nil || held.Project() == "" {
+		ctx = treelock.WithHeld(ctx, Project, pgx.ReadCommitted)
+		defer treelock.HeldOf(ctx).End()
+	}
+	return treelock.Take(ctx, tx, treelock.Exclusive())
 }
 
 // Main encloses the package's tests so their clones and initial schema are dropped before

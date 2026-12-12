@@ -35,8 +35,8 @@ type PassReport struct {
 // held: Owe once a fact or a catch-up release that owes a pass has taken effect, with the owed
 // count after it, and Passed once any pass has committed, or once an owed pass has bounded the end
 // of a pass whose commit's outcome the store could not say (bounded). A fact's commit tells it
-// before the next fact can take its turn (intake.OnCommitBeforeNextFact), which holds the turn
-// while it runs, so neither may wait on anything.
+// before the next fact can take the pool's fact gate (intake.OnCommitBeforeNextFact), which holds
+// the gate while it runs, so neither may wait on anything.
 type OwedPassTimer interface {
 	Owe(owed uint64)
 	Passed(report PassReport)
@@ -162,7 +162,7 @@ func (a *operation) applyOwedPass(ctx context.Context, tx pgx.Tx, fact intake.Ow
 
 // holdTodoWake records the first unlabelled todo event's wake in the event's transaction, with no due
 // moment until a pass judges it (wakeForOwedTodo). A held or publishable todo already pending for
-// the project covers this event too. Facts take intake.SerializeFacts, so two events cannot both
+// the project covers this event too. Facts hold the project barrier exclusive, so two events cannot both
 // find none. CreatedAt is the event's clock, not the database's insertion clock: the paying pass
 // makes the row due todoWakeDelay after this event even across a stop.
 func (a *Admission) holdTodoWake(ctx context.Context, tx pgx.Tx, issue string, now time.Time) error {
@@ -330,7 +330,7 @@ func (a *Admission) logPass(run *passRun) {
 }
 
 // afterCommitBeforeNextFact runs fn once ctx's transaction commits and before the next fact can
-// take its turn (intake.OnCommitBeforeNextFact), and at once for a pass outside a commit scope, as
+// take the pool's fact gate (intake.OnCommitBeforeNextFact), and at once for a pass outside a commit scope, as
 // afterCommit does.
 func afterCommitBeforeNextFact(ctx context.Context, fn func()) {
 	if pg.CommitScoped(ctx) {

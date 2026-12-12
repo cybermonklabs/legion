@@ -6,10 +6,12 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -41,8 +43,8 @@ func TestALiveTerminalFactQueuedPastTheBootBudgetDoesNotStopTheWorkflow(t *testi
 		t.Fatal(err)
 	}
 	defer func() { _ = live.Rollback(context.Background()) }()
-	if err := intake.SerializeFacts(context.Background(), live); err != nil {
-		t.Fatalf("take the fact lock as a long live fact does: %v", err)
+	if err := testpg.TakeExclusive(context.Background(), live); err != nil {
+		t.Fatalf("take the project barrier as a long live fact does: %v", err)
 	}
 
 	applied := make(chan struct{})

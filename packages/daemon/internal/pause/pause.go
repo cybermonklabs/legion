@@ -486,7 +486,7 @@ func (s *Service) LastEndedPause(ctx context.Context) (store.Pause, bool, error)
 // notice has no rule of a waiting notice of its kind, as that function has: each names its own
 // pause, who acted and why, which the next notice does not repeat. The registration is read just
 // before the act's transaction, which reads it no more firmly: a registration takes neither the
-// fact serializer nor the pause's row.
+// project barrier nor the pause's row.
 func (s *Service) tellsController(ctx context.Context, by store.PauseActor) (bool, error) {
 	if by.Kind != store.PauseByOperator {
 		return false, nil

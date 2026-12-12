@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -162,7 +163,7 @@ func fillRepositories(ctx context.Context, pool *store.Pool, records record.Stor
 	// Each fill's line is a hook of the write's commit: a write whose reply is lost and that the
 	// store says committed still logs what it filled, and its retry, which selects no filled
 	// record, logs nothing twice.
-	if err := serializedTx(ctx, pool, "serialize the backfill with every fact", func(ctx context.Context, tx pgx.Tx) error {
+	if err := serializedTx(ctx, pool, "fill the records' repositories", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		for _, fill := range fills {
 			if err := records.FillIssueRepository(ctx, tx, fill.key, fill.repo, fill.branch, fill.github.String()); err != nil {
 				return err
@@ -410,7 +411,7 @@ func nameRepositories(ctx context.Context, pool *store.Pool, records record.Stor
 	if len(names) == 0 {
 		return left, nil
 	}
-	if err := serializedTx(ctx, pool, "serialize the backfill with every fact", func(ctx context.Context, tx pgx.Tx) error {
+	if err := serializedTx(ctx, pool, "name the records' repositories", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		for _, issue := range unnamed {
 			name, ok := names[issue.Key]
 			if !ok {

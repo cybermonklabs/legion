@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -1211,7 +1212,7 @@ func (w *workflowRuntime) rereadHeldBranches(ctx context.Context, now time.Time)
 
 // refreshLive is the refresher's sixth job, the live records read again: the cache set and the
 // repositories the live records name (refreshCacheRepositories), read in one transaction under the
-// lock every fact applies under (intake.SerializeFacts), so a record committed meanwhile is either
+// project barrier held exclusive (serializedTx), so a record committed meanwhile is either
 // in the read or names its repository after it (hearRecorded), and then Dispatch's webhook App
 // checked on each repository the read added that no preparation checked (uncheckedLive), each
 // check bounded by reads().attempt and repositoryReads of them at once. Each write that can
@@ -1220,7 +1221,7 @@ func (w *workflowRuntime) rereadHeldBranches(ctx context.Context, now time.Time)
 func (w *workflowRuntime) refreshLive(ctx context.Context) error {
 	before := w.repositories.liveNames()
 	read, cancel := context.WithTimeout(ctx, w.callBounds().attempt)
-	err := serializedTx(read, w.pool, "serialize the read of the live records with admission", func(ctx context.Context, tx pgx.Tx) error {
+	err := serializedTx(read, w.pool, "read the live records", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		return w.refreshCacheRepositories(ctx, tx)
 	})
 	cancel()
@@ -2149,9 +2150,9 @@ func (w *workflowRuntime) heardAtBoot(ctx context.Context) ([]ghrepo.Repository,
 // record (workflow.Config.HearRepository), and the consumer's filters change once that
 // transaction has committed and never before (pg.OnCommit), so an admission rolled back
 // subscribes to nothing. That is what keeps the stream call out of the transaction and out of the
-// fact serializer as well (INFRA-3169): a commit hook runs after the commit returned the
-// connection to the pool and released the advisory lock the serializer holds for the
-// transaction's life (intake.ApplyFact, intake.SerializeFacts), so the call waits on JetStream
+// project barrier as well (INFRA-3169): a commit hook runs after the commit returned the
+// connection to the pool and released the project barrier the transaction held for its life
+// (intake.ApplyFact, store.TransactScoped), so the call waits on JetStream
 // holding neither. A write outside any commit scope — a test applying a record of its own —
 // changes nothing here; the boot's own set covers it (heardAtBoot).
 //
@@ -3297,10 +3298,7 @@ func (w *workflowRuntime) followListing(ctx context.Context, only map[string]boo
 	}
 	writing, cancelWrite := context.WithTimeout(ctx, w.callBounds().attempt)
 	defer cancelWrite()
-	if err := store.Transact(pg.InClass(writing, pg.ClassFacts), w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := intake.SerializeFacts(ctx, tx); err != nil {
-			return fmt.Errorf("serialize the follow of Dispatch's resolution with every fact: %w", err)
-		}
+	if err := store.TransactScoped(pg.InClass(writing, pg.ClassFacts), w.pool, "follow Dispatch's resolution", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		current, err := w.records.Issues(ctx, tx)
 		if err != nil {
 			return fmt.Errorf("read the records for the follow of Dispatch's resolution: %w", err)

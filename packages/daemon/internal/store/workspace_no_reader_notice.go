@@ -6,7 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // ReopenNoReaderNoticeTx clears, through tx, how the architect's notice row row of a pod no path
@@ -23,7 +23,7 @@ func ReopenNoReaderNoticeTx(ctx context.Context, tx pgx.Tx, row int64) (bool, er
 	if row <= 0 {
 		return false, fmt.Errorf("the reopen of the architect's notice row %d of a pod no path can read needs the row", row)
 	}
-	if err := treelifecycle.Serialize(ctx, tx); err != nil {
+	if err := treelock.Ensure(ctx, tx); err != nil {
 		return false, err
 	}
 	tag, err := tx.Exec(ctx, `update workspace_no_reader_observations set architect_outcome = null, architect_delivered_at = null
