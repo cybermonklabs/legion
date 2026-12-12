@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"syscall"
@@ -16,6 +18,7 @@ import (
 	"google.golang.org/protobuf/encoding/protowire"
 
 	"github.com/sjawhar/legion/tools/bazelci/bep"
+	"github.com/sjawhar/legion/tools/bazelci/execlog"
 )
 
 // artifactDir is a captured pair, tools/bazelci/testdata/artifacts/<name>/{results,cache}, made by
@@ -122,145 +125,96 @@ func reportsByName(t *testing.T, a *bep.Artifact) map[string][]byte {
 	return out
 }
 
-func nativeFixture(t *testing.T, shape string) ([]byte, []byte) {
+// requireNativeRefused fails unless ReadNative refuses the pair, with no stream, no log and an
+// error that holds want, the check the case is for.
+func requireNativeRefused(t *testing.T, events, compact []byte, want string) {
 	t.Helper()
-	return shapeFile(t, shape, "bep.json"), shapeFile(t, shape, "execution-log.binpb.zst")
-}
-
-// nativeCompactFrame compresses a small protobuf entry stream as one zstd frame.
-func nativeCompactFrame(t *testing.T, raw []byte) []byte {
-	t.Helper()
-	enc, err := zstd.NewWriter(nil, zstd.WithEncoderConcurrency(1))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer enc.Close()
-	return enc.EncodeAll(raw, nil)
-}
-
-func TestReadNativeDecodesCapturedFailure(t *testing.T) {
-	t.Parallel()
-	events, compact := nativeFixture(t, "failure")
-	stream, log, err := bep.ReadNative(bytes.NewReader(events), bytes.NewReader(compact))
-	if err != nil {
-		t.Fatal(err)
-	}
-	const uuid = "3103b1be-8276-42cb-86b6-2d99a183c11b"
-	if stream.Started == nil || stream.Started.UUID != uuid || stream.Started.Command != "test" {
-		t.Fatalf("BuildStarted %+v, want %s running test", stream.Started, uuid)
-	}
-	if c := stream.CommandLine; c == nil || c.Event != 2 || len(c.Args) != 32 || c.Args[0] != "test" ||
-		c.Args[31] != "//:fail_test" || !slices.Contains(c.Args, "--nozip_undeclared_test_outputs") {
-		t.Errorf("UnstructuredCommandLine %+v, want event 2 with the 32 arguments from test to //:fail_test", c)
-	}
-	if log.Invocation == nil || log.Invocation.ID != uuid || log.Invocation.HashFunctionName != "SHA-256" {
-		t.Fatalf("compact Invocation %+v, want %s with SHA-256", log.Invocation, uuid)
-	}
-	if !stream.LastMessage || stream.Finished == nil || stream.Finished.ExitName != "TESTS_FAILED" {
-		t.Errorf("last message %v, BuildFinished %+v, want TESTS_FAILED", stream.LastMessage, stream.Finished)
-	}
-	if len(stream.TestResults) != 1 {
-		t.Fatalf("%d results, want the one failed test", len(stream.TestResults))
-	}
-	r := stream.TestResults[0]
-	wantID := bep.ResultID{
-		Label: "//:fail_test", Configuration: "c5c171101b26aaaa46afb6c1101587724450fc2447cb97ced43593e790c16a43",
-		Run: 1, Shard: 1, Attempt: 1,
-	}
-	if r.ID != wantID || r.Status != "FAILED" || r.CachedLocally || r.ExecutionInfo.CachedRemotely ||
-		r.ExecutionInfo.Strategy != "linux-sandbox" || r.ExecutionInfo.ExitCode != 1 {
-		t.Errorf("TestResult %+v, want %+v failed in the sandbox with exit 1", r, wantID)
-	}
-	spawns := log.TestSpawns("//:fail_test")
-	if len(spawns) != 1 {
-		t.Fatalf("%d test spawns, want 1", len(spawns))
-	}
-	spawn := spawns[0]
-	if spawn.Runner != "linux-sandbox" || spawn.CacheHit || spawn.ExitCode != 1 ||
-		spawn.Status != "NON_ZERO_EXIT" || spawn.Digest == nil {
-		t.Errorf("test spawn %+v, want an executed sandbox failure with an action digest", spawn)
-	}
-}
-
-func TestReadNativeRejectsInvocationMismatch(t *testing.T) {
-	t.Parallel()
-	events := shapeFile(t, "failure", "bep.json")
-	compact := shapeFile(t, "cold", "execution-log.binpb.zst")
 	stream, log, err := bep.ReadNative(bytes.NewReader(events), bytes.NewReader(compact))
 	if err == nil || stream != nil || log != nil {
-		t.Fatalf("mismatched pair returned stream %+v, log %+v, error %v", stream, log, err)
+		t.Fatalf("returned a stream (%v), a log (%v) and error %v, want a refusal alone", stream != nil, log != nil, err)
 	}
-	for _, want := range []string{
-		"two invocations",
-		"3103b1be-8276-42cb-86b6-2d99a183c11b",
-		"6ba73061-cb12-43bc-a516-c279414eee38",
-	} {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("mismatched pair error %q does not identify %q", err, want)
-		}
+	if !strings.Contains(err.Error(), want) {
+		t.Fatalf("refused for another reason than %q: %v", want, err)
 	}
 }
 
-func TestReadNativeRejectsIncompletePair(t *testing.T) {
+// encodeLog writes entries as Bazel does: each length-delimited, the whole zstd-compressed.
+func encodeLog(t *testing.T, entries ...[]byte) []byte {
+	t.Helper()
+	var raw []byte
+	for _, e := range entries {
+		raw = protowire.AppendBytes(raw, e)
+	}
+	var out bytes.Buffer
+	enc, err := zstd.NewWriter(&out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := enc.Write(raw); err != nil {
+		t.Fatal(err)
+	}
+	if err := enc.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return out.Bytes()
+}
+
+func TestReadNativeReturnsWhatReadAndExeclogReadReturn(t *testing.T) {
 	t.Parallel()
-	events, compact := nativeFixture(t, "cold")
-	cut := shapeFile(t, "cut", "execution-log.binpb.zst")
-	_, noStarted, _ := bytes.Cut(events, []byte("\n"))
+	events, compact := shapeFile(t, "failure", "bep.json"), shapeFile(t, "failure", "execution-log.binpb.zst")
+	stream, log, err := bep.ReadNative(bytes.NewReader(events), bytes.NewReader(compact))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(stream, readShape(t, "failure")) {
+		t.Error("the stream differs from what Read returns for the same bep.json")
+	}
+	whole, err := execlog.ReadFile(filepath.Join(shapeDir("failure"), "execution-log.binpb.zst"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(log, whole) {
+		t.Error("the log differs from what execlog.ReadFile returns for the same compact log")
+	}
+}
+
+func TestReadNativeRefusesMismatchedIncompleteAndMalformedPairs(t *testing.T) {
+	t.Parallel()
+	failureEvents, failureCompact := shapeFile(t, "failure", "bep.json"), shapeFile(t, "failure", "execution-log.binpb.zst")
+	coldEvents, coldCompact := shapeFile(t, "cold", "bep.json"), shapeFile(t, "cold", "execution-log.binpb.zst")
+	failureUUID, coldUUID := readShape(t, "failure").Started.UUID, readShape(t, "cold").Started.UUID
+	_, noStarted, _ := bytes.Cut(coldEvents, []byte("\n"))
 	// ExecLogEntry.invocation (2) with an empty Invocation message.
 	emptyInvocation := protowire.AppendBytes(protowire.AppendTag(nil, 2, protowire.BytesType), nil)
-	rows := []struct {
-		name    string
-		events  []byte
-		compact []byte
-		want    string
-	}{
-		{"missing BuildStarted", noStarted, compact, "no BuildStarted.uuid"},
-		{"empty BEP UUID", bytes.Replace(events, []byte(`"uuid":"6ba73061-cb12-43bc-a516-c279414eee38"`), []byte(`"uuid":""`), 1), compact, "no BuildStarted.uuid"},
-		{"missing compact Invocation", events, nil, "no Invocation.id"},
-		{"empty compact UUID", events, nativeCompactFrame(t, protowire.AppendBytes(nil, emptyInvocation)), "no Invocation.id"},
-		{"cut compact log", events, cut, "the log is cut after"},
+	// withDigest is the failure capture's log followed by one spawn whose action digest is hash:
+	// Digest.hash (1), Spawn.digest (16), ExecLogEntry.spawn (7).
+	withDigest := func(hash string) []byte {
+		digest := protowire.AppendBytes(protowire.AppendTag(nil, 1, protowire.BytesType), []byte(hash))
+		spawn := protowire.AppendBytes(protowire.AppendTag(nil, 16, protowire.BytesType), digest)
+		entry := protowire.AppendBytes(protowire.AppendTag(nil, 7, protowire.BytesType), spawn)
+		return slices.Concat(failureCompact, encodeLog(t, entry))
 	}
-	for _, row := range rows {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			stream, log, err := bep.ReadNative(bytes.NewReader(row.events), bytes.NewReader(row.compact))
-			if err == nil || stream != nil || log != nil {
-				t.Fatalf("incomplete pair returned stream %+v, log %+v, error %v", stream, log, err)
-			}
-			if !strings.Contains(err.Error(), row.want) {
-				t.Fatalf("incomplete pair refused for another reason than %q: %v", row.want, err)
-			}
-		})
-	}
-}
-
-func TestReadNativeRejectsMalformedActionDigest(t *testing.T) {
-	t.Parallel()
-	events, compact := nativeFixture(t, "failure")
+	const malformedDigest = "lower-case hex SHA-256"
 	for _, row := range []struct {
-		name string
-		hash string
+		name            string
+		events, compact []byte
+		want            string
 	}{
-		{"empty", ""},
-		{"uppercase", strings.Repeat("A", 64)},
-		{"nonhex", strings.Repeat("g", 64)},
-		{"short", strings.Repeat("a", 63)},
+		{"another invocation's compact log", failureEvents, coldCompact, fmt.Sprintf(
+			"bep.json's BuildStarted.uuid %s and the compact log's Invocation.id %s differ: they are two invocations", failureUUID, coldUUID)},
+		{"missing BuildStarted", noStarted, coldCompact, "no BuildStarted.uuid"},
+		{"empty BEP UUID", bytes.Replace(coldEvents, []byte(`"uuid":"`+coldUUID+`"`), []byte(`"uuid":""`), 1), coldCompact, "no BuildStarted.uuid"},
+		{"missing compact Invocation", coldEvents, nil, "no Invocation.id"},
+		{"empty compact UUID", coldEvents, encodeLog(t, emptyInvocation), "no Invocation.id"},
+		{"cut compact log", coldEvents, shapeFile(t, "cut", "execution-log.binpb.zst"), "the log is cut after"},
+		{"empty action digest", failureEvents, withDigest(""), malformedDigest},
+		{"upper-case action digest", failureEvents, withDigest(strings.Repeat("A", 64)), malformedDigest},
+		{"non-hex action digest", failureEvents, withDigest(strings.Repeat("g", 64)), malformedDigest},
+		{"short action digest", failureEvents, withDigest(strings.Repeat("a", 63)), malformedDigest},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			// Digest.hash (1), Spawn.digest (16), ExecLogEntry.spawn (7), then entry length.
-			digest := protowire.AppendBytes(protowire.AppendTag(nil, 1, protowire.BytesType), []byte(row.hash))
-			spawn := protowire.AppendBytes(protowire.AppendTag(nil, 16, protowire.BytesType), digest)
-			entry := protowire.AppendBytes(protowire.AppendTag(nil, 7, protowire.BytesType), spawn)
-			raw := protowire.AppendBytes(nil, entry)
-			input := bytes.Join([][]byte{compact, nativeCompactFrame(t, raw)}, nil)
-			stream, log, err := bep.ReadNative(bytes.NewReader(events), bytes.NewReader(input))
-			if err == nil || stream != nil || log != nil {
-				t.Fatalf("malformed digest %q returned stream %+v, log %+v, error %v", row.hash, stream, log, err)
-			}
-			if !strings.Contains(err.Error(), "lower-case hex SHA-256") {
-				t.Fatalf("malformed digest %q refused for another reason: %v", row.hash, err)
-			}
+			requireNativeRefused(t, row.events, row.compact, row.want)
 		})
 	}
 }
@@ -292,7 +246,7 @@ func TestReadNativeDoesNotOpenReportPaths(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer compact.Close()
-	stream, log, err := bep.ReadNative(events, compact)
+	stream, _, err := bep.ReadNative(events, compact)
 	if err != nil {
 		t.Fatalf("native streams followed a report path: %v", err)
 	}
@@ -300,12 +254,8 @@ func TestReadNativeDoesNotOpenReportPaths(t *testing.T) {
 		if r.ID.Label != "//:pass_test" {
 			continue
 		}
-		if r.Status != "PASSED" || len(r.Outputs) == 0 || r.Outputs[0].URI != uri {
-			t.Fatalf("parsed result %+v, want PASSED with the unchanged trapping URI %s", r, uri)
-		}
-		spawns := log.TestSpawns(r.ID.Label)
-		if len(spawns) != 1 || spawns[0].Runner != "linux-sandbox" || spawns[0].CacheHit {
-			t.Fatalf("test spawns %+v, want the captured sandbox execution", spawns)
+		if len(r.Outputs) == 0 || r.Outputs[0].URI != uri {
+			t.Fatalf("parsed result %+v, want the unchanged trapping URI %s", r, uri)
 		}
 		return
 	}

@@ -141,9 +141,13 @@ type Artifact struct {
 
 // ReadNative decodes only the supplied BEP and compact execution-log streams. It requires a
 // whole compact log, lower-case hex SHA-256 action digests, and nonempty, matching
-// BuildStarted.uuid and Invocation.id values. It never opens a URI or path named by either
-// stream and does not verify copied reports. The caller must authenticate CI identity and
-// separately validate any supplied copied report against its native output digest.
+// BuildStarted.uuid and Invocation.id values. It does not require a whole event stream: Read
+// returns no error at a clean end of input after any whole line, so a bep.json cut after a whole
+// event reads with LastMessage false, with Finished nil where the cut precedes BuildFinished, and
+// with no TestResult from after the cut. It never opens a URI or path named by either stream and
+// does not verify copied reports. The caller must require LastMessage and BuildFinished
+// (Finished), authenticate CI identity, and separately validate any supplied copied report
+// against its native output digest.
 func ReadNative(events, compact io.Reader) (*Stream, *execlog.Log, error) {
 	stream, err := Read(events)
 	if err != nil {

@@ -30,8 +30,13 @@ type Stream struct {
 	// Events is the count of events read.
 	Events  int
 	Started *Started
-	// CommandLine is UnstructuredCommandLine: the client's argument list as Bazel recorded it,
-	// in order. The reader does not interpret it. Nil means the stream holds no such event.
+	// CommandLine is UnstructuredCommandLine: Bazel's raw argument list, as its server received
+	// it from the client, in order. Its Args are not the flags that took effect: a flag from an rc
+	// file appears only inside a --default_override=<n>:<command>=<flag> value, and for a
+	// single-valued flag a later occurrence overrides an earlier one. StructuredCommandLine
+	// "canonical", which BuildStarted announces in the same stream, records the flags that took
+	// effect; this reader does not keep it. The reader does not interpret Args. Nil means the
+	// stream holds no such event.
 	CommandLine   *CommandLine
 	Configured    []Configured
 	Completed     []Completed
