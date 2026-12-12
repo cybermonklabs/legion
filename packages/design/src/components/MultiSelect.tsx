@@ -74,6 +74,13 @@ export interface ListMarks {
   readonly trigger?: Readonly<Record<`data-${string}`, string>>;
 }
 
+/** The attribute a single pick's trigger carries the words of its name in: the list's name, the
+ *  same words as the hidden element its `aria-labelledby` names first (`triggerName`). Code that
+ *  finds a control by the name its host gave it, such as an app's menu that opens a named control,
+ *  so finds a trigger named by `aria-labelledby` as it finds one named by `aria-label`, which a
+ *  multi-select's trigger carries instead. It is no part of the accessible name. */
+export const CONTROL_NAME_ATTRIBUTE = "data-control-name";
+
 interface SharedProps {
   /** Trigger content. A multi-select's defaults to the label with the selection count
    *  (`Labels · 2`), a single pick's to the picked value's row text, else to the label. */
@@ -771,6 +778,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
         aria-labelledby={namedBy}
         className={trigger}
         data-control={control}
+        {...(single ? { [CONTROL_NAME_ATTRIBUTE]: triggerName } : {})}
         {...marks?.trigger}
         disabled={disabled}
         onClick={() => {

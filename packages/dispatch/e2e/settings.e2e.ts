@@ -122,7 +122,10 @@ test("a person sets a project's default repository in Settings, a new issue of t
     const setAnswer = await runClockUntil(page, set);
     expect(await firstAnswer).toBe(200);
     expect(setAnswer.request().postDataJSON()).toEqual({ repo: "acme/widgets" });
-    expect(writeAnswerRow(await setAnswer.json())).toEqual({ project: "CORE", repo: "acme/widgets" });
+    expect(writeAnswerRow(await setAnswer.json())).toEqual({
+      project: "CORE",
+      repo: "acme/widgets",
+    });
     await expect(box).toHaveValue("acme/widgets");
     await expect(clear).toBeVisible();
     const shot = testInfo.outputPath(`repository-default-${testInfo.project.name}.png`);
