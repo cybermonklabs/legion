@@ -10,16 +10,17 @@ import (
 )
 
 func TestMeaningVectorIndexBuildLeavesNoOtherOpenTransaction(t *testing.T) {
+	t.Parallel()
 	testMeaningVectorIndexSession(t, false)
 }
 
 func TestMeaningVectorReindexLeavesNoOtherOpenTransaction(t *testing.T) {
+	t.Parallel()
 	testMeaningVectorIndexSession(t, true)
 }
 
 func testMeaningVectorIndexSession(t *testing.T, rebuild bool) {
 	t.Helper()
-	t.Parallel()
 	db := openLabelTestStore(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()

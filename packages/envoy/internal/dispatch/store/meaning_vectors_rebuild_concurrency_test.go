@@ -10,6 +10,7 @@ import (
 )
 
 func TestMeaningVectorDeletionEventsAvoidCrossProjectDeadlock(t *testing.T) {
+	t.Parallel()
 	for _, control := range []bool{false, true} {
 		t.Run(map[bool]string{false: "append-only events", true: "shared-counter control"}[control], func(t *testing.T) {
 			t.Parallel()

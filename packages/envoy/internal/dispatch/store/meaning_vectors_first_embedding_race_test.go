@@ -7,6 +7,7 @@ import (
 
 // The minute pass repairs a vector copied while its owner's timestamp was uncommitted.
 func TestMeaningVectorFirstEmbeddingFollowsConcurrentOwner(t *testing.T) {
+	t.Parallel()
 	for _, control := range []bool{false, true} {
 		t.Run(map[bool]string{false: "overlap", true: "owner commits first"}[control], func(t *testing.T) {
 			t.Parallel()

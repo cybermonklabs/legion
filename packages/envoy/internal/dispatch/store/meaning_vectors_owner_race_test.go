@@ -10,6 +10,7 @@ import (
 )
 
 func TestMeaningVectorOwnerMetadataDoesNotOverwriteConcurrentEmbedding(t *testing.T) {
+	t.Parallel()
 	for _, control := range []bool{false, true} {
 		t.Run(map[bool]string{false: "metadata only", true: "overwrite control"}[control], func(t *testing.T) {
 			db := openLabelTestStore(t)

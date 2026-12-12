@@ -7,6 +7,7 @@ import (
 )
 
 func TestMeaningVectorStalenessDoesNotRewriteGraphRow(t *testing.T) {
+	t.Parallel()
 	for _, control := range []bool{false, true} {
 		t.Run(map[bool]string{false: "source hash only", true: "vector update control"}[control], func(t *testing.T) {
 			t.Parallel()

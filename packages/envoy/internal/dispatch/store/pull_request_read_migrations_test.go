@@ -117,6 +117,11 @@ func TestThePullRequestReadMigrationsApplyOverAStoreAtTheMigrationBeforeThem(t *
 	if err := fresh.Migrate(ctx); err != nil {
 		t.Fatalf("migrate a store from empty: %v", err)
 	}
+	// The upgraded store already had ACME when the meaning-vector migration created project
+	// partitions. Give the fresh store the same project before comparing their schemas.
+	if _, err := fresh.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('ACME', 'Acme', 'alice@example.com')`); err != nil {
+		t.Fatalf("create the fresh store's project: %v", err)
+	}
 	var upgradedCatalog, freshCatalog string
 	if err := upgraded.Pool.QueryRow(ctx, catalogOfTheSchema).Scan(&upgradedCatalog); err != nil {
 		t.Fatalf("read the upgraded store's catalog: %v", err)
