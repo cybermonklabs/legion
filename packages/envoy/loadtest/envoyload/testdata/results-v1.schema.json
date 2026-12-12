@@ -1246,9 +1246,12 @@
       }
     },
     "drop_after_storage_fault": {
+      "$comment": "A made fault holds every measured field; a failed, refused or not-run one holds those it read before it stopped, and its error says why.",
       "allOf": [{ "$ref": "#/$defs/event_common" }],
       "type": "object",
-      "required": ["every", "dropped", "lost", "lost_share", "boundaries"],
+      "required": ["boundaries"],
+      "if": { "properties": { "outcome": { "const": "made" } }, "required": ["outcome"] },
+      "then": { "required": ["every", "dropped", "lost", "lost_share"] },
       "properties": {
         "every": { "type": "integer", "minimum": 1 },
         "dropped": { "$ref": "#/$defs/count" },
@@ -1259,9 +1262,12 @@
       }
     },
     "count_at_send_fault": {
+      "$comment": "A made fault holds every measured field; a failed, refused or not-run one holds those it read before it stopped, and its error says why.",
       "allOf": [{ "$ref": "#/$defs/event_common" }],
       "type": "object",
-      "required": ["absent_share", "delivered_counter", "distinct_receipts", "excess", "snapshots", "boundaries"],
+      "required": ["boundaries"],
+      "if": { "properties": { "outcome": { "const": "made" } }, "required": ["outcome"] },
+      "then": { "required": ["absent_share", "delivered_counter", "distinct_receipts", "excess", "snapshots"] },
       "properties": {
         "absent_share": { "type": "number", "minimum": 0, "maximum": 1 },
         "delivered_counter": {
@@ -1280,9 +1286,11 @@
       }
     },
     "store_fault": {
+      "$comment": "A made fault holds every measured field; a failed, refused or not-run one holds those it read before it stopped, and its error says why.",
       "allOf": [{ "$ref": "#/$defs/event_common" }],
       "type": "object",
-      "required": ["sender_status", "recipient_transcript", "committed_effect", "agree", "detected"],
+      "if": { "properties": { "outcome": { "const": "made" } }, "required": ["outcome"] },
+      "then": { "required": ["sender_status", "recipient_transcript", "committed_effect", "agree", "detected"] },
       "properties": {
         "sender_status": { "$ref": "#/$defs/comparison_side" },
         "recipient_transcript": { "$ref": "#/$defs/comparison_side" },

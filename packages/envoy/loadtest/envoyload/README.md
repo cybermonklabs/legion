@@ -898,12 +898,13 @@ Judges that do not check timings leave the transcripts undecoded.
 | the key-value writes a second of each bucket | `phases[].kv_writes_per_s`, by bucket | `r3_summary` |
 | the stream bytes read for each delivered message | `phases[].stream_bytes_per_delivered`, with `stream_bytes_read` | `r3_summary` |
 | the peak and end memory and CPU of each process | `processes[]`: `peak_memory_bytes`, `end_memory_bytes`, `peak_cpu_cores`, `end_cpu_cores` and `cpu_seconds` of each program generation, each NATS server's container and the harness | `process_sample`, with the values so far at each sample; `r3_summary` |
-| each planted fault | `faults.<name>` | `event` (the fault's record) |
+| each planted fault | `faults.<name>`: a made fault holds every measured field; a failed, refused or not-run one holds the fields it read before it stopped and its `boundaries`, and its `error` says why | `event` (the fault's record) |
 
 Each phase entry has its `step` index, `started_at`, `ramp_end_at` and `ended_at`.
 Its `request_answers` has `parts`, the event-part names, and `count`, the number of observations assigned to that phase and step across preparation, ramp, steady load and settling.
 Parts can also contain unscoped preparation probes; those rows keep null `phase` and `step` and do not count toward the phase.
 Each request carries its own phase and step, so another step's answers cannot become this step's offered traffic.
+A request's `answer_ms` is its monotonic duration, and its `answered_at` is its `started_at` plus that duration, so a wall clock the host adjusts during a request moves neither.
 The answer aggregates use only that step's completions in `[ramp_end_at, ended_at)`, including HTTP refusals, transport failures and native publish errors.
 The rows outside that steady window remain available with their `window` label.
 Corpus replay uses the same recorded delivery times for its phase aggregate and `replay.answers`; the latter includes all deliveries of that replay.

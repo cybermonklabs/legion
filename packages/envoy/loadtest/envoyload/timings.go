@@ -92,10 +92,16 @@ func answerOutcomeValid(answer workloadAnswer) bool {
 }
 
 // answered sets answer's times from the operation's start and end, captured before recording.
-// Offered publishes include envelope encoding; other native publishes time the call alone.
+// Offered publishes include envelope encoding; other native publishes time the call alone. The
+// duration is the monotonic one (end.Sub(start)), and the end time written is the start's wall
+// time plus that duration, so answered_at less started_at is answer_ms exactly: a wall clock the
+// host adjusts between the two readings moves neither the duration nor its agreement with the
+// written times.
 func (answer *workloadAnswer) answered(start, end time.Time) {
-	answer.StartedAt, answer.At = start.UTC(), end.UTC()
-	answer.MS = float64(end.Sub(start)) / float64(time.Millisecond)
+	took := end.Sub(start)
+	answer.StartedAt = start.UTC()
+	answer.At = answer.StartedAt.Add(took)
+	answer.MS = float64(took) / float64(time.Millisecond)
 }
 
 // scopeAnswer gives answer the phase and step of ctx's scope, labelled preparation until its

@@ -69,6 +69,15 @@ type workloadTestRig struct {
 	// metrics, set before the run starts, is the /metrics body the stubs answer, as the rule
 	// evaluator reads it at the run's start; where nil they answer /metrics with 404.
 	metrics []byte
+	// countAtSend, set before the run starts, makes each stub answer /metrics, in place of metrics,
+	// with the delivered counter a listener built with the tag envoyharnessfault serves: every frame
+	// relayed to a session registered at that stub, as the listener that holds a session's consumer
+	// relays its frames, counted received at send whether the session answered or not.
+	// sessionHosts is the stub address (the request's Host) each session last registered at, and
+	// relayed the frames relayed to each stub's sessions; mu guards both.
+	countAtSend  bool
+	sessionHosts map[string]string
+	relayed      map[string]int64
 }
 
 // workloadTestSubscribe is a registration a stub listener took: its session, the client instance
@@ -122,6 +131,9 @@ func (r *workloadTestRig) listener(t *testing.T) *httptest.Server {
 			r.probes.Add(1)
 			r.mu.Lock()
 			body := r.metrics
+			if r.countAtSend {
+				body = fmt.Appendf(nil, "# TYPE envoy_session_delivery_outcomes_total counter\nenvoy_session_delivery_outcomes_total{outcome=\"received\"} %d\n", r.relayed[req.Host])
+			}
 			r.mu.Unlock()
 			if body == nil {
 				http.NotFound(w, req)
@@ -143,6 +155,10 @@ func (r *workloadTestRig) listener(t *testing.T) *httptest.Server {
 			}
 			r.mu.Lock()
 			r.registrations[body.SessionID] = body
+			if r.sessionHosts == nil {
+				r.sessionHosts = map[string]string{}
+			}
+			r.sessionHosts[body.SessionID] = req.Host
 			r.subscribes = append(r.subscribes, workloadTestSubscribe{session: body.SessionID, instance: body.ClientInstanceID, at: time.Now()})
 			delay := r.subscribeDelay
 			r.mu.Unlock()
@@ -383,6 +399,12 @@ func (r *workloadTestRig) deliver(subject, original, role, sender string, recipi
 			return err
 		}
 		r.frames.Add(1)
+		r.mu.Lock()
+		if r.relayed == nil {
+			r.relayed = map[string]int64{}
+		}
+		r.relayed[r.sessionHosts[recipient]]++
+		r.mu.Unlock()
 	}
 	return r.conn.Flush()
 }
@@ -646,6 +668,259 @@ func TestLoadWorkloadRunsEndToEndWithInProcessStubs(t *testing.T) {
 			}
 		})
 	}
+}
+
+// workloadFaultRecord is the part of a planted fault's record in a stored results.json's faults
+// section that the normal-path fault tests read: the event envelope's outcome, error and evidence,
+// the fault's boundaries, and drop_after_storage's and count_at_send's own fields.
+type workloadFaultRecord struct {
+	Outcome          string           `json:"outcome"`
+	Error            string           `json:"error"`
+	Evidence         []EventEvidence  `json:"evidence"`
+	Boundaries       faultBoundaries  `json:"boundaries"`
+	Every            int              `json:"every"`
+	Dropped          int              `json:"dropped"`
+	Lost             int              `json:"lost"`
+	LostShare        *float64         `json:"lost_share"`
+	AbsentShare      float64          `json:"absent_share"`
+	Snapshots        []ObjectRef      `json:"snapshots"`
+	DistinctReceipts int64            `json:"distinct_receipts"`
+	Excess           int64            `json:"excess"`
+	DeliveredCounter map[string]int64 `json:"delivered_counter"`
+}
+
+// workloadFaultPhase is the part of a stored phase that the normal-path fault tests read: the
+// accounting of its measured window and its sessions' frames.
+type workloadFaultPhase struct {
+	Counts StorageToReceiptSummary `json:"counts"`
+	Frames []FrameTranscript       `json:"recipient_transcripts"`
+}
+
+// storedFaultRecord reads the results.json that store holds, and answers it with the one record of
+// fault in its faults section and its one phase.
+func storedFaultRecord(t *testing.T, store memoryStore, fault string) (workloadFaultRecord, workloadFaultPhase, EndRecord) {
+	t.Helper()
+	recorded := storedEnd(t, store, resultsObject)
+	if recorded.LoadSections == nil {
+		t.Fatalf("results.json holds no load sections: status %s, failures %s", recorded.Status, workloadRaw(recorded.Failures))
+	}
+	var faults map[string][]workloadFaultRecord
+	if err := json.Unmarshal(recorded.LoadSections.Faults, &faults); err != nil || len(faults[fault]) != 1 {
+		t.Fatalf("results.json records the faults %s (%v), want one %s record; failures %s", recorded.LoadSections.Faults, err, fault, workloadRaw(recorded.Failures))
+	}
+	var phases []workloadFaultPhase
+	if err := json.Unmarshal(recorded.LoadSections.Phases, &phases); err != nil || len(phases) != 1 {
+		t.Fatalf("results.json records %d phases (%v), want one", len(phases), err)
+	}
+	return faults[fault][0], phases[0], recorded
+}
+
+// faultEvidenceOf decodes into value the detail of the first entry of kind in evidence, and fails t
+// where there is none.
+func faultEvidenceOf(t *testing.T, evidence []EventEvidence, kind string, value any) {
+	t.Helper()
+	i := slices.IndexFunc(evidence, func(e EventEvidence) bool { return e.Kind == kind })
+	if i < 0 {
+		t.Fatalf("the record holds no %s evidence: %+v", kind, evidence)
+	}
+	if err := json.Unmarshal([]byte(evidence[i].Detail), value); err != nil {
+		t.Fatalf("the %s evidence %s does not read: %v", kind, evidence[i].Detail, err)
+	}
+}
+
+// requireOrderedFaultBoundaries fails t unless each of b's times is set and none is before the one
+// it follows: the arm, the measured window's start and its end, the settle, the comparison cut,
+// and the removal.
+func requireOrderedFaultBoundaries(t *testing.T, b faultBoundaries) {
+	t.Helper()
+	bounds := []struct {
+		name string
+		at   *time.Time
+	}{{"armed_at", b.ArmedAt}, {"measured_from", b.MeasuredFrom}, {"workload_stopped_at", b.WorkloadStoppedAt},
+		{"settled_at", b.SettledAt}, {"comparison_cut_at", b.ComparisonCutAt}, {"removed_at", b.RemovedAt}}
+	for i, bound := range bounds {
+		if bound.at == nil {
+			t.Fatalf("the boundary %s is null: %s", bound.name, workloadRaw(b))
+		}
+		if i > 0 && bound.at.Before(*bounds[i-1].at) {
+			t.Errorf("the boundary %s %v is before %s %v", bound.name, *bound.at, bounds[i-1].name, *bounds[i-1].at)
+		}
+	}
+}
+
+// drop_after_storage on the normal run path: the step plants it through the workload's own fault
+// context (WorkloadRuntimeOptions.Faults is nil), armed before the schedule's clock, so the session
+// driver's admission filter rejects each second of the twelve direct deliveries the stubs relay
+// after the 200 ms ramp, and the settle waits out its one-second bound for them. The stored record
+// is made: every 2, its drops the distinct pairs it rejected, its loss the phase's own lost count of
+// the measured window and lost_share that window's, its boundaries each set and in order, and no
+// rejected frame in the sessions' transcripts. results.json keeps the schema.
+func TestDropAfterStorageIsPlantedOnTheNormalRunPath(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	run := newWorkloadTestRun(ctx, t, nil)
+	if run.options.Faults != nil {
+		t.Fatal("the rig supplies a fault context; the step must plant through the workload's own")
+	}
+	run.effective.Settle = time.Second
+	phase := &run.effective.Phases[0]
+	phase.Ramp = 200 * time.Millisecond
+	phase.Fault = &ScheduledEvent{Name: "drop_after_storage", Phase: phase.Name, Params: map[string]any{"every": 2}}
+	schedule := run.options.Schedule
+	run.options.Schedule = func(profile ResolvedProfile, seed int64, d time.Duration) (Schedule, error) {
+		s, err := schedule(profile, seed, d)
+		// The rig's one-second schedule of three sessions, its messages replaced by twelve direct
+		// sends after the ramp, four to each session, so the filter sees twelve distinct pairs.
+		s.Messages = nil
+		for i := range 12 {
+			s.Messages = append(s.Messages, ProfileMessage{At: 300*time.Millisecond + time.Duration(i)*50*time.Millisecond, Family: "github",
+				Recipients: []ProfileRecipients{{Kind: "session", IDs: []int{i % 3}}}})
+		}
+		return s, err
+	}
+	run.run(ctx, t, "fault-drop-normal-path")
+	record, phaseRecord, recorded := storedFaultRecord(t, run.store, "drop_after_storage")
+	if record.Outcome != "made" || record.Error != "" {
+		t.Fatalf("drop_after_storage is %s with error %q, want it made; failures %s", record.Outcome, record.Error, workloadRaw(recorded.Failures))
+	}
+	counts := phaseRecord.Counts
+	if record.Every != 2 || record.Dropped == 0 || record.Lost == 0 || record.Lost != counts.Lost {
+		t.Errorf("every %d, dropped %d, lost %d; want every 2, a drop, and the window's own lost count %d, above 0", record.Every, record.Dropped, record.Lost, counts.Lost)
+	}
+	deliveries := counts.Delivered + counts.Lost
+	if want := float64(counts.Lost) / float64(deliveries); deliveries == 0 || record.LostShare == nil || *record.LostShare != want {
+		t.Errorf("lost_share %s, want the window's %d lost of its %d deliveries", workloadRaw(record.LostShare), counts.Lost, deliveries)
+	}
+	requireOrderedFaultBoundaries(t, record.Boundaries)
+	var rejected []RejectedFrame
+	faultEvidenceOf(t, record.Evidence, "rejected_frames", &rejected)
+	pairs := map[framePair]bool{}
+	for _, r := range rejected {
+		pairs[framePair{r.SessionID, r.StreamID, r.StreamSeq}] = true
+		if slices.ContainsFunc(phaseRecord.Frames, func(f FrameTranscript) bool { return f.SessionID == r.SessionID && f.StreamSeq == r.StreamSeq }) {
+			t.Errorf("the rejected frame %+v is in the transcripts", r.FrameIdentity)
+		}
+	}
+	if len(pairs) != record.Dropped {
+		t.Errorf("the record names %d rejected pairs, want its %d drops", len(pairs), record.Dropped)
+	}
+	requireStoredRecordSchema(t, run.store, resultsObject)
+}
+
+// countAtSendRun runs the stubs' load attempt with count_at_send planted over its one step at
+// absent_share 0.5 through the workload's own fault context, its listener built with tags, and
+// answers the run and its end record. The stubs serve the delivered counter of a listener built
+// with envoyharnessfault (workloadTestRig.countAtSend). The one-second schedule has four sessions,
+// 0 and 2 on listener-0 and 1 and 3 on listener-1 (the places workloadSessions.StartSession gives
+// them), and sends each of them three direct messages; the absent share makes sessions 0 and 1
+// absent, so each listener relays frames to a session that answers and to one that does not.
+func countAtSendRun(ctx context.Context, t *testing.T, runID string, tags []string) (*workloadTestRun, EndRecord) {
+	t.Helper()
+	run := newWorkloadTestRun(ctx, t, nil)
+	if run.options.Faults != nil {
+		t.Fatal("the rig supplies a fault context; the step must plant through the workload's own")
+	}
+	run.rig.countAtSend = true
+	run.effective.Builds[0].Tags = tags
+	phase := &run.effective.Phases[0]
+	phase.Fault = &ScheduledEvent{Name: "count_at_send", Phase: phase.Name, Params: map[string]any{"absent_share": 0.5}}
+	// The run makes a NATS user for each live session the profile names (loadWorkload's session
+	// users), so the profile names the schedule's four.
+	phase.Profiles[0].Axes.LiveSessions.Value = 4
+	run.options.Schedule = func(_ ResolvedProfile, seed int64, _ time.Duration) (Schedule, error) {
+		s := Schedule{Seed: seed, Duration: time.Second, Roles: []ProfileRole{{ID: 0, Session: 0}}}
+		for id := range 4 {
+			s.Sessions = append(s.Sessions, ProfileSession{ID: id, Topics: 1, AnswerPolicy: "done", RegistrationInterval: time.Hour})
+		}
+		for _, at := range []time.Duration{100 * time.Millisecond, 300 * time.Millisecond, 500 * time.Millisecond} {
+			s.Messages = append(s.Messages, ProfileMessage{At: at, Family: "github", Recipients: []ProfileRecipients{{Kind: "session", IDs: []int{0, 1, 2, 3}}}})
+		}
+		return s, nil
+	}
+	return run, run.run(ctx, t, runID)
+}
+
+// count_at_send on the normal run path: the step checks the listeners' tagged build and plants the
+// fault through the workload's own fault context (WorkloadRuntimeOptions.Faults is nil), reads each
+// listener's raw /metrics before the clock and again before the comparison cut, and compares each
+// listener's delivered delta with its sessions' distinct receipts. The stored record is made: its
+// excess is the delivered delta less the distinct receipts, above 0; the delta is every frame the
+// stubs relayed, the receipts the window's delivered count and the excess its absent count; and
+// its four snapshots, each listener's read before and after, are objects of the run's store with
+// their digests. results.json keeps the schema.
+func TestCountAtSendIsPlantedOnTheNormalRunPath(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	run, _ := countAtSendRun(ctx, t, "fault-count-at-send-normal-path", []string{faultBuildTag})
+	record, phase, recorded := storedFaultRecord(t, run.store, "count_at_send")
+	if record.Outcome != "made" || record.Error != "" {
+		t.Fatalf("count_at_send is %s with error %q, want it made; failures %s", record.Outcome, record.Error, workloadRaw(recorded.Failures))
+	}
+	delta := record.DeliveredCounter["delta"]
+	if record.Excess <= 0 || record.Excess != delta-record.DistinctReceipts {
+		t.Errorf("excess %d of delivered delta %d and %d distinct receipts, want the delta less the receipts, above 0", record.Excess, delta, record.DistinctReceipts)
+	}
+	// The schedule's sends are the only frames the stubs relay, all between the two reads.
+	if relayed := run.rig.frames.Load(); delta != relayed {
+		t.Errorf("the delivered delta is %d, want the %d frames the stubs relayed", delta, relayed)
+	}
+	// An absent session's frame counts delivered and sends no receipt; each other frame is one.
+	if counts := phase.Counts; counts.Absent == 0 || record.Excess != int64(counts.Absent) || record.DistinctReceipts != int64(counts.Delivered) {
+		t.Errorf("excess %d and %d distinct receipts, want the window's %d absent and %d delivered deliveries", record.Excess, record.DistinctReceipts, counts.Absent, counts.Delivered)
+	}
+	var before, after []ListenerMetricsRead
+	faultEvidenceOf(t, record.Evidence, "metrics_before", &before)
+	faultEvidenceOf(t, record.Evidence, "metrics_after", &after)
+	reads := slices.Concat(before, after)
+	if len(record.Snapshots) != 4 || len(reads) != 4 {
+		t.Fatalf("the record holds the snapshots %+v and the reads %+v, want each listener's read before and after the window", record.Snapshots, reads)
+	}
+	for i, read := range reads {
+		snapshot := record.Snapshots[i]
+		if want := []string{"listener-0", "listener-1"}[i%2]; read.InstanceID != want || read.Object != snapshot {
+			t.Errorf("read %d is %+v, want %s's, stored as the snapshot %+v", i, read, want, snapshot)
+		}
+		data, err := run.store.ReadObject(ctx, snapshot.Object, "")
+		if err != nil || sha256Hex(data) != snapshot.SHA256 || uint64(len(data)) != snapshot.Bytes {
+			t.Errorf("the snapshot %+v holds %d bytes (%v), want an object of the run's store with its digest", snapshot, len(data), err)
+		}
+	}
+	requireStoredRecordSchema(t, run.store, resultsObject)
+}
+
+// count_at_send on the normal run path with a listener built without the tag envoyharnessfault:
+// the workload's own build check refuses the fault before the schedule's clock, so no operation
+// runs and the stubs relay no frame. The stored record is the partial one, failed naming the tag:
+// nothing armed, no window and nothing removed, no session made absent and no snapshot, its
+// absent_share kept. The run is incomplete with the refusal as its workload failure, as a step that
+// fails leaves it.
+func TestCountAtSendIsRefusedOnTheNormalRunPathWithoutTheTaggedBuild(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	run, end := countAtSendRun(ctx, t, "fault-count-at-send-untagged", nil)
+	record, _, recorded := storedFaultRecord(t, run.store, "count_at_send")
+	if record.Outcome != "failed" || !strings.Contains(record.Error, faultBuildTag) {
+		t.Errorf("count_at_send is %s with error %q, want it failed naming %s", record.Outcome, record.Error, faultBuildTag)
+	}
+	if b := record.Boundaries; b.ArmedAt != nil || b.MeasuredFrom != nil || b.WorkloadStoppedAt != nil || b.SettledAt != nil || b.RemovedAt != nil {
+		t.Errorf("the boundaries are %s, want nothing armed, no window and nothing removed", workloadRaw(b))
+	}
+	planted := slices.ContainsFunc(record.Evidence, func(e EventEvidence) bool { return e.Kind == "absent_recipients" || e.Kind == "metrics_before" })
+	if record.AbsentShare != 0.5 || len(record.Snapshots) != 0 || planted {
+		t.Errorf("absent_share %v, snapshots %+v, evidence %+v; want the share kept, and no session made absent and no /metrics read", record.AbsentShare, record.Snapshots, record.Evidence)
+	}
+	if relayed := run.rig.frames.Load(); relayed != 0 {
+		t.Errorf("the stubs relayed %d frames, want none: the schedule's clock never started", relayed)
+	}
+	refused := slices.ContainsFunc(recorded.Failures, func(f FailureRecord) bool { return f.Kind == "workload" && strings.Contains(f.Detail, faultBuildTag) })
+	if end.Status != StatusIncomplete || recorded.Status != StatusIncomplete || !refused {
+		t.Errorf("status %s, results.json %s with failures %s; want incomplete, the refusal naming %s its workload failure", end.Status, recorded.Status, workloadRaw(recorded.Failures), faultBuildTag)
+	}
+	// A failed fault record holds what it read before it stopped, and still keeps the schema.
+	requireStoredRecordSchema(t, run.store, resultsObject)
 }
 
 // A workload whose attempt reached the deadline reserve before it began writes results.json
