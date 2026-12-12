@@ -1,0 +1,15 @@
+{
+  "spans": [
+    {"html": "<span data-proof=\"comment\" data-id=\"c1\" data-by=\"ai:x\">", "takenBy": ["parseAnchorMark", "parseProofSpanToken"], "markSpan": true},
+    {"html": "<span data-proof=\"suggestion\" data-id=\"s1\" data-by=\"ai:x\" data-kind=\"insert\">", "takenBy": ["parseAnchorMark", "parseProofSpanToken"], "markSpan": true},
+    {"html": "<span data-dispatch=\"ask\" data-id=\"a1\" data-by=\"ai:x\">", "takenBy": ["parseAnchorMark", "parseDispatchSpanToken"], "markSpan": true},
+    {"html": "<span data-proof=\"authored\" data-by=\"ai:x\">", "takenBy": ["parseProofSpanToken"], "markSpan": true},
+    {"html": "<span data-proof=\"flagged\" data-id=\"f1\" data-by=\"ai:x\">", "takenBy": ["parseProofSpanToken"], "markSpan": true},
+    {"html": "<span data-dispatch=\"bogus\" data-id=\"b1\" data-by=\"ai:x\">", "takenBy": ["parseDispatchSpanToken"], "markSpan": true},
+    {"html": "<span data-proof=\"comment\">", "takenBy": ["parseAnchorMark", "parseProofSpanToken"], "markSpan": true},
+    {"html": "<span data-dispatch=\"\" data-id=\"b2\">", "takenBy": [], "markSpan": false},
+    {"html": "<span data-proof=\"\" data-id=\"p1\">", "takenBy": [], "markSpan": false},
+    {"html": "</span>", "takenBy": [], "markSpan": false},
+    {"html": "<span class=\"a\">", "takenBy": [], "markSpan": false}
+  ]
+}

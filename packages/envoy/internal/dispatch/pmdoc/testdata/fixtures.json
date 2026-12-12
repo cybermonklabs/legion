@@ -36715,6 +36715,148 @@
     }
   },
   {
+    "name": "inline-html-split-in-a-list-item",
+    "markdown": "- Alpha <kbd>Ctrl</kbd>\n  - Bravo\n- Charlie\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000003"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Alpha "
+                    },
+                    {
+                      "type": "html",
+                      "attrs": {
+                        "value": "<kbd>",
+                        "blockId": null
+                      }
+                    },
+                    {
+                      "type": "text",
+                      "text": "Ctrl"
+                    },
+                    {
+                      "type": "html",
+                      "attrs": {
+                        "value": "</kbd>",
+                        "blockId": null
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "bullet_list",
+                  "attrs": {
+                    "spread": false,
+                    "blockId": "b-000004"
+                  },
+                  "content": [
+                    {
+                      "type": "list_item",
+                      "attrs": {
+                        "label": "•",
+                        "listType": "bullet",
+                        "spread": false,
+                        "checked": null,
+                        "blockId": "b-000005"
+                      },
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "attrs": {
+                            "blockId": "b-000006"
+                          },
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "Bravo"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000007"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000008"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Charlie"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "AScBAAcBC3Byb3NlbWlycm9yAwtidWxsZXRfbGlzdAcAAQADCWxpc3RfaXRlbQcAAQEDCXBhcmFncmFwaAcAAQIGBAABAwZBbHBoYSCHAQMDBGh0bWwoAAEKBXZhbHVlAXcFPGtiZD6HAQoGBAABDARDdHJshwEMAwRodG1sKAABEQV2YWx1ZQF3Bjwva2JkPigAAQIHYmxvY2tJZAF3CGItMDAwMDAzhwECAwtidWxsZXRfbGlzdAcAARQDCWxpc3RfaXRlbQcAARUDCXBhcmFncmFwaAcAARYGBAABFwVCcmF2bygAARYHYmxvY2tJZAF3CGItMDAwMDA2KAABFQVsYWJlbAF3A+KAoigAARUIbGlzdFR5cGUBdwZidWxsZXQoAAEVBnNwcmVhZAF5KAABFQdibG9ja0lkAXcIYi0wMDAwMDUoAAEUBnNwcmVhZAF5KAABFAdibG9ja0lkAXcIYi0wMDAwMDQoAAEBBWxhYmVsAXcD4oCiKAABAQhsaXN0VHlwZQF3BmJ1bGxldCgAAQEGc3ByZWFkAXkoAAEBB2Jsb2NrSWQBdwhiLTAwMDAwMocBAQMJbGlzdF9pdGVtBwABKAMJcGFyYWdyYXBoBwABKQYEAAEqB0NoYXJsaWUoAAEpB2Jsb2NrSWQBdwhiLTAwMDAwOCgAASgFbGFiZWwBdwPigKIoAAEoCGxpc3RUeXBlAXcGYnVsbGV0KAABKAZzcHJlYWQBeSgAASgHYmxvY2tJZAF3CGItMDAwMDA3KAABAAZzcHJlYWQBeSgAAQAHYmxvY2tJZAF3CGItMDAwMDAxAA==",
+    "rendered_by_milkdown": "* Alpha <kbd>Ctrl</kbd>\n  * Bravo\n* Charlie\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Alpha <kbd>Ctrl</kbd>"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Bravo"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Charlie"
+        }
+      ]
+    }
+  },
+  {
     "name": "item-callout-code-ending-in-a-short-whitespace-line",
     "markdown": "- a\n  :::callout{#c1 kind=\"note\" title=\"T\"}\n      code\n     \n  :::\n",
     "pm_json": {
