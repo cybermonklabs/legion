@@ -445,3 +445,37 @@ func TestTheUnreadLineThatClosesADecisionWhoseTakeHasAnUnknownOutcomeNamesItsAsk
 	lines[1].WantValues(t, map[string]any{"askId": float64(ask.ID), "reason": record.RankReasonExpired, "setAside": false, "written": true})
 	r.fault.Refuse(false)
 }
+
+// A take whose COMMIT lands while the store cannot say so still writes its taken line, naming its
+// ask, once the store says it committed: the decision is the daemon's current one, and the reader
+// opens its span from that line.
+func TestATakeWhoseCommitOutcomeIsUnknownWritesItsTakenLineOnceTheStoreSaysItCommitted(t *testing.T) {
+	t.Parallel()
+	r := newOutcomeRig(t)
+	a := r.admission
+	seedSlotted(t, r.direct, "LEGION-9", "B")
+	rankBoot(t, r.direct, a)
+	ask := rankAsk(t, a)
+	answer := buildTestRank(t, r.direct, a, ask, record.PriorityFirst)
+	answer.HiddenInputs, answer.RequestedAt = true, fixedNow
+
+	fired := r.fault.Cut(outcomeFactMatch, testdb.CutAfterCommitRefusing)
+	take := applying(r.faulted, "test-rank", "take-outcome-unknown", intake.RankDecisionRead{Ask: ask, Answer: &answer}, a)
+	testdb.Met(t, fired)
+	if err := testwait.Receive(t, "the take to return", take); !errors.Is(err, store.ErrCommitOutcomeUnknown) {
+		t.Fatalf("the take whose commit landed while the store refused = %v, want store.ErrCommitOutcomeUnknown", err)
+	}
+	if stored := readTestRank(t, r.direct, a); stored.Decision == nil || stored.Unread != nil {
+		t.Fatalf("the rank state is %+v, want the take's decision: the case's premise", stored)
+	}
+	r.fault.Refuse(false)
+	taken := testlog.LoggedLines(t, testwait.Until(t, "the take's taken line once the store says it committed", func() (string, bool) {
+		logs := r.logs.String()
+		return logs, len(testlog.LoggedLines(t, logs, RankTakenLine)) > 0
+	}), RankTakenLine)
+	if len(taken) != 1 {
+		t.Fatalf("%d taken lines, want the take's one:\n%s", len(taken), r.logs.String())
+	}
+	taken[0].WantValues(t, map[string]any{"askId": float64(ask.ID)})
+	taken[0].Object(t, "decision").WantValues(t, map[string]any{"hidden_inputs": true, "waiting": testlog.JSONStrings(ask.Waiting)})
+}
