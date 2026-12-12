@@ -94,9 +94,9 @@ jobs:
           token: ''
           cache: false
       # go-docs is a cache family of its own. This build compiles the daemon's legion command and
-      # envoy's dispatch, broker and agent-secrets commands. envoy-e2e-local's go-envoy entry
-      # holds the listener and natsd alone, so one key for both let whichever job saved first own
-      # it. .github/ci-notes/ci.md#the-router-every-check-a-pull-request-or-the-merge-queue-runs says
+      # envoy's dispatch, broker and agent-secrets commands. The go-envoy entry holds the listener
+      # and natsd alone, so one key for both let whichever job saved first own
+      # it. .github/ci-notes/ci-caches.md#the-go-families-their-readers-and-their-runners says
       # how every family is kept. This step restores go-docs off main by the prefix too, and on
       # main by the exact key alone. The save-cache input names the one caller that writes the
       # entry, and that caller is docs-pages.yaml.

@@ -9,21 +9,21 @@
 # digest. A row carrying `built:` is an image this repository builds itself, from the
 # Dockerfile that key names, and .github/workflows/ci-image-build.yaml builds and pushes it. A
 # row carries exactly one of the two keys, because each of them says where the row's bytes came
-# from. ci.yaml's ci-images job runs the copy script and then the package mode of this check,
-# in that order. That job is the one copy path, and it runs on every event ci.yaml runs on. This
-# check holds the two sides to each other.
+# from. The ci-images job of .github/workflows/image-publish.yaml runs the copy script on each push
+# to main and on a dispatch of any branch: that job is the one copy path. The package mode of this
+# check reads the package after it. This check holds the two sides to each other.
 #
 # THE TWO MODES. This check takes one mode argument, and runs that half alone. A call that names
 # no mode, or that names more than one, fails naming both.
 #
 #   tree     every refusal that reads the files of this tree alone. It makes no network read, so
-#            ci.yaml's lint job runs it, and lint runs on every non-draft run. A change that
+#            it is the Bazel test //.github/scripts:check_ci_images_tree, which a test leg of ci.yaml runs on every change. A change that
 #            names a third-party registry again can touch any file of the tree, and an image
 #            job's targets hold few of those files, so this half must read every change.
-#   package  the two refusals that read the package, over the network. ci.yaml's ci-images job
-#            runs them, after the copy of that same job. The changes job selects that job when
-#            the tool reaches one of its targets, whose data hold every file that decides what
-#            the copy and these reads do: .github/ci-images.yaml, the two scripts,
+#   package  the two refusals that read the package, over the network: the Bazel test
+#            //.github/scripts:check_ci_images_package, which a test leg of ci.yaml runs wherever a
+#            change reaches its data, which hold every file that decides what the copy and these
+#            reads do: .github/ci-images.yaml, the two scripts,
 #            .github/scripts/ci_images.py (the reference grammar both read a row with, and the
 #            Dockerfiles it registers), each registered build context (rule 10 hashes it),
 #            .github/workflows/ci-image-build.yaml (rule 10 hashes it too) and
@@ -60,7 +60,7 @@
 #      version `.bun-version` locks, with or without the `-slim` suffix, or no `library/golang`
 #      row at `packages/daemon/docker/worker.Dockerfile#ARG GO_VERSION`. A row for another
 #      version is admitted, so raising Bun or Go is two commits: the new version's row first,
-#      which ci.yaml's ci-images job copies, then the pin and every FROM. One commit holding
+#      which the ci-images job of image-publish.yaml copies, then the pin and every FROM. One commit holding
 #      both would let a consumer job pull the new digest while that same run's copy is still
 #      landing it. Rule 7 below is what keeps a Go FROM on the row the ARG names. This rule and
 #      rule 7 read a row's repository with Docker Hub's implicit `library/` written out, so
@@ -88,15 +88,15 @@
 #      refusal made in lint, which reads the files of this tree alone and runs on every change,
 #      so a row nothing builds is refused where it is written rather than in the one job that
 #      reads the package. Another image this repository builds is another BUILT_IMAGES entry
-#      and another ci.yaml job that calls the shared workflow with its Dockerfile.
+#      and another image-publish.yaml job that calls the shared workflow with its Dockerfile.
 #
 # IN PACKAGE MODE:
 #
 #   9. a row whose digest the package does not hold: the manifest is read with an anonymous
 #      `HEAD` against ghcr.io. A `built` row is in the package like any other, because the
 #      build pushes it there. The message of an `upstream` row names .github/ci-images.yaml and
-#      says that ci.yaml's ci-images job copies a row before this mode reads the package, so
-#      the usual remedy is to merge the row and let that job run. The message of a `built` row
+#      says that MIRROR_JOB copies a row on a push to main or a dispatch of its branch, so
+#      the usual remedy is to merge the row, or dispatch that workflow on the branch, and let that job run. The message of a `built` row
 #      names its Dockerfile and .github/workflows/ci-image-build.yaml instead: that build runs
 #      in the push that adds the Dockerfile, and the row carrying the digest it pushed lands in
 #      a later push.
@@ -180,8 +180,8 @@
 # each `built` row the package holds, `crane config --platform <platform>
 # ghcr.io/cybermonklabs/legion/ci@<digest>`, which answers the image config a label is written
 # in. That is the form of read .github/scripts/mirror-ci-images.sh makes for a row's Go
-# version, with the crane .github/actions/install-crane puts on PATH in ci.yaml's ci-images
-# job, before this mode runs there; one reader of an image config, so the two cannot disagree
+# version, with the crane .github/actions/install-crane puts on PATH in the ci-images job of
+# image-publish.yaml and in the test leg that runs this mode; one reader of an image config, so the two cannot disagree
 # about which bytes of an index they read. Rule 10 selects each registered platform rather than
 # accepting whichever entry an index serves first. A read that fails for
 # any reason — no crane on PATH, a refusal from the registry, an image carrying no label — is a
@@ -197,7 +197,7 @@
 # transport error are taken at the try that got them, and rule 10's `crane config` is made once
 # for each platform.
 # A try ghcr.io stops answering ends at the 30-second socket timeout, so a read's three tries
-# take about 91.5 seconds, and 17 rows of those would outlast the ci-images job's 25-minute
+# take about 91.5 seconds, and 17 rows of those would outlast a 25-minute
 # timeout. So no try starts once 240 seconds have passed since this mode's first, and a row no
 # try reached by then is refused for that reason: a retry storm against a registry that is down
 # is worse than a clear refusal. The last try to start ends about 30 seconds later, and one
@@ -232,8 +232,8 @@
 #
 # Run from anywhere: .github/scripts/check-ci-images.sh tree
 #                    .github/scripts/check-ci-images.sh package
-# CI runs the tree mode in ci.yaml's lint job, and the package mode in ci.yaml's ci-images job,
-# after that job's copy. Its tests run in ci.yaml's test job.
+# CI runs the tree mode as the Bazel test //.github/scripts:check_ci_images_tree and the package
+# mode as //.github/scripts:check_ci_images_package. Its tests are //.github/scripts:check_ci_images_test.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -326,7 +326,7 @@ REGISTRY = "ghcr.io/cybermonklabs/legion/ci"
 REPOSITORY = "cybermonklabs/legion/ci"
 CI_IMAGES = Path(".github/ci-images.yaml")
 MIRROR_SCRIPT = ".github/scripts/mirror-ci-images.sh"
-MIRROR_JOB = "ci.yaml's ci-images job"
+MIRROR_JOB = "image-publish.yaml's ci-images job"
 # The workflow that publishes a row of the second kind, and the Dockerfiles it builds with the
 # label each build writes the hash of its whole build recipe into, are ci_images.py's
 # BUILT_WORKFLOW and BUILT_IMAGES: the build reads the same table. Rule 8 holds every `built`
@@ -338,7 +338,7 @@ MIRROR_JOB = "ci.yaml's ci-images job"
 # How rule 10 reads an image's label: `crane config` answers the config a label is written in,
 # naming the platform selects the child config when the row names an index.
 # MIRROR_SCRIPT reads a row's Go version with this same call, and CRANE_ACTION is the step that
-# puts crane on PATH in MIRROR_JOB, which runs the copy and then this mode.
+# puts crane on PATH in MIRROR_JOB, which runs the copy, and in the test leg that runs this mode.
 CRANE_ACTION = ".github/actions/install-crane"
 BUN_PIN = Path(".bun-version")
 WORKER_DOCKERFILE = Path("packages/daemon/docker/worker.Dockerfile")
@@ -1060,13 +1060,13 @@ for row in readable:
             f"refused there too (.github/scripts/ci_images.py's recipe_sha256 says why the "
             f"path is in it). This is that refusal in lint, which reads "
             f"this tree alone. Name a registered Dockerfile, or register {one_line(row.source)} "
-            f"in BUILT_IMAGES and give it a ci.yaml job that calls {BUILT_WORKFLOW}."
+            f"in BUILT_IMAGES and give it an image-publish.yaml job that calls {BUILT_WORKFLOW}."
         )
 
 
 # Rule 3: a version this repository pins elsewhere that no row carries. One row carrying the pin
 # is enough, and a row for another version is admitted, because a bump lands its row in the
-# commit before the pin: ci.yaml's ci-images job copies the row, and the commit that moves the
+# commit before the pin: image-publish.yaml's ci-images job copies the row, and the commit that moves the
 # pin and the FROMs then pulls a digest the package already holds. Nothing loosens by admitting
 # the extra row. Rule 6 refuses a FROM whose digest no row holds, rule 7 refuses a FROM on a
 # library/golang row of any Go but the pinned one, and .github/scripts/check-bun-version.sh

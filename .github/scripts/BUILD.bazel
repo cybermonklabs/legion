@@ -1701,7 +1701,7 @@ exports_files(
 )
 
 # ci.yaml's routes: ci-route.sh's one case per route and per refusal, each run through the script
-# and through every job's `if:` of ci.yaml (and of the two native leg workflows it calls) with the
+# and through each job condition of ci.yaml (and of the two native leg workflows it calls) with the
 # shared evaluator, the broken copies that must disagree, and ci-ok's verdict over fixtures of its
 # needs.
 harness_test(

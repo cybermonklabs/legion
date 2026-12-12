@@ -5,7 +5,7 @@
 # that is not there is a pass for nothing.
 #
 # Who runs it: the step "Check the package holds the blob of every mirrored row" of
-# .github/workflows/ci-job-tool-fallback.yaml's tool-fallback job;
+# .github/workflows/tool-fallback.yaml's tool-fallback job;
 # .github/ci-notes/ci-job-tool-fallback.md#why-the-packages-blob-is-read-for-every-mirrored-row says
 # why a cold row is a refusal here where the filler leaves one green. It takes no argument. That
 # job checks
@@ -13,7 +13,7 @@
 # checkout when the step runs.
 #
 # Run from the repository root: .github/scripts/tool-fallback-package-blobs.sh
-# CI runs it in ci-job-tool-fallback.yaml's tool-fallback job, at the step "Check the package
+# CI runs it in tool-fallback.yaml's tool-fallback job, at the step "Check the package
 # holds the blob of every mirrored row".
 set -euo pipefail
 
@@ -33,6 +33,6 @@ for row in $rows; do
   [ "$status" = 200 ] || cold="$cold $row"
 done
 if [ -n "$cold" ]; then
-  echo "::error::the package answered no 200 for the blob of$cold (each answer is above), so this job would record a pass for a second source that is not there; the ci-images job this one needs fills it with .github/scripts/mirror-ci-tools.sh, where a cold row stays green on purpose" >&2
+  echo "::error::the package answered no 200 for the blob of$cold (each answer is above), so this job would record a pass for a second source that is not there; the ci-images job of .github/workflows/image-publish.yaml fills it with .github/scripts/mirror-ci-tools.sh on each push to main, where a cold row stays green on purpose" >&2
   exit 1
 fi

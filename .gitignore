@@ -317,8 +317,8 @@ packages/pi-envoy/extensions/.smoke-base-*.ts
 # Python bytecode (scripts/e2e/lib/as-role.py and any other script run or imported locally).
 __pycache__/
 
-# The quality report's command, which the lint job's step "Build the quality report" writes with
-# `go -C tools/quality/cmd/quality build .` (.github/ci-notes/ci.md#the-quality-report-in-the-lint-job).
+# The quality report's command, which ci.yaml's targets job's step "Start the quality report on the
+# base and the head" writes with `go -C tools/quality/cmd/quality build .` (.github/ci-notes/ci.md#the-quality-report).
 /tools/quality/cmd/quality/quality
 
 # Linked worktrees some setups keep at the repository root. Untracked, they made `git add -A`
