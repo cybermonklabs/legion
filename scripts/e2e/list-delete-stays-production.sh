@@ -252,9 +252,8 @@ build_info=$(go version -m "$work/envoy-dispatch") || fail "go version -m cannot
   echo "archive of $code_sha: carries commit id $archived"
   echo "envoy-dispatch: sha256 $(sha256sum <"$work/envoy-dispatch" | cut -d' ' -f1), stamped main.buildCommit=$code_sha"
   echo "web/dist/index.html: sha256 $(sha256sum <"$web/index.html" | cut -d' ' -f1)"
-  index_html=$(<"$web/index.html")
-  if [[ "$index_html" =~ /assets/(index-[A-Za-z0-9_-]+\.js) ]] && [ -f "$web/assets/${BASH_REMATCH[1]}" ]; then
-    entry=assets/${BASH_REMATCH[1]}
+  entry=$(grep -oE 'assets/index-[A-Za-z0-9_-]+\.js' "$web/index.html" | head -n 1 || true)
+  if [ -n "$entry" ] && [ -f "$web/$entry" ]; then
     stamped=no
     if grep -qF "$code_sha" "$web/$entry"; then stamped=yes; fi
     echo "web/dist/$entry, the entry chunk: sha256 $(sha256sum <"$web/$entry" | cut -d' ' -f1), holds $code_sha: $stamped"
