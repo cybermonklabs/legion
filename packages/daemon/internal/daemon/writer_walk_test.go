@@ -29,12 +29,12 @@ func (s lockSite) String() string {
 // barrierCalls is each call that takes the barrier, with the index of its scope argument; -1 is a
 // call whose name is its scope.
 var barrierCalls = map[string]int{
-	"store.TransactScoped":  3,
-	"TransactScoped":        3,
-	"serializedTx":          3,
-	"treelock.Take":         2,
-	"treelock.Ensure":       -1,
-	"treelock.RequireTrees": -1,
+	"store.TransactScoped":   3,
+	"TransactScoped":         3,
+	"serializedTx":           3,
+	"treelock.Take":          2,
+	"treelock.Ensure":        -1,
+	"treelock.RequireTrees":  -1,
 	"treelock.RequireIssues": -1,
 }
 
