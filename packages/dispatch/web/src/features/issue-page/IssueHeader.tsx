@@ -1,6 +1,6 @@
 import { type ReactNode, useRef, useState } from "react";
 
-import type { Artifact, IssueDetails, UserIssueState } from "../../api/types";
+import type { UserIssueState } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import { pageFailedText, pagePaperBg } from "../../theme/classes";
 import {
@@ -10,11 +10,13 @@ import {
   pageInkText,
   pageMutedText,
 } from "../../theme/shell-classes";
+import type { WaitingCoverage } from "../dashboard/useWaitingItems";
 import { IssueStatusNotes } from "../issue/parent-status/IssueStatusNotes";
 import type { IssuePriorityWrite } from "../issue/useIssuePriority";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { stoppedNote } from "../writes/useKeyedWrite";
 import { chipOfLostAction } from "./approval-chip-box";
+import { useDetailsPress } from "./details-reads";
 import { type FocusFallback, useFocusKeeper } from "./focus-keeper";
 import type { IssueAction } from "./IssueActionsMenu";
 import type { IssueField } from "./IssueFieldForms";
@@ -24,8 +26,10 @@ import { EDIT_TITLE_BUTTON, IssueTitleRow } from "./IssueTitleRow";
 import { useIdentityBlock } from "./identity-block";
 import { pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, STATE_LINES } from "./page-words";
+import type { PageDocument, PageIssue } from "./slot-props";
 import { type IssueHeaderWrites, statusPickOnly } from "./useIssueHeaderWrites";
 import { useIssuePalette } from "./useIssuePalette";
+import type { ViewRead } from "./view-reads";
 
 /**
  * Where the header's keeper puts the focus once a write takes away the control that held it -
@@ -85,11 +89,12 @@ export function IssueHeader({
   onOpenLabels,
   priorityWrite,
   state,
+  waitingCoverage,
   writes,
 }: {
-  documentArtifact: Artifact | undefined;
+  documentArtifact: PageDocument | undefined;
   isClosed: boolean;
-  issue: IssueDetails;
+  issue: PageIssue;
   /** Opens Details at the row whose editor `field` is, with that editor open. */
   onOpenField: (field: IssueField) => void;
   /** Opens Details at its Labels row. */
@@ -98,9 +103,12 @@ export function IssueHeader({
    *  priority rows, so a refusal of any of them is reported once and by this header. */
   priorityWrite: IssuePriorityWrite;
   state: UserIssueState;
+  /** The read of the coverage the count of what waits reads (`IssuePropertiesRow`). */
+  waitingCoverage: ViewRead<WaitingCoverage>;
   writes: IssueHeaderWrites;
 }): ReactNode {
   const { drafts, pendingStatus, updateIssue } = writes;
+  const onOpenDetails = useDetailsPress(issue);
   const block = useRef<HTMLDivElement | null>(null);
   const { condensed, scrolled } = useIdentityBlock(block);
   const header = useRef<HTMLElement | null>(null);
@@ -189,6 +197,7 @@ export function IssueHeader({
         <IssueIdentityRow
           actions={actions}
           issueKey={issue.key}
+          onOpenDetails={onOpenDetails}
           parent={issue.parent}
           project={issue.project}
         />
@@ -205,6 +214,7 @@ export function IssueHeader({
         issue={issue}
         onOpenLabels={onOpenLabels}
         priorityWrite={priorityWrite}
+        waitingCoverage={waitingCoverage}
         writes={writes}
       />
       {/* What the page says in answer to a write of the reader's, under the line it came from:

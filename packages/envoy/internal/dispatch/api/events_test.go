@@ -8,8 +8,10 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -63,6 +65,137 @@ func TestReadEventsKeepsNonAskPayloadRaw(t *testing.T) {
 		if !found {
 			t.Fatalf("%s event was not returned", fixture.eventType)
 		}
+	}
+}
+
+// The marks projection must retain the decoder's case-folding and value rules, including
+// jsonb's order for differently cased keys. All four page-selection branches read these rows.
+func TestEventMarksPreserveStoredPayloadIDSemantics(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	issue := createInteractionIssue(t, handler, "TEST", "Event ID values", "A spec")
+	fixtures := []struct {
+		name, payload, id string
+		named             bool
+	}{
+		{"lowercase", `{"id":"lower","body":"not a mark"}`, "lower", true},
+		{"uppercase", `{"ID":"upper","body":"not a mark"}`, "upper", true},
+		{"title case", `{"Id":"title"}`, "title", true},
+		{"mixed case", `{"iD":"mixed"}`, "mixed", true},
+		{"several spellings", `{"ID":"upper","Id":"title","iD":"mixed","id":"last"}`, "last", true},
+		{"earlier non-string", `{"ID":42,"id":"last"}`, "last", true},
+		{"last non-string", `{"ID":"upper","id":42}`, "", false},
+		{"last null", `{"ID":"upper","id":null}`, "", true},
+		{"null", `{"id":null}`, "", true},
+		{"empty string", `{"id":""}`, "", true},
+		{"unicode value", `{"id":"é/雪"}`, "é/雪", true},
+		{"number", `{"id":42}`, "", false},
+		{"boolean", `{"id":true}`, "", false},
+		{"array ID", `{"id":["nested"]}`, "", false},
+		{"object ID", `{"id":{"id":"nested"}}`, "", false},
+		{"nested ID", `{"other":{"id":"nested"}}`, "", false},
+		{"empty object", `{}`, "", false},
+		{"null payload", `null`, "", false},
+		{"array payload", `[{"id":"nested"}]`, "", false},
+		{"string payload", `"id"`, "", false},
+		{"number payload", `42`, "", false},
+		{"boolean payload", `false`, "", false},
+	}
+	ids := make([]string, len(fixtures))
+	for index, fixture := range fixtures {
+		var id int64
+		if err := database.Pool.QueryRow(t.Context(), `
+			insert into events (issue_key, seq, type, actor, payload, notify)
+			values ($1, $2, 'issue.updated', '{"kind":"user","id":"alice"}'::jsonb, $3::jsonb, false)
+			returning id
+		`, issue.Key, index+1000, fixture.payload).Scan(&id); err != nil {
+			t.Fatalf("store %s: %v", fixture.name, err)
+		}
+		ids[index] = fmt.Sprint(id)
+	}
+	path := "/api/v1/issues/" + issue.Key + "/events?"
+	whole := dispatchRequest(t, handler, http.MethodGet, path+"after=999", nil, "alice")
+	if whole.Code != http.StatusOK {
+		t.Fatalf("read whole events: status=%d body=%s", whole.Code, whole.Body.String())
+	}
+	events := firstLoadArray(t, "the full events", firstLoadDecode(t, "the full events", whole.Body.Bytes()))
+	if len(events) != len(fixtures) {
+		t.Fatalf("read %d full events, want the %d fixtures", len(events), len(fixtures))
+	}
+	for _, page := range []struct {
+		query      string
+		descending bool
+	}{
+		{"after=999", false},
+		{fmt.Sprintf("before=%d&limit=%d", 1000+len(fixtures), len(fixtures)), true},
+		{fmt.Sprintf("order=desc&limit=%d", len(fixtures)), true},
+		{"ids=" + strings.Join(ids, ","), false},
+	} {
+		t.Run(page.query, func(t *testing.T) {
+			response := dispatchRequest(t, handler, http.MethodGet, path+page.query+"&fields=marks", nil, "alice")
+			if response.Code != http.StatusOK {
+				t.Fatalf("read marks: status=%d body=%s", response.Code, response.Body.String())
+			}
+			marks := firstLoadArray(t, "the marks", firstLoadDecode(t, "the marks", response.Body.Bytes()))
+			if len(marks) != len(fixtures) {
+				t.Fatalf("read %d marks, want %d", len(marks), len(fixtures))
+			}
+			for position := range marks {
+				index := position
+				if page.descending {
+					index = len(fixtures) - 1 - position
+				}
+				t.Run(fixtures[index].name, func(t *testing.T) {
+					event := firstLoadObject(t, "the full event", events[index])
+					want := map[string]any{}
+					for _, field := range firstLoadEventMarkFields {
+						want[field] = event[field]
+					}
+					if fixture := fixtures[index]; fixture.named {
+						want["payload"] = map[string]any{"id": fixture.id}
+					}
+					requireFirstLoadShape(t, marks[position], want)
+				})
+			}
+		})
+	}
+}
+
+// A marks read at a cut still reconstructs the ask's omitted parts from the full payload.
+func TestEventMarksAtACutKeepAskPartOmissions(t *testing.T) {
+	t.Parallel()
+	world, takeCut := newAsOfThreadWorld(t, "EMRK")
+	path := "/api/v1/issues/" + world.issue
+	ask := decodeBody[model.Ask](t, asOfSessionWrite(t, world.handler, http.MethodPost, path+"/asks", map[string]any{
+		"question": "Which day?",
+		"options":  []map[string]string{{"label": "Monday"}, {"label": "Tuesday"}},
+	}))
+	asOfWrite(t, world.handler, http.MethodPost, "/api/v1/asks/"+ask.ID+"/answer",
+		map[string]any{"selected": []string{"Monday"}}, "alice")
+	world.settle(t)
+	cut := takeCut()
+	var eventID int64
+	if err := world.served.deps.Store.Pool.QueryRow(t.Context(),
+		`select id from events where issue_key = $1 and type = 'ask.answered' and payload->>'id' = $2`,
+		world.issue, ask.ID).Scan(&eventID); err != nil {
+		t.Fatalf("find the answered event: %v", err)
+	}
+	target := path + "/events?ids=" + fmt.Sprint(eventID)
+	whole := dispatchRequest(t, world.handler, http.MethodGet, withAsOf(t, target, cut), nil, "alice")
+	marks := dispatchRequest(t, world.handler, http.MethodGet, withAsOf(t, target+"&fields=marks", cut), nil, "alice")
+	if whole.Code != http.StatusOK || marks.Code != http.StatusOK {
+		t.Fatalf("read at the cut: full=%d %s marks=%d %s", whole.Code, whole.Body.String(), marks.Code, marks.Body.String())
+	}
+	want := whole.Header().Get(contracts.DispatchAsOfAbsentHeader)
+	if !strings.Contains(want, "/options/") || !strings.Contains(want, "/answer/id") {
+		t.Fatalf("the full event names %q absent, want its option and answer IDs", want)
+	}
+	if got := marks.Header().Get(contracts.DispatchAsOfAbsentHeader); got != want {
+		t.Errorf("marks name %q absent, want the full event's %q", got, want)
+	}
+	read := decodeBody[[]eventFeedMark](t, marks)
+	if len(read) != 1 || read[0].ID != eventID || read[0].Payload == nil || read[0].Payload.ID != ask.ID {
+		t.Fatalf("marks at the cut = %s, want the answered event and ask ID alone", marks.Body.String())
 	}
 }
 

@@ -259,7 +259,16 @@ test("a reader turns the new issue page on in Settings and off again, by links a
   expect(await marked(page)).toBe(true);
   if (isPhone) await assertPageFits(page);
 
-  expect(sent.filter((line) => /outline|issue\.page/.test(line))).toEqual([]);
+  expect(
+    sent.filter((line) =>
+      /outline|issue\.page/.test(
+        line.replace(
+          /(\/api\/v1\/issues\/[^/?\s]+\/(?:decisions|messages))\?outline=true(?=\s|$)/g,
+          "$1"
+        )
+      )
+    )
+  ).toEqual([]);
 });
 
 // SLOW(>=2s): two pages of one context each load the issue, and the second draws the other page

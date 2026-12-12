@@ -1,0 +1,26 @@
+{
+  "request": "GET /api/v1/agents?id=ses-planner",
+  "as": "alice, signed in",
+  "headers": {"Dispatch-Trees": "1"},
+  "status": 200,
+  "etag": null,
+  "body": [
+    {
+      "session_id": "ses-planner",
+      "title": "Planner with no role",
+      "dir": "/work/ses-planner",
+      "machine_id": "pod-a",
+      "host": "pod-a",
+      "roles": [],
+      "capabilities": [
+        "aside",
+        "btw",
+        "steer"
+      ],
+      "last_seen": 1767225600002,
+      "state": "live",
+      "open_asks": 0,
+      "last_activity": null
+    }
+  ]
+}

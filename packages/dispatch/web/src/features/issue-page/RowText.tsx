@@ -108,9 +108,9 @@ export function RowText({
   focused?: boolean;
   /** The text as stored: parsed on the page where `tree` is absent. */
   markdown: string;
-  /** Called once the words the text draws change after they were first drawn - a reference
-   *  takes the name that came to it - so the row measures its cut again, as it does for words of
-   *  another value (`NodeRow.tsx`'s `useClamp`). */
+  /** Called once a reference in the same words takes another name, after its first draw, so
+   *  the row measures its cut and hidden-word count again. Changes to the words themselves
+   *  are reported by `NodeRow.tsx`'s `useClamp`. */
   onRedrawn?: () => void;
   /** The record the text is (`MarkdownBody`'s `source`). */
   source?: TextSource;
@@ -240,22 +240,25 @@ function useRowNames(words: string, issue: string | undefined): RowNames {
   );
 }
 
-/** Calls `onRedrawn` after each commit, past the first, in which `drawn`, the words a row's
- *  references are drawn in (`RowNames.drawn`), changed: a reference took the name that came to
- *  it. Words drawn again as they were - a later read's names in new objects - call nothing, so a
- *  row held whole in view keeps its length (decision 261). */
-function useRedrawn(drawn: string, onRedrawn: (() => void) | undefined): void {
+/** Calls `onRedrawn` after a commit in which the same words' references take other names
+ *  (`RowNames.drawn`). A change to the words themselves is `useClamp`'s `drawnFrom` change,
+ *  not a name's arrival: an ordinary redraw outside the view keeps its earlier measurement.
+ *  A later read that gives the same names in new objects calls nothing. */
+function useRedrawn(words: string, drawn: string, onRedrawn: (() => void) | undefined): void {
   const first = useRef(true);
+  const earlierWords = useRef(words);
   const called = useRef(onRedrawn);
   called.current = onRedrawn;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: what changed is `drawn`, and `onRedrawn` is read from its ref.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: changes to words and names trigger this; the callback is read from its ref.
   useLayoutEffect(() => {
+    const sameWords = earlierWords.current === words;
+    earlierWords.current = words;
     if (first.current) {
       first.current = false;
       return;
     }
-    called.current?.();
-  }, [drawn]);
+    if (sameWords) called.current?.();
+  }, [drawn, words]);
 }
 
 /** The mark a reference in a node's words carries where it is drawn as a chip (`styles.css`). */
@@ -443,18 +446,22 @@ function DrawnText({
     for (const anchor of element.querySelectorAll<HTMLAnchorElement>("a[data-row-reference]")) {
       const reference = anchor.getAttribute("data-row-reference") ?? "";
       const route = parseNodeReference(reference);
-      if (route !== undefined && issueOfRoute(route) === undefined) {
+      if (
+        route !== undefined &&
+        issueOfRoute(route) === undefined &&
+        !anchor.hasAttribute(ROW_CHIP)
+      ) {
         anchor.setAttribute(ROW_CHIP, "");
       }
       // A deleted post's line is in the deleted line's italic, as a link to it is (`RefLink`).
       if (rowNames.deleted.has(reference)) {
-        anchor.classList.add("italic");
-        anchor.setAttribute(POST_DELETED, "");
+        if (!anchor.classList.contains("italic")) anchor.classList.add("italic");
+        if (!anchor.hasAttribute(POST_DELETED)) anchor.setAttribute(POST_DELETED, "");
       } else if (anchor.hasAttribute(POST_DELETED)) {
         anchor.classList.remove("italic");
         anchor.removeAttribute(POST_DELETED);
       }
-      if (tabStops) anchor.removeAttribute("tabindex");
+      if (tabStops && anchor.hasAttribute("tabindex")) anchor.removeAttribute("tabindex");
     }
   }, [issue, rowNames, tabStops]);
   useLayoutEffect(link, [link]);
@@ -465,7 +472,7 @@ function DrawnText({
     if (element === null) return;
     return registerCopiedReferences(element, () => drawnRowReferences(element));
   }, []);
-  useRedrawn(rowNames.drawn, onRedrawn);
+  useRedrawn(words, rowNames.drawn, onRedrawn);
   useOutOfTabOrder(box, !tabStops, { rowFocus: rowFocusOf(focused) });
   const follow = useFollowInPlace();
   return (

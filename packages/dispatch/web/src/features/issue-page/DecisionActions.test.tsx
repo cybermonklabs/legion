@@ -1,5 +1,5 @@
 import { beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
@@ -37,6 +37,7 @@ import {
   pageMutedText,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
+import { issueDecisionsQuery } from "../doc/spec-marks";
 import { DecisionCard } from "../margin/DecisionCard";
 import type { DecisionMarginItem } from "../margin/useMarginItems";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -164,6 +165,10 @@ function readOf(rows: readonly Decision[]): IssueDecisions {
 
 const read = readOf([decision]);
 
+/** The key of the decisions outline the new issue page reads, the one the controls read the
+ *  decision from (`issueDecisionsOutlineQuery`). An agent's decision is whole in it, as here. */
+const OUTLINE = ["decisions", KEY, { outline: true }] as const;
+
 /** The spec `read` is the read of: its title, then its `## Decisions` part holding the one
  *  decision. */
 const DOCUMENT_TEXT = `# Spec of CORE-1\n\n## Decisions\n\n${decision.text}`;
@@ -201,8 +206,8 @@ function renderActions(
   { page = false }: { page?: boolean } = {}
 ): { text: DocumentTextSpy; unmount: () => void } {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  client.setQueryData(["decisions", KEY], answer);
-  const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(answer);
+  client.setQueryData(OUTLINE, answer);
+  const decisions = spyOn(api, "getIssueDecisionsOutline").mockResolvedValue(answer);
   const text = spyDocumentText(documentText);
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>
@@ -243,16 +248,68 @@ test("the change form opens with the caret in its field", async () => {
   }
 });
 
-// A Keep the server took is the reader's at once: the decisions read the tree, its count and the
-// Decisions tab draw from holds the decision's entry kept and no longer waiting for review, so
-// nothing draws it as waiting until that read is asked again.
-test("a Keep marks the decision's entry in the decisions read kept and no longer waiting", async () => {
-  const user = userEvent.setup();
+// A Keep the server took is the reader's at once: the decisions outline the tree, its count and the
+// Decisions view draw from holds the decision's entry kept and no longer waiting for review, so
+// nothing draws it as waiting until that read is asked again. The whole read, which the new page
+// holds none of, is not made by it: a Keep creates no partial whole read.
+test.each([false, true])(
+  "a Keep updates the outline without creating or overwriting a different-text default read (default held: %s)",
+  async (held) => {
+    const user = userEvent.setup();
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+    });
+    client.setQueryData(OUTLINE, read);
+    const otherText = {
+      ...read,
+      entries: (read.entries ?? []).map((entry) => ({ ...entry, text_sha256: "different-text" })),
+    };
+    if (held) client.setQueryData(["decisions", KEY], otherText);
+    const decisions = spyOn(api, "getIssueDecisionsOutline").mockResolvedValue(read);
+    const kept: DecisionKeep = {
+      artifact_id: document_.id,
+      block_id: "d1",
+      changed_version: 1,
+      kept_at: "2026-11-06T00:00:00Z",
+      kept_by: "alice",
+    };
+    const keep = spyOn(api, "keepDecision").mockResolvedValue(kept);
+    const view = render(
+      <QueryClientProvider client={client}>
+        <DecisionActions document={document_} isClosed={false} nodeReference={REFERENCE} />
+      </QueryClientProvider>
+    );
+    try {
+      await user.click(await screen.findByRole("button", { name: CONTROL_LABELS.keep_decision }));
+      await waitFor(() => expect(keep).toHaveBeenCalledTimes(1));
+      expect(keep.mock.calls[0]?.slice(0, 3)).toEqual([document_.id, "d1", "sum"]);
+      await waitFor(() =>
+        expect(client.getQueryData<IssueDecisions>(OUTLINE)?.entries?.[0]).toMatchObject({
+          kept,
+          kept_by: "alice",
+          waiting_review: false,
+        })
+      );
+      expect(client.getQueryData<IssueDecisions>(["decisions", KEY])).toEqual(
+        held ? otherText : undefined
+      );
+      expect(screen.queryByRole("button", { name: CONTROL_LABELS.keep_decision })).toBeNull();
+    } finally {
+      view.unmount();
+      decisions.mockRestore();
+      keep.mockRestore();
+    }
+  }
+);
+
+test("a Keep preserves both held decisions shapes when their older in-flight answers arrive", async () => {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
-  client.setQueryData(["decisions", KEY], read);
-  const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(read);
+  const fullBefore = Promise.withResolvers<IssueDecisions>();
+  const outlineBefore = Promise.withResolvers<IssueDecisions>();
+  const full = spyOn(api, "getIssueDecisions").mockReturnValueOnce(fullBefore.promise);
+  const outline = spyOn(api, "getIssueDecisionsOutline").mockReturnValueOnce(outlineBefore.promise);
   const kept: DecisionKeep = {
     artifact_id: document_.id,
     block_id: "d1",
@@ -260,27 +317,67 @@ test("a Keep marks the decision's entry in the decisions read kept and no longer
     kept_at: "2026-11-06T00:00:00Z",
     kept_by: "alice",
   };
+  const after: IssueDecisions = {
+    ...read,
+    entries: (read.entries ?? []).map((entry) => ({
+      ...entry,
+      kept,
+      kept_by: kept.kept_by,
+      waiting_review: false,
+    })),
+  };
+  full.mockResolvedValue(after);
+  outline.mockResolvedValue(after);
   const keep = spyOn(api, "keepDecision").mockResolvedValue(kept);
+  client.setQueryData(["decisions", KEY], read);
+  client.setQueryData(OUTLINE, { entries: read.entries });
+  function WholeReader(): ReactNode {
+    useQuery(issueDecisionsQuery(KEY, true));
+    return null;
+  }
   const view = render(
     <QueryClientProvider client={client}>
+      <WholeReader />
       <DecisionActions document={document_} isClosed={false} nodeReference={REFERENCE} />
     </QueryClientProvider>
   );
   try {
-    await user.click(await screen.findByRole("button", { name: CONTROL_LABELS.keep_decision }));
-    await waitFor(() => expect(keep).toHaveBeenCalledTimes(1));
-    expect(keep.mock.calls[0]?.slice(0, 3)).toEqual([document_.id, "d1", "sum"]);
-    await waitFor(() =>
-      expect(client.getQueryData<IssueDecisions>(["decisions", KEY])?.entries?.[0]).toMatchObject({
+    act(() => {
+      void client.invalidateQueries({ queryKey: ["decisions", KEY] });
+    });
+    await waitFor(() => {
+      expect(full).toHaveBeenCalledTimes(1);
+      expect(outline).toHaveBeenCalledTimes(1);
+    });
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", { name: CONTROL_LABELS.keep_decision }));
+    await waitFor(() => {
+      expect(client.getQueryData<IssueDecisions>(OUTLINE)?.entries?.[0]?.kept).toEqual(kept);
+      expect(client.getQueryData<IssueDecisions>(["decisions", KEY])?.entries?.[0]?.kept).toEqual(
+        kept
+      );
+      expect(client.isFetching()).toBe(0);
+    });
+    await act(async () => {
+      fullBefore.resolve(read);
+      outlineBefore.resolve(read);
+      await Promise.all([fullBefore.promise, outlineBefore.promise]);
+    });
+    for (const key of [OUTLINE, ["decisions", KEY]]) {
+      expect(client.getQueryData<IssueDecisions>(key)?.entries?.[0]).toMatchObject({
         kept,
         kept_by: "alice",
         waiting_review: false,
-      })
-    );
+      });
+    }
     expect(screen.queryByRole("button", { name: CONTROL_LABELS.keep_decision })).toBeNull();
+    expect(full).toHaveBeenCalledTimes(2);
+    expect(outline).toHaveBeenCalledTimes(2);
   } finally {
     view.unmount();
-    decisions.mockRestore();
+    full.mockRestore();
+    outline.mockRestore();
     keep.mockRestore();
   }
 });
@@ -353,8 +450,8 @@ test("Send change keeps the focus while its change is out, held rather than disa
  *  `close` takes the body away, as the focus leaving the rows does, and `open` draws it again. */
 function renderBody(): { close: () => void; open: () => void; unmount: () => void } {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  client.setQueryData(["decisions", KEY], read);
-  const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(read);
+  client.setQueryData(OUTLINE, read);
+  const decisions = spyOn(api, "getIssueDecisionsOutline").mockResolvedValue(read);
   const text = spyDocumentText(DOCUMENT_TEXT);
   const body = (drawn: boolean) => (
     <QueryClientProvider client={client}>
@@ -765,8 +862,8 @@ test("the Change quotes its block's plain-text projection and anchors to the doc
     () => new Promise<never>(() => {})
   );
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  client.setQueryData(["decisions", KEY], answer);
-  const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(answer);
+  client.setQueryData(OUTLINE, answer);
+  const decisions = spyOn(api, "getIssueDecisionsOutline").mockResolvedValue(answer);
   const documentText = spyDocumentText(`# Spec of CORE-1\n\n## Decisions\n\n${text}`);
   const user = userEvent.setup();
   const view = render(
@@ -801,8 +898,8 @@ test("a Change's write names its issue on the write store", async () => {
   const out = Promise.withResolvers<unknown>();
   const createComment = answerIssueComments().mockReturnValue(out.promise as never);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  client.setQueryData(["decisions", KEY], read);
-  const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(read);
+  client.setQueryData(OUTLINE, read);
+  const decisions = spyOn(api, "getIssueDecisionsOutline").mockResolvedValue(read);
   const documentText = spyDocumentText(DOCUMENT_TEXT);
   const user = userEvent.setup();
   const view = render(
@@ -868,11 +965,11 @@ const CHANGE_INPUT = {
 // it under its own key, which takes both away once it lands.
 test("nothing went out: a Change a reload interrupted before its request went out says Not sent beside one Pending changes row with no alert, and its Retry sends it", async () => {
   const posted = answerIssueComments();
-  const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(read);
+  const decisions = spyOn(api, "getIssueDecisionsOutline").mockResolvedValue(read);
   const documentText = spyDocumentText(DOCUMENT_TEXT);
   try {
     const before = signedInClient();
-    before.setQueryData(["decisions", KEY], read);
+    before.setQueryData(OUTLINE, read);
     const beforeWrites = writesOf(before);
     // Another tab's sign-out holds alice's writes: the Change keeps its request and sends nothing.
     beforeWrites.holdFor("alice");
@@ -893,7 +990,7 @@ test("nothing went out: a Change a reload interrupted before its request went ou
     }
 
     const { client, writes } = reloadWith(key, kept);
-    client.setQueryData(["decisions", KEY], read);
+    client.setQueryData(OUTLINE, read);
     const second = render(changePage(client));
     try {
       const note = await screen.findByText(
@@ -942,11 +1039,11 @@ test("nothing went out: a Change a reload interrupted before its request went ou
 // goes as it does, from both places.
 test("unknown outcome: a Change a reload interrupted after its request went out says Dispatch has not confirmed it beside one Pending changes row with no alert, and Send posts it as a new comment", async () => {
   const posted = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
-  const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(read);
+  const decisions = spyOn(api, "getIssueDecisionsOutline").mockResolvedValue(read);
   const documentText = spyDocumentText(DOCUMENT_TEXT);
   try {
     const before = signedInClient();
-    before.setQueryData(["decisions", KEY], read);
+    before.setQueryData(OUTLINE, read);
     const first = render(changePage(before));
     let key = "";
     let kept: Record<string, unknown> = {};
@@ -963,7 +1060,7 @@ test("unknown outcome: a Change a reload interrupted after its request went out 
     }
 
     const { client, writes } = reloadWith(key, kept);
-    client.setQueryData(["decisions", KEY], read);
+    client.setQueryData(OUTLINE, read);
     const second = render(changePage(client));
     try {
       const note = await screen.findByText(
@@ -1016,13 +1113,13 @@ test("unknown outcome: a Change a reload interrupted after its request went out 
 // out, the open form's too, and the comment goes once it answers.
 test("unknown outcome: a kept Change's Send reads the decision's anchor again over the document as it is now", async () => {
   const posted = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
-  const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(read);
+  const decisions = spyOn(api, "getIssueDecisionsOutline").mockResolvedValue(read);
   const documentText = spyDocumentText(DOCUMENT_TEXT);
   try {
     // Page 1: the Change goes out anchored to the sentence's one place, and Dispatch never
     // answers it.
     const before = signedInClient();
-    before.setQueryData(["decisions", KEY], read);
+    before.setQueryData(OUTLINE, read);
     const first = render(changePage(before));
     let key = "";
     let kept: Record<string, unknown> = {};
@@ -1039,7 +1136,7 @@ test("unknown outcome: a kept Change's Send reads the decision's anchor again ov
 
     // Page 2, after the reload: the form open beside the kept Change's line.
     const { client, writes } = reloadWith(key, kept);
-    client.setQueryData(["decisions", KEY], read);
+    client.setQueryData(OUTLINE, read);
     const second = render(changePage(client));
     try {
       const user = userEvent.setup();
@@ -1088,7 +1185,7 @@ test("unknown outcome: a kept Change's Send reads the decision's anchor again ov
 // changes still names it, so the reader's words are never in no place (the root's R3).
 test("unknown outcome: a kept Change stays kept in the tab while its Send reads the document again", async () => {
   const posted = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
-  const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(read);
+  const decisions = spyOn(api, "getIssueDecisionsOutline").mockResolvedValue(read);
   const documentText = spyDocumentText(DOCUMENT_TEXT);
   // Every record of a Change of this decision the tab keeps, which a reload takes up.
   const keptChanges = () =>
@@ -1101,7 +1198,7 @@ test("unknown outcome: a kept Change stays kept in the tab while its Send reads 
   try {
     // Page 1: the Change goes out, and Dispatch never answers it.
     const before = signedInClient();
-    before.setQueryData(["decisions", KEY], read);
+    before.setQueryData(OUTLINE, read);
     const first = render(changePage(before));
     let key = "";
     let kept: Record<string, unknown> = {};
@@ -1117,7 +1214,7 @@ test("unknown outcome: a kept Change stays kept in the tab while its Send reads 
 
     // Page 2, after the reload: the kept Change's Send pressed while the spec's text read is held.
     const { client, writes } = reloadWith(key, kept);
-    client.setQueryData(["decisions", KEY], read);
+    client.setQueryData(OUTLINE, read);
     const second = render(changePage(client));
     try {
       const user = userEvent.setup();
@@ -1152,12 +1249,12 @@ test("unknown outcome: a kept Change stays kept in the tab while its Send reads 
 // read answers: the reader's own act on that write stands, and the Change is posted once.
 test("unknown outcome: a kept Change retried from Pending changes while its Send reads the document goes out once", async () => {
   const posted = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
-  const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(read);
+  const decisions = spyOn(api, "getIssueDecisionsOutline").mockResolvedValue(read);
   const documentText = spyDocumentText(DOCUMENT_TEXT);
   try {
     // Page 1: the Change goes out, and Dispatch never answers it.
     const before = signedInClient();
-    before.setQueryData(["decisions", KEY], read);
+    before.setQueryData(OUTLINE, read);
     const first = render(changePage(before));
     let key = "";
     let kept: Record<string, unknown> = {};
@@ -1174,7 +1271,7 @@ test("unknown outcome: a kept Change retried from Pending changes while its Send
     // Page 2, after the reload: the kept Change's Send pressed while the spec's text read is held,
     // then Retry pressed on the Pending changes row of that write.
     const { client, writes } = reloadWith(key, kept);
-    client.setQueryData(["decisions", KEY], read);
+    client.setQueryData(OUTLINE, read);
     const second = render(changePage(client));
     try {
       const user = userEvent.setup();
@@ -1219,7 +1316,7 @@ test("unknown outcome: a kept Change retried from Pending changes while its Send
 // stands, and the refusal is not dropped unread.
 test("unknown outcome: a kept Change retried from Pending changes and refused while its Send reads the document keeps its refusal and sends nothing", async () => {
   const posted = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
-  const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(read);
+  const decisions = spyOn(api, "getIssueDecisionsOutline").mockResolvedValue(read);
   const documentText = spyDocumentText(DOCUMENT_TEXT);
   try {
     const { key, kept } = await keptChangeOf();
@@ -1227,7 +1324,7 @@ test("unknown outcome: a kept Change retried from Pending changes and refused wh
     // Page 2, after the reload: the kept Change's Send pressed while the spec's text read is held,
     // then Retry pressed on the Pending changes row of that write, which Dispatch refuses.
     const { client, writes } = reloadWith(key, kept);
-    client.setQueryData(["decisions", KEY], read);
+    client.setQueryData(OUTLINE, read);
     const second = render(changePage(client));
     try {
       const user = userEvent.setup();
@@ -1275,12 +1372,12 @@ test("unknown outcome: a kept Change retried from Pending changes and refused wh
 // post the kept Change beside the form's, and only the form's words go out.
 test("unknown outcome: the form's Send reading its anchor holds a kept Change's Send", async () => {
   const posted = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
-  const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(read);
+  const decisions = spyOn(api, "getIssueDecisionsOutline").mockResolvedValue(read);
   const documentText = spyDocumentText(DOCUMENT_TEXT);
   try {
     // Page 1: the Change goes out, and Dispatch never answers it.
     const before = signedInClient();
-    before.setQueryData(["decisions", KEY], read);
+    before.setQueryData(OUTLINE, read);
     const first = render(changePage(before));
     let key = "";
     let kept: Record<string, unknown> = {};
@@ -1297,7 +1394,7 @@ test("unknown outcome: the form's Send reading its anchor holds a kept Change's 
     // Page 2, after the reload: the form's Send pressed beside the kept Change's line, while the
     // spec's text read is held.
     const { client, writes } = reloadWith(key, kept);
-    client.setQueryData(["decisions", KEY], read);
+    client.setQueryData(OUTLINE, read);
     const second = render(changePage(client));
     try {
       const user = userEvent.setup();
@@ -1342,10 +1439,10 @@ test("a Change stopped while its form is open is said once, by the form, with on
   jest.useFakeTimers();
   const user = userOnFakeClock();
   const posted = answerIssueComments().mockRejectedValue(unreachable());
-  const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(read);
+  const decisions = spyOn(api, "getIssueDecisionsOutline").mockResolvedValue(read);
   const documentText = spyDocumentText(DOCUMENT_TEXT);
   const client = signedInClient();
-  client.setQueryData(["decisions", KEY], read);
+  client.setQueryData(OUTLINE, read);
   const view = render(changePage(client));
   try {
     await user.click(await screen.findByRole("button", { name: CONTROL_LABELS.change_decision }));
@@ -1373,12 +1470,12 @@ test("a Change stopped while its form is open is said once, by the form, with on
 // says it again with a Send of its own.
 test("a kept Change's Send stopped while the form is open is said once, by the form, with one Send", async () => {
   const posted = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
-  const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(read);
+  const decisions = spyOn(api, "getIssueDecisionsOutline").mockResolvedValue(read);
   const documentText = spyDocumentText(DOCUMENT_TEXT);
   try {
     // Page 1: the Change goes out, and Dispatch never answers it.
     const before = signedInClient();
-    before.setQueryData(["decisions", KEY], read);
+    before.setQueryData(OUTLINE, read);
     const first = render(changePage(before));
     let key = "";
     let kept: Record<string, unknown> = {};
@@ -1397,7 +1494,7 @@ test("a kept Change's Send stopped while the form is open is said once, by the f
     jest.useFakeTimers();
     const user = userOnFakeClock();
     const { client, writes } = reloadWith(key, kept);
-    client.setQueryData(["decisions", KEY], read);
+    client.setQueryData(OUTLINE, read);
     const second = render(changePage(client));
     try {
       const line = (
@@ -1434,12 +1531,12 @@ test("a kept Change's Send stopped while the form is open is said once, by the f
 // cannot post a second Change beside it, and is pressable again once it lands.
 test("a kept Change's Retry holds the form's Send while it is out", async () => {
   const posted = answerIssueComments();
-  const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(read);
+  const decisions = spyOn(api, "getIssueDecisionsOutline").mockResolvedValue(read);
   const documentText = spyDocumentText(DOCUMENT_TEXT);
   try {
     // Page 1: another tab's sign-out holds alice's writes, so the Change sends nothing.
     const before = signedInClient();
-    before.setQueryData(["decisions", KEY], read);
+    before.setQueryData(OUTLINE, read);
     const beforeWrites = writesOf(before);
     beforeWrites.holdFor("alice");
     const first = render(changePage(before));
@@ -1456,7 +1553,7 @@ test("a kept Change's Retry holds the form's Send while it is out", async () => 
     }
 
     const { client, writes } = reloadWith(key, kept);
-    client.setQueryData(["decisions", KEY], read);
+    client.setQueryData(OUTLINE, read);
     const second = render(changePage(client));
     try {
       const user = userEvent.setup();
@@ -1502,7 +1599,7 @@ async function keptChangeOf({ held = false }: { held?: boolean } = {}): Promise<
   kept: Record<string, unknown>;
 }> {
   const before = signedInClient();
-  before.setQueryData(["decisions", KEY], read);
+  before.setQueryData(OUTLINE, read);
   const beforeWrites = writesOf(before);
   if (held) beforeWrites.holdFor("alice");
   const first = render(changePage(before));
@@ -1533,7 +1630,7 @@ const MARGIN_ITEM: DecisionMarginItem = {
 // kept write, the other sends nothing, and the tab keeps no record of the Change once it lands.
 test("unknown outcome: a kept Change sent from the issue page and from its card during one read of the document is posted once", async () => {
   const posted = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
-  const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(read);
+  const decisions = spyOn(api, "getIssueDecisionsOutline").mockResolvedValue(read);
   const documentText = spyDocumentText(DOCUMENT_TEXT);
   // Every record of a Change of this decision the tab keeps, which a reload takes up.
   const keptChanges = () =>
@@ -1548,7 +1645,7 @@ test("unknown outcome: a kept Change sent from the issue page and from its card 
 
     // Page 2, after the reload: the decision's controls, and its card in the comments margin.
     const { client, writes } = reloadWith(key, kept);
-    client.setQueryData(["decisions", KEY], read);
+    client.setQueryData(OUTLINE, read);
     const second = render(
       <MemoryRouter>
         <QueryClientProvider client={client}>
@@ -1607,14 +1704,14 @@ test("unknown outcome: a kept Change sent from the issue page and from its card 
 // field, and the refusal leaves them there under the form's word for it.
 test("unknown outcome: a kept Change's Send that Dispatch refuses keeps its words in the open form", async () => {
   const posted = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
-  const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(read);
+  const decisions = spyOn(api, "getIssueDecisionsOutline").mockResolvedValue(read);
   const documentText = spyDocumentText(DOCUMENT_TEXT);
   try {
     const { key, kept } = await keptChangeOf();
 
     // Page 2, after the reload: the form open and empty beside the kept Change's line.
     const { client, writes } = reloadWith(key, kept);
-    client.setQueryData(["decisions", KEY], read);
+    client.setQueryData(OUTLINE, read);
     const second = render(changePage(client));
     try {
       const user = userEvent.setup();
@@ -1643,14 +1740,14 @@ test("unknown outcome: a kept Change's Send that Dispatch refuses keeps its word
 // lost, and the reader edits the one field.
 test("unknown outcome: a kept Change's Send that Dispatch refuses puts its words above the words typed in the open form", async () => {
   const posted = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
-  const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(read);
+  const decisions = spyOn(api, "getIssueDecisionsOutline").mockResolvedValue(read);
   const documentText = spyDocumentText(DOCUMENT_TEXT);
   try {
     const { key, kept } = await keptChangeOf();
 
     // Page 2, after the reload: the form open beside the kept Change's line, with words typed.
     const { client, writes } = reloadWith(key, kept);
-    client.setQueryData(["decisions", KEY], read);
+    client.setQueryData(OUTLINE, read);
     const second = render(changePage(client));
     try {
       const user = userEvent.setup();
@@ -1682,7 +1779,7 @@ test("unknown outcome: a kept Change's Send that Dispatch refuses puts its words
 // Change does not go out under its own key beside the form's, and only the form's words go out.
 test("nothing went out: a kept Change's Retry holds while the form's Send reads the document", async () => {
   const posted = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
-  const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(read);
+  const decisions = spyOn(api, "getIssueDecisionsOutline").mockResolvedValue(read);
   const documentText = spyDocumentText(DOCUMENT_TEXT);
   try {
     const { key, kept } = await keptChangeOf({ held: true });
@@ -1690,7 +1787,7 @@ test("nothing went out: a kept Change's Retry holds while the form's Send reads 
     // Page 2, after the reload: the form's Send pressed beside the kept Change's line, while the
     // spec's text read is held, then the line's Retry pressed.
     const { client, writes } = reloadWith(key, kept);
-    client.setQueryData(["decisions", KEY], read);
+    client.setQueryData(OUTLINE, read);
     const second = render(changePage(client));
     try {
       const user = userEvent.setup();
@@ -1729,14 +1826,14 @@ test("nothing went out: a kept Change's Retry holds while the form's Send reads 
 // own (b-c-refused-retry).
 test("nothing went out: a kept Change's refused own Retry is the controls' one alert, in Dispatch's words, and no alert of Pending changes", async () => {
   const posted = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
-  const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(read);
+  const decisions = spyOn(api, "getIssueDecisionsOutline").mockResolvedValue(read);
   const documentText = spyDocumentText(DOCUMENT_TEXT);
   try {
     const { key, kept } = await keptChangeOf({ held: true });
 
     // Page 2, after the reload: the decision's controls beside Pending changes.
     const { client, writes } = reloadWith(key, kept);
-    client.setQueryData(["decisions", KEY], read);
+    client.setQueryData(OUTLINE, read);
     const second = render(
       <MemoryRouter>
         <QueryClientProvider client={client}>

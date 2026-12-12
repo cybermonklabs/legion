@@ -24,6 +24,7 @@ import "../features/issue-page/IssuePage";
 import "../features/issue-page/IssueOutlinePage";
 import "../features/margin/Margin";
 import { stubReads } from "../features/issue-page/slots/stage-fixtures";
+import { briefIssue } from "../features/issue-page/view-reads-fixtures";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 import { COMPACT_VIEWPORT_QUERY } from "../features/shell/useDialog";
 
@@ -99,6 +100,7 @@ const originalApi = {
   getCredentialPending: api.getCredentialPending,
   getInbox: api.getInbox,
   getIssue: api.getIssue,
+  getIssueBrief: api.getIssueBrief,
   getIssueReferences: api.getIssueReferences,
   getIssueSubscribers: api.getIssueSubscribers,
   getMyAgentState: api.getMyAgentState,
@@ -188,6 +190,7 @@ function renderShellAt(
     "CORE-1": { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 },
   });
   api.getIssue = readIssue;
+  api.getIssueBrief = async () => briefIssue(await readIssue());
   api.getInbox = async () => inbox;
   api.listProjects = async () => [
     {
@@ -230,10 +233,13 @@ function renderShellAt(
 }
 
 afterEach(() => {
-  cleanup();
-  Object.assign(api, originalApi);
-  window.matchMedia = originalMatchMedia;
-  window.sessionStorage.removeItem("dispatch.agents.open:alice");
+  try {
+    cleanup();
+  } finally {
+    Object.assign(api, originalApi);
+    window.matchMedia = originalMatchMedia;
+    window.sessionStorage.removeItem("dispatch.agents.open:alice");
+  }
 });
 
 test("tablet uses the drawer and bottom-sheet controls instead of hidden desktop landmarks", async () => {
@@ -602,6 +608,7 @@ test("Shift+M then Close before the issue read answers keeps the followed addres
   const outlineReads = [
     ...stubReads(),
     spyOn(api, "getIssueEvents").mockResolvedValue([]),
+    spyOn(api, "getIssueEventMarks").mockResolvedValue([]),
     spyOn(api, "listSteps").mockResolvedValue({ issue: issue.key, tasks: [] }),
     spyOn(api, "listHandoffs").mockResolvedValue([]),
   ];
@@ -638,9 +645,18 @@ test("Shift+M then Close before the issue read answers keeps the followed addres
     ).toBe(reader);
     expect(drawer, "the held address reopened reader-closed Details").toHaveAttribute("hidden");
   } finally {
-    cleanup();
-    client.clear();
-    collaborators.mockRestore();
-    for (const read of outlineReads) read.mockRestore();
+    try {
+      cleanup();
+    } finally {
+      try {
+        client.clear();
+      } finally {
+        try {
+          collaborators.mockRestore();
+        } finally {
+          for (const read of outlineReads) read.mockRestore();
+        }
+      }
+    }
   }
 });

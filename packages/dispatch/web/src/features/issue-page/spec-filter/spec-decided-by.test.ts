@@ -543,6 +543,47 @@ test("a person's decision whose question the tree does not hold is drawn as the 
   expect(groups[0]?.runs[0]?.decision).toMatchObject({ said: "agent", type: "decision" });
 });
 
+test.each([false, true])(
+  "a linked ask in the outline keeps the decided-by fallback and prefers a held answer (answer held: %s)",
+  (held) => {
+    const full = decisionsRead([
+      decision({
+        asks: ["person-ask"],
+        block_id: "q1",
+        kind: "person",
+        links: [shaped(statementRef("r1"))],
+        text: "A linked ask keeps its own record.",
+      }),
+    ]);
+    const first = full.entries?.[0];
+    if (first === undefined) throw new Error("The linked ask fixture has no entry");
+    const entry = {
+      ...first,
+      ref: `dispatch://${KEY}/ask/person-ask`,
+      node: { kind: "ask", id: "person-ask" },
+    };
+    const root = issueTree([
+      statement("r1"),
+      ...(held ? [answeredAsk("person-ask", { text: "Use the answer the asks read holds." })] : []),
+    ]);
+    const input = {
+      asksHeld: true,
+      checks: [],
+      lineNames: NO_NAMES,
+      nodeIdOf,
+      reader: READER,
+      root,
+      view: presetView(root, "spec", "").root,
+    };
+    const outline = specDecidedBy({ ...input, decisions: { entries: [entry] } });
+    expect(outline).toEqual(specDecidedBy({ ...input, decisions: { ...full, entries: [entry] } }));
+    expect(outline.groups[0]?.runs[0]?.decision).toMatchObject({
+      said: held ? "you" : "agent",
+      quote: held ? "Use the answer the asks read holds." : "A linked ask keeps its own record.",
+    });
+  }
+);
+
 // R17: the mark is how the statement stands in the Verification filter's own reading, so one
 // statement reads the same in both views: Met where every check of it passed, Not met where one
 // failed, Unknown otherwise, and no check where none serves it. Each check is read at the commit

@@ -10,14 +10,19 @@ import { queryRetry } from "../../api/query-client";
 import type { Actor, Agent } from "../../api/types";
 import { liveDotBg, offlineDotBorder, unknownDotBorder } from "../../theme/shell-classes";
 import { useAgents } from "../conversation/useAgents";
+import { UnresponsiveRouteMarker } from "../issue/RouteReach";
+import { type MarginDrawer, MarginSlotProvider } from "../issue-page/margin-slot";
 import { AgentName, AskResolutionLine, askResolutionParts, useAgentText } from "./AgentName";
 import {
   AGENT_REGISTRY_POLL_MS,
   type AgentRegistry,
   AgentRegistryPoller,
   agentRegistryPollMs,
+  namedAgentsQuery,
   useAgentRegistry,
 } from "./agent-registry";
+import { ReferenceReadsHeld } from "./reference-reads-held";
+import { relativeTimeLabel } from "./relative-time";
 
 /** One live session, as `GET /api/v1/agents` lists it. */
 function listed(sessionId: string, title: string, lastSeen = Date.now() - 3 * 60_000): Agent {
@@ -557,6 +562,168 @@ test("the text API names agents by the cached registry titles and fetches nothin
   }
 });
 
+test("returning from the new issue page makes the header follow whole-list titles, not cached named titles", () => {
+  const client = newClient();
+  const agents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const namedKey = namedAgentsQuery([LISTED_ID], []).queryKey;
+  const drawer: MarginDrawer = {
+    closedByReader: () => false,
+    open: false,
+    setOpen: () => {},
+    setPage: () => {},
+  };
+  client.setQueryData(namedKey, [listed(LISTED_ID, "Named planner")], { updatedAt: 1 });
+  client.setQueryData(["agents"], [listed(LISTED_ID, "Whole planner")], { updatedAt: 2 });
+  const page = (newPage: boolean) => (
+    <QueryClientProvider client={client}>
+      <MarginSlotProvider drawer={newPage ? drawer : undefined}>
+        <UnresponsiveRouteMarker
+          issue={{
+            route: `session:${LISTED_ID}`,
+            route_holder: LISTED_ID,
+            route_status: "holder_unresponsive",
+            route_status_reason: null,
+          }}
+        />
+      </MarginSlotProvider>
+    </QueryClientProvider>
+  );
+  const view = render(page(true));
+  const marker = () => view.getByTestId("issue-route-unresponsive");
+  try {
+    expect(marker()).toHaveTextContent("Named planner has missed its heartbeats");
+    view.rerender(page(false));
+    expect(marker()).toHaveTextContent("Whole planner has missed its heartbeats");
+
+    act(() =>
+      client.setQueryData(["agents"], [listed(LISTED_ID, "Fresh whole planner")], {
+        updatedAt: 3,
+      })
+    );
+    expect(marker()).toHaveTextContent("Fresh whole planner has missed its heartbeats");
+    expect(marker().getAttribute("title")).toStartWith("Fresh whole planner has missed");
+    act(() =>
+      client.setQueryData(namedKey, [listed(LISTED_ID, "Later named planner")], { updatedAt: 4 })
+    );
+    expect(marker()).toHaveTextContent("Fresh whole planner has missed its heartbeats");
+
+    // A whole-list omission must not resurrect the named title kept by the earlier page.
+    act(() => client.setQueryData(["agents"], []));
+    expect(marker()).toHaveTextContent("session:abcdef12… has missed its heartbeats");
+    expect(agents).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    agents.mockRestore();
+    client.clear();
+  }
+});
+
+test("the new issue page spells cached named titles live without fetching", () => {
+  const client = newClient();
+  const agents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const namedKey = namedAgentsQuery([LISTED_ID], []).queryKey;
+  client.setQueryData(namedKey, [listed(LISTED_ID, "Named planner")], { updatedAt: 1 });
+  function Title(): ReactNode {
+    return <p data-testid="title">{useAgentText().sessionText(LISTED_ID, "Stored")}</p>;
+  }
+  const { view } = renderWith(
+    <MarginSlotProvider
+      drawer={{
+        closedByReader: () => false,
+        open: false,
+        setOpen: () => {},
+        setPage: () => {},
+      }}
+    >
+      <Title />
+    </MarginSlotProvider>,
+    client
+  );
+  const title = () => screen.getByTestId("title").textContent;
+  try {
+    expect(title()).toBe("Named planner");
+    act(() => client.setQueryData(namedKey, [listed(LISTED_ID, "Renamed planner")]));
+    expect(title()).toBe("Renamed planner");
+    act(() =>
+      client.setQueryData(["agents"], [listed(LISTED_ID, "Newer whole planner")], {
+        updatedAt: Date.now() + 1_000,
+      })
+    );
+    expect(title()).toBe("Renamed planner");
+    act(() => client.setQueryData(["agents", LISTED_ID, "messages"], { messages: [] }));
+    expect(title()).toBe("Renamed planner");
+    act(() => client.setQueryData(namedKey, []));
+    expect(title()).toBe("Newer whole planner");
+    expect(agents).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    agents.mockRestore();
+    client.clear();
+  }
+});
+
+test.each([
+  ["default page", false],
+  ["new issue page", true],
+] as const)(
+  "held %s title readers take the selected cache snapshot on render and follow it when released",
+  (_label, newPage) => {
+    const client = newClient();
+    const agents = spyOn(api, "listAgents").mockResolvedValue([]);
+    const namedKey = namedAgentsQuery([LISTED_ID], []).queryKey;
+    const drawer: MarginDrawer = {
+      closedByReader: () => false,
+      open: false,
+      setOpen: () => {},
+      setPage: () => {},
+    };
+    client.setQueryData(["agents"], [listed(LISTED_ID, "Whole planner")]);
+    client.setQueryData(namedKey, [listed(LISTED_ID, "Named planner")]);
+    function Title(): ReactNode {
+      return <p data-testid="title">{useAgentText().sessionText(LISTED_ID, "Stored")}</p>;
+    }
+    const page = (held: boolean) => (
+      <QueryClientProvider client={client}>
+        <MarginSlotProvider drawer={newPage ? drawer : undefined}>
+          <ReferenceReadsHeld.Provider value={held}>
+            <Title />
+          </ReferenceReadsHeld.Provider>
+        </MarginSlotProvider>
+      </QueryClientProvider>
+    );
+    const view = render(page(true));
+    const title = () => view.getByTestId("title").textContent;
+    const selected = newPage ? "Named" : "Whole";
+    try {
+      expect(title()).toBe(`${selected} planner`);
+      act(() => {
+        client.setQueryData(["agents"], [listed(LISTED_ID, "Whole renamed")]);
+        client.setQueryData(namedKey, [listed(LISTED_ID, "Named renamed")]);
+      });
+      expect(title()).toBe(`${selected} planner`);
+      view.rerender(page(true));
+      expect(title()).toBe(`${selected} renamed`);
+
+      act(() => {
+        client.setQueryData(["agents"], [listed(LISTED_ID, "Whole released")]);
+        client.setQueryData(namedKey, [listed(LISTED_ID, "Named released")]);
+      });
+      expect(title()).toBe(`${selected} renamed`);
+      view.rerender(page(false));
+      expect(title()).toBe(`${selected} released`);
+      act(() =>
+        client.setQueryData(newPage ? namedKey : ["agents"], [listed(LISTED_ID, "Live planner")])
+      );
+      expect(title()).toBe("Live planner");
+      expect(agents).not.toHaveBeenCalled();
+    } finally {
+      view.unmount();
+      agents.mockRestore();
+      client.clear();
+    }
+  }
+);
+
 function PolledAgents(): ReactNode {
   useAgents(true, true);
   return null;
@@ -887,6 +1054,272 @@ test("a registry view that mounts while a read is out names the latest failure, 
     expect(screen.getByTestId("second").textContent).toBe("refilling");
   } finally {
     view.unmount();
+    client.clear();
+    listAgents.mockRestore();
+  }
+});
+
+// On the new issue page - the page the shell hands its Details drawer
+// to - a drawn session name reads the rows of the sessions the page names
+// (`GET /api/v1/agents?id=…`) in one request, never the whole list. Every name the page draws
+// is in that read, so a session the answer leaves out is one the registry does not list, and
+// reads `not-running`.
+test("on the new issue page a session name reads the named sessions' rows, and a session the answer leaves out is not running", async () => {
+  const GONE_ID = "7777777777777777";
+  const seen = Date.now() - 3 * 60_000;
+  const listAgents = spyOn(api, "listAgents").mockResolvedValue([
+    listed(LISTED_ID, "Planner", seen),
+  ]);
+  const drawer: MarginDrawer = {
+    closedByReader: () => false,
+    open: false,
+    setOpen: () => {},
+    setPage: () => {},
+  };
+  const { view } = renderWith(
+    <MarginSlotProvider drawer={drawer}>
+      <AgentName sessionId={LISTED_ID} storedTitle={undefined} />
+      <AgentName sessionId={GONE_ID} storedTitle={undefined} />
+    </MarginSlotProvider>
+  );
+  try {
+    await waitFor(() =>
+      expect(agentNode(view.container, LISTED_ID).getAttribute("data-agent-state")).toBe("running")
+    );
+    expect(listAgents).toHaveBeenCalledTimes(1);
+    expect(listAgents.mock.calls[0]?.[0]).toEqual({
+      id: [GONE_ID, LISTED_ID].sort(),
+      role: [],
+    });
+    expect(agentNode(view.container, LISTED_ID).textContent).toBe("Planner");
+    expect(
+      within(agentNode(view.container, LISTED_ID)).getByRole("img").getAttribute("title")
+    ).toContain(` · seen ${relativeTimeLabel(new Date(seen), Date.now())}`);
+    expect(agentNode(view.container, GONE_ID).getAttribute("data-agent-state")).toBe("not-running");
+  } finally {
+    view.unmount();
+    listAgents.mockRestore();
+  }
+});
+
+test("a successful named session omission removes a cached whole-list row, but an unanswered or failed read keeps its title", async () => {
+  const agent = { ...listed(LISTED_ID, "Old planner"), roles: ["planner"] };
+  const answer = Promise.withResolvers<Agent[]>();
+  const listAgents = spyOn(api, "listAgents").mockReturnValue(answer.promise);
+  const client = newClient();
+  client.setQueryData(["agents"], [agent]);
+  const names = { ids: [LISTED_ID] };
+  function Reading(): ReactNode {
+    const registry = useAgentRegistry(true, names);
+    return (
+      <p>
+        {registry.title(LISTED_ID)}: {registry.state(LISTED_ID)}
+      </p>
+    );
+  }
+  const view = render(
+    <QueryClientProvider client={client}>
+      <MarginSlotProvider
+        drawer={{
+          closedByReader: () => false,
+          open: false,
+          setOpen: () => {},
+          setPage: () => {},
+        }}
+      >
+        <Reading />
+      </MarginSlotProvider>
+    </QueryClientProvider>
+  );
+  try {
+    await waitFor(() => expect(listAgents).toHaveBeenCalledTimes(1));
+    expect(view.getByText("Old planner: unknown")).toBeInTheDocument();
+    await act(async () => answer.reject(UNREACHABLE));
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    expect(view.getByText("Old planner: unknown")).toBeInTheDocument();
+    listAgents.mockResolvedValue([]);
+    await act(async () => {
+      await client.refetchQueries({ queryKey: ["agents"], type: "active" });
+    });
+    await waitFor(() => expect(view.getByText(": not-running")).toBeInTheDocument());
+    expect(view.queryByText(/Old planner/)).toBeNull();
+  } finally {
+    view.unmount();
+    client.clear();
+    listAgents.mockRestore();
+  }
+});
+
+test.each([
+  ["refilling", REFILLING],
+  ["unreachable", UNREACHABLE],
+] as const)(
+  "a named read stays %s through a no-data retry and a later reader, until success",
+  async (label, error) => {
+    const listAgents = spyOn(api, "listAgents").mockRejectedValue(error);
+    const client = newClient();
+    const key = namedAgentsQuery([LISTED_ID], []).queryKey;
+    function Reading({ name }: { name: string }): ReactNode {
+      const registry = useAgentRegistry(true, { ids: [LISTED_ID] });
+      return <p data-testid={name}>{registryLabel(registry)}</p>;
+    }
+    const page = (later: boolean) => (
+      <QueryClientProvider client={client}>
+        <MarginSlotProvider
+          drawer={{
+            closedByReader: () => false,
+            open: false,
+            setOpen: () => {},
+            setPage: () => {},
+          }}
+        >
+          <Reading name="first" />
+          {later && <Reading name="later" />}
+        </MarginSlotProvider>
+      </QueryClientProvider>
+    );
+    const view = render(page(false));
+    try {
+      await waitFor(() => expect(view.getByTestId("first")).toHaveTextContent(label));
+      const again = Promise.withResolvers<Agent[]>();
+      listAgents.mockReturnValue(again.promise);
+      act(() => {
+        void client.refetchQueries({ queryKey: key, exact: true });
+      });
+      view.rerender(page(true));
+      await waitFor(() => expect(client.getQueryState(key)?.error).toBeNull());
+      expect(view.getByTestId("first")).toHaveTextContent(label);
+      expect(view.getByTestId("later")).toHaveTextContent(label);
+      await act(async () => again.resolve([]));
+      await waitFor(() => expect(view.getByTestId("first")).toHaveTextContent("listed"));
+      expect(view.getByTestId("later")).toHaveTextContent("listed");
+    } finally {
+      view.unmount();
+      client.clear();
+      listAgents.mockRestore();
+    }
+  }
+);
+
+// A reader that names no session (`useAgentText`) still names one from the page's named read: the
+// named rows stand over a whole list the cache kept from another page, and no whole read is sent.
+test("on the new issue page a title reader names a session from the page's named read over a cached whole list", async () => {
+  const listAgents = spyOn(api, "listAgents").mockResolvedValue([listed(LISTED_ID, "Planner")]);
+  const client = newClient();
+  client.setQueryData(["agents"], [listed(LISTED_ID, "Old planner")]);
+  function Title(): ReactNode {
+    return <p data-testid="title">{useAgentText().sessionText(LISTED_ID, undefined)}</p>;
+  }
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <MarginSlotProvider
+          drawer={{
+            closedByReader: () => false,
+            open: false,
+            setOpen: () => {},
+            setPage: () => {},
+          }}
+        >
+          <AgentName sessionId={LISTED_ID} storedTitle={undefined} />
+          <Title />
+        </MarginSlotProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    await waitFor(() => expect(view.getByTestId("title")).toHaveTextContent("Planner"));
+    expect(view.getByTestId("title")).not.toHaveTextContent("Old planner");
+    await act(async () => {
+      client.setQueryData(["agents"], [listed(LISTED_ID, "Newer whole planner")], {
+        updatedAt: Date.now() + 1_000,
+      });
+    });
+    expect(view.getByTestId("title")).toHaveTextContent("Planner");
+    expect(agentNode(view.container, LISTED_ID)).toHaveTextContent("Planner");
+    expect(view.container).not.toHaveTextContent("Newer whole planner");
+    expect(listAgents.mock.calls).toEqual([[{ id: [LISTED_ID], role: [] }]]);
+  } finally {
+    view.unmount();
+    client.clear();
+    listAgents.mockRestore();
+  }
+});
+
+test("a settled session stays not-running during another batch and live titles still update", async () => {
+  const firstEnded = "first-ended-session";
+  const secondEnded = "second-ended-session";
+  const thirdLive = "third-live-session";
+  const pendingSecond = Promise.withResolvers<Agent[]>();
+  const listAgents = spyOn(api, "listAgents").mockImplementation((filter) => {
+    const ids = filter?.id ?? [];
+    if (ids.includes(secondEnded)) return pendingSecond.promise;
+    if (ids.includes(thirdLive)) return Promise.resolve([listed(thirdLive, "Fresh runner")]);
+    return Promise.resolve([]);
+  });
+  const client = newClient();
+  const drawer: MarginDrawer = {
+    closedByReader: () => false,
+    open: false,
+    setOpen: () => {},
+    setPage: () => {},
+  };
+  function TitleReader(): ReactNode {
+    const text = useAgentText();
+    return <p data-testid="live-title">{text.sessionText(thirdLive, undefined)}</p>;
+  }
+  const page = (shown: readonly string[]) => (
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <MarginSlotProvider drawer={drawer}>
+          {shown.map((id) => (
+            <AgentName key={id} sessionId={id} storedTitle={undefined} />
+          ))}
+          <TitleReader />
+        </MarginSlotProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const view = render(page([firstEnded]));
+  try {
+    await waitFor(() =>
+      expect(agentNode(view.container, firstEnded).getAttribute("data-agent-state")).toBe(
+        "not-running"
+      )
+    );
+    const states: (string | null)[] = [];
+    const observer = new MutationObserver(() => {
+      states.push(agentNode(view.container, firstEnded).getAttribute("data-agent-state"));
+    });
+    observer.observe(agentNode(view.container, firstEnded), {
+      attributeFilter: ["data-agent-state"],
+      attributes: true,
+    });
+    try {
+      view.rerender(page([firstEnded, secondEnded]));
+      await waitFor(() => expect(listAgents).toHaveBeenCalledTimes(2));
+      // While the second batch is pending, the first settled agent stays not-running.
+      expect(agentNode(view.container, firstEnded).getAttribute("data-agent-state")).toBe(
+        "not-running"
+      );
+      await act(async () => pendingSecond.resolve([]));
+      await waitFor(() =>
+        expect(agentNode(view.container, secondEnded).getAttribute("data-agent-state")).toBe(
+          "not-running"
+        )
+      );
+      expect(states).toEqual([]);
+
+      // A batch returning a live session still updates title readers.
+      view.rerender(page([firstEnded, secondEnded, thirdLive]));
+      await waitFor(() => expect(view.getByTestId("live-title")).toHaveTextContent("Fresh runner"));
+      expect(agentNode(view.container, thirdLive).getAttribute("data-agent-state")).toBe("running");
+    } finally {
+      observer.disconnect();
+    }
+  } finally {
+    view.unmount();
+    pendingSecond.resolve([]);
     client.clear();
     listAgents.mockRestore();
   }

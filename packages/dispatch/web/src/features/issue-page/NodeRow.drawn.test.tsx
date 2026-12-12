@@ -30,6 +30,7 @@ import type { ReplyTarget } from "../conversation/composer-model";
 import { heldSends } from "../conversation/held-sends";
 import type { SentRequest } from "../conversation/send-request";
 import { decision, KEY } from "../decision-card/decision-fixture";
+import { issueDecisionsOutlineQuery } from "../doc/spec-marks";
 import { actorLabelText, useAgentText } from "../refs/AgentName";
 import { agentsQuery } from "../refs/agent-registry";
 import { MarkdownBody } from "../refs/MarkdownBody";
@@ -86,7 +87,9 @@ import { ProvidersSlot } from "./slots/providers";
 import { blockNodeId } from "./statement-rules";
 import { targetNaming, treeContext } from "./target-naming";
 import { nodesInOrder } from "./tree-keys";
-import { treeDocumentIds, useIssueTree } from "./useIssueTree";
+import { issueMessagesOutlineQuery, treeDocumentIds, useIssueTree } from "./useIssueTree";
+import { useViewReads } from "./view-reads";
+import { viewOf } from "./view-reads-fixtures";
 import { overflowing, wordsScrollSheet } from "./words-scroll-fixtures";
 
 /**
@@ -1345,11 +1348,13 @@ test("another issue's spec reads alike in a line the page feeds, a line's own re
     issue: KEY,
     verification_artifact_id: "",
   });
-  reads.setQueryData(["decisions", KEY], decisionsRead([made]));
+  reads.setQueryData(["decisions", KEY, { outline: true }], decisionsRead([made]));
   for (const queryKey of [
     ["asks", KEY],
     ["comments", KEY],
     ["issue-messages", KEY],
+    // The messages the outline draws, which the tree reads on Conversation (`VIEW_READS`).
+    ["issue-messages", KEY, { outline: true }],
   ]) {
     reads.setQueryData(queryKey, []);
   }
@@ -1371,11 +1376,25 @@ test("another issue's spec reads alike in a line the page feeds, a line's own re
     status: "todo",
     title,
   });
-  const page = renderHook(() => useIssueTree(issue), {
-    wrapper: ({ children }: { children: ReactNode }) => (
-      <QueryClientProvider client={reads}>{children}</QueryClientProvider>
-    ),
-  });
+  // The tree as Conversation reads it under a words filter, which reads every read whole and
+  // names every node, as these seeded reads hold them (`viewReads`).
+  const page = renderHook(
+    () =>
+      useIssueTree(
+        issue,
+        useViewReads(issue, {
+          filter: "every node",
+          item: undefined,
+          preset: "conversation",
+          target: undefined,
+        })
+      ),
+    {
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <QueryClientProvider client={reads}>{children}</QueryClientProvider>
+      ),
+    }
+  );
   const drawn: RenderResult[] = [];
   try {
     await waitFor(() => expect(page.result.current.namesHeld).toBe(true));
@@ -2371,14 +2390,18 @@ test("a chip in a node's words draws its target's plain words, a numbered step's
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
-  // The reads the page's writer makes (`outline-writer.tsx`), answered before it mounts.
+  // The page's providers read the decisions to find the documents they stand in (`useViewReads`).
+  // This Dashboard route leaves the writer's conversation reads unsent; the held empty lists
+  // below are available to the row without changing that view's reads.
   for (const key of [
     ["asks", KEY],
     ["comments", KEY],
     ["issue-messages", KEY],
+    issueMessagesOutlineQuery(KEY).queryKey,
   ]) {
     queryClient.setQueryData(key, []);
   }
+  queryClient.setQueryData(issueDecisionsOutlineQuery(KEY, true).queryKey, decisionsRead([]));
   const view = render(
     <QueryClientProvider client={queryClient}>
       <MemoryRouter>
@@ -2735,7 +2758,8 @@ test("a role in words whose read sent no reading reads as its token and links to
  *  gives for it. */
 function layOut(
   height: number,
-  words: (element: HTMLElement) => number = () => height
+  words: (element: HTMLElement) => number = () => height,
+  top: () => number = () => 0
 ): () => void {
   const own = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollHeight");
   Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
@@ -2745,8 +2769,8 @@ function layOut(
     },
   });
   // On Element, which owns the method, for the reason the press case above gives.
-  const box = spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue(
-    new DOMRect(0, 0, 600, height)
+  const box = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(
+    () => new DOMRect(0, top(), 600, height)
   );
   return () => {
     if (own === undefined) Reflect.deleteProperty(HTMLElement.prototype, "scrollHeight");
@@ -2898,6 +2922,62 @@ test("a row in view whose words arrive after it is drawn cut before the page is 
     `${CONTROL_LABELS.read_more} · 2,955 ${CONTROL_LABELS.read_more_words}`
   );
   expect(drawn.maxHeight).toBe("144px");
+});
+
+// A statement can be measured without its words before an item's landing scrolls it far away.
+// Its words' arrival must still cut it; an ordinary far redraw keeps the earlier measurement.
+test("an omitted statement's words are cut in the next batch after arriving far away, unlike an ordinary redraw", async () => {
+  for (const omitted of [true, false]) {
+    const reference = "dispatch://CORE-2/spec#b-next";
+    const first = omitted ? "" : "Words already measured.";
+    let top = 0;
+    const restore = layOut(
+      9600,
+      (element) => ((element.textContent ?? "").includes("word1") ? 9600 : 120),
+      () => top
+    );
+    const near = installIntersectionObserver();
+    const frames: FrameRequestCallback[] = [];
+    const frame = spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
+      frames.push(callback);
+      return frames.length;
+    });
+    const statement = { id: "spec#b-r1", type: "requirement" } as const;
+    const row = renderRow(
+      node({
+        ...statement,
+        text: first,
+        tree: displayTree(first),
+        ...(omitted ? { wordsOmitted: true } : {}),
+      }),
+      { body: false, published: publishedNames(new Map(), { asked: [reference] }) }
+    );
+    try {
+      await act(async () => {});
+      expect(row.container.querySelector("[data-node-more]")).toBeNull();
+      top = -20000;
+      await act(async () => {
+        const text = omitted ? LONG_WORDS : `${LONG_WORDS} Read ${reference} first.`;
+        row.redraw(node({ ...statement, text, tree: displayTree(text) }));
+      });
+      expect(row.container.querySelector("[data-node-more]")).toBeNull();
+      expect(frames).toHaveLength(omitted ? 1 : 0);
+      if (omitted) {
+        act(() => frames.shift()?.(0));
+        expect(row.container.querySelector("[data-node-more]")?.textContent).toBe(
+          `${CONTROL_LABELS.read_more} · 2,955 ${CONTROL_LABELS.read_more_words}`
+        );
+        expect(row.container.querySelector<HTMLElement>("[data-node-words]")?.style.maxHeight).toBe(
+          "144px"
+        );
+      }
+    } finally {
+      row.unmount();
+      frame.mockRestore();
+      near.restore();
+      restore();
+    }
+  }
 });
 
 // Decision 261: a row in view keeps its length unless it draws other words. A new comment on the
@@ -3207,6 +3287,8 @@ test("a press on an option of a closed row picks it and opens the row in one", a
     ["asks", "CORE-1"],
     ["comments", "CORE-1"],
     ["issue-messages", "CORE-1"],
+    // The messages Conversation's outline draws, which its writer reads.
+    issueMessagesOutlineQuery("CORE-1").queryKey,
     ["agents"],
   ]) {
     queryClient.setQueryData(key, []);
@@ -3224,7 +3306,11 @@ test("a press on an option of a closed row picks it and opens the row in one", a
     <QueryClientProvider client={queryClient}>
       <MemoryRouter>
         <NoTooltips>
-          <OutlineWriterProvider issueKey="CORE-1" openAsks={[]}>
+          <OutlineWriterProvider
+            issueKey="CORE-1"
+            openAsks={[]}
+            view={viewOf("CORE-1", "conversation")}
+          >
             <RowOpenedByFocus drawn={asked} />
           </OutlineWriterProvider>
         </NoTooltips>
@@ -3297,6 +3383,8 @@ function focusedControls(
     ["asks", "CORE-1"],
     ["comments", "CORE-1"],
     ["issue-messages", "CORE-1"],
+    // The messages Conversation's outline draws, which its writer reads.
+    issueMessagesOutlineQuery("CORE-1").queryKey,
     ["agents"],
   ]) {
     queryClient.setQueryData(key, []);
@@ -3324,7 +3412,11 @@ function focusedControls(
       <MemoryRouter>
         <NoTooltips>
           {withWriter ? (
-            <OutlineWriterProvider issueKey="CORE-1" openAsks={[]}>
+            <OutlineWriterProvider
+              issueKey="CORE-1"
+              openAsks={[]}
+              view={viewOf("CORE-1", "conversation")}
+            >
               {row}
             </OutlineWriterProvider>
           ) : (
@@ -3443,6 +3535,8 @@ test("while the line's send is out, Answer, an option, Edit and the issue's Repl
     ["asks", "CORE-1"],
     ["comments", "CORE-1"],
     ["issue-messages", "CORE-1"],
+    // The messages Conversation's outline draws, which its writer reads.
+    issueMessagesOutlineQuery("CORE-1").queryKey,
     ["agents"],
   ]) {
     queryClient.setQueryData(key, []);
@@ -3488,7 +3582,11 @@ test("while the line's send is out, Answer, an option, Edit and the issue's Repl
       <QueryClientProvider client={queryClient}>
         <MemoryRouter>
           <NoTooltips>
-            <OutlineWriterProvider issueKey="CORE-1" openAsks={[]}>
+            <OutlineWriterProvider
+              issueKey="CORE-1"
+              openAsks={[]}
+              view={viewOf("CORE-1", "conversation")}
+            >
               <Probe />
             </OutlineWriterProvider>
           </NoTooltips>

@@ -2,7 +2,6 @@ import { useQuery } from "@tanstack/react-query";
 import type { CSSProperties, ReactNode } from "react";
 
 import { whoAmIQuery } from "../../api/queries";
-import type { Artifact } from "../../api/types";
 import { pageGuideLineBg } from "../../theme/classes";
 import { pageQuietText } from "../../theme/shell-classes";
 import { useAgentText } from "../refs/AgentName";
@@ -15,6 +14,7 @@ import { NodeRow } from "./NodeRow";
 import type { ThreadMark } from "./outline-thread-read";
 import { authorText, pageChrome } from "./page-structure";
 import { authorKind, CONTROL_LABELS, isReader } from "./page-words";
+import type { PageArtifact } from "./slot-props";
 import type { DrawnRow } from "./tree-fold";
 import { rowKeyOf } from "./tree-keys";
 import { nodeEditable } from "./useNodeEditing";
@@ -29,6 +29,7 @@ import { nodeEditable } from "./useNodeEditing";
  */
 export function TreeRows({
   artifacts,
+  busy,
   context,
   cycle,
   editing,
@@ -48,7 +49,11 @@ export function TreeRows({
   zoomRoot,
 }: {
   /** Each artifact of the issue by its slug (`issue-artifacts.ts`). */
-  artifacts: ReadonlyMap<string, Artifact>;
+  artifacts: ReadonlyMap<string, PageArtifact>;
+  /** The keys of the rows whose words a read the reader's act sent is out for, which draw the
+   *  busy mark (`NodeRow`'s `busy`): a check's results while its own read is out
+   *  (`IssueTree.tsx`). None unless the tree gives them. */
+  busy?: ReadonlySet<string>;
   /** The ids of the rows this preset draws only as the ancestor of a match. */
   context: ReadonlySet<string>;
   /** Which of the cycle key's three states the tree is in (`CYCLE_STATES`). */
@@ -129,6 +134,7 @@ export function TreeRows({
               editing?.row === key ||
               drawsBody(cycle, row.level)
             }
+            {...(busy?.has(key) === true ? { busy: true } : {})}
             context={context.has(row.node.id)}
             {...(current === undefined ? {} : { current })}
             {...(place === undefined ? {} : { document: place.artifact })}

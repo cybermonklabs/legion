@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -37,10 +38,21 @@ const (
 	maxEventReplay = 1000
 )
 
-const eventSelect = `select e.id, e.issue_key, e.artifact_id::text, coalesce(e.project_key, i.project_key, ar.project_key, ''), e.seq, e.type, e.actor, e.notify, e.created_at, e.payload
+const eventColumns = `e.id, e.issue_key, e.artifact_id::text, coalesce(e.project_key, i.project_key, ar.project_key, ''), e.seq, e.type, e.actor, e.notify, e.created_at, `
+const eventFrom = `
 	from events e
 	left join issues i on i.key = e.issue_key
 	left join artifacts ar on ar.id = e.artifact_id`
+const eventSelect = `select ` + eventColumns + `e.payload` + eventFrom
+
+// eventMarksSelect probes only the four ID spellings and keeps them as jsonb, whose key order
+// (ID, Id, iD, id) lets eventPayloadID decide case-folded duplicates, nulls and non-string
+// values exactly as it does for the stored payload. Non-object payloads name no ID.
+const eventMarksSelect = `select ` + eventColumns + `(
+	select coalesce(jsonb_object_agg(k, e.payload -> k), '{}'::jsonb)
+	from unnest(array['ID', 'Id', 'iD', 'id']) k
+	where jsonb_typeof(e.payload) = 'object' and e.payload ? k
+)` + eventFrom
 
 // listIssueEvents answers an issue's activity feed under an ETag of metadata alone: every append
 // to this feed advances the issue's last_seq in the append's own transaction (events.Broker), so
@@ -97,16 +109,28 @@ const eventSelect = `select e.id, e.issue_key, e.artifact_id::text, coalesce(e.p
 // It goes out under an ETag over the cut and its own bytes, and is kept under no key
 // (writePastListAnswer). It leaves out what the records at the cut do not give
 // (eventPageAtTheCut).
+//
+// ?fields=marks answers each event of the page as eventFeedMark: its id,
+// sequence, type, actor, owner and time, and of its payload the id alone. Its validator and the
+// key its bytes are kept under name the option (eventFeedETag), and it reads none of what a read
+// attaches to a payload (readEvents) and no display tree. Any other value is 400 INVALID_QUERY.
 func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	who, ok := s.actingReader(w, r)
 	if !ok {
 		return
 	}
-	options, err := parseEventListOptions(r)
+	query := r.URL.Query()
+	options, err := parseEventListOptions(query)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	fields, err := queryOption("fields", query["fields"], "marks")
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	options.marks = fields == "marks"
 	trees := wantsDisplayTrees(r)
 	cut, atCut := asof.CutFrom(r.Context())
 	var key listAnswerKey
@@ -136,12 +160,17 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// One pass over the page: the reader takes each payload's texts as the shaping registers
-	// them, reads their stored trees in one query and fills what the table did not hold.
-	reader := s.readDisplayTrees(r.Context(), trees)
-	attachEventTrees(events, reader)
-	reader.resolve()
-	encoded, err := encodeListAnswer(events)
+	var encoded listAnswerBytes
+	if options.marks {
+		encoded, err = encodeListAnswer(eventFeedMarks(events))
+	} else {
+		// One pass over the page: the reader takes each payload's texts as the shaping registers
+		// them, reads their stored trees in one query and fills what the table did not hold.
+		reader := s.readDisplayTrees(r.Context(), trees)
+		attachEventTrees(events, reader)
+		reader.resolve()
+		encoded, err = encodeListAnswer(events)
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -151,6 +180,65 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.writeListAnswer(w, key, encoded, issueHeld)
+}
+
+// eventFeedMark is one event of an issue's activity feed under fields=marks: what a reader
+// of the feed's marks reads of it (the dashboard's thread-marks.ts and IssueReadMark.tsx), and of
+// its payload the id of the entry it names, where it names one by a string id; it carries none of
+// the payload's texts and no tree.
+type eventFeedMark struct {
+	ID         int64                 `json:"id"`
+	IssueKey   *string               `json:"issue_key"`
+	ArtifactID *string               `json:"artifact_id"`
+	Project    string                `json:"project"`
+	Seq        int                   `json:"seq"`
+	Type       string                `json:"type"`
+	Actor      model.Actor           `json:"actor"`
+	CreatedAt  time.Time             `json:"created_at"`
+	Payload    *eventFeedMarkPayload `json:"payload,omitempty"`
+}
+
+// eventFeedMarkPayload is what an eventFeedMark keeps of its event's payload: the id of the entry
+// it names.
+type eventFeedMarkPayload struct {
+	ID string `json:"id"`
+}
+
+// eventFeedMarks is each of events as fields=marks answers it, in its order.
+func eventFeedMarks(events []model.Event) []eventFeedMark {
+	marks := make([]eventFeedMark, len(events))
+	for index, event := range events {
+		marks[index] = eventFeedMark{
+			ID: event.ID, IssueKey: event.IssueKey, ArtifactID: event.ArtifactID, Project: event.Project,
+			Seq: event.Seq, Type: event.Type, Actor: event.Actor, CreatedAt: event.CreatedAt,
+		}
+		if id, named := eventPayloadID(event.Payload); named {
+			marks[index].Payload = &eventFeedMarkPayload{ID: id}
+		}
+	}
+	return marks
+}
+
+// eventPayloadID is the string id payload names under `id`, and false where it names none.
+func eventPayloadID(payload any) (string, bool) {
+	encoded, held := payload.(json.RawMessage)
+	if !held {
+		var err error
+		if encoded, err = json.Marshal(payload); err != nil {
+			return "", false
+		}
+	}
+	var named struct {
+		ID json.RawMessage `json:"id"`
+	}
+	if json.Unmarshal(encoded, &named) != nil || len(named.ID) == 0 {
+		return "", false
+	}
+	var id string
+	if json.Unmarshal(named.ID, &id) != nil {
+		return "", false
+	}
+	return id, true
 }
 
 // eventFeedETag hashes what one page of an issue's activity feed is made of: the issue whose feed
@@ -179,6 +267,9 @@ func (s *server) eventFeedETag(lastSeq int, createdAt time.Time, options eventLi
 	}
 	for _, kind := range options.excludeTypes {
 		_, _ = fmt.Fprintf(hash, "exclude_type=%s\n", kind)
+	}
+	if options.marks {
+		_, _ = fmt.Fprintf(hash, "fields=marks\n")
 	}
 	return s.listETag(hash, trees)
 }
@@ -259,8 +350,7 @@ func (s *server) listEventLog(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, events)
 }
 
-func parseEventListOptions(r *http.Request) (eventListOptions, error) {
-	query := r.URL.Query()
+func parseEventListOptions(query url.Values) (eventListOptions, error) {
 	hasBefore := query.Has("before")
 	if hasBefore && strings.TrimSpace(query.Get("before")) == "" {
 		return eventListOptions{}, errorf(apicode.InvalidQuery, "before must be an integer from 0 to %d", maxIntegerColumn)
@@ -313,6 +403,9 @@ type eventListOptions struct {
 	// excludeTypes are the event types the page leaves out, sorted with no repeat
 	// (parseEventExcludeTypes); nil leaves out none.
 	excludeTypes []string
+	// marks is the issue feed's fields=marks (listIssueEvents): the page is read with none of what
+	// readEventRows attaches to a payload (scanEventRows), since eventFeedMark keeps none of it.
+	marks bool
 }
 
 // excludeTypesCondition is the where-clause condition that leaves options.excludeTypes out of a
@@ -338,9 +431,20 @@ func (s *server) readEvents(ctx context.Context, who model.Actor, owner owner, o
 	default:
 		return nil, errorf(apicode.OwnerInvalid, "owner requires exactly one issue or artifact")
 	}
+	// A page of marks keeps none of what readEventRows attaches to a payload, so it reads none.
+	read := s.readEventRows
+	selectEvents := eventSelect
+	if options.marks {
+		read = func(ctx context.Context, _ model.Actor, query string, arguments ...any) ([]model.Event, error) {
+			return s.scanEventRows(ctx, query, arguments...)
+		}
+		if _, atCut := asof.CutFrom(ctx); !atCut {
+			selectEvents = eventMarksSelect
+		}
+	}
 	if len(options.ids) > 0 {
 		exclude, arguments := options.excludeTypesCondition(ownerValue, options.ids)
-		return s.readEventRows(ctx, who, eventSelect+`
+		return read(ctx, who, selectEvents+`
 			where `+predicate+` and e.id = any($2)`+exclude+`
 			order by e.seq asc
 		`, arguments...)
@@ -348,19 +452,19 @@ func (s *server) readEvents(ctx context.Context, who model.Actor, owner owner, o
 	if options.descending {
 		if options.hasBefore {
 			exclude, arguments := options.excludeTypesCondition(ownerValue, options.before, options.limit)
-			return s.readEventRows(ctx, who, eventSelect+`
+			return read(ctx, who, selectEvents+`
 				where `+predicate+` and e.seq < $2`+exclude+`
 				order by e.seq desc limit $3
 			`, arguments...)
 		}
 		exclude, arguments := options.excludeTypesCondition(ownerValue, options.limit)
-		return s.readEventRows(ctx, who, eventSelect+`
+		return read(ctx, who, selectEvents+`
 			where `+predicate+exclude+`
 			order by e.seq desc limit $2
 		`, arguments...)
 	}
 	exclude, arguments := options.excludeTypesCondition(ownerValue, options.after, options.limit)
-	return s.readEventRows(ctx, who, eventSelect+`
+	return read(ctx, who, selectEvents+`
 		where `+predicate+` and e.seq > $2`+exclude+`
 		order by e.seq asc limit $3
 	`, arguments...)
@@ -472,6 +576,22 @@ func (s *server) eventFeedHead(ctx context.Context) (int64, error) {
 }
 
 func (s *server) readEventRows(ctx context.Context, who model.Actor, query string, arguments ...any) ([]model.Event, error) {
+	events, err := s.scanEventRows(ctx, query, arguments...)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.attachAskEventFields(ctx, who, events); err != nil {
+		return nil, err
+	}
+	if err := s.attachPostMarks(ctx, events); err != nil {
+		return nil, err
+	}
+	return events, nil
+}
+
+// scanEventRows is the events query answers, each with its payload as stored and nothing a read
+// attaches to it (readEventRows).
+func (s *server) scanEventRows(ctx context.Context, query string, arguments ...any) ([]model.Event, error) {
 	rows, err := s.deps.Store.Pool.Query(ctx, query, arguments...)
 	if err != nil {
 		return nil, err
@@ -511,12 +631,6 @@ func (s *server) readEventRows(ctx context.Context, who model.Actor, query strin
 		if err := json.Unmarshal(actor, &events[index].Actor); err != nil {
 			return nil, fmt.Errorf("decode event actor: %w", err)
 		}
-	}
-	if err := s.attachAskEventFields(ctx, who, events); err != nil {
-		return nil, err
-	}
-	if err := s.attachPostMarks(ctx, events); err != nil {
-		return nil, err
 	}
 	return events, nil
 }

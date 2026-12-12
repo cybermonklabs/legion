@@ -26,10 +26,10 @@ export const CI_RESULT_ID_PREFIX = "ci-run:";
  * that names no head of `ci` read one head alone, the newest, so the result derived from a run is
  * that read's, wherever the API serves it.
  */
-export function derivedResult(
+export function derivedResult<Result extends Pick<CheckResult, "id">>(
   ci: CheckCI,
-  results: readonly CheckResult[]
-): CheckResult | undefined {
+  results: readonly Result[]
+): Result | undefined {
   if (ci.commit === undefined) {
     return results.find((result) => result.id.startsWith(CI_RESULT_ID_PREFIX));
   }

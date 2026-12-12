@@ -1,13 +1,14 @@
-import { expect, test } from "bun:test";
+import { beforeAll, expect, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
 import { act, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import { displayTree } from "../../__tests__/display-trees";
+import { countEngineParses, displayTree } from "../../__tests__/display-trees";
 import type { IssueAskRow, IssueDetails } from "../../api/types";
 import { decision } from "../decision-card/decision-fixture";
-import { entryOf } from "../issue-page/decisions-filter/decisions-fixtures";
+import { entryOf, shaped } from "../issue-page/decisions-filter/decisions-fixtures";
 import { FocusedNodeProvider, useFocusedNode } from "../issue-page/focused-node";
 import { DETAILS_ATTRIBUTE } from "../issue-page/margin-slot";
 import { NoTooltips } from "../issue-page/NoTooltips";
@@ -18,6 +19,7 @@ import {
   PRESET_NAMES,
 } from "../issue-page/page-words";
 import { AppProviders } from "../issue-page/slots/stage-fixtures";
+import { treeContext } from "../issue-page/target-naming";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { NOTHING_PUBLISHED } from "../refs/reference-names";
 import { buildDispatchReference } from "../refs/routes";
@@ -34,6 +36,10 @@ import { type DashboardPage, WAITING_STEP, WaitingList } from "./WaitingList";
 
 const ISSUE: IssueDetails = issueBody as unknown as IssueDetails;
 
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
+
 /** What the page's focused node is, drawn where a case can read it. */
 function FocusedProbe(): ReactNode {
   const focused = useFocusedNode();
@@ -46,7 +52,12 @@ function FocusedProbe(): ReactNode {
 
 /** The names the page publishes for what the list cites, none of them read: one object, as
  *  `useDashboardNames` keeps one while the reads it is made from answer the same. */
-const NAMES: DashboardNames = { excerptOf: () => "", published: NOTHING_PUBLISHED };
+const NAMES_CONTEXT = treeContext({ issue: ISSUE });
+const NAMES: DashboardNames = {
+  excerptOf: NAMES_CONTEXT.excerptOf,
+  published: NOTHING_PUBLISHED,
+  treeOf: NAMES_CONTEXT.treeOf,
+};
 
 /** `items` on `page`, as Dashboard draws them with `names`: five at first, and five more at each
  *  press of the list's control (`onMore`). */
@@ -73,11 +84,11 @@ function PagedList({
   );
 }
 
-/** The list of `items` on `page`, under the page's providers and its focused node, beside a
- *  control of the page and the control that opens Details (`DETAILS_ATTRIBUTE`). `redraw` draws
- *  the list again with other items, and with `names` where it is given, under the same
- *  providers. */
-function drawList(items: readonly WaitingItem[], page: DashboardPage) {
+/** The list of `items` on `page`, drawn with `first` (`NAMES` where none is given), under the
+ *  page's providers and its focused node, beside a control of the page and the control that opens
+ *  Details (`DETAILS_ATTRIBUTE`). `redraw` draws the list again with other items, and with
+ *  `names` where it is given, under the same providers. */
+function drawList(items: readonly WaitingItem[], page: DashboardPage, first = NAMES) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const list = (shown: readonly WaitingItem[], names: DashboardNames) => (
     <MemoryRouter>
@@ -95,7 +106,7 @@ function drawList(items: readonly WaitingItem[], page: DashboardPage) {
       </AppProviders>
     </MemoryRouter>
   );
-  const view = render(list(items, NAMES));
+  const view = render(list(items, first));
   return {
     ...view,
     redraw: (next: readonly WaitingItem[], names = NAMES) => view.rerender(list(next, names)),
@@ -133,7 +144,7 @@ test("a stale approval draws the chip with the version approved and the newer on
             drawn={5}
             issue={ISSUE}
             items={[item]}
-            names={{ excerptOf: () => "", published: NOTHING_PUBLISHED }}
+            names={{ excerptOf: () => "", published: NOTHING_PUBLISHED, treeOf: () => undefined }}
             onMore={() => {}}
             page="today"
             viewer="alice"
@@ -241,7 +252,7 @@ test("on today's page an ask withdrawn elsewhere while its answer box holds the 
               drawn={5}
               issue={ISSUE}
               items={items}
-              names={{ excerptOf: () => "", published: NOTHING_PUBLISHED }}
+              names={NAMES}
               onMore={() => {}}
               page="today"
               viewer="alice"
@@ -291,6 +302,103 @@ test("a converted decision waiting on the reader is named by its first paragraph
     expect(within(drawn).getAllByText("Files stay out of the corpus")).toHaveLength(1);
   } finally {
     view.unmount();
+  }
+});
+
+test("on today's page a shaped statement's link uses the excerpt rather than its named tree", async () => {
+  const statement = "Keep the **same** words.";
+  const statementTree = displayTree("Keep the **whole** statement.");
+  const tie = shaped(`dispatch://${ISSUE.key}/spec#b-r1`);
+  const entry = entryOf(
+    decision("d-1", {
+      links: [{ ...tie, to: { ...tie.to, block_id: "r1" } }],
+    })
+  );
+  const item: WaitingItem = {
+    at: entry.changed_at ?? "",
+    decision: entry,
+    id: "d-1",
+    kind: "decision",
+  };
+  const view = drawList([item], "today", {
+    excerptOf: () => statement,
+    published: NOTHING_PUBLISHED,
+    treeOf: () => statementTree,
+  });
+  try {
+    const drawn = screen.getByTestId("dashboard-item-decision-d-1");
+    const link = await within(drawn).findByRole("link", {
+      name: /^Keep the (same words|whole statement)\.$/,
+    });
+    expect(link.textContent).toBe("Keep the same words.");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("Show the next five draws decision headings, bodies and named statement trees without parsing", async () => {
+  const statement = "Keep the **same** words.";
+  const statementTree = displayTree(statement);
+  const tie = shaped(`dispatch://${ISSUE.key}/spec#b-r1`);
+  const items: WaitingItem[] = Array.from({ length: WAITING_STEP }, (_, index) => {
+    const id = `revealed-${index}`;
+    const markdown = `:::decision{#${id}}\n## Heading ${index}\n\nBody ${index} stays whole.\n:::\n`;
+    const entry = entryOf(
+      decision(id, {
+        links: [{ ...tie, to: { ...tie.to, block_id: "r1" } }],
+        text: markdown,
+        text_tree: displayTree(markdown),
+      })
+    );
+    return { at: entry.changed_at ?? "", decision: entry, id, kind: "decision" };
+  });
+  const names = {
+    excerptOf: () => statement,
+    published: NOTHING_PUBLISHED,
+    treeOf: () => statementTree,
+  };
+  function Paged(): ReactNode {
+    const [drawn, setDrawn] = useState(0);
+    return (
+      <WaitingList
+        drawn={drawn}
+        issue={ISSUE}
+        items={items}
+        names={names}
+        onMore={() => setDrawn((count) => count + WAITING_STEP)}
+        page="new"
+        viewer="alice"
+      />
+    );
+  }
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const parses = countEngineParses();
+  const view = render(
+    <MemoryRouter>
+      <AppProviders client={client}>
+        <NoTooltips>
+          <Paged />
+        </NoTooltips>
+      </AppProviders>
+    </MemoryRouter>
+  );
+  try {
+    await userEvent
+      .setup()
+      .click(
+        screen.getByRole("button", { name: (name) => name.startsWith(DASHBOARD_WORDS.next_five) })
+      );
+    for (let index = 0; index < WAITING_STEP; index += 1) {
+      const item = screen.getByTestId(`dashboard-item-decision-revealed-${index}`);
+      expect(await within(item).findByText(`Body ${index} stays whole.`)).toBeDefined();
+      expect(item.textContent).toContain(`Heading ${index}`);
+      expect(item.textContent).toContain("Keep the same words.");
+    }
+    expect(parses.count()).toBe(0);
+  } finally {
+    view.unmount();
+    client.clear();
+    parses.restore();
   }
 });
 
@@ -357,7 +465,11 @@ test("a decision drawn again from the same entry keeps its heading's and body's 
       readDecision("d-2", "Decision 2 is named here", "Decision 2 now says more."),
       ...items.slice(2),
     ];
-    view.redraw(refreshed, { excerptOf: () => "", published: NOTHING_PUBLISHED });
+    view.redraw(refreshed, {
+      excerptOf: () => "",
+      published: NOTHING_PUBLISHED,
+      treeOf: () => undefined,
+    });
     const second = screen.getByTestId("dashboard-item-decision-d-2");
     expect(await within(second).findByText("Decision 2 now says more.")).toBeDefined();
     expect(

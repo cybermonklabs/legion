@@ -117,7 +117,7 @@
  */
 import { beforeAll, expect, type Mock, spyOn, test } from "bun:test";
 import { type MutationKey, type QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, useNavigate } from "react-router-dom";
@@ -152,6 +152,7 @@ import type { ComposerAnchor, ComposerKind } from "../conversation/composer-mode
 import type { SentRequest } from "../conversation/send-request";
 import { DetailsDrawerShell } from "../issue-page/details-drawer-fixture";
 import { type MarginFill, useFillMarginSlot, useMarginDrawer } from "../issue-page/margin-slot";
+import { briefIssue } from "../issue-page/view-reads-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
 import { marginComposeSendKey, marginReplySendKey, useMargin } from "./margin-context";
@@ -368,7 +369,9 @@ async function openMargin(
   const newClient = () => {
     const client = marginClient([threadA, threadB]);
     client.setQueryData(["issue", issue.key], first);
+    client.setQueryData(["issue", issue.key, "brief"], briefIssue(first));
     client.setQueryData(["issue", secondIssue.key], secondIssue);
+    client.setQueryData(["issue", secondIssue.key, "brief"], briefIssue(secondIssue));
     client.setQueryData(["asks", secondIssue.key], []);
     client.setQueryData(["comments", secondIssue.key], []);
     return signedIn ? signedInAsReader(client) : client;
@@ -382,52 +385,72 @@ async function openMargin(
     spyOn(api, "listComments").mockImplementation(async (key) =>
       key === secondIssue.key ? [] : [threadA, threadB]
     ),
+    spyOn(api, "getIssueBrief").mockImplementation(async (key) =>
+      briefIssue(key === secondIssue.key ? secondIssue : first)
+    ),
   ];
   const createComment = spyOn(api, "createComment");
-  if (stopped !== undefined) {
-    await stopSend(queryClient, stopped.key, stopped.request, [createComment]);
-  }
-  createComment.mockRejectedValue(REFUSAL);
-  const restoreViewport = stubViewport(phone ? PHONE_WIDTH : DESKTOP_WIDTH);
-  const drawPage = host === "details" ? detailsPage : marginPage;
-  const tree = (client: QueryClient) =>
-    drawPage(
-      client,
-      <>
-        {documents === "spec" ? (
-          <RegisterDocument />
-        ) : (
-          <RegisterRouteDocument {...ROUTE_DOCUMENTS} />
-        )}
-        <ComposeOnMark />
-        <Travel />
-      </>
-    );
-  let view = render(tree(queryClient));
-  await marginDrawn();
-  return {
-    createComment,
-    get queryClient() {
-      return queryClient;
-    },
-    redraw: () => {
-      view.unmount();
-      view = render(tree(queryClient));
-    },
-    reload: async () => {
-      endAsAReload(() => view.unmount());
-      queryClient = newClient();
-      view = render(tree(queryClient));
-      await marginDrawn();
-    },
-    restore: () => {
-      view.unmount();
-      restoreViewport();
-      createComment.mockRestore();
-      for (const read of reads) read.mockRestore();
-    },
-    user,
+  let view: RenderResult | undefined;
+  let restoreViewport: (() => void) | undefined;
+  const restore = () => {
+    try {
+      view?.unmount();
+    } finally {
+      try {
+        restoreViewport?.();
+      } finally {
+        try {
+          createComment.mockRestore();
+        } finally {
+          for (const read of reads) read.mockRestore();
+        }
+      }
+    }
   };
+  try {
+    if (stopped !== undefined) {
+      await stopSend(queryClient, stopped.key, stopped.request, [createComment]);
+    }
+    createComment.mockRejectedValue(REFUSAL);
+    restoreViewport = stubViewport(phone ? PHONE_WIDTH : DESKTOP_WIDTH);
+    const drawPage = host === "details" ? detailsPage : marginPage;
+    const tree = (client: QueryClient) =>
+      drawPage(
+        client,
+        <>
+          {documents === "spec" ? (
+            <RegisterDocument />
+          ) : (
+            <RegisterRouteDocument {...ROUTE_DOCUMENTS} />
+          )}
+          <ComposeOnMark />
+          <Travel />
+        </>
+      );
+    view = render(tree(queryClient));
+    await marginDrawn();
+    return {
+      createComment,
+      get queryClient() {
+        return queryClient;
+      },
+      redraw: () => {
+        view?.unmount();
+        view = render(tree(queryClient));
+      },
+      reload: async () => {
+        endAsAReload(() => view?.unmount());
+        queryClient = newClient();
+        view = render(tree(queryClient));
+        await marginDrawn();
+      },
+      restore,
+      user,
+    };
+  } catch (error) {
+    restore();
+    throw error;
+  }
 }
 
 /** Writes `BODY` in the reply field of `place` and, for a refused draft, sends it. */

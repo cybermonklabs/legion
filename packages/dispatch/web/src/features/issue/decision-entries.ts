@@ -1,3 +1,5 @@
+import type { DecisionEntryRow, IssueDecisionsOutline } from "@legion/contracts";
+
 import type { Decision, DecisionEntry, IssueAskRow, IssueDecisions } from "../../api/types";
 import { buildDispatchReference } from "../refs/routes";
 
@@ -5,9 +7,11 @@ import { buildDispatchReference } from "../refs/routes";
  * The entries of the Decisions read (`GET /api/v1/issues/{key}/decisions`), which every view of
  * an issue's decisions reads: the Decisions tab, the issue page's tree, its Decisions filter and
  * its count of what waits, a decision's Keep and Change, the margin's decision cards and the
- * spec's stale marks. Each reads `entries` and nothing else of the read, so the page holds that
- * read under its one query key (`spec-marks.ts`'s `issueDecisionsQuery`) with its `entries`
- * always present (`withEntries`).
+ * spec's stale marks. Each reads `entries` and nothing else of the read. Today's page holds the
+ * whole read under its one query key (`spec-marks.ts`'s `issueDecisionsQuery`) with its `entries`
+ * always present (`withEntries`); the new issue page holds its outline under a key of its own
+ * (`issueDecisionsOutlineQuery`), whose entries leave out the words of each ask's entry that no
+ * view draws by its own words (`DecisionEntryWordsOmitted`).
  *
  * This module is pure: it holds no React and makes no request.
  */
@@ -21,6 +25,33 @@ import { buildDispatchReference } from "../refs/routes";
 export type DecisionsRead = Omit<IssueDecisions, "entries"> & {
   readonly entries?: IssueDecisions["entries"];
 };
+
+/** The entries of the Decisions read in either shape a page holds: the whole read's, each entry
+ *  whole, and the outline's, each entry whole or without its words (`wordsHeld`). A reader shared
+ *  by both pages takes this and reads, of an entry, its words only where it holds them. */
+export type DecisionEntries = Pick<IssueDecisionsOutline, "entries">;
+
+/** Whether `entry` holds its words: every entry of the whole read, and every entry of the outline
+ *  but an ask's that shaped no spec node and holds no reading, which comes without them
+ *  (`words_omitted`). */
+export function wordsHeld(entry: DecisionEntryRow): entry is DecisionEntry {
+  return !("words_omitted" in entry);
+}
+
+/**
+ * The outline read (`decisions?outline=true`) as a server of any release answers it: this build's
+ * answers its entries alone, and a server that does not know the option ignores it and answers its
+ * whole read, the release before's with no `entries` among it (`DecisionsRead`).
+ */
+type DecisionsOutlineRead = IssueDecisionsOutline | DecisionsRead;
+
+/** `read`, the outline read, as its entries: the outline's own where the server answered it, and
+ *  where it answered its whole read, that read's entries, each whole (`withEntries`). */
+export function outlineEntries(read: DecisionsOutlineRead, issueKey: string): DecisionEntries {
+  if (!("decisions" in read)) return { entries: read.entries };
+  // kept for one release: compat-objects
+  return { entries: withEntries(read, issueKey).entries };
+}
 
 /** Whether an entry of the Decisions read is a decision: a `decision` block, whoever decided it,
  *  or an ask a person answered. An open ask is a question, and a declined one decided nothing, so

@@ -1,0 +1,70 @@
+{
+  "properties": {
+    "answer": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/AskAnswerMark"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "block_artifact": {
+      "$ref": "#/components/schemas/AskBlockArtifact"
+    },
+    "block_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "created_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "id": {
+      "type": "string"
+    },
+    "issue_key": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "kind": {
+      "type": "string"
+    },
+    "options": {
+      "items": {
+        "$ref": "#/components/schemas/AskOptionMark"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "resolution": {
+      "$ref": "#/components/schemas/AskResolutionMark"
+    },
+    "state": {
+      "type": "string"
+    },
+    "words_omitted": {
+      "const": true,
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "id",
+    "issue_key",
+    "kind",
+    "state",
+    "block_id",
+    "options",
+    "answer",
+    "created_at",
+    "words_omitted"
+  ],
+  "type": "object"
+}

@@ -38,13 +38,13 @@ func refuseResultsCommitAtCut(w http.ResponseWriter, r *http.Request) bool {
 // the reconciliation re-indexes a version in place. No record gives the time of that write, so no
 // record gives what the index held at the cut, and the answer leaves both out (checksAtTheCut).
 // One batch reads the version and what the index recorded of its blocks, and nothing is read
-// from the live document.
-func (s *server) checkBlocksAtTheCut(ctx context.Context, artifact model.Artifact, trees *displayTreeReader) ([]displaymodel.CheckBlock, error) {
+// from the live document. treesOf is checkBlocksIn's.
+func (s *server) checkBlocksAtTheCut(ctx context.Context, artifact model.Artifact, treesOf string, trees *displayTreeReader) ([]displaymodel.CheckBlock, error) {
 	markdown, _, recorded, err := s.versionAtTheCut(ctx, artifact.ID, true)
 	if err != nil {
 		return nil, fmt.Errorf("read the checks of %s at the cut: %w", artifact.ID, err)
 	}
-	checks, err := checkBlocksOfRendering(artifact.ID, markdown, recorded, trees)
+	checks, err := checkBlocksOfRendering(artifact.ID, markdown, recorded, treesOf, trees)
 	if err != nil {
 		return nil, err
 	}
@@ -57,7 +57,7 @@ func (s *server) checkBlocksAtTheCut(ctx context.Context, artifact model.Artifac
 
 // checkBlocksOfRendering is checkBlocksIn of markdown, a rendering of document artifactID, with
 // texts the text the block index stores for each block, by id (visitTypedBlocks).
-func checkBlocksOfRendering(artifactID, markdown string, texts map[string]string, trees *displayTreeReader) ([]displaymodel.CheckBlock, error) {
+func checkBlocksOfRendering(artifactID, markdown string, texts map[string]string, treesOf string, trees *displayTreeReader) ([]displaymodel.CheckBlock, error) {
 	var checks []displaymodel.CheckBlock
 	var typedTrees []typedBlockTree
 	err := visitTypedBlocks(artifactID, "check", markdown, texts, trees != nil, func(node *pmdoc.Node, _ string, tree typedBlockTree) {
@@ -72,6 +72,9 @@ func checkBlocksOfRendering(artifactID, markdown string, texts map[string]string
 		return nil, err
 	}
 	for index, tree := range typedTrees {
+		if treesOf != "" && checks[index].BlockID != treesOf {
+			continue
+		}
 		registerBlockTree(trees, pmdoc.DisplayLatest, &checks[index].TextTree, tree.markdown, tree.source)
 	}
 	return checks, nil

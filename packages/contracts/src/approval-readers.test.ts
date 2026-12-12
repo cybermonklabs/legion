@@ -18,12 +18,14 @@ import * as contract from "./dispatch-api";
  *   reads (`reads`), the source it describes (`anchors`, each `[file, text]`: the file and the
  *   text it cites there), how it parses (`mode`), the tests in this tree that hold the entry
  *   (`held`, each `[file, name]`), and the tests the change that alters its shape adds (`later`,
- *   named so that change knows what it owes). Where a later change deleted the reader, or a part
- *   of it, the entry keeps its id and says what went and the pull request that took it
- *   (`removed`); an entry whose whole reader went anchors, holds and owes nothing. The tests read
- *   an entry's `id` and its `anchors`, and `REPLAYS` below holds each contract parser's replays
- *   under the id of its entry. `reads`, `mode`, `held`, `later` and `removed` are the inventory's
- *   record: no test reads them.
+ *   named so that change knows what it owes). In C8 and C9, an anchor's `text` starting with `#/`
+ *   is a JSON Pointer (RFC 6901) into its OpenAPI document instead of a literal substring.
+ *   Each such anchor names one component schema or one response's full method, path and status.
+ *   Where a later change deleted the reader, or a part of it, the entry keeps its id and says what
+ *   went and the pull request that took it (`removed`); an entry whose whole reader went anchors,
+ *   holds and owes nothing. The tests read an entry's `id` and its `anchors`, and `REPLAYS` below
+ *   holds each contract parser's replays under the id of its entry. `reads`, `mode`, `held`,
+ *   `later` and `removed` are the inventory's record: no test reads them.
  * - `shape_parsers`: each exported contract schema that reaches the three shapes: the approval,
  *   the artifact that nests it, the version, or a field of the review payload or of the version.
  *   A test below holds it to this package's exports, and the deployed scans look for these names.
@@ -34,20 +36,22 @@ import * as contract from "./dispatch-api";
  *
  * Two kinds of test keep it whole. A source read guards completeness: a new exported parser that
  * reaches these shapes, and a new route or wrapper of either OpenAPI document that answers them,
- * each fail here until the inventory names them. A deployed file that starts parsing the shapes
- * with a contract schema fails the scan its own package's tests run until an entry anchors it, and
- * so does a daemon file that starts decoding a JSON member named approval
+ * each fail here until the inventory anchors them. C8 and C9's JSON Pointers supply the known
+ * wrappers and full `METHOD path STATUS` identities independently of the discovered answers.
+ * A deployed file that starts parsing the shapes with a contract schema fails the scan its own
+ * package's tests run until an entry anchors it, and so does a daemon file that starts decoding a
+ * JSON member named approval
  * (`TestEveryDaemonFileThatDecodesAnApprovalIsInTheInventory` in
  * `packages/daemon/internal/dispatch`, over the daemon trees that test names). In the envoy
  * module, a declaration that starts holding `model.ArtifactReview` fails until the text of an
  * entry's anchor stands inside it (`TestEveryEnvoyReviewHolderIsInTheApprovalInventory`), and a
  * non-test file whose strings start naming `artifact_reviews` fails until the text of an entry's
  * anchor stands in the file (`TestEveryEnvoyReviewSelectIsInTheApprovalInventory`), both in
- * `packages/envoy/internal/dispatch/api`. An anchor whose text is empty or not in its file, or
- * whose file is gone, fails the test of the package that owns that file: both envoy arms for an
- * envoy file, the daemon's scan for a daemon file, the deployed scan (`deadAnchors`) in the test
- * of the package whose tree holds the file, and "every anchor of a contracts file cites text that
- * file holds" below for a file of this package. Real parser replay
+ * `packages/envoy/internal/dispatch/api`. An anchor whose literal text is empty or not in its file,
+ * whose JSON Pointer resolves nowhere, or whose file is gone fails the test of the package that owns
+ * that file: both envoy arms for an envoy file, the daemon's scan for a daemon file, the deployed
+ * scan (`deadAnchors`) in the test of the package whose tree holds the file, and "every anchor of a
+ * contracts file cites text that file holds" below for a file of this package. Real parser replay
  * proves each parse mode: the captured answers under `fixtures/approval-readers` are what this
  * build's routes answered (`TestTheApprovalReaderFixturesAreThisBuildsAnswers` in
  * `packages/envoy/internal/dispatch/api`), and each replay reads the captured value it names
@@ -244,6 +248,15 @@ function valueAt(value: unknown, at: readonly string[]): unknown {
   return held;
 }
 
+/** The steps of an inventory anchor that is a JSON Pointer, rather than literal source text. */
+function anchorSteps(text: string): string[] | undefined {
+  if (!text.startsWith("#/")) return undefined;
+  return text
+    .slice(2)
+    .split("/")
+    .map((step) => step.replaceAll("~1", "/").replaceAll("~0", "~"));
+}
+
 /** Whether `value` is a zod schema. */
 function isSchema(value: unknown): value is z.ZodType {
   return value !== null && typeof value === "object" && "_zod" in value;
@@ -296,13 +309,19 @@ describe("the approval reader inventory", () => {
   });
 
   test("every anchor of a contracts file cites text that file holds", () => {
+    const documents: Record<string, OpenApiDocument> = Object.fromEntries(
+      DOCUMENT_READERS.map(([, file, document]) => [file, document])
+    );
     const dead = READERS.flatMap((reader) =>
       reader.anchors
         .filter(([file]) => file.startsWith("contracts/"))
-        .filter(
-          ([file, text]) =>
-            text === "" || !existsSync(path.join(PACKAGES, file)) || !source(file).includes(text)
-        )
+        .filter(([file, text]) => {
+          if (text === "" || !existsSync(path.join(PACKAGES, file))) return true;
+          const at = anchorSteps(text);
+          return at === undefined
+            ? !source(file).includes(text)
+            : valueAt(documents[file], at) === undefined;
+        })
         .map(([file, text]) => `${reader.id}: ${file}: ${JSON.stringify(text)}`)
     );
     expect(dead).toEqual([]);
@@ -371,6 +390,10 @@ const V1_SHAPES = [
   "Version",
 ];
 const V2_SHAPES = ["ArtifactApprovalWithTrees", "ArtifactReview", "ArtifactReviewRead", "Version"];
+const DOCUMENT_READERS = [
+  ["C8", DOCUMENT_FILES.v1, V1, V1_SHAPES],
+  ["C9", DOCUMENT_FILES.v2, V2, V2_SHAPES],
+] as const;
 
 /** Every component schema of `document` that holds one of `targets`, at any depth of `$ref`s,
  *  and every 2xx answer of a route that answers one, as `METHOD path status`. */
@@ -404,6 +427,40 @@ function answering(document: OpenApiDocument, targets: readonly string[]) {
   };
 }
 
+/** The exact schema and response identities anchored in C8 or C9, not all responses of an
+ *  anchored path or all schemas that currently reach an anchored schema. */
+function inventoriedAnswers(file: string, anchors: Reader["anchors"]) {
+  const wrappers: string[] = [];
+  const routes: string[] = [];
+  for (const [anchoredFile, text] of anchors) {
+    if (anchoredFile !== file) continue;
+    const at = anchorSteps(text);
+    if (at === undefined) continue;
+    const [section] = at;
+    if (section === "components") {
+      const [, schemas, schema] = at;
+      if (schemas === "schemas" && schema !== undefined && at.length === 3) {
+        wrappers.push(schema);
+        continue;
+      }
+    } else if (section === "paths") {
+      const [, route, method, responses, status] = at;
+      if (
+        route !== undefined &&
+        method !== undefined &&
+        responses === "responses" &&
+        status?.startsWith("2") &&
+        at.length === 5
+      ) {
+        routes.push(`${method.toUpperCase()} ${route} ${status}`);
+        continue;
+      }
+    }
+    throw new Error(`not a schema or 2xx response anchor: ${file} ${text}`);
+  }
+  return { wrappers: wrappers.sort(), routes: routes.sort() };
+}
+
 describe("the inventory is complete", () => {
   test("every exported contract parser of the three shapes is an entry's", () => {
     const targets = new Set<unknown>([
@@ -426,94 +483,49 @@ describe("the inventory is complete", () => {
   });
 
   test("every wrapper and route of both documents that answers the shapes is known", () => {
-    expect(answering(V1, V1_SHAPES)).toEqual({
-      wrappers: [
-        "ApprovalGateLine",
-        "ApprovalRequestResponse",
-        "Artifact",
-        "ArtifactReferences",
-        "ArtifactUploadResponse",
-        "ArtifactWithTrees",
-        "EditArtifactResponse",
-        "InboxRow",
-        "IssueDetails",
-        "IssueReferences",
-        "MyRepliesResponse",
-        "MyReplyRow",
-        "OutgoingReference",
-        "ReferenceMember",
-      ],
-      routes: [
-        "GET /api/v1/agents/{session_id}/artifacts 200",
-        "GET /api/v1/agents/{session_id}/artifacts/{slug} 200",
-        "GET /api/v1/artifacts/{id} 200",
-        "GET /api/v1/artifacts/{id}/references 200",
-        "GET /api/v1/artifacts/{id}/reviews 200",
-        "GET /api/v1/inbox 200",
-        "GET /api/v1/issues/{key} 200",
-        "GET /api/v1/issues/{key}/artifacts 200",
-        "GET /api/v1/issues/{key}/artifacts/{slug} 200",
-        "GET /api/v1/issues/{key}/references 200",
-        "GET /api/v1/me/replies 200",
-        "GET /api/v1/projects/{key}/artifacts 200",
-        "GET /api/v1/projects/{key}/artifacts/{slug} 200",
-        "PATCH /api/v1/artifacts/{id} 200",
-        "POST /api/v1/agents/{session_id}/artifacts 201",
-        "POST /api/v1/artifacts/{id}/approval-requests 200",
-        "POST /api/v1/artifacts/{id}/approval-requests 201",
-        "POST /api/v1/artifacts/{id}/edits 200",
-        "POST /api/v1/artifacts/{id}/plan-reviews 201",
-        "POST /api/v1/artifacts/{id}/reviews 201",
-        "POST /api/v1/artifacts/{id}/versions 201",
-        "POST /api/v1/artifacts/{id}/versions/{number}/reviews 201",
-        "POST /api/v1/issues/{key}/artifacts 201",
-        "POST /api/v1/issues/{key}/artifacts/{slug}/edits 200",
-        "POST /api/v1/issues/{key}/artifacts/{slug}/versions 201",
-        "POST /api/v1/projects/{key}/artifacts 201",
-        "POST /api/v1/projects/{key}/artifacts/{slug}/edits 200",
-        "POST /api/v1/projects/{key}/artifacts/{slug}/versions 201",
-      ],
-    });
-    expect(answering(V2, V2_SHAPES)).toEqual({
-      wrappers: [
-        "ApprovalRequestV2",
-        "ArtifactReferenceV2",
-        "ArtifactUploadV2",
-        "ArtifactUploadV2WithDocumentWriteAdvice",
-        "ArtifactUploadV2WithWriteAdviceOrDocumentWriteAdvice",
-        "ArtifactV2",
-        "EditArtifactResponse",
-        "EditArtifactResponseWithWriteAdviceOrDocumentWriteAdvice",
-        "IssueReadV2",
-        "PageOfArtifactReferenceV2",
-        "PageOfArtifactReviewRead",
-        "PageOfArtifactV2",
-        "PageOfReferenceRowV2",
-        "PageOfVersion",
-        "ReferenceRowV2",
-      ],
-      routes: [
-        "GET /api/v2/agents/{session_id}/artifacts 200",
-        "GET /api/v2/artifacts/{id} 200",
-        "GET /api/v2/artifacts/{id}/references 200",
-        "GET /api/v2/artifacts/{id}/reviews 200",
-        "GET /api/v2/artifacts/{id}/versions 200",
-        "GET /api/v2/issues/{key} 200",
-        "GET /api/v2/issues/{key}/artifacts 200",
-        "GET /api/v2/issues/{key}/references 200",
-        "GET /api/v2/projects/{key}/artifacts 200",
-        "PATCH /api/v2/artifacts/{id} 200",
-        "POST /api/v2/agents/{session_id}/artifacts 201",
-        "POST /api/v2/artifacts/{id}/approval-requests 200",
-        "POST /api/v2/artifacts/{id}/approval-requests 201",
-        "POST /api/v2/artifacts/{id}/edits 200",
-        "POST /api/v2/artifacts/{id}/plan-reviews 201",
-        "POST /api/v2/artifacts/{id}/reviews 201",
-        "POST /api/v2/artifacts/{id}/versions 201",
-        "POST /api/v2/issues/{key}/artifacts 201",
-        "POST /api/v2/projects/{key}/artifacts 201",
-      ],
-    });
+    for (const [id, file, document, targets] of DOCUMENT_READERS) {
+      const anchors = READERS.find((reader) => reader.id === id)?.anchors ?? [];
+      expect(answering(document, targets), id).toEqual(inventoriedAnswers(file, anchors));
+    }
+  });
+
+  // Copies only: an anchored schema and path do not authorize another wrapper, method or status.
+  // Adding each exact source pointer to the inventory is what makes that identity known.
+  test("new wrappers, methods and 2xx statuses need their own inventory anchors", () => {
+    for (const [id, file, document, targets] of DOCUMENT_READERS) {
+      const anchors = READERS.find((reader) => reader.id === id)?.anchors ?? [];
+      const known = inventoriedAnswers(file, anchors);
+      const added = structuredClone(document);
+      const wrapper = "UninventoriedApprovalWrapper";
+      added.components.schemas[wrapper] = {
+        $ref: "#/components/schemas/ArtifactApprovalWithTrees",
+      };
+      const route =
+        file === DOCUMENT_FILES.v1 ? "/api/v1/artifacts/{id}" : "/api/v2/artifacts/{id}";
+      const operation = added.paths[route]?.get;
+      if (operation?.responses?.["200"] === undefined) throw new Error(`no GET ${route} 200`);
+      const response = operation.responses["200"];
+      added.paths[route] = {
+        ...added.paths[route],
+        get: { ...operation, responses: { ...operation.responses, "202": response } },
+        put: { responses: { "200": response } },
+      };
+      const discovered = answering(added, targets);
+      expect(discovered, id).toEqual({
+        wrappers: [...known.wrappers, wrapper].sort(),
+        routes: [...known.routes, `GET ${route} 202`, `PUT ${route} 200`].sort(),
+      });
+
+      const pointer = route.replaceAll("~", "~0").replaceAll("/", "~1");
+      expect(discovered, id).toEqual(
+        inventoriedAnswers(file, [
+          ...anchors,
+          [file, `#/components/schemas/${wrapper}`],
+          [file, `#/paths/${pointer}/get/responses/202`],
+          [file, `#/paths/${pointer}/put/responses/200`],
+        ])
+      );
+    }
   });
 });
 

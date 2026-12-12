@@ -1,0 +1,45 @@
+{
+  "properties": {
+    "id": {
+      "type": "string"
+    },
+    "kind": {
+      "enum": [
+        "image",
+        "file"
+      ],
+      "type": "string"
+    },
+    "name": {
+      "type": "string"
+    },
+    "primary": {
+      "type": "boolean"
+    },
+    "slug": {
+      "type": "string"
+    },
+    "version_count": {
+      "type": "integer"
+    },
+    "versions": {
+      "items": {
+        "$ref": "#/components/schemas/FileVersionNumber"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "id",
+    "slug",
+    "name",
+    "kind",
+    "primary",
+    "versions",
+    "version_count"
+  ],
+  "type": "object"
+}

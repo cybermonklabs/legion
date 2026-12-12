@@ -57,10 +57,12 @@ import { FOOT_COMPOSER_FRAME_BOUND } from "../../hooks/useFootInset";
 import { useSending } from "../../hooks/useSending";
 import { threadSendKey } from "../inbox/ThreadBody";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
-import type { AgentText } from "../refs/AgentName";
+import { MarginSlotProvider } from "../issue-page/margin-slot";
+import { AgentName, type AgentText } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { mentionOptions, stoppedRoleOptions } from "../refs/party-options";
+import { REF_PICKER_PARTY_WORDS } from "../refs/ref-picker";
 import { settleRefPickerSearch } from "../refs/ref-picker-fixture";
 import { relativeTimeLabel } from "../refs/relative-time";
 import { recordedRoles, roleHolders } from "../refs/role-holders";
@@ -5377,6 +5379,95 @@ test("a new composer's draft that comes to name a #id does not ask a failed spec
   }
 });
 
+// The issue page reads the rows of the sessions it draws, not the
+// whole registry, so the box at the foot of its outline reads the whole list at the act that
+// offers every agent - the picker's opening - and not as it mounts. A session the page never
+// named is offered from that answer. Every other host reads the list as it mounts, as on `main`.
+test("the issue page's box reads the whole agent list when its picker opens, not as it mounts", async () => {
+  const user = userEvent.setup();
+  const first = Promise.withResolvers<Agent[]>();
+  const refreshed = Promise.withResolvers<Agent[]>();
+  const listAgents = spyOn(api, "listAgents")
+    .mockReturnValueOnce(first.promise)
+    .mockReturnValueOnce(refreshed.promise);
+  const { view } = renderComposer({ box: "issue-page-composer", outline: hostLook });
+  try {
+    const field = await screen.findByLabelText<HTMLTextAreaElement>("Comment");
+    await user.click(field);
+    expect(listAgents, "the box read the agent list as it mounted").not.toHaveBeenCalled();
+    await user.paste("@");
+    await screen.findByTestId("ref-picker");
+    await waitFor(() => expect(listAgents).toHaveBeenCalledTimes(1));
+    expect(screen.getByTestId("agent-list-loading")).toHaveTextContent(
+      REF_PICKER_PARTY_WORDS.loading
+    );
+    expect(within(screen.getByTestId("ref-picker")).queryByText("Worker")).toBeNull();
+    await user.keyboard("{Escape}");
+    await user.clear(field);
+    await user.paste("@");
+    expect(screen.getByTestId("agent-list-loading")).toHaveTextContent(
+      REF_PICKER_PARTY_WORDS.loading
+    );
+    expect(listAgents, "reopening duplicated the pending read").toHaveBeenCalledTimes(1);
+    await act(async () => first.resolve([planner, worker]));
+    // The whole list: the read carries no `id` or `role` of its own.
+    expect(listAgents.mock.calls.every((call) => call[0] === undefined)).toBe(true);
+    await within(screen.getByTestId("ref-picker")).findByText("Worker");
+    expect(screen.queryByTestId("agent-list-loading")).not.toBeInTheDocument();
+
+    // Main refreshes on every parties opening, even while its ten-second cache is fresh.
+    // The held answer still draws immediately while that refresh is out.
+    await user.keyboard("{Escape}");
+    expect(screen.queryByTestId("ref-picker")).not.toBeInTheDocument();
+    await user.clear(field);
+    await user.paste("@");
+    expect(within(screen.getByTestId("ref-picker")).getByText("Worker")).toBeInTheDocument();
+    expect(screen.queryByTestId("agent-list-loading")).not.toBeInTheDocument();
+    await waitFor(() => expect(listAgents).toHaveBeenCalledTimes(2));
+    await act(async () => refreshed.resolve([planner, { ...worker, title: "Worker refreshed" }]));
+    await within(screen.getByTestId("ref-picker")).findByText("Worker refreshed");
+  } finally {
+    view.unmount();
+    listAgents.mockRestore();
+  }
+});
+
+test("the issue page's picker says its agent read failed and recovers on its next opening", async () => {
+  const user = userEvent.setup();
+  const failed = Promise.withResolvers<Agent[]>();
+  const recovered = Promise.withResolvers<Agent[]>();
+  const listAgents = spyOn(api, "listAgents")
+    .mockReturnValueOnce(failed.promise)
+    .mockReturnValueOnce(recovered.promise);
+  const { view } = renderComposer({ box: "issue-page-composer", outline: hostLook });
+  try {
+    const field = await screen.findByLabelText<HTMLTextAreaElement>("Comment");
+    await user.click(field);
+    await user.paste("@");
+    await waitFor(() => expect(listAgents).toHaveBeenCalledTimes(1));
+    await act(async () => failed.reject(new Error("listener down")));
+    expect(await screen.findByTestId("agent-list-unreachable")).toHaveTextContent(
+      REF_PICKER_PARTY_WORDS.unreachable
+    );
+    expect(screen.queryByTestId("ref-picker-empty")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("ref-picker-unreachable")).not.toBeInTheDocument();
+    // The picker has no Retry control; its existing recovery is the next opening.
+    expect(screen.queryByRole("button", { name: /Retry|Try again/ })).not.toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    await user.clear(field);
+    await user.paste("@");
+    await waitFor(() => expect(listAgents).toHaveBeenCalledTimes(2));
+    expect(screen.getByTestId("agent-list-unreachable")).toBeInTheDocument();
+    await act(async () => recovered.resolve([planner, worker]));
+    await within(screen.getByTestId("ref-picker")).findByText("Worker");
+    expect(screen.queryByTestId("agent-list-unreachable")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("agent-list-loading")).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+    listAgents.mockRestore();
+  }
+});
+
 test("a held Send comes back enabled with its error", async () => {
   const refused = Promise.withResolvers<Comment>();
   const createComment = spyOn(api, "createComment").mockReturnValueOnce(refused.promise);
@@ -5510,3 +5601,77 @@ test("a held Compose Send comes back enabled with its error", async () => {
     createComment.mockRestore();
   }
 });
+
+test.each(["session", "role"] as const)(
+  "an outlined reply to an Aside-only named %s sends Aside before the picker ever opens on a cold whole-list cache",
+  async (kind) => {
+    const recipient: Agent = {
+      ...planner,
+      capabilities: ["aside"],
+      roles: ["reviewer"],
+      session_id: "aside-only",
+      title: "Aside worker",
+    };
+    const target = kind === "session" ? "session:aside-only" : "role:reviewer";
+    const listAgents = spyOn(api, "listAgents").mockResolvedValue([recipient]);
+    const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    });
+    const user = userEvent.setup();
+    const view = render(
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <MarginSlotProvider
+            drawer={{
+              closedByReader: () => false,
+              open: false,
+              setOpen: () => {},
+              setPage: () => {},
+            }}
+          >
+            <AgentName sessionId={recipient.session_id} storedTitle={recipient.title} />
+            <MentionComposer
+              box="issue-page-composer"
+              owner={{ issueKey: "CORE-1", kind: "issue" }}
+              outline={hostLook}
+              replyTo={{
+                actor: plannerAuthor,
+                excerpt: "Please review.",
+                id: "comment-9",
+                parentKind: "comment",
+                mentions: [{ target, title: kind === "session" ? recipient.title : "reviewer" }],
+              }}
+              onClose={() => {}}
+              onSent={() => {}}
+            />
+          </MarginSlotProvider>
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    try {
+      const field = await screen.findByLabelText<HTMLTextAreaElement>("Comment");
+      await waitFor(() =>
+        expect(field.value).toContain(
+          kind === "session" ? "dispatch://agent/aside-only" : "dispatch://role/reviewer"
+        )
+      );
+      await waitFor(() => expect(listAgents).toHaveBeenCalled());
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+      await user.click(field);
+      await user.paste("Ready to review.");
+      expect(view.queryByTestId("ref-picker")).toBeNull();
+      expect(client.getQueryData(["agents"])).toBeUndefined();
+      await user.click(view.getByRole("button", { name: "Post" }));
+      await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
+      expect(createComment.mock.calls[0]?.[1]).toMatchObject({ delivery: "aside" });
+      expect(createComment.mock.calls[0]?.[1].body).toContain("Ready to review.");
+      expect(listAgents.mock.calls.every(([scope]) => scope !== undefined)).toBe(true);
+    } finally {
+      view.unmount();
+      client.clear();
+      createComment.mockRestore();
+      listAgents.mockRestore();
+    }
+  }
+);

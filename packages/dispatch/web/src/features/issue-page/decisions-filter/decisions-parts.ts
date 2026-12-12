@@ -1,12 +1,12 @@
-import type {
-  Actor,
-  CommentWithTrees,
-  DisplayTree,
-  IssueDecisions,
-  DecisionEntry as ReadEntry,
-} from "../../../api/types";
+import type { DecisionEntryRow as ReadEntry } from "@legion/contracts";
+
+import type { Actor, CommentWithTrees, DisplayTree } from "../../../api/types";
 import { compareTimestamps, isTimestamp } from "../../../lib/timestamps";
-import { isDecisionEntry, personDecisionAsk } from "../../issue/decision-entries";
+import {
+  type DecisionEntries,
+  isDecisionEntry,
+  personDecisionAsk,
+} from "../../issue/decision-entries";
 import { blockFragment } from "../../refs/block-reference";
 import { buildIssuePath } from "../../refs/page-routes";
 import { parseNodeReference } from "../../refs/routes";
@@ -248,7 +248,9 @@ export function decisionsParts({
   /** The issue's asks, for how each closed one was closed. */
   readonly asks: readonly DecisionsAsk[] | undefined;
   readonly changes?: ReadonlyMap<string, ChangeComment & Pick<CommentWithTrees, "body_tree">>;
-  readonly decisions: IssueDecisions | undefined;
+  /** The decisions read, whole or its outline: the filter reads no entry's words, which an ask's
+   *  are its node's, from the asks read. */
+  readonly decisions: DecisionEntries | undefined;
   /** The issue's key, which a change's address in the conversation is built with. */
   readonly issueKey: string;
   readonly nodeIdOf: (reference: string) => string | undefined;

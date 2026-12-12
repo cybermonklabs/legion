@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, type RefCallback, useCallback, useState } from "react";
 import { createPortal } from "react-dom";
 
-import { primarySpec } from "../../../api/issue-cache";
+import { isDocument, primarySpec } from "../../../api/issue-cache";
 import { userStateQuery } from "../../../api/queries";
 import { labelsControlName } from "../../issue/IssueLabels";
 import { stateForIssue } from "../../issue/pins";
@@ -103,12 +103,13 @@ export function DetailsSlot({ issue }: SlotProps): ReactNode {
       },
     },
   ]);
+  const spec = primarySpec(issue);
   return (
     <>
       {createPortal(
         <NoTooltips>
           <IssueMarginPanel
-            documentArtifact={primarySpec(issue)}
+            documentArtifact={spec !== undefined && isDocument(spec) ? spec : undefined}
             drawerBox={drawerBox}
             editingField={editingField}
             isClosed={issue.closed_at !== null}

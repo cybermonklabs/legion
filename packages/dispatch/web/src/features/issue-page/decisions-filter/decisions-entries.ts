@@ -2,15 +2,16 @@ import { useQueries, useQuery } from "@tanstack/react-query";
 import { useCallback, useMemo } from "react";
 
 import { artifactBlocksQuery, issueAsksQuery } from "../../../api/queries";
-import type { IssueDetails } from "../../../api/types";
 import { compareTimestamps } from "../../../lib/timestamps";
-import { issueDecisionsQuery } from "../../doc/spec-marks";
+import { issueDecisionsOutlineQuery } from "../../doc/spec-marks";
 import { EVENT_FRESH, standsFailed } from "../../refs/reference-target";
 import { changeDocumentIds, decisionChanges } from "../decision-review";
 import type { DocumentBlocks, TreeNode } from "../issue-tree";
+import type { PageIssue } from "../slot-props";
 import { treeContext } from "../target-naming";
 import { nodesInOrder } from "../tree-keys";
-import { issueCommentsQuery, treeDocumentIds } from "../useIssueTree";
+import { treeDocumentIds } from "../useIssueTree";
+import { VIEW_READS } from "../view-reads";
 import {
   askIdOf,
   type DecisionsEntry,
@@ -21,23 +22,25 @@ import {
 
 /**
  * The one seam between today's reads and the Decisions view: it turns the decisions read's
- * entries, the issue's asks, its comments and the blocks of the documents its decisions stand in
- * into the view's parts, so no other file of the view names a read. The decisions read answers
- * each decision as an entry of its node (`entries`): an agent's decision a `decision` block of
- * the spec or of another of the issue's documents, a person's the answered ask itself, which the
- * view reads as the page's tree reads them (`tree-drafts.ts`).
+ * entries, the issue's asks, the comments of the documents its decisions stand in and those
+ * documents' blocks into the view's parts, so no other file of the view names a read. The
+ * decisions read answers each decision as an entry of its node (`entries`): an agent's decision a
+ * `decision` block of the spec or of another of the issue's documents, a person's the answered
+ * ask itself, which the view reads as the page's tree reads them (`tree-drafts.ts`).
  *
- * The reads are the ones the page's tree is built from: the three reads the tree reads, under
- * the keys `useIssueTree.ts` reads them by, the asks by the tree's own definition of that read
- * (`issueAsksQuery`), and the blocks of each document the tree reads (`treeDocumentIds`) that a
- * decision a Change can be asked of stands in (`changeDocumentIds`), under the tree's own key
- * for them (`artifactBlocksQuery`), as the header's count reads them (`IssuePropertiesRow.tsx`),
- * so the view adds no request of its own. Each takes the tree's freshness too (`EVENT_FRESH`),
- * whose own doc gives the reason. The blocks are why a Change stands under the decision whose
- * block holds its anchor (`decision-review.ts`): the quote alone cannot say which, since two
- * decisions can hold the same words. Until the blocks answer, a Change stands under the first
- * decision of its document whose words hold its quote. A read that holds no decisions, or that
- * has not answered yet, gives no decision and no error: the view draws the questions alone.
+ * The reads are the ones the page's tree is built from: the reads the Decisions view's tree
+ * reads, under the keys it reads them by, the asks by the tree's own definition of that read
+ * (`issueAsksQuery`), the comments of each document a decision a Change can be asked of stands
+ * in (`changeDocumentIds`), which hold every Change, by the view's own (`VIEW_READS`),
+ * and the blocks of each document the tree reads (`treeDocumentIds`)
+ * that such a decision stands in, under the tree's own key for them (`artifactBlocksQuery`), as
+ * the header's count reads them (`IssuePropertiesRow.tsx`), so the view adds no request of its
+ * own. Each takes the tree's freshness too (`EVENT_FRESH`), whose own doc gives the reason. The
+ * blocks are why a Change stands under the decision whose block holds its anchor
+ * (`decision-review.ts`): the quote alone cannot say which, since two decisions can hold the
+ * same words. Until the blocks answer, a Change stands under the first decision of its document
+ * whose words hold its quote. A read that holds no decisions, or that has not answered yet, gives
+ * no decision and no error: the view draws the questions alone.
  *
  * The view draws four parts. A decision another person made is no part of its own: it stands
  * under the reader's decisions, with that person's name on its row, so the model's `others` is
@@ -127,7 +130,7 @@ export function useDecisionsEntries({
   root,
   view,
 }: {
-  issue: IssueDetails;
+  issue: PageIssue;
   /** Who is reading, which tells their own decisions from other people's. */
   reader: string | undefined;
   /** The whole tree, which holds each ask and each decision and each statement a tie names. */
@@ -135,19 +138,30 @@ export function useDecisionsEntries({
   /** The tree as the Decisions view leaves it. */
   view: TreeNode;
 }): DecisionsEntries {
-  const decisionsRead = useQuery({ ...issueDecisionsQuery(issue.key, true), ...EVENT_FRESH });
+  // The decisions' outline, which the page's tree reads too: the view reads no entry's words.
+  const decisionsRead = useQuery({
+    ...issueDecisionsOutlineQuery(issue.key, true),
+    ...EVENT_FRESH,
+  });
   const decisions = decisionsRead.data;
   const asksRead = useQuery({ ...issueAsksQuery(issue.key), ...EVENT_FRESH });
   const asks = asksRead.data;
-  // The issue's comments, which hold the changes a person asked of a decision
-  // (`decision-review.ts`), under the key the tree reads them by (`issueCommentsQuery`).
-  const comments = useQuery({ ...issueCommentsQuery(issue.key), ...EVENT_FRESH }).data;
+  // The documents a decision a Change can be asked of stands in (`changeDocumentIds`), as the
+  // decisions read names them: none until it answers.
+  const decided = changeDocumentIds(issue, decisions);
+  // The comments of those documents, which hold the changes a person asked of a decision
+  // (`decision-review.ts`), under the key the Decisions view's tree reads them by (`VIEW_READS`):
+  // the view reads no whole comments list, and none until the decisions read names those
+  // documents.
+  const comments = useQuery({
+    ...VIEW_READS.decisions({ changeDocuments: [...decided], key: issue.key }).comments,
+    ...EVENT_FRESH,
+  }).data;
   // The blocks of each document the tree reads that a decision's block stands in, which name the
   // decision whose block holds each Change's anchor and so the decision it changes, under the
   // key the tree reads them by, as the header's count reads them (`IssuePropertiesRow.tsx`). A
   // document no decision stands in is not read here. `combine` keeps one value for them,
   // replaced only when a document's own read changes, as the tree's does (`useIssueTree`).
-  const decided = changeDocumentIds(issue, decisions);
   const documentIds = treeDocumentIds(issue).filter((id) => decided.has(id));
   const documents = useQueries({
     combine: (answers): DocumentBlocks[] =>

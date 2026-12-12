@@ -66,6 +66,7 @@ import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { AskCard } from "../inbox/AskCard";
 import { UnsentReply } from "../inbox/AskThread";
+import { artifactQueryOptions } from "../inbox/PaneDocument";
 import { ApprovalSteps } from "../issue/ApprovalSteps";
 import { AssigneeControl } from "../issue/AssigneeControl";
 import { ClaimChip } from "../issue/ClaimChip";
@@ -179,6 +180,7 @@ interface Stubs {
   readonly getArtifactTextWithBlocks: Mock<typeof api.getArtifactTextWithBlocks>;
   readonly getDocumentRead: Mock<typeof api.getDocumentRead>;
   readonly getIssueDecisions: Mock<typeof api.getIssueDecisions>;
+  readonly getIssueDecisionsOutline: Mock<typeof api.getIssueDecisionsOutline>;
   readonly getIssueSubscribers: Mock<typeof api.getIssueSubscribers>;
   readonly getReferences: Mock<typeof api.getReferences>;
   readonly listAgents: Mock<typeof api.listAgents>;
@@ -238,6 +240,9 @@ beforeEach(() => {
       document: null,
       entries: [],
       open_questions: [],
+    }),
+    getIssueDecisionsOutline: spyOn(api, "getIssueDecisionsOutline").mockResolvedValue({
+      entries: [],
     }),
     getIssueSubscribers: spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
     getReferences: spyOn(api, "getReferences").mockResolvedValue({
@@ -2948,7 +2953,7 @@ test("inside NoTooltips the trigger of a disabled priority line is disabled and 
 /** A document header's approval chip, on the document as `ProofDocument` reads it: an approval
  *  invalidates that read, and the chip draws the document the read answers next. */
 function ReadApprovalChip({ id }: { id: string }): ReactNode {
-  const read = useQuery({ queryFn: () => api.getArtifact(id), queryKey: ["artifact", id] });
+  const read = useQuery(artifactQueryOptions(id));
   return read.data === undefined ? null : <ApprovalChip artifact={read.data} variant="header" />;
 }
 
@@ -3694,7 +3699,7 @@ test("inside NoTooltips Request changes opens no dialog while Approve's write is
 /** The chip as a header that draws its actions only while its request waits draws it, as the new
  *  page's header does: the read after a review then removes Approve and Request changes. */
 function ReadWaitingApprovalChip({ id }: { id: string }): ReactNode {
-  const read = useQuery({ queryFn: () => api.getArtifact(id), queryKey: ["artifact", id] });
+  const read = useQuery(artifactQueryOptions(id));
   return read.data === undefined ? null : (
     <ApprovalChip
       artifact={read.data}

@@ -2,7 +2,7 @@ import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useMemo, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
@@ -23,8 +23,10 @@ import type {
 } from "../../api/types";
 import { anchorQuote, decisionBlockId } from "../decision-card/change-anchor";
 import { decisionHeading } from "../issue/decision-heading";
+import { type MarginDrawer, MarginSlotProvider } from "../issue-page/margin-slot";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { AppProviders } from "../issue-page/slots/stage-fixtures";
+import { briefIssue } from "../issue-page/view-reads-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
 import { PublishedReferenceNames } from "../refs/reference-names";
@@ -63,6 +65,19 @@ interface Store {
   coverage: IssueCoverage;
   replies: MyRepliesResponse;
 }
+
+/** The reads the list's items come from (`useWaitingItems`): the whole issue and decisions reads,
+ *  or the brief issue read and the outline of the decisions, which Dashboard reads on the new page
+ *  (`DashboardTab.tsx`). */
+type Reads = "brief" | "whole";
+
+/** The shell's Details drawer identifies the new page for shared cards' reads. */
+const NEW_PAGE_DRAWER: MarginDrawer = {
+  closedByReader: () => false,
+  open: false,
+  setOpen: () => {},
+  setPage: () => {},
+};
 
 function fixtures(): Store {
   return structuredClone({
@@ -124,13 +139,18 @@ afterEach(() => {
   for (const spy of spies.splice(0)) spy.mockRestore();
 });
 
-/** The fake client: each read answers what `store` holds when it is made. */
+/** The fake client: each read answers what `store` holds when it is made, the brief issue read and
+ *  the decisions outline in the shapes the server answers them (`briefIssue`, the entries alone). */
 function serve(store: Store): void {
   spies.push(
     spyOn(api, "whoAmI").mockImplementation(async () => ({ login: READER }) as never),
     spyOn(api, "getIssue").mockImplementation(async () => store.issue),
     spyOn(api, "listIssueAsks").mockImplementation(async () => store.asks),
+    spyOn(api, "getIssueBrief").mockImplementation(async () => briefIssue(store.issue)),
     spyOn(api, "getIssueDecisions").mockImplementation(async () => store.decisions),
+    spyOn(api, "getIssueDecisionsOutline").mockImplementation(async () => ({
+      entries: store.decisions.entries ?? [],
+    })),
     spyOn(api, "listComments").mockImplementation(async () => store.changes as never),
     spyOn(api, "getIssueCoverage").mockImplementation(async () => store.coverage),
     spyOn(api, "listMyReplies").mockImplementation(async () => store.replies),
@@ -143,19 +163,26 @@ function serve(store: Store): void {
   );
 }
 
-/** The header's count, as the new page's header reads it: the number of the same hook's items. */
-function HeaderCount(): ReactNode {
-  return <output data-testid="header-count">{useWaitingItems(KEY).items.length}</output>;
+/** The header's count, as the new page's header reads it: the number of the same hook's items,
+ *  from the same reads. */
+function HeaderCount({ reads }: { reads: Reads }): ReactNode {
+  return <output data-testid="header-count">{useWaitingItems(KEY, reads).items.length}</output>;
 }
 
 /** What the list draws, beside the header's count, and a mismatch on any render. */
 const mismatches: string[] = [];
 
-function Harness({ store }: { store: Store }): ReactNode {
-  const { items } = useWaitingItems(KEY);
+function Harness({ reads, store }: { reads: Reads; store: Store }): ReactNode {
+  const { items } = useWaitingItems(KEY, reads);
+  // The issue as the page that reads it holds it: the brief read beside the outline, as on the
+  // new page, and the whole read otherwise.
+  const issue = useMemo(
+    () => (reads === "brief" ? briefIssue(store.issue) : store.issue),
+    [reads, store.issue]
+  );
   // The names Dashboard publishes for what its items cite, asked before any read answers them,
   // so no text reads a reference of its own (R8); no batched read is made here.
-  const names = useDashboardNames(store.issue, {
+  const names = useDashboardNames(issue, {
     references: [],
     settled: false,
     texts: items.flatMap((item) =>
@@ -174,10 +201,10 @@ function Harness({ store }: { store: Store }): ReactNode {
   }
   return (
     <PublishedReferenceNames published={names.published}>
-      <HeaderCount />
+      <HeaderCount reads={reads} />
       <WaitingList
         drawn={drawn}
-        issue={store.issue}
+        issue={issue}
         items={items}
         names={names}
         onMore={() => setDrawn((count) => count + WAITING_STEP)}
@@ -188,7 +215,7 @@ function Harness({ store }: { store: Store }): ReactNode {
   );
 }
 
-function draw(store: Store) {
+function draw(store: Store, reads: Reads = "whole") {
   serve(store);
   const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
   spies.push(reload);
@@ -200,7 +227,9 @@ function draw(store: Store) {
     <MemoryRouter>
       <AppProviders client={client}>
         <NoTooltips>
-          <Harness store={store} />
+          <MarginSlotProvider drawer={reads === "brief" ? NEW_PAGE_DRAWER : undefined}>
+            <Harness reads={reads} store={store} />
+          </MarginSlotProvider>
         </NoTooltips>
       </AppProviders>
     </MemoryRouter>
@@ -628,7 +657,9 @@ function written(like: DecisionEntry, change: Written): DecisionEntry {
 // its nodes. A decision whose words changed draws its new words, one the answer no longer holds
 // leaves, and one it holds for the first time is drawn. Each answer is a copy of its own, as a
 // server's is.
-test("a decision the next decisions read answers unchanged at another place keeps its card's, heading's and body's nodes, while another draws its new words, one leaves and one comes", async () => {
+// On the new page Dashboard reads the decisions as their outline beside the brief issue read
+// (`useWaitingItems`'s `brief`), and keeps the same nodes through the same answers.
+async function expectUnchangedDecisionKeepsItsNodes(reads: Reads): Promise<void> {
   const store = fixtures();
   store.asks = [];
   store.changes = [];
@@ -660,7 +691,7 @@ test("a decision the next decisions read answers unchanged at another place keep
   const oldWords = "Chosen so the first screen holds the newest five.";
   const newWords = "Chosen so the first screen holds the five newest items.";
   const unchangedWords = "Chosen so the count and the list agree.";
-  const { client, view } = draw(store);
+  const { client, view } = draw(store, reads);
   try {
     await expectCount(3);
     expect(drawnIds()).toEqual([testId(gone), testId(countWaits), testId(drawFive)]);
@@ -700,6 +731,13 @@ test("a decision the next decisions read answers unchanged at another place keep
     const editedCard = screen.getByTestId(testId(edited));
     expect(await within(editedCard).findByText(newWords, { exact: false })).toBeDefined();
     expect(within(editedCard).queryByText(oldWords, { exact: false })).toBeNull();
+    const addedCard = screen.getByTestId(testId(added));
+    expect(
+      await within(addedCard).findByText(
+        "Chosen so a stale approval and the request that covers it are one item."
+      )
+    ).toBeDefined();
+    expect(screen.queryByTestId(testId(gone))).toBeNull();
     expect(
       screen.getByTestId(testId(countWaits)),
       "the new answer replaced the card of a decision it answered unchanged"
@@ -717,4 +755,12 @@ test("a decision the next decisions read answers unchanged at another place keep
   } finally {
     view.unmount();
   }
+}
+
+test("a decision the next decisions read answers unchanged at another place keeps its card's, heading's and body's nodes, while another draws its new words, one leaves and one comes", async () => {
+  await expectUnchangedDecisionKeepsItsNodes("whole");
+});
+
+test("on the new page, a decision the next decisions outline answers unchanged at another place keeps its card's, heading's and body's nodes, while another draws its new words, one leaves and one comes", async () => {
+  await expectUnchangedDecisionKeepsItsNodes("brief");
 });

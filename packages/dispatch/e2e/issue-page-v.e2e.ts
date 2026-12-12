@@ -29,6 +29,7 @@ import {
   recordDeploy,
   retractCheckResult,
 } from "./api";
+import { treeNamesPath } from "./first-load-fixture";
 import { tabWalk } from "./focus";
 import { nextFrames } from "./frames";
 import { seedWholeIssue, type WholeIssueSeed } from "./issue-layout-seed";
@@ -93,7 +94,7 @@ import { expectLoadSettled, watchApiRequests } from "./traffic";
  */
 
 /** The issue's results read, which row 1 rewrites to draw the seventh state. */
-const RESULTS_ROUTE = "**/api/v1/issues/*/results";
+const RESULTS_ROUTE = "**/api/v1/issues/*/results?results=drawn";
 
 /** Records a pass of the whole issue's check 1 at the head commit, as the recorder's session,
  *  with what it observed and, where a row gives them, its screenshots. */
@@ -392,10 +393,11 @@ test("the Verification filter is readable @phone", async ({ browser }) => {
         "aria-expanded",
         "true"
       );
-      expect(
-        (await drawnChecksNow()).find((check) => check.id === twice)?.results,
-        `the line does not open the earlier result in place at ${width} px`
-      ).toBe(2);
+      await expect
+        .poll(async () => (await drawnChecksNow()).find((check) => check.id === twice)?.results, {
+          message: `the line does not open the earlier result in place at ${width} px`,
+        })
+        .toBe(2);
       await folded.click();
       await page.mouse.move(0, 0);
       await expect
@@ -796,8 +798,9 @@ test("the Verification view draws a check's links, its agent's role and a child'
 });
 
 // Row 4. From the issue's own address `t k` turns the view on with the focus on the issue's row
-// and the view's top on screen, and asks the server for nothing the first load did not; Tab
-// alone then reaches the chips, a check's words, the copy control its facts draw and its line of
+// and the view's top on screen, reading only Verification's drawn results, counts-sized asks
+// and drawn names beyond the first load. Tab alone then reaches the
+// chips, a check's words, the copy control its facts draw and its line of
 // earlier results, in reading order, and Enter works each one; the tree answers the outline's
 // keys, and a press on a result's cell or on a statement's words opens a check's facts; axe finds
 // no break of the tree's structure; `t k` from a row turns the view off; and the view's own
@@ -823,9 +826,11 @@ test("the Verification view is worked by the keyboard alone", async ({ browser }
       (results.checks ?? []).find((one) => one.block_id === seeded.checks.passed)?.run ?? "";
     expect(command, "check 1 holds no command").not.toBe("");
 
-    // From the issue's own address, with the focus on the page, `t k` turns the view on, leaves
-    // the focus on the issue's row inside it with the view's top on screen under the header's
-    // band, and asks the server for nothing the first load did not.
+    // From Conversation, `t k` turns the view on and leaves the focus on the issue's row
+    // inside it with the view's top on screen under the header's band. The new reads are the
+    // view's own: the drawn results, counts-sized asks and coverage without words, the names of
+    // the issue and its statements, and then the document a statement cites, which wordless
+    // coverage finds only once the statements' names answer.
     const traffic = watchApiRequests(page);
     await gotoIssue(page, presetPath(seeded.key, "conversation"));
     await expectLoadSettled(traffic);
@@ -864,9 +869,20 @@ test("the Verification view is worked by the keyboard alone", async ({ browser }
     expect(
       traffic.requests
         .filter((request) => !loaded.has(request.path))
-        .map((request) => `${request.method} ${request.path}`),
-      "t k sent a request under /api/ to a path the first load did not"
-    ).toEqual([]);
+        .map((request) => `${request.method} ${request.path}`)
+        .sort(),
+      "t k sent other new reads than Verification's drawn results, counts-sized asks and coverage, and its names"
+    ).toEqual(
+      [
+        `GET /api/v1/issues/${seeded.key}/results?results=drawn`,
+        `GET /api/v1/issues/${seeded.key}/asks?state=all&words=none`,
+        `GET /api/v1/issues/${seeded.key}/coverage?words=none`,
+        // LatestResult's Author uses useAgentText's cached titles; it mounts no AgentName read.
+        // A check row that holds its own words asks no name of itself (`omitOwnChecks`). The one
+        // names read, under cited=include, names the document the requirements' words cite too.
+        `GET ${treeNamesPath([`dispatch://${seeded.key}`, ...statements.map((statement) => statement.ref)])}`,
+      ].sort()
+    );
 
     // Tab alone, at most 40 presses, reaches each control in reading order, and Enter works it.
     const walk = tabWalk(page, 40);

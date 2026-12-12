@@ -1,10 +1,10 @@
 import { itemFromSearch } from "@legion/contracts/dispatch-href";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { NavigationType, useLocation, useNavigationType } from "react-router-dom";
 
 import { artifactAtAddress, primarySpec } from "../../api/issue-cache";
-import { issueQuery, whoAmIQuery } from "../../api/queries";
+import { issueBriefQuery, issueQuery, whoAmIQuery } from "../../api/queries";
 import type { Ask } from "../../api/types";
 import { useSending } from "../../hooks/useSending";
 import { composerNameOf } from "../conversation/composer-names";
@@ -18,6 +18,7 @@ import { writePin } from "../issue/pin-write";
 import { eventItemId } from "../issue/pins";
 import { useIssuePageChoice } from "../issue-page/choice";
 import { useMarginDrawer } from "../issue-page/margin-slot";
+import type { PageIssue } from "../issue-page/slot-props";
 import { parseIssuePath, parseProjectPath, unknownToShell } from "../refs/page-routes";
 import { COMPACT_VIEWPORT_QUERY, PHONE_VIEWPORT_QUERY } from "../shell/useDialog";
 import type { MarginComposer } from "./CommentsTab";
@@ -200,7 +201,20 @@ export function useMarginSheet(
     setSheetThreadKey(undefined);
   }, [sheetReplySendingNow]);
   const marginRef = useRef<HTMLElement>(null);
-  const issue = useQuery({ ...issueQuery(issueKey), enabled: issueKey !== undefined });
+  // The issue as the page the margin is drawn on reads it, so the margin shares that read and
+  // adds none: the new issue page, where the margin is Details, holds the brief read
+  // (`issueBriefQuery`), which carries all the margin takes of the
+  // issue - each artifact's id, slug, name, kind and primary mark, and `closed_at` - and every
+  // other page the whole one.
+  const wholeIssue = useQuery({
+    ...issueQuery(issueKey),
+    enabled: issueKey !== undefined && drawer === undefined,
+  });
+  const briefIssue = useQuery({
+    ...issueBriefQuery(issueKey ?? ""),
+    enabled: issueKey !== undefined && drawer !== undefined,
+  });
+  const issue: UseQueryResult<PageIssue> = drawer === undefined ? wholeIssue : briefIssue;
   const viewer = useQuery(whoAmIQuery());
   const visibleArtifact =
     documentRoute === undefined
@@ -260,6 +274,26 @@ export function useMarginSheet(
     placementsReported &&
     visibleArtifact !== undefined &&
     documentBridge?.artifactId === visibleArtifact.id;
+  // Details draws the margin's cards only while it is open, so on the new issue page the margin
+  // sends its reads of the issue's whole comments and whole asks only where something draws them
+  // or is about to: Details open; an address that names an item
+  // beside its document, whose landing opens Details on its card (`landedCard`); a mark the
+  // reader pressed in a document, whose card Details opens on (`focusRequest`); and what the
+  // margin holds of the reader's own for the document - a compose open there, a send of it out,
+  // refused or set aside, a reply that holds a send - which the arrival below shows, opening
+  // Details. Otherwise it observes both unsent and draws what a view that reads them under the
+  // same keys holds. An address that names a node of the outline opens nothing and reads neither.
+  // Every other page has no drawer, and reads both.
+  const readsWhole =
+    drawer === undefined ||
+    drawer.open ||
+    drawerItem?.besideDocument === true ||
+    focusRequest !== undefined ||
+    pendingCompose !== undefined ||
+    keptAside !== undefined ||
+    heldReplyKeys.size > 0 ||
+    (visibleArtifactId !== undefined &&
+      store.get(marginComposeSendKey(visibleArtifactId)) !== undefined);
   // The three fields of the issue read that `decisionDocumentId` finds a decision's document by,
   // memoized on those fields alone: the read takes a new identity at every issue event, and the
   // margin would build its decision cards again at each.
@@ -301,6 +335,7 @@ export function useMarginSheet(
     held: heldReplyKeys,
     // kept for one release: compat-objects
     issue: decisionDocuments,
+    readsWhole,
   });
   const onEdit = useCallback<SaveCommentEdit>(
     async (id, save) => {

@@ -10,6 +10,8 @@ import {
   clockFileOnCommandLine,
   clockProjectNames,
   clockSpecPattern,
+  firstLoadTimingSpecNames,
+  firstLoadTimingSpecPattern,
   multiprocessSpecs,
   projectsOnCommandLine,
   stubProjectNames,
@@ -79,10 +81,17 @@ const stub = stubSelection({
   projects: stubProjectNames,
 });
 
-// Fails at load when a wall-clock spec is filtered with no project, printing the `--workers=1`
-// command because `-alone` projects are non-default (e2e/README.md, "The Playwright configuration").
+// Fails at load when a timing file is filtered without its project, printing the one-worker
+// command for these non-default projects (e2e/README.md, "The Playwright configuration").
 const clockFile = clockFileOnCommandLine(process.argv);
 if (clockFile !== undefined) {
+  if (firstLoadTimingSpecNames.some((name) => clockFile.includes(name))) {
+    throw new Error(
+      "bun run e2e -- --project=chromium-first-load-timing e2e/issue-page-first-load.e2e.ts --workers=1\n" +
+        "\nFirst-load act timings run only in chromium-first-load-timing, a non-default project " +
+        "outside CI and bun run e2e:clock. Select it explicitly with --project=<name>."
+    );
+  }
   throw new Error(
     `bun run e2e -- --project=chromium-alone ${clockFile} --workers=1\n` +
       `\nThat is how ${clockFile} is run, and this command named no project. The wall-clock ` +
@@ -160,6 +169,7 @@ const parallelProjects = [
       multiprocessSpecs,
       clockSpecPattern,
       busSpecPattern,
+      firstLoadTimingSpecPattern,
       visualSpecs,
       picturesSpecs,
       stubSpecs,
@@ -175,6 +185,7 @@ const parallelProjects = [
       clockSpecPattern,
       busSpecPattern,
       visualSpecs,
+      firstLoadTimingSpecPattern,
       picturesSpecs,
       stubSpecs,
     ],
@@ -192,6 +203,7 @@ const parallelProjects = [
       busSpecPattern,
       visualSpecs,
       picturesSpecs,
+      firstLoadTimingSpecPattern,
       stubSpecs,
     ],
     grep: webkitTagged,
@@ -235,6 +247,7 @@ const parallelProjects = [
       plainHttpSpecs,
       multiprocessSpecs,
       clockSpecPattern,
+      firstLoadTimingSpecPattern,
       busSpecPattern,
       visualSpecs,
       picturesSpecs,
@@ -299,6 +312,20 @@ const aloneProjects = [
     default: false,
     testMatch: /heavy-bodies\.e2e\.ts/,
     use: { ...devices["Desktop Safari"] },
+    workers: 1,
+    retries: 0,
+  },
+] satisfies Project[];
+
+/** On-demand first-load measurements stay outside CI and the existing clock lane. */
+const firstLoadTimingProjects = [
+  {
+    name: "chromium-first-load-timing",
+    default: false,
+    testMatch: firstLoadTimingSpecPattern,
+    // No trace: its snapshotter serializes the DOM on the page's main thread around each action
+    // and expect, inside the window these rows time (e2e/README.md, "Projects").
+    use: { ...devices["Desktop Chrome"], trace: "off" },
     workers: 1,
     retries: 0,
   },
@@ -498,6 +525,7 @@ export default defineConfig({
       : [
           ...parallelProjects,
           ...aloneProjects,
+          ...firstLoadTimingProjects,
           ...busProjects,
           // Declares both visual projects on every run so `row-configurations.test.ts` checks
           // them for duplicate keys (e2e/README.md, "The Playwright configuration").

@@ -1,5 +1,11 @@
 import type { BlockMark } from "@legion/proof-editor";
-import { replaceEqualDeep, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  type QueryClient,
+  type QueryKey,
+  replaceEqualDeep,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 
 import { api, documentReadRequest } from "../../api/client";
@@ -8,11 +14,19 @@ import type {
   Artifact,
   ArtifactBlock,
   DecisionEntry,
+  DecisionKeep,
   GraphReferences,
   IssueDecisions,
 } from "../../api/types";
 import { changedSinceReadMark, staleBlockMark } from "../../theme/classes";
-import { isDecisionEntry, withEntries } from "../issue/decision-entries";
+import { keptDecisions } from "../decision-card/change-anchor";
+import {
+  type DecisionEntries,
+  isDecisionEntry,
+  outlineEntries,
+  withEntries,
+} from "../issue/decision-entries";
+import { useNewIssuePageFreshness } from "../refs/reference-target";
 import { useSendMarkOnce } from "../writes/useSendMarkOnce";
 
 /** What a stale block says when the reader rests on it. */
@@ -35,17 +49,18 @@ export interface ChangedSinceRead {
 }
 
 /**
- * The structural sharing of the decisions read, by each entry's address (`ref`) rather than by
- * its place. An answer can hold an entry at another place than the answer before it did, as when
- * an edit of one decision moves that decision after the others, and TanStack's own sharing, which
- * matches the old answer to the new one place by place, would then hand each entry that moved a
- * new object: a card drawn from it makes the readings of its heading and its text again and
- * paints them again, which replaces the nodes a reader has scrolled, selected or focused in.
- * Here each entry whose new value is deep-equal to the one the read held under its address keeps
- * that object, and one that changed keeps the parts the two hold alike (`replaceEqualDeep`). The
- * new answer alone says which entries there are and in what order, so an entry it no longer holds
- * is gone. Every other member of the read is shared as TanStack shares it, and so is an answer
- * where either side holds no list of entries.
+ * The structural sharing of the decisions read, the whole read's and the new issue page's
+ * outline's, by each entry's address (`ref`) rather than by its place. An answer can hold an entry
+ * at another place than the answer before it did, as when an edit of one decision moves that
+ * decision after the others, and TanStack's own sharing, which matches the old answer to the new
+ * one place by place, would then hand each entry that moved a new object: a card drawn from it
+ * makes the readings of its heading and its text again and paints them again, which replaces the
+ * nodes a reader has scrolled, selected or focused in. Here each entry whose new value is
+ * deep-equal to the one the read held under its address keeps that object, and one that changed
+ * keeps the parts the two hold alike (`replaceEqualDeep`). The new answer alone says which entries
+ * there are and in what order, so an entry it no longer holds is gone. Every other member of the
+ * read is shared as TanStack shares it, and so is an answer where either side holds no list of
+ * entries.
  */
 function shareEntriesByRef(previous: unknown, next: unknown): unknown {
   const before = previous as IssueDecisions | undefined;
@@ -69,9 +84,9 @@ function shareEntriesByRef(previous: unknown, next: unknown): unknown {
     : { ...rest, entries };
 }
 
-/** The decisions view, which the margin's decision cards, the issue page and the Decisions tab read
- *  under the same key: the read with its `entries`, whichever release's server answered it
- *  (`withEntries`), each entry shared with the answer before by its address
+/** The decisions view, which today's page - its Decisions tab, the margin's decision cards and the
+ *  spec's marks - reads under one key: the read with its `entries`, whichever release's server
+ *  answered it (`withEntries`), each entry shared with the answer before by its address
  *  (`shareEntriesByRef`). */
 export const issueDecisionsQuery = (issueKey: string, enabled: boolean) => ({
   enabled,
@@ -82,12 +97,72 @@ export const issueDecisionsQuery = (issueKey: string, enabled: boolean) => ({
   structuralSharing: shareEntriesByRef,
 });
 
+/** The decisions view as the new issue page reads it, under a key of its own beside the whole
+ *  read's, so no partial answer stands under that one: its entries alone, each ask's entry that
+ *  no view draws by its own words without them (`decisions?outline=true`). Every reader on that
+ *  page reads it - the tree, the views, Keep and Change, the count of what waits, and the margin's
+ *  cards and the spec's marks once a document's editor is drawn - so the page reads the decisions
+ *  once. A server that does not know the option answers its whole read, whose entries it keeps
+ *  (`outlineEntries`). Each entry is shared with the answer before by its address, as the whole
+ *  read's are (`shareEntriesByRef`). */
+export const issueDecisionsOutlineQuery = (issueKey: string, enabled: boolean) => ({
+  enabled,
+  queryFn: async (): Promise<DecisionEntries> =>
+    outlineEntries(await api.getIssueDecisionsOutline(issueKey), issueKey),
+  queryKey: ["decisions", issueKey, { outline: true }] as const,
+  structuralSharing: shareEntriesByRef,
+});
+
+/** The decisions view a reader shared by both pages reads: the outline on the new issue page
+ *  (`issueDecisionsOutlineQuery`), and the whole read on every other page (`issueDecisionsQuery`),
+ *  each answering the entries it reads. */
+export function pageDecisionsQuery(
+  issueKey: string,
+  enabled: boolean,
+  newPage: boolean
+): {
+  readonly enabled: boolean;
+  readonly queryFn: () => Promise<DecisionEntries>;
+  readonly queryKey: QueryKey;
+} {
+  return newPage
+    ? issueDecisionsOutlineQuery(issueKey, enabled)
+    : issueDecisionsQuery(issueKey, enabled);
+}
+
+/** The keys the decisions view stands under: the whole read's and the new issue page's outline's.
+ *  A Keep lands in each one the cache holds, and creates none (`keptDecisions`). */
+export function decisionsViewKeys(issueKey: string): readonly QueryKey[] {
+  return [
+    issueDecisionsQuery(issueKey, true).queryKey,
+    issueDecisionsOutlineQuery(issueKey, true).queryKey,
+  ];
+}
+
+/** Apply a Keep to each held shape of the decisions read, replacing any older in-flight answer. */
+export function landKeep(
+  queryClient: QueryClient,
+  issueKey: string,
+  kept: DecisionKeep | null,
+  decision: Pick<DecisionEntry, "ref" | "text_sha256">
+): void {
+  for (const queryKey of decisionsViewKeys(issueKey)) {
+    if (kept === null) {
+      void queryClient.invalidateQueries({ exact: true, queryKey });
+      continue;
+    }
+    replaceQueryData<DecisionEntries>(queryClient, queryKey, (view) =>
+      keptDecisions(view, kept, decision)
+    );
+  }
+}
+
 /** Every spec block a stale link of any decision names, each once, in the order the read names
  *  them: the `shaped` links of the Decisions read's decisions (isDecisionEntry). A link is stale
  *  when its decision changed after it first linked the block and the block has not changed since
  *  (`DecisionLink.stale`). With `refKey`, only the blocks of that document, whose node ids open
- *  `<refKey>#`. */
-export function staleSpecBlocks(decisions: IssueDecisions | undefined, refKey?: string): string[] {
+ *  `<refKey>#`. Either shape of the read holds every link whole. */
+export function staleSpecBlocks(decisions: DecisionEntries | undefined, refKey?: string): string[] {
   const stale: string[] = [];
   for (const entry of decisions?.entries ?? []) {
     if (!isDecisionEntry(entry)) continue;
@@ -165,7 +240,8 @@ const NO_MARKS: readonly BlockMark[] = [];
  * version of the spec, marks each block a stale link names, and - when the person has read a
  * version - each block that changed since it, with the line naming their sections. Then it records
  * `shownVersion` as read. The read version is the one the visit opened on, so the marks stay for
- * the visit after the record moves it.
+ * the visit after the record moves it. On the new issue page the decisions are the outline the
+ * page already holds (`pageDecisionsQuery`), which holds every link.
  */
 export function useSpecMarks({
   artifact,
@@ -181,7 +257,11 @@ export function useSpecMarks({
   shownVersion: number | undefined;
 }): { changed: ChangedSinceRead | undefined; marks: readonly BlockMark[] } {
   const queryClient = useQueryClient();
-  const decisions = useQuery(issueDecisionsQuery(issueKey, enabled));
+  const freshness = useNewIssuePageFreshness();
+  const decisions = useQuery({
+    ...pageDecisionsQuery(issueKey, enabled, freshness !== undefined),
+    ...freshness,
+  });
   const readKey = ["document-read", artifact.id] as const;
   const read = useQuery({
     enabled,

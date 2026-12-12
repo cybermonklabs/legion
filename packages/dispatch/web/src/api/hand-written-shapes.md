@@ -9,9 +9,9 @@ producers before typechecks. `bun run gen:api` in packages/contracts refreshes i
 `tsc` run or an editor. `@legion/contracts` re-exports it with `export type *`, so bundles and
 Bun execution do not load the module.
 
-So a request or response shape written by hand here is a finding. This file is the list of what
-is left and why each one is not a shape of that kind, so a reader checks the grep's answer rather
-than deriving it again:
+A request or response shape written by hand here is a finding.
+This file lists the remaining hand-written shapes and why they are not request or response
+declarations, so a reader checks the search's answer rather than deriving it again:
 
 ```
 cd packages/dispatch && grep -rnE '^\s*(export )?(interface|type) [A-Za-z]' web/src/api e2e
@@ -37,7 +37,32 @@ generated.
 - **`client.ts`'s projections of generated types** — `CreateArtifactReviewInput` is
   `Body<"/api/v1/artifacts/{id}/reviews", "post">`, `ErrorCandidate` is the union of the
   candidate shapes a refusal carries, and `ReferenceSourceKind` is read off that route's own
-  query schema. Each is derived from the document rather than declared beside it.
+  query schema. `issue-cache.ts`'s `DocumentOf<A>` selects the document members of either
+  generated issue read's artifact union. Each is derived from generated types rather than
+  declared beside them.
+- **`client.ts`'s projections of the first-load reads** —
+  `IssueResultsOptions` is `Pick<Query<"/api/v1/issues/{key}/results", "get">, …>`, the route's
+  own `results`, `check_words` and `check`, and `ReferenceTargetsOptions` is
+  `GET /api/v1/reference-targets`' own `cited` read the same way, made required, since a names
+  read without it takes no options.
+  `NarrowedResults<O>` is the generated
+  `NarrowedCheckResults` with each check's `results` and `words_omitted` said per option, through
+  `OptionOf`, `ResultsUnder` and `WordsUnder`: the document leaves both optional, since the option
+  sent is what decides them, and these say which the option gives (`StandingResult`s under
+  `standing`, none under `none`, the generated `CheckResult`s with no option), as `narrowCheck` in
+  `api/results.go` writes them. `AskThreadHeadsPageWithThreads` is the generated
+  `AskThreadHeadsPage` with each row's `thread` present, as `thread=1` answers it, the refinement
+  `AskThreadPageWithThreads` is of `AskThreadPage`. None declares a field the generated types do
+  not; each narrows a generated one.
+  Standing-only results keep `not_counted`, so the same state rules exclude a result that counts
+  for nothing. `results=drawn` keeps the newest result that is neither retracted nor uncounted
+  whole, or the newest result when none stands.
+  A `StandingResult` holds what those rules read (`statement-rules.ts`'s `StandingFields`), its
+  `id` and `standing_only` alone: no field names the check, the wording, the issue or the event
+  it was recorded under.
+  A check whose words an option sends carries `text` only where it carries no `text_tree`, so a
+  read under `Dispatch-Trees: 1` sends the tree alone, and the page reads the check's text back
+  from it as the server writes it (`features/refs/tree-fragment.ts`'s `blockWordsOf`).
 - **`types.ts`'s `IssueCollaboratorLegionAgent`** — the generated `IssueCollaboratorAgent` with
   its `legion` entry narrowed to non-null. The two readers that keep the registry's sessions
   apart from the rest - the Collaborators tab's Legion sections and the composer's "Not running"

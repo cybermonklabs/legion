@@ -1,13 +1,12 @@
-import type {
-  Actor,
-  CheckBlock,
-  DecisionEntry,
-  DisplayTree,
-  IssueDecisions,
-} from "../../../api/types";
+import type { Actor, DecisionEntry, DisplayTree } from "../../../api/types";
 import { decisionContent } from "../../decision-card/change-anchor";
 import { storedReading } from "../../decision-card/stored-reading";
-import { isDecisionEntry, personDecisionAsk } from "../../issue/decision-entries";
+import {
+  type DecisionEntries,
+  isDecisionEntry,
+  personDecisionAsk,
+  wordsHeld,
+} from "../../issue/decision-entries";
 import type { TextSource } from "../../refs/text-references";
 import { askIdOf } from "../decisions-filter/decisions-parts";
 import { drawnLine, firstLineOf, firstSentenceLength } from "../first-line";
@@ -16,7 +15,7 @@ import { chipWords } from "../node-row-chip";
 import { type LineNames, referenceStandIns } from "../one-line";
 import { isReader, type NodeState, type NodeType, type StatementState } from "../page-words";
 import { nodesInOrder } from "../tree-keys";
-import { statementStandings } from "../verification-filter/statement-state";
+import { type ReadCheck, statementStandings } from "../verification-filter/statement-state";
 
 /**
  * What decided each statement of the Spec filter, and the mark each statement carries (R5, R17,
@@ -234,8 +233,8 @@ export function specDecidedBy({
    *  drawn as nothing, rather than as an agent's record of it, which is how a person's decision
    *  whose question the tree does not hold is drawn. */
   readonly asksHeld: boolean;
-  readonly checks: readonly CheckBlock[];
-  readonly decisions: IssueDecisions | undefined;
+  readonly checks: readonly ReadCheck[];
+  readonly decisions: DecisionEntries | undefined;
   readonly lineNames: LineNames;
   readonly nodeIdOf: (reference: string) => string | undefined;
   /** Who is reading, so a decision of theirs reads as their own words (R34). */
@@ -376,7 +375,7 @@ function shapedBy({
   answered: ReadonlySet<string>;
   asks: ReadonlyMap<string, TreeNode>;
   asksHeld: boolean;
-  decisions: IssueDecisions | undefined;
+  decisions: DecisionEntries | undefined;
   lineNames: LineNames;
   nodeIdOf: (reference: string) => string | undefined;
   nodes: ReadonlyMap<string, TreeNode>;
@@ -389,6 +388,10 @@ function shapedBy({
     if (decision.replaced) continue;
     const links = decision.shaped ?? [];
     if (links.length === 0) continue;
+    // An entry that shaped a statement holds its words in either shape of the read: the outline
+    // keeps it whole, since this column draws it by them where the tree holds no answer of its
+    // ask (`decisionOf`).
+    if (!wordsHeld(decision)) continue;
     const made: Tie =
       decision.kind === "person" && !asksHeld
         ? { key: decision.ref }

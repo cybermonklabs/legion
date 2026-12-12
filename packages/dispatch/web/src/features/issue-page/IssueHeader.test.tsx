@@ -68,6 +68,7 @@ import { CONTROL_LABELS } from "./page-words";
 import { PULL_REQUEST_STATE_WORDS } from "./page-words-n";
 import { HeaderSlot } from "./slots/header";
 import { titleWrittenElsewhere } from "./title-elsewhere-fixture";
+import { briefIssue } from "./view-reads-fixtures";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -187,25 +188,26 @@ function approvalAsk(): NonNullable<IssueDetails["open_asks"]>[number] {
  *  stubbed. */
 let stubbedIssue: IssueDetails = issue;
 
-/** Answers the header's issue, user state and comments (which the count reads a Change from). */
+/** Answers the header's issue, whole and brief, user state and comments
+ *  (which the count reads a Change from). */
 function stubHeader(
   nextIssue: IssueDetails,
   state: UserIssueState = { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 }
 ): () => void {
   const originalGetIssue = api.getIssue;
+  const originalGetIssueBrief = api.getIssueBrief;
   const originalGetMyState = api.getMyState;
   const originalListComments = api.listComments;
-  const originalListProjects = api.listProjects;
   stubbedIssue = nextIssue;
   api.getIssue = async () => nextIssue;
+  api.getIssueBrief = async () => briefIssue(nextIssue);
   api.getMyState = async () => ({ "CORE-1": state });
   api.listComments = async () => [];
-  api.listProjects = async () => [];
   return () => {
     api.getIssue = originalGetIssue;
+    api.getIssueBrief = originalGetIssueBrief;
     api.getMyState = originalGetMyState;
     api.listComments = originalListComments;
-    api.listProjects = originalListProjects;
     stubbedIssue = issue;
   };
 }
@@ -366,13 +368,15 @@ test("the header mounted again past 30 s sends none of its count's reads, nor th
   // The count's reads are Dashboard's (`useWaitingItems`, dispatch://INFRA-5702/spec#b-r-header-count):
   // the login and the decisions answered here, and the coverage, the comments of the document the
   // decision stands in (the spec), the open asks and the reader's unread threads by what the file
-  // and the suite already answer them with. No blocks are read.
+  // and the suite already answer them with. No blocks are read. The bare address opens Dashboard,
+  // which reads the coverage without the requirements' words, and so
+  // does the count.
   const reads = [
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
-    spyOn(api, "getIssueDecisions").mockResolvedValue(
+    spyOn(api, "getIssueDecisionsOutline").mockResolvedValue(
       decisionsRead([decision("d1")], issue.artifacts[0])
     ),
-    spyOn(api, "getIssueCoverage"),
+    spyOn(api, "getIssueCoverageWithoutWords"),
     spyOn(api, "listComments"),
     spyOn(api, "listIssueAsks"),
     spyOn(api, "listMyReplies"),
@@ -4521,5 +4525,42 @@ test("the labels' box and count are hidden from the commit that lays them out fo
     Reflect.deleteProperty(document, "fonts");
     layout.restore();
     sizes.restore();
+  }
+});
+
+// The new page holds the issue's brief read and hands it to every slot,
+// and the header's count of what waits reads that read: drawn from the brief read alone, the
+// header sends no whole issue read.
+test("the header's count reads the page's brief issue read and sends no whole one", async () => {
+  const waitingIssue = {
+    ...issue,
+    open_asks: [{ ...openIssueAsk, last_reply: null, waiting_on: "human" as const }],
+  };
+  const restore = stubHeader(waitingIssue);
+  const getIssue = spyOn(api, "getIssue");
+  const getIssueBrief = spyOn(api, "getIssueBrief");
+  const queryClient = headerClient();
+  queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
+  const route = parseIssuePath("/issues/CORE-1", "");
+  if (route === undefined) throw new Error("/issues/CORE-1 is no issue's address");
+  const view = render(
+    <MemoryRouter initialEntries={["/issues/CORE-1"]}>
+      <QueryClientProvider client={queryClient}>
+        <KeymapProvider>
+          <IssueScope />
+          <HeaderSlot issue={briefIssue(waitingIssue)} route={route} />
+        </KeymapProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    expect((await screen.findByTestId("issue-whose-turn")).textContent).toBe("Waiting on you (1)");
+    expect(getIssueBrief).toHaveBeenCalledWith("CORE-1");
+    expect(getIssue, "the header read the whole issue").not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    getIssue.mockRestore();
+    getIssueBrief.mockRestore();
+    restore();
   }
 });

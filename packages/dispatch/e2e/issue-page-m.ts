@@ -169,13 +169,15 @@ export function isOlderPageRead(url: URL, key: string): boolean {
 }
 
 /** Whether `url` is the read mark's read of issue `key`'s log (`IssueReadMark.tsx`, part L, on
- *  `main`): the issue's newest event, `limit=1&order=desc` and nothing else, which the new page
- *  sends to mark the issue read once the reader reaches the outline's end. It is no read of
+ *  main): the issue's newest event, `limit=1&order=desc`, optionally with `fields=marks`, which
+ *  the new page sends to mark the issue read once the reader reaches the outline's end. It is no read of
  *  Details, so a row that counts Details' reads leaves it out. */
 export function isReadMarkRead(url: URL, key: string): boolean {
+  const fields = [...url.searchParams.keys()].sort().join(",");
   return (
     url.pathname === `/api/v1/issues/${key}/events` &&
-    [...url.searchParams.keys()].sort().join(",") === "limit,order" &&
+    (fields === "limit,order" ||
+      (fields === "fields,limit,order" && url.searchParams.get("fields") === "marks")) &&
     url.searchParams.get("limit") === "1" &&
     url.searchParams.get("order") === "desc"
   );

@@ -11,6 +11,7 @@ import {
   useQuery,
 } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
+import { http } from "msw";
 import { createElement, type ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import * as ts from "typescript";
@@ -25,6 +26,7 @@ import {
 } from "../__tests__/correction-feed";
 import { graphNode } from "../__tests__/graph-fixture";
 import { messageCorrectionFields } from "../__tests__/message-fixture";
+import { answerRequests } from "../__tests__/network";
 import { sentRequest } from "../__tests__/stop-late-write";
 import { stripComments } from "../__tests__/strip-comments";
 import { heldSends } from "../features/conversation/held-sends";
@@ -37,12 +39,15 @@ import {
   markCorrectedPost,
   NO_POST_FAMILIES,
   REFUSAL_FAMILIES,
+  readAfterOwnEdit,
 } from "./corrected-post";
 import { useEventFeed } from "./event-feed";
 import { referenceTargetsQuery, whoAmIQuery } from "./queries";
 import { DispatchQueryClient, hearLiveEvent } from "./query-client";
 import type {
   Artifact,
+  AskThread,
+  CommentRead,
   CommentWithTrees,
   DispatchEvent,
   GraphReferences,
@@ -1983,6 +1988,206 @@ test("the viewer's edit event that arrives once the read their save started has 
     page.close();
   }
 });
+
+/** A whole-thread consumer beside an unrelated active consumer, a matching inactive cache and an
+ *  active read of the issue's comments (`ISSUE_COMMENTS`), whose second answer carries the saved
+ *  words. Only the holder's first read answers at once; later reads stay out until `answer`, so a
+ *  correction's cancellation is visible both in its promise and in the requests sent. */
+async function wholeThreadPage(family: "comment" | "ask" | "ask-thread") {
+  const client = new DispatchQueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const key = [family, OTHER];
+  const inactiveKey = [family, "inactive"];
+  const unrelatedKey = [family, "unrelated"];
+  const sibling = "sibling-reply";
+  const post = commentOf(POST, { ask_id: OTHER });
+  const other = commentOf(sibling, { ask_id: OTHER });
+  const replies = [post, other];
+  const answerOf = (id: string, replies: CommentWithTrees[]) =>
+    family === "comment"
+      ? { comment: commentOf(id), replies }
+      : { ...askThread(), ask: { id }, replies };
+  const saved = answerOf(OTHER, [{ ...post, body: NEW_WORDS }, other]);
+  const held = Promise.withResolvers<typeof saved>();
+  const sent = { holder: 0, inactive: 0, list: 0, unrelated: 0 };
+  answerRequests(
+    http.get("/api/v1/issues/:key/comments", ({ params }) => {
+      if (params.key !== "CORE-1") return new Response(null, { status: 404 });
+      sent.list += 1;
+      return Response.json(sent.list === 1 ? [post] : [{ ...post, body: NEW_WORDS }]);
+    }),
+    http.get(`/api/v1/${family === "comment" ? "comments" : "asks"}/:id`, async ({ params }) => {
+      switch (params.id) {
+        case OTHER:
+          sent.holder += 1;
+          return Response.json(sent.holder === 1 ? answerOf(OTHER, replies) : await held.promise);
+        case "inactive":
+          sent.inactive += 1;
+          return Response.json(answerOf("inactive", replies));
+        case "unrelated":
+          sent.unrelated += 1;
+          // The same issue and ask_id do not make this a holder of POST.
+          return Response.json(answerOf("unrelated", [commentOf(sibling, { ask_id: OTHER })]));
+        default:
+          return new Response(null, { status: 404 });
+      }
+    })
+  );
+  const read = (id: string): Promise<CommentRead | AskThread> =>
+    family === "comment" ? api.getComment(id) : api.getAsk(id);
+  client.setQueryDefaults(inactiveKey, { queryFn: () => read("inactive") });
+  client.setQueryData(inactiveKey, answerOf("inactive", replies));
+  const hook = renderHook(
+    () => ({
+      holder: useQuery({ queryFn: () => read(OTHER), queryKey: key }),
+      list: useQuery({ queryFn: () => api.listComments("CORE-1"), queryKey: ISSUE_COMMENTS }),
+      unrelated: useQuery({ queryFn: () => read("unrelated"), queryKey: unrelatedKey }),
+    }),
+    {
+      wrapper: ({ children }: { children: ReactNode }) =>
+        createElement(QueryClientProvider, { client }, children),
+    }
+  );
+  const close = async () => {
+    await act(async () => {
+      held.resolve(saved);
+      hook.unmount();
+      client.clear();
+    });
+  };
+  try {
+    await waitFor(() => {
+      expect(hook.result.current.holder.data?.replies?.[0]?.body).toBe(OLD_WORDS);
+      expect(hook.result.current.list.data?.map(({ body }) => body)).toEqual([OLD_WORDS]);
+      expect(hook.result.current.unrelated.data?.replies?.[0]?.id).toBe(sibling);
+      expect(client.isFetching()).toBe(0);
+    });
+  } catch (error) {
+    await close();
+    throw error;
+  }
+  return {
+    answer: () => held.resolve(saved),
+    client,
+    close,
+    inactiveKey,
+    key,
+    listed: () => hook.result.current.list.data,
+    post: () => hook.result.current.holder.data?.replies?.find(({ id }) => id === POST),
+    sent,
+    sibling,
+    unrelated: () => hook.result.current.unrelated.data,
+    unrelatedKey,
+  };
+}
+
+for (const family of ["comment", "ask", "ask-thread"] as const) {
+  test(`${family}: with "whole-threads", a saved reply refreshes its active holder through its own edit event, only stales an inactive holder and leaves unrelated active reads alone`, async () => {
+    const page = await wholeThreadPage(family);
+    try {
+      const unrelated = page.unrelated();
+      const inactive = page.client.getQueryData<CommentRead | AskThread>(page.inactiveKey);
+      let refreshed: Promise<void> | undefined;
+      act(() => {
+        refreshed = readAfterOwnEdit(page.client, ISSUE_COMMENTS, POST, "whole-threads");
+      });
+      await waitFor(() => expect(page.sent.holder).toBe(2));
+      expect(page.client.getQueryState(page.inactiveKey)?.isInvalidated).toBe(true);
+      expect(page.client.getQueryData<CommentRead | AskThread>(page.inactiveKey)).toBe(inactive);
+      const query = page.client.getQueryCache().find({ exact: true, queryKey: page.key });
+      const pending = query?.promise;
+      expect(pending).toBeDefined();
+      act(() => markCorrectedPost(page.client, correction("comment", POST, true), "alice"));
+      expect(query?.promise).toBe(pending);
+      expect(query?.state.fetchStatus).toBe("fetching");
+      await waitFor(() => expect(page.post()?.edited_at).toBe(EDITED_AT));
+      await act(async () => {
+        page.answer();
+        await refreshed;
+      });
+      await waitFor(() =>
+        expect(page.post()).toMatchObject({ body: NEW_WORDS, edited_at: EDITED_AT })
+      );
+      await waitFor(() => expect(page.client.isFetching()).toBe(0));
+      expect(page.sent).toEqual({ holder: 2, inactive: 0, list: 2, unrelated: 1 });
+      expect(page.listed()?.map(({ body }) => body)).toEqual([NEW_WORDS]);
+      expect(page.client.getQueryData(page.inactiveKey)).toMatchObject({
+        replies: [{ body: OLD_WORDS, edited_at: EDITED_AT }, { id: page.sibling }],
+      });
+      expect(page.unrelated()).toBe(unrelated);
+      expect(page.client.getQueryState(page.unrelatedKey)?.isInvalidated).toBe(false);
+    } finally {
+      await page.close();
+    }
+  });
+
+  for (const whose of ["another person's edit", "another comment's edit", "the viewer's delete"]) {
+    test(`${family}: with "whole-threads", ${whose} still replaces an own-save whole-thread read`, async () => {
+      const page = await wholeThreadPage(family);
+      try {
+        act(() => {
+          void readAfterOwnEdit(page.client, ISSUE_COMMENTS, POST, "whole-threads");
+        });
+        await waitFor(() => expect(page.sent.holder).toBe(2));
+        const query = page.client.getQueryCache().find({ exact: true, queryKey: page.key });
+        const pending = query?.promise;
+        const event = correction(
+          "comment",
+          whose === "another comment's edit" ? page.sibling : POST,
+          whose !== "the viewer's delete"
+        );
+        act(() =>
+          markCorrectedPost(
+            page.client,
+            whose === "another person's edit"
+              ? { ...event, actor: { id: "bob", kind: "user" } }
+              : event,
+            "alice"
+          )
+        );
+        await waitFor(() => expect(page.sent.holder).toBe(3));
+        expect(query?.promise).not.toBe(pending);
+        expect(query?.state.fetchStatus).toBe("fetching");
+      } finally {
+        await page.close();
+      }
+    });
+  }
+
+  // The default every caller but the Threads edit box takes: the read under the key it names is
+  // its only read, so a whole thread holding the comment is neither read again nor marked stale,
+  // and keeps the words it drew, while the comments read the caller named lands the saved words.
+  test(`${family}: with no mode, an edit's read after its save refreshes its comment list alone and neither reads nor stales a whole thread holding the comment`, async () => {
+    const page = await wholeThreadPage(family);
+    try {
+      const holder = page.client.getQueryData<CommentRead | AskThread>(page.key);
+      const inactive = page.client.getQueryData<CommentRead | AskThread>(page.inactiveKey);
+      const unrelated = page.unrelated();
+      let refreshed: Promise<void> | undefined;
+      act(() => {
+        refreshed = readAfterOwnEdit(page.client, ISSUE_COMMENTS, POST);
+      });
+      await waitFor(() => expect(page.listed()?.map(({ body }) => body)).toEqual([NEW_WORDS]));
+      expect(page.sent).toEqual({ holder: 1, inactive: 0, list: 2, unrelated: 1 });
+      expect({
+        holder: page.client.getQueryState(page.key)?.isInvalidated,
+        inactive: page.client.getQueryState(page.inactiveKey)?.isInvalidated,
+        unrelated: page.client.getQueryState(page.unrelatedKey)?.isInvalidated,
+      }).toEqual({ holder: false, inactive: false, unrelated: false });
+      expect(page.client.getQueryData<CommentRead | AskThread>(page.key)).toBe(holder);
+      expect(page.client.getQueryData<CommentRead | AskThread>(page.inactiveKey)).toBe(inactive);
+      expect(page.unrelated()).toBe(unrelated);
+      expect(page.post()?.body).toBe(OLD_WORDS);
+      await act(async () => {
+        await refreshed;
+      });
+      await waitFor(() => expect(page.client.isFetching()).toBe(0));
+    } finally {
+      await page.close();
+    }
+  });
+}
 
 // A delete empties the anchor quote of the post's own cached events where it emptied the
 // comment's (`markedEvent`), as the server's read of the log does (`attachPostMarks`): an insert

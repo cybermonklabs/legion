@@ -4,6 +4,7 @@ import { useLocation } from "react-router-dom";
 
 import { api } from "../../api/client";
 import { readAfterOwnEdit } from "../../api/corrected-post";
+import { isDocument } from "../../api/issue-cache";
 import { inboxQuery, userStateQuery } from "../../api/queries";
 import type {
   Actor,
@@ -22,9 +23,9 @@ import type { ComposerOwner } from "../conversation/composer-model";
 import { rootOf } from "../conversation/conversation-model";
 import type { SaveCommentEdit } from "../conversation/send-request";
 import { type DecisionDocuments, decisionDocumentId } from "../decision-card/change-anchor";
-import { issueDecisionsQuery } from "../doc/spec-marks";
+import { pageDecisionsQuery } from "../doc/spec-marks";
 import { useProjectArtifact } from "../document/useProjectArtifact";
-import { isDecisionEntry } from "../issue/decision-entries";
+import { isDecisionEntry, wordsHeld } from "../issue/decision-entries";
 import {
   type ConversationPinKind,
   conversationItemId,
@@ -32,6 +33,7 @@ import {
   pinnedEventIds,
 } from "../issue/pins";
 import { useIssuePageChoice } from "../issue-page/choice";
+import type { PageArtifact } from "../issue-page/slot-props";
 import { parseIssuePath, parseProjectPath, unknownToShell } from "../refs/page-routes";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import { useNewIssuePageFreshness } from "../refs/reference-target";
@@ -43,6 +45,10 @@ export type MarginTab = "comments" | "pinned";
 export type MarginOwner =
   | { kind: "issue"; key: string }
   | { kind: "document"; artifactId: string; project: string; slug: string };
+
+/** The document a margin is beside: a project document as its own read gives it, or an issue's
+ *  artifact as the issue read the page holds lists it, whole or brief (`PageArtifact`). */
+export type MarginArtifact = Artifact | PageArtifact;
 
 /** Where a composer in the margin sends: the margin's issue, or its project document. */
 export function composerOwner(owner: MarginOwner): ComposerOwner {
@@ -333,7 +339,7 @@ const NO_PLACEMENTS: ReadonlyMap<string, boolean> = new Map();
 export function useMarginItems(
   owner: MarginOwner | undefined,
   tab: MarginTab,
-  visibleArtifact: Artifact | undefined,
+  visibleArtifact: MarginArtifact | undefined,
   markPlacements: ReadonlyMap<string, MarkPlacement>,
   blockPlacements: ReadonlyMap<string, MarkPlacement>,
   blockFilterId: string | undefined,
@@ -341,6 +347,7 @@ export function useMarginItems(
     documentShown = false,
     held = NO_THREADS,
     issue,
+    readsWhole = true,
   }: {
     /** Whether the document whose margin this is has reported its layout: the issue page keeps
      *  its Spec editor mounted while the Conversation covers it, so without this the decisions
@@ -355,6 +362,11 @@ export function useMarginItems(
      *  answers one; undefined until the read answers. */
     // kept for one release: compat-objects
     readonly issue?: DecisionDocuments;
+    /** Whether the margin sends its reads of the owner's whole comments and whole asks: true by
+     *  default, as on every page; false observes both unsent, drawing whatever answer the cache
+     *  holds - the one a view of the new issue page reads under the same key - while that page's
+     *  Details is shut and nothing calls for it (`useMarginSheet`). */
+    readonly readsWhole?: boolean;
   } = {}
 ) {
   const queryClient = useQueryClient();
@@ -381,7 +393,7 @@ export function useMarginItems(
   );
   const freshness = useNewIssuePageFreshness();
   const comments = useQuery({
-    enabled: owner !== undefined,
+    enabled: owner !== undefined && readsWhole,
     queryKey: commentsQueryKey,
     queryFn: () => {
       if (owner === undefined) {
@@ -407,7 +419,7 @@ export function useMarginItems(
       return fetchPinnedEvents(api.getIssueEvents.bind(api), owner.key, pinnedIds);
     },
   });
-  const answeredAsks = useAnsweredAsks(owner, visibleArtifact?.id);
+  const answeredAsks = useAnsweredAsks(owner, visibleArtifact?.id, readsWhole);
   // A Conversation card is pinned under its own id (`features/issue/pins.ts`), so the Pinned tab
   // resolves it from the lists this margin already reads: the issue's asks and its comments.
   // Only a pinned message needs a read of its own, and only while the tab is open.
@@ -528,17 +540,23 @@ export function useMarginItems(
   // read (isDecisionEntry: an open or a declined ask is none) at every spec node its `shaped`
   // tuples reach (a replaced decision shaped nothing the spec says now), in the spec's order. Read
   // only once that spec is on screen, since the issue page keeps it mounted under the Conversation.
+  // The new issue page's outline of the read is the one its tree holds already, and holds every
+  // entry with a `shaped` tuple whole, so each card there draws as it does from the whole read.
   const showsDecisions =
     owner?.kind === "issue" && visibleArtifact?.primary === true && documentShown;
   const decisionsView = useQuery({
-    ...issueDecisionsQuery(issueKey ?? "", showsDecisions),
+    ...pageDecisionsQuery(issueKey ?? "", showsDecisions, freshness !== undefined),
     ...freshness,
   });
-  const specRefKey = visibleArtifact?.ref_key;
+  // A brief read's file or picture names no address key; the spec is a document.
+  const specRefKey =
+    visibleArtifact !== undefined && isDocument(visibleArtifact)
+      ? visibleArtifact.ref_key
+      : undefined;
   const decisions = useMemo<DecisionMarginItem[]>(() => {
     if (!showsDecisions) return [];
     const decisionItems = (decisionsView.data?.entries ?? []).flatMap((decision) => {
-      if (decision.replaced || !isDecisionEntry(decision)) return [];
+      if (!wordsHeld(decision) || decision.replaced || !isDecisionEntry(decision)) return [];
       // The spec nodes this entry shaped, each once: a node of the spec on screen, by its id.
       const nodes = new Map<string, string>();
       for (const link of decision.shaped ?? []) {

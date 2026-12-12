@@ -10,15 +10,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
-// results_rows.go holds the table of results, check_results: its column list, its one writer
-// (insertCheckResult), and the read that loads the results of one Verification document's checks
-// (loadCheckResults), in one shape (scanCheckResult).
+// results_rows.go holds check_results' writer and its full and standing-only reads.
+// The full scanner also serves the v2 result and retraction routes.
 
-// checkResultColumns is the column list every check_results read scans, in scanCheckResult's
-// order.
+// checkResultColumns is the full column list, in scanCheckResult's order.
 const checkResultColumns = `id::text, issue_key, check_issue_key, check_artifact_id::text, check_block_id,
 	check_version, check_sha256, role, surface, run, observed, commit_sha, negative_control,
 	failed, skipped, excluded, verdict, screenshots, session, actor, created_at, event_seq, commit_repo`
+
+// standingResultColumns keeps only the inputs to comparison, grouping and standingOf.
+const standingResultColumns = `id::text, check_issue_key, check_block_id,
+	check_version, check_sha256, role, commit_sha, verdict, created_at, commit_repo`
 
 // insertCheckResult writes one result's row and fills in the created_at the row takes, which
 // the record route answers with: the pointer is the caller's own value, not a copy of it.
@@ -44,12 +46,40 @@ func insertCheckResult(ctx context.Context, tx pgx.Tx, result *displaymodel.Chec
 }
 
 // loadCheckResults is every result recorded against the checks of one Verification document,
-// from any issue, by the block id of the check each names, newest first within each. One query
-// serves the whole document: a Verification document holding twenty checks is one round trip,
-// not twenty.
-func loadCheckResults(ctx context.Context, q queryer, artifactID string) (map[string][]displaymodel.CheckResult, error) {
+// from any issue, by the block id of the check each names, newest first within each. One round
+// trip serves the whole document. With full and a named block, a batch reads that check's evidence
+// and its siblings' standing columns alone; without full, every check is standing-only.
+func loadCheckResults(ctx context.Context, q queryer, artifactID, block string, full bool) (map[string][]displaymodel.CheckResult, error) {
+	results := map[string][]displaymodel.CheckResult{}
+	if full && block != "" {
+		batch := &pgx.Batch{}
+		batch.Queue(`
+			select `+checkResultColumns+`
+			from check_results
+			where check_artifact_id = $1::uuid and check_block_id = $2
+			order by check_block_id, created_at desc, id desc
+		`, artifactID, block).Query(func(rows pgx.Rows) error {
+			return collectCheckResults(rows, scanCheckResult, results)
+		})
+		batch.Queue(`
+			select `+standingResultColumns+`
+			from check_results
+			where check_artifact_id = $1::uuid and check_block_id <> $2
+			order by check_block_id, created_at desc, id desc
+		`, artifactID, block).Query(func(rows pgx.Rows) error {
+			return collectCheckResults(rows, scanStandingResult, results)
+		})
+		if err := q.SendBatch(ctx, batch).Close(); err != nil {
+			return nil, fmt.Errorf("read the results of document %s: %w", artifactID, err)
+		}
+		return results, nil
+	}
+	columns, scan := standingResultColumns, scanStandingResult
+	if full {
+		columns, scan = checkResultColumns, scanCheckResult
+	}
 	rows, err := q.Query(ctx, `
-		select `+checkResultColumns+`
+		select `+columns+`
 		from check_results
 		where check_artifact_id = $1::uuid
 		order by check_block_id, created_at desc, id desc
@@ -58,18 +88,22 @@ func loadCheckResults(ctx context.Context, q queryer, artifactID string) (map[st
 		return nil, fmt.Errorf("read the results of document %s: %w", artifactID, err)
 	}
 	defer rows.Close()
-	results := map[string][]displaymodel.CheckResult{}
-	for rows.Next() {
-		result, err := scanCheckResult(rows)
-		if err != nil {
-			return nil, fmt.Errorf("read the results of document %s: %w", artifactID, err)
-		}
-		results[result.CheckBlockID] = append(results[result.CheckBlockID], result)
-	}
-	if err := rows.Err(); err != nil {
+	if err := collectCheckResults(rows, scan, results); err != nil {
 		return nil, fmt.Errorf("read the results of document %s: %w", artifactID, err)
 	}
 	return results, nil
+}
+
+// collectCheckResults appends rows in their query order, grouped by the check they name.
+func collectCheckResults(rows pgx.Rows, scan func(pgx.Row) (displaymodel.CheckResult, error), results map[string][]displaymodel.CheckResult) error {
+	for rows.Next() {
+		result, err := scan(rows)
+		if err != nil {
+			return err
+		}
+		results[result.CheckBlockID] = append(results[result.CheckBlockID], result)
+	}
+	return rows.Err()
 }
 
 func scanCheckResult(row pgx.Row) (displaymodel.CheckResult, error) {
@@ -88,4 +122,16 @@ func scanCheckResult(row pgx.Row) (displaymodel.CheckResult, error) {
 		return displaymodel.CheckResult{}, fmt.Errorf("decode a result's actor: %w", err)
 	}
 	return result, nil
+}
+
+// scanStandingResult reads only the fields comparison, grouping and standingOf use, in
+// standingResultColumns order.
+func scanStandingResult(row pgx.Row) (displaymodel.CheckResult, error) {
+	var result displaymodel.CheckResult
+	err := row.Scan(
+		&result.ID, &result.CheckIssueKey, &result.CheckBlockID,
+		&result.CheckVersion, &result.CheckSHA256, &result.Role, &result.CommitSHA, &result.Verdict,
+		&result.CreatedAt, &result.CommitRepo,
+	)
+	return result, err
 }

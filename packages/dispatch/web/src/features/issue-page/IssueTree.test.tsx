@@ -35,17 +35,21 @@ import { codeHighlightsSettled } from "../../__tests__/code-highlights";
 import { correction } from "../../__tests__/correction-feed";
 import { displayTree } from "../../__tests__/display-trees";
 import { jump, realClock } from "../../__tests__/fake-clock";
+import { firstLoadRecord } from "../../__tests__/first-load-fixtures";
 import { COMPOSING, KEY_CODE_229 } from "../../__tests__/input-method-keys";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { answerIssueComments } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api } from "../../api/client";
+import { ApiError, api, type IssueResultsOptions } from "../../api/client";
 import { markCorrectedPost } from "../../api/corrected-post";
 import { primarySpec } from "../../api/issue-cache";
 import {
-  issueAsksQuery,
+  artifactBlocksQuery,
+  issueAsksWithoutWordsQuery,
   issueCoverageQuery,
+  issueCoverageWithoutWordsQuery,
   issueResultsQuery,
+  issueResultsViewQuery,
   referenceTargetsQuery,
 } from "../../api/queries";
 import type {
@@ -84,7 +88,7 @@ import {
 } from "./document-admission";
 import { DocumentStage, DocumentStages } from "./document-stage";
 import { type FocusedNode, FocusedNodeProvider, useFocusedNode } from "./focused-node";
-import { IssueTree, ZOOMED_TREE_QUERY } from "./IssueTree";
+import { IssueTree } from "./IssueTree";
 import {
   CLEARANCE,
   FOOT_BOX_ATTRIBUTE,
@@ -130,7 +134,10 @@ import { BodySlot } from "./slots/body";
 import { ProvidersSlot } from "./slots/providers";
 import { SLOT_FILLED, StageSlot, VIEW_SLOTS, type ViewSlots } from "./slots/stage";
 import { FAILED_READ_RETRY, TAB_STOP_ROW } from "./tree-focus";
+import { ZOOMED_TREE_QUERY } from "./tree-fold";
+import { treeDocumentIds, treeNamesQuery } from "./useIssueTree";
 import type { OnEditing, RowEditorHandlers } from "./useNodeEditing";
+import { viewOf } from "./view-reads-fixtures";
 import { overflowing } from "./words-scroll-fixtures";
 
 /**
@@ -379,7 +386,8 @@ function renderTree(
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
-  if (decisions !== undefined) client.setQueryData(["decisions", KEY], decisions);
+  if (decisions !== undefined)
+    client.setQueryData(["decisions", KEY, { outline: true }], decisions);
   const edited: (string | undefined)[] = [];
   const reads = { held: readsHeld, settled: readsSettled };
   const names = {
@@ -532,17 +540,20 @@ function renderPageTree(
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   client.setQueryData(["whoami"], { kind: "user", login: reader });
-  // The writer's own reads, answered, so it asks the network for nothing.
+  // The writer's own reads, answered, so it asks the network for nothing: on Conversation it
+  // reads the outline's messages (`messages?outline=true`), and holds the whole list Details'
+  // opening read, `messages` here.
   client.setQueryData(["asks", KEY], []);
   client.setQueryData(["comments", KEY], [...comments]);
   client.setQueryData(["issue-messages", KEY], [...messages]);
+  client.setQueryData(["issue-messages", KEY, { outline: true }], []);
   const held: PageHold = {};
   const draw = (drawn: TreeNode) => (
     <MemoryRouter>
       <QueryClientProvider client={client}>
         <KeymapProvider>
           <MarginProvider>
-            <OutlineWriterProvider issueKey={KEY} openAsks={[]}>
+            <OutlineWriterProvider issueKey={KEY} openAsks={[]} view={viewOf(KEY, "conversation")}>
               <OutlineRequestProvider>
                 <IssueScope />
                 <PageBody drawn={drawn} held={held} />
@@ -9495,18 +9506,32 @@ test("a crumb of a deleted comment draws its deleted line, and an edited one's s
 
 /** Seeds `client` with the reader and every read the body's tree is built from (`slots/body.tsx`),
  *  each answered empty, but the comments', which answer `comments` and are left unread where
- *  none are given. */
+ *  none are given: each under the key every view reads it by (`VIEW_READS`) - whole, and in each
+ *  shape a view narrows it to - and the results under the whole read's key too, which a words
+ *  filter reads. */
 function seedBodyReads(
   client: QueryClient,
   { comments }: { readonly comments?: readonly Comment[] } = {}
 ): void {
   client.setQueryData(["whoami"], { kind: "user", login: "alice" });
   client.setQueryData(issueCoverageQuery(KEY).queryKey, { requirements: [] } as never);
+  client.setQueryData(issueCoverageWithoutWordsQuery(KEY).queryKey, {
+    requirements: [],
+  } as never);
   client.setQueryData(issueResultsQuery(KEY).queryKey, { checks: [] } as never);
-  client.setQueryData(["decisions", KEY], decisionsRead([]));
+  for (const view of [
+    { results: "drawn" },
+    { results: "standing" },
+    { checkWords: "none", results: "standing" },
+  ] as const) {
+    client.setQueryData(issueResultsViewQuery(KEY, view).queryKey, { checks: [] } as never);
+  }
+  client.setQueryData(["decisions", KEY, { outline: true }], decisionsRead([]));
   client.setQueryData(["asks", KEY], []);
+  client.setQueryData(issueAsksWithoutWordsQuery(KEY).queryKey, []);
   if (comments !== undefined) client.setQueryData(["comments", KEY], comments);
   client.setQueryData(["issue-messages", KEY], []);
+  client.setQueryData(["issue-messages", KEY, { outline: true }], []);
 }
 
 // The reviewer's finding on the outline's empty line: a tree with no node is also one whose reads
@@ -9518,7 +9543,7 @@ function seedBodyReads(
 test("the outline says the issue holds nothing only once the reads its nodes come from have answered", async () => {
   setViewport(1440);
   const issue: IssueDetails = { ...issueDetails(), artifacts: [] };
-  const route = { key: KEY, kind: "issue" } as const;
+  const route = { key: KEY, kind: "conversation" } as const;
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
@@ -9696,7 +9721,7 @@ test("with no filter the outline says the issue holds nothing while the names re
   );
   try {
     const { client, view } = renderAddressedBody(
-      buildIssuePath({ key: KEY, kind: "issue" }),
+      presetPath(KEY, "conversation"),
       [],
       BodySlot,
       issueDetails()
@@ -9741,7 +9766,7 @@ test("a tree given no empty line draws none for an issue that holds nothing", ()
 test("the outline mounted again past 30 s reads none of the reads it waits on again", async () => {
   setViewport(1440);
   const issue: IssueDetails = { ...issueDetails(), artifacts: [] };
-  const route = { key: KEY, kind: "issue" } as const;
+  const route = { key: KEY, kind: "conversation" } as const;
   // The app's client's `staleTime` (`main.tsx`), which a read that sets none of its own takes.
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
@@ -9749,7 +9774,7 @@ test("the outline mounted again past 30 s reads none of the reads it waits on ag
   seedBodyReads(client, { comments: [] });
   const reads = [
     spyOn(api, "getIssueCoverage").mockResolvedValue({ requirements: [] } as never),
-    spyOn(api, "getIssueDecisions").mockResolvedValue(decisionsRead([])),
+    spyOn(api, "getIssueDecisionsOutline").mockResolvedValue(decisionsRead([])),
     spyOn(api, "getIssueResults").mockResolvedValue({ checks: [] } as never),
     spyOn(api, "listIssueAsks").mockResolvedValue([] as never),
     spyOn(api, "listComments").mockResolvedValue([] as never),
@@ -9950,7 +9975,7 @@ test("Back to an address after a fold on its path draws its node again", async (
   const user = userEvent.setup();
   const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
   try {
-    const body = renderAddressedBody(`/issues/${KEY}`, TWO_THREADS);
+    const body = renderAddressedBody(presetPath(KEY, "conversation"), TWO_THREADS);
     const { container } = body.view;
     await waitFor(() => expect(focusedRow(container)).toBe("head-a"));
     await body.follow(buildIssuePath({ id: "reply-b", key: KEY, kind: "comment" }));
@@ -9983,7 +10008,7 @@ test("a comment's address followed while the reader is zoomed into another branc
   const user = userEvent.setup();
   const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
   try {
-    const body = renderAddressedBody(`/issues/${KEY}`, TWO_THREADS);
+    const body = renderAddressedBody(presetPath(KEY, "conversation"), TWO_THREADS);
     const { container } = body.view;
     await waitFor(() => expect(focusedRow(container)).toBe("head-a"));
     await user.keyboard(".");
@@ -10799,7 +10824,7 @@ test("a failed names read draws its line over the tree with every row drawn, and
   names.mockRejectedValueOnce(serverDown());
   const messages = spyOn(api, "listIssueMessages").mockResolvedValue([] as never);
   try {
-    const { view } = renderAddressedBody(`/issues/${KEY}`, TWO_THREADS);
+    const { view } = renderAddressedBody(presetPath(KEY, "conversation"), TWO_THREADS);
     const { container } = view;
     const { inTree, line, overTree, retry } = await failedLines(container, 1, "names");
     expect(line.querySelector('[role="alert"]')?.textContent).toBe(STATE_LINES.names_unreadable);
@@ -10831,23 +10856,25 @@ test("a failed names read draws its line over the tree with every row drawn, and
 });
 
 // A names line that stands again for a failure it already counted has said it, and is drawn
-// without speaking. The names read of the tree's set is refused; a comment goes, the names read of
-// the smaller set answers, and the line leaves. The comment comes back: the names read is back on
-// the first set, which holds no answer and the refusal the line counted, and runs again, so the
-// line stands again, its words and its Retry drawn with no live role.
+// without speaking. The names read of the tree's set is refused; a thread the outline draws goes,
+// the names read of the smaller set answers, and the line leaves. The thread comes back: the names
+// read is back on the first set, which holds no answer and the refusal the line counted, and runs
+// again, so the line stands again, its words and its Retry drawn with no live role. The names are
+// read for the rows drawn alone, and the frontier draws each thread's
+// head folded here, so the thread that goes is one whose head is drawn.
 test("a names line that stands again for a failure it counted is drawn without speaking", async () => {
   setViewport(1440);
   const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
   names.mockRejectedValueOnce(serverDown());
   const out = Promise.withResolvers<never>();
   try {
-    const body = renderAddressedBody(`/issues/${KEY}`, TWO_THREADS);
+    const body = renderAddressedBody(presetPath(KEY, "conversation"), TWO_THREADS);
     const { container } = body.view;
     await failedLines(container, 1, "names");
     await act(async () => {
       body.client.setQueryData(
         ["comments", KEY],
-        TWO_THREADS.filter((comment) => comment.id !== "reply-b")
+        TWO_THREADS.filter((comment) => comment.id !== "head-b" && comment.reply_to !== "head-b")
       );
     });
     await failedLinesGone(container, "names");
@@ -11173,14 +11200,14 @@ test("a failed results read draws its line over the tree, and the page opens on 
   setViewport(1440);
   const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
   const asks = spyOn(api, "listIssueAsks").mockResolvedValue([WAITING_QUESTION] as never);
-  const results = spyOn(api, "getIssueResults").mockRejectedValue(serverDown());
+  const results = spyOn(api, "getNarrowedIssueResults").mockRejectedValue(serverDown());
   try {
     const { view } = renderAddressedBody(
       `/issues/${KEY}/conversation`,
       TWO_THREADS,
       StageSlot,
       undefined,
-      [["asks", KEY], issueResultsQuery(KEY).queryKey]
+      [["asks", KEY], issueResultsViewQuery(KEY, { results: "standing" }).queryKey]
     );
     const { container } = view;
     const { inTree, line, overTree } = await failedLines(container, 1, "results");
@@ -11218,14 +11245,14 @@ test("with the asks and the results reads failed, the page opens on the asks' Re
   setViewport(1440);
   const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
   const asks = spyOn(api, "listIssueAsks").mockRejectedValue(serverDown());
-  const results = spyOn(api, "getIssueResults").mockRejectedValue(serverDown());
+  const results = spyOn(api, "getNarrowedIssueResults").mockRejectedValue(serverDown());
   try {
     const { view } = renderAddressedBody(
       `/issues/${KEY}/conversation`,
       TWO_THREADS,
       StageSlot,
       undefined,
-      [["asks", KEY], issueResultsQuery(KEY).queryKey]
+      [["asks", KEY], issueResultsViewQuery(KEY, { results: "standing" }).queryKey]
     );
     const { container } = view;
     await failedLines(container, 2, "asks and results");
@@ -11306,7 +11333,7 @@ test("a failed asks read that answers with a question that waits before its Retr
   setViewport(1440);
   const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
   const asks = spyOn(api, "listIssueAsks").mockRejectedValue(serverDown());
-  const results = spyOn(api, "getIssueResults").mockRejectedValue(serverDown());
+  const results = spyOn(api, "getNarrowedIssueResults").mockRejectedValue(serverDown());
   const frames = framesByHand();
   try {
     const body = renderAddressedBody(
@@ -11314,7 +11341,7 @@ test("a failed asks read that answers with a question that waits before its Retr
       TWO_THREADS,
       StageSlot,
       undefined,
-      [["asks", KEY], issueResultsQuery(KEY).queryKey]
+      [["asks", KEY], issueResultsViewQuery(KEY, { results: "standing" }).queryKey]
     );
     const { container } = body.view;
     await failedLines(container, 2, "asks and results");
@@ -11562,356 +11589,113 @@ test("a failed names read's line stays drawn, with the focus on its Retry, while
   }
 });
 
-// The same for the one more names read, which names what a typed block's words cite that the
-// batched read was not given (`useIssueTree`): its set changes when the batched read answers the
-// block's new words, here after a comment arrives. While its read of the set before stood failed,
-// the read under the new set stands failed too, with the failures counted so far, and busy: the
-// names have not answered at any point, so the line stays drawn, with the focus on its Retry and
-// the same alert.
-test("a failed one more names read's line stays drawn, with the focus on its Retry, while it is read under the addresses a step's new words cite", async () => {
-  setViewport(1440);
-  const cited = "dispatch://CORE-7";
-  const added = "dispatch://CORE-8";
-  let words = `Hang the lanterns as ${cited} asks.`;
-  // The one more read fails until this is set, and then stays out until the case ends.
-  let more: Promise<never> | undefined;
-  const moreOut = Promise.withResolvers<never>();
-  const blocks = spyOnSpecBlock("plan_task");
-  const names = spyOn(api, "getReferenceTargets").mockImplementation((refs) => {
-    // The batched read names the step, with its words; the one more read names only what those
-    // words cite.
-    if (!refs.includes(SPEC_BLOCK)) return (more ?? Promise.reject(serverDown())) as never;
-    const text = { content: [{ text: words, type: "text" }], type: "paragraph" };
-    return Promise.resolve({
-      targets: [
-        {
-          gone: false,
-          kind: "block",
-          name: words,
-          ref: SPEC_BLOCK,
-          text_tree: { content: [text], type: "doc" },
-        },
-      ],
-    }) as never;
-  });
-  try {
-    const body = renderAddressedBody(`/issues/${KEY}/conversation`, [], StageSlot, issueDetails());
-    const { container } = body.view;
-    await failedLines(container, 1, "one more names");
-    expect(
-      names.mock.calls.map(([refs]) => refs),
-      "the one more read did not name what the step's words cite"
-    ).toContainEqual([cited]);
-    await framesPass();
-    const line = failedLineSaying(container, STATE_LINES.names_unreadable);
-    const retry = line.querySelector<HTMLElement>(FAILED_READ_RETRY);
-    if (retry === null) throw new Error("the names' line drew no Retry");
-    const alert = line.querySelector('[role="alert"]');
-    await act(async () => retry.focus());
-    expect(focusPlace(container), "the names' Retry took no focus").toBe(
-      onRetryOf(STATE_LINES.names_unreadable)
-    );
-
-    // The step's words come to cite one issue more, which the batched read of a tree that grew
-    // by a comment answers; the one more read, of both issues, is then out.
-    words = `Hang the lanterns as ${cited} and ${added} ask.`;
-    more = moreOut.promise;
-    await act(async () => {
-      body.client.setQueryData(["comments", KEY], [readComment("head-c", 5)]);
-    });
-    await waitFor(
-      () =>
-        expect(
-          names.mock.calls.map(([refs]) => refs),
-          "the one more read was not read under the addresses the step's new words cite"
-        ).toContainEqual([cited, added]),
-      OWN_WORDS
-    );
-    await framesPass();
-    expect(
-      line.isConnected,
-      "the names' line left the page while the one more read was read under the new addresses"
-    ).toBe(true);
-    expect(
-      focusPlace(container),
-      "the focus left the names' Retry while the one more read was read under the new addresses"
-    ).toBe(onRetryOf(STATE_LINES.names_unreadable));
-    expect(
-      line.querySelector('[role="alert"]'),
-      "the names' alert was drawn again, which says a failure again that came only once"
-    ).toBe(alert);
-    expect(
-      retry.getAttribute("aria-busy"),
-      "the names' Retry does not read busy while the one more read runs under the new addresses"
-    ).toBe("true");
-  } finally {
-    await act(async () => moreOut.resolve({ targets: [] } as never));
-    blocks.mockRestore();
-    names.mockRestore();
-  }
-});
-
-/** What the batched names read answers for the spec's step (`SPEC_BLOCK`): the step, with
- *  `words` as its words. */
-function stepNamed(words: string) {
-  const text = { content: [{ text: words, type: "text" }], type: "paragraph" };
-  return {
-    targets: [
-      {
-        gone: false,
-        kind: "block",
-        name: words,
-        ref: SPEC_BLOCK,
-        text_tree: { content: [text], type: "doc" },
-      },
-    ],
-  };
-}
-
-// The class search of #4205's 2fffbc34, on the class of the tester's names-line finding: the one
-// more read stood failed, and a comment then cited the address it failed on, which brought that
-// address into the batched read's set. Nothing was left for the one more read to name, so it
-// stood failed no more, and the batched read under its new set had failed no time of its own:
-// the line left the page with the focus its Retry held, though no read had named that address.
-// The names have not answered at any point, so the line stays drawn while the batched read is
-// out, with the focus on its Retry and the same alert.
-test("a failed one more names read's line stays drawn, with the focus on its Retry, while the batched read is out under the address a comment brought it", async () => {
-  setViewport(1440);
-  const cited = "dispatch://CORE-7";
-  const batchedOut = Promise.withResolvers<never>();
-  const blocks = spyOnSpecBlock("plan_task");
-  const names = spyOn(api, "getReferenceTargets").mockImplementation((refs) => {
-    // The one more read names what the step's words cite, and fails; the batched read of a set
-    // that holds the cited issue stays out until the case ends.
-    if (!refs.includes(SPEC_BLOCK)) return Promise.reject(serverDown()) as never;
-    if (refs.includes(cited)) return batchedOut.promise as never;
-    return Promise.resolve(stepNamed(`Hang the lanterns as ${cited} asks.`)) as never;
-  });
-  try {
-    const body = renderAddressedBody(`/issues/${KEY}/conversation`, [], StageSlot, issueDetails());
-    const { container } = body.view;
-    await failedLines(container, 1, "one more names");
-    expect(
-      names.mock.calls.map(([refs]) => refs),
-      "the one more read did not name what the step's words cite"
-    ).toContainEqual([cited]);
-    await framesPass();
-    const line = failedLineSaying(container, STATE_LINES.names_unreadable);
-    const retry = line.querySelector<HTMLElement>(FAILED_READ_RETRY);
-    if (retry === null) throw new Error("the names' line drew no Retry");
-    const alert = line.querySelector('[role="alert"]');
-    await act(async () => retry.focus());
-    expect(focusPlace(container), "the names' Retry took no focus").toBe(
-      onRetryOf(STATE_LINES.names_unreadable)
-    );
-
-    // A comment cites the issue the one more read failed on: the batched read is asked for it
-    // and is out, and nothing is left for the one more read to name.
-    await act(async () => {
-      body.client.setQueryData(
-        ["comments", KEY],
-        [{ ...readComment("head-c", 5), body: `Read ${cited} first.` }]
-      );
-    });
-    await waitFor(
-      () =>
-        expect(
-          names.mock.calls.some(([refs]) => refs.includes(SPEC_BLOCK) && refs.includes(cited)),
-          "the batched read was not asked for the issue the comment cites"
-        ).toBe(true),
-      OWN_WORDS
-    );
-    await framesPass();
-    expect(
-      line.isConnected,
-      "the names' line left the page while the batched read was out under the address the comment brought"
-    ).toBe(true);
-    expect(
-      focusPlace(container),
-      "the focus left the names' Retry while the batched read was out under the address the comment brought"
-    ).toBe(onRetryOf(STATE_LINES.names_unreadable));
-    expect(
-      line.querySelector('[role="alert"]'),
-      "the names' alert was drawn again, which says a failure again that came only once"
-    ).toBe(alert);
-    expect(
-      retry.getAttribute("aria-busy"),
-      "the names' Retry does not read busy while the batched read is out"
-    ).toBe("true");
-  } finally {
-    await act(async () => batchedOut.resolve({ targets: [] } as never));
-    blocks.mockRestore();
-    names.mockRestore();
-  }
-});
-
-// The class search of #4205's 7a922b76, on the same class: the one more read stood failed, and
-// a comment citing the address it failed on arrived while another read that holds no answer ran
-// again, which shuts the gate the batched read waits on (`useIssueTree`). The one more read was
-// measured against the tree's own set of addresses, which held that address from the comment
-// on, so nothing was left for it to name, while the batched read kept the set it was given until
-// the gate opened: every names read held an answer, and the line left the page with the focus
-// its Retry held, though no read had named that address. The one more read names it until the
-// batched read is asked for it, so the line stays drawn, with the focus on its Retry and the
-// same alert.
-test("a failed one more names read's line stays drawn, with the focus on its Retry, while a comment cites its address as the failed asks read runs again", async () => {
-  setViewport(1440);
-  const cited = "dispatch://CORE-7";
-  const blocks = spyOnSpecBlock("plan_task");
-  const names = spyOn(api, "getReferenceTargets").mockImplementation((refs) => {
-    // The batched read names the step, whose words cite an issue; the one more read names that
-    // issue, and fails.
-    if (!refs.includes(SPEC_BLOCK)) return Promise.reject(serverDown()) as never;
-    return Promise.resolve(stepNamed(`Hang the lanterns as ${cited} asks.`)) as never;
-  });
-  const asks = spyOn(api, "listIssueAsks").mockRejectedValueOnce(serverDown());
-  const asksOut = Promise.withResolvers<never>();
-  try {
-    const body = renderAddressedBody(`/issues/${KEY}/conversation`, [], StageSlot, issueDetails(), [
-      issueAsksQuery(KEY).queryKey,
-    ]);
-    const { container } = body.view;
-    await failedLines(container, 2, "asks and one more names");
-    expect(
-      names.mock.calls.map(([refs]) => refs),
-      "the one more read did not name what the step's words cite"
-    ).toContainEqual([cited]);
-    await framesPass();
-    const line = failedLineSaying(container, STATE_LINES.names_unreadable);
-    const retry = line.querySelector<HTMLElement>(FAILED_READ_RETRY);
-    if (retry === null) throw new Error("the names' line drew no Retry");
-    const alert = line.querySelector('[role="alert"]');
-    await act(async () => retry.focus());
-    expect(focusPlace(container), "the names' Retry took no focus").toBe(
-      onRetryOf(STATE_LINES.names_unreadable)
-    );
-
-    // An event's refresh of the asks runs their read again and leaves it out, which shuts the
-    // gate; a comment citing the issue the one more read failed on arrives meanwhile.
-    asks.mockReturnValueOnce(asksOut.promise as never);
-    await act(async () => {
-      void body.client.invalidateQueries({ queryKey: issueAsksQuery(KEY).queryKey });
-    });
-    await waitFor(
-      () => expect(asks.mock.calls.length, "the asks read did not run again").toBe(2),
-      OWN_WORDS
-    );
-    const namesBefore = names.mock.calls.length;
-    await act(async () => {
-      body.client.setQueryData(
-        ["comments", KEY],
-        [{ ...readComment("head-c", 5), body: `Read ${cited} first.` }]
-      );
-    });
-    await waitFor(
-      () => expect(rowsFor(container, "head-c").length, "the comment was not drawn").toBe(1),
-      OWN_WORDS
-    );
-    await framesPass();
-    expect(
-      line.isConnected,
-      "the names' line left the page as a comment cited the address the one more read failed on"
-    ).toBe(true);
-    expect(
-      focusPlace(container),
-      "the focus left the names' Retry as a comment cited the address the one more read failed on"
-    ).toBe(onRetryOf(STATE_LINES.names_unreadable));
-    expect(
-      line.querySelector('[role="alert"]'),
-      "the names' alert was drawn again, which says a failure again that came only once"
-    ).toBe(alert);
-    expect(names.mock.calls.length, "the names were read while the asks read ran").toBe(
-      namesBefore
-    );
-  } finally {
-    await act(async () => asksOut.resolve([] as never));
-    asks.mockRestore();
-    blocks.mockRestore();
-    names.mockRestore();
-  }
-});
-
-// The class search of #4205's 2fffbc34: with both names reads failed - the one more read, and
-// the batched read under the set a comment brought - the line's alert was keyed by the sum of
-// their own failures, so one of them answering took its failures out of the sum and drew the
-// alert again, which says a failure again that came only once. The line stays drawn while the
-// other has not answered, with the focus on its Retry and the same alert.
+// The class search of #4205's 2fffbc34, on the names reads the page sends now: the tree's one
+// read (`treeNamesQuery`, under `cited=include`) and an act's read of the names its new rows need
+// (`useIssueTree`'s `actNames`, under no option). With both failed, the line's alert was keyed by
+// the sum of their own failures, so one of them answering took its failures out of the sum and
+// drew the alert again, which says a failure again that came only once. The line stays drawn
+// while the other has not answered, with the focus on its Retry and the same alert, and goes once
+// both have answered.
 test("a names line both names reads stand failed by keeps its alert and the focus on its Retry as one of them answers", async () => {
   setViewport(1440);
-  const cited = "dispatch://CORE-7";
-  // The batched read fails once this is set, and the one more read fails until that is set.
-  let batchedFails = false;
-  let moreAnswers = false;
-  const blocks = spyOnSpecBlock("plan_task");
-  const names = spyOn(api, "getReferenceTargets").mockImplementation((refs) => {
-    if (!refs.includes(SPEC_BLOCK)) {
-      return (
-        moreAnswers ? Promise.resolve({ targets: [] }) : Promise.reject(serverDown())
-      ) as never;
+  const user = userEvent.setup();
+  // The reply the unfold of `head-a` draws, whose address the tree's read was not asked for, so
+  // the act's read asks for it.
+  const reply = buildDispatchReference({ id: "reply-a", key: KEY, kind: "comment" });
+  // The tree's read, asked under `cited=include`, fails until the first of these is set, and the
+  // act's read, asked under no option, until the second is.
+  let treeAnswers = false;
+  let actAnswers = false;
+  const names = spyOn(api, "getReferenceTargets").mockImplementation(
+    (_refs: readonly string[], options?: { readonly cited?: "include" }) => {
+      const answers = options?.cited === "include" ? treeAnswers : actAnswers;
+      return (answers ? Promise.resolve({ targets: [] }) : Promise.reject(serverDown())) as never;
     }
-    if (batchedFails) return Promise.reject(serverDown()) as never;
-    return Promise.resolve(stepNamed(`Hang the lanterns as ${cited} asks.`)) as never;
-  });
+  );
   try {
-    const body = renderAddressedBody(`/issues/${KEY}/conversation`, [], StageSlot, issueDetails());
+    const body = renderAddressedBody(presetPath(KEY, "conversation"), TWO_THREADS);
     const { container } = body.view;
-    await failedLines(container, 1, "one more names");
+    const { line, retry } = await failedLines(container, 1, "tree's names");
     await framesPass();
-    const line = failedLineSaying(container, STATE_LINES.names_unreadable);
-    const retry = line.querySelector<HTMLElement>(FAILED_READ_RETRY);
-    if (retry === null) throw new Error("the names' line drew no Retry");
     const firstAlert = line.querySelector('[role="alert"]');
-    await act(async () => retry.focus());
+    const treeSet = names.mock.calls
+      .filter(([, options]) => options?.cited === "include")
+      .at(-1)?.[0];
+    if (treeSet === undefined) throw new Error("the tree's names read was not asked for");
+    const treeRead = treeNamesQuery(treeSet).queryKey;
+    const actRead = referenceTargetsQuery([reply]).queryKey;
 
-    // A comment arrives, and the batched read of the set it brings fails: both reads stand
-    // failed, and the line says the new failure.
-    batchedFails = true;
-    await act(async () => {
-      body.client.setQueryData(["comments", KEY], [readComment("head-c", 5)]);
-    });
+    // The reader unfolds the thread, and the act's read of its reply's name fails: both reads
+    // stand failed, and the one names line says the new failure.
+    await user.click(rowControl(container, "head-a", CONTROL_LABELS.unfold));
+    await waitFor(
+      () =>
+        expect(
+          body.client.getQueryState(actRead)?.status,
+          "the act's names read of the reply did not fail"
+        ).toBe("error"),
+      OWN_WORDS
+    );
     await waitFor(
       () =>
         expect(
           line.querySelector('[role="alert"]'),
-          "the batched read's failure drew no alert of its own"
+          "the act's names read's failure drew no alert of its own"
         ).not.toBe(firstAlert),
       OWN_WORDS
     );
+    expect(
+      container.querySelectorAll("[data-failed-read]").length,
+      "the two failed names reads drew other than one line"
+    ).toBe(1);
+    expect(
+      failedLineSaying(container, STATE_LINES.names_unreadable),
+      "the act's names read drew a names line of its own"
+    ).toBe(line);
     await framesPass();
+    await act(async () => retry.focus());
+    await framesPass();
+    expect(focusPlace(container), "the names' Retry took no focus").toBe(
+      onRetryOf(STATE_LINES.names_unreadable)
+    );
     const alert = line.querySelector('[role="alert"]');
 
-    // The one more read is read again, as an event on the cited issue reads the names read whose
-    // key holds it, and answers; the batched read stands failed.
-    moreAnswers = true;
+    // The tree's read alone is read again, as an event's refresh of it reads it, and answers; the
+    // act's read stands failed.
+    treeAnswers = true;
     await act(async () => {
-      void body.client.invalidateQueries({
-        exact: true,
-        queryKey: referenceTargetsQuery([cited]).queryKey,
-      });
+      void body.client.invalidateQueries({ exact: true, queryKey: treeRead });
     });
     await waitFor(
       () =>
         expect(
-          body.client.getQueryState(referenceTargetsQuery([cited]).queryKey)?.status,
-          "the one more read did not answer"
+          body.client.getQueryState(treeRead)?.status,
+          "the tree's names read did not answer"
         ).toBe("success"),
       OWN_WORDS
     );
     await framesPass();
     expect(
       line.isConnected,
-      "the names' line left the page while the batched read stands failed"
+      "the names' line left the page as the tree's names read answered, while the act's stands failed"
     ).toBe(true);
     expect(
       focusPlace(container),
-      "the focus left the names' Retry as the one more read answered"
+      "the focus left the names' Retry as the tree's names read answered"
     ).toBe(onRetryOf(STATE_LINES.names_unreadable));
     expect(
       line.querySelector('[role="alert"]'),
-      "the names' alert was drawn again as the one more read answered, which says a failure again that came only once"
+      "the names' alert was drawn again as the tree's names read answered, which says a failure again that came only once"
     ).toBe(alert);
+
+    // The act's read is read again the same way and answers: no names read stands failed, and
+    // the line goes.
+    actAnswers = true;
+    await act(async () => {
+      void body.client.invalidateQueries({ exact: true, queryKey: actRead });
+    });
+    await failedLinesGone(container, "names");
   } finally {
-    blocks.mockRestore();
     names.mockRestore();
   }
 });
@@ -11958,7 +11742,14 @@ function standInViews(container: HTMLElement): (string | null)[] {
 test("under a view whose slot is not filled, an item's address beside the view's draws the body: it lands on the item's row, or says the issue holds none", async () => {
   setViewport(1440);
   const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
-  const read = spyOn(api, "getComment").mockRejectedValue(noSuchComment());
+  // The comment route answers from the issue's comments, as the server does: a view that reads
+  // no whole comments reads the addressed comment's thread through it (`ViewReads.items`), and
+  // it answers 404 for an id none of them has.
+  const read = spyOn(api, "getComment").mockImplementation(async (id: string) => {
+    const comment = TWO_THREADS.find((one) => one.id === id);
+    if (comment === undefined) throw noSuchComment();
+    return { comment, replies: TWO_THREADS.filter((one) => one.reply_to === id) } as never;
+  });
   try {
     for (const preset of VIEW_PRESETS) {
       (document.activeElement as HTMLElement | null)?.blur();
@@ -12191,7 +11982,7 @@ async function dropFocusedComment(
   then?: (user: UserEvent, client: QueryClient) => Promise<void>
 ): Promise<{ readonly container: HTMLElement; readonly unmount: () => void }> {
   const user = userEvent.setup();
-  const body = renderAddressedBody(`/issues/${KEY}`, THREE_COMMENTS);
+  const body = renderAddressedBody(presetPath(KEY, "conversation"), THREE_COMMENTS);
   const { container } = body.view;
   await waitFor(() => expect(focusedRow(container)).toBe("first"));
   await user.keyboard(focus);
@@ -12327,7 +12118,7 @@ test("a press on the fold control over the focused row, the tree's last, drops t
   const user = userEvent.setup();
   const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
   try {
-    const body = renderAddressedBody(`/issues/${KEY}`, TWO_THREADS);
+    const body = renderAddressedBody(presetPath(KEY, "conversation"), TWO_THREADS);
     const { container } = body.view;
     await waitFor(() => expect(focusedRow(container)).toBe("head-a"));
     await user.keyboard("{End}");
@@ -12381,7 +12172,9 @@ test("the cycle key that drops the focused row from the view hands the focus to 
 // out as `t c` and Back leave it out, and the reply it matched, which it drew under its thread
 // with every branch open, is folded away under that thread as the frontier draws the tree again.
 // The tree the rows come from is another one, as after a read, but at a new address, so the row
-// now in the reply's place takes the focus.
+// now in the reply's place takes the focus. The filter's address opens Conversation, and `t c`
+// writes Conversation's own address, which the outline is drawn under; the issue's own address
+// opens Dashboard, which draws no outline.
 test("an address followed that drops the focused row, the words filter turned off, hands the focus to the row now in its place", async () => {
   setViewport(1440);
   const user = userEvent.setup();
@@ -12393,7 +12186,7 @@ test("an address followed that drops the focused row, the words filter turned of
     await user.keyboard("j");
     await waitFor(() => expect(focusedRow(container)).toBe("reply-b"));
 
-    await body.follow(`/issues/${KEY}`);
+    await body.follow(presetPath(KEY, "conversation"));
     await waitFor(() => expect(rowsFor(container, "reply-b")).toEqual([]));
     expect(
       focusedRow(container),
@@ -13433,7 +13226,7 @@ test("an item followed again after its read failed draws no failure while its re
   try {
     const body = renderAddressedBody(address, TWO_THREADS);
     await waitFor(() => body.view.getByRole("heading", { name: "Couldn't load this comment" }));
-    await body.follow(buildIssuePath({ key: KEY, kind: "issue" }));
+    await body.follow(presetPath(KEY, "conversation"));
     await waitFor(() => expect(rowsFor(body.view.container, "head-a")).not.toEqual([]));
 
     const again = Promise.withResolvers<never>();
@@ -13774,6 +13567,9 @@ test("a failed read of an id written short, of an ask and of a message draws a R
   setViewport(1440);
   const user = userEvent.setup();
   const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  // The tree reads a message an address names in its whole thread (`ViewReads.items`), which
+  // fails as the landing's read of it does, the server being down.
+  const thread = spyOn(api, "getMessageThread").mockRejectedValue(serverDown());
   const reads = [
     {
       name: "a comment's id written short",
@@ -13819,6 +13615,7 @@ test("a failed read of an id written short, of an ask and of a message draws a R
     }
   } finally {
     names.mockRestore();
+    thread.mockRestore();
     for (const { read } of reads) read.mockRestore();
   }
 });
@@ -13890,5 +13687,331 @@ test("a block of the spec on the Spec view's address draws the Spec view and no 
     body.view.unmount();
   } finally {
     names.mockRestore();
+  }
+});
+
+/** The row control of `nodeId`'s first row that says `label` (`CONTROL_LABELS.fold` or
+ *  `unfold`). */
+function rowControl(container: HTMLElement, nodeId: string, label: string): HTMLElement {
+  const control = rowsFor(container, nodeId)[0]?.querySelector<HTMLElement>(
+    `button[aria-label="${label}"]`
+  );
+  if (control == null) throw new Error(`${nodeId}'s row draws no ${label}`);
+  return control;
+}
+
+// On Conversation the first load names the rows its first draw draws,
+// and an unfold of a branch reads the names of the rows it draws, and no others: its new rows'
+// addresses, in a read of their own, never the first draw's again. A fold and the same unfold
+// again draw rows the page holds the names of, and read nothing.
+test("an unfold on Conversation reads the names of the rows it draws and no others", async () => {
+  setViewport(1440);
+  const user = userEvent.setup();
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const address = (id: string) => buildDispatchReference({ id, key: KEY, kind: "comment" });
+  try {
+    const body = renderAddressedBody(presetPath(KEY, "conversation"), TWO_THREADS);
+    const { container } = body.view;
+    await waitFor(() => expect(rowsFor(container, "head-a")).toHaveLength(1));
+    await waitFor(() => expect(body.client.isFetching()).toBe(0));
+    expect(rowsFor(container, "reply-a"), "the first draw drew the folded reply").toHaveLength(0);
+    const firstLoad = names.mock.calls.map(([refs]) => refs);
+    expect(firstLoad.flat(), "the first load named the drawn heads").toContain(address("head-a"));
+    expect(firstLoad.flat(), "the first load named a row it does not draw").not.toContain(
+      address("reply-a")
+    );
+
+    await user.click(rowControl(container, "head-a", CONTROL_LABELS.unfold));
+    await waitFor(() => expect(rowsFor(container, "reply-a")).toHaveLength(1));
+    await waitFor(() => expect(names).toHaveBeenCalledTimes(firstLoad.length + 1));
+    await waitFor(() => expect(body.client.isFetching()).toBe(0));
+    expect(
+      names.mock.calls.slice(firstLoad.length).map(([refs]) => refs),
+      "the unfold's names read asked for other rows than the one it drew"
+    ).toEqual([[address("reply-a")]]);
+
+    await user.click(rowControl(container, "head-a", CONTROL_LABELS.fold));
+    await waitFor(() => expect(rowsFor(container, "reply-a")).toHaveLength(0));
+    await user.click(rowControl(container, "head-a", CONTROL_LABELS.unfold));
+    await waitFor(() => expect(rowsFor(container, "reply-a")).toHaveLength(1));
+    await act(async () => Bun.sleep(10));
+    expect(names, "the same unfold again read names the page holds").toHaveBeenCalledTimes(
+      firstLoad.length + 1
+    );
+  } finally {
+    names.mockRestore();
+  }
+});
+
+/** The issue's Verification document, whose check the act cases below unfold. */
+const verificationDocument: Artifact = {
+  ...specDocument,
+  id: "artifact-verification",
+  name: "Verification",
+  ref_key: "artifact:artifact-verification",
+  slug: "verification-md",
+};
+
+/** The issue of the check cases: the decisions fixture's, with a Verification document. */
+const CHECKED_ISSUE: IssueDetails = {
+  ...issueDetails(),
+  artifacts: [...(issueDetails().artifacts ?? []), verificationDocument],
+  verification_artifact_id: verificationDocument.id,
+};
+
+/** The block of the check the cases unfold: the first-load records' check with three results. */
+const UNFOLDED_CHECK = "k-drawn";
+
+/** The unfolded check's row. */
+const CHECK_ROW = `${verificationDocument.slug}#b-${UNFOLDED_CHECK}`;
+
+/** A results answer as the first-load records hold it, read as far as the cases read it. */
+interface RecordedResults {
+  readonly checks:
+    | readonly {
+        readonly artifact_id: string;
+        readonly block_id: string;
+        readonly ref: string;
+        readonly results: readonly { readonly id: string; readonly observed?: string }[] | null;
+      }[]
+    | null;
+  readonly issue: string;
+  readonly verification_artifact_id: string;
+}
+
+/** The answer of the first-load record `name` (`testdata/first_load`, the real handlers' own) for
+ *  the check `UNFOLDED_CHECK` alone, as `CHECKED_ISSUE`'s: its key and its Verification document
+ *  in place of the record's own. */
+function recordedCheck(name: string): RecordedResults {
+  const answer = firstLoadRecord<RecordedResults>(name).body;
+  return {
+    ...answer,
+    checks: (answer.checks ?? [])
+      .filter((check) => check.block_id === UNFOLDED_CHECK)
+      .map((check) => ({
+        ...check,
+        artifact_id: verificationDocument.id,
+        ref: buildDispatchReference({
+          block: { id: check.block_id },
+          key: KEY,
+          kind: "artifact",
+          slug: verificationDocument.slug,
+        }),
+      })),
+    issue: KEY,
+    verification_artifact_id: verificationDocument.id,
+  };
+}
+
+/** The check's results whole, as `results?check=<block id>` answers them, and each result's
+ *  words, which the base drew on Conversation from its whole results read. */
+const WHOLE_CHECK = recordedCheck("results.check");
+const RESULT_WORDS = (WHOLE_CHECK.checks?.[0]?.results ?? []).map((result) => ({
+  id: result.id,
+  words: result.observed ?? "",
+}));
+
+/** Conversation's outline of `CHECKED_ISSUE`, every read of its first load answered: the results
+ *  as Conversation reads them (`results=standing`, the first-load record), each document's blocks
+ *  none, and every other read empty (`seedBodyReads`). */
+function renderCheckedOutline() {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  seedBodyReads(client, { comments: [] });
+  client.setQueryData(
+    issueResultsViewQuery(KEY, { results: "standing" }).queryKey,
+    recordedCheck("results.standing") as never
+  );
+  for (const id of treeDocumentIds(CHECKED_ISSUE)) {
+    client.setQueryData(artifactBlocksQuery(id).queryKey, []);
+  }
+  const held: { navigate?: NavigateFunction } = {};
+  const view = render(
+    <MemoryRouter initialEntries={[presetPath(KEY, "conversation")]}>
+      <QueryClientProvider client={client}>
+        <KeymapProvider>
+          <MarginProvider>
+            <AddressedBody held={held} issue={CHECKED_ISSUE} Slot={BodySlot} />
+          </MarginProvider>
+        </KeymapProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  return { client, view };
+}
+
+/** Each result row of the check, by its result's id, with whether it reads busy and whether it
+ *  draws its result's words; a result drawn as no row is left out. */
+function resultRows(
+  container: HTMLElement
+): { readonly busy: boolean; readonly id: string; readonly words: boolean }[] {
+  return RESULT_WORDS.flatMap(({ id, words }) => {
+    const row = rowsFor(container, id)[0];
+    return row === undefined
+      ? []
+      : [
+          {
+            busy: row.getAttribute("aria-busy") === "true",
+            id,
+            words: (row.textContent ?? "").includes(words),
+          },
+        ];
+  });
+}
+
+/** The result rows as `resultRows` reads them, each busy and wordless, or each drawn whole. */
+const resultsOut = () => RESULT_WORDS.map(({ id }) => ({ busy: true, id, words: false }));
+const resultsDrawn = () => RESULT_WORDS.map(({ id }) => ({ busy: false, id, words: true }));
+
+/** One read of the check's own results, held: what answers it, and what refuses it. */
+interface HeldCheckRead {
+  readonly reject: (reason: unknown) => void;
+  readonly resolve: (answer: never) => void;
+}
+
+/** The reads of the check's own results, each held until the case answers it (`answers`, in
+ *  the order they were sent), and their spy. */
+function heldCheckReads(): {
+  readonly answers: readonly HeldCheckRead[];
+  readonly reads: Mock<typeof api.getNarrowedIssueResults>;
+} {
+  const answers: HeldCheckRead[] = [];
+  const reads = spyOn(api, "getNarrowedIssueResults").mockImplementation(() => {
+    const answer = Promise.withResolvers<never>();
+    answers.push(answer);
+    return answer.promise;
+  });
+  return { answers, reads };
+}
+
+/** The one request a read of the check's own results is. */
+const CHECK_READ: [string, IssueResultsOptions] = [
+  KEY,
+  { check: UNFOLDED_CHECK, results: undefined },
+];
+
+/**
+ * The act that draws the check's result rows at `width`: at
+ * 1440 px the unfold of the check; at 390 px, where an unfold of a branch below the drawn levels
+ * draws one counted line, the unfold, which draws no result row and reads nothing, then the
+ * press on that line.
+ */
+async function drawResults(
+  user: UserEvent,
+  container: HTMLElement,
+  width: 390 | 1440,
+  reads: Mock<typeof api.getNarrowedIssueResults>
+): Promise<void> {
+  const sent = reads.mock.calls.length;
+  await user.click(rowControl(container, CHECK_ROW, CONTROL_LABELS.unfold));
+  if (width === 1440) return;
+  const line = await waitFor(() => {
+    const found = container.querySelector<HTMLElement>("[data-branch-more] button");
+    if (found === null) throw new Error("the unfold at 390 px drew no counted line");
+    return found;
+  });
+  await act(async () => Bun.sleep(10));
+  expect(resultRows(container), "the unfold at 390 px drew the check's results").toEqual([]);
+  expect(reads.mock.calls.length, "the unfold at 390 px read the check's results").toBe(sent);
+  await user.click(line);
+}
+
+/** A fold of the check and its unfold again, which draw its result rows in place again. */
+async function foldAndUnfoldCheck(user: UserEvent, container: HTMLElement): Promise<void> {
+  await user.click(rowControl(container, CHECK_ROW, CONTROL_LABELS.fold));
+  await waitFor(() => expect(resultRows(container)).toEqual([]));
+  await user.click(rowControl(container, CHECK_ROW, CONTROL_LABELS.unfold));
+}
+
+// With a check's results folded on Conversation, the
+// first load reads the results with their standing fields alone, so a result row holds no words,
+// and the act that draws a check's result rows reads that check's results whole
+// (`results?check=<block id>`): the rows read busy at once, the request goes out at once, and
+// once it answers the rows draw the words the base drew from its whole results read. A second
+// press while the read is out sends no second request and the rows stay busy; once it answered,
+// the rows are drawn again from the cache with no request. At 390 px the unfold draws one
+// counted line and reads nothing, and the press on that line is the act.
+for (const width of [1440, 390] as const) {
+  test(`at ${width} px the act that draws a check's result rows reads its results whole and draws their words from the answer`, async () => {
+    setViewport(width);
+    const user = userEvent.setup();
+    const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+    const { answers, reads } = heldCheckReads();
+    try {
+      const { client, view } = renderCheckedOutline();
+      const { container } = view;
+      await waitFor(() => expect(rowsFor(container, CHECK_ROW)).toHaveLength(1));
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+      expect(resultRows(container), "the first draw drew the folded results").toEqual([]);
+      expect(reads, "the first load read a check's results").not.toHaveBeenCalled();
+
+      await drawResults(user, container, width, reads);
+      await waitFor(() => expect(resultRows(container)).toEqual(resultsOut()), { timeout: 200 });
+      await waitFor(() => expect(reads.mock.calls).toEqual([CHECK_READ]), { timeout: 200 });
+
+      await foldAndUnfoldCheck(user, container);
+      await waitFor(() => expect(resultRows(container)).toEqual(resultsOut()));
+      expect(reads.mock.calls, "a second press sent a second request").toEqual([CHECK_READ]);
+
+      await act(async () => answers[0]?.resolve(WHOLE_CHECK as never));
+      await waitFor(() => expect(resultRows(container)).toEqual(resultsDrawn()), {
+        timeout: 200,
+      });
+
+      await foldAndUnfoldCheck(user, container);
+      expect(resultRows(container), "the cached results were not drawn at once").toEqual(
+        resultsDrawn()
+      );
+      await act(async () => Bun.sleep(10));
+      expect(reads.mock.calls, "the results drawn again were read again").toEqual([CHECK_READ]);
+      view.unmount();
+    } finally {
+      names.mockRestore();
+      reads.mockRestore();
+    }
+  });
+}
+
+// The act table's failed read of a check's results: its line over the tree, in the page's words,
+// with a Retry that takes the focus as the answer to the reader's act; the result rows stay drawn
+// without their words, and Retry reads them again, busy until the answer draws their words and
+// takes the line away.
+test("a check's results read an act sent that fails draws its line with Retry, which takes the focus and reads them again, at both sizes", async () => {
+  for (const width of [1440, 390] as const) {
+    setViewport(width);
+    const user = userEvent.setup();
+    const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+    const { answers, reads } = heldCheckReads();
+    try {
+      const { client, view } = renderCheckedOutline();
+      const { container } = view;
+      await waitFor(() => expect(rowsFor(container, CHECK_ROW)).toHaveLength(1));
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+
+      await drawResults(user, container, width, reads);
+      await waitFor(() => expect(reads.mock.calls).toEqual([CHECK_READ]));
+      await act(async () => answers[0]?.reject(serverDown()));
+      const line = await waitFor(() => failedLineSaying(container, STATE_LINES.results_unreadable));
+      const retry = line.querySelector<HTMLElement>("button");
+      await waitFor(() =>
+        expect(document.activeElement, `at ${width} px Retry took no focus`).toBe(retry)
+      );
+      expect(resultRows(container)).toEqual(
+        RESULT_WORDS.map(({ id }) => ({ busy: false, id, words: false }))
+      );
+
+      if (retry === null) throw new Error("the line draws no Retry");
+      await user.click(retry);
+      await waitFor(() => expect(reads.mock.calls).toEqual([CHECK_READ, CHECK_READ]));
+      await waitFor(() => expect(resultRows(container)).toEqual(resultsOut()));
+      await act(async () => answers[1]?.resolve(WHOLE_CHECK as never));
+      await waitFor(() => expect(resultRows(container)).toEqual(resultsDrawn()));
+      expect(container.querySelectorAll("[data-failed-read]")).toHaveLength(0);
+      view.unmount();
+    } finally {
+      names.mockRestore();
+      reads.mockRestore();
+    }
   }
 });

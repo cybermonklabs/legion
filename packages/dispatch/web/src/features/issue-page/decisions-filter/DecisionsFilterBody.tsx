@@ -13,7 +13,6 @@ import {
 } from "react";
 import { useNavigate } from "react-router-dom";
 
-import type { Artifact, IssueDetails } from "../../../api/types";
 import { abortOnReaderAct, focusForFollowing } from "../../../components/reader-acts";
 import { KEPT_SCROLLER } from "../../../components/scroll-box-names";
 import { textMutedOnCanvas } from "../../../theme/classes";
@@ -50,6 +49,7 @@ import {
   STATE_LINES,
 } from "../page-words";
 import { usePressFocus } from "../press-focus";
+import type { PageArtifact, PageIssue } from "../slot-props";
 import { FailedReadLine } from "../slots/failed-read-line";
 import { FAILED_READ_RETRY } from "../tree-focus";
 import type { DrawnRow } from "../tree-fold";
@@ -158,7 +158,7 @@ export function DecisionsFilterBody({
   addressActs?: RefObject<AbortController | undefined>;
   /** Each artifact of the issue by its slug, which is how a decision names the document a Keep
    *  is written against (`issue-artifacts.ts`). */
-  artifacts: ReadonlyMap<string, Artifact>;
+  artifacts: ReadonlyMap<string, PageArtifact>;
   /** What the page says where the issue holds no ask and no decision the filter draws, once
    *  the reads that say which asks and decisions there are hold their answers. */
   emptyLine: string;
@@ -168,7 +168,7 @@ export function DecisionsFilterBody({
   holdsEscape: boolean;
   /** Whether the issue is closed, which Keep and Change are refused on. */
   isClosed: boolean;
-  issue: IssueDetails;
+  issue: PageIssue;
   /** The names' line while the page's names reads stand failed (`outline-reads.ts`'s
    *  `useOutlineReads`), the outline's own: its words and a Retry that asks those reads again, and
    *  none while they do not stand failed. Every reference the rows draw waits on those names

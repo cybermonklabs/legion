@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"sort"
 	"strings"
@@ -33,7 +34,7 @@ const (
 )
 
 func (s *server) askIDInputForOwner(ctx context.Context, q queryer, who model.Actor, owner owner) error {
-	asks, _, err := s.queryOwnerAsks(ctx, q, who, owner, "open")
+	asks, _, err := s.queryOwnerAsks(ctx, q, who, owner, "open", true)
 	if err != nil {
 		return err
 	}
@@ -1033,6 +1034,8 @@ type issueAskRow struct {
 	shapedAsk
 	LastReply *model.AskLastReply `json:"last_reply"`
 	Thread    *askThread          `json:"thread,omitempty"`
+	// wholeReplies is the classification already used to hydrate and shape a heads page.
+	wholeReplies map[string]bool
 }
 
 // listIssueAsks returns asks on an issue, filtered by state: "open" or "answered" match only
@@ -1042,23 +1045,42 @@ type issueAskRow struct {
 // pay to build them. That parameter batches thread reads over the whole answer, and under
 // order=activity only the page's asks are built (readAskThreadPage). At a cut the list answers
 // no page (refuseThreadPageAtCut), and its rows leave out what issueAsksAtTheCut names.
+//
+// replies=heads answers the page with its threads (order=activity and thread=1), with each
+// reply that joins its parent's record as its head. words=none answers the unpaged list as
+// askWordsOmitted rows, without building display wrappers or reading backlink counts or rewrites.
 func (s *server) listIssueAsks(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || refuseThreadPageAtCut(w, r) {
 		return
 	}
-	state, err := parseAskListState(r)
+	query := r.URL.Query()
+	state, err := parseAskListState(query)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	withThread, err := parseAskListThread(r)
+	withThread, err := parseAskListThread(query)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	page, err := parseThreadPage(r.URL.Query())
+	page, err := parseThreadPage(query)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
+		return
+	}
+	heads, err := parseRepliesHeads(query, page != nil && withThread, "order=activity and thread=1")
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	words, err := queryOption("words", query["words"], "none")
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if words != "" && (page != nil || withThread) {
+		writeError(w, r, apicode.InvalidQuery, "words=none answers the list without its words, and takes no order=activity and no thread=1")
 		return
 	}
 	who, ok := s.actingReader(w, r)
@@ -1066,7 +1088,12 @@ func (s *server) listIssueAsks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if page != nil {
-		result, err := s.readAskThreadPage(r.Context(), who, r.PathValue("key"), state, *page, withThread, wantsDisplayTrees(r))
+		var result any
+		if heads {
+			result, err = s.readAskThreadHeadsPage(r.Context(), who, r.PathValue("key"), state, *page, wantsDisplayTrees(r))
+		} else {
+			result, err = s.readAskThreadPage(r.Context(), who, r.PathValue("key"), state, *page, withThread, wantsDisplayTrees(r))
+		}
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -1074,13 +1101,21 @@ func (s *server) listIssueAsks(w http.ResponseWriter, r *http.Request) {
 		WriteJSON(w, http.StatusOK, result)
 		return
 	}
-	asks, lastReplies, err := s.queryOwnerAsks(r.Context(), s.deps.Store.Pool, who, issueOwner(r.PathValue("key")), state)
+	asks, lastReplies, err := s.queryOwnerAsks(r.Context(), s.deps.Store.Pool, who, issueOwner(r.PathValue("key")), state, words == "")
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	if words != "" {
+		if err := s.issueAsksAtTheCut(r.Context(), asks, nil, false); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		WriteJSON(w, http.StatusOK, asksWithoutWords(asks))
+		return
+	}
 	trees := wantsDisplayTrees(r)
-	rows, err := s.shapeIssueAskRows(r.Context(), who, asks, lastReplies, withThread, trees)
+	rows, err := s.shapeIssueAskRows(r.Context(), who, asks, lastReplies, withThread, trees, false)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1092,15 +1127,88 @@ func (s *server) listIssueAsks(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, rows)
 }
 
+// askWordsOmitted is one row of an issue's ask list under words=none: the id, issue, kind,
+// state, block and time its counts read, the answer's id and chosen labels, option ids and
+// resolution kind, with none of its words, and words_omitted: true.
+type askWordsOmitted struct {
+	ID            string                  `json:"id"`
+	IssueKey      *string                 `json:"issue_key"`
+	Kind          string                  `json:"kind"`
+	State         string                  `json:"state"`
+	BlockID       *string                 `json:"block_id"`
+	BlockArtifact *model.AskBlockArtifact `json:"block_artifact,omitempty"`
+	Options       []askOptionMark         `json:"options"`
+	Answer        *askAnswerMark          `json:"answer"`
+	Resolution    *askResolutionMark      `json:"resolution,omitempty"`
+	CreatedAt     time.Time               `json:"created_at"`
+	WordsOmitted  bool                    `json:"words_omitted" const:"true"`
+}
+
+// askOptionMark is an option of an askWordsOmitted: its id alone, absent while the ask's parts
+// are not indexed yet, as model.AskOption's.
+type askOptionMark struct {
+	ID string `json:"id,omitempty"`
+}
+
+// askAnswerMark is the answer of an askWordsOmitted: its id, as model.AskAnswer's, and the
+// options it chose.
+type askAnswerMark struct {
+	ID       string   `json:"id,omitempty"`
+	Selected []string `json:"selected"`
+}
+
+// askResolutionMark is the resolution of an askWordsOmitted: its kind alone.
+type askResolutionMark struct {
+	Kind string `json:"kind"`
+}
+
+// asksWithoutWords is asks, an issue's ask list, as words=none answers it, in its order.
+func asksWithoutWords(asks []model.Ask) []askWordsOmitted {
+	marked := make([]askWordsOmitted, len(asks))
+	for index, row := range asks {
+		marked[index] = askWordsOmitted{
+			ID: row.ID, IssueKey: row.IssueKey, Kind: row.Kind, State: row.State, BlockID: row.BlockID,
+			BlockArtifact: row.BlockArtifact, CreatedAt: row.CreatedAt, WordsOmitted: true,
+		}
+		if row.Options != nil {
+			marked[index].Options = make([]askOptionMark, len(row.Options))
+			for position, option := range row.Options {
+				marked[index].Options[position] = askOptionMark{ID: option.ID}
+			}
+		}
+		if answer := row.Answer; answer != nil {
+			marked[index].Answer = &askAnswerMark{ID: answer.ID, Selected: answer.Selected}
+		}
+		if resolution := row.Resolution; resolution != nil {
+			marked[index].Resolution = &askResolutionMark{Kind: resolution.Kind}
+		}
+	}
+	return marked
+}
+
 // attachIssueAskThreads hangs each row's thread off it, read for who. loadAskThreads leaves
 // `answers` empty - an Inbox row, its other caller, is an open ask and can have none - so this
-// list, which does carry answered asks, merges them over the same ask ids itself.
-func (s *server) attachIssueAskThreads(ctx context.Context, who model.Actor, rows []issueAskRow, reader *displayTreeReader) error {
+// list, which does carry answered asks, merges them over the same ask ids itself. Under heads
+// (replies=heads) it shapes only the replies that begin a record of their own (wholeReplies; an
+// ask's record is on text where the ask is anchored), and leaves every other as it was read.
+func (s *server) attachIssueAskThreads(ctx context.Context, who model.Actor, rows []issueAskRow, reader *displayTreeReader, heads bool) error {
 	askIDs := make([]string, len(rows))
 	for index := range rows {
 		askIDs[index] = rows[index].ID
 	}
-	threads, err := s.loadAskThreads(ctx, who, askIDs, reader)
+	var whole func(string, []model.Comment) map[string]bool
+	if heads {
+		indexes := make(map[string]int, len(rows))
+		for index := range rows {
+			indexes[rows[index].ID] = index
+		}
+		whole = func(askID string, replies []model.Comment) map[string]bool {
+			row := &rows[indexes[askID]]
+			row.wholeReplies = wholeReplies(askID, row.Anchor != nil, commentThreadReplies(replies))
+			return row.wholeReplies
+		}
+	}
+	threads, err := s.loadAskThreadsWith(ctx, who, askIDs, reader, whole)
 	if err != nil {
 		return err
 	}
@@ -1119,8 +1227,8 @@ func (s *server) attachIssueAskThreads(ctx context.Context, who model.Actor, row
 	return nil
 }
 
-func parseAskListState(r *http.Request) (string, error) {
-	state := r.URL.Query().Get("state")
+func parseAskListState(query url.Values) (string, error) {
+	state := query.Get("state")
 	if state == "" {
 		return "all", nil
 	}
@@ -1133,8 +1241,8 @@ func parseAskListState(r *http.Request) (string, error) {
 // parseAskListThread reads ?thread=, which asks an issue's ask list to carry each ask's thread:
 // absent is a row without one, `1` is a row with it. Any other value is a caller that meant
 // something this server does not read, refused rather than silently answered without the thread.
-func parseAskListThread(r *http.Request) (bool, error) {
-	thread := r.URL.Query().Get("thread")
+func parseAskListThread(query url.Values) (bool, error) {
+	thread := query.Get("thread")
 	if thread == "" {
 		return false, nil
 	}
@@ -1407,11 +1515,11 @@ var (
 
 // queryOwnerAsks returns an owner's asks, oldest first, filtered by state ("all",
 // "open", or "answered"), each with its opening event id, its block document, the part ids of its
-// options and answer with its part revision (attachAskPartIDs), its rewrite (queueAskRewrites)
-// and WaitingOn when open. The newest reply in each ask's thread is returned keyed by ask id; an
-// ask nobody has replied to has no entry. The issue detail's `open_asks` and the issue's own ask
-// list read through it.
-func (s *server) queryOwnerAsks(ctx context.Context, q queryer, who model.Actor, owner owner, state string) ([]model.Ask, map[string]model.AskLastReply, error) {
+// options and answer with its part revision (attachAskPartIDs), and WaitingOn when open.
+// With words it also reads backlink counts and rewrites (queueAskRewrites).
+// The newest reply in each ask's thread is returned keyed by ask id; an ask nobody has replied to
+// has no entry. The issue detail's `open_asks` and the issue's own ask list read through it.
+func (s *server) queryOwnerAsks(ctx context.Context, q queryer, who model.Actor, owner owner, state string, words bool) ([]model.Ask, map[string]model.AskLastReply, error) {
 	var query, value string
 	switch {
 	case owner.IssueKey != nil:
@@ -1437,14 +1545,14 @@ func (s *server) queryOwnerAsks(ctx context.Context, q queryer, who model.Actor,
 	default:
 		return nil, nil, errorf(apicode.OwnerInvalid, "owner requires exactly one issue or artifact")
 	}
-	return queryAskReads(ctx, q, who, query, value)
+	return queryAskReads(ctx, q, who, words, query, value)
 }
 
 // queryAskReads runs statement, an askReadColumns query, and answers its asks in the order it
-// lists them, each with its details and its rewrite (loadAskReadDetails), and the newest reply in
-// each ask's thread keyed by ask id (scanAskReads). An owner's asks (queryOwnerAsks) and an
-// issue's ask page (readAskThreadPage) read through it.
-func queryAskReads(ctx context.Context, q queryer, who model.Actor, statement string, args ...any) ([]model.Ask, map[string]model.AskLastReply, error) {
+// lists them, each with its details and, with words, its backlink count and rewrite
+// (loadAskReadDetails), and the newest reply in each ask's thread keyed by ask id (scanAskReads).
+// An owner's asks (queryOwnerAsks) and an issue's ask page (readAskThreadPage) read through it.
+func queryAskReads(ctx context.Context, q queryer, who model.Actor, words bool, statement string, args ...any) ([]model.Ask, map[string]model.AskLastReply, error) {
 	rows, err := q.Query(ctx, statement, args...)
 	if err != nil {
 		return nil, nil, err
@@ -1454,7 +1562,7 @@ func queryAskReads(ctx context.Context, q queryer, who model.Actor, statement st
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := loadAskReadDetails(ctx, q, who, askReadPointers(asks)); err != nil {
+	if err := loadAskReadDetails(ctx, q, who, askReadPointers(asks), words); err != nil {
 		return nil, nil, err
 	}
 	return asks, replies, nil

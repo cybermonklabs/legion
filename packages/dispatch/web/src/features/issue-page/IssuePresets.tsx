@@ -74,19 +74,33 @@ import { useShortcutHelpOpener } from "./shortcut-help-opener";
  * control, as a press on the view that is on does. Escape from inside it or from the control
  * closes it with the focus on the control, Tab closes it with the focus on the control, and a
  * press outside it closes it.
+ *
+ * A press on a view sends that view's reads from its handler (`onPress`),
+ * before the view is drawn, and the view it turns on is drawn current at once, its
+ * control busy (`aria-busy`) while the reads its first screen is drawn from are out
+ * (`readsOut`), until they answer. A view the page opened on, with no press, draws no busy
+ * control while its first load reads, so the first draw is the one it was.
  */
 export function IssuePresets({
   active,
   issueKey,
+  onPress,
   outline,
+  readsOut = false,
   signals,
   threads,
 }: {
   active: Preset;
   issueKey: string;
+  /** Sends the reads of the view a press turns on (`view-reads.ts`'s `useViewPress`), from the
+   *  press's own handler; none where the row is drawn with no reads to send. */
+  onPress?: (to: Preset) => void;
   /** The Outline control, beside the one control below 1024 px where the Contents pane is not
    *  drawn (R14), and undefined wherever no Outline control is drawn. */
   outline?: ReactNode;
+  /** Whether a read the view that is on draws its first screen from is out
+   *  (`slots/view-row.tsx`): the control a press turned on reads busy while it is. */
+  readsOut?: boolean;
   /** What each filter control draws after its name (`presets.ts`'s `filterSignals`). Dashboard
    *  draws no signal, since what waits on the reader is counted in the header
    *  (dispatch://INFRA-5702/spec#b-r-header-count), and nor does Conversation.
@@ -121,6 +135,10 @@ export function IssuePresets({
     return preset === "threads" && threads !== undefined ? { preset, signal: threads } : undefined;
   };
   const activeSignal = drawnSignal(active);
+  // The view the reader's last press turned on: its control reads busy while the reads its first
+  // screen is drawn from are out, and no control does on the view the page opened on.
+  const [pressedTo, setPressedTo] = useState<Preset | undefined>(undefined);
+  const busy = pressedTo === active && readsOut;
 
   // A press on a view turns it on, or off where it is the one on; Conversation turns every view
   // off, and is a press that changes nothing only where Conversation is on at its own address or
@@ -137,9 +155,11 @@ export function IssuePresets({
     ) {
       return;
     }
-    navigate(
-      presetPath(issueKey, preset === active && preset !== "conversation" ? "conversation" : preset)
-    );
+    const to = preset === active && preset !== "conversation" ? "conversation" : preset;
+    // The view's reads go out from the press itself, before the view is drawn.
+    onPress?.(to);
+    setPressedTo(to);
+    navigate(presetPath(issueKey, to));
   };
   const walk = (event: KeyboardEvent<HTMLElement>, from: Preset) => {
     const at = PRESET_ORDER.indexOf(from);
@@ -195,6 +215,7 @@ export function IssuePresets({
           onMouseDown={keepFocusOnPress}
         >
           <DisplayMenu
+            busy={busy}
             closeOnChoice
             label={CONTROL_LABELS.presets}
             onOpenChange={setOpen}
@@ -238,7 +259,7 @@ export function IssuePresets({
                 <MenuMark />
               </>
             }
-            triggerClassName={`flex min-w-0 flex-1 items-center justify-between gap-2 rounded-lg border px-3 py-1.5 text-sm leading-5 font-semibold ${pageHairBorder} ${pagePaperBg} ${pageInkText} ${focusVisibleRing}`}
+            triggerClassName={`flex min-w-0 flex-1 items-center justify-between gap-2 rounded-lg border px-3 py-1.5 text-sm leading-5 font-semibold aria-busy:opacity-50 ${pageHairBorder} ${pagePaperBg} ${pageInkText} ${focusVisibleRing}`}
           />
         </div>
         {/* After the one control, as the 390 px picture draws it. */}
@@ -277,10 +298,11 @@ export function IssuePresets({
               key={preset}
             >
               <button
+                aria-busy={(on && busy) || undefined}
                 aria-describedby={signal === undefined ? undefined : signalId(preset)}
                 aria-labelledby={nameId(preset)}
                 aria-pressed={on}
-                className="pt-[7px] pb-1.5 pl-3 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-page-ink"
+                className="pt-[7px] pb-1.5 pl-3 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-page-ink aria-busy:opacity-50"
                 id={toggleId(preset)}
                 onClick={() => press(preset)}
                 onFocus={() => setStop(preset)}

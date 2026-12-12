@@ -41,6 +41,7 @@ import {
   useMarginDrawer,
   useMarginDrawerState,
 } from "../issue-page/margin-slot";
+import { briefIssue } from "../issue-page/view-reads-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
@@ -151,6 +152,8 @@ function landingClient(comments: Comment[], asks: Ask[] = []): QueryClient {
     },
   });
   queryClient.setQueryData(["issue", issue.key], issue);
+  // In Details the margin reads the new page's brief issue read.
+  queryClient.setQueryData(["issue", issue.key, "brief"], briefIssue(issue));
   queryClient.setQueryData(["inbox"], asks);
   queryClient.setQueryData(["asks", issue.key], asks);
   queryClient.setQueryData(["user-state"], {});
@@ -351,6 +354,184 @@ test("a desktop link to a comment's node marks its card without expanding its th
   }
 });
 
+/** The margin's reads of the issue's whole records, each spied and answered: the whole issue, its
+ *  comments (the one comment beside the spec) and its asks. */
+function spyWholeReads(asks: Ask[] = []) {
+  const reads = {
+    asks: spyOn(api, "listIssueAsks").mockResolvedValue(
+      asks.map((ask) => ({ ...ask, last_reply: null }))
+    ),
+    comments: spyOn(api, "listComments").mockResolvedValue([comment] as never),
+    issue: spyOn(api, "getIssue").mockResolvedValue(issue),
+  };
+  return {
+    ...reads,
+    /** The whole asks the margin asked for: `listIssueAsks` with `all`. */
+    wholeAsks: () => reads.asks.mock.calls.filter(([, state]) => state === "all"),
+    restore: () => {
+      for (const spy of Object.values(reads)) spy.mockRestore();
+    },
+  };
+}
+
+/** The client of a first load of the new issue page as the margin finds it: it holds what the
+ *  page's own reads hold before the margin asks anything - the brief issue read,
+ *  the inbox and the reader's state - and none of the issue's whole
+ *  reads, so each the margin needs goes out. */
+function firstLoadClient(): QueryClient {
+  const queryClient = new QueryClient({
+    defaultOptions: {
+      mutations: { retry: false },
+      queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
+    },
+  });
+  queryClient.setQueryData(["issue", issue.key, "brief"], briefIssue(issue));
+  queryClient.setQueryData(["inbox"], []);
+  queryClient.setQueryData(["user-state"], {});
+  return queryClient;
+}
+
+/** A control of the page that opens Details, as the new page's own Details control does. */
+function OpenDetails(): ReactNode {
+  const drawer = useMarginDrawer();
+  return (
+    <button onClick={() => drawer?.setOpen(true, "reader")} type="button">
+      Open Details
+    </button>
+  );
+}
+
+/** The margin at `path` on the new issue page's frame, Details shut, over `queryClient`. */
+function renderFirstLoad(path: string, queryClient: QueryClient): RenderResult {
+  return render(
+    <MemoryRouter initialEntries={[path]}>
+      <QueryClientProvider client={queryClient}>
+        <MarginProvider>
+          <Details fills>
+            <OpenDetails />
+            <Margin />
+          </Details>
+        </MarginProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+}
+
+/** Whether the margin observes the read under `queryKey`: an observer is mounted on it. */
+function observed(queryClient: QueryClient, queryKey: readonly unknown[]): boolean {
+  return (
+    (queryClient.getQueryCache().find({ exact: true, queryKey })?.getObserversCount() ?? 0) > 0
+  );
+}
+
+// On the new issue page the margin is Details, and a shut
+// Details draws none of its cards, so its first load at an address that names no item beside a
+// document - Dashboard's own, which reads none of them - sends no whole comments, no whole asks
+// and no whole issue read: it takes the issue from the page's brief read, and observes the other
+// two unsent.
+test("on the new page with Details shut, the margin's first load sends no whole issue, comments or asks read", async () => {
+  const reads = spyWholeReads();
+  const queryClient = firstLoadClient();
+  const view = renderFirstLoad(buildIssuePath({ key: issue.key, kind: "issue" }), queryClient);
+  try {
+    await waitFor(() => {
+      expect(
+        observed(queryClient, ["comments", issue.key]),
+        "the margin observes no comments"
+      ).toBe(true);
+      expect(observed(queryClient, ["asks", issue.key]), "the margin observes no asks").toBe(true);
+    });
+    await marginSettled();
+    expect(reads.comments, "the margin read the issue's whole comments").not.toHaveBeenCalled();
+    expect(reads.wholeAsks(), "the margin read the issue's whole asks").toEqual([]);
+    expect(reads.issue, "the margin read the whole issue").not.toHaveBeenCalled();
+    expect(screen.getByTestId("desktop-margin-shell").hasAttribute("hidden")).toBe(true);
+  } finally {
+    view.unmount();
+    reads.restore();
+  }
+});
+
+// The same load, and the reader opens Details: the opening sends the comments and the asks, and
+// the margin draws its cards from them as it always has. The issue stays the brief read.
+test("on the new page, opening Details sends the margin's comments and asks reads and draws its cards", async () => {
+  const user = userEvent.setup();
+  const reads = spyWholeReads([anchoredAsk]);
+  const getAsk = answerAnchoredAsk();
+  const queryClient = firstLoadClient();
+  const view = renderFirstLoad(buildIssuePath({ key: issue.key, kind: "issue" }), queryClient);
+  try {
+    await waitFor(() => expect(observed(queryClient, ["comments", issue.key])).toBe(true));
+    await marginSettled();
+    expect(reads.comments).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Open Details" }));
+    expect(await screen.findByTestId(`margin-comment-${comment.id}`)).toBeInTheDocument();
+    expect(reads.comments.mock.calls).toEqual([[issue.key]]);
+    expect(reads.wholeAsks()).toEqual([[issue.key, "all"]]);
+    expect(reads.issue, "opening Details read the whole issue").not.toHaveBeenCalled();
+    expect(await screen.findByText(anchoredAsk.question)).toBeInTheDocument();
+    expect(screen.getByTestId("desktop-margin-shell").hasAttribute("hidden")).toBe(false);
+  } finally {
+    view.unmount();
+    reads.restore();
+    getAsk.mockRestore();
+  }
+});
+
+// R14 on a first load: an address that names a comment beside its document (`?mark=`) lands on
+// its card, so the margin reads the comments with Details still shut, and the landing opens
+// Details on the card, as it does with the comments already held.
+test("on the new page, a first load at ?mark= beside its document reads the comments and opens Details on the card", async () => {
+  const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
+  const scrollTo = stubScrollTo();
+  const reads = spyWholeReads();
+  const queryClient = firstLoadClient();
+  const view = renderFirstLoad(markedCommentPath(comment.id), queryClient);
+  try {
+    await waitFor(() =>
+      expect(
+        screen.getByTestId("desktop-margin-shell").hasAttribute("hidden"),
+        "the landing left Details shut"
+      ).toBe(false)
+    );
+    expect(await screen.findByTestId(`margin-comment-${comment.id}`)).toBeInTheDocument();
+    expect(reads.comments.mock.calls).toEqual([[issue.key]]);
+  } finally {
+    view.unmount();
+    reads.restore();
+    restoreMatchMedia();
+    scrollTo.mockRestore();
+  }
+});
+
+// Every other page has no drawer: the margin there reads the whole issue, its whole comments and
+// its whole asks on its first load, as on `main`.
+test("with no drawer, the margin's first load reads the whole issue, comments and asks as on main", async () => {
+  const reads = spyWholeReads();
+  const queryClient = firstLoadClient();
+  const view = render(
+    <MemoryRouter initialEntries={[buildIssuePath({ key: issue.key, kind: "spec" })]}>
+      <QueryClientProvider client={queryClient}>
+        <MarginProvider>
+          <Margin />
+        </MarginProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    await waitFor(() => {
+      expect(reads.issue).toHaveBeenCalledWith(issue.key);
+      expect(reads.comments).toHaveBeenCalledWith(issue.key);
+      expect(reads.wholeAsks()).toEqual([[issue.key, "all"]]);
+    });
+    await marginSettled();
+    expect(await screen.findByTestId(`margin-comment-${comment.id}`)).toBeInTheDocument();
+  } finally {
+    view.unmount();
+    reads.restore();
+  }
+});
+
 // R14: Details is closed on every load, but a reader who follows a link to
 // a comment beside its document asked to see that comment's card, so the drawer opens for it -
 // once, so their Close keeps it closed. A link to a comment's node lands on the outline and
@@ -401,16 +582,6 @@ test("a link to a card beside its document opens Details on it, and a link to a 
     scrollTo.mockRestore();
   }
 });
-
-/** The reader's own control that opens Details, as the new page's Details control does. */
-function OpenDetails(): ReactNode {
-  const drawer = useMarginDrawer();
-  return (
-    <button onClick={() => drawer?.setOpen(true, "reader")} type="button">
-      Open Details
-    </button>
-  );
-}
 
 // Holds each address's comments until after the optional reader act, then reads the resulting
 // disclosure and focus; see the module doc of `components/focus-place.ts`. The card's hold moves
@@ -1648,7 +1819,9 @@ async function closeFixture(
     client.setQueryData(["artifact", specArtifact.id, "asks"], []);
   }
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
-  client.setQueryData(["issue", "CORE-2"], { ...issue, key: "CORE-2" });
+  const destination = { ...issue, key: "CORE-2" };
+  client.setQueryData(["issue", destination.key], destination);
+  client.setQueryData(["issue", destination.key, "brief"], briefIssue(destination));
   client.setQueryData(["comments", "CORE-2"], []);
   client.setQueryData(["asks", "CORE-2"], []);
   const controls: CloseControls = {};

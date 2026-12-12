@@ -24,6 +24,7 @@ import { useOutlineEditing } from "../IssuePresetPanels";
 import { IssueTree } from "../IssueTree";
 import { issueAddress, presetPath } from "../issue-address";
 import { artifactsBySlug } from "../issue-artifacts";
+import { useMarginDrawer } from "../margin-slot";
 import { NoTooltips } from "../NoTooltips";
 import { useOutlineReads } from "../outline-reads";
 import { useOutlineRequest } from "../outline-request";
@@ -33,6 +34,7 @@ import { presetView } from "../presets";
 import { ContinuedRedirect, useFollowingReaderActs } from "../reader-acts";
 import type { SlotProps } from "../slot-props";
 import { specSummary } from "../spec-summary";
+import { readsAddress } from "../view-reads";
 import { FailedReadLine } from "./failed-read-line";
 import { useFollowing } from "./following";
 
@@ -56,8 +58,10 @@ export function BodySlot({ issue, route }: SlotProps): ReactNode {
   // line's place. With no filter on the line reads no words, and does not wait on the names.
   // What the page publishes of its batched names read the tree hands its rows and crumbs in the
   // render that draws them (`published`), so none of them reads a reference the page asks for.
-  const { failed, namesHeld, published, reads, readsHeld, readsSettled, root } =
-    useOutlineReads(issue);
+  const { failed, namesHeld, published, reads, readsHeld, readsSettled, root } = useOutlineReads(
+    issue,
+    { ...readsAddress(address, route, search), preset: "conversation" }
+  );
   const key = issue.key;
   // The conversation's current point (R12), read from the whole tree so a filter does not move it.
   const point = useCurrentPoint(root);
@@ -80,6 +84,9 @@ export function BodySlot({ issue, route }: SlotProps): ReactNode {
     search,
   });
   const ancestor = fallback?.kind === "agents-only" ? fallback.ancestor : undefined;
+  // Details opens at such a turn wherever it is shut, and takes the focus (`IssueTree`'s
+  // `landingYields`); with Details open already, the landing takes it.
+  const detailsShut = useMarginDrawer()?.open === false;
   const ancestorNamed = useMemo(
     () => (ancestor === undefined ? undefined : namedBy(ancestor)),
     [ancestor]
@@ -183,6 +190,7 @@ export function BodySlot({ issue, route }: SlotProps): ReactNode {
             holdsEscape={address.filter !== ""}
             isClosed={isClosed}
             {...(ancestor === undefined ? {} : { landingReport: KEY_REPORTS.agents_thread })}
+            landingYields={ancestor !== undefined && detailsShut}
             onEditing={onEditing}
             point={point}
             published={published}

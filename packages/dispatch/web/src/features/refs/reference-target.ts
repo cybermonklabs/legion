@@ -6,16 +6,20 @@ import {
   type QueryObserverResult,
   type QueryStatus,
   queryOptions,
-  type UseQueryOptions,
   type UseQueryResult,
-  useQueries,
   useQuery,
 } from "@tanstack/react-query";
-import { useContext } from "react";
+import { useContext, useMemo } from "react";
+import { UNSAFE_LocationContext } from "react-router-dom";
 
 import { ApiError, api, artifactVersionPath, isRefusal } from "../../api/client";
 import { artifactAtAddress, primarySpec } from "../../api/issue-cache";
-import { issueCollaboratorsQuery, issueQuery, usersQuery } from "../../api/queries";
+import {
+  issueBriefQuery,
+  issueCollaboratorsQuery,
+  issueQuery,
+  usersQuery,
+} from "../../api/queries";
 import type {
   ArchitectureComponentRead,
   Artifact,
@@ -25,6 +29,7 @@ import type {
   CommentRead,
   DisplayTree,
   GraphReferences,
+  IssueDetails,
   IssueReferenceSummary,
   IssueReferenceSummaryDocument,
   MessageRead,
@@ -32,20 +37,15 @@ import type {
 } from "../../api/types";
 import { useMarginDrawer } from "../issue-page/margin-slot";
 import { useAgentText } from "./AgentName";
-import {
-  agentsQuery,
-  EMPTY_AGENTS,
-  registeredAgent,
-  registeredTitle,
-  useRegistryPolling,
-} from "./agent-registry";
+import { registeredAgent, registeredTitle, useRegistryRows } from "./agent-registry";
 import { itemOfBlock } from "./block-reference";
 import { knownSessionQuery } from "./known-sessions";
 import { type ReferenceNaming, useMarkdownHeadline } from "./markdown-engine";
-import type { IssueRoute } from "./page-routes";
+import { type IssueRoute, parseIssuePath } from "./page-routes";
 import { type AskPartType, type CitedPost, citedPostName, citesPost } from "./post-citation";
 import { deletedLineText, editedName, type PostDeletion, postDeletion } from "./post-marks";
 import { linkTitleMax } from "./reference-names";
+import { answeredNotFound, REFERENCE_READ, useReferenceQuery } from "./reference-query";
 import { ReferenceReadsHeld } from "./reference-reads-held";
 import { RecordIssue, recordedRoles, roleHolders } from "./role-holders";
 import {
@@ -203,61 +203,6 @@ type ShownTarget = Omit<
  *  change the title's words when a background read lands. One shared value, so the projection
  *  keeps one identity across renders. */
 const TITLE_NAMING: ReferenceNaming = { names: new Map(), readsNone: true };
-
-/** Whether a read stands on anything but Dispatch's answer that its target does not exist: what
- *  a mount asks again (`REFERENCE_READ`). */
-function notAnsweredMissing(query: { readonly state: { readonly error: unknown } }): boolean {
-  return !answeredNotFound(query.state.error);
-}
-
-/**
- * What every read a drawn reference observes is held to when its read failed, which is two
- * cases. A target Dispatch answered
- * does not exist (a 404) is an answer: the reference is drawn as the words its writer wrote by
- * design (R8), and the read is not asked again because another reference to the same target
- * mounts, or the same one mounts again. TanStack's default asks such a read again on every
- * mount, each time with the tries `queryRetry` allows - by `retryOnMount` where the read holds
- * no data, and by `refetchOnMount` where it does, since a failed fetch marks the data it keeps
- * stale - so a page naming one missing target in several places asked for it over and over.
- * A failure that can pass - a 5xx, a dropped connection - is asked again when a reference to
- * that target next mounts, within the retry rule, so a target the page could not read a moment
- * ago comes to be named. A read that stands answered is held as it is: it is never stale by age
- * (`staleTime`), and only an event's invalidation makes it so. An invalidation still asks
- * either again, and so does a focus where the read asks for that (`refetchFailedOnFocus`, and
- * TanStack's default for every other read). It is an observer's option, never a query's: a page
- * of its own that observes the same key - an ask's, a document's - keeps TanStack's default.
- */
-export const REFERENCE_READ = {
-  refetchOnMount: notAnsweredMissing,
-  retryOnMount: notAnsweredMissing,
-} as const;
-
-/**
- * One read a drawn reference makes, or none: `options` while the reference has what the read
- * needs, undefined until then. TanStack reads `retryOnMount` only where an observer subscribes
- * with its read enabled; an observer whose read is enabled later, or whose key changes - a
- * reference whose short id resolves after it mounts, a document whose id arrives with its
- * issue, a question map once a `#id` is typed - asks a failed read again whatever
- * `REFERENCE_READ` says (`shouldFetchOptionally`). So the read is a list of zero or one read
- * (`useQueries`): a read that arrives later is a new observer, which subscribes enabled and
- * holds to `REFERENCE_READ` as a read made at mount does. A read that says otherwise for itself
- * keeps what it says - the registry, which the shell's poller refreshes, is never read again on
- * mount. Under a hold (`ReferenceReadsHeld`) the observer stays unsubscribed, and subscribes when
- * the hold ends, under the same rule. Undefined while there is no read.
- */
-export function useReferenceQuery<
-  TQueryFnData,
-  TData = TQueryFnData,
-  TQueryKey extends QueryKey = QueryKey,
->(
-  options: UseQueryOptions<TQueryFnData, Error, TData, TQueryKey> | undefined
-): UseQueryResult<TData, Error> | undefined {
-  const held = useContext(ReferenceReadsHeld);
-  const queries: UseQueryOptions<TQueryFnData, Error, TData, TQueryKey>[] =
-    options === undefined ? [] : [{ ...REFERENCE_READ, ...options }];
-  const [result] = useQueries({ queries, subscribed: !held });
-  return result as UseQueryResult<TData, Error> | undefined;
-}
 
 /** What a reference to an issue, or to one of its documents, shows: the issue's title and status
  *  and each document's name, kind, latest version and whether it is the spec
@@ -685,9 +630,56 @@ export function useWholeRouteRead(
   };
 }
 
-/** Whether a read failed because Dispatch answered that its record does not exist. */
-function answeredNotFound(error: unknown): boolean {
-  return error instanceof ApiError && error.status === 404;
+/** An issue read, whole or brief (`issueBriefQuery`), as a reference to the issue reads it: what
+ *  its summary read answers (`issueSummaryQuery`, `GET /issues/{key}/summary`) - the issue's
+ *  key, project, title and status, and every artifact in the order the issue read lists them,
+ *  each with its id, slug, name, kind, greatest version number (null for none) and whether it is
+ *  the spec - drawn from the read a page already holds. A brief read carries each artifact's
+ *  newest version alone, which is its greatest. */
+function heldSummary(
+  issue: Pick<IssueDetails, "key" | "project" | "status" | "title"> & {
+    readonly artifacts:
+      | readonly (Pick<Artifact, "id" | "kind" | "name" | "primary" | "slug"> & {
+          readonly versions: readonly { readonly number: number }[] | null;
+        })[]
+      | null;
+  }
+): IssueReferenceSummary {
+  return {
+    documents: (issue.artifacts ?? []).map((artifact) => {
+      const numbers = (artifact.versions ?? []).map((version) => version.number);
+      return {
+        id: artifact.id,
+        kind: artifact.kind,
+        latest_version: numbers.length === 0 ? null : Math.max(...numbers),
+        name: artifact.name,
+        primary: artifact.primary,
+        slug: artifact.slug,
+      };
+    }),
+    key: issue.key,
+    project: issue.project,
+    status: issue.status,
+    title: issue.title,
+  };
+}
+
+/**
+ * What a reference to the current issue and its documents shows on the new issue page, from
+ * that page's brief read. An inactive whole issue left by today's
+ * page is not its answer. Neither is an inactive read of another issue: references to it keep
+ * their summary read and its event-refresh policy. The cache-only observer sends no request.
+ */
+function useHeldIssueSummary(key: string | undefined): IssueReferenceSummary | undefined {
+  const newPage = useNewIssuePageFreshness() !== undefined;
+  const location = useContext(UNSAFE_LocationContext)?.location;
+  const currentKey = location === undefined ? undefined : parseIssuePath(location.pathname)?.key;
+  const watched = newPage && currentKey === key ? key : undefined;
+  const brief = useReferenceQuery(
+    watched === undefined ? undefined : { ...issueBriefQuery(watched), enabled: false }
+  );
+  const held = brief?.data;
+  return useMemo(() => (held === undefined ? undefined : heldSummary(held)), [held]);
 }
 
 /** Every read behind one drawn reference, each made through `useReferenceQuery`, since each
@@ -762,9 +754,13 @@ export function useReferenceData(
         : goneBlockPost?.kind === "comment"
           ? goneBlockPost.id
           : undefined;
+  // A reference to an issue the new page holds the read of is named from that read, with no
+  // summary read (`useHeldIssueSummary`); every other reads the summary.
+  const held = useHeldIssueSummary(summaryKey);
   const issue = useReferenceQuery(
-    summaryKey === undefined ? undefined : issueSummaryQuery(summaryKey)
+    summaryKey === undefined || held !== undefined ? undefined : issueSummaryQuery(summaryKey)
   );
+  const issueSummary = held ?? issue?.data;
   const messageQueryResult = useReferenceQuery(
     message === undefined ? undefined : messageQuery(message.key, message.id)
   );
@@ -785,7 +781,7 @@ export function useReferenceData(
       : agentArtifact !== undefined
         ? sessionArtifact?.data
         : route?.kind === "artifact"
-          ? artifactAtAddress(issue?.data?.documents, route.slug)
+          ? artifactAtAddress(issueSummary?.documents, route.slug)
           : undefined;
   const text = useReferenceQuery(
     options.text && artifact?.kind === "doc" ? artifactTextQuery(artifact.id, version) : undefined
@@ -819,22 +815,35 @@ export function useReferenceData(
   const sessionRoute = route?.kind === "agent-session" ? route : undefined;
   const roleRoute = route?.kind === "role" ? route : undefined;
   const readsRegistry = sessionRoute !== undefined || roleRoute !== undefined;
-  const held = useContext(ReferenceReadsHeld);
-  useRegistryPolling(readsRegistry && !held);
-  const registry = useReferenceQuery(
-    readsRegistry ? { ...agentsQuery(), refetchOnMount: false } : undefined
+  // The rows of the session or the role this reference names: on the new issue page the page's
+  // read of the sessions it names, which this one is among, and
+  // everywhere else the whole list, as on `main`. A reference retries a transient failure on
+  // mount or late enabling, but keeps a cached 404 (`REFERENCE_READ`). Under a hold they ask and
+  // name nothing until it ends (`useRegistryRows`).
+  const registry = useRegistryRows(
+    readsRegistry,
+    readsRegistry
+      ? {
+          ids: sessionRoute === undefined ? [] : [sessionRoute.session],
+          roles: roleRoute === undefined ? [] : [roleRoute.role],
+        }
+      : undefined,
+    true
   );
   const listed =
-    sessionRoute === undefined ? undefined : registeredAgent(registry?.data, sessionRoute.session);
+    sessionRoute === undefined ? undefined : registeredAgent(registry.agents, sessionRoute.session);
   // The registry answered and does not list the session: only then is Dispatch's record of it
   // read, and only then can that record's answer make the reference missing.
   const unlisted =
-    sessionRoute !== undefined && registry?.data !== undefined && listed === undefined;
+    sessionRoute !== undefined &&
+    registry.held &&
+    registry.decides(sessionRoute.session) &&
+    listed === undefined;
   const recorded = useReferenceQuery(
     unlisted ? knownSessionQuery(sessionRoute.session) : undefined
   );
   const listedTitle =
-    sessionRoute === undefined ? undefined : registeredTitle(registry?.data, sessionRoute.session);
+    sessionRoute === undefined ? undefined : registeredTitle(registry.agents, sessionRoute.session);
   // A role is known while a session the registry lists holds it, or while the collaborators of
   // the issue the record is on record it: the issue's stopped roles, which the picker offers
   // under "Not running". Those collaborators are read only for a role the registry answered no
@@ -843,9 +852,12 @@ export function useReferenceData(
   // with no link. A collaborators answer made while the Legion registry did not answer holds no
   // role of anyone, so it is no answer about this one.
   const recordIssue = useContext(RecordIssue);
-  const roleHeld =
-    roleRoute !== undefined && roleHolders(registry?.data ?? EMPTY_AGENTS).has(roleRoute.role);
-  const roleUnheld = roleRoute !== undefined && registry?.isSuccess === true && !roleHeld;
+  const roleHeld = roleRoute !== undefined && roleHolders(registry.agents).has(roleRoute.role);
+  const roleUnheld =
+    roleRoute !== undefined &&
+    registry.current &&
+    registry.decidesRole(roleRoute.role) &&
+    !roleHeld;
   const collaborators = useReferenceQuery(
     roleUnheld && recordIssue !== undefined ? issueCollaboratorsQuery(recordIssue) : undefined
   );
@@ -883,7 +895,7 @@ export function useReferenceData(
     answeredNotFound(block?.error) &&
     (goneBlockPost === undefined || (post !== undefined && blockDeletion === null));
   return {
-    issue: issue?.data,
+    issue: issueSummary,
     artifact,
     markdown: textRead !== undefined && "markdown" in textRead ? textRead.markdown : undefined,
     markdownTree:
@@ -912,7 +924,7 @@ export function useReferenceData(
       (componentRoute !== undefined &&
         architecture?.data !== undefined &&
         component === undefined) ||
-      (route?.kind === "artifact" && issue?.data !== undefined && artifact === undefined),
+      (route?.kind === "artifact" && issueSummary !== undefined && artifact === undefined),
     block: blockData,
     blockDeletion,
     refused:

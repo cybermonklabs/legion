@@ -46,15 +46,25 @@
     },
     {
       "id": "G4",
-      "reads": "the review and approval wrappers that add the reason's tree for Dispatch-Trees: 1",
+      "reads": "the review and approval wrappers that add the reason's tree for Dispatch-Trees: 1, and the artifacts=brief document and issue wrappers: artifactBriefOf copies the document's whole approval into artifactBriefRead, artifactBriefRow holds it, and issueBriefDetail holds those rows",
       "anchors": [
         ["envoy/internal/dispatch/api/display_trees.go", "type artifactReviewRead struct {"],
         ["envoy/internal/dispatch/api/display_trees.go", "type artifactApprovalRead struct {"],
         ["envoy/internal/dispatch/api/display_trees.go", "type artifactRead struct {"],
-        ["envoy/internal/dispatch/api/display_trees.go", "func artifactReviewReads("]
+        ["envoy/internal/dispatch/api/display_trees.go", "func artifactReviewReads("],
+        ["envoy/internal/dispatch/api/artifacts.go", "type artifactBriefRead struct {"],
+        ["envoy/internal/dispatch/api/artifacts.go", "type artifactBriefRow ="],
+        ["envoy/internal/dispatch/api/artifacts.go", "func artifactBriefOf("],
+        ["envoy/internal/dispatch/api/issue_queries.go", "type issueBriefDetail struct {"],
+        ["envoy/internal/dispatch/api/issue_queries.go", "func briefIssueDetail("]
       ],
       "mode": "go typed",
-      "held": [],
+      "held": [
+        [
+          "envoy/internal/dispatch/api/first_load_options_test.go",
+          "TestFirstLoadOptionsAnswerTheirShape"
+        ]
+      ],
       "later": ["api#TestApprovalDetailsAcrossResponseWrappers"]
     },
     {
@@ -609,10 +619,143 @@
     },
     {
       "id": "C8",
-      "reads": "the /api/v1 document's review, approval, wrapper and version schemas",
-      "anchors": [["contracts/schemas/dispatch-openapi.json", "\"ArtifactApprovalWithTrees\""]],
+      "reads": "the /api/v1 document's review, approval, wrapper and version schemas; each wrapper and each METHOD path STATUS response has its own source JSON Pointer anchor, including ArtifactBriefRead, ArtifactBriefRow and IssueBriefDetail under artifacts=brief",
+      "anchors": [
+        ["contracts/schemas/dispatch-openapi.json", "\"ArtifactApprovalWithTrees\""],
+        ["contracts/schemas/dispatch-openapi.json", "#/components/schemas/ApprovalGateLine"],
+        ["contracts/schemas/dispatch-openapi.json", "#/components/schemas/ApprovalRequestResponse"],
+        ["contracts/schemas/dispatch-openapi.json", "#/components/schemas/Artifact"],
+        ["contracts/schemas/dispatch-openapi.json", "#/components/schemas/ArtifactBriefRead"],
+        ["contracts/schemas/dispatch-openapi.json", "#/components/schemas/ArtifactBriefRow"],
+        ["contracts/schemas/dispatch-openapi.json", "#/components/schemas/ArtifactReferences"],
+        ["contracts/schemas/dispatch-openapi.json", "#/components/schemas/ArtifactUploadResponse"],
+        ["contracts/schemas/dispatch-openapi.json", "#/components/schemas/ArtifactWithTrees"],
+        ["contracts/schemas/dispatch-openapi.json", "#/components/schemas/EditArtifactResponse"],
+        ["contracts/schemas/dispatch-openapi.json", "#/components/schemas/InboxRow"],
+        ["contracts/schemas/dispatch-openapi.json", "#/components/schemas/IssueBriefDetail"],
+        ["contracts/schemas/dispatch-openapi.json", "#/components/schemas/IssueDetails"],
+        ["contracts/schemas/dispatch-openapi.json", "#/components/schemas/IssueReferences"],
+        ["contracts/schemas/dispatch-openapi.json", "#/components/schemas/MyRepliesResponse"],
+        ["contracts/schemas/dispatch-openapi.json", "#/components/schemas/MyReplyRow"],
+        ["contracts/schemas/dispatch-openapi.json", "#/components/schemas/OutgoingReference"],
+        ["contracts/schemas/dispatch-openapi.json", "#/components/schemas/ReferenceMember"],
+        [
+          "contracts/schemas/dispatch-openapi.json",
+          "#/paths/~1api~1v1~1agents~1{session_id}~1artifacts/get/responses/200"
+        ],
+        [
+          "contracts/schemas/dispatch-openapi.json",
+          "#/paths/~1api~1v1~1agents~1{session_id}~1artifacts~1{slug}/get/responses/200"
+        ],
+        [
+          "contracts/schemas/dispatch-openapi.json",
+          "#/paths/~1api~1v1~1artifacts~1{id}/get/responses/200"
+        ],
+        [
+          "contracts/schemas/dispatch-openapi.json",
+          "#/paths/~1api~1v1~1artifacts~1{id}~1references/get/responses/200"
+        ],
+        [
+          "contracts/schemas/dispatch-openapi.json",
+          "#/paths/~1api~1v1~1artifacts~1{id}~1reviews/get/responses/200"
+        ],
+        ["contracts/schemas/dispatch-openapi.json", "#/paths/~1api~1v1~1inbox/get/responses/200"],
+        [
+          "contracts/schemas/dispatch-openapi.json",
+          "#/paths/~1api~1v1~1issues~1{key}/get/responses/200"
+        ],
+        [
+          "contracts/schemas/dispatch-openapi.json",
+          "#/paths/~1api~1v1~1issues~1{key}~1artifacts/get/responses/200"
+        ],
+        [
+          "contracts/schemas/dispatch-openapi.json",
+          "#/paths/~1api~1v1~1issues~1{key}~1artifacts~1{slug}/get/responses/200"
+        ],
+        [
+          "contracts/schemas/dispatch-openapi.json",
+          "#/paths/~1api~1v1~1issues~1{key}~1references/get/responses/200"
+        ],
+        ["contracts/schemas/dispatch-openapi.json", "#/paths/~1api~1v1~1me~1replies/get/responses/200"],
+        [
+          "contracts/schemas/dispatch-openapi.json",
+          "#/paths/~1api~1v1~1projects~1{key}~1artifacts/get/responses/200"
+        ],
+        [
+          "contracts/schemas/dispatch-openapi.json",
+          "#/paths/~1api~1v1~1projects~1{key}~1artifacts~1{slug}/get/responses/200"
+        ],
+        [
+          "contracts/schemas/dispatch-openapi.json",
+          "#/paths/~1api~1v1~1artifacts~1{id}/patch/responses/200"
+        ],
+        [
+          "contracts/schemas/dispatch-openapi.json",
+          "#/paths/~1api~1v1~1agents~1{session_id}~1artifacts/post/responses/201"
+        ],
+        [
+          "contracts/schemas/dispatch-openapi.json",
+          "#/paths/~1api~1v1~1artifacts~1{id}~1approval-requests/post/responses/200"
+        ],
+        [
+          "contracts/schemas/dispatch-openapi.json",
+          "#/paths/~1api~1v1~1artifacts~1{id}~1approval-requests/post/responses/201"
+        ],
+        [
+          "contracts/schemas/dispatch-openapi.json",
+          "#/paths/~1api~1v1~1artifacts~1{id}~1edits/post/responses/200"
+        ],
+        [
+          "contracts/schemas/dispatch-openapi.json",
+          "#/paths/~1api~1v1~1artifacts~1{id}~1plan-reviews/post/responses/201"
+        ],
+        [
+          "contracts/schemas/dispatch-openapi.json",
+          "#/paths/~1api~1v1~1artifacts~1{id}~1reviews/post/responses/201"
+        ],
+        [
+          "contracts/schemas/dispatch-openapi.json",
+          "#/paths/~1api~1v1~1artifacts~1{id}~1versions/post/responses/201"
+        ],
+        [
+          "contracts/schemas/dispatch-openapi.json",
+          "#/paths/~1api~1v1~1artifacts~1{id}~1versions~1{number}~1reviews/post/responses/201"
+        ],
+        [
+          "contracts/schemas/dispatch-openapi.json",
+          "#/paths/~1api~1v1~1issues~1{key}~1artifacts/post/responses/201"
+        ],
+        [
+          "contracts/schemas/dispatch-openapi.json",
+          "#/paths/~1api~1v1~1issues~1{key}~1artifacts~1{slug}~1edits/post/responses/200"
+        ],
+        [
+          "contracts/schemas/dispatch-openapi.json",
+          "#/paths/~1api~1v1~1issues~1{key}~1artifacts~1{slug}~1versions/post/responses/201"
+        ],
+        [
+          "contracts/schemas/dispatch-openapi.json",
+          "#/paths/~1api~1v1~1projects~1{key}~1artifacts/post/responses/201"
+        ],
+        [
+          "contracts/schemas/dispatch-openapi.json",
+          "#/paths/~1api~1v1~1projects~1{key}~1artifacts~1{slug}~1edits/post/responses/200"
+        ],
+        [
+          "contracts/schemas/dispatch-openapi.json",
+          "#/paths/~1api~1v1~1projects~1{key}~1artifacts~1{slug}~1versions/post/responses/201"
+        ]
+      ],
       "mode": "json schema open",
       "held": [
+        [
+          "contracts/src/approval-readers.test.ts",
+          "every wrapper and route of both documents that answers the shapes is known"
+        ],
+        [
+          "contracts/src/approval-readers.test.ts",
+          "new wrappers, methods and 2xx statuses need their own inventory anchors"
+        ],
         [
           "envoy-client/src/__tests__/approval-readers.test.ts",
           "the baseline v1 document admits added approval members and the closed v2 document refuses them"
@@ -626,13 +769,127 @@
     },
     {
       "id": "C9",
-      "reads": "the /api/v2 document's review, approval, wrapper and version schemas",
+      "reads": "the /api/v2 document's review, approval, wrapper and version schemas; each wrapper and each METHOD path STATUS response has its own source JSON Pointer anchor",
       "anchors": [
         ["contracts/schemas/dispatch-openapi-v2.json", "\"ArtifactApprovalWithTrees\""],
+        ["contracts/schemas/dispatch-openapi-v2.json", "#/components/schemas/ApprovalRequestV2"],
+        ["contracts/schemas/dispatch-openapi-v2.json", "#/components/schemas/ArtifactReferenceV2"],
+        ["contracts/schemas/dispatch-openapi-v2.json", "#/components/schemas/ArtifactUploadV2"],
+        [
+          "contracts/schemas/dispatch-openapi-v2.json",
+          "#/components/schemas/ArtifactUploadV2WithDocumentWriteAdvice"
+        ],
+        [
+          "contracts/schemas/dispatch-openapi-v2.json",
+          "#/components/schemas/ArtifactUploadV2WithWriteAdviceOrDocumentWriteAdvice"
+        ],
+        ["contracts/schemas/dispatch-openapi-v2.json", "#/components/schemas/ArtifactV2"],
+        ["contracts/schemas/dispatch-openapi-v2.json", "#/components/schemas/EditArtifactResponse"],
+        [
+          "contracts/schemas/dispatch-openapi-v2.json",
+          "#/components/schemas/EditArtifactResponseWithWriteAdviceOrDocumentWriteAdvice"
+        ],
+        ["contracts/schemas/dispatch-openapi-v2.json", "#/components/schemas/IssueReadV2"],
+        [
+          "contracts/schemas/dispatch-openapi-v2.json",
+          "#/components/schemas/PageOfArtifactReferenceV2"
+        ],
+        [
+          "contracts/schemas/dispatch-openapi-v2.json",
+          "#/components/schemas/PageOfArtifactReviewRead"
+        ],
+        ["contracts/schemas/dispatch-openapi-v2.json", "#/components/schemas/PageOfArtifactV2"],
+        ["contracts/schemas/dispatch-openapi-v2.json", "#/components/schemas/PageOfReferenceRowV2"],
+        ["contracts/schemas/dispatch-openapi-v2.json", "#/components/schemas/PageOfVersion"],
+        ["contracts/schemas/dispatch-openapi-v2.json", "#/components/schemas/ReferenceRowV2"],
+        [
+          "contracts/schemas/dispatch-openapi-v2.json",
+          "#/paths/~1api~1v2~1agents~1{session_id}~1artifacts/get/responses/200"
+        ],
+        [
+          "contracts/schemas/dispatch-openapi-v2.json",
+          "#/paths/~1api~1v2~1artifacts~1{id}/get/responses/200"
+        ],
+        [
+          "contracts/schemas/dispatch-openapi-v2.json",
+          "#/paths/~1api~1v2~1artifacts~1{id}~1references/get/responses/200"
+        ],
+        [
+          "contracts/schemas/dispatch-openapi-v2.json",
+          "#/paths/~1api~1v2~1artifacts~1{id}~1reviews/get/responses/200"
+        ],
+        [
+          "contracts/schemas/dispatch-openapi-v2.json",
+          "#/paths/~1api~1v2~1artifacts~1{id}~1versions/get/responses/200"
+        ],
+        [
+          "contracts/schemas/dispatch-openapi-v2.json",
+          "#/paths/~1api~1v2~1issues~1{key}/get/responses/200"
+        ],
+        [
+          "contracts/schemas/dispatch-openapi-v2.json",
+          "#/paths/~1api~1v2~1issues~1{key}~1artifacts/get/responses/200"
+        ],
+        [
+          "contracts/schemas/dispatch-openapi-v2.json",
+          "#/paths/~1api~1v2~1issues~1{key}~1references/get/responses/200"
+        ],
+        [
+          "contracts/schemas/dispatch-openapi-v2.json",
+          "#/paths/~1api~1v2~1projects~1{key}~1artifacts/get/responses/200"
+        ],
+        [
+          "contracts/schemas/dispatch-openapi-v2.json",
+          "#/paths/~1api~1v2~1artifacts~1{id}/patch/responses/200"
+        ],
+        [
+          "contracts/schemas/dispatch-openapi-v2.json",
+          "#/paths/~1api~1v2~1agents~1{session_id}~1artifacts/post/responses/201"
+        ],
+        [
+          "contracts/schemas/dispatch-openapi-v2.json",
+          "#/paths/~1api~1v2~1artifacts~1{id}~1approval-requests/post/responses/200"
+        ],
+        [
+          "contracts/schemas/dispatch-openapi-v2.json",
+          "#/paths/~1api~1v2~1artifacts~1{id}~1approval-requests/post/responses/201"
+        ],
+        [
+          "contracts/schemas/dispatch-openapi-v2.json",
+          "#/paths/~1api~1v2~1artifacts~1{id}~1edits/post/responses/200"
+        ],
+        [
+          "contracts/schemas/dispatch-openapi-v2.json",
+          "#/paths/~1api~1v2~1artifacts~1{id}~1plan-reviews/post/responses/201"
+        ],
+        [
+          "contracts/schemas/dispatch-openapi-v2.json",
+          "#/paths/~1api~1v2~1artifacts~1{id}~1reviews/post/responses/201"
+        ],
+        [
+          "contracts/schemas/dispatch-openapi-v2.json",
+          "#/paths/~1api~1v2~1artifacts~1{id}~1versions/post/responses/201"
+        ],
+        [
+          "contracts/schemas/dispatch-openapi-v2.json",
+          "#/paths/~1api~1v2~1issues~1{key}~1artifacts/post/responses/201"
+        ],
+        [
+          "contracts/schemas/dispatch-openapi-v2.json",
+          "#/paths/~1api~1v2~1projects~1{key}~1artifacts/post/responses/201"
+        ],
         ["envoy/internal/dispatch/api/openapi.go", "additionalProperties"]
       ],
       "mode": "json schema closed",
       "held": [
+        [
+          "contracts/src/approval-readers.test.ts",
+          "every wrapper and route of both documents that answers the shapes is known"
+        ],
+        [
+          "contracts/src/approval-readers.test.ts",
+          "new wrappers, methods and 2xx statuses need their own inventory anchors"
+        ],
         [
           "envoy-client/src/__tests__/approval-readers.test.ts",
           "the baseline v1 document admits added approval members and the closed v2 document refuses them"
@@ -655,9 +912,10 @@
     },
     {
       "id": "T1",
-      "reads": "the web app's artifact and review reads and its review write",
+      "reads": "the web app's artifact and review reads, its brief issue read through json<IssueBriefDetail> without a runtime schema parser, and its review write",
       "anchors": [
         ["dispatch/web/src/api/client.ts", "getArtifact(id: string) {"],
+        ["dispatch/web/src/api/client.ts", "getIssueBrief(key: string) {"],
         ["dispatch/web/src/api/client.ts", "listArtifactReviews(id: string) {"],
         [
           "dispatch/web/src/api/client.ts",
@@ -670,6 +928,10 @@
         [
           "dispatch/web/src/api/approval-readers.test.ts",
           "baseline web client reads own and carried approvals"
+        ],
+        [
+          "dispatch/web/src/api/approval-readers.test.ts",
+          "every deployed web file that parses the approval shapes is an inventory entry's, and no anchor there is dead"
         ]
       ],
       "later": []

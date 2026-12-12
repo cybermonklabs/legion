@@ -12,12 +12,13 @@ import type {
 } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
 import { decisionContent, decisionDocumentId } from "../decision-card/change-anchor";
-import { isDecisionEntry, personDecisionAsk } from "../issue/decision-entries";
+import { isDecisionEntry, personDecisionAsk, wordsHeld } from "../issue/decision-entries";
 import { deletedLineText, type PostDeletion, postDeletion } from "../refs/post-marks";
 import { buildDispatchReference, issueOrDocumentTitle, parseNodeReference } from "../refs/routes";
 import { type TextSource, textSourceOf } from "../refs/text-references";
+import { checkTextOf, wordsOf } from "../refs/tree-fragment";
 import { historyIds } from "./agents-only";
-import { checkFacts, resultFacts } from "./check-node-facts";
+import { checkFacts, resultFacts, standingResultFacts } from "./check-node-facts";
 import {
   type ChangeComment,
   decisionChangeComments,
@@ -33,6 +34,7 @@ import type {
   NodeFact,
   NodeOption,
   TreeAsk,
+  ViewAsk,
 } from "./issue-tree";
 import {
   type AskState,
@@ -131,6 +133,8 @@ export interface Draft {
   type: NodeType;
   /** Whether the model marks this decision unsure: its `uncertainty` is `high`. */
   unsure?: true;
+  /** Whether the read this node comes from left its words out (`TreeNode.wordsOmitted`). */
+  wordsOmitted?: true;
   /** Whether this node waits on the reader: a decision in their review list (`inReviewList`),
    *  or an open question whose turn is the reader's own (`waiting_on_person`). */
   waiting: boolean;
@@ -222,6 +226,23 @@ function orderConversation(drafts: Map<string, Draft>): void {
  * name. A citation of one block of a document names that block, which the text's own link opens,
  * and no chip.
  */
+function treeLinkTargets(node: DisplayTree): string {
+  const targets: string[] = [];
+  const walk = (current: DisplayTree): void => {
+    if (Array.isArray(current.marks)) {
+      for (const mark of current.marks) {
+        const href = (mark.attrs as { readonly href?: unknown } | undefined)?.href;
+        if (typeof href === "string" && href.startsWith("dispatch://")) targets.push(href);
+      }
+    }
+    if (Array.isArray(current.content)) {
+      for (const child of current.content) walk(child);
+    }
+  };
+  walk(node);
+  return targets.join(" ");
+}
+
 function addDocumentChips(
   drafts: Map<string, Draft>,
   reads: IssueTreeReads,
@@ -233,11 +254,13 @@ function addDocumentChips(
     // The words a node is drawn by can leave a citation out - the coverage read drops every
     // link's target of a requirement, a `dispatch://` reference written as one among them
     // (`api/results.go`'s `blockWords`) - so the node's own source, the excerpt the reference
-    // read names it by, is read as well.
+    // read names it by, and any link targets inside its display tree are read as well.
     const source = draft.reference === undefined ? "" : context.excerptOf(draft.reference);
+    const treeTargets = draft.tree === undefined ? "" : treeLinkTargets(draft.tree);
     for (const span of [
       ...referenceSpans(draft.text, "dispatch://"),
       ...referenceSpans(source, "dispatch://"),
+      ...referenceSpans(treeTargets, "dispatch://"),
     ]) {
       const route = parseNodeReference(span.value);
       if (route === undefined || !("key" in route) || route.key !== context.key) continue;
@@ -436,6 +459,12 @@ function addChildren(drafts: Map<string, Draft>, reads: IssueTreeReads): void {
  * A person's answer is part of the ask and no node of its own: it is kept on the ask's draft as
  * the store holds it, which the ask's own row and body draw.
  *
+ * A view whose first draw holds no ask's words reads the asks without them
+ * (`AskWordsOmitted`): such an ask is placed, and stands, as the whole
+ * one is, and carries no words, author, option or answer. The issue read's open asks come whole,
+ * so an open question keeps its words on every view: the one read without its words takes its
+ * place only where it says the ask stands otherwise, closed since the issue was read.
+ *
  * Answers the node id each ask is drawn under, by the ask's own id, which is how a decision
  * names the question it answers (its entry's `from_ask`).
  */
@@ -444,20 +473,34 @@ function addAsks(
   reads: IssueTreeReads,
   context: TreeContext
 ): ReadonlyMap<string, string> {
-  const asks = new Map<string, TreeAsk>();
+  const asks = new Map<string, ViewAsk>();
   for (const ask of [...(reads.issue.open_asks ?? []), ...(reads.asks ?? [])]) {
-    if (ask.kind === "question") asks.set(ask.id, ask);
+    if (ask.kind !== "question") continue;
+    const held = asks.get(ask.id);
+    const whole = held !== undefined && !("words_omitted" in held) && held.state === ask.state;
+    if ("words_omitted" in ask && whole) continue;
+    asks.set(ask.id, ask);
   }
   const placed = new Map<string, string>();
   for (const ask of asks.values()) {
     // The document holding the typed `ask` block is `block_artifact`; `artifact_id` is the
     // document an anchored ask is anchored in, which a block ask does not carry.
-    const slug = ask.block_artifact?.slug ?? context.slugOf(ask.artifact_id ?? "");
+    const anchored = "words_omitted" in ask ? null : ask.artifact_id;
+    const slug = ask.block_artifact?.slug ?? context.slugOf(anchored ?? "");
     const block = ask.block_id ?? undefined;
     const id = slug !== undefined && block !== undefined ? blockNodeId(slug, block) : ask.id;
     const draft = drafts.get(id) ?? add(drafts, blank(id, "ask", ROOT_ORDER.conversation));
     placed.set(ask.id, id);
     draft.at = ask.created_at;
+    draft.reference = buildDispatchReference({ id: ask.id, key: context.key, kind: "ask" });
+    draft.source = textSourceOf("ask", ask.id, context.key);
+    draft.state = askState(ask);
+    // An open question is what the fold unfolds the path to, whatever its depth (R6).
+    draft.question = ask.state === "open";
+    if ("words_omitted" in ask) {
+      draft.wordsOmitted = true;
+      continue;
+    }
     draft.author = ask.author;
     if (ask.answer !== null) draft.answer = answerOf(ask.answer);
     if ((ask.options ?? []).length > 0) {
@@ -475,13 +518,8 @@ function addAsks(
       }));
     }
     if (ask.multiple) draft.multiple = true;
-    draft.reference = buildDispatchReference({ id: ask.id, key: context.key, kind: "ask" });
-    draft.source = textSourceOf("ask", ask.id, context.key);
-    draft.state = askState(ask);
     draft.text = ask.question;
     draft.tree = ask.question_tree;
-    // An open question is what the fold unfolds the path to, whatever its depth (R6).
-    draft.question = ask.state === "open";
     // An open question whose turn is the reader's own waits on the reader, and is what the
     // header's count of what waits puts the focus on (R13, `dashboard/useWaitingItems.ts`'s
     // `waitingItems`): the person the server resolved it waits on (`waiting_on_person`), as every
@@ -519,7 +557,9 @@ function answerOf(answer: NonNullable<TreeAsk["answer"]>): NodeAnswer {
  * `AskResolution.kind`), and a token the page declares no word for is drawn as no state rather
  * than as the server's own token (R21).
  */
-export function askState(ask: Ask): AskState | undefined {
+export function askState(
+  ask: Pick<Ask, "state"> & { readonly resolution?: { readonly kind: string } }
+): AskState | undefined {
   const words: Readonly<Record<string, string | undefined>> = NODE_STATE_WORDS.ask;
   const token =
     ask.state === "resolved" && ask.resolution !== undefined ? ask.resolution.kind : ask.state;
@@ -729,6 +769,9 @@ function addDecisions(
       ask.chips = [...chips.values()];
       return;
     }
+    // An entry the outline answered without its words is an ask's, which `addAsks` drew; an
+    // agent's decision holds its words in either shape of the read.
+    if (!wordsHeld(decision)) return;
     const held = drafts.get(id);
     const draft = add(drafts, blank(id, "decision", ROOT_ORDER.decision + index));
     const answers = decision.from_ask ?? [];
@@ -915,10 +958,20 @@ function addRequirements(
     draft.pointers = held?.pointers ?? {};
     draft.reference = requirement.ref;
     draft.statement = true;
-    draft.text = requirement.text;
-    // The server's reading of the statement's own words, with the link targets the coverage
-    // read's plain words leave out: the read's own, else the one its block carried.
-    const tree = requirement.text_tree ?? held?.tree;
+    // A statement the coverage read holds without its words (`RequirementWordsOmitted`), which a
+    // view reads for its counts alone, keeps the words its
+    // block was drawn with: the batched reference read's, where that read names the block.
+    const omitted = "words_omitted" in requirement;
+    const tree =
+      (omitted ? undefined : requirement.text_tree) ??
+      context.treeOf(requirement.ref) ??
+      held?.tree;
+    if (omitted && tree === undefined) draft.wordsOmitted = true;
+    draft.text = omitted
+      ? tree !== undefined
+        ? wordsOf(tree)
+        : context.excerptOf(requirement.ref) || (held?.text ?? "")
+      : requirement.text;
     if (tree !== undefined) {
       draft.tree = tree;
       draft.source = held?.source ?? textSourceOf("artifact", specId, context.key);
@@ -959,6 +1012,17 @@ function requirementGaps(
  * build before it, is that text parsed from its stored markdown (`storedReading`). Its node names
  * no `source`: a result is no record the reference graph indexes a text under (`TextSource`), so
  * a `#id` in its observed text declares nothing.
+ *
+ * A view reads the results narrowed for its first draw (`NarrowedCheckResults`): a result with its
+ * standing fields alone (`StandingResult`) stands
+ * as the whole one does, since a check's state reads those fields alone (`checkStanding`), and
+ * holds no author, words or fact its read did not hold (`standingResultFacts`); a check read
+ * without its words keeps the words its block was drawn with, the batched reference read's, and
+ * draws no `run` or negative control (`checkFacts`). A narrowed read that sends a check's words
+ * under `Dispatch-Trees: 1` sends them once, as the check's reading (`text_tree`) and no `text`,
+ * so the check's text is read from that reading as the server writes it (`blockWordsOf`): the
+ * same text the whole read sends, so every reader of a node's `text` - its document chips
+ * (`addDocumentChips`) among them - reads what it read from the whole read.
  */
 function addChecks(drafts: Map<string, Draft>, reads: IssueTreeReads, context: TreeContext): void {
   for (const check of reads.results?.checks ?? []) {
@@ -972,7 +1036,8 @@ function addChecks(drafts: Map<string, Draft>, reads: IssueTreeReads, context: T
     draft.pointers = held?.pointers ?? {};
     draft.reference = check.ref;
     draft.state = checkStanding(check).state;
-    draft.text = check.text;
+    if ("words_omitted" in check && check.words_omitted === true) draft.wordsOmitted = true;
+    draft.text = checkTextOf(check) ?? held?.text ?? "";
     const tree = check.text_tree ?? held?.tree;
     if (tree !== undefined) {
       draft.tree = tree;
@@ -981,9 +1046,14 @@ function addChecks(drafts: Map<string, Draft>, reads: IssueTreeReads, context: T
     (check.results ?? []).forEach((result, index) => {
       const row = add(drafts, blank(result.id, "result", index));
       row.at = result.created_at;
+      row.parents = [id];
+      if ("standing_only" in result) {
+        row.facts = standingResultFacts(result);
+        row.wordsOmitted = true;
+        return;
+      }
       row.author = result.actor;
       row.facts = resultFacts(result);
-      row.parents = [id];
       row.text = result.observed;
       if (result.observed_tree !== undefined) row.tree = result.observed_tree;
     });

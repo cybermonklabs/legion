@@ -9,6 +9,7 @@ import type { Actor, ArtifactBlock, Comment, Decision, IssueDecisions } from "..
 import { decision, KEY } from "../../decision-card/decision-fixture";
 import type { TreeNode } from "../issue-tree";
 import { presetView } from "../presets";
+import { VIEW_READS } from "../view-reads";
 import { useDecisionsEntries } from "./decisions-entries";
 import {
   answeredAsk,
@@ -37,8 +38,15 @@ import type { DecisionsAsk, DecisionsParts } from "./decisions-parts";
 
 const BOB: Actor = { id: "bob", kind: "user" };
 
-/** The seam mounted over the issue whose tree holds `children`, with `decisions`, `asks`,
- *  `comments` and the spec's `blocks` as the cache holds them, until the case unmounts it. A
+/** The key the Decisions view reads the comments of the document its decisions stand in under
+ *  (`VIEW_READS`): the spec's. */
+const DECISIONS_COMMENTS = VIEW_READS.decisions({
+  changeDocuments: [SPEC_DOCUMENT.id],
+  key: KEY,
+}).comments.queryKey;
+
+/** The seam mounted over the issue whose tree holds `children`, with `decisions`, `asks`, the
+ *  spec's `comments` and its `blocks` as the cache holds them, until the case unmounts it. A
  *  read given as null is left out of the cache, as before it answers. By default no answer ever
  *  goes stale; `staleTime` gives the client the app's own default instead, and `answeredAt` the
  *  moment the cache's answers were given, now where it is left out. */
@@ -55,9 +63,12 @@ async function mountEntries(
 ) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime } } });
   const given = { updatedAt: answeredAt };
-  if (decisions !== null) client.setQueryData(["decisions", KEY], decisions, given);
+  if (decisions !== null)
+    client.setQueryData(["decisions", KEY, { outline: true }], decisions, given);
   if (asks !== null) client.setQueryData(["asks", KEY], asks, given);
-  if (comments !== null) client.setQueryData(["comments", KEY], comments, given);
+  // The comments as the Decisions view reads them: the spec's alone (`comments?artifact=<id>`,
+  // `VIEW_READS`), the document its decisions stand in, which holds every Change.
+  if (comments !== null) client.setQueryData(DECISIONS_COMMENTS, comments, given);
   // The decisions stand in the issue's spec (`issueDetails`), a document the tree reads, so the
   // seam reads that document's blocks, as the tree does.
   if (blocks !== null) {
@@ -202,7 +213,7 @@ test("the seam gives four parts from today's reads and makes no request", async 
     closing("a-late", { at: "2026-11-14T09:00:00Z", kind: "answered" }),
     closing("a-tie-mine", { at: tie, kind: "answered" }),
   ];
-  const getIssueDecisions = spyOn(api, "getIssueDecisions");
+  const getIssueDecisions = spyOn(api, "getIssueDecisionsOutline");
   const listIssueAsks = spyOn(api, "listIssueAsks");
   const listComments = spyOn(api, "listComments");
   // Any request at all, past the reads the page's tree makes.
@@ -257,7 +268,7 @@ test("the seam gives four parts from today's reads and makes no request", async 
 test("answers older than the app's staleTime are not read again as the seam mounts", async () => {
   const made = [decision("minor")];
   const names = [
-    "getIssueDecisions",
+    "getIssueDecisionsOutline",
     "listIssueAsks",
     "listComments",
     "getArtifactBlocks",
@@ -282,7 +293,7 @@ test("answers older than the app's staleTime are not read again as the seam moun
       Object.fromEntries(names.map((read, index) => [read, reads[index]?.mock.calls]))
     ).toEqual({
       getArtifactBlocks: [],
-      getIssueDecisions: [],
+      getIssueDecisionsOutline: [],
       listComments: [],
       listIssueAsks: [],
     });
@@ -333,17 +344,18 @@ test("an empty decisions member gives the questions alone and no error", async (
 
   // Each read in turn is left out of the cache, and the fetch the mount starts for it never
   // settles; its answer comes into the cache later, as a read that answers puts it there.
-  // `heldWhileOut` is whether the reads hold while that read is out. The blocks are read only of
-  // a document a decision stands in, so their case reads one decision, of the spec.
+  // `heldWhileOut` is whether the reads hold while that read is out. The comments and the blocks
+  // are read only of a document a decision stands in, so their cases read one decision, of the
+  // spec.
   const noDecision = decisionsRead([]);
   const oneDecision = decisionsRead([decision("minor")]);
   const cold = [
     {
       answer: noDecision,
       heldWhileOut: false,
-      queryKey: ["decisions", KEY],
+      queryKey: ["decisions", KEY, { outline: true }],
       mount: () => mountEntries(children, null),
-      read: "getIssueDecisions",
+      read: "getIssueDecisionsOutline",
     },
     {
       answer: [],
@@ -355,8 +367,8 @@ test("an empty decisions member gives the questions alone and no error", async (
     {
       answer: [],
       heldWhileOut: true,
-      queryKey: ["comments", KEY],
-      mount: () => mountEntries(children, noDecision, [], null),
+      queryKey: DECISIONS_COMMENTS,
+      mount: () => mountEntries(children, oneDecision, [], null),
       read: "listComments",
     },
     {
@@ -397,11 +409,11 @@ test("an empty decisions member gives the questions alone and no error", async (
       mount: () => mountEntries(children, null),
       other: "listIssueAsks",
       read: "issue-decisions",
-      request: "getIssueDecisions",
+      request: "getIssueDecisionsOutline",
     },
     {
       mount: () => mountEntries(children, noDecision, null),
-      other: "getIssueDecisions",
+      other: "getIssueDecisionsOutline",
       read: "asks",
       request: "listIssueAsks",
     },
@@ -438,7 +450,11 @@ test("an empty decisions member gives the questions alone and no error", async (
   // failed, the read still holds the answer it gave, which the view draws from, so it is not
   // unreadable, draws no line, and the reads still hold.
   const refetched = [
-    { queryKey: ["decisions", KEY], read: "issue-decisions", request: "getIssueDecisions" },
+    {
+      queryKey: ["decisions", KEY, { outline: true }],
+      read: "issue-decisions",
+      request: "getIssueDecisionsOutline",
+    },
     { queryKey: ["asks", KEY], read: "asks", request: "listIssueAsks" },
   ] as const;
   for (const { queryKey, read, request } of refetched) {

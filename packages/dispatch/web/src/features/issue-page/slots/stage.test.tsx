@@ -175,13 +175,17 @@ test("the stage takes the first thing a view says for each following of an addre
   const reads = (
     [
       "getArtifactBlocks",
+      "getComment",
       "getIssueCoverage",
-      "getIssueDecisions",
+      "getIssueCoverageWithoutWords",
+      "getIssueDecisionsOutline",
       "getIssueReferences",
       "getIssueResults",
+      "getNarrowedIssueResults",
       "getReferenceTargets",
       "listComments",
       "listIssueAsks",
+      "listIssueAsksWithoutWords",
       "listIssueMessages",
       "whoAmI",
     ] as const

@@ -1,6 +1,5 @@
 import type {
   Actor,
-  Artifact,
   Ask,
   AskWithTrees,
   CheckBlock,
@@ -22,11 +21,13 @@ import { sessionOfAddress } from "../refs/party-mention";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import { parseNodeReference, referenceHref } from "../refs/routes";
 import { type TextSource, textSourceOf } from "../refs/text-references";
+import { checkTextOf } from "../refs/tree-fragment";
 import type { StepRow } from "../steps/steps-model";
 import { historyIds } from "./agents-only";
 import { comparePlaces, type HistoryPlace } from "./history-place";
 import { addressedEntry, runsOf } from "./history-runs";
 import { CONTROL_LABELS, issueStatusWord, NODE_TYPE_NAMES } from "./page-words";
+import type { PageArtifact } from "./slot-props";
 
 /**
  * The issue's history, as the panel draws it: every event that is no row of the outline, newest
@@ -169,7 +170,7 @@ export interface NamedBlock {
 }
 
 export interface HistoryInput {
-  readonly artifacts: readonly Artifact[];
+  readonly artifacts: readonly PageArtifact[];
   /** The issue's asks, which tell a reply under a question, the outline's, from one under an
    *  approval request (`agents-only.ts`): the outline's own input, the issue's open asks and the
    *  asks read (`tree-drafts.ts`). */
@@ -226,14 +227,19 @@ const UUID_BLOCK_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]
  * The blocks the issue's nodes carry, by block id, as the history names them (`HistoryBlock`):
  * each ask's typed block by its question, at the ask's own address, which puts the focus on its
  * row; each check of the results read by its words, at the address its `ref` reads as, as
- * Details' references link a node (`NodeReferences.tsx`). The panel draws each by its node's one
- * line, as the outline draws a node's, and by its kind's word where its words hold none.
+ * Details' references link a node (`NodeReferences.tsx`). A check is read as the history reads
+ * it, alone and with no result (`results?check=<block id>&results=none`),
+ * which carries its words: as its reading alone under `Dispatch-Trees: 1`, which its text is read
+ * back from as the server writes it (`blockWordsOf`), and by its kind's word where the read left
+ * them out. The panel draws each by its node's one line, as the outline draws a node's, and by its
+ * kind's word where its words hold none.
  */
 export function historyBlocks(
   issueKey: string,
   asks: readonly (Pick<Ask, "block_id" | "id" | "question"> &
     Partial<Pick<AskWithTrees, "question_tree">>)[],
-  checks: readonly Pick<CheckBlock, "artifact_id" | "block_id" | "ref" | "text" | "text_tree">[]
+  checks: readonly (Pick<CheckBlock, "artifact_id" | "block_id" | "ref"> &
+    Partial<Pick<CheckBlock, "text" | "text_tree">>)[]
 ): ReadonlyMap<string, HistoryBlock> {
   const blocks = new Map<string, HistoryBlock>();
   for (const check of checks) {
@@ -242,7 +248,7 @@ export function historyBlocks(
       node: {
         id: check.block_id,
         source: textSourceOf("artifact", check.artifact_id, issueKey),
-        text: check.text,
+        text: checkTextOf(check) ?? "",
         tree: check.text_tree,
         type: "check",
       },
@@ -886,7 +892,7 @@ function ofOutlineRow(
 /** Whether `event` writes a version of a document: a version, never an upload. */
 function isDocumentVersion(
   event: DispatchEvent,
-  artifacts: ReadonlyMap<string, Artifact>
+  artifacts: ReadonlyMap<string, PageArtifact>
 ): boolean {
   if (event.type === "artifact.human_edited") return true;
   return (
@@ -897,7 +903,7 @@ function isDocumentVersion(
 /** The file `event` uploaded, where it uploaded one that is no document. */
 function uploadOf(
   event: DispatchEvent,
-  artifacts: ReadonlyMap<string, Artifact>
+  artifacts: ReadonlyMap<string, PageArtifact>
 ): UploadedFile | undefined {
   if (event.type === "artifact.created") {
     const artifact = event.payload.artifact;

@@ -14,8 +14,10 @@ import {
   onlineManager,
   QueryClient,
   QueryClientProvider,
+  QueryObserver,
 } from "@tanstack/react-query";
 import { act, render, renderHook, waitFor } from "@testing-library/react";
+import { http } from "msw";
 import { createElement, type ReactNode } from "react";
 
 import { onFakeClock, settle } from "../../__tests__/fake-clock";
@@ -28,13 +30,15 @@ import {
   UnloadTarget,
 } from "../../__tests__/kept-sends-harness";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { answerRequests } from "../../__tests__/network";
 import { ApiError, api, commentBodyRequest, createApiClient, NetworkError } from "../../api/client";
 import { agentMessagesQuery } from "../../api/queries";
-import type { Comment, Message } from "../../api/types";
+import type { Comment, CommentRead, Message } from "../../api/types";
 import { useSending } from "../../hooks/useSending";
 import { identifyBrowserUser, startBrowserVisit } from "../../lib/browser-timings";
 import type { rumMark } from "../../lib/rum";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { commentQuery } from "../refs/reference-target";
 import {
   FIRST_BACKOFF_MS,
   SEND_DEADLINE_MS,
@@ -524,6 +528,117 @@ test("a kept save of an edit is held to its If-Match under a name the build befo
     tab.close();
   }
 });
+
+// A save's landing reads its comments again (`refreshAfter`). The Threads edit box's landing also
+// reads each whole thread holding the comment, which a record held in part draws from, and still
+// does once a reload has made the save again with no box mounted: the kept record names the box
+// inside the name a save held to the body its editor read is kept under (`comment-body-save`),
+// and the reload takes the box's name back. Another composer's edit lands reading its comments
+// alone: a whole thread holding the comment is neither read again nor marked stale.
+for (const [whose, name, wholeThreads] of [
+  ["the Threads edit box's", ["threads-comment-edit", "comment-1"], true],
+  ["another composer's", ["comment-composer", "comment-1"], false],
+] as const) {
+  test(`${whose} edit a reload made again lands reading its comments${wholeThreads ? " and each whole thread holding the comment" : " and no whole thread"}`, async () => {
+    const tab = keptTab();
+    // The page before the reload never hears its save answered; the reload's save is answered.
+    const saveCommentBody = spyOn(api, "saveCommentBody")
+      .mockReturnValueOnce(Promise.withResolvers<never>().promise)
+      .mockResolvedValueOnce({ blocks: [], body: editBody, id: "comment-1", indexed: false });
+    const comment = (id: string, body: string) => ({
+      anchor: null,
+      author: { id: "alice", kind: "user" },
+      body,
+      created_at: "2026-11-19T00:00:00Z",
+      deleted_at: null,
+      deleted_by: null,
+      edited_at: null,
+      id,
+      issue_key: "CORE-1",
+      reply_block: null,
+      reply_to: null,
+      suggestion: null,
+    });
+    // Each read answers the words comment-1 holds when it arrives: the edit's once the reload's
+    // save of it has gone out.
+    const words = () => (saveCommentBody.mock.calls.length < 2 ? "Alpha" : editBody);
+    const sent = { holder: 0, list: 0, unrelated: 0 };
+    answerRequests(
+      http.get("/api/v1/comments/:id", ({ params }) => {
+        if (params.id === "root-1") {
+          sent.holder += 1;
+          return Response.json({
+            comment: comment("root-1", "The root."),
+            replies: [comment("comment-1", words())],
+          });
+        }
+        if (params.id === "unrelated-1") {
+          sent.unrelated += 1;
+          return Response.json({ comment: comment("unrelated-1", "Another root."), replies: [] });
+        }
+        return new Response(null, { status: 404 });
+      }),
+      http.get("/api/v1/issues/:key/comments", ({ params }) => {
+        if (params.key !== "CORE-1") return new Response(null, { status: 404 });
+        sent.list += 1;
+        return Response.json([comment("comment-1", words())]);
+      })
+    );
+    const holderKey = commentQuery("root-1").queryKey;
+    const unrelatedKey = commentQuery("unrelated-1").queryKey;
+    const listKey = ["comments", "CORE-1"];
+    // The page after the reload: a record's whole thread holding comment-1 as a reply, another
+    // whole thread, and the issue's comments, each read by a reader on screen.
+    const client = signedIn();
+    const stops = [
+      new QueryObserver(client, commentQuery("root-1")).subscribe(() => {}),
+      new QueryObserver(client, commentQuery("unrelated-1")).subscribe(() => {}),
+      new QueryObserver(client, {
+        queryFn: () => api.listComments("CORE-1"),
+        queryKey: listKey,
+      }).subscribe(() => {}),
+    ];
+    try {
+      await waitFor(() => expect(sent).toEqual({ holder: 1, list: 1, unrelated: 1 }));
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+      const holder = client.getQueryData<CommentRead>(holderKey);
+      expect(holder?.replies?.[0]?.body).toBe("Alpha");
+
+      heldOf(tab).held.send(name, editSend);
+      await settle();
+      expect(saveCommentBody).toHaveBeenCalledTimes(1);
+      const kept = tab.kept("send-edit") as { detail: { mutationKey: readonly unknown[] } };
+      expect(kept.detail.mutationKey).toEqual(["comment-body-save", ...name]);
+
+      const after = heldOf(tab, client);
+      after.writes.resume("alice");
+      await waitFor(() => expect(after.held.get(name)).toBeUndefined());
+      await waitFor(() => expect(sent.list).toBe(2));
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+      expect(saveCommentBody).toHaveBeenCalledTimes(2);
+      expect({
+        holder: client.getQueryData<CommentRead>(holderKey)?.replies?.[0]?.body,
+        holderKept: client.getQueryData<CommentRead>(holderKey) === holder,
+        holderStale: client.getQueryState(holderKey)?.isInvalidated,
+        list: client.getQueryData<Comment[]>(listKey)?.[0]?.body,
+        sent,
+        unrelatedStale: client.getQueryState(unrelatedKey)?.isInvalidated,
+      }).toEqual({
+        holder: wholeThreads ? editBody : "Alpha",
+        holderKept: !wholeThreads,
+        holderStale: false,
+        list: editBody,
+        sent: { holder: wholeThreads ? 2 : 1, list: 2, unrelated: 1 },
+        unrelatedStale: false,
+      });
+    } finally {
+      for (const stop of stops) stop();
+      saveCommentBody.mockRestore();
+      client.clear();
+      tab.close();
+    }
+  });
+}
 
 /** A read of comment `comment-1`'s body (`getCommentBody`) that finds it holding `body`. */
 const bodyRead = (body: string) => ({

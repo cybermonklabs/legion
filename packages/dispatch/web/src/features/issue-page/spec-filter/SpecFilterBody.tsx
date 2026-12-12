@@ -14,13 +14,8 @@ import {
 import { Link, useNavigate } from "react-router-dom";
 
 import { primarySpec, roleDocument } from "../../../api/issue-cache";
-import {
-  artifactBlocksQuery,
-  issueAsksQuery,
-  issueCoverageQuery,
-  issueResultsQuery,
-} from "../../../api/queries";
-import type { Actor, DisplayTree, IssueDetails } from "../../../api/types";
+import { artifactBlocksQuery } from "../../../api/queries";
+import type { Actor, DisplayTree } from "../../../api/types";
 import { abortOnReaderAct } from "../../../components/reader-acts";
 import { KEPT_SCROLLER } from "../../../components/scroll-box-names";
 import { inputMethodKey } from "../../../hooks/inputMethodKey";
@@ -41,7 +36,7 @@ import {
   pageQuietText,
 } from "../../../theme/shell-classes";
 import { moveTheScroll } from "../../doc/readers-place";
-import { issueDecisionsQuery } from "../../doc/spec-marks";
+import { issueDecisionsOutlineQuery } from "../../doc/spec-marks";
 import { useAgentText } from "../../refs/AgentName";
 import { blockFragment } from "../../refs/block-reference";
 import { PublishedReferenceNames, type PublishedReferences } from "../../refs/reference-names";
@@ -87,6 +82,7 @@ import {
 } from "../page-words";
 import { usePressFocus } from "../press-focus";
 import { RowText, useOutOfTabOrder } from "../RowText";
+import type { PageIssue } from "../slot-props";
 import { FailedReadLine } from "../slots/failed-read-line";
 import { specSummary } from "../spec-summary";
 import { treeContext } from "../target-naming";
@@ -103,6 +99,7 @@ import { type LineRead, useLineRefusals } from "../useLineRefusals";
 import { nodeEditable, type OnEditing, useNodeEditing } from "../useNodeEditing";
 import { moveToRow, useTreeKeymap } from "../useTreeKeymap";
 import { CAP } from "../verification-filter/VerificationFilterBody";
+import type { ViewQueries } from "../view-reads";
 import { treeItemOf, useAddressActed, useAddressLanding } from "./address-landing";
 import { holdWhereItStands } from "./hold-where-it-stands";
 import { focusedTreeItem, statementWordsAt } from "./pressed-words";
@@ -178,6 +175,7 @@ export function SpecFilterBody({
   onEditing,
   published,
   reader,
+  reads,
   readsSettled,
   request,
   reveal,
@@ -200,7 +198,7 @@ export function SpecFilterBody({
    *  clear or the filter to turn off comes first in the key table's order
    *  (`slots/view-spec.tsx`). */
   holdsEscape: boolean;
-  issue: IssueDetails;
+  issue: PageIssue;
   /** The names reads' line while they stand failed (`outline-reads.ts`'s `names`), which the
    *  slot passes from the page's tree: those reads are the tree's own, and the view draws from
    *  them too - the three sentences, and the name of every reference a plain line cites. Empty
@@ -216,6 +214,11 @@ export function SpecFilterBody({
   published: PublishedReferences;
   /** Who is reading, so a decision of theirs reads as their own words (R34). */
   reader: string | undefined;
+  /** The reads of the view the address opens (`view-reads.ts`), whose coverage, results and
+   *  asks the body draws from, each under the key the page's tree reads it by: the Spec view
+   *  reads the coverage and the asks whole and the results with their standing fields alone
+   *  and no check's words, which is what its marks read. */
+  reads: Pick<ViewQueries, "asks" | "coverage" | "results">;
   /** Whether every read the tree's rows come from has answered, with its data or with its
    *  failure (`useOutlineReads`'s `readsSettled`), which the node the address names waits on
    *  before it takes the focus (`reveal`). */
@@ -246,12 +249,12 @@ export function SpecFilterBody({
   // of another document's id once the issue names another.
   const spec = primarySpec(issue);
   const verification = roleDocument(issue, "verification");
-  const coverageQuery = issueCoverageQuery(issue.key);
+  const coverageQuery = reads.coverage;
   const specBlocksQuery = artifactBlocksQuery(spec?.id ?? "");
-  const resultsQuery = issueResultsQuery(issue.key);
+  const resultsQuery = reads.results;
   const checksQuery = artifactBlocksQuery(verification?.id ?? "");
-  const decisionsQuery = issueDecisionsQuery(issue.key, true);
-  const asksQuery = issueAsksQuery(issue.key);
+  const decisionsQuery = issueDecisionsOutlineQuery(issue.key, true);
+  const asksQuery = reads.asks;
   const coverageRead = useQuery(treeRead(coverageQuery));
   const specBlocksRead = useQuery(treeRead(specBlocksQuery));
   const resultsRead = useQuery(treeRead(resultsQuery));

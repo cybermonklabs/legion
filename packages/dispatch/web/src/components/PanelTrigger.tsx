@@ -40,6 +40,11 @@ export interface PanelTriggerProps {
    *  open, so a hold that comes while the panel is open never leaves the reader unable to shut
    *  it. */
   readonly ariaDisabled?: boolean;
+  /** Whether the trigger reads busy (`aria-busy`) while what its host draws behind it is still
+   *  read: the new issue page's view chooser (`DisplayMenu`) while the reads of the view a press
+   *  turned on are out. Unlike `ariaDisabled` it holds no press: the trigger still opens. Off,
+   *  the default, the trigger carries no busy mark. */
+  readonly busy?: boolean;
   /** The panel's content, handed the one way to close it: a choice taken closes the panel and
    *  puts the reader back on the trigger they came from. */
   readonly children: (close: () => void) => ReactNode;
@@ -122,6 +127,7 @@ export function PanelTrigger({
   align = "left",
   appearance,
   ariaDisabled = false,
+  busy = false,
   children,
   control = CONTROL.panelTrigger,
   count,
@@ -201,6 +207,7 @@ export function PanelTrigger({
   return (
     <>
       <button
+        aria-busy={busy || undefined}
         aria-describedby={describedBy}
         aria-disabled={press["aria-disabled"]}
         aria-expanded={open}

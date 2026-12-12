@@ -12,7 +12,7 @@ import {
 import { UNSAFE_NavigationContext, useLocation, useNavigate } from "react-router-dom";
 
 import { primarySpec } from "../../api/issue-cache";
-import type { IssueDetails, UserState } from "../../api/types";
+import type { UserState } from "../../api/types";
 import { useDelayedFocus } from "../../components/reader-acts";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { pageRowBorder } from "../../theme/classes";
@@ -47,13 +47,15 @@ import { authorText, PROPERTY_LABELS, pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, issueStatusWord, STATE_LINES } from "./page-words";
 import { detailsDialogOpeningFocus, useFollowingReaderActs } from "./reader-acts";
 import { scrollingAncestor } from "./scroll-box";
+import type { PageIssue } from "./slot-props";
 import { useFollowing } from "./slots/following";
 import { useIssueSubscribers } from "./useIssueSubscribers";
+import { readsAddress } from "./view-reads";
 
 /** What each of Details' three places below is handed: the issue as the details slot reads it,
  *  and the reader's own state of every issue. */
 export interface DetailsMoreProps {
-  readonly issue: IssueDetails;
+  readonly issue: PageIssue;
   readonly state: UserState | undefined;
 }
 
@@ -308,9 +310,9 @@ export function DetailsFocusedNode({ issue, state }: DetailsMoreProps): ReactNod
  *
  * The history's log is read only while Details is open or an address opens it, so a load that
  * leaves Details shut costs no request for it. Whether an item's address names a turn of a
- * thread the history holds is the outline's own landing's answer (`AddressedHistoryTurn`), so
- * Details opens at that turn exactly when the outline lands on the turn's nearest drawn ancestor
- * and says there that the thread is in the history.
+ * thread the history holds is the outline's own landing's answer (`AddressedHistoryTurn`).
+ * A closed Details opens in that answer's commit task, and the outline's landing leaves the focus
+ * to it (`IssueTree`'s `landingYields`).
  *
  * Directly above the history, outside the three sections and with no fold control of its own,
  * stands the Legion block (`LegionBlock`), drawn only while Details is open, beside the one part
@@ -341,13 +343,14 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
   // here.
   const [turn, setTurn] = useState<AddressedTurn | undefined>(undefined);
   const item = namesItem && turn?.following === following ? turn : undefined;
+  const opensItem = item !== undefined;
   // A handoff's page address and `/steps` name a place in the history: the entry that holds the
   // handoff, or the newest run, for the following of the address the reader is at.
   const handoff: Extract<AddressedHistory, { kind: "handoff" }> | undefined =
     route?.kind === "handoff" ? { following, id: route.handoffId, kind: "handoff" } : undefined;
   const inHistory: AddressedHistory | undefined =
     handoff ?? (route?.kind === "steps" ? { following, kind: "steps" } : undefined);
-  const opensHistory = route?.kind === "activity" || inHistory !== undefined || item !== undefined;
+  const opensHistory = route?.kind === "activity" || inHistory !== undefined || opensItem;
   const opensCollaborators = route?.kind === "collaborators";
   const opensPanel = opensCollaborators || opensHistory;
   const drawer = useMarginDrawer();
@@ -367,6 +370,17 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
   // of `/activity` or `/collaborators` from an address that opens no Details opens it again. Where
   // Details has no drawer to open, each following is noted as opened all the same.
   const openedFor = useRef<string | undefined>(undefined);
+  // Only an addressed history turn opens synchronously. Together with AddressedHistoryTurn's
+  // layout effect, this lets Margin focus Close on open before the pending landing frame.
+  useLayoutEffect(() => {
+    if (!opensItem || openedFor.current === following) return;
+    openedFor.current = following;
+    const expired = addressActs.current?.signal.aborted === true;
+    if (!expired || !window.matchMedia(PHONE_VIEWPORT_QUERY).matches) {
+      if (expired && !drawer?.closedByReader()) drawer?.page?.leaveFocusOnNextOpen();
+      openDetails?.(true, "automatic");
+    }
+  }, [addressActs, drawer, following, openDetails, opensItem]);
   // A reveal outlives a reader act, but not the following or the page that asked for it.
   const addressWait = useRef<AbortController | undefined>(undefined);
   // A chord owns its open and landing. Its next navigation consumes this mark once, so the
@@ -382,7 +396,7 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
     [following]
   );
   useEffect(() => {
-    if (openedFor.current === following) return;
+    if (opensItem || openedFor.current === following) return;
     openedFor.current = opensPanel ? following : undefined;
     const command = commandedAddress.current;
     if (command !== undefined && command.source !== location) {
@@ -434,6 +448,7 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
     openDetails,
     openDetailsAt,
     opensCollaborators,
+    opensItem,
     opensPanel,
     pathname,
     search,
@@ -535,6 +550,9 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
  * taken back as the outline lets go of it. Those reads are the outline's own, under its keys and
  * with its freshness, so this costs no request of its own.
  *
+ * Report the turn in this commit, not a later passive-effect update: DetailsHistory must open
+ * the drawer and let Margin take the focus before the outline's landing frame.
+ *
  * Drawn only while the address names an ask, a comment or a message of the outline, the only
  * address that can name such a turn, so the tree is built here only then. It draws nothing.
  */
@@ -546,13 +564,13 @@ function AddressedHistoryTurn({
   search,
 }: {
   address: IssueAddress;
-  issue: IssueDetails;
+  issue: PageIssue;
   onTurn: (turn: AddressedTurn | undefined) => void;
   route: IssueRoute;
   search: string;
 }): null {
   const following = useFollowing();
-  const { reads, readsHeld, root } = useOutlineReads(issue);
+  const { reads, readsHeld, root } = useOutlineReads(issue, readsAddress(address, route, search));
   const { reveal } = useAddressTarget(root, address);
   const fallback = useAddressFallback({
     address,
@@ -565,7 +583,7 @@ function AddressedHistoryTurn({
     search,
   });
   const id = fallback?.kind === "agents-only" ? fallback.id : undefined;
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (id === undefined) return;
     onTurn({ following, id });
     return () => onTurn(undefined);
