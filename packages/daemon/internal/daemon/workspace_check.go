@@ -920,7 +920,9 @@ func keptNoticeDecline(issue, pod string, readAt time.Time, work runtime.Workspa
 // release had stopped a role, records each such role as stopped by the pause rather than resuming
 // it, holds the pod and arms the open phase's worker's backstop as a cancel does, by the same rule
 // (pausedCancel, outbox.getsBackstop). Its hold carries the read's sentence as its detail, where a
-// cancel's carries none, and is otherwise recorded as a cancel's is (cancelRelease), as is its line.
+// cancel's carries none, and is otherwise recorded as a cancel's is (cancelRelease), as is its line,
+// and as is the end of the wait of each wake's start it deleted while that start waited
+// (waitsEndedOnCommit).
 //
 // A read that found no path of the pod that can read the workspace (noReaderOf) is decided in that
 // transaction first, under the lifecycle serializer: where a person's confirmation of that pod
@@ -965,6 +967,7 @@ func (r *outbox) declineRelease(ctx context.Context, issue string, payload recor
 		if err != nil {
 			return err
 		}
+		waitsEndedOnCommit(ctx, r.log, droppedStarts(declined.DroppedStarts), "the decline of its issue's release deleted it", r.now())
 		if !declined.Declined {
 			store.OnCommit(ctx, func() {
 				r.log.Info("outbox release workspace check finished without acting: the pod's release was over when it declined",

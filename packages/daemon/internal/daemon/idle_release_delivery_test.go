@@ -156,9 +156,8 @@ func TestADeliveryWakeWaitsForTheTeardownOfAReleaseThatRecordedItsRole(t *testin
 	woken, turn, err := rig.runner.wakeForDelivery(ctx, rig.token, "a notice of "+rig.issue.Key, 0)
 	latest := rig.runner.now().Add(30 * time.Second)
 	at, until := wait.UntilAt(err)
-	var routine interface{ Routine() bool }
-	if woken || !turn.IsZero() || !until || at.Before(earliest) || at.After(latest) || !errors.As(err, &routine) || !routine.Routine() {
-		t.Fatalf("the wake while the release runs = %t, %s, %v; want no wake and a routine wait until 30 seconds on: the release recorded the role",
+	if woken || !turn.IsZero() || !until || at.Before(earliest) || at.After(latest) || !errors.Is(err, wait.ErrWaiting) {
+		t.Fatalf("the wake while the release runs = %t, %s, %v; want no wake and a role wait until 30 seconds on: the release recorded the role",
 			woken, turn, err)
 	}
 	if _, _, open, err := rig.st.OpenPodResume(ctx, "legion", rig.issue.Key, rig.token); err != nil || open {
@@ -197,9 +196,9 @@ func TestADeliveryWakeWaitsForTheTeardownOfAReleaseThatRecordedItsRole(t *testin
 // queues a start for each claim it resumes and resumes none itself, so the claim reads `released`
 // until that start runs, and its pod never went away (store.CancelIssueRelease). A delivery for
 // that role in that time takes no wake: a wake would record a resume of a pod that no release
-// took, and the records would count that pod's return. The row waits 30 seconds, as a routine
-// wait, while the start is queued. The start resumes the role in the same pod, and the row's next
-// attempt finds the claim live and publishes, so the role still gets its delivery.
+// took, and the records would count that pod's return. The row waits 30 seconds while the start is
+// queued. The start resumes the role in the same pod, and the row's next attempt finds the claim
+// live and publishes, so the role still gets its delivery.
 func TestADeliveryWakeAfterACancelWaitsForTheCancelsStartAndRecordsNoResume(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRig(t)
@@ -238,10 +237,9 @@ func TestADeliveryWakeAfterACancelWaitsForTheCancelsStartAndRecordsNoResume(t *t
 	woken, turn, err := rig.runner.wakeForDelivery(ctx, rig.token, "a notice of "+rig.issue.Key, 0)
 	latest := rig.runner.now().Add(30 * time.Second)
 	at, until := wait.UntilAt(err)
-	var routine interface{ Routine() bool }
-	if woken || !turn.IsZero() || !until || at.Before(earliest) || at.After(latest) || !errors.As(err, &routine) || !routine.Routine() ||
+	if woken || !turn.IsZero() || !until || at.Before(earliest) || at.After(latest) || !errors.Is(err, wait.ErrWaiting) ||
 		!strings.Contains(err.Error(), "waits for the start queued for "+rig.issue.Key+"'s implementer") {
-		t.Fatalf("the wake while the cancel's start is queued = %t, %s, %v; want no wake and a routine wait of 30 seconds for that start",
+		t.Fatalf("the wake while the cancel's start is queued = %t, %s, %v; want no wake and a role wait of 30 seconds for that start",
 			woken, turn, err)
 	}
 	if records := rig.records(t); len(records.Resumes) != 0 {
@@ -272,7 +270,8 @@ func TestADeliveryWakeAfterACancelWaitsForTheCancelsStartAndRecordsNoResume(t *t
 // start at that run, as the daemon's builder writes it (releaseResume), and the claim reads
 // `released` until that start runs. A delivery for the architect in that time looks for the start
 // at the run it serves (deliveryWake, store.Store.TakeDeliveryWake). So it takes no wake, records
-// no resume, resumes nothing in process and waits as a routine wait. The control is a tester of
+// no resume, resumes nothing in process and waits for any change of the role's claim, which the
+// start makes (launchWait). The control is a tester of
 // the same root, whose start serves the root's own generation.
 func TestADeliveryWakeOfARootsArchitectWaitsForItsStartQueuedAtTheTreesRun(t *testing.T) {
 	t.Parallel()
@@ -304,12 +303,13 @@ func TestADeliveryWakeOfARootsArchitectWaitsForItsStartQueuedAtTheTreesRun(t *te
 			}
 
 			resumes := len(rig.rt.CallsOf("Resume"))
-			woken, turn, err := rig.runner.wakeForDelivery(ctx, mustClaimToken(t, rig.issue.Key, role), "a notice of "+rig.issue.Key, 0)
-			var routine interface{ Routine() bool }
-			if woken || !turn.IsZero() || !errors.As(err, &routine) || !routine.Routine() ||
+			token := mustClaimToken(t, rig.issue.Key, role)
+			woken, turn, err := rig.runner.wakeForDelivery(ctx, token, "a notice of "+rig.issue.Key, 0)
+			var waiting eventWaiting
+			if woken || !turn.IsZero() || !errors.Is(err, wait.ErrWaiting) || !errors.As(err, &waiting) || waiting.key != record.WaitForClaim(token) ||
 				!strings.Contains(err.Error(), "waits for the start queued for "+rig.issue.Key+"'s "+string(role)) {
-				t.Fatalf("the wake while the cancel's start of the %s is queued = %t, %s, %v; want no wake and a routine wait for that start",
-					role, woken, turn, err)
+				t.Fatalf("the wake while the cancel's start of the %s is queued = %t, %s, %v; want no wake and a wait for that start's change of the claim %s",
+					role, woken, turn, err, token)
 			}
 			if records := rig.records(t); len(records.Resumes) != 0 {
 				t.Errorf("resumes after the wake that waited = %+v, want none: the release took no pod", records.Resumes)

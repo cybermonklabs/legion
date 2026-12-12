@@ -1,8 +1,7 @@
 // The timings of Envoy session registration, declared here once and read by every language that
 // holds one of them: the pi-envoy plugin that refreshes a pane's listener registration, the
-// envoy-client transport that makes the call, the Go listener that judges a session live by its
-// last registration, and the daemon that times the copies of a notice that listener could not
-// forward.
+// envoy-client transport that makes the call, and the Go listener that judges a session live by
+// its last registration.
 //
 // The numbers are one arrangement, not six independent settings: three refresh intervals plus one
 // whole listener call (`THIRD_REFRESH_DONE_MS`, below, computed from them) must fall strictly
@@ -37,9 +36,8 @@ export const SESSION_HEARTBEAT_MS = 90_000;
 export const SESSION_LIVE_WINDOW_MS = 300_000;
 
 /**
- * The claim-staleness duration the Legion daemon reads through `sessiontiming.ClaimStale` for
- * `noticeReholdDelays` (`packages/daemon/internal/daemon`), which times the last copy of a notice
- * the listener could not forward. It allows three missed heartbeats at `SESSION_HEARTBEAT_MS`.
+ * The claim-staleness duration exported as `sessiontiming.ClaimStale` for a Go module outside
+ * Envoy's. It allows three missed heartbeats at `SESSION_HEARTBEAT_MS`.
  * No role resolution weighs it: a holder is judged by how long ago its registration was written,
  * using the registry's live/gone windows. A session route's own write weighs no claim's freshness,
  * since the route follows whichever process heartbeated last. Generated into Go as

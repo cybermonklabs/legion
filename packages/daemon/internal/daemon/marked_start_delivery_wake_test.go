@@ -72,9 +72,14 @@ func TestADeliveryWakeWaitsForTheMarkedMergerStart(t *testing.T) {
 			r.t.Fatalf("row %d returned %v, want it to wait for the released merger's launch", row.ID, err)
 		}
 		if held {
+			// The wait is one for any change of the merger's claim (launchWait) that keeps its
+			// moment, for the marked start that finishes without acting and changes no claim.
+			merger := mustClaimToken(r.t, row.Issue, claim.RoleMerger)
 			at, until := wait.UntilAt(err)
-			if !until || !at.Equal(r.clock.Now().Add(deliveryWakeInRelease)) || !routineWait(err) {
-				r.t.Fatalf("row %d returned %v, want a routine wait for the marked start or launch", row.ID, err)
+			var waiting eventWaiting
+			if !until || !at.Equal(r.clock.Now().Add(deliveryWakeInRelease)) || !errors.As(err, &waiting) ||
+				waiting.key != record.WaitForClaim(merger) {
+				r.t.Fatalf("row %d returned %v, want a wait for any change of %s at its moment, for the marked start or launch", row.ID, err, merger)
 			}
 		}
 	}
@@ -349,10 +354,11 @@ func TestADeliveryWakeWaitsForTheMarkedMergerStart(t *testing.T) {
 
 			err = r.runner.execute(t.Context(), wake)
 			at, until := wait.UntilAt(err)
-			if !errors.Is(err, wait.ErrWaiting) || !routineWait(err) || !until ||
+			var waiting eventWaiting
+			if !errors.Is(err, wait.ErrWaiting) || !errors.As(err, &waiting) || waiting.key != record.WaitForClaim(token) || !until ||
 				!at.Equal(r.clock.Now().Add(deliveryWakeInRelease)) ||
 				!strings.Contains(err.Error(), "waits for the marked merger start to finish its launch") {
-				t.Fatalf("the wake of the %s launch returned %v, want a routine wait for the marked launch", wantState, err)
+				t.Fatalf("the wake of the %s launch returned %v, want a wait for any change of %s at its moment, for the marked launch", wantState, err, token)
 			}
 			if held := m.Claim(); held.State != wantState || held.Locator != nil ||
 				held.LastStartRow != start.ID || !held.SignOffMarked() {

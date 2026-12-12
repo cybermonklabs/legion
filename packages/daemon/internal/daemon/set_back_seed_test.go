@@ -391,7 +391,8 @@ func TestASetBackFinishedWithoutWritingQueuesTheWaitingSeeds(t *testing.T) {
 		id := w.setBackRow()
 		w.rig.runner.dispatch = &hookedEvents{basisDispatch: w.rig.client, before: func() {
 			if err := store.Transact(context.Background(), w.rig.pool, func(ctx context.Context, tx pgx.Tx) error {
-				return w.rig.records.DropOutboxRows(ctx, tx, []int64{id})
+				_, err := w.rig.records.DropOutboxRows(ctx, tx, []int64{id}, w.rig.runner.now())
+				return err
 			}); err != nil {
 				t.Fatalf("drop the set-back %d: %v", id, err)
 			}
@@ -468,7 +469,7 @@ func TestASetBackWithoutReadableEventsFinishesAndQueuesNoSeed(t *testing.T) {
 			w.showThrough(w.moves.personsDone)
 			id := w.setBackRow()
 			if err := store.Transact(context.Background(), w.rig.pool, func(ctx context.Context, tx pgx.Tx) error {
-				if err := w.rig.records.DropOutboxRows(ctx, tx, []int64{id}); err != nil {
+				if _, err := w.rig.records.DropOutboxRows(ctx, tx, []int64{id}, w.rig.runner.now()); err != nil {
 					return err
 				}
 				row, err := record.NewOutboxRow(basisSeedAncestor, record.ReassertStatusWrite("in_progress", "retro", 0), time.Now())

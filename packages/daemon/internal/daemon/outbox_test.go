@@ -1369,8 +1369,9 @@ func TestOutboxNoticeReturnsPublisherFailure(t *testing.T) {
 	row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-2", record.Notice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}, time.Now()))
 	publisher := &outboxPublisher{err: errors.New("listener unavailable")}
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	readyOutboxClaim(t, sup, "LEGION-2", claim.RoleArchitect)
 
-	if err := (&outbox{pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup}).execute(context.Background(), row); err == nil || !strings.Contains(err.Error(), "listener unavailable") {
+	if err := (&outbox{pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup, project: "legion"}).execute(context.Background(), row); err == nil || !strings.Contains(err.Error(), "listener unavailable") {
 		t.Fatalf("notice failure = %v, want listener failure", err)
 	}
 }
@@ -1406,7 +1407,8 @@ func TestOutboxRoleMessageKeptForAnUnresponsiveHolder(t *testing.T) {
 // every attempt until another session holds the role, and the listener's own NATS grant denies
 // every forward (403 with no reason) until an operator changes it, as a role with no holder does:
 // the row is done either way, since the message reports a moment that has passed by then. A holder
-// that did not confirm the message in time (504 receipt_timeout or delivery_failed) is retried.
+// that did not confirm the message in time (504 receipt_timeout or delivery_failed) keeps the row
+// waiting for its role (roleWait), retried on the capped backoff of a role wait.
 func TestOutboxRoleMessageAnswersOfTheConfirmedPublishRoute(t *testing.T) {
 	t.Parallel()
 	row := mustOutboxRow(t, "LEGION-2", record.RoleMessage{Role: "implementer", Body: "CI settled at head"}, time.Now())
@@ -1427,8 +1429,9 @@ func TestOutboxRoleMessageAnswersOfTheConfirmedPublishRoute(t *testing.T) {
 	for _, reason := range []string{notify.ReasonReceiptTimeout, notify.ReasonDeliveryFailed} {
 		publisher.err = fmt.Errorf("publish notice to notifications.role.implementer: listener returned 504 Gateway Timeout: %w", notify.ErrNotDelivered{Reason: reason, Holder: "ses_impl"})
 		var notDelivered notify.ErrNotDelivered
-		if err := runner.execute(context.Background(), row); !errors.As(err, &notDelivered) || notDelivered.Reason != reason {
-			t.Fatalf("a role message answered %s = %v, want the answer as a failure, retried", reason, err)
+		if err := runner.execute(context.Background(), row); !errors.As(err, &notDelivered) || notDelivered.Reason != reason ||
+			!errors.Is(err, wait.ErrWaiting) {
+			t.Fatalf("a role message answered %s = %v, want the answer kept as a wait for the role, retried", reason, err)
 		}
 	}
 	if got := client.messages; len(got) != 0 {
@@ -1486,14 +1489,17 @@ func TestOutboxRoleMessageTheListenerRefusesForItsSizeEnds(t *testing.T) {
 // the held message is owed to a role that is coming back, and the conflict notice to the session of
 // the phase owner's launch (deliverHeld). Neither wait covers the listener's refusal of the message
 // itself, its own 413 for a message past the max payload, which it answers the same way however
-// often the message is sent: the run's error is that refusal (notify.ErrMessageRefused) and no wait,
-// and settle finishes the row at that run (permanentRefusal, finishRefused), where a wait would hold
+// often the message is sent: the run's error is the role wait whose listener's answer is that
+// refusal (notify.ErrMessageRefused, roleWait, messageRefused), and settle finishes the row at that
+// run rather than keep it waiting (permanentRefusal, finishRefused), where a kept wait would hold
 // it on its backoff for ever. Each row is queued on Postgres as its kind's own tests queue it
-// (queuePauseHeldRoleMessage, queueConflictNotice), claimed as a lane claims it (claimedRow), and
-// run as runRow runs it: execute, then settle with execute's answer. Each answer comes from a
-// listener answering as the real one does (listenerStandIn) and is read by the real publisher
-// (notify.HTTPPublisher). The controls are the 404s: each is a wait, the rule of both kinds for a
-// role nobody holds, so the row is kept for its next attempt.
+// (queuePauseHeldRoleMessage, queueConflictNotice), with a claim the role-wait gate publishes to
+// (roleWaitGate): the held message's implementer suspended as released, as the pause's stop leaves
+// it, and the conflict notice's tester launched and ready. Each row is claimed as a lane claims it
+// (claimedRow), and run as runRow runs it: execute, then settle with execute's answer. Each answer
+// comes from a listener answering as the real one does (listenerStandIn) and is read by the real
+// publisher (notify.HTTPPublisher). The controls are the 404s: each is a wait, the rule of both
+// kinds for a role nobody holds, so the row is kept for its next attempt.
 func TestOutboxRoleMessageThatWaitsOnANoHolderEndsOnTheListenersRefusal(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1527,9 +1533,13 @@ func TestOutboxRoleMessageThatWaitsOnANoHolderEndsOnTheListenersRefusal(t *testi
 				}
 				_, kept := outboxRowOf(t, runner.pool, id)
 				if answer.refused {
+					// The refusal is the listener's answer of the run's role wait, which settle ends at
+					// this run (role_wait.go's messageRefused: "Every executor that waits for its role
+					// (record.OutboxKind.WaitsForRole) carries that refusal as its role wait's answer
+					// (roleWait)"), so the run is a wait, and the row keeps none.
 					var refused notify.ErrMessageRefused
-					if !errors.As(err, &refused) || refused.Status != answer.status || waits || !permanent || kept {
-						t.Fatalf("the run = %v (a wait: %t, refused for good: %t), row kept: %t; want the listener's %d refusal of the message itself, no wait, and the row finished at this run",
+					if !errors.As(err, &refused) || refused.Status != answer.status || !waits || !messageRefused(row.Kind, err) || !permanent || kept {
+						t.Fatalf("the run = %v (a wait: %t, refused for good: %t), row kept: %t; want the listener's %d refusal of the message itself as the answer of the run's role wait, and the row finished at this run",
 							err, waits, permanent, kept, answer.status)
 					}
 					return
@@ -1545,51 +1555,64 @@ func TestOutboxRoleMessageThatWaitsOnANoHolderEndsOnTheListenersRefusal(t *testi
 
 // An architect's notice (record.Notice, deliverNotice) the listener refuses for the message itself,
 // its own 413 for a message past the max payload or its own 400 for a field it requires, ends at
-// that run (notify.ErrMessageRefused, permanentRefusal, finishRefused) whoever its architect is:
-// one that holds its role, and one whose claim retired, which will not hold the role again
-// (architectEnded). The listener answers the same message the same way however often it is sent,
-// so no wait for the architect (noticeAnswered) and no copy (reholdNotice) can get it delivered.
-// Each notice is queued on Postgres as notice_exceptions_test.go queues one (queueNotice), claimed
-// as a lane claims it (claimedRow), and run as runRow runs it: execute, then settle with execute's
-// answer. Each answer comes from a listener answering as the real one does (listenerStandIn) and is
-// read by the real publisher (notify.HTTPPublisher).
+// that run whoever its architect is: one that holds its role, and one whose claim retired, which
+// will not hold the role again (architectEnded). The run's error is the role wait whose listener's
+// answer is that refusal (notify.ErrMessageRefused, roleWait, messageRefused), and settle finishes
+// the row at that run rather than keep it waiting (permanentRefusal, finishRefused). The listener
+// answers the same message the same way however often it is sent, so no wait for the architect
+// (noticeAnswered) and no copy (reholdNotice) can get it delivered. The role-wait gate publishes
+// nothing to a retired claim (roleWaitGate), so the architect that will not hold its role again
+// holds it at the gate's read and retires while the listener holds the publish, as its tree's close
+// retires it (retiresWhileItAnswers): the run reads the listener's answer against the retired claim
+// (noticeAnswered, noticeWaitsOrEnds). Each notice is queued on Postgres as
+// notice_exceptions_test.go queues one (queueNotice), claimed as a lane claims it (claimedRow), and
+// run as runRow runs it: execute, then settle with execute's answer. Each answer comes from a
+// listener answering as the real one does (listenerStandIn) and is read by the real publisher
+// (notify.HTTPPublisher).
 //
 // The controls are the listener's other answers, each keeping its own rule: its 404 for a role
 // nobody holds is a wait for an architect whose claim relaunches, which can hold the role again
-// (errNoticeWaits), and the row is kept; the same 404 for the architect whose claim retired
-// finishes the row undelivered, the run returning nil; and its 504 receipt_timeout for the
-// architect that holds its role queues a copy of the notice and finishes the row it copies.
+// (errNoticeWaits), and the row is kept, the relaunch being one that registered its session and has
+// not said it is ready, the first state of a launch the gate publishes to, once per launch; the
+// same 404 for the architect whose claim retired finishes the row undelivered, the run returning
+// nil; and its 504 receipt_timeout for the architect that holds its role keeps the row, waiting for
+// its architect, with no copy of it queued (noticeAnswered).
 func TestOutboxNoticeTheListenerRefusesForItselfEnds(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	for _, tc := range []struct {
 		name string
-		// state and session are the architect's claim (architectClaimOn).
+		// state and session are the architect's claim (architectClaimOn), and retires is whether
+		// that claim retires while the listener holds the notice's publish (retiresWhileItAnswers).
 		state   supervise.ClaimState
 		session string
+		retires bool
 		status  int
 		body    string
-		// want is what the run comes to: "refused", "waits", "finished undelivered" or "copied".
+		// want is what the run comes to: "refused", "waits", "finished undelivered" or "kept".
 		want string
 	}{
-		{"an architect that holds its role, answered the listener's 413", supervise.StateWorking, "ses_live",
+		{"an architect that holds its role, answered the listener's 413", supervise.StateWorking, "ses_live", false,
 			http.StatusRequestEntityTooLarge, listenerTooLarge, "refused"},
-		{"an architect that holds its role, answered the listener's 400", supervise.StateWorking, "ses_live",
+		{"an architect that holds its role, answered the listener's 400", supervise.StateWorking, "ses_live", false,
 			http.StatusBadRequest, listenerFieldRequired, "refused"},
-		{"an architect that will not hold its role again, answered the listener's 413", supervise.StateRetired, "",
+		{"an architect that will not hold its role again, answered the listener's 413", supervise.StateWorking, "ses_live", true,
 			http.StatusRequestEntityTooLarge, listenerTooLarge, "refused"},
-		{"an architect that will not hold its role again, answered the listener's 400", supervise.StateRetired, "",
+		{"an architect that will not hold its role again, answered the listener's 400", supervise.StateWorking, "ses_live", true,
 			http.StatusBadRequest, listenerFieldRequired, "refused"},
-		{"control: an architect that relaunches, answered the listener's 404", supervise.StateLaunching, "",
+		{"control: an architect that relaunches, answered the listener's 404", supervise.StateRegistered, "ses_new", false,
 			http.StatusNotFound, listenerNoHolder, "waits"},
-		{"control: an architect that will not hold its role again, answered the listener's 404", supervise.StateRetired, "",
+		{"control: an architect that will not hold its role again, answered the listener's 404", supervise.StateWorking, "ses_live", true,
 			http.StatusNotFound, listenerNoHolder, "finished undelivered"},
-		{"control: an architect that holds its role, answered the listener's 504 receipt_timeout", supervise.StateWorking, "ses_live",
-			http.StatusGatewayTimeout, listenerReceiptTimeout, "copied"},
+		{"control: an architect that holds its role, answered the listener's 504 receipt_timeout", supervise.StateWorking, "ses_live", false,
+			http.StatusGatewayTimeout, listenerReceiptTimeout, "kept"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			listener := newListenerStandIn(t, tc.status, tc.body)
 			runner, id, topic := queueNotice(t, listener, tc.state, tc.session)
+			if tc.retires {
+				retiresWhileItAnswers(t, listener, runner, "LEGION-1")
+			}
 			row := claimedRow(t, runner, id)
 
 			err := runner.execute(ctx, row)
@@ -1599,13 +1622,20 @@ func TestOutboxNoticeTheListenerRefusesForItselfEnds(t *testing.T) {
 			if published := listener.publishes(); len(published) != 1 || published[0].Topic != topic {
 				t.Fatalf("UNKNOWN: publishes = %+v, want the notice's one publish to %s, so the listener's answer was met", published, topic)
 			}
+			if state := runner.claimState(mustClaimToken(t, "LEGION-1", claim.RoleArchitect)); tc.retires && state != supervise.StateRetired {
+				t.Fatalf("UNKNOWN: the architect is %s after the run, want it retired while the listener held the publish", state)
+			}
 			_, kept := outboxRowOf(t, runner.pool, id)
 			queued := queuedNotices(t, runner.pool)
 			switch tc.want {
 			case "refused":
+				// The refusal is the listener's answer of the run's role wait, which settle ends at
+				// this run (noticeAnswered: "Its refusal of the notice itself
+				// (notify.ErrMessageRefused) is in this wait too, and settle ends the row on it at
+				// this run (messageRefused)"), so the run is a wait, and the row keeps none.
 				var refused notify.ErrMessageRefused
-				if !errors.As(err, &refused) || refused.Status != tc.status || waits || !permanent || kept || len(queued) != 0 {
-					t.Fatalf("the run = %v (a wait: %t, refused for good: %t), row kept: %t, notices queued %v; want the listener's %d refusal of the message itself, no wait, the row finished at this run and no copy",
+				if !errors.As(err, &refused) || refused.Status != tc.status || !waits || !messageRefused(row.Kind, err) || !permanent || kept || len(queued) != 0 {
+					t.Fatalf("the run = %v (a wait: %t, refused for good: %t), row kept: %t, notices queued %v; want the listener's %d refusal of the message itself as the answer of the run's role wait, the row finished at this run and no copy",
 						err, waits, permanent, kept, queued, tc.status)
 				}
 			case "waits":
@@ -1617,9 +1647,15 @@ func TestOutboxNoticeTheListenerRefusesForItselfEnds(t *testing.T) {
 				if err != nil || kept || len(queued) != 0 {
 					t.Fatalf("the run = %v, row kept: %t, notices queued %v; want the row finished undelivered with no error and no copy", err, kept, queued)
 				}
-			case "copied":
-				if err != nil || kept || len(queued) != 1 || !strings.Contains(queued[0], fmt.Sprintf(`"resend_of": %d`, id)) {
-					t.Fatalf("the run = %v, row kept: %t, notices queued %v; want the row finished and one copy of it queued", err, kept, queued)
+			case "kept":
+				// A delivery its architect's session did not confirm keeps its row, which waits for its
+				// architect with no copy queued (noticeAnswered: "keeps its row: the row waits for its
+				// architect (roleWait) ... No copy is queued").
+				var notDelivered notify.ErrNotDelivered
+				if !errors.As(err, &notDelivered) || notDelivered.Reason != notify.ReasonReceiptTimeout || !waits || permanent || !kept ||
+					len(queued) != 1 || strings.Contains(queued[0], `"resend_of"`) {
+					t.Fatalf("the run = %v (a wait: %t, refused for good: %t), row kept: %t, notices queued %v; want the row kept, waiting for its architect, and no copy of it queued",
+						err, waits, permanent, kept, queued)
 				}
 			}
 		})
@@ -1634,8 +1670,9 @@ func TestOutboxNoticeTheListenerRefusesForItselfEnds(t *testing.T) {
 // publishes it once, finishes it and writes no other row, no follow-up of its kind among them, and
 // logs exactly one line at Error, messageRefusedLine, naming the row, its kind, its issue, its
 // attempts and the refusal with the role's topic, and no "outbox row failed" line (settle,
-// messageRefused, finishRefused). Each row is queued as its kind's own tests queue it, so its run
-// reaches its publish: a merge-conflict notice is a role message its own executor runs
+// messageRefused, finishRefused). Each row is queued as its kind's own tests queue it, with its
+// role's claim one the role-wait gate publishes to (roleWaitGate), so its run reaches its publish:
+// a merge-conflict notice is a role message its own executor runs
 // (conflictRoleMessage), so it has a row beside the plain role message's, and its row is run alone,
 // since the read that confirms the conflict stays queued beside it as its own tests leave it. Each
 // answer comes from a listener answering as the real one does (listenerStandIn) and is read by the
@@ -1650,9 +1687,10 @@ func TestOutboxNoticeTheListenerRefusesForItselfEnds(t *testing.T) {
 // it was. Where the store refuses that write, the row is kept with no refusal line, and its run
 // after its lease has expired, the store taking the write again, ends it as above.
 //
-// The control of each row is the listener's 503 of a bus that did not answer, a plain failure: the
-// row is retried on its backoff, kept with one attempt more, no refusal line is logged and no
-// record of a read is written.
+// The control of each row is the listener's 503 of a bus that did not answer, a failed publish that
+// every kind which waits for its role makes a role wait (publishFailed, roleWait): the row is
+// retried on the capped backoff of a role wait, kept with one attempt more, no refusal line is
+// logged and no record of a read is written.
 func TestEveryKindThatPublishesToARoleEndsOnTheListenersRefusal(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1840,13 +1878,16 @@ const (
 // notify.HTTPPublisher pointed at it) meets it: its publish route (POST /v1/messages/publish)
 // records every publish and answers each with status and body, and its role route
 // (GET /v1/roles/<role>) names the session holders maps a role to as that role's live holder, and
-// answers every other role unclaimed.
+// answers every other role unclaimed. Where whileItAnswers set during, the next publish runs it
+// once, after recording the publish and before answering it: what happens while the listener holds
+// that publish.
 type listenerStandIn struct {
 	publisher *notify.HTTPPublisher
 	mu        sync.Mutex
 	status    int
 	body      string
 	holders   map[string]string
+	during    func()
 	published []listenerwire.PublishRequest
 }
 
@@ -1881,6 +1922,10 @@ func (l *listenerStandIn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	l.published = append(l.published, request)
+	if during := l.during; during != nil {
+		l.during = nil
+		during()
+	}
 	w.WriteHeader(l.status)
 	_, _ = io.WriteString(w, l.body)
 }
@@ -1890,6 +1935,13 @@ func (l *listenerStandIn) holds(role, session string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.holders[role] = session
+}
+
+// whileItAnswers makes the next publish run during once, before the listener answers it.
+func (l *listenerStandIn) whileItAnswers(during func()) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.during = during
 }
 
 // publishes is every publish the listener was asked for, in order.
@@ -1965,32 +2017,40 @@ func queuedRows(t *testing.T, pool *store.Pool) []string {
 }
 
 // queueHookPrompt queues the prompt a hook writes when it fires on a move back (firedHook) to
-// LEGION-208's implementer, as hook_prompt_test.go's TestAHookPromptReachesItsRolesOwnTopicAndEndsTheRow
-// queues it, and answers the runner, the row's id and the implementer's topic.
+// LEGION-208's implementer, whose claim has said it is ready (readyOutboxClaim), so the role-wait
+// gate lets the row publish (roleWaitGate), as hook_prompt_test.go's
+// TestAHookPromptReachesItsRolesOwnTopicAndEndsTheRow queues it, and answers the runner, the row's
+// id and the implementer's topic.
 func queueHookPrompt(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
 	t.Helper()
-	runner, _, pool := hookRunner(t, listener.publisher)
+	runner, sup, pool := hookRunner(t, listener.publisher)
+	readyOutboxClaim(t, sup, "LEGION-208", claim.RoleImplementer)
 	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", firedHook, time.Now().Add(-time.Minute)))
 	return runner, noticeRowID(t, pool), notify.RoleTopicPrefix + string(mustClaimToken(t, "LEGION-208", claim.RoleImplementer))
 }
 
 // queuePhaseEnded queues the phase-ended message of a tester whose testing phase the admission pass
-// ended (endedByTheWait), as phase_ended_test.go queues it, and answers the runner, the row's id and
-// the tester's topic.
+// ended (endedByTheWait), as phase_ended_test.go queues it, to a tester whose claim has said it is
+// ready (readyOutboxClaim), as phase_ended_wait_test.go readies it, so the role-wait gate lets the
+// row publish (roleWaitGate), and answers the runner, the row's id and the tester's topic.
 func queuePhaseEnded(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
 	t.Helper()
-	runner, _, pool := hookRunner(t, listener.publisher)
+	runner, sup, pool := hookRunner(t, listener.publisher)
+	readyOutboxClaim(t, sup, "LEGION-208", claim.RoleTester)
 	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", endedByTheWait, time.Now().Add(-time.Minute)))
 	return runner, noticeRowID(t, pool), notify.RoleTopicPrefix + string(mustClaimToken(t, "LEGION-208", claim.RoleTester))
 }
 
 // queueCapPrompt queues the review round cap's prompt to LEGION-208's reviewer, the row
 // cap_prompt_test.go's move writes for each agent of the task, on a runner over the issue in
-// reviewing as that test makes one, and answers the runner, the row's id and the reviewer's topic.
+// reviewing as that test makes one, with the reviewer's claim ready, as that test's reviewer said it
+// was ready before the review (readyOutboxClaim), so the role-wait gate lets the row publish
+// (roleWaitGate), and answers the runner, the row's id and the reviewer's topic.
 func queueCapPrompt(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
 	t.Helper()
-	runner, _, pool := runnerIn(t, phase.Reviewing, "needs_review", listener.publisher, quietLogger())
+	runner, sup, pool := runnerIn(t, phase.Reviewing, "needs_review", listener.publisher, quietLogger())
 	holdSlot(t, pool, "LEGION-208")
+	readyOutboxClaim(t, sup, "LEGION-208", claim.RoleReviewer)
 	reviewer := mustClaimToken(t, "LEGION-208", claim.RoleReviewer)
 	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", record.CapPrompt{Role: claim.RoleReviewer, Claim: reviewer,
 		Body: "The review round cap is reached. Agree one list of every finding still open with the task's other agents, and write one final patch that closes it."},
@@ -2012,6 +2072,28 @@ func queueNotice(t *testing.T, listener *listenerStandIn, state supervise.ClaimS
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: listener.publisher, supervisor: sup,
 		project: "legion", now: time.Now}
 	return runner, noticeRowID(t, pool), architectTopic(t, "LEGION-1")
+}
+
+// retiresWhileItAnswers retires issue's architect claim on runner's supervisor while listener holds
+// the next publish, before it answers it, as the tree's close retires a root architect
+// (notice_exceptions_no_reader_test.go's stopArchitect), since a root claim refuses an operator's
+// stop. So the role-wait gate's read before the publish finds the claim as the rig made it, and
+// the run reads the listener's answer against the retired claim (noticeAnswered,
+// noticeWaitsOrEnds). The close runs on the listener's goroutine, so its failure is reported with
+// t.Errorf, and the caller reads the claim's state once the run is over.
+func retiresWhileItAnswers(t *testing.T, listener *listenerStandIn, runner *outbox, issue string) {
+	t.Helper()
+	token := mustClaimToken(t, issue, claim.RoleArchitect)
+	machine, ok := runner.supervisor.supervisedMachine(token)
+	if !ok {
+		t.Fatalf("UNKNOWN: the architect claim %s is not supervised", token)
+	}
+	listener.whileItAnswers(func() {
+		if err := machine.Handle(context.Background(), supervise.RequestTreeClose{Claim: token}); err != nil {
+			t.Errorf("close the tree of %s while the listener holds its publish: %v", token, err)
+		}
+		machine.Wait()
+	})
 }
 
 // queueControllerNotice queues a controller's notice of LEGION-2, as controller_role_topic_test.go
@@ -2058,12 +2140,21 @@ func queueMergeForward(t *testing.T, listener *listenerStandIn) (*outbox, int64,
 }
 
 // queueRoleMessage queues a role message to LEGION-208's implementer, whose claim the daemon
-// supervises and has not released (startedClaim), as TestOutboxRoleMessageToAClaimNotReleasedIsPublished
-// queues it, and answers the runner, the row's id and the implementer's topic.
+// supervises, has not released and has said it is ready (readyOutboxClaim), so the role-wait gate
+// lets the row publish (roleWaitGate), as TestOutboxRoleMessageToAClaimNotReleasedIsPublished queues
+// it, and answers the runner, the row's id and the implementer's topic.
 func queueRoleMessage(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
 	t.Helper()
+	return queueRoleMessageOn(t, listener, func(sup *supervisor) {
+		readyOutboxClaim(t, sup, "LEGION-208", claim.RoleImplementer)
+	})
+}
+
+// queueRoleMessageOn is queueRoleMessage's row, with the implementer's claim as claimOn creates it.
+func queueRoleMessageOn(t *testing.T, listener *listenerStandIn, claimOn func(*supervisor)) (*outbox, int64, string) {
+	t.Helper()
 	runner, sup, pool := hookRunner(t, listener.publisher)
-	startedClaim(t, sup, claim.RoleImplementer)
+	claimOn(sup)
 	token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
 	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", record.RoleMessage{Role: string(token), Body: "CI settled at head"}, time.Now().Add(-time.Minute)))
 	return runner, noticeRowID(t, pool), notify.RoleTopicPrefix + string(token)
@@ -2072,11 +2163,16 @@ func queueRoleMessage(t *testing.T, listener *listenerStandIn) (*outbox, int64, 
 // queuePauseHeldRoleMessage is queueRoleMessage's row as a project's pause held it for the role the
 // pause stopped (record.OutboxRow.HeldByPause): the pause has ended, and its stop of the
 // implementer's claim ended `stopped`, recorded as TestAHeldRoleMessageIsOwedUntilAnEndEventOfItsDebt
-// records one, so the row is owed to the role while its claim is not gone (heldMessageOwed).
+// records one, so the row is owed to the role while its claim is not gone (heldMessageOwed). The
+// claim is as that stop leaves it, suspended as released (releasedClaim; supervise's pause stop
+// suspends by SuspendedByReleased), which the role-wait gate publishes a held row to
+// (roleWaitGate): the row's publish is what brings the role back (roleMessage).
 func queuePauseHeldRoleMessage(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
 	t.Helper()
 	ctx := context.Background()
-	runner, id, topic := queueRoleMessage(t, listener)
+	runner, id, topic := queueRoleMessageOn(t, listener, func(sup *supervisor) {
+		releasedClaim(t, sup, claim.RoleImplementer)
+	})
 	token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
 	var pause int64
 	if err := runner.pool.QueryRow(ctx, `insert into project_pauses (project, began_at, by_kind, reason, ended_at, ended_by_kind, ended_by_session)
@@ -2127,14 +2223,16 @@ func queueConflictNotice(t *testing.T, listener *listenerStandIn) (*outbox, int6
 }
 
 // queueUpdateAsk queues an update round's ask to LEGION-208's tester, whose claim records that
-// round, as podupdate_ask_test.go's askRunner and askRow make them, and answers the runner, the
-// row's id and the tester's topic.
+// round and has said it is ready, as podupdate_ask_test.go's askRunner and askRow make them, so the
+// role-wait gate lets the row publish (roleWaitGate), and answers the runner, the row's id and the
+// tester's topic.
 func queueUpdateAsk(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
 	t.Helper()
 	runner, sup, pool := hookRunner(t, listener.publisher)
 	tester := mustClaimToken(t, "LEGION-208", claim.RoleTester)
 	if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: tester, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
-		Role: claim.RoleTester, State: supervise.StateQueued, UpdateRound: askedRound}, ""); err != nil {
+		Role: claim.RoleTester, Generation: 1, State: supervise.StateReady, Session: "ses-" + string(claim.RoleTester),
+		SessionFile: t.TempDir() + "/session.jsonl", UpdateRound: askedRound}, ""); err != nil {
 		t.Fatalf("create the tester's claim: %v", err)
 	}
 	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", record.UpdateAsk{Role: claim.RoleTester, Round: askedRound, Pod: askedPod, Text: askedText},
@@ -2348,14 +2446,15 @@ func startedClaim(t *testing.T, sup *supervisor, role claim.Role) *supervise.Mac
 	return machine
 }
 
-// A role whose claim this daemon supervises and has not released is published to as before: the
-// claim read stops only the message to a released pod.
+// A role whose claim this daemon supervises and has not released (and is ready) is published to
+// as before: the claim read stops only the message to a released pod (and roleWaitGate holds back
+// an unregistered launch).
 func TestOutboxRoleMessageToAClaimNotReleasedIsPublished(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	publisher := &outboxPublisher{}
 	runner, sup, pool := hookRunner(t, publisher)
-	startedClaim(t, sup, claim.RoleImplementer)
+	readyOutboxClaim(t, sup, "LEGION-208", claim.RoleImplementer)
 	token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
 	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208",
 		record.RoleMessage{Role: string(token), Body: "CI settled at head"}, time.Now().Add(-time.Minute)))

@@ -126,13 +126,21 @@ func (rig *noReaderReholdRig) copies(t *testing.T) int {
 	return n
 }
 
-// stopArchitect has the architect's claim stopped with its finished tree from now on: the close
-// suspended it (stoppedWithTree, over a tree that lingers).
+// stopArchitect retires the actual architect claim, as its tree's close does.
 func (rig *noReaderReholdRig) stopArchitect(t *testing.T) {
 	t.Helper()
-	stopped, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	architectClaimOn(t, stopped, "LEGION-1", supervise.StateSuspended, "ses_arch")
-	rig.runner.supervisor = stopped
+	token := mustClaimToken(t, "LEGION-1", claim.RoleArchitect)
+	machine, ok := rig.runner.supervisor.supervisedMachine(token)
+	if !ok {
+		t.Fatal("the architect claim is not supervised")
+	}
+	if err := machine.Handle(context.Background(), supervise.RequestTreeClose{Claim: token}); err != nil {
+		t.Fatalf("close the architect's tree: %v", err)
+	}
+	machine.Wait()
+	if state := machine.Claim().State; state != supervise.StateRetired {
+		t.Fatalf("the closed tree's architect is %s, want retired", state)
+	}
 }
 
 // The architect's notice of a pod no path can read keeps the store's record of that read true
@@ -149,16 +157,13 @@ func (rig *noReaderReholdRig) stopArchitect(t *testing.T) {
 //   - a_late_report_of_a_publish_whose_copy_was_delivered: a report queued a copy, the copy wrote
 //     delivered, and the close then suspended the architect. A second report of the first publish
 //     arrives late: it is the same publish, so it writes nothing over the copy's delivery;
-//   - a_failed_forward_report_of_the_last_copy: the last copy the schedule allows published and
-//     wrote delivered, and the report of its failed forward writes over it that the notice ended
-//     undelivered, with no copy;
-//   - a_receipt_timeout_of_each_copy: each publish is answered 504 receipt_timeout. Each copy it
-//     queues leaves the record with no outcome while it waits, and the answer to the last copy,
-//     which queues none, writes that the notice ended undelivered, so the record does not stay with
-//     no outcome once the last row is gone;
-//   - a_receipt_timeout_to_an_architect_stopped_with_its_finished_tree: the answer of the publish
-//     comes once the close has suspended the architect. No copy is queued, and the answer writes
-//     that the notice ended undelivered.
+//   - a_failed_forward_report_after_many_copies: copies continue past the old limit while the
+//     architect's claim stands. Retirement with its finished tree, not a count, makes a later
+//     failed-forward report end the notice undelivered;
+//   - receipt_timeouts_keep_the_original_until_retirement: repeated 504 receipt_timeout answers
+//     retain the original row without a copy or an outcome, until retirement ends it undelivered;
+//   - a_receipt_timeout_to_an_architect_stopped_with_its_finished_tree: retirement with a
+//     finished tree ends the retained notice undelivered.
 //
 // An exit that queues no copy and writes no outcome, a delivery that stays on the record while a
 // copy waits, or a second report that clears a copy's delivery fails its case.
@@ -166,9 +171,6 @@ func TestAReholdOfANoticeOfAPodNoPathCanReadRecordsHowItEnded(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	stoppedOutcome := "not delivered: its architect stopped with its finished tree"
-	spentOutcome := func(reason string) string {
-		return fmt.Sprintf("not delivered: the listener could not forward it (%s), and it was sent again the most times a notice is", reason)
-	}
 	noCopy := func(t *testing.T, rig *noReaderReholdRig) {
 		t.Helper()
 		if copies := rig.copies(t); copies != 0 {
@@ -191,7 +193,7 @@ func TestAReholdOfANoticeOfAPodNoPathCanReadRecordsHowItEnded(t *testing.T) {
 			t.Fatalf("the architect's record while the copy waits = %+v, want it queued", waiting)
 		}
 
-		rig.clock = rig.clock.Add(noticeReholdDelays[0])
+		rig.clock = rig.clock.Add(record.RoleWaitBackoff(0))
 		if err := rig.runner.RunOnce(ctx); err != nil {
 			t.Fatalf("run the copy: %v", err)
 		}
@@ -229,7 +231,7 @@ func TestAReholdOfANoticeOfAPodNoPathCanReadRecordsHowItEnded(t *testing.T) {
 		if err := rig.runner.rehold(ctx, rig.report(t, "evt-failed", 0)); err != nil {
 			t.Fatalf("rehold: %v", err)
 		}
-		rig.clock = rig.clock.Add(noticeReholdDelays[0])
+		rig.clock = rig.clock.Add(record.RoleWaitBackoff(0))
 		if err := rig.runner.RunOnce(ctx); err != nil {
 			t.Fatalf("run the copy: %v", err)
 		}
@@ -241,50 +243,83 @@ func TestAReholdOfANoticeOfAPodNoPathCanReadRecordsHowItEnded(t *testing.T) {
 		rig.wantOutcome(t, "after a late report of the first publish", store.NoReaderDelivered, rig.clock)
 	})
 
-	t.Run("a_failed_forward_report_of_the_last_copy", func(t *testing.T) {
-		rig := newNoReaderReholdRig(t, false, &holderPublisher{})
-		last := len(noticeReholdDelays)
-		enqueueOutbox(t, rig.pool, rig.records, mustOutboxRow(t, "LEGION-1", rig.copyOf(last), rig.clock))
+	t.Run("a_failed_forward_report_after_many_copies", func(t *testing.T) {
+		rig := newNoReaderReholdRig(t, true, &holderPublisher{})
 		if err := rig.runner.RunOnce(ctx); err != nil {
-			t.Fatalf("run the architect's row and its last copy: %v", err)
+			t.Fatalf("run the original notice: %v", err)
 		}
-		rig.wantOutcome(t, "after the last copy's publish", store.NoReaderDelivered, rig.clock)
-		if err := rig.runner.rehold(ctx, rig.report(t, "evt-failed", last)); err != nil {
-			t.Fatalf("rehold: %v", err)
+		const copies = 12
+		for resends := range copies {
+			if err := rig.runner.rehold(ctx, rig.report(t, fmt.Sprintf("evt-copy-%d", resends), resends)); err != nil {
+				t.Fatalf("rehold publish %d: %v", resends, err)
+			}
+			rig.wantOutcome(t, "while the next copy waits", "", time.Time{})
+			held := oneCopyOfNotice(t, rig.pool, rig.row)
+			if held.resends != resends+1 {
+				t.Fatalf("queued copy %d, want %d", held.resends, resends+1)
+			}
+			rig.clock = held.due
+			if err := rig.runner.RunOnce(ctx); err != nil {
+				t.Fatalf("run copy %d: %v", resends+1, err)
+			}
+			rig.wantOutcome(t, "after the copy's publish", store.NoReaderDelivered, rig.clock)
+		}
+		rig.stopArchitect(t)
+		if err := rig.runner.rehold(ctx, rig.report(t, "evt-after-retirement", copies)); err != nil {
+			t.Fatalf("rehold after retirement: %v", err)
 		}
 		noCopy(t, rig)
-		rig.wantOutcome(t, "after the report of the last copy", spentOutcome("delivery_failed"), time.Time{})
+		rig.wantOutcome(t, "after retirement and the failed-forward report", stoppedOutcome, time.Time{})
 	})
 
-	t.Run("a_receipt_timeout_of_each_copy", func(t *testing.T) {
+	t.Run("receipt_timeouts_keep_the_original_until_retirement", func(t *testing.T) {
 		rig := newNoReaderReholdRig(t, false, &outboxPublisher{err: confirmedAnswer(notify.ReasonReceiptTimeout, "ses_arch")})
-		for resends, delay := range noticeReholdDelays {
+		for attempt := range 12 {
 			if err := rig.runner.RunOnce(ctx); err != nil {
-				t.Fatalf("run copy %d: %v", resends, err)
+				t.Fatalf("run attempt %d: %v", attempt, err)
 			}
-			if copies := queuedNotices(t, rig.pool); len(copies) != 1 {
-				t.Fatalf("after copy %d queued %v, want the next copy alone", resends, copies)
+			if rows := queuedNotices(t, rig.pool); len(rows) != 1 {
+				t.Fatalf("after attempt %d queued %v, want the original alone", attempt, rows)
 			}
-			rig.wantOutcome(t, fmt.Sprintf("while copy %d waits", resends+1), "", time.Time{})
-			rig.clock = rig.clock.Add(delay)
+			noCopy(t, rig)
+			rig.wantOutcome(t, "while the original waits", "", time.Time{})
+			rig.clock, _, _, _ = rowWait(t, rig.pool, rig.row)
 		}
+		rig.stopArchitect(t)
 		if err := rig.runner.RunOnce(ctx); err != nil {
-			t.Fatalf("run the last copy: %v", err)
+			t.Fatalf("run the retained notice after retirement: %v", err)
 		}
 		noCopy(t, rig)
-		rig.wantOutcome(t, "after the answer to the last copy", spentOutcome(notify.ReasonReceiptTimeout), time.Time{})
+		ended := "not delivered: its architect " + string(mustClaimToken(t, "LEGION-1", claim.RoleArchitect)) +
+			" will not hold its role again: its claim has failed, retired, or is not supervised"
+		rig.wantOutcome(t, "after retirement", ended, time.Time{})
+		if got := rig.observed(t).Architect; got.Queued {
+			t.Fatalf("the retired architect's notice is still queued: %+v", got)
+		}
 	})
 
 	t.Run("a_receipt_timeout_to_an_architect_stopped_with_its_finished_tree", func(t *testing.T) {
 		rig := newNoReaderReholdRig(t, true, &outboxPublisher{})
-		rig.stopArchitect(t)
 		row := mustOutboxRow(t, "LEGION-1", rig.notice, rig.clock)
 		row.ID = rig.row
-		if err := rig.runner.noticeAnswered(ctx, row, rig.notice, treeSnapshot{}, mustClaimToken(t, "LEGION-1", claim.RoleArchitect),
-			confirmedAnswer(notify.ReasonReceiptTimeout, "ses_arch")); err != nil {
-			t.Fatalf("answer the publish: %v", err)
+		row.LeaseToken = leaseOutboxRow(t, rig.pool, rig.row)
+		_, tree, _, err := rig.runner.readNoticeTree(ctx, row, rig.notice)
+		if err != nil {
+			t.Fatalf("read the tree the publish was routed against: %v", err)
 		}
+		rig.stopArchitect(t)
+		token := mustClaimToken(t, "LEGION-1", claim.RoleArchitect)
+		if err := rig.runner.noticeAnswered(ctx, row, rig.notice, tree, token, supervise.ClaimView{},
+			confirmedAnswer(notify.ReasonReceiptTimeout, "ses_arch")); err != nil {
+			t.Fatalf("answer the publish after its architect retired: %v", err)
+		}
+		rig.runner.settle(ctx, row, nil)
 		noCopy(t, rig)
-		rig.wantOutcome(t, "after the answer", stoppedOutcome, time.Time{})
+		ended := "not delivered: its architect " + string(token) +
+			" will not hold its role again: its tree lingers or has closed"
+		rig.wantOutcome(t, "after the answer", ended, time.Time{})
+		if got := rig.observed(t).Architect; got.Queued {
+			t.Fatalf("the notice to the closed tree's architect is still queued: %+v", got)
+		}
 	})
 }

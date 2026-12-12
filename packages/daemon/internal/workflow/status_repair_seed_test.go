@@ -215,7 +215,7 @@ func TestTheStatusRepairWaitsForTheSeedOfAStepWaitingOnAnAncestorShownInRetro(t 
 		records := engine.store
 		engine.store = &finishBetweenReads{Store: records, finish: func() {
 			seedRecord(t, pool, func(tx pgx.Tx) error {
-				if err := records.DropOutboxRows(t.Context(), tx, []int64{setBack}); err != nil {
+				if _, err := records.DropOutboxRows(t.Context(), tx, []int64{setBack}, basisEngineNow); err != nil {
 					return err
 				}
 				return records.Enqueue(t.Context(), tx, seed)

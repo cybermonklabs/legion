@@ -22,9 +22,11 @@ import (
 // session is another agent's is suspended, as the daemon and keeping its session (suspendClaim), so
 // the steps of one key follow one another across agents. A claim in a turn holds the suspension for
 // the turn's end and a launching one until its agent is ready (supervise's suspend rows), so the
-// work before it is not cut off mid-turn, and the start is a wait (wait.ErrWaiting) on the row's
-// backoff while the claim still runs. Once it runs nothing the decision that brings it back leaves
-// the session behind and records the start's agent (revive).
+// work before it is not cut off mid-turn, and the start waits while the claim still runs: an
+// event wait for any change of the claim (errStepClaimRuns, claimWait, record.WaitForClaim). The
+// suspension's landing is such a change, which the machine tells (supervise.Deps.ClaimChanged), so
+// the row is due at once when the claim runs nothing, and the decision that brings it back then
+// leaves the session behind and records the start's agent (revive).
 //
 // A phase start and a retro's start name a step; a start of no phase and no retro names none, so it
 // suspends nothing. A claim of the agent of its work, and a running claim that records no agent, are
@@ -53,10 +55,21 @@ func (r *outbox) prepareClaimForStep(ctx context.Context, machine *supervise.Mac
 		return err
 	}
 	if !suspended.RunsNothing() {
-		return wait.Errorf("the %s's start on %s waits for its claim %s to end its turn", payload.Role, issue.Key, held.Token)
+		return claimWait(held.Token, issue.Tree,
+			wait.Errorf("the %s's start on %s waits for its claim %s to end its turn: %w", payload.Role, issue.Key, held.Token, errStepClaimRuns))
 	}
 	return nil
 }
+
+// errStepClaimRuns is the wait of a start whose claim the step preparation asked to suspend and
+// that still runs (prepareClaimForStep). The claim holds that suspension until its turn ends or,
+// while it launches, until its agent is ready (supervise.ErrSuspendHeld); or it refused the
+// suspension because a crashed daemon left its launch unreconciled (launch_uncertain, a
+// supervise.RefusedError), and then no suspension is held. Either way the row waits until the claim
+// runs nothing (supervise.Claim.RunsNothing), which claimKeyWaits rechecks. It does not wait until
+// no suspension is held: the refused suspension would read as ended at once, and the row would run
+// again at once after every retry.
+var errStepClaimRuns = wait.New("the claim runs until its step suspension lands")
 
 // suspendClaim asks machine's claim to suspend as request names it, tolerating a suspension the
 // machine holds for a turn to end (supervise.ErrSuspendHeld) or refuses for the state it is in (a
@@ -96,8 +109,13 @@ func resumeOrWake(payload record.SuperviseRequest) bool {
 // step the issue stands at now (workflow.StandingStepAgent): while that step is this role's and names
 // an agent other than the claim's session (Claim.SessionOfAnotherAgent), the start of that agent is
 // still to come and resolves the suspension (prepareClaimForStep, revive), so this start waits, and
-// acts otherwise. It reads the claim once, and the outbox calls it below
-// the fences that finish a start. finished is whether the row is done; a wait is an error.
+// acts otherwise. The wait is one for any change of the claim (errStepSuspensionResolves,
+// claimWait, record.WaitForClaim): that agent's start brings the claim back, clearing the mark, a
+// change the machine tells (supervise.Deps.ClaimChanged), which makes the row due at once. The
+// issue moving past that step is no change of the claim: a row whose wait that move ends runs at
+// its capped backoff (record.RoleWaitBackoff), at most five minutes after it. It reads the claim
+// once, and the outbox calls it below the fences that finish a start. finished is whether the row
+// is done; a wait is an error.
 func (r *outbox) startOnStepSuspension(ctx context.Context, row record.OutboxRow, issue record.Issue,
 	payload record.SuperviseRequest, machine *supervise.Machine, found bool) (finished bool, err error) {
 	if !found || payload.Agent != "" {
@@ -125,12 +143,19 @@ func (r *outbox) startOnStepSuspension(ctx context.Context, row record.OutboxRow
 	if standsInStep && stepRole == payload.Role && held.SessionOfAnotherAgent(stepAgent) {
 		r.log.Info("outbox start names no agent and must act on a claim the daemon suspended for the step the issue stands at; waiting for its step's agent start",
 			"row", row.ID, "issue", issue.Key, "role", payload.Role, "stepAgent", stepAgent)
-		return false, routineWaiting{err: wait.Errorf("the %s start on %s waits for the claim's step suspension to resolve for the step's agent", payload.Role, issue.Key)}
+		return false, claimWait(held.Token, issue.Tree,
+			wait.Errorf("the %s start on %s waits for the claim's step suspension to resolve for the step's agent: %w", payload.Role, issue.Key, errStepSuspensionResolves))
 	}
 	r.log.Info("outbox start names no agent on a claim whose step suspension the issue has moved past; acting on it",
 		"row", row.ID, "issue", issue.Key, "role", payload.Role)
 	return false, nil
 }
+
+// errStepSuspensionResolves is the wait of a start that names no agent and must act on a claim
+// the step preparation suspended for the step the issue stands at (startOnStepSuspension): the row
+// waits until the claim no longer reads step-suspended (supervise.Claim.StepSuspends), which
+// claimKeyWaits rechecks.
+var errStepSuspensionResolves = wait.New("the claim's step suspension waits for the start of its step's agent")
 
 // workflowStart is whether payload is a start of a role in the workflow: not a look of the
 // production check (payload.CheckLook) and not a start of the retro after a close (afterCloseStart).

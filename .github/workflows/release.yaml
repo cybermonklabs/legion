@@ -139,7 +139,7 @@ env:
     packages/envoy/listenfd/
     packages/envoy/migrationid/ packages/envoy/natsconn/ packages/envoy/natscred/ packages/envoy/natsurl/ packages/envoy/natsversion/ packages/envoy/pgdsn/ packages/envoy/programfile/
     packages/envoy/roleholder/
-    packages/envoy/sessiontiming/ packages/envoy/steprecord/ packages/envoy/subjectforms/ packages/envoy/tlstimeout/
+    packages/envoy/steprecord/ packages/envoy/subjectforms/ packages/envoy/tlstimeout/
     packages/envoy/go.mod packages/envoy/go.sum packages/envoy/infra/go.mod packages/envoy/infra/go.sum
     tools/go.mod tools/go.sum go.work go.work.sum
     tools/moves/cmd/ tools/moves/internal/

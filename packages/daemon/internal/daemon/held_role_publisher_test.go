@@ -23,8 +23,8 @@ import (
 // session claimed, so the outbox publishes nothing to the role of a claim that records a session
 // it does not hold (outbox.publish, reviews rounds 13 to 15 of #4220), whatever the claim's state:
 // a role message to a ready claim and to a retired one finishes undelivered with the publisher
-// never called. A message to a claim holding its own session, and to a topic of no claim this
-// daemon supervises, is published as before (R9).
+// never called. A message to a claim holding its own session is published (R9), while a
+// role message to a token with no supervising machine ends without publishing (roleWaitGate).
 //
 // The controls (the pull request records the runs): publish handing every topic to the publisher
 // as it came publishes to both claims that do not hold their sessions.
@@ -46,9 +46,9 @@ func TestTheOutboxPublishesNothingToTheRoleOfAClaimThatDoesNotHoldItsSession(t *
 			t.Fatalf("execute the role message to %s: %v", role, err)
 		}
 	}
-	want := []string{notify.RoleTopicPrefix + string(held), notify.RoleTopicPrefix + noClaim}
+	want := []string{notify.RoleTopicPrefix + string(held)}
 	if got := publisher.topics(); !slices.Equal(got, want) {
-		t.Fatalf("published to %v, want %v: %s and the retired %s record sessions another claim holds, so nothing goes to their roles", got, want, unheld, retired)
+		t.Fatalf("published to %v, want %v: %s and the retired %s record sessions another claim holds and %s has no claim, so nothing goes to their roles", got, want, unheld, retired, noClaim)
 	}
 }
 
@@ -110,14 +110,15 @@ func TestTheOutboxKeepsNothingForTheRoleOfAClaimThatDoesNotHoldItsSession(t *tes
 // the role's holder while the other claim's process lives under it (as after a rollback). So the
 // forget waits until the listener no longer does (supervise's mayForget, review round 16 of
 // #4220): while it names the session the forget is refused and the claim's role messages are not
-// published, and the gate writes its Warn once while two rows of the claim take turns; once the
-// role has no holder the forget goes on, the message is published to the claim's own role, and
-// the gate's Warn record of the claim is gone.
+// published, and the gate writes its line once, at Info, while two rows of the claim take turns
+// (the rows' own waits write the one line above Info);
+// once the role has no holder the forget goes on, the message is published to the claim's own
+// role, and the gate's record of the line for the claim is gone.
 //
 // The controls (the pull request records the runs): today's forget, mayForget admitting every
 // clear, is admitted while the listener names ses_942 and the role message is published to the
 // role whose holder is ses_942, the process of the claim that holds that session; the gate keyed
-// by row writes its Warn twice.
+// by row writes its line twice.
 func TestAForgetWaitsUntilTheListenerNoLongerNamesTheSharedSession(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -152,9 +153,9 @@ func TestAForgetWaitsUntilTheListenerNoLongerNamesTheSharedSession(t *testing.T)
 	if !strings.Contains(forgot.Error(), "legion claims suspend") {
 		t.Fatalf("the refused forget = %v, want it to name the suspend that stops the process under %s", forgot, shared)
 	}
-	const warned = "outbox: not publishing to a claim that records a session it does not hold"
-	if n := strings.Count(logs.String(), warned); n != 1 {
-		t.Fatalf("the gate wrote its Warn %d times while two rows of %s took turns, want once", n, contained)
+	const logged = "outbox: not publishing to a claim that records a session it does not hold"
+	if lines := loggedLines(t, logs.String(), logged); len(lines) != 1 || lines[0]["level"] != slog.LevelInfo.String() {
+		t.Fatalf("the gate wrote %v while two rows of %s took turns, want one line, at Info", lines, contained)
 	}
 
 	listener.free(string(contained))
@@ -165,8 +166,8 @@ func TestAForgetWaitsUntilTheListenerNoLongerNamesTheSharedSession(t *testing.T)
 	if got, want := publisher.topics(), []string{notify.RoleTopicPrefix + string(contained)}; !slices.Equal(got, want) {
 		t.Fatalf("published to %v once the forget went on, want %v", got, want)
 	}
-	if _, still := runner.unheldWarned.Load(contained); still {
-		t.Fatalf("the gate still records a Warn for %s after its hold passed", contained)
+	if _, still := runner.unheldLogged.Load(contained); still {
+		t.Fatalf("the gate still records a line for %s after its hold passed", contained)
 	}
 }
 

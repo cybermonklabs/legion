@@ -147,9 +147,13 @@ func (m *Machine) reviewTurnEnded(ctx context.Context) {
 // published only while this holds. A reviewer that is not ready, idle or in a turn holds nothing:
 // a process still launching is waited for, and the launch reads the record's head itself. It takes
 // the lock only when the lock is free, and answers ErrMachineBusy otherwise, as PublishUpdateAsk
-// does, so the outbox never waits on a launch in flight.
+// does, so the outbox never waits on a launch in flight. It marks that refusal (busyRefused), as
+// PublishUpdateAsk marks its own, and the next section of this machine to end in unlock tells the
+// daemon of it (tellChanged, Deps.ClaimChanged): the message the refusal held waits for that change
+// of the claim, on its backoff until then (internal/daemon's machineBusyWait).
 func (m *Machine) ReviewHeadHolds(ctx context.Context) (bool, error) {
 	if !m.mu.TryLock() {
+		m.busyRefused.Store(true)
 		return false, ErrMachineBusy
 	}
 	defer m.unlock()

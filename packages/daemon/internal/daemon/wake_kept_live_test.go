@@ -5,6 +5,7 @@ package daemon
 // is checked before bounds or log fields, so a lost place fails at an overtaking wake.
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"slices"
@@ -69,9 +70,16 @@ func TestABootedDaemonGivesARestartedClaimThePlaceOfItsWaitingLaunch(t *testing.
 		live[n] = c
 	}
 	catchChild := r.catchUpFamily(601, 602, ordinary)
-	row := r.catchUp(second[len(second)-1].issue)
-	burst := r.expect("the sole burst catch-up", r.architectKey(second[len(second)-1].issue),
-		second[len(second)-1].issue, pacingSecond, row)
+	burstIssue := second[len(second)-1].issue
+	// The held catch-up belongs to an idle architect. Ready would replay its ready fact at boot
+	// and replace this catch-up with a fresh one.
+	architect := r.idleRole(219, burstIssue, burstIssue, claim.RoleArchitect, api.DaemonAPIVersion())
+	if _, err := r.st.AdmitClaim(context.Background(), architect); err != nil {
+		t.Fatalf("seed the burst catch-up's architect: %v", err)
+	}
+	writePrompt(t, r.cfg, architect.Token)
+	row := r.catchUp(burstIssue)
+	burst := r.expect("the sole burst catch-up", r.architectKey(burstIssue), burstIssue, pacingSecond, row)
 	r.boot()
 	refreshTurn := dialWaveTurn(t, waveStreamAddress(t, r.logs), heldBootToken, heldRefresh.Token)
 	r.awaitClaimState(heldRefresh.Token, supervise.StateWorking)

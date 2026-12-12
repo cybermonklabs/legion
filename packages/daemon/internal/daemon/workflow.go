@@ -394,9 +394,10 @@ type workflowRuntime struct {
 	// the daemon with it: the claim's terminal state is durable, so the next boot's replay applies
 	// the fact the failed callback lost.
 	failed chan error
-	// readied is the architects claimReady recorded whose waiting notices releaseReadied has not
-	// released yet.
-	readied *wakeSet[claim.Token]
+	// changed is the keys of the waits that a change of a claim made happen (claimChanged:
+	// record.WaitForClaim, WaitForTreeClaims, WaitForReady and WaitForPendingDelivery), whose rows
+	// releaseChanged has not released yet.
+	changed *wakeSet[string]
 	// handedOff is each read of a task's pull request an agent's handoff the API recorded asked
 	// for (handoffCompleted) that readHandedOff has not made yet, taken in the order of their issues
 	// and then their tasks (compareTaskReads), which is what makes a second completion of the same
@@ -471,10 +472,10 @@ type workflowRuntime struct {
 	ownsTransport bool
 }
 
-// readyReleaseTimeout bounds one release of ready architects' waiting notices
-// (outbox.releaseWaiting): a read of a project's waiting notices and their trees, then one update,
-// each well under a second. A release that runs this long holds a database that stopped answering;
-// it is logged, and the notices it would have released still go on their schedule.
+// readyReleaseTimeout bounds one release of the outbox rows that wait for a changed claim, its
+// ready among the changes (outbox.releaseChanged): at most four updates of the rows that wait for
+// the keys, each well under a second. A release that runs this long holds a database that stopped
+// answering; it is logged, and the rows it would have released still go on their backoff.
 const readyReleaseTimeout = 30 * time.Second
 
 // appCallBounds are the bounds of the start's App calls, the logins read (appLoginsAtBoot) and the
@@ -908,7 +909,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 		failed:     make(chan error, 1),
 		rereadWake: make(chan struct{}, 1), recoverWake: make(chan struct{}, 1), heardWake: make(chan struct{}, 1),
 		heldWake: make(chan struct{}, 1), liveWake: make(chan struct{}, 1), followWake: make(chan struct{}, 1),
-		readied: newWakeSet[claim.Token](), handedOff: newWakeSetBy(compareTaskReads), mergeStates: newMergeStateSet(),
+		changed: newWakeSet[string](), handedOff: newWakeSetBy(compareTaskReads), mergeStates: newMergeStateSet(),
 		mergeStateRunning: map[pullRead]*mergeStateRun{}, baseWake: newWakeSet[string](), etags: githubrest.NewETags(etagBytes),
 		controllerWake: cfg.ControllerWakeInterval, githubAPI: githubAPI, now: clock, graphQLShare: cfg.GitHubGraphQLShare, appCalls: appCalls,
 		defaultBranches: newDefaultBranches(tokens, repos, githubAPI, defaultBranchTTL, time.Now),
@@ -2934,6 +2935,9 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 		supervision.supervisor, supervision.supervisor.store, supervision.cfg.Gates.Steps(),
 		supervision.plan.tools, supervision.cfg.ControllerLaunch == config.ControllerLaunchDaemon)
 	w.outbox.hold, w.outbox.beforeStartTask = supervision.plan.holdOutbox, supervision.plan.beforeStartTask
+	if supervision.plan.outboxNow != nil {
+		w.outbox.now = supervision.plan.outboxNow
+	}
 	w.outbox.beforeStatusWrite, w.outbox.failFinish = supervision.plan.beforeOutboxStatusWrite, supervision.plan.failOutboxFinish
 	w.outbox.issueLocks = w.issueLocks
 	w.dropConsumedEvent = supervision.plan.dropConsumedEvent
@@ -3565,7 +3569,7 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 		return nil
 	})
 	group.Go(func() error {
-		w.releaseReadied(store.ForConcurrentWorker(running))
+		w.releaseChanged(store.ForConcurrentWorker(running))
 		return nil
 	})
 	group.Go(func() error {
@@ -3953,15 +3957,46 @@ func (w *workflowRuntime) promoteAfterHoldClears(ctx context.Context) error {
 	return err
 }
 
-// claimReady records an architect whose claim is ready, for releaseReadied to release the notices
-// waiting for a later attempt that it owns (outbox.releaseWaiting): a relaunched architect is told
-// what it missed at once, ahead of what follows. The ready route calls it before it answers the
-// agent, so it only records the claim and wakes the release.
-func (w *workflowRuntime) claimReady(c supervise.Claim) {
-	if c.Role != claim.RoleArchitect {
-		return
+// claimChanged records the waits a change of a claim made happen, for releaseChanged to make due
+// at once the outbox rows that wait for them (supervise's Deps.ClaimChanged, which says which
+// changes it tells, and a machine this daemon makes while it runs, supervisor.Create): the claim's
+// own key (record.WaitForClaim), the key of each tree the claim is of before and after the change
+// (record.WaitForTreeClaims), where the change moved the count of the claim's readies the store
+// took (supervise.ClaimView.Readies) and left it in a state that said it is ready
+// (supervise.SaidReady), its ready's key (record.WaitForReady), and, where the change queued,
+// retired, dropped or replaced the claim's pending delivery, or gave or took back its confirmation
+// (supervise.PendingChanged), that delivery's key (record.WaitForPendingDelivery). No other change
+// makes either of those two happen: a start refused
+// behind the pending delivery waits for that delivery alone (claimWait), so a relaunch, a failure,
+// a ready or a turn start that leaves it as it was keeps the start on its backoff. The one such
+// refusal that waits for a send, behind an ended look's or retro's task on its way to the agent,
+// waits for the claim's own key instead, which the send's end makes happen.
+//
+// It is the one way a ready of any role releases the rows that wait for it, and the ready route's
+// own hook releases nothing
+// (claimReadyHook): the rows are released when ClaimView.Readies moves in a state that says the
+// claim is ready, at the end of the decision that moves it; supervise's countReady says which
+// readies move it. A session sends its ready again each time it takes its Envoy role back, and
+// where that ready moves the count, the rows that waited while it had lost that role are due at
+// once: a publish refused because no session held the role, and a controller notice that its read
+// of the role's holder held (outbox.controllerHolds), which waits for any change of the
+// controller's claim. A machine the daemon restores at boot is no change of its claim, and is not
+// told (supervisor.restore); its count starts at 0, so a restart releases no ready. The machine
+// calls it once its decision has ended, on the goroutine that made it, so it only records the keys
+// and wakes the release.
+func (w *workflowRuntime) claimChanged(before, after supervise.ClaimView) {
+	w.changed.add(record.WaitForClaim(after.Token))
+	for _, tree := range []string{before.Tree, after.Tree} {
+		if tree != "" {
+			w.changed.add(record.WaitForTreeClaims(tree))
+		}
 	}
-	w.readied.add(c.Token)
+	if after.Readies != before.Readies && supervise.SaidReady(after.State) {
+		w.changed.add(record.WaitForReady(after.Token))
+	}
+	if supervise.PendingChanged(before.Pending, after.Pending) {
+		w.changed.add(record.WaitForPendingDelivery(after.Token))
+	}
 }
 
 // taskConfirmed applies the fact that a role's agent took the work the daemon gave it
@@ -4227,22 +4262,25 @@ func (w *workflowRuntime) providerErrorRunReached(c supervise.Claim, reason stri
 	}()
 }
 
-// releaseReadied releases, until ctx ends, the waiting notices of the architects claimReady
-// recorded: each wake takes every architect recorded since the last one, in one release.
-func (w *workflowRuntime) releaseReadied(ctx context.Context) {
+// releaseChanged releases, until ctx ends, the outbox rows waiting for the changes of claims
+// claimChanged recorded: each wake takes every key recorded since the last one and hands them to
+// the outbox in one release (outbox.releaseChanged), bounded by readyReleaseTimeout (an empty
+// take, a wake an earlier take already carried, releases nothing). A release that fails while ctx
+// stands is logged at Error, with the keys.
+func (w *workflowRuntime) releaseChanged(ctx context.Context) {
 	for {
-		architects, ok := w.readied.take(ctx)
+		keys, ok := w.changed.take(ctx)
 		if !ok {
 			return
 		}
-		if len(architects) == 0 {
+		if len(keys) == 0 {
 			continue
 		}
-		release, cancel := context.WithTimeout(ctx, readyReleaseTimeout)
-		err := w.outbox.releaseWaiting(release, architects...)
+		bounded, cancel := context.WithTimeout(ctx, readyReleaseTimeout)
+		err := w.outbox.releaseChanged(bounded, keys)
 		cancel()
 		if err != nil && ctx.Err() == nil {
-			w.log.Error("release the notices waiting for ready architects", "architects", architects, "error", err)
+			w.log.Error("release the outbox rows waiting for changes of their claims", "waits", keys, "error", err)
 		}
 	}
 }

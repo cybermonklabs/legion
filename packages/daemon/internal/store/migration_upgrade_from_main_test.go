@@ -221,6 +221,8 @@ func TestADatabaseMainMigratedUpgradesWithEveryRowItHolds(t *testing.T) {
 // version above migrations.OutboxKinds is skipped with no line of its own: the baseline predates
 // the outbox kinds' table and every migration above it, so the test leaves out each such version
 // too, and the upgrade applies it.
+// Between the run retros and the removal, the outbox waits (20261127174946) add the seven
+// columns of a row's wait over the same pending rows.
 var thisBranchsMigrationsMainLacks = map[int]bool{
 	// The baseline predates the stacked merge record, which writes no kind list.
 	mergedIntoIssueBaseVersion: true,
@@ -241,6 +243,7 @@ var thisBranchsMigrationsMainLacks = map[int]bool{
 	doneByChecksVersion:     true,
 	mergedNewWorkVersion:    true,
 	migrations.TaskCopies:   true,
+	outboxWaitsVersion:      true,
 }
 
 // A daemon of this release is also deployed over a database the pinned baseline migrated once it
@@ -263,6 +266,8 @@ var thisBranchsMigrationsMainLacks = map[int]bool{
 // (20261203030347) then put the task copies' list in the table outbox_kinds, whose foreign key
 // validates those rows too. The negative controls are each of the eight kinds taken out of any of
 // the eight lists, where the Migrate below then fails on that pending row.
+// The outbox waits (20261127174946), between the run retros and the removal, add the seven
+// columns of a row's wait over the same rows, each of which waits for nothing after it.
 func TestADatabaseMainMigratedWithRowsOfItsNewestKindsUpgrades(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -291,12 +296,14 @@ func TestADatabaseMainMigratedWithRowsOfItsNewestKindsUpgrades(t *testing.T) {
 		t.Fatalf("upgrade the baseline database with a row of each of %v pending: %v", kinds, err)
 	}
 	for _, kind := range kinds {
-		var pending int
-		if err := store.pool.QueryRow(ctx, `select count(*) from outbox where kind = $1`, kind).Scan(&pending); err != nil {
+		var pending, waiting int
+		if err := store.pool.QueryRow(ctx, `select count(*), count(*) filter (where wait_since is not null or wait_logged
+			or wait_step <> 0 or wait_ready is not null or wait_launch <> 0 or wait_for <> '' or wait_woken)
+			from outbox where kind = $1`, kind).Scan(&pending, &waiting); err != nil {
 			t.Fatalf("count the %s rows the upgrade left: %v", kind, err)
 		}
-		if pending != 1 {
-			t.Fatalf("%s rows after the upgrade = %d, want the pending one kept", kind, pending)
+		if pending != 1 || waiting != 0 {
+			t.Fatalf("%s rows after the upgrade = %d, %d of them waiting for something, want the pending one kept, waiting for nothing", kind, pending, waiting)
 		}
 	}
 }

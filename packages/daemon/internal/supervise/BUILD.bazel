@@ -80,6 +80,7 @@ go_test(
         "boundwrite_test.go",
         "budgets_test.go",
         "busyturn_test.go",
+        "claim_changed_test.go",
         "claimwrite_cut_test.go",
         "compact_test.go",
         "completion_interleaving_test.go",

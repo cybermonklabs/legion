@@ -950,7 +950,7 @@ func (e *Engine) retireSupersededSetBacks(ctx context.Context, tx pgx.Tx, fact i
 	if err != nil || len(superseded) == 0 {
 		return err
 	}
-	if err := e.store.DropOutboxRows(ctx, tx, superseded); err != nil {
+	if _, err := e.store.DropOutboxRows(ctx, tx, superseded, e.now()); err != nil {
 		return err
 	}
 	e.logOnCommit(ctx, "workflow: a status change retired the set-backs of writes before it, which it supersedes",
