@@ -202,12 +202,12 @@ func TestStoredCompatVersionsApprovalsAndRestore(t *testing.T) {
 	previous := builds.startPrevious(t, referenceEnv())
 	previous.call(t, http.MethodPost, "/api/v1/projects", `{"key":"SC","name":"Stored compatibility"}`, http.StatusCreated)
 	manifest := readManifest(t, builds.build.path("pmdoc", "schema", "blocks.json"))
-	typed := typedBlocksMarkdown(t, manifest, manifest)
+	currentManifest := readManifest(t, filepath.Join("..", "..", "internal", "dispatch", "pmdoc", "schema", "blocks.json"))
+	typed := typedBlocksMarkdown(t, manifest, currentManifest)
 	type seeded struct {
 		issue, id, pending, request, first string
-		before                             string
 		count                              int
-		tree                               json.RawMessage
+		bodies                             map[string]string
 	}
 	var documents []seeded
 	for i, inventory := range compatInventory(t) {
@@ -227,31 +227,62 @@ func TestStoredCompatVersionsApprovalsAndRestore(t *testing.T) {
 		if json.Unmarshal(answer, &request) != nil || request.Ask.ID == "" {
 			t.Fatalf("approval request: %s", answer)
 		}
+		bodies := map[string]string{}
 		for _, kind := range []string{"comments", "messages"} {
-			previous.call(t, http.MethodPost, "/api/v1/issues/"+issue+"/"+kind, jsonBody(t, map[string]string{"body": body}), http.StatusCreated)
+			answer := previous.call(t, http.MethodPost, "/api/v1/issues/"+issue+"/"+kind, jsonBody(t, map[string]string{"body": body}), http.StatusCreated)
+			var posted struct {
+				ID string `json:"id"`
+			}
+			if json.Unmarshal(answer, &posted) != nil || posted.ID == "" {
+				t.Fatalf("seed %s: %s", kind, answer)
+			}
+			bodies[kind+":"+posted.ID] = body
 		}
-		previous.call(t, http.MethodPost, "/api/v1/priorities", jsonBody(t, map[string]string{"title": fmt.Sprintf("Inventory %d", i), "description": body}), http.StatusCreated)
+		answer = previous.call(t, http.MethodPost, "/api/v1/priorities", jsonBody(t, map[string]string{"title": fmt.Sprintf("Inventory %d", i), "description": body}), http.StatusCreated)
+		var priority struct {
+			ID string `json:"id"`
+		}
+		if json.Unmarshal(answer, &priority) != nil || priority.ID == "" {
+			t.Fatalf("seed priority: %s", answer)
+		}
+		bodies["priorities:"+priority.ID] = body
 		waitForSettled(t, builds, id)
 		waitForSettled(t, builds, pending.ID)
-		read := compatRead(t, previous, id)
-		documents = append(documents, seeded{issue: issue, id: id, pending: pending.ID, request: request.Ask.ID, first: first, before: compatRecord(t, builds, "0-before-switch", id, previous), count: compatVersionCount(t, builds, id), tree: read.Tree})
+		compatRecord(t, builds, "0-before-switch", id, previous)
+		documents = append(documents, seeded{issue: issue, id: id, pending: pending.ID, request: request.Ask.ID, first: first, count: compatVersionCount(t, builds, id), bodies: bodies})
 	}
 	current := builds.startCurrent(t, referenceEnv())
 	page := readManifest(t, filepath.Join("..", "..", "internal", "dispatch", "pmdoc", "schema", "blocks.json")).page(true)
 	for _, doc := range documents {
 		t.Run(doc.issue, func(t *testing.T) {
 			compatRecord(t, builds, "1-before-open", doc.id, previous, current)
+			beforeOpen := compatRead(t, current, doc.id)
+			for record, want := range doc.bodies {
+				parts := strings.SplitN(record, ":", 2)
+				column := "body"
+				if parts[0] == "priorities" {
+					column = "description"
+				}
+				var got string
+				if err := builds.database.Pool.QueryRow(context.Background(), "select "+column+" from "+parts[0]+" where id=$1", parts[1]).Scan(&got); err != nil {
+					t.Fatal(err)
+				}
+				if got != want {
+					t.Errorf("step (4), stored %s changed without a save: got=%q want=%q", record, got, want)
+				}
+			}
 			socket := openDocumentSocket(t, current, doc.id, page)
 			socket.awaitRoomAnswer(t)
 			if err := socket.connection.Close(); err != nil {
 				t.Fatal(err)
 			}
 			<-socket.ended
+			compatEdit(t, current, doc.id, beforeOpen.Token, "Compatibility edit target.", "Compatibility edit target.")
 			waitForSettled(t, builds, doc.id)
 			if got := compatVersionCount(t, builds, doc.id); got != doc.count {
 				t.Errorf("step (1): unchanged document wrote %d versions, had %d", got, doc.count)
 			}
-			compatSameJSON(t, "step (1) unchanged display", compatRead(t, current, doc.id).Tree, doc.tree)
+			compatSameJSON(t, "step (1) unchanged display", compatRead(t, current, doc.id).Tree, beforeOpen.Tree)
 			compatRecord(t, builds, "1-after-close", doc.id, previous, current)
 			for _, reader := range []*dispatchProcess{previous, current} {
 				var reviews []servedReview
@@ -259,22 +290,24 @@ func TestStoredCompatVersionsApprovalsAndRestore(t *testing.T) {
 				if len(reviews) == 0 || reviews[0].State != "approved" {
 					t.Errorf("step (2): reviews=%+v", reviews)
 				}
-				var ask struct {
-					State string `json:"state"`
+				var read struct {
+					Ask struct {
+						State string `json:"state"`
+					} `json:"ask"`
 				}
-				getJSON(t, reader, "/api/v1/asks/"+doc.request, &ask)
-				if ask.State != "open" {
-					t.Errorf("step (2): request=%s state=%s", doc.request, ask.State)
+				getJSON(t, reader, "/api/v1/asks/"+doc.request, &read)
+				if read.Ask.State != "open" {
+					t.Errorf("step (2): request=%s state=%s", doc.request, read.Ask.State)
 				}
 			}
 			compatRecord(t, builds, "2-approvals-kept", doc.pending, previous, current)
 			uploadExcerptDoc(t, current, doc.issue, "spec.md", doc.first)
-			compatSameJSON(t, "step (3) restored version", compatRead(t, current, doc.id).Tree, compatReadVersionTree(t, previous, doc.id, 1))
+			compatSameJSON(t, "step (3) restored version", compatRead(t, current, doc.id).Tree, pmdoc.DisplayJSON(doc.first, pmdoc.DisplayLatest))
 			compatRecord(t, builds, "3-restored", doc.id, previous, current)
 			for _, writer := range []*dispatchProcess{previous, current} {
 				read := compatRead(t, writer, doc.id)
-				compatEdit(t, writer, doc.id, read.Token, "Compatibility edit target.", "Compatibility edit target.")
 				before := compatVersionCount(t, builds, doc.id)
+				compatEdit(t, writer, doc.id, read.Token, "Compatibility edit target.", "Compatibility edit target.")
 				waitForSettled(t, builds, doc.id)
 				if got := compatVersionCount(t, builds, doc.id); got != before {
 					t.Errorf("step (5): spelling alone wrote a version: before=%d after=%d", before, got)
@@ -291,20 +324,23 @@ func TestStoredCompatVersionsApprovalsAndRestore(t *testing.T) {
 	}
 	stop(t, previous)
 	for _, doc := range documents {
-		compatRecord(t, builds, "H-alone", doc.id, current)
+		t.Run(doc.issue+"-H-alone", func(t *testing.T) {
+			before := compatVersionCount(t, builds, doc.id)
+			socket := openDocumentSocket(t, current, doc.id, page)
+			socket.awaitRoomAnswer(t)
+			if err := socket.connection.Close(); err != nil {
+				t.Fatal(err)
+			}
+			<-socket.ended
+			read := compatRead(t, current, doc.id)
+			compatEdit(t, current, doc.id, read.Token, "Compatibility edit target.", "Compatibility edit target.")
+			waitForSettled(t, builds, doc.id)
+			if got := compatVersionCount(t, builds, doc.id); got != before {
+				t.Errorf("step (1), H alone: versions before=%d after=%d", before, got)
+			}
+			compatRecord(t, builds, "H-alone", doc.id, current)
+		})
 	}
-}
-
-func compatReadVersionTree(t *testing.T, p *dispatchProcess, id string, version int) json.RawMessage {
-	t.Helper()
-	header := asReaderOfAsks(dispatchTestLogin)
-	header.Set("Dispatch-Trees", "1")
-	answer := p.send(t, http.MethodGet, fmt.Sprintf("/api/v1/artifacts/%s/versions/%d", id, version), "", header)
-	var read compatText
-	if answer.status != http.StatusOK || json.Unmarshal(answer.body, &read) != nil || len(read.Tree) == 0 {
-		t.Fatalf("read historical tree: %s", answer)
-	}
-	return read.Tree
 }
 
 func TestStoredCompatDisplayTreeUsesReadersVersion(t *testing.T) {
@@ -394,19 +430,23 @@ func TestStoredCompatRendererStampIsAboveMain(t *testing.T) {
 	compatRecord(t, builds, "7-after", id, previous, current)
 }
 
-var compatSpellings = []struct{ name, old, next string }{
-	{"backslash escape", "See [**RFC** [7231]](https://x.test) for details.\n", "See [**RFC** \\[7231\\]](https://x.test) for details.\n"},
-	{"reference to escape", "Plain &#126;a&#126;&#126; text.\n", "Plain \\~a\\~\\~ text.\n"},
-	{"table cell padding", "| header |\n| --- |\n| cell |\n", "| header |\n| ------ |\n| cell   |\n"},
-	{"bullet marker", "- a\n- b\n", "* a\n* b\n"},
-	{"rule", "first\n\n---\n", "first\n\n***\n"},
-	{"whitespace-only code line", "x[^f1]\n\n[^f1]: > ```\n    > \n    > ```\n", "x[^f1]\n\n[^f1]: > ```\n    > ```\n"},
-	{"empty attribute bare", ":::callout{#c kind=\"note\" title=\"\"}\ntext\n:::\n", ":::callout{#c kind=\"note\" title}\ntext\n:::\n"},
-	{"email autolink", "Write to [a@b.test](mailto:a@b.test).\n", "Write to <a@b.test>.\n"},
-	{"URL autolink", "see https://example.com/docs\n", "see <https://example.com/docs>\n"},
-	{"blank quote line", "> ```\n> a\n> \n> b\n> ```\n", "> ```\n> a\n>\n> b\n> ```\n"},
-	{"blank line before sublist", "* [x] P\n\n  more\n  * [x] C\n  * [ ] D\n* [ ] S\n", "* [x] P\n\n  more\n\n  * [x] C\n  * [ ] D\n* [ ] S\n"},
-	{"destination escape", "see [https://x.y/a\\<b](https://x.y/a<b)\n", "see [https://x.y/a\\<b](https://x.y/a\\<b)\n"},
+type compatSpelling struct {
+	name, old, next, oldQuote, nextQuote string
+}
+
+var compatSpellings = []compatSpelling{
+	{"backslash escape", "See [**RFC** [7231]](https://x.test) for details.\n", "See [**RFC** \\[7231\\]](https://x.test) for details.\n", "See [**RFC** [7231]](https://x.test) for details.", "See [**RFC** \\[7231\\]](https://x.test) for details."},
+	{"reference to escape", "Plain &#126;a&#126;&#126; text.\n", "Plain \\~a\\~\\~ text.\n", "Plain &#126;a&#126;&#126; text.", "Plain \\~a\\~\\~ text."},
+	{"table cell padding", "| header |\n| --- |\n| cell |\n", "| header |\n| ------ |\n| cell   |\n", "cell", "cell"},
+	{"bullet marker", "- a\n- b\n", "* a\n* b\n", "- b", "* b"},
+	{"rule", "first\n\n---\n", "first\n\n***\n", "first", "first"},
+	{"whitespace-only code line", "x[^f1]\n\n[^f1]: > ```\n    > \n    > ```\n", "x[^f1]\n\n[^f1]: > ```\n    > ```\n", "x[^f1]", "x[^f1]"},
+	{"empty attribute bare", ":::callout{#c kind=\"note\" title=\"\"}\ntext\n:::\n", ":::callout{#c kind=\"note\" title}\ntext\n:::\n", "text", "text"},
+	{"email autolink", "Write to [a@b.test](mailto:a@b.test).\n", "Write to <a@b.test>.\n", "Write to [a@b.test](mailto:a@b.test).", "Write to <a@b.test>."},
+	{"URL autolink", "see https://example.com/docs\n", "see <https://example.com/docs>\n", "see https://example.com/docs", "see <https://example.com/docs>"},
+	{"blank quote line", "> ```\n> a\n> \n> b\n> ```\n", "> ```\n> a\n>\n> b\n> ```\n", "a", "a"},
+	{"blank line before sublist", "* [x] P\n\n  more\n  * [x] C\n  * [ ] D\n* [ ] S\n", "* [x] P\n\n  more\n\n  * [x] C\n  * [ ] D\n* [ ] S\n", "more", "more"},
+	{"destination escape", "see [https://x.y/a\\<b](https://x.y/a<b)\n", "see [https://x.y/a\\<b](https://x.y/a\\<b)\n", "see [https://x.y/a\\<b](https://x.y/a<b)", "see [https://x.y/a\\<b](https://x.y/a\\<b)"},
 }
 
 func TestStoredCompatSpellingClassCallers(t *testing.T) {
@@ -419,7 +459,7 @@ func TestStoredCompatSpellingClassCallers(t *testing.T) {
 	}
 	documents := make([]seeded, len(compatSpellings))
 	for i, row := range compatSpellings {
-		issue, id := createDocument(t, previous, "SCP", row.name, row.old+"\nQuote target before switch.\n")
+		issue, id := createDocument(t, previous, "SCP", row.name, row.old+"\nZz qq.\n")
 		waitForSettled(t, builds, id)
 		previous.call(t, http.MethodPost, "/api/v1/artifacts/"+id+"/reviews", `{"state":"approved"}`, http.StatusCreated)
 		documents[i] = seeded{issue, id, compatRead(t, previous, id)}
@@ -441,7 +481,7 @@ func TestStoredCompatSpellingClassCallers(t *testing.T) {
 			for _, pair := range []struct {
 				writer       *dispatchProcess
 				quote, token string
-			}{{current, doc.read.Markdown, doc.read.Token}, {previous, read.Markdown, read.Token}} {
+			}{{current, row.oldQuote, doc.read.Token}, {previous, row.nextQuote, read.Token}} {
 				answer := compatEdit(t, pair.writer, doc.id, pair.token, pair.quote, pair.quote)
 				t.Logf("CALLER class=%q build=%s operation=old-new-quote-noop answer=%s", row.name, builds.buildName(pair.writer), answer)
 			}
@@ -451,8 +491,8 @@ func TestStoredCompatSpellingClassCallers(t *testing.T) {
 			}
 			for _, writer := range []*dispatchProcess{current, previous} {
 				quote := compatRead(t, writer, doc.id)
-				compatEdit(t, writer, doc.id, quote.Token, "Quote target before switch.", "Quote target after switch.")
-				compatEdit(t, writer, doc.id, "", "Quote target after switch.", "Quote target before switch.")
+				compatEdit(t, writer, doc.id, quote.Token, "Zz qq.", "Zz rr.")
+				compatEdit(t, writer, doc.id, "", "Zz rr.", "Zz qq.")
 				waitForSettled(t, builds, doc.id)
 				var reviews []servedReview
 				getJSON(t, writer, "/api/v1/artifacts/"+doc.id+"/reviews", &reviews)
@@ -460,6 +500,29 @@ func TestStoredCompatSpellingClassCallers(t *testing.T) {
 					t.Errorf("kind (c), %s: approval did not carry after restore: %+v", row.name, reviews)
 				}
 			}
+			compatBlockCallers(t, builds, previous, current, row, doc.issue, doc.id, doc.read)
+			for _, pair := range []struct {
+				writer *dispatchProcess
+				source compatText
+				quote  string
+			}{{current, doc.read, row.oldQuote}, {previous, read, row.nextQuote}} {
+				t.Run("quote-"+builds.buildName(pair.writer), func(t *testing.T) {
+					if strings.Count(pair.source.Markdown, pair.quote) != 1 {
+						t.Fatalf("class=%q quote=%q is not unique in the source read %q", row.name, pair.quote, pair.source.Markdown)
+					}
+					const replacement = "Selected passage was replaced."
+					before := compatRead(t, pair.writer, doc.id)
+					compatEdit(t, pair.writer, doc.id, before.Token, pair.quote, replacement)
+					want := strings.Replace(pair.source.Markdown, pair.quote, replacement, 1)
+					for _, reader := range []*dispatchProcess{previous, current} {
+						got := compatRead(t, reader, doc.id)
+						compatSameJSON(t, row.name+" selected range after replacement on "+builds.buildName(reader), got.Tree, pmdoc.DisplayJSON(want, pmdoc.DisplayLatest))
+					}
+					compatEdit(t, pair.writer, doc.id, "", replacement, pair.quote)
+					compatSameJSON(t, row.name+" quote restore", compatRead(t, current, doc.id).Tree, doc.read.Tree)
+				})
+			}
+			t.Run("results", func(t *testing.T) { compatResultCallers(t, builds, previous, current, row) })
 			compatRecord(t, builds, "spelling-callers-"+row.name, doc.id, previous, current)
 		})
 	}

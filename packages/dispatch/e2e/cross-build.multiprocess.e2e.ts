@@ -577,11 +577,15 @@ for (const pageProcess of dispatchProcesses) {
     browser,
   }) => {
     test.setTimeout(120_000);
+    test.skip(
+      firstRolloutCommit !== undefined,
+      "The first-rollout pairing tests read-only page admission, not a parser-switch save."
+    );
     const on = { process: server };
     const seed = fixture("nested-marks").markdown;
     await createProject({ key: "SCB", name: "Stored Markdown compatibility" }, on);
     const issue = await createIssue(
-      { project: "SCB", title: "Cross-build Markdown", spec: seed },
+      { project: "SCB", title: "Cross-build Markdown", spec: seed, force: true },
       on
     );
     const priority = await createPriority(
@@ -609,6 +613,47 @@ for (const pageProcess of dispatchProcesses) {
           };
           return [...root.childNodes].map(read).filter((child) => child !== null);
         });
+      const control = await createPriority(
+        { title: "Stored Markdown own-build control", description: seed, owner: "alice" },
+        { process: "b" }
+      );
+      const controlIssue = await createIssue(
+        { project: "SCB", title: "Own-build Markdown control", spec: seed, force: true },
+        { process: "b" }
+      );
+      const ownContext = await splitContext(browser, "b", "b");
+      let keptByB: unknown;
+      let documentKeptByB: unknown;
+      try {
+        const ownPage = await ownContext.newPage();
+        await ownPage.goto(`/priorities/${control.id}`);
+        const ownEditor = ownPage.getByRole("textbox", { exact: true, name: "Description" });
+        await expect(ownEditor.locator("p").last()).toHaveText("a b c");
+        await placeCaretAtEnd(ownEditor);
+        await ownPage.keyboard.press("Enter");
+        await ownPage.keyboard.type("Own-build save control.");
+        await ownEditor.blur();
+        await expect.poll(async () =>
+          (await listPriorities({}, { process: "b" })).priorities
+            ?.find(({ id }) => id === control.id)?.description
+        ).toContain("Own-build save control.");
+        await ownPage.reload();
+        await expect(ownEditor.locator("p").last()).toHaveText("Own-build save control.");
+        keptByB = (await drawn(ownEditor)).slice(0, -1);
+        await ownPage.goto(`/issues/${controlIssue.key}/spec`);
+        await expect(documentEditor(ownPage).locator("p").last()).toHaveText("a b c");
+        await expect(connectedDot(ownPage)).toHaveText("connected");
+        await typeAtEnd(ownPage, "Own-build document control.");
+        await expect.poll(async () =>
+          (await getIssueArtifactText(controlIssue.key, "spec", { process: "b" })).markdown
+        ).toContain("Own-build document control.");
+        await ownPage.reload();
+        await expect(documentEditor(ownPage).locator("p").last()).toHaveText("Own-build document control.");
+        documentKeptByB = (await drawn(documentEditor(ownPage))).slice(0, -1);
+      } finally {
+        await ownContext.close();
+      }
+      expect((await fetch(new URL("/_proxy/reset", baseUrl), { method: "POST" })).status).toBe(204);
       await page.goto(`/priorities/${priority.id}`);
       const description = page.getByRole("textbox", { exact: true, name: "Description" });
       await expect(description.locator("p").last()).toHaveText("a b c");
@@ -628,6 +673,7 @@ for (const pageProcess of dispatchProcesses) {
       await page.reload();
       await expect(description.locator("p").last()).toHaveText("Priority save from the other build.");
       expect((await drawn(description)).slice(0, -1)).toEqual(initial);
+      expect((await drawn(description)).slice(0, -1)).toEqual(keptByB);
       await page.goto(`/issues/${issue.key}/spec`);
       await expect(documentEditor(page).locator("p").last()).toHaveText("a b c");
       await expect(connectedDot(page)).toHaveText("connected");
@@ -642,11 +688,17 @@ for (const pageProcess of dispatchProcesses) {
       await page.reload();
       await expect(documentEditor(page).locator("p").last()).toHaveText("Document save from the other build.");
       expect((await drawn(documentEditor(page))).slice(0, -1)).toEqual(original);
+      expect((await drawn(documentEditor(page))).slice(0, -1)).toEqual(documentKeptByB);
       const saves = (await proxiedRequests()).filter(({ method, path }) =>
         method !== "GET" && (path.includes(`/priorities/${priority.id}`) || path.includes(`/artifacts/`))
       );
       expect(saves.length).toBeGreaterThan(0);
       expect(saves.filter(({ upstream }) => upstream !== server)).toEqual([]);
+      const documentSaves = (await liveSocketsProxied()).filter(({ path }) =>
+        path.startsWith("/ws/doc/")
+      );
+      expect(documentSaves.length).toBeGreaterThan(0);
+      expect(documentSaves.filter(({ upstream }) => upstream !== server)).toEqual([]);
     } finally {
       await context.close();
     }
