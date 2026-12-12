@@ -1,3 +1,5 @@
+`packages/dispatch/ARCHITECTURE.md`, "Modules", holds the modules that the code under this directory goes through; the layout rules of its pages follow here.
+
 ## Layout
 
 The layout rule and its six points are in `packages/design/AGENTS.md` ("Layout").

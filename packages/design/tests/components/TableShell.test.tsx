@@ -26,12 +26,12 @@ const SHELL_CSS =
   ".py-0\\.5{padding-top:0.125rem;padding-bottom:0.125rem}" +
   ".border{border-style:solid;border-width:1px}.rounded{border-radius:0.25rem}";
 
-function withStylesheet(body: () => void): void {
+async function withStylesheet(body: () => void | Promise<void>): Promise<void> {
   const style = document.createElement("style");
   style.textContent = SHELL_CSS;
   document.head.appendChild(style);
   try {
-    body();
+    await body();
   } finally {
     style.remove();
   }
@@ -139,8 +139,8 @@ test("a head cell carries the caller's own attributes through", () => {
   }
 });
 
-test("the head stays at the top of the box only when the caller asks for it", () => {
-  withStylesheet(() => {
+test("the head stays at the top of the box only when the caller asks for it", async () => {
+  await withStylesheet(() => {
     const loose = render(
       <TableShell label="Per day">
         <TableHead>
@@ -182,8 +182,8 @@ test("the head stays at the top of the box only when the caller asks for it", ()
   });
 });
 
-test("the compact density draws a shorter cell than the comfortable one", () => {
-  withStylesheet(() => {
+test("the compact density draws a shorter cell than the comfortable one", async () => {
+  await withStylesheet(() => {
     // happy-dom reports the computed length in pixels: 0.75rem and 0.25rem at the 16px root.
     for (const [size, padding] of [
       ["comfortable", "12px"],
@@ -211,8 +211,8 @@ test("the compact density draws a shorter cell than the comfortable one", () => 
   });
 });
 
-test("the tight density pads a cell half as much as the compact one, in a box with a rounded border", () => {
-  withStylesheet(() => {
+test("the tight density pads a cell half as much as the compact one, in a box with a rounded border", async () => {
+  await withStylesheet(() => {
     const view = render(
       <TableShell label="Per day" size="tight" stickyHead>
         <TableHead>

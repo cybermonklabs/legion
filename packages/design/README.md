@@ -136,7 +136,11 @@ The package has no default configuration: before the call, `designConfig()` thro
   The reader's place stays outside folded blocks.
   Without `folds`, nothing is folded.
 
-Dispatch keeps its configuration in one object, `DISPATCH_DESIGN_CONFIG` (`packages/dispatch/web/src/design-config.ts`): its own constants, its reference preview's predicates, its selected-words keys and its folds.
+- `useNamedScrollers`, optional: `(box, enabled) => void`, a React hook, the app's naming of a box that scrolls.
+  `TableShell` calls it on its own box, enabled while the box holds no control, so a box that keeps the browser's own Tab stop carries a name while its content runs past it.
+  Without `useNamedScrollers`, that box stays unnamed.
+
+Dispatch keeps its configuration in one object, `DISPATCH_DESIGN_CONFIG` (`packages/dispatch/web/src/design-config.ts`): its own constants, its reference preview's predicates, its selected-words keys, its folds and its naming of a box that scrolls.
 
 ```ts
 export const DISPATCH_DESIGN_CONFIG: DesignConfig = {
@@ -145,6 +149,7 @@ export const DISPATCH_DESIGN_CONFIG: DesignConfig = {
   hoverCard: { contains: refPreviewCardContains, openedIn: refPreviewOpenedIn },
   selectionKeys: selectionBarKeys,
   folds: { anchor: foldAnchor, hiddenAttribute: OUTLINE_HIDDEN_ATTR },
+  useNamedScrollers: useNamedTableBox,
 };
 ```
 
