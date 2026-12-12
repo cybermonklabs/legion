@@ -145,6 +145,13 @@
   container-name: item-row;
 }
 
+.design-row-frame[data-selected] {
+  background-color: var(--color-surface-hover);
+  box-shadow:
+    0 0 0 1px var(--color-border),
+    inset 3px 0 0 var(--color-text-muted);
+}
+
 .design-row {
   display: grid;
   grid-template-columns:
@@ -198,6 +205,11 @@
 
 .design-row-context {
   grid-area: context;
+  min-width: 0;
+}
+
+.design-row-body {
+  grid-column: 3 / -1;
   min-width: 0;
 }
 

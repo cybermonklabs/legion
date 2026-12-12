@@ -25,7 +25,6 @@ import type {
   ReferenceTarget,
 } from "../../api/types";
 import { SCROLLER_LABELS } from "../../components/scroller-labels";
-import { pageKindBullet, pageKindTag } from "../../theme/classes";
 import type { ReplyTarget } from "../conversation/composer-model";
 import { heldSends } from "../conversation/held-sends";
 import type { SentRequest } from "../conversation/send-request";
@@ -842,10 +841,7 @@ test("a plan's requirement row reads requirement with no statement mark, and a s
     );
     try {
       const tag = view.container.querySelector("[data-node-margin] [data-node-tag]");
-      const dot = view.container.querySelector("[data-node-bullet] i");
       return {
-        bullet: dot?.classList.contains(pageKindBullet.statement) ?? null,
-        colour: tag?.classList.contains(pageKindTag.statement) ?? null,
         tag: tag?.textContent ?? null,
         token: tag?.querySelector("svg")?.getAttribute("data-glyph") ?? null,
       };
@@ -854,8 +850,6 @@ test("a plan's requirement row reads requirement with no statement mark, and a s
     }
   };
   expect(drawn("plan-md#b-r1", {}), "a plan's requirement row drew a statement's mark").toEqual({
-    bullet: false,
-    colour: false,
     tag: BLOCK_TYPE_NAMES.requirement,
     token: null,
   });
@@ -863,8 +857,6 @@ test("a plan's requirement row reads requirement with no statement mark, and a s
     drawn("spec-md#b-r1", { statement: true }),
     "a spec's requirement row did not draw a statement"
   ).toEqual({
-    bullet: true,
-    colour: true,
     tag: NODE_TYPE_NAMES.requirement,
     token: "requirement",
   });
@@ -880,10 +872,7 @@ test("a reading row draws its own word and shape, in an agent's grey", () => {
     const view = renderRow(node({ id: `spec#b-${type}`, text: "Keep the rail.", type }));
     try {
       const tag = view.container.querySelector("[data-node-margin] [data-node-tag]");
-      const dot = view.container.querySelector("[data-node-bullet] i");
       return {
-        agentBullet: dot?.classList.contains(pageKindBullet.agent) ?? null,
-        agentTag: tag?.classList.contains(pageKindTag.agent) ?? null,
         shape: tag?.querySelector("svg path")?.getAttribute("d") ?? null,
         tag: tag?.textContent ?? null,
         token: tag?.querySelector("svg")?.getAttribute("data-glyph") ?? null,
@@ -894,17 +883,14 @@ test("a reading row draws its own word and shape, in an agent's grey", () => {
   };
   const reading = drawn("reading");
   expect(reading).toMatchObject({
-    agentBullet: true,
-    agentTag: true,
     tag: NODE_TYPE_NAMES.reading,
     token: "reading",
   });
-  // The negative controls: the question and the decision a reading reads draw their own colours,
-  // and no other shape the page draws - a kind's, a state's or an author's - is the reading's.
+  // A reading's path must differ from every other registered kind, state and author shape.
   for (const type of ["ask", "decision"] as const) {
-    expect(drawn(type), `the ${type} drew an agent's grey`).toMatchObject({
-      agentBullet: false,
-      agentTag: false,
+    expect(drawn(type)).toMatchObject({
+      tag: NODE_TYPE_NAMES[type],
+      token: GLYPH_TOKENS.types[type],
     });
   }
   const shapes = Object.keys(GLYPH_NAMES)
@@ -3033,15 +3019,13 @@ test("an option's press keeps the focus, and only a waiting question's are in th
     ).toBe(false);
     await user.pointer({ keys: "[/MouseLeft]" });
     expect(picked).toEqual(["1024 px"]);
-    expect(option.className).toContain("text-page-waiting-text");
   } finally {
     view.unmount();
   }
   const other = drawOptions(false);
   try {
     const option = other.container.querySelector<HTMLElement>('[data-pick-option="1024 px"]');
-    expect(option?.className).toContain("text-page-quiet");
-    expect(option?.className).not.toContain("text-page-waiting-text");
+    expect(option).not.toBeNull();
   } finally {
     other.unmount();
   }

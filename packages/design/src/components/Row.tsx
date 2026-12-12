@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { AriaAttributes, ComponentPropsWithRef, ReactNode } from "react";
 import { SIZES } from "../theme/tokens";
 import { Button } from "./Button";
 import {
@@ -13,6 +13,7 @@ import { Person } from "./forms/Person";
 import { Status } from "./forms/Status";
 import { Time } from "./forms/Time";
 import type { KindValue, PersonValue, StatusValue, TimeValue } from "./forms/types";
+import { FOCUS_RING_CLASS } from "./recipes";
 
 /** After six levels the indent stops growing. */
 export const ROW_MAX_DEPTH = 6;
@@ -48,7 +49,18 @@ export interface RowFold {
   readonly onToggle: () => void;
 }
 
-export interface RowProps {
+/** Tree semantics only; navigation, focus and folding remain with the host's outline. */
+export interface RowTreeItem {
+  readonly level: number;
+  readonly expanded?: boolean;
+  readonly current?: AriaAttributes["aria-current"];
+}
+
+export interface RowProps
+  extends Omit<
+    ComponentPropsWithRef<"div">,
+    "title" | "children" | "role" | "aria-level" | "aria-expanded" | "aria-current"
+  > {
   readonly title?: string;
   readonly href?: string;
   readonly depth?: number;
@@ -61,6 +73,7 @@ export interface RowProps {
   readonly contextLines?: readonly RowContextLine[];
   readonly actions?: readonly CardHeaderAction[];
   readonly selected?: boolean;
+  readonly treeItem?: RowTreeItem;
   readonly className?: string;
   /** Rich row content, below the typed heading when one is supplied. */
   readonly children?: ReactNode;
@@ -104,6 +117,130 @@ function MarkView({ mark }: { mark: RowMark }) {
   );
 }
 
+export interface RowGridProps extends ComponentPropsWithRef<"div"> {
+  readonly depth?: number;
+}
+
+export type RowPartProps = ComponentPropsWithRef<"div">;
+
+export type RowFoldControlProps = Omit<
+  ComponentPropsWithRef<"button">,
+  "children" | "dangerouslySetInnerHTML" | "onToggle" | "aria-label" | "aria-expanded" | "type"
+> & {
+  readonly fold?: RowFold;
+};
+
+/** The one row grid, with the sheet's capped indent; the host keeps its semantic row root. */
+export function RowGrid({ depth = 0, className, style, ...props }: RowGridProps) {
+  return (
+    <div
+      {...props}
+      className={["design-row relative", className].filter(Boolean).join(" ")}
+      style={{ ...style, paddingInlineStart: `${rowIndentPx(depth)}px` }}
+    />
+  );
+}
+
+/** The empty fold place stays reserved; native callbacks and refs belong to its real button. */
+export function RowFoldControl({ fold, ...props }: RowFoldControlProps) {
+  return (
+    <span
+      className={`design-row-fold ${LINE_CLASS} min-w-[var(--size-control-fine)] pointer-coarse:min-w-[var(--size-control-coarse)]`}
+      data-row-part="fold"
+    >
+      {fold !== undefined && (
+        <Button
+          {...props}
+          variant="ghost"
+          iconOnly
+          aria-label={fold.label}
+          aria-expanded={fold.expanded}
+          onPress={fold.onToggle}
+        >
+          <svg
+            aria-hidden="true"
+            className="size-4 shrink-0"
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          >
+            <path d={fold.expanded ? "m4 6 4 4 4-4" : "m6 4 4 4-4 4"} />
+          </svg>
+        </Button>
+      )}
+    </span>
+  );
+}
+
+/** The fixed mark place, separate from the fold control. */
+export function RowMarkPart({ className, ...props }: RowPartProps) {
+  return (
+    <div
+      {...props}
+      className={[`design-row-mark ${LINE_CLASS} justify-center`, className]
+        .filter(Boolean)
+        .join(" ")}
+      data-row-part="mark"
+    />
+  );
+}
+
+/** Plain or rich words keep their own children, refs and measurements in the words place. */
+export function RowWords({ className, ...props }: RowPartProps) {
+  return (
+    <div
+      {...props}
+      className={[
+        "design-row-words flex min-h-[var(--size-control-fine)] flex-col justify-center pointer-coarse:min-h-[var(--size-control-coarse)]",
+        className,
+      ]
+        .filter(Boolean)
+        .join(" ")}
+      data-row-part="words"
+    />
+  );
+}
+
+/** The reserved status place carries independent record, wording and write facts. */
+export function RowState({ className, ...props }: RowPartProps) {
+  return (
+    <div
+      {...props}
+      className={[`design-row-status ${LINE_CLASS} flex-wrap gap-1`, className]
+        .filter(Boolean)
+        .join(" ")}
+      data-row-part="status"
+    />
+  );
+}
+
+/** Kind, author and time share the sheet's attribution place, including when it is empty. */
+export function RowMetadata({ className, ...props }: RowPartProps) {
+  return (
+    <div
+      {...props}
+      className={[`design-row-attribution ${LINE_CLASS} flex-wrap gap-2`, className]
+        .filter(Boolean)
+        .join(" ")}
+      data-row-part="attribution"
+    />
+  );
+}
+
+/** Additional content stands below the row's places, on the words' left edge. */
+export function RowBody({ className, ...props }: RowPartProps) {
+  return (
+    <div
+      {...props}
+      className={["design-row-body flex min-w-0 flex-col", className].filter(Boolean).join(" ")}
+      data-row-part="body"
+    />
+  );
+}
+
 /**
  * One row of a list or an outline. Groups, in order: the fold, the 16 px mark, the words, then the
  * status place, the attribution (the kind's tag, the author and the time) and the actions at the
@@ -111,9 +248,9 @@ function MarkView({ mark }: { mark: RowMark }) {
  * 900 px frame (D11) the status and the attribution stand on their own reserved lines under the
  * words. Each level indents 28 px, up to six levels. The status place holds every state in the
  * same room, so a change of state moves no word. Rich content uses `children`; a row with only
- * rich content draws no empty heading above it. The frame is the row's composition, not the row:
- * the host draws it inside the element that is the row to the page's focus hand-offs - a `<li>`,
- * a `<tr>` or an element that spreads `ROW_MARKER` (`row-marker.ts`) - so the row is one row.
+ * rich content draws no empty heading above it. Native attributes and refs reach the frame, so
+ * a host may keep that same root as its semantic row without a second focus or keyboard engine.
+ * Hosts that need rich first-line content compose the same places through ordinary children.
  */
 export function Row({
   title,
@@ -128,8 +265,10 @@ export function Row({
   contextLines,
   actions,
   selected = false,
+  treeItem,
   className,
   children,
+  ...props
 }: RowProps) {
   const word = status === undefined ? undefined : (status.word ?? STATUS_WORDS[status.state]);
   const hasHeading =
@@ -144,67 +283,44 @@ export function Row({
     (contextLines !== undefined && contextLines.length > 0);
   return (
     <div
+      {...props}
       className={[
-        "design-row-frame rounded-control",
-        selected ? "bg-surface-hover" : undefined,
+        `design-row-frame rounded-control ${FOCUS_RING_CLASS}`,
         className,
       ]
         .filter(Boolean)
         .join(" ")}
       data-selected={selected || undefined}
+      {...(treeItem === undefined
+        ? {}
+        : {
+            role: "treeitem",
+            "aria-level": treeItem.level,
+            "aria-expanded": treeItem.expanded,
+            "aria-current": treeItem.current,
+          })}
     >
       {hasHeading && (
-        <div className="design-row" style={{ paddingInlineStart: `${rowIndentPx(depth)}px` }}>
-          <span
-            className={`design-row-fold ${LINE_CLASS} min-w-[var(--size-control-fine)] pointer-coarse:min-w-[var(--size-control-coarse)]`}
-            data-row-part="fold"
-          >
-            {fold !== undefined && (
-              <Button
-                variant="ghost"
-                iconOnly
-                aria-label={fold.label}
-                aria-expanded={fold.expanded}
-                onPress={fold.onToggle}
-              >
-                <svg
-                  aria-hidden="true"
-                  className="size-4 shrink-0"
-                  viewBox="0 0 16 16"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.5"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                >
-                  <path d={fold.expanded ? "m4 6 4 4 4-4" : "m6 4 4 4-4 4"} />
-                </svg>
-              </Button>
-            )}
-          </span>
-          <span className={`design-row-mark ${LINE_CLASS} justify-center`} data-row-part="mark">
-            {mark !== undefined && <MarkView mark={mark} />}
-          </span>
-          <div className={`design-row-words ${LINE_CLASS}`} data-row-part="words">
+        <RowGrid depth={depth}>
+          <RowFoldControl fold={fold} />
+          <RowMarkPart>{mark !== undefined && <MarkView mark={mark} />}</RowMarkPart>
+          <RowWords>
             <span className="min-w-0 break-words type-prose text-text">
               {href !== undefined ? <Link href={href}>{title}</Link> : title}
             </span>
-          </div>
-          <div className={`design-row-status ${LINE_CLASS} flex-wrap gap-1`} data-row-part="status">
+          </RowWords>
+          <RowState>
             {status !== undefined && word !== undefined && (
               <HeaderStatusMessage
                 message={{ word, tone: STATUS_TONES[status.state], detail: status.detail }}
               />
             )}
-          </div>
-          <div
-            className={`design-row-attribution ${LINE_CLASS} flex-wrap gap-2`}
-            data-row-part="attribution"
-          >
+          </RowState>
+          <RowMetadata>
             {kind !== undefined && <Kind value={kind} />}
             {author !== undefined && <Person value={author} />}
             {time !== undefined && <Time value={time} />}
-          </div>
+          </RowMetadata>
           {actions !== undefined && actions.length > 0 && (
             <div className={`design-row-actions ${LINE_CLASS} gap-2`} data-row-part="actions">
               <HeaderActions actions={actions} />
@@ -220,7 +336,7 @@ export function Row({
               ))}
             </div>
           )}
-        </div>
+        </RowGrid>
       )}
       {children}
     </div>

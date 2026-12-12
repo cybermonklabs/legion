@@ -129,7 +129,7 @@ test("a tooltip-free surface keeps full time keyboard-accessible without a popup
       const trigger = view.container.querySelector("time");
       if (!trigger) throw new Error("expected time element");
       expect(trigger).toHaveAttribute("tabindex", "0");
-      expect(trigger.textContent).toBe(`${time.relative} (${time.full})`);
+      expect(trigger).toHaveAccessibleDescription(time.full);
       expect(trigger).not.toHaveAttribute("aria-describedby");
       await user.hover(trigger);
       await tick(400);
@@ -145,7 +145,7 @@ test("a tooltip-free surface keeps full time keyboard-accessible without a popup
   }));
 
 test.each([true, false])(
-  "a tooltip-free Time honors focusableWhenNoTooltips=%s and retains its full name",
+  "a tooltip-free Time honors focusableWhenNoTooltips=%s and retains its full description",
   (focusable) => {
     const view = render(
       <SurfaceProvider looks={tooltipFreeLooks}>
@@ -155,7 +155,7 @@ test.each([true, false])(
     try {
       const trigger = view.container.querySelector("time");
       if (!trigger) throw new Error("expected time element");
-      expect(trigger.textContent).toBe(`${time.relative} (${time.full})`);
+      expect(trigger).toHaveAccessibleDescription(time.full);
       if (focusable) expect(trigger).toHaveAttribute("tabindex", "0");
       else expect(trigger).not.toHaveAttribute("tabindex");
     } finally {
@@ -163,6 +163,61 @@ test.each([true, false])(
     }
   }
 );
+
+test.each(["A caller's description", ""])(
+  "a tooltip-free Time preserves the caller's explicit description %j",
+  (description) => {
+    const view = render(
+      <SurfaceProvider looks={tooltipFreeLooks}>
+        <Time value={time} aria-description={description} />
+      </SurfaceProvider>
+    );
+    try {
+      const instant = view.container.querySelector("time");
+      expect(instant).toHaveAttribute("aria-description", description);
+      expect(instant).toHaveAccessibleDescription(description);
+    } finally {
+      view.unmount();
+    }
+  }
+);
+
+test.each([undefined, "The caller's description", ""])(
+  "a tooltip-free Time gives a linked description precedence over %j",
+  (description) => {
+    const view = render(
+      <SurfaceProvider looks={tooltipFreeLooks}>
+        <span id="time-description">The caller's linked description</span>
+        <Time value={time} aria-description={description} aria-describedby="time-description" />
+      </SurfaceProvider>
+    );
+    try {
+      const instant = view.container.querySelector("time");
+      expect(instant).toHaveAttribute("aria-describedby", "time-description");
+      if (description === undefined) expect(instant).not.toHaveAttribute("aria-description");
+      else expect(instant).toHaveAttribute("aria-description", description);
+      expect(instant).toHaveAccessibleDescription("The caller's linked description");
+    } finally {
+      view.unmount();
+    }
+  }
+);
+
+test("a tooltip-free Time does not generate a description for an explicit empty link", () => {
+  const view = render(
+    <SurfaceProvider looks={tooltipFreeLooks}>
+      <Time value={time} aria-describedby="" />
+    </SurfaceProvider>
+  );
+  try {
+    const instant = view.container.querySelector("time");
+    expect(instant).toHaveAttribute("aria-describedby", "");
+    expect(instant).not.toHaveAttribute("aria-description");
+    expect(instant).toHaveAccessibleDescription("");
+  } finally {
+    view.unmount();
+  }
+});
 
 test("Time leaves a missing machine date absent and preserves a host's explicit tab stop", () => {
   const view = render(
@@ -220,9 +275,7 @@ test("Attribution keeps missing authors explicit on a tooltip-free surface", () 
   );
   try {
     expect(screen.getByText("Author unknown")).toBeVisible();
-    expect(view.container.querySelector("time")?.textContent).toBe(
-      `${time.relative} (${time.full})`
-    );
+    expect(view.container.querySelector("time")).toHaveAccessibleDescription(time.full);
     expect(view.container.querySelector("header")).toBeNull();
   } finally {
     view.unmount();
