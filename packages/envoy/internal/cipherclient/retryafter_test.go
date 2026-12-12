@@ -133,7 +133,7 @@ func noRefusal(t *testing.T, what string, err error) {
 		outage.Code != "ISSUER_UNAVAILABLE" || !outage.IssuerUnavailable() || outage.RetryAfter != 5*time.Second {
 		t.Fatalf("%s = %v (%+v); want the UnavailableError of a 503 temporarily_unavailable ISSUER_UNAVAILABLE asking for 5 s", what, err, outage)
 	}
-	for _, words := range []string{"could not check the token of this machine's identity", "because its issuer's key set could not be read", "HTTP 503", "tried for"} {
+	for _, words := range []string{"could not check the token of this machine's identity", "because its issuer's discovery document or key set could not be read", "HTTP 503", "tried for"} {
 		if !strings.Contains(err.Error(), words) {
 			t.Errorf("%s reads %q; want it to say %q", what, err, words)
 		}

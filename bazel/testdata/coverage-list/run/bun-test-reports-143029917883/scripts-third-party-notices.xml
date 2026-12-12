@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="bun test" tests="10" assertions="15" failures="0" skipped="0" time="0.133827801">
+  <testsuite name="scripts/third-party-notices.test.ts" file="scripts/third-party-notices.test.ts" tests="10" assertions="15" failures="0" skipped="0" time="0.10891603" hostname="runnervmu7lcj">
+    <properties>
+      <property name="ci" value="https://github.com/cybermonklabs/legion/actions/runs/46755317678" />
+      <property name="commit" value="f2eb04ee3d7fa4e1a46e1f600cd9b74640ea025b" />
+    </properties>
+    <testcase name="rejects a bundled package whose declared license is not an SPDX expression" classname="" time="0.004666" file="scripts/third-party-notices.test.ts" line="27" assertions="1" />
+    <testcase name="rejects a package that declares no license and ships only a NOTICE file" classname="" time="0.001368" file="scripts/third-party-notices.test.ts" line="38" assertions="1" />
+    <testcase name="rejects a LicenseRef license whose terms the package does not ship" classname="" time="0.001388" file="scripts/third-party-notices.test.ts" line="46" assertions="1" />
+    <testcase name="rejects a license field in a shape npm does not define" classname="" time="0.001502" file="scripts/third-party-notices.test.ts" line="55" assertions="1" />
+    <testcase name="carries the declared license&apos;s text for a package that ships no license file" classname="" time="0.001325" file="scripts/third-party-notices.test.ts" line="63" assertions="1" />
+    <testcase name="treats a null license the same as nothing declared, when a license file ships" classname="" time="0.000914" file="scripts/third-party-notices.test.ts" line="70" assertions="1" />
+    <testcase name="reads the legacy `licenses` array as a declared license" classname="" time="0.001221" file="scripts/third-party-notices.test.ts" line="80" assertions="1" />
+    <testcase name="reads the deprecated `{ type }` license object as a declared license" classname="" time="0.000939" file="scripts/third-party-notices.test.ts" line="89" assertions="1" />
+    <testcase name="lists the typeface the Dispatch web app ships, with the SIL Open Font License&apos;s text" classname="" time="0.000912" file="scripts/third-party-notices.test.ts" line="98" assertions="4" />
+    <testcase name="the command lists every package any of its metafiles names, one bundle&apos;s alone included" classname="" time="0.0511" file="scripts/third-party-notices.test.ts" line="112" assertions="3" />
+  </testsuite>
+</testsuites>

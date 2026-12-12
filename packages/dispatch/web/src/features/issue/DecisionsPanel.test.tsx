@@ -9,6 +9,7 @@ import { displayTree } from "../../__tests__/display-trees";
 import { realClock, settle } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { answerQuestionOf, NAMED_ASK, NAMED_QUESTION } from "../../__tests__/question-answers";
+import { answerIssueComments } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
@@ -390,7 +391,7 @@ test("a read of the decisions asked before a Keep does not put the kept decision
 test("Change opens the comment composer on notes.md, quoting the decision's first paragraph, and posts it as the issue's comment", async () => {
   const user = userEvent.setup();
   const read = spyOn(api, "getIssueDecisions").mockResolvedValue(issueView());
-  const comment = spyOn(api, "createComment").mockResolvedValue({} as Comment);
+  const comment = answerIssueComments().mockResolvedValue({} as Comment);
   const text = spyDecisionsText();
   try {
     renderPanel();
@@ -924,7 +925,7 @@ test("a Keep the reader stopped says it may have been made, not a message's word
 
 test("a change the reader stopped says it may have been posted, not a message's words", async () => {
   const read = spyOn(api, "getIssueDecisions").mockResolvedValue(issueView());
-  const comment = spyOn(api, "createComment").mockRejectedValue(
+  const comment = answerIssueComments().mockRejectedValue(
     new NetworkError("/api/v1/issues/CORE-1/comments", new TypeError("Failed to fetch"))
   );
   const text = spyDecisionsText();

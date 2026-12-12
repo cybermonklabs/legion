@@ -13,9 +13,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 )
 
-// The commits of a next change's branch: mergedCommit is the head the last pull request merged
-// (O), baseHead the base's head after its squash (M), laterCommit a commit pushed on the branch
-// after the merge, and holdingCommit a commit that descends from the base's head.
+// The commits of a next change's branch: mergedCommit is the head of the merge the next change
+// starts from (O), baseHead the base's head after its squash (M), laterCommit a commit pushed on
+// the branch after the merge, and holdingCommit a commit that descends from the base's head.
 const (
 	mergedCommit  = "0000000000000000000000000000000000000001"
 	baseHead      = "0000000000000000000000000000000000000002"

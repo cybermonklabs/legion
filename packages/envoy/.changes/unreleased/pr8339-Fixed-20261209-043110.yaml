@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  Insert new document references with their already-computed excerpts, avoiding
+  an immediate excerpt update. Unchanged references keep every column, while the
+  following recorder still updates changed or owed excerpts, advances document
+  freshness and settles excerpt debt. Deferred references and generic callers
+  continue to insert owed rows.
+time: 2026-12-09T04:31:10Z
+custom:
+    Issue: pr8339

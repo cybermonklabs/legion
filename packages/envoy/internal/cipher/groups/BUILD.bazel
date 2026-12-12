@@ -1,0 +1,32 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "groups",
+    srcs = [
+        "reader.go",
+        "token.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/cipher/groups",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/cipher/record",
+        "//packages/envoy/internal/cipher/secrets",
+        "//packages/envoy/internal/redirects",
+        "@org_golang_x_oauth2//:oauth2",
+    ],
+)
+
+go_test(
+    name = "groups_test",
+    srcs = [
+        "export_test.go",
+        "reader_test.go",
+        "token_test.go",
+    ],
+    embed = [":groups"],
+    deps = [
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/testwait",
+        "@org_golang_x_oauth2//:oauth2",
+    ],
+)

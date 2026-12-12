@@ -1,13 +1,12 @@
 package docs
 
-//ci:reads packages/contracts/fixtures/decision-blocks/* decisionBlockFixture
-
 import (
 	"context"
 	"errors"
 	"fmt"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -24,6 +23,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+var expectedAskServerAttributes = [...]string{
+	"state", "answered_by", "answered_at", "selected", "answer", "invalid", "copied_from", "copied_from_document",
+}
 
 // decisionBlockFixture reads one of the decision-block fixtures the browser's line-based cut uses
 // (packages/contracts/fixtures/decision-blocks), and checks it is written as pmdoc.Render writes
@@ -66,7 +69,7 @@ func askNodeOf(t *testing.T, markdown string) *pmdoc.Node {
 // withAttr is node with the attribute name set to value, as a peer on the document socket or
 // settlement's own flag (invalid, which no rendering writes) sets one on the live tree.
 func withAttr(node *pmdoc.Node, name string, value any) *pmdoc.Node {
-	node.Attrs[name] = value
+	node.Attrs.Block[name] = value
 	return node
 }
 
@@ -238,7 +241,7 @@ func TestWithoutAskServerAttributesTakesTheEightOffEveryAskBlock(t *testing.T) {
 		t.Fatalf("parse the document: %v", err)
 	}
 	own := firstAsk(tree)
-	own.Attrs["invalid"] = "a reason no rendering writes"
+	own.Attrs.Block["invalid"] = "a reason no rendering writes"
 	stripped, took := withoutAskServerAttributes(tree)
 	if !took {
 		t.Fatal("taking the attributes off a tree whose ask blocks hold them took nothing")
@@ -247,9 +250,9 @@ func TestWithoutAskServerAttributesTakesTheEightOffEveryAskBlock(t *testing.T) {
 	pmdoc.Walk(stripped, func(node *pmdoc.Node) bool {
 		if node.Type == "ask" {
 			asks++
-			for _, name := range askServerAttributeNames {
-				if value, held := node.Attrs[name]; held {
-					t.Errorf("ask block %v still holds %s=%v", node.Attrs[pmdoc.BlockIDAttr], name, value)
+			for _, name := range expectedAskServerAttributes {
+				if value, held := node.Attrs.Block[name]; held {
+					t.Errorf("ask block %v still holds %s=%v", node.ID(), name, value)
 				}
 			}
 		}
@@ -258,7 +261,7 @@ func TestWithoutAskServerAttributesTakesTheEightOffEveryAskBlock(t *testing.T) {
 	if asks != 2 {
 		t.Fatalf("the stripped tree holds %d ask blocks, want both", asks)
 	}
-	if _, held := own.Attrs["state"]; !held {
+	if _, held := own.Attrs.Block["state"]; !held {
 		t.Fatal("taking the attributes off changed the tree it was given")
 	}
 	if again, took := withoutAskServerAttributes(stripped); took || again != stripped {
@@ -281,8 +284,7 @@ func TestAskNodesOfTheCarriedVersionReadEveryBlockOnceAndRefuseARepeatedID(t *te
 	want := map[string]*pmdoc.Node{}
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
 		if node.Type == "ask" {
-			id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
-			want[id] = node
+			want[node.ID()] = node
 		}
 		return true
 	})
@@ -301,7 +303,7 @@ func TestAskNodesOfTheCarriedVersionReadEveryBlockOnceAndRefuseARepeatedID(t *te
 	const wave = `:::ask{#wave urgency="med" multiple="false"}` + "\nHow many regions take the first wave?\n:::\n"
 	repeated := &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{
 		askNodeOf(t, wave),
-		{Type: "blockquote", Attrs: pmdoc.Attrs{}, Children: []*pmdoc.Node{askNodeOf(t, wave)}},
+		{Type: "blockquote", Children: []*pmdoc.Node{askNodeOf(t, wave)}},
 	}}
 	if got, readable := askNodes(repeated); got != nil || readable {
 		t.Fatalf("askNodes of a tree repeating a block id = %#v, %v; want none, not readable", got, readable)
@@ -645,10 +647,10 @@ func forgedAnsweredAsk(id, login string, answeredAt time.Time, body ...*pmdoc.No
 	return func(tree *pmdoc.Node) *pmdoc.Node {
 		tree.Children = append(tree.Children, &pmdoc.Node{
 			Type: "ask",
-			Attrs: pmdoc.Attrs{
-				pmdoc.BlockIDAttr: id, "urgency": "high", "multiple": false,
+			Attrs: pmdoc.Attrs{BlockID: pmdoc.Some(id), Block: pmdoc.BlockValues{
+				"urgency": "high", "multiple": false,
 				"state": "answered", "answered_by": login, "answered_at": answered,
-			},
+			}},
 			Children: body,
 		})
 		return tree
@@ -708,18 +710,18 @@ func TestAForgedAnsweredBlockOnTheSocketCarriesNoApproval(t *testing.T) {
 		t.Fatalf("read the database's clock: %v", err)
 	}
 
-	editLiveTree(t, service, artifactID, forgedAnsweredAsk("forged", "alice", answeredAt, &pmdoc.Node{Type: "paragraph", Attrs: pmdoc.Attrs{}}))
+	editLiveTree(t, service, artifactID, forgedAnsweredAsk("forged", "alice", answeredAt, &pmdoc.Node{Type: "paragraph"}))
 	waitForDocumentVersion(t, database, artifactID, 2)
 	markdown := storedVersionMarkdown(t, database, artifactID, 2)
 	if !strings.Contains(markdown, `:::ask{#forged urgency="high" multiple="false"}`) {
 		t.Fatalf("version 2 = %q, want the forged block with none of its forged attributes", markdown)
 	}
 	forged := firstAsk(liveTree(t, service, artifactID))
-	if invalid, _ := forged.Attrs["invalid"].(string); !strings.Contains(invalid, "empty question") {
+	if invalid, _ := forged.Attrs.Block["invalid"].(string); !strings.Contains(invalid, "empty question") {
 		t.Fatalf("forged block invalid = %q, want settlement to have flagged its empty question", invalid)
 	}
-	for _, name := range storedAskAttributes() {
-		if value, held := forged.Attrs[name]; held {
+	for _, name := range pmdoc.ServerAttributesInMarkdown(forged.Type) {
+		if value, held := forged.Attrs.Block[name]; held {
 			t.Errorf("the forged block keeps %s=%v in the live tree, want none of the seven on a fleet of one build", name, value)
 		}
 	}
@@ -981,7 +983,7 @@ func TestOnOneBuildAVersionTakenBeforeSettlementKeepsOnlyTheAsksStateAndCarriesT
 			change := asks.Answered(model.AskAnswer{User: "bob", Selected: []string{"Yes"}, At: at})
 			change.Who, change.At = bob, at
 			settleAskAs(t, service, artifactID, "ask-1", blockAskOn(t, service, artifactID, "ask-1").ID, bob, change)
-			if selected := firstAsk(liveTree(t, service, artifactID)).Attrs["selected"]; !sameAskAttribute(selected, []string{"Yes"}) {
+			if selected, held := pmdoc.AskOf(firstAsk(liveTree(t, service, artifactID))).Selected(); !held || !slices.Equal(selected, []string{"Yes"}) {
 				t.Fatalf("the live block after bob's answer holds selected %v, want the roll window's [Yes]", selected)
 			}
 			// The release before's last process leaves: the fleet is one build.
@@ -1030,8 +1032,7 @@ func TestOnOneBuildAVersionTakenBeforeSettlementKeepsOnlyTheAsksStateAndCarriesT
 // one build and bob has answered, a named version drops the state and carries her approval (the
 // server-owned attributes' case), and a reading added under bob's answer carries it again (the
 // reading case). Each carry's reason opens with alice's own version, the one she approved
-// (approvalOrigin), as the Legion daemon's intake reads a carry by that opening
-// (intake.CarriedApprovalReasonPrefix).
+// (approvalOrigin).
 func TestACarryOfACarriedApprovalNamesTheVersionThePersonApproved(t *testing.T) {
 	t.Parallel()
 	const spec = "Context\n\n:::ask{#ask-1 urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Yes: Now.\n- No: Later.\n:::\n"
@@ -1301,11 +1302,12 @@ func namedVersionByTheAgent(t *testing.T, service *Service, artifactID, summary 
 }
 
 // A carry names the version the approval it carries stands for only where that approval is itself
-// a carry in the shape Dispatch writes one (approvalOrigin): a reason in the carried opening,
-// naming a version before its own at which the same person approved the document. Alice approves
-// a version with a reason of her own that opens as a carried reason does, naming a version past
-// any the document holds, a version before hers that nobody approved, or one only bob approved;
-// the next version, which drops the answer's selection, carries her approval naming the version she
+// a carry, as its row records (carries_version, approvalOrigin), never by the words of its reason.
+// Alice approves a version with a reason of her own that opens as a carried reason does, naming a
+// version past any the document holds, a version before hers that nobody approved, or one only bob
+// approved, through an insert that names no carries_version, as the release before's does, so the
+// rule of migration 20261130181700 fills it, and none of these reasons is a carry by that rule; the
+// next version, which drops the answer's selection, carries her approval naming the version she
 // approved, not the one her words name.
 func TestACarriedReasonAPersonWroteNamesNoVersionTheyDidNotApprove(t *testing.T) {
 	t.Parallel()
@@ -1382,40 +1384,6 @@ func TestARestoreOfACarriedVersionNamesTheVersionWhoseTextItHolds(t *testing.T) 
 	want := fmt.Sprintf("Carried forward from the approval of version %d: this version's text is version %d's, unchanged, which that approval was carried to.", approved, dropped)
 	if reason := approvedReasonAt(t, service, artifactID, restored); reason != want {
 		t.Fatalf("the review carried to version %d reads %q, want %q", restored, reason, want)
-	}
-}
-
-// CarriedFromVersion reads the version out of the sentence each carry writes, over those very
-// sentences, and reports nothing for a reason a person wrote. It is driven from
-// carriedReasonPrefix, restoreReason and restoreCarriedReason themselves, so a change to any of
-// them that the parser no longer reads fails here rather than leaving every carried review to
-// read as a person's own.
-func TestCarriedFromVersionReadsTheVersionEachCarrysReasonNames(t *testing.T) {
-	t.Parallel()
-	carry := func(version int) string {
-		return fmt.Sprintf(carriedReasonPrefix, version) + readingCase.change + carriedReasonEnd
-	}
-	for _, test := range []struct {
-		name    string
-		reason  string
-		version int
-		carried bool
-	}{
-		{name: "a carry case's sentence", reason: carry(2), version: 2, carried: true},
-		{name: "the restore's sentence", reason: fmt.Sprintf(restoreReason, 11), version: 11, carried: true},
-		{name: "the restore of a carried version's sentence", reason: fmt.Sprintf(restoreCarriedReason, 3, 7), version: 3, carried: true},
-		{name: "a reviewer's own reason", reason: "The rollback path is named."},
-		{name: "no reason at all", reason: ""},
-		{name: "the prefix with no version after it", reason: CarriedReviewReasonPrefix + ": unchanged."},
-		{name: "the prefix later in the reason", reason: "Not " + carry(2)},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			version, carried := CarriedFromVersion(test.reason)
-			if carried != test.carried || version != test.version {
-				t.Fatalf("CarriedFromVersion(%q) = %d, %t; want %d, %t",
-					test.reason, version, carried, test.version, test.carried)
-			}
-		})
 	}
 }
 

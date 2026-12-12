@@ -204,10 +204,9 @@ func (f relayedFrame) listener() string {
 // silent. A message carrying the connection probe's header (bus.ConnectionProbeHeader) is no frame:
 // it is answered done before anything is decoded, as the plugins' shared consumer delivery
 // answers it, unless the stand-in is silent, and counted in probed rather than collected; the last
-// probe's reply subject is kept in probeReply. Once it is closed (close), by its test's cleanup or
-// by a test that stops the session early, it reports no answer the closed connection cut short: a
-// frame the listener delivers just as the test ends meets that close, and its reply has no session
-// left to reach (closedUnder). Its flushes, its subscription's and each reply's, wait for the
+// probe's reply subject is kept in probeReply. After explicit close, connection closure and flush
+// cancellation do not fail the test (closedUnder). All live errors and all other errors after
+// close still fail it. Its subscription and reply flushes wait for the
 // server's answer up to the shared give-up (flushes, testnats.Context), made once on the test's
 // goroutine since the replies run on the subscription's.
 type sessionStandIn struct {
@@ -279,11 +278,13 @@ func (s *sessionStandIn) close() {
 	s.conn.Close()
 }
 
-// closedUnder reports whether err is the closed connection of a stand-in that was closed (close):
-// its test is over, or stopped the session, and the answer has no session left to reach. Any
-// other failure to answer is the test's.
+// closedUnder accepts natsgo.ErrConnectionClosed or context.Canceled only after close marks
+// shutdown. Cleanup closes the connection before canceling flushes (testnats.Context). A flush
+// already parked in its select wakes on connection closure. If it reaches the select after both
+// close and cancellation, either case can win. Every error while live, and deadline or unrelated
+// errors after shutdown, still fail the test.
 func (s *sessionStandIn) closedUnder(err error) bool {
-	return s.closed.Load() && errors.Is(err, natsgo.ErrConnectionClosed)
+	return s.closed.Load() && (errors.Is(err, natsgo.ErrConnectionClosed) || errors.Is(err, context.Canceled))
 }
 
 // reply sends word as the answer to frame, and fails the test when it cannot, unless the stand-in
@@ -626,7 +627,7 @@ func awaitAcked(t *testing.T, consumers *bus.SessionConsumers, sessionID string,
 func awaitAckState(t *testing.T, consumers *bus.SessionConsumers, sessionID string, pending int, floor uint64) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("the consumer of %s to hold %d pending ack with everything through %d acked", sessionID, pending, floor), func() (string, bool) {
-		info, err := consumers.Info(context.Background(), sessionID)
+		info, err := consumers.Info(testwait.Context(t), sessionID)
 		if errors.Is(err, bus.ErrSessionConsumerNotFound) {
 			return "no consumer yet", false
 		}
@@ -1166,7 +1167,7 @@ func TestSessionConsumerRelayLosingItsSessionReturnsTheMessageItHolds(t *testing
 	requireWholeRelayHandOver(t, rig, sessionID, 1)
 	requireImmediateRelayNaks(t, delays, len(frames))
 	ctx := testwait.Context(t)
-	pull, err := rig.consumers.Pull(ctx, sessionID)
+	pull, err := rig.consumers.Pull(ctx, sessionID, fixedConsumerName(t, sessionID))
 	if err != nil {
 		t.Fatalf("pull the session's consumer as its next owner: %v", err)
 	}
@@ -1570,9 +1571,9 @@ func TestARelayWhosePullEndedThenRestartedHandsOverOnlyWhatTheNewPullHeld(t *tes
 // follows waits for the main connection to read the session's stored topics, so it starts no pull.
 // The row lets the session-consumer connection back only once that restart holds its turn, which it
 // takes only after the run has dealt with the ended pull, and takes the session away once that
-// connection answers again. A run that detached the kept pull while its connection was down waited
-// out the drain's 1 s (bus.SessionPull.Detach) and kept that failure, so its hand-over after the
-// reconnect wrote the failed line, naming a drain that never finished, although it gave the frame
+// connection answers again. A run that detached the kept pull while its connection was down kept
+// that detach's failure across the reconnect (bus.SessionPull.Connected), so its hand-over after
+// the reconnect wrote the failed line, naming a drain that failed, although it gave the frame
 // back.
 func TestARelayWhosePullEndedWhileItsConnectionWasDownHandsOverWholeAfterTheReconnect(t *testing.T) {
 	t.Parallel()
@@ -1647,11 +1648,7 @@ func TestARelayWhosePullEndedWhileItsConnectionWasDownHandsOverWholeAfterTheReco
 	if frames[0].seq != heldSeq {
 		t.Fatalf("the first frame of session %s carries seq %d, want %d, the message the stand-in leaves unanswered", sessionID, frames[0].seq, heldSeq)
 	}
-	select {
-	case <-reached:
-	case <-time.After(time.Minute):
-		t.Fatalf("the relay of session %s did not reach the role message, the last of the %d messages its pull request asks for, within 1m", sessionID, bus.SessionConsumerMaxAckPending)
-	}
+	testwait.Receive(t, fmt.Sprintf("the relay of session %s to reach the role message, the last of the %d messages its pull request asks for", sessionID, bus.SessionConsumerMaxAckPending), reached)
 	// The relay has forgotten every answered frame once its acks reached the server: what awaits
 	// an ack is the unanswered frame's message and the role message it holds in the claim read.
 	awaitAckState(t, rig.consumers, sessionID, 2, 0)
@@ -1951,15 +1948,13 @@ func TestSessionConsumerRelayLosingItsSessionReturnsEveryMessageItHoldsInStreamO
 	delays := recordRelayNaks(t, rig, frames)
 	awaitAckState(t, rig.consumers, sessionID, held, 0)
 
-	// The next owner's pull is open before the hand-over, as the second listener's already is
-	// when a session moves to it. That pull request is what the server delivers the naked
-	// messages into, and what the cancelled run's own pull request, left subscribed, used to
-	// take some of them away from.
+	// The next owner's pull request is waiting at the server before the hand-over, as the second
+	// listener's already is when a session moves to it: openNextOwnerPull returns once the server
+	// reports it waiting. That pull request is what the server delivers the naked messages into;
+	// the hand-over detaches the cancelled run's own pull before it naks anything, since a pull
+	// request of that run's left subscribed would take some of them away from the next owner.
 	ctx := testwait.Context(t)
-	pull, err := rig.consumers.Pull(ctx, sessionID)
-	if err != nil {
-		t.Fatalf("pull the session's consumer as its next owner: %v", err)
-	}
+	pull := openNextOwnerPull(t, rig.consumers, sessionID)
 	defer pull.Stop()
 	// Losing the machine's durable binding cancels the run that holds the frames
 	// (sessionRelays.stopAll), as a session moving to another listener does through
@@ -2008,26 +2003,56 @@ func requireWholeRelayHandOver(t *testing.T, rig *relayRig, sessionID string, co
 	}
 }
 
-// Hand-over returns frames stamped at the same instant in the order the relay sent them, not
-// the order their tokens happen to come out of the run's map. An open pull on the same consumer
-// sees the order of the naks; a restart at the ack floor would restore stream order itself.
-func TestAHandOverReturnsFramesSentAtTheSameInstantInStreamOrder(t *testing.T) {
-	t.Parallel()
-	rig, fake := newRelayRigOnFakeClock(t)
-	now := fake.Now()
+// openNextOwnerPull opens a pull of sessionID's consumer on consumers, the test's view of the
+// session consumers, as the listener a session moves to holds one, and returns it once the server
+// reports its request waiting: the consumer's NumWaiting counts one request more than it did
+// before the pull was opened, beside the request of the run that holds the session. Pull only
+// publishes the request. Naks of a hand-over that reach the server before the request waits leave
+// the server no waiting request with interest for the first message it redelivers, which it then
+// puts back at the tail of its redelivery queue, so the next owner would receive that message last.
+func openNextOwnerPull(t *testing.T, consumers *bus.SessionConsumers, sessionID string) *bus.SessionPull {
+	t.Helper()
+	ctx := testwait.Context(t)
+	before, err := consumers.Info(ctx, sessionID)
+	if err != nil {
+		t.Fatalf("read the consumer of %s before its next owner pulls it: %v", sessionID, err)
+	}
+	pull, err := consumers.Pull(ctx, sessionID, fixedConsumerName(t, sessionID))
+	if err != nil {
+		t.Fatalf("pull the session's consumer as its next owner: %v", err)
+	}
+	testwait.Until(t, fmt.Sprintf("the server to report the next owner's pull request on the consumer of %s waiting beside the %d waiting before it", sessionID, before.NumWaiting), func() (string, bool) {
+		info, err := consumers.Info(ctx, sessionID)
+		if err != nil {
+			t.Fatalf("read the consumer of %s: %v", sessionID, err)
+		}
+		return fmt.Sprintf("NumWaiting %d", info.NumWaiting), info.NumWaiting == before.NumWaiting+1
+	})
+	return pull
+}
 
-	sessionID := "ses_relay_tied_" + id.New()
+// framesAtOneInstant is how many frames holdFramesAtOneInstant has the relay hold.
+const framesAtOneInstant = 16
+
+// holdFramesAtOneInstant registers sessionID through rig, whose relay runs on fake, stores
+// framesAtOneInstant messages for the session, and returns its stand-in, which received every one
+// and answered none, with their stream sequences in the order stored. The relay holds every one as
+// a frame stamped at fake's one instant, which nothing moves, and the helper returns once the
+// relay's pull has armed its receipt deadline (relayReceiptWait) on fake, a deadline that then
+// never passes, so the relay neither pauses nor sends anything more on its own.
+func holdFramesAtOneInstant(t *testing.T, rig *relayRig, fake *clocktest.Fake, sessionID string) (*sessionStandIn, []uint64) {
+	t.Helper()
+	now := fake.Now()
 	standIn := startSessionStandIn(t, rig.url, sessionID, nil)
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
-	const held = 16
-	items := make([]contracts.Envelope, 0, held)
-	stored := make([]uint64, 0, held)
-	for range held {
+	items := make([]contracts.Envelope, 0, framesAtOneInstant)
+	stored := make([]uint64, 0, framesAtOneInstant)
+	for range framesAtOneInstant {
 		item, seq := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
 		items = append(items, item)
 		stored = append(stored, seq)
 	}
-	frames := standIn.receive(t, held)
+	frames := standIn.receive(t, framesAtOneInstant)
 	requireFrames(t, frames, items...)
 	for _, sent := range frames {
 		withHeldRelayFrame(t, rig, sent, func(frame *relayFrame) {
@@ -2037,18 +2062,28 @@ func TestAHandOverReturnsFramesSentAtTheSameInstantInStreamOrder(t *testing.T) {
 		})
 	}
 	fake.AwaitArmedAt(t, "the pull's receipt deadline", now.Add(relayReceiptWait))
+	return standIn, stored
+}
+
+// Hand-over returns frames stamped at the same instant in the order the relay sent them, not
+// the order their tokens happen to come out of the run's map. The next owner's pull request on the
+// same consumer is waiting at the server before the hand-over (openNextOwnerPull), so the server
+// delivers the naked messages into it in the order of the naks; a restart at the ack floor would
+// restore stream order itself.
+func TestAHandOverReturnsFramesSentAtTheSameInstantInStreamOrder(t *testing.T) {
+	t.Parallel()
+	rig, fake := newRelayRigOnFakeClock(t)
+	sessionID := "ses_relay_tied_" + id.New()
+	_, stored := holdFramesAtOneInstant(t, rig, fake, sessionID)
 
 	ctx := testwait.Context(t)
-	pull, err := rig.consumers.Pull(ctx, sessionID)
-	if err != nil {
-		t.Fatalf("pull the session's consumer as its next owner: %v", err)
-	}
+	pull := openNextOwnerPull(t, rig.consumers, sessionID)
 	defer pull.Stop()
 	rig.relays.setOwned(false)
 	for i, want := range stored {
 		msg, err := pull.Next(ctx)
 		if err != nil {
-			t.Fatalf("pull returned %d of %d frames after hand-over: %v", i, held, err)
+			t.Fatalf("pull returned %d of %d frames after hand-over: %v", i, framesAtOneInstant, err)
 		}
 		if msg.StreamSeq != want {
 			t.Fatalf("frames stamped at the same instant came back out of stream order: frame %d was seq %d, want %d", i+1, msg.StreamSeq, want)

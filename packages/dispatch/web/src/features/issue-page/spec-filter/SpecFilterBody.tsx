@@ -21,6 +21,8 @@ import {
   issueResultsQuery,
 } from "../../../api/queries";
 import type { Actor, DisplayTree, IssueDetails } from "../../../api/types";
+import { abortOnReaderAct } from "../../../components/reader-acts";
+import { KEPT_SCROLLER } from "../../../components/scroll-box-names";
 import { inputMethodKey } from "../../../hooks/inputMethodKey";
 import {
   pageDecisionText,
@@ -50,6 +52,7 @@ import {
   parseNodeReference,
 } from "../../refs/routes";
 import { appKeymap } from "../../shell/keymap";
+import { focusIsLoose } from "../../shell/roving";
 import { agentRoleWord } from "../agent-role";
 import { conversationPath } from "../decisions-filter/decisions-parts";
 import { useDocumentAdmissions } from "../document-admission";
@@ -84,7 +87,6 @@ import {
 } from "../page-words";
 import { usePressFocus } from "../press-focus";
 import { RowText, useOutOfTabOrder } from "../RowText";
-import { abortOnReaderAct } from "../reader-acts";
 import { FailedReadLine } from "../slots/failed-read-line";
 import { specSummary } from "../spec-summary";
 import { treeContext } from "../target-naming";
@@ -92,7 +94,6 @@ import {
   type FocusedRowNote,
   focusedRowIn,
   focusedRowNote,
-  focusIsLoose,
   nearestRowIn,
   nodeRowSelectorOf,
   TAB_STOP_ROW,
@@ -183,10 +184,10 @@ export function SpecFilterBody({
   root,
   view,
 }: {
-  /** The reader's acts since they followed the address: a controller their first act aborts,
-   *  which the stage starts once for each following (`StageSlot`'s `ReaderActsWatch`) and the
-   *  landing reads, as the outline's does (`IssueTree`'s `addressActs`). None where the body is
-   *  drawn without the stage, which then lands as where the reader made no act. */
+  /** The original following's shared watch, started above the issue read by
+   *  `FollowingReaderActsProvider` and passed through the stage. Its keyed watcher lays out
+   *  before the page and views; see the module doc of `components/focus-place.ts`.
+   *  Absent when this body is mounted without the page host. */
   addressActs?: RefObject<AbortController | undefined>;
   /** The ids of the rows the filter draws only as context, drawn faint (R2, R32). */
   context: ReadonlySet<string>;
@@ -658,21 +659,11 @@ export function SpecFilterBody({
     zoom: undefined,
   });
 
-  // The tree's one tab stop: the row the focus last rested on (R9), else the row the address
-  // names once the reads have settled, where the reader has not acted since they followed the
-  // address, else the first statement. The address's row is the tab stop from the render that
-  // lands on it, as the Plan view's is: the stage gives a focus that rests on nothing to the
-  // tab-stop row as that render is drawn (`slots/stage.tsx`), before the landing's frame, and a
-  // landing whose row lost the focus to another row by then leaves the focus there
-  // (`landOnRow`). Whether the reader has acted since the following is read in the render that
-  // first finds the address's row in that following, and held for the rest of it, under the key
-  // the landing takes (the following and the row, `addressStop`): for a reader who acted the
-  // landing does nothing, but the stage still gives a focus they left on nothing - a turn of the
-  // wheel, or a key pressed on the page, before any statement was drawn - to the tab-stop row as
-  // the statements come, where the address's row would take it off screen; the first statement
-  // takes it instead. An act aborts `addressActs` and draws nothing, so a tab stop that read it
-  // at every render would move at whatever render came next. A row the reader moved to holds the
-  // tab stop itself (`stop`).
+  // The tab stop stays on the last focused row, else on the addressed statement when the reads
+  // settle before the reader acts, else on the first statement; see `components/focus-place.ts`'s
+  // module doc for the landing rule.
+  // Capturing the act once per following and row (`addressStop`) keeps a later render from moving
+  // the stop after an act that drew nothing.
   const { acted, following } = useAddressActed(addressActs);
   const addressed = readsSettled ? statements.find((node) => node.id === reveal) : undefined;
   const addressKey = addressed === undefined ? undefined : `${following}:${addressed.id}`;
@@ -839,6 +830,16 @@ export function SpecFilterBody({
               ? event.target.closest<HTMLElement>("[data-spec-cell]")
               : null;
           if (step === undefined || cell === null) return;
+          // The arrows on a block of the cell's words that keeps its Tab stop scroll it, as the
+          // outline leaves them to the browser there (`useTreeKeymap.ts`'s `scrollsABlock`);
+          // `j` and `k` still move on.
+          if (
+            (key === "ArrowDown" || key === "ArrowUp") &&
+            event.target instanceof Element &&
+            event.target.closest(`[${KEPT_SCROLLER}]`) !== null
+          ) {
+            return;
+          }
           event.preventDefault();
           leaveCell(cell, step);
         }}
@@ -1293,6 +1294,10 @@ function DecisionCell({
 }): ReactNode {
   const words = useRef<HTMLDivElement | null>(null);
   const press = useOnScreenUnderHeads(words, focused);
+  // Whether the focus is anywhere in the cell, on a block of its words included: `focused` holds
+  // for the cell itself alone. The cell's scrollers keep their Tab stop, named, while it does
+  // (`RowText`'s `focused`), so a reader on the keyboard can scroll one.
+  const [holdsFocus, setHoldsFocus] = useState(false);
   const rule = decision === undefined ? pageHairBorder : "border-page-decision";
   const cap = decision === undefined ? pageHairBg : pageKindBullet.decision;
   return (
@@ -1308,12 +1313,19 @@ function DecisionCell({
       data-said={decision?.said}
       data-spec-cell=""
       data-spec-statements={statements.map((statement) => statement.node.id).join(" ")}
+      onBlur={(event) => {
+        const to = event.relatedTarget;
+        if (!(to instanceof Node && event.currentTarget.contains(to))) setHoldsFocus(false);
+      }}
       // An item of the outline, as the statements beside it are: it is where the focus goes
       // from a statement (R5's `w`), and the prototype's own cell takes the focus the same way.
       // A person's whole answer and "Author unknown" are drawn only while the cell itself has
       // the focus, never a control inside it: `f` and a press put the focus on its link, and
       // words growing around the link would move it from where the reader found it.
-      onFocus={(event) => onFocus(event.currentTarget, event.target === event.currentTarget)}
+      onFocus={(event) => {
+        setHoldsFocus(true);
+        onFocus(event.currentTarget, event.target === event.currentTarget);
+      }}
       onPointerDown={press}
       role="treeitem"
       tabIndex={-1}
@@ -1360,6 +1372,7 @@ function DecisionCell({
               <div className="flex min-w-0 flex-col [overflow-wrap:anywhere]" data-spec-quote="">
                 <div className={`text-sm leading-[21px] ${pageInkText}`} data-node-words="">
                   <RowText
+                    focused={holdsFocus}
                     markdown={decision.words.markdown}
                     source={decision.words.source}
                     tree={decision.words.tree}
@@ -1570,7 +1583,12 @@ function Statement({
             <div className="flex min-w-0 flex-col" ref={stage} {...authorText} />
           ) : (
             <>
-              <RowText markdown={node.text} source={node.source} tree={node.tree} />
+              <RowText
+                focused={focused}
+                markdown={node.text}
+                source={node.source}
+                tree={node.tree}
+              />
               {/* A direct child, so the styles draw the trail after the last word. */}
               {trail}
             </>
@@ -1684,7 +1702,7 @@ function OtherRow({
         <div className="flex min-w-0 flex-col" ref={stage} {...authorText} />
       ) : (
         <div className={`text-[15px] leading-6 ${pageWordsText}`} data-node-words="" ref={words}>
-          <RowText markdown={node.text} source={node.source} tree={node.tree} />
+          <RowText focused={focused} markdown={node.text} source={node.source} tree={node.tree} />
         </div>
       )}
       <RowReport line={report} />

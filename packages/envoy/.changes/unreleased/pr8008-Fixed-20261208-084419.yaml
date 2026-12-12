@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  `scripts/judge-check.sh k10b` loads its module-only scratch SDK-import control with
+  `-mod=readonly`, using the first listing's selected toolchain with automatic switching disabled,
+  including development, custom and opaque builds.
+  The control looks up no missing SDK module and selects no other toolchain.
+  A failed first listing records a failed control and starts no later Go command.
+time: 2026-12-08T08:44:19Z
+custom:
+  Issue: pr8008

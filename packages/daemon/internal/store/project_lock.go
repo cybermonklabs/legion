@@ -89,8 +89,7 @@ type ProjectLockOptions struct {
 // (dial), and keeps until a read of pg_stat_activity shows that session ended (own). A check whose
 // take is refused by a holder whose pid and backend_start the hold recorded waits for the server to
 // end that session; any other holder is another daemon's (Check). A pid alone does not tell them
-// apart: the server gives a pid again to a later session, and a take whose answer is lost leaves a
-// session whose pid the hold never read.
+// apart: the server gives a pid again to a later session.
 type ProjectLock struct {
 	project       string
 	pid           int
@@ -243,8 +242,7 @@ type ProjectCheckOutcome struct {
 // the hold recorded and another backend_start included, is answered as a *ProjectLostError
 // (ErrProjectLost) naming that session, with an outcome whose State is zero and whose Loss says why
 // the check read its session as lost. A pid alone does not tell the two apart: the server gives a
-// pid again to a later session, and a take whose answer is lost leaves a session whose pid the hold
-// never read. A check after Release answers an error and does nothing.
+// pid again to a later session. A check after Release answers an error and does nothing.
 func (h *ProjectLock) Check(ctx context.Context) (ProjectCheckOutcome, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()

@@ -5,7 +5,8 @@
 # dependencies' code and holds no credential, and a publish job, which holds
 # the credentials and runs no dependency code. `version`, `check-built`,
 # `extract-built`, `no-credential` and `fold-notes` are the build job's;
-# `release`, `release-section`, `restart` and `push-tag` the publish job's;
+# `release`, `add-asset`, `release-section`, `restart` and `push-tag` the
+# publish job's;
 # `tag`, `tagged`, `pair-version`, `handed` and `legion-targets` serve both;
 # `fold-orphans`, `fold-check` and `version-paths` are a pull request's.
 #
@@ -128,6 +129,24 @@
 #            upload fails, so only a job cancelled or lost mid-upload leaves
 #            one, possibly short of assets. A failed upload leaves the draft
 #            unpublished; either failure fails the step, naming the release.
+# add-asset: put <asset>, one file, on the published GitHub release of <tag>,
+#            in $GITHUB_REPOSITORY, as a new asset named for the file, and
+#            never over an asset the release holds. The release is read
+#            through GitHub's REST route for a tag, which answers a published
+#            release alone: its 404 (a draft, or no release), any other failed
+#            read and an answer whose draft is not false are each an ::error::
+#            and exit 1, with nothing written. The asset then passes the leak
+#            guard, and `gh release upload` runs without --clobber: gh refuses
+#            a name the release holds by its own read of the release, and
+#            GitHub refuses one an asset took after that read (422,
+#            already_exists), so neither replaces an asset. After a failed
+#            upload the release is read again, and when it holds an asset of
+#            that name the command says so and exits 3, for the caller to
+#            compare that asset with <asset>; any other failure exits 1, and a
+#            usage error 2. It creates no release, publishes no draft and
+#            edits nothing. The read and gh's upload are separate requests, so
+#            a release made a draft between them can still get the asset, and
+#            stays a draft.
 # release-section: write one section into the body of the GitHub release of
 #            <tag>, in $GITHUB_REPOSITORY: the <heading> line, a blank line and
 #            the bytes of <content-file>, which is '-' to read the content from
@@ -147,12 +166,12 @@
 #            stand over nothing: either is an ::error:: naming it, with nothing
 #            written. It runs gh, awk, the shell and the leak guard below
 #            alone, as every caller is a job holding a credential.
-# Every GitHub call of `restart`, `release` and `release-section` goes
-#            through gh_wait_reset of gh-read.sh, beside this file, which
-#            waits out a spent API budget within the step's
-#            JOB_TIMEOUT_MINUTES and fails by name past it; it runs gh, the
-#            shell, mktemp, cat, rm, grep, head, date, sleep, timeout, awk and
-#            getconf, reads /proc, and sources nothing. A `release` create
+# Every GitHub call of `restart`, `release`, `add-asset` and
+#            `release-section` goes through gh_wait_reset of gh-read.sh,
+#            beside this file, which waits out a spent API budget within the
+#            step's JOB_TIMEOUT_MINUTES and fails by name past it; it runs gh,
+#            the shell, mktemp, cat, rm, grep, head, date, sleep, timeout, awk
+#            and getconf, reads /proc, and sources nothing. A `release` create
 #            GitHub refuses after gh created the draft leaves the draft, which
 #            the step's re-run publishes, as any other failed upload does.
 # push-tag:  push the local tag <tag> to $GITHUB_REPOSITORY on GitHub over SSH
@@ -177,13 +196,21 @@
 #            link, nothing else); every name dist or legion, then path
 #            components of letters, digits, '.', '_' and '-' only, so no
 #            absolute path, no member outside the two directories, and no '..'
-#            component; no regular member with an execute, setuid, setgid or
-#            sticky bit; and the files every build holds present:
-#            dist/envoy-channel.js, dist/session-hook.js,
-#            dist/session-title-hook.js, dist/dispatch.js,
-#            dist/THIRD_PARTY_NOTICES, legion/.claude-plugin/plugin.json and a
-#            file under each of legion/skills/ and legion/agents/. Each refusal
-#            is an ::error:: naming the member, and exit 1.
+#            component; every member under legion/ a part of a role's
+#            generated plugins, legion/roles/<role>/<plugin> for a
+#            row of the role skill table and a plugin of legion, superpowers
+#            and compound-engineering: its .claude-plugin/plugin.json and
+#            skills/, and also agents/ and hooks/hooks.json for legion and
+#            LICENSE for the other two; no regular member with an execute,
+#            setuid, setgid or sticky bit but a script a skill runs by its
+#            path (skill_scripts below), which must be -rwxr-xr-x wherever its
+#            skill is, beside each sibling skill whose scripts it runs; and
+#            the files every build holds present: dist/envoy-channel.js,
+#            dist/session-hook.js, dist/session-title-hook.js,
+#            dist/dispatch.js, dist/THIRD_PARTY_NOTICES, and, for each role, each
+#            plugin's manifest, a community plugin's LICENSE, and legion's
+#            hooks/hooks.json and a file under its agents/. Each refusal is an
+#            ::error:: naming the member, and exit 1.
 # extract-built: put <tar>, a build of the Claude Envoy plugin, into this
 #            checkout, holding no credential. The tar is checked as
 #            check-built checks it, each refusal an ::error:: naming the
@@ -213,9 +240,8 @@
 #            check-legion-release-paths.sh, a pull request's release path
 #            check; release.yaml's publish job, which names the archives it
 #            checks after them; and go-release-notices.sh, which writes each
-#            target's notices in lint and in ci-caches.yaml. ci_job_reads.py,
-#            CI's model of the go commands those run, reads the list as data
-#            and holds no rule of it: a list this refuses fails lint's notices
+#            target's notices in lint and in ci-caches.yaml. No other reader
+#            holds a rule of the list: a list this refuses fails lint's notices
 #            step and its release path check, which a change to the list
 #            runs. Each entry must
 #            be two names of lower-case letters and digits on each side of
@@ -328,11 +354,11 @@
 #            passes this repository's own private-name rules before it is made,
 #            and is refused when they match: `release`'s create, its upload to
 #            a draft, that draft's publish and its upload to a published
-#            release, `release-section`'s edit of a release body, and
-#            `push-tag`'s push of a tag. leak_guard below is the whole of it,
-#            and says what each write is checked over, what a refusal prints
-#            and why it prints no more, and how the engine is pinned, fetched
-#            and stood in for.
+#            release, `add-asset`'s upload, `release-section`'s edit of a
+#            release body, and `push-tag`'s push of a tag. leak_guard below is
+#            the whole of it, and says what each write is checked over, what a
+#            refusal prints and why it prints no more, and how the engine is
+#            pinned, fetched and stood in for.
 set -euo pipefail
 # A function run in a command substitution keeps -e, so a command failing in it
 # fails the assignment, as it would outside one. bash still ignores -e in a
@@ -345,7 +371,7 @@ set -euo pipefail
 # a listing git made in full (measured on 5.2.21, Ubuntu 24.04's, and 5.2.37).
 shopt -s inherit_errexit lastpipe
 
-command=${1:?usage: release-push.sh version <tag-prefix> [--first-npm <npm package>] [--expect <X.Y.Z>] [--patch-path <path>]... -- <paths>... | release-push.sh version-paths <tag-prefix> [--first-npm <npm package>] [--expect <X.Y.Z>] [--patch-path <path>]... -- <paths>... | release-push.sh restart <workflow-file> <lost-races> | release-push.sh tag <version> <tag> | release-push.sh tagged <tag-prefix> | release-push.sh pair-version <tag-prefix> [<released version>] | release-push.sh release [--notes <text>] [--upload-to-published] <tag> <title> <asset>... | release-push.sh release-section <tag> <heading> <content-file> | release-push.sh push-tag <tag> | release-push.sh check-built <tar> | release-push.sh extract-built <tar> | release-push.sh handed <tag-prefix> <version> <dir> <file>... | release-push.sh legion-targets | release-push.sh fold-orphans <package-dir>... | release-push.sh fold-notes <version> <notes-file> <package-dir> <tag-prefix> | release-push.sh fold-check <package-dir>... | release-push.sh no-credential}
+command=${1:?usage: release-push.sh version <tag-prefix> [--first-npm <npm package>] [--expect <X.Y.Z>] [--patch-path <path>]... -- <paths>... | release-push.sh version-paths <tag-prefix> [--first-npm <npm package>] [--expect <X.Y.Z>] [--patch-path <path>]... -- <paths>... | release-push.sh restart <workflow-file> <lost-races> | release-push.sh tag <version> <tag> | release-push.sh tagged <tag-prefix> | release-push.sh pair-version <tag-prefix> [<released version>] | release-push.sh release [--notes <text>] [--upload-to-published] <tag> <title> <asset>... | release-push.sh add-asset <tag> <asset> | release-push.sh release-section <tag> <heading> <content-file> | release-push.sh push-tag <tag> | release-push.sh check-built <tar> | release-push.sh extract-built <tar> | release-push.sh handed <tag-prefix> <version> <dir> <file>... | release-push.sh legion-targets | release-push.sh fold-orphans <package-dir>... | release-push.sh fold-notes <version> <notes-file> <package-dir> <tag-prefix> | release-push.sh fold-check <package-dir>... | release-push.sh no-credential}
 
 # is_plain_version <value>: true when <value> is X.Y.Z, each field a number
 # without leading zeros (release-bump.sh does arithmetic on the fields, where a
@@ -598,10 +624,27 @@ pushed_tag() {
   done
 }
 
+# Every role loads its rebuilt generated plugins under legion/roles/<role>/<plugin>:
+# one plugin for each source in the role skill table (packages/pi-shared/src/role-skills.json).
+# No legacy root plugin is generated or packed.
+built_roles=(architect planner implementer tester reviewer merger controller)
+built_plugins='legion|superpowers|compound-engineering'
+# skill_scripts: the scripts of a superpowers skill that a skill runs by their path, by skill; and
+# skill_siblings: the sibling skills whose scripts that skill runs in turn (SKILL_EXECUTABLES in
+# packages/claude-envoy/scripts/build.ts, which keeps their execute bits). They are the only
+# executable files a build holds.
+declare -A skill_scripts=(
+  [executing-plans]='task-done task-start'
+  [subagent-driven-development]='review-package sdd-workspace task-brief'
+)
+declare -A skill_siblings=([executing-plans]='subagent-driven-development')
+
 check_built() {
-  local tar_file=$1 shown_tar names listing i member mode shown need dir found
+  local tar_file=$1 shown_tar names listing i member mode shown need role skill sibling script roles root
   local -a members modes
-  local -A regular=()
+  local -A regular=() executable=() role_agents=()
+  roles=$(IFS='|' && printf '%s' "${built_roles[*]}")
+  root="legion/roles/($roles)"
   shown_tar=$(quote_all "$tar_file")
   # Every member's name from -t, one per line (GNU tar escapes a newline in a
   # name), and its type and mode from the first field of the same line of -tv.
@@ -631,27 +674,61 @@ check_built() {
     if ! [[ $member =~ ^(dist|legion)(/[A-Za-z0-9._-]+)*/?$ ]]; then
       fail_error "$shown is not dist, legion or a path under them in letters, digits, '.', '_' and '-'"
     fi
+    if [[ $member == legion/* ]] && ! {
+      [[ $member =~ ^legion/(roles/(($roles)/)?)?$ ]] ||
+        [[ $member =~ ^$root/($built_plugins)/(\.claude-plugin/(plugin\.json)?|skills/.*)?$ ]] ||
+        [[ $member =~ ^$root/legion/(agents/.*|hooks/(hooks\.json)?)$ ]] ||
+        [[ $member =~ ^$root/(superpowers|compound-engineering)/LICENSE$ ]]
+    }; then
+      fail_error "$shown is no part of a role's generated plugins, legion/roles/<role>/<plugin>: each plugin's .claude-plugin/plugin.json and skills/, legion's agents/ and hooks/hooks.json, and another plugin's LICENSE"
+    fi
     if [[ $mode == -* ]]; then
       if [ "${mode:3:1}${mode:6:1}${mode:9:1}" != --- ]; then
-        fail_error "$shown has the mode $mode, with an execute, setuid, setgid or sticky bit; no file of the plugin is executable"
+        if [ "$mode" != -rwxr-xr-x ] ||
+          ! [[ $member =~ ^$root/superpowers/skills/([a-z-]+)/scripts/([a-z-]+)$ ]] ||
+          [[ " ${skill_scripts[${BASH_REMATCH[2]}]:-} " != *" ${BASH_REMATCH[3]} "* ]]; then
+          fail_error "$shown has the mode $mode, with an execute, setuid, setgid or sticky bit; no file of the plugin is executable but a script a skill runs by its path, which is -rwxr-xr-x"
+        fi
+        executable[$member]=1
       fi
+      [[ $member =~ ^legion/roles/([^/]+)/legion/agents/ ]] && role_agents[${BASH_REMATCH[1]}]=1
       regular[$member]=1
     fi
   done
   for need in dist/envoy-channel.js dist/session-hook.js dist/session-title-hook.js dist/dispatch.js \
-    dist/THIRD_PARTY_NOTICES legion/.claude-plugin/plugin.json; do
+    dist/THIRD_PARTY_NOTICES; do
     if [ -z "${regular[$need]:-}" ]; then
       fail_error "$shown_tar lacks $need, a file every build of the plugin holds"
     fi
   done
-  for dir in legion/skills legion/agents; do
-    found=false
-    for member in "${!regular[@]}"; do
-      if [[ $member == "$dir"/* ]]; then found=true; break; fi
+  # Each row's generated plugins, which a role's launch loads all of, and the agents and hooks of
+  # its Legion plugin: a role whose plugin the build left out could not start.
+  for role in "${built_roles[@]}"; do
+    for need in "legion/roles/$role/"{legion,superpowers,compound-engineering}/.claude-plugin/plugin.json \
+      "legion/roles/$role/"{superpowers,compound-engineering}/LICENSE "legion/roles/$role/legion/hooks/hooks.json"; do
+      if [ -z "${regular[$need]:-}" ]; then
+        fail_error "$shown_tar lacks $need, a file every build of the plugin holds"
+      fi
     done
-    if ! "$found"; then
-      fail_error "$shown_tar holds no file under $dir/, which every build of the plugin fills"
+    if [ -z "${role_agents[$role]:-}" ]; then
+      fail_error "$shown_tar holds no file under legion/roles/$role/legion/agents/, which every build of the plugin fills"
     fi
+    # The scripts a skill of the row runs by their path: executable wherever that skill is, and
+    # beside each sibling skill whose scripts it runs.
+    for skill in "${!skill_scripts[@]}"; do
+      [ -n "${regular[legion/roles/$role/superpowers/skills/$skill/SKILL.md]:-}" ] || continue
+      for sibling in ${skill_siblings[$skill]:-}; do
+        if [ -z "${regular[legion/roles/$role/superpowers/skills/$sibling/SKILL.md]:-}" ]; then
+          fail_error "$shown_tar gives the $role the superpowers skill $skill without $sibling, whose scripts it runs by their path"
+        fi
+      done
+      for script in ${skill_scripts[$skill]}; do
+        need=legion/roles/$role/superpowers/skills/$skill/scripts/$script
+        if [ -z "${executable[$need]:-}" ]; then
+          fail_error "$shown_tar lacks $need as a file every user may execute (-rwxr-xr-x), which the $skill skill of the $role's row runs by its path"
+        fi
+      done
+    done
   done
 }
 
@@ -1301,6 +1378,52 @@ case "$command" in
         exit 1
         ;;
     esac
+    ;;
+  add-asset)
+    usage='usage: release-push.sh add-asset <tag> <asset>'
+    if [ $# -ne 3 ]; then
+      echo "::error::release-push.sh add-asset: a tag and one asset are needed; $usage" >&2
+      exit 2
+    fi
+    tag=$2 asset=$3 name=${3##*/}
+    repo=${GITHUB_REPOSITORY:?GITHUB_REPOSITORY must name the repository as owner/repo}
+    answers=$(mktemp -d)
+    on_exit_remove "$answers"
+    # shellcheck source=.github/scripts/gh-read.sh
+    source "$(dirname -- "${BASH_SOURCE[0]}")/gh-read.sh"
+    # GitHub's REST route for a tag answers a published release alone, and a 404 for a draft or
+    # for no release (docs.github.com, REST API, "Get a release by tag name").
+    draft=$(gh_wait_reset --stderr "$answers/read" gh api "repos/$repo/releases/tags/$tag" --jq .draft) &&
+      looked=0 || looked=$?
+    if [ "$looked" -ne 0 ]; then
+      if grep -qF '(HTTP 404)' "$answers/read"; then
+        fail_error "$tag is no published release, so nothing was put on it"
+      fi
+      cat "$answers/read" >&2
+      fail_error "GitHub's release lookup for $tag failed, as gh says above, so nothing was put on it"
+    fi
+    [ "$draft" = false ] ||
+      fail_error "GitHub's release lookup for $tag answered $(quote_all "$draft") for draft, not false, so nothing was put on it"
+    leak_guard 'the new asset upload to the published release' "$asset" --
+    # No --clobber: an asset of that name the release holds is refused, by gh from its own read of
+    # the release, or by GitHub for one an asset took since (docs.github.com, REST API, "Upload a
+    # release asset": a second asset of one name is refused until the first is deleted), and
+    # never replaced.
+    uploaded=0
+    gh_wait_reset gh release upload "$tag" "$asset" --repo "$repo" || uploaded=$?
+    if [ "$uploaded" -eq 0 ]; then
+      echo "Put $name on the published release $tag"
+      exit 0
+    fi
+    # Which refusal it was is read from what the release holds now, not from gh's words: an asset
+    # of that name there is one this upload did not replace, whatever refused it.
+    names=$(gh_wait_reset gh api "repos/$repo/releases/tags/$tag" --jq '.assets[].name') &&
+      looked=0 || looked=$?
+    if [ "$looked" -eq 0 ] && grep -qxF -- "$name" <<< "$names"; then
+      echo "release-push.sh add-asset: $tag holds an asset named $name already, and it was not replaced; compare it with $(quote_all "$asset")" >&2
+      exit 3
+    fi
+    fail_error "uploading $name to the published release $tag failed, as gh says above"
     ;;
   release-section)
     shift

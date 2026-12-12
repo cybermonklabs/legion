@@ -1,0 +1,32 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "testfifo",
+    srcs = [
+        "testfifo.go",
+        "watch.go",
+        "watch_linux.go",
+        "watch_other.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/testfifo",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/testwait",
+        "@org_golang_x_sys//unix",
+    ],
+)
+
+go_test(
+    name = "testfifo_test",
+    srcs = ["watch_linux_test.go"],
+    embed = [":testfifo"],
+    deps = select({
+        "@rules_go//go/platform:android": [
+            "//packages/daemon/internal/testwait",
+        ],
+        "@rules_go//go/platform:linux": [
+            "//packages/daemon/internal/testwait",
+        ],
+        "//conditions:default": [],
+    }),
+)

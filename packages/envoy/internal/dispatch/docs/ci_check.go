@@ -7,9 +7,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // The four rules a `check` block carrying `ci_check` keeps, in the order CICheckRuleIn reads them.
@@ -69,7 +71,7 @@ func CheckAttributesOf(node *pmdoc.Node) CheckAttributes {
 // `ci_check`, `ci_repo`, run, negative control and marks trimmed, and a blank `when` given the
 // default. It is the one place the rules' reading is made, so they hold for any check block,
 // whoever built it.
-func CheckAttributesOfBlock(check model.CheckBlock) CheckAttributes {
+func CheckAttributesOfBlock(check displaymodel.CheckBlock) CheckAttributes {
 	when := check.When
 	if when == "" {
 		when = CheckWhenBeforeMerge
@@ -141,7 +143,7 @@ func ciRepoRule(check CheckAttributes) string {
 // and the refusal of a result against a check CI proves come here; a document write's refusal
 // makes the three rules apart, before any check that reads the database (refuseCICheckText), and
 // reads the fourth afterwards (refuseCICheckBlocks).
-func CICheckRuleIn(ctx context.Context, q Queryer, artifactID, blockID string, check CheckAttributes) (string, error) {
+func CICheckRuleIn(ctx context.Context, q store.Queryer, artifactID, blockID string, check CheckAttributes) (string, error) {
 	if rule := CICheckRule(check); rule != "" {
 		return rule, nil
 	}
@@ -155,7 +157,7 @@ func CICheckRuleIn(ctx context.Context, q Queryer, artifactID, blockID string, c
 // ciCheckRecorded reports whether a result is recorded against the check block blockID of the
 // document artifactID, read through q: the fourth rule of a check CI proves, the one the database
 // holds.
-func ciCheckRecorded(ctx context.Context, q Queryer, artifactID, blockID string) (bool, error) {
+func ciCheckRecorded(ctx context.Context, q store.Queryer, artifactID, blockID string) (bool, error) {
 	var recorded bool
 	if err := q.QueryRow(ctx, `
 		select exists(select 1 from check_results where check_artifact_id = $1::uuid and check_block_id = $2)
@@ -191,7 +193,7 @@ func checkBlockNodes(tree *pmdoc.Node) []*pmdoc.Node {
 		if node.Type != "check" {
 			return true
 		}
-		id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
+		id := node.ID()
 		if _, repeated := seen[id]; repeated && id != "" {
 			return true
 		}
@@ -210,18 +212,22 @@ func checkBlockNodes(tree *pmdoc.Node) []*pmdoc.Node {
 // rules through CheckAttributesOf, settlement and the results routes, which serve the block, and
 // the carry of an approval, which reads its id and whether it holds a mark (checkBlockMarked). The
 // rules read it through CheckAttributesOfBlock.
-func CheckBlockOf(node *pmdoc.Node) model.CheckBlock {
-	var check model.CheckBlock
-	check.BlockID, _ = node.Attrs[pmdoc.BlockIDAttr].(string)
-	check.CICheck, _ = node.Attrs["ci_check"].(string)
-	check.CIRepo, _ = node.Attrs["ci_repo"].(string)
-	check.Run, _ = node.Attrs["run"].(string)
-	check.When, _ = node.Attrs["when"].(string)
-	check.NegativeControl, _ = node.Attrs["negative_control"].(string)
-	check.Surface, _ = node.Attrs["surface"].(string)
-	check.Serves, _ = node.Attrs["serves"].([]string)
-	check.Subject, _ = node.Attrs["subject"].(string)
-	check.Program, _ = node.Attrs["program"].(string)
+func CheckBlockOf(node *pmdoc.Node) displaymodel.CheckBlock {
+	var check displaymodel.CheckBlock
+	check.BlockID = node.ID()
+	view := pmdoc.CheckOf(node)
+	check.CICheck, _ = view.CICheck()
+	check.CIRepo, _ = view.CIRepo()
+	check.Run, _ = view.Run()
+	when, _ := view.When()
+	check.When = string(when)
+	check.NegativeControl, _ = view.NegativeControl()
+	surface, _ := view.Surface()
+	check.Surface = string(surface)
+	check.Serves, _ = view.Serves()
+	subject, _ := view.Subject()
+	check.Subject = string(subject)
+	check.Program, _ = view.Program()
 	// The results read served a blank `when` as before_merge before ci_check existed, so the
 	// served block keeps that default. It is the served shape, not the rules' reading.
 	if check.When == "" {
@@ -370,7 +376,7 @@ func (r *settlementReconciliation) reconcileCICheckBlocks(
 // changed since is left as it is: the change schedules a settlement of its own, which judges it
 // again.
 func deleteJudgedCICheck(judged CheckAttributes) func(*pmdoc.Node) bool {
-	return deleteJudgedCheckAttributes(judged, "ci_check", "ci_repo")
+	return deleteJudgedCheckAttributes(judged, pmdoc.CheckView.ClearCICheck, pmdoc.CheckView.ClearCIRepo)
 }
 
 // deleteJudgedCIRepo deletes the `ci_repo` alone of a check block that still carries the
@@ -378,19 +384,24 @@ func deleteJudgedCICheck(judged CheckAttributes) func(*pmdoc.Node) bool {
 // `ci_check`, where it carries one, keeps every rule. A block a peer changed since is left as
 // deleteJudgedCICheck leaves it.
 func deleteJudgedCIRepo(judged CheckAttributes) func(*pmdoc.Node) bool {
-	return deleteJudgedCheckAttributes(judged, "ci_repo")
+	return deleteJudgedCheckAttributes(judged, pmdoc.CheckView.ClearCIRepo)
 }
 
-// deleteJudgedCheckAttributes deletes the attributes names of a check block that still carries
-// the attributes judged holds, and reports whether it did; it changes nothing on any other block.
-func deleteJudgedCheckAttributes(judged CheckAttributes, names ...string) func(*pmdoc.Node) bool {
+// deleteJudgedCheckAttributes deletes, through each of clears, the attributes of a check block that
+// still carries the attributes judged holds, and reports whether it deleted any; it changes nothing
+// on any other block.
+func deleteJudgedCheckAttributes(judged CheckAttributes, clears ...func(pmdoc.CheckView) bool) func(*pmdoc.Node) bool {
 	return func(node *pmdoc.Node) bool {
 		if CheckAttributesOf(node) != judged {
 			return false
 		}
-		for _, name := range names {
-			delete(node.Attrs, name)
+		view := pmdoc.CheckOf(node)
+		cleared := false
+		for _, clear := range clears {
+			if clear(view) {
+				cleared = true
+			}
 		}
-		return true
+		return cleared
 	}
 }

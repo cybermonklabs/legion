@@ -25,20 +25,33 @@ import {
   renderTypedBlock,
 } from "./typed-block-drawing";
 
-/** The node view of a host-owned typed block other than `ask`: `renderTypedBlock`'s drawing,
- * under the block's id. It stamps `data-block-id` the way `AskBlockView` does, from the node's
- * attribute. */
+/** Draws a host-owned typed block other than `ask` through `renderTypedBlock`, stamped with the
+ * block's id, the way `AskBlockView` stamps its shell. */
 function typedBlockView(
   node: ProseMirrorNode,
   document: Document,
   type: BlockTypeSchema
-): NodeView {
+): { dom: HTMLElement; contentDOM: HTMLElement | undefined } {
   const { dom, contentDOM } = DOMSerializer.renderSpec(document, renderTypedBlock(node, type));
   const blockId = node.attrs.blockId;
   if (typeof blockId === "string" && blockId !== "") {
     (dom as HTMLElement).dataset.blockId = blockId;
   }
-  return { contentDOM, dom };
+  return { contentDOM, dom: dom as HTMLElement };
+}
+
+/** The typed block's drawing without portal slots, using `SlottedBlockView`'s mutation rule. */
+class TypedBlockView extends SlottedBlockView {
+  readonly dom: HTMLElement;
+  readonly contentDOM: HTMLElement | undefined;
+  protected readonly slots: readonly HTMLElement[] = [];
+
+  constructor(node: ProseMirrorNode, document: Document, type: BlockTypeSchema) {
+    super(node);
+    const drawn = typedBlockView(node, document, type);
+    this.dom = drawn.dom;
+    this.contentDOM = drawn.contentDOM;
+  }
 }
 
 /** The next key a mounted node view's host is published under, for React keys. */
@@ -90,8 +103,8 @@ class RequirementBlockView extends SlottedBlockView {
   ) {
     super(node);
     const drawn = typedBlockView(node, document, type);
-    this.dom = drawn.dom as HTMLElement;
-    this.contentDOM = drawn.contentDOM ?? undefined;
+    this.dom = drawn.dom;
+    this.contentDOM = drawn.contentDOM;
     const marks = portalSlot(document, "requirementSlot", "marks");
     const references = portalSlot(document, "requirementSlot", "references");
     this.slots = [marks, references];
@@ -231,7 +244,7 @@ export function installTypedBlocks(
         .filter((type) => type.name !== "ask")
         .map((type) => [
           type.name,
-          (node: ProseMirrorNode) => typedBlockView(node, view.dom.ownerDocument, type),
+          (node: ProseMirrorNode) => new TypedBlockView(node, view.dom.ownerDocument, type),
         ])
     ),
     ask: (node: ProseMirrorNode) =>

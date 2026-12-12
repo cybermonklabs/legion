@@ -8,6 +8,10 @@
 -- and payload->>'op' and a reader must be able to say which act it is reading: a close stops an
 -- issue that has left the workflow, a release stops the pod of an issue that is still in it. The
 -- constraint is rewritten whole, naming every kind, as 0049 and 0066 did.
+--
+-- It carries no way back: the idle release it came with changes no table the earlier release
+-- reads, beyond the check 20261101201850_claim_suspended_by_released widens, so the database needs
+-- no restore to roll that release back.
 alter table outbox drop constraint outbox_kind_check;
 alter table outbox add constraint outbox_kind_check check (kind in (
   'dispatch_status', 'dispatch_message', 'notice', 'controller_notice', 'supervise', 'gate_seed',

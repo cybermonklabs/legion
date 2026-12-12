@@ -1,0 +1,36 @@
+{
+  "properties": {
+    "deleted_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "deleted_by": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Actor"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "entries": {
+      "items": {
+        "$ref": "#/components/schemas/PostHistoryEntry"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "deleted_at",
+    "deleted_by",
+    "entries"
+  ],
+  "type": "object"
+}

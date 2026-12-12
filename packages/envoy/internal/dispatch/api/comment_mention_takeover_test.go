@@ -17,6 +17,7 @@ import (
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -67,7 +68,7 @@ func takeOverServer(t *testing.T) (*takeOverListener, *takeOverTries, http.Handl
 		}
 		listener.serve(w, r)
 	}))
-	t.Cleanup(front.Close)
+	testcleanup.Add(t, front.Close)
 	handler, database, _ := newTestServer(t, testServerOptions{
 		envoyURL: front.URL, clock: clock, takeoverWindow: listenerTakeoverWindow,
 	})
@@ -285,7 +286,7 @@ func TestACommentMentioningSeveralEndedSessionsAnswersWithinOneTakeOverWindow(t 
 		t.Fatalf("settled deliveries = %#v, want one per mention", settled)
 	}
 	for index, attempt := range settled {
-		want := "no live session " + ended[index]
+		want := contracts.NoLiveSession + " " + ended[index]
 		if attempt.State != "failed" || attempt.Error == nil || *attempt.Error != want {
 			t.Fatalf("delivery = %#v, want failed with %q: the mentioned session is ended", attempt, want)
 		}
@@ -689,7 +690,7 @@ func TestAMentionWhoseSendsTheListenerRefusesSettlesFailedAfterTheTakeOverWindow
 	// The sender arms nothing once it settles, so the clock has stayed at its last try since.
 	settledAfter := clock.Now().Sub(started)
 	if len(settled) != 1 || settled[0].State != "failed" ||
-		settled[0].Error == nil || *settled[0].Error != "no live session s1" {
+		settled[0].Error == nil || *settled[0].Error != contracts.NoLiveSession+" s1" {
 		t.Fatalf("the refused mention settled %#v, want attempt 1 failed with the listener's own answer", settled)
 	}
 

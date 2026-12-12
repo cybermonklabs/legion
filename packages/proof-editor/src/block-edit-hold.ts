@@ -45,11 +45,13 @@ import { BLOCK_ID_ATTR } from "./editor/schema/block-ids";
  * marks its transaction as y-prosemirror marks its own), which carries the marks' records and
  * takes the spans of the suggestions the room has accepted or rejected out of the text. The
  * block's place is mapped through each transaction, and found again by its id where one moved it
- * elsewhere. Mod-z is answered first by Milkdown's own history, as a local transaction this
- * filter checks like any other: two rows of one document share one editor, so an undo that would
- * take back an earlier row's edit, outside this row's block, is refused. A transaction that
- * changes neither the document nor the selection - a decoration drawn, a mark stored for the next
- * letter - leaves the document as it was, and applies.
+ * elsewhere. Dispatch's outline makes the row's editor with its own history
+ * (`features/issue-page/StagedDocument.tsx`'s `ROW_EDITOR_UNDO`), so Mod-z is answered first by
+ * Milkdown's own history, as a local transaction this filter checks like any other: two rows of
+ * one document share one editor, so an undo that would take back an earlier row's edit, outside
+ * this row's block, is refused. A transaction that changes neither the document nor the
+ * selection - a decoration drawn, a mark stored for the next letter - leaves the document as it
+ * was, and applies.
  *
  * The plugin goes on at once. A change of the editor's plugins makes ProseMirror make each
  * plugin's view again (Dispatch's `features/issue-page/useNodeEditing.ts`). The collaborators'

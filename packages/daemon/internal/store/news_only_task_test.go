@@ -43,7 +43,7 @@ func TestATaskOfNewsAloneIsReadBackMarkedSoByBothReadersOfAClaimsTask(t *testing
 				t.Fatalf("queue the task: %v", err)
 			}
 
-			claims, err := r.store.Claims(r.ctx)
+			claims, err := everyStoredClaim(r.ctx, r.store)
 			if err != nil {
 				t.Fatalf("read the claims back: %v", err)
 			}

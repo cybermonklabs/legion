@@ -8,7 +8,7 @@ import (
 	pgparser "github.com/wasilibs/go-pgquery/parser"
 )
 
-// TestMain parses one statement with the census's parser before any test runs. That parser is
+// TestMain parses one statement with the runner's parser before any test runs. That parser is
 // libpg_query run as WebAssembly (github.com/wasilibs/go-pgquery/parser), which compiles its
 // module on the process's first parse (wasmInitOnce.Do(initWASM) in getABI), about 1.7 s of CPU
 // (set.go, the doc of LoadBuilt). The compile is setup that every test that parses shares: without

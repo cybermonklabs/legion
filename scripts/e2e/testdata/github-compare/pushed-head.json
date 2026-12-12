@@ -1,0 +1,262 @@
+{
+  "url": "https://api.github.com/repos/cybermonklabs/legion/compare/main...7036b1cf0892c61f6e93dfdfac343c0361b3d4b7",
+  "html_url": "https://github.com/cybermonklabs/legion/compare/main...7036b1cf0892c61f6e93dfdfac343c0361b3d4b7",
+  "permalink_url": "https://github.com/cybermonklabs/legion/compare/cybermonklabs:6fe28d8...cybermonklabs:7036b1c",
+  "diff_url": "https://github.com/cybermonklabs/legion/compare/main...7036b1cf0892c61f6e93dfdfac343c0361b3d4b7.diff",
+  "patch_url": "https://github.com/cybermonklabs/legion/compare/main...7036b1cf0892c61f6e93dfdfac343c0361b3d4b7.patch",
+  "base_commit": {
+    "sha": "6fe28d84be4f4a4ccd6f4fb80383bc728cd6e6c1",
+    "node_id": "C_kwDORFy7dtoAKDZmZTI4ZDg0YmU0ZjRhNGNjZDZmNGZiODAzODNiYzcyOGNkNmU2YzE",
+    "commit": {
+      "author": {
+        "name": "legion-implementer[bot]",
+        "email": "343353655+legion-implementer[bot]@users.noreply.github.com",
+        "date": "2026-12-03T12:09:18Z"
+      },
+      "committer": {
+        "name": "GitHub",
+        "email": "noreply@github.com",
+        "date": "2026-12-03T12:09:18Z"
+      },
+      "message": "test(dispatch): envoy-go leg 3's slow tests outside legion and cmd/dispatch are fast at their cause (#5987)\n\nCo-authored-by: legion-implementer[bot] <343353655+legion-implementer[bot]@users.noreply.github.com>",
+      "tree": {
+        "sha": "b3f75d60ec326cc3a4bf0d20101bdd2e85826680",
+        "url": "https://api.github.com/repos/cybermonklabs/legion/git/trees/b3f75d60ec326cc3a4bf0d20101bdd2e85826680"
+      },
+      "url": "https://api.github.com/repos/cybermonklabs/legion/git/commits/6fe28d84be4f4a4ccd6f4fb80383bc728cd6e6c1",
+      "comment_count": 0,
+      "verification": {
+        "verified": true,
+        "reason": "valid",
+        "signature": "-----BEGIN PGP SIGNATURE-----\n\nwsFcBAABCAAQBQJrEgwjCRC1aQ7uu5UhlAAAaAEQAHcMgmrQQT5LYqi065R11wKi\nVMZsanf/v79rEaqMt6cLcTbaiA/UUeCTIaGfzHX3QJkHx6pcJQAuMuEeXgS5C1Dl\nVQMGjvvVTFODjG+skuCLrOiZ0yZAzYzfbc+BH4TjKNeFj3vrKjg+t1Vh9JlQwiIe\nBXJXCvhBQ1u9CwBqbWxlue27gC3/nb32P9sAWPjTdFfAjVXD65iDm5gK/6LhxZv3\nlhpBp2qKUrcSZnYSBmto1lv34as1hq8E8vejhdi01iD9Vh+q5j024qy+290RNmuW\nJkihrcxgoj2UQeEZGWb/Mfloe3Cd0qUoFhcSRipOnYe7GdIVzK5tKV3bcn1kmyPO\nwMTuPY4oV8XLPAyvAXaGP5mPEhmS2ToYXD6LmqGe2hpaN4mStRQgVy9LMrZ9kDva\nhuOg+zcxX+dp3fn/UB3UdrHOQq2EcKwynwKSit8d7MJugRaLX5VsTxAv/4mG6QUy\n5jZFnbLc3dMiKUcnG2RKb3ljsBfQCwVSWsVObkeFQk64o+wYLS82KlUuuWpDJdHY\nhHvMM3pK57yKslSAe3+gjl+vMocFUHexvDtgw131Eu84CYMGe7U2/COeeHveVSDx\nijqeMqNCtCsnZtDLUDYbfFGasiVkLXBsGWPsXWbZXUc8ZyXiKdQZKvoW3X9HRG8q\nI5Zmv+o0H8/HA6+FKWNb\n=69sb\n-----END PGP SIGNATURE-----\n",
+        "payload": "tree b3f75d60ec326cc3a4bf0d20101bdd2e85826680\nparent 3dbd603c6b6893298db051d418ded75b809988be\nauthor legion-implementer[bot] <343353655+legion-implementer[bot]@users.noreply.github.com> 1796299758 +0000\ncommitter GitHub <noreply@github.com> 1796299758 +0000\n\ntest(dispatch): envoy-go leg 3's slow tests outside legion and cmd/dispatch are fast at their cause (#5987)\n\nCo-authored-by: legion-implementer[bot] <343353655+legion-implementer[bot]@users.noreply.github.com>",
+        "verified_at": "2026-12-04T00:41:07Z"
+      }
+    },
+    "url": "https://api.github.com/repos/cybermonklabs/legion/commits/6fe28d84be4f4a4ccd6f4fb80383bc728cd6e6c1",
+    "html_url": "https://github.com/cybermonklabs/legion/commit/6fe28d84be4f4a4ccd6f4fb80383bc728cd6e6c1",
+    "comments_url": "https://api.github.com/repos/cybermonklabs/legion/commits/6fe28d84be4f4a4ccd6f4fb80383bc728cd6e6c1/comments",
+    "author": {
+      "login": "legion-implementer[bot]",
+      "id": 343353655,
+      "node_id": "BOT_kgDOFHcpNw",
+      "avatar_url": "https://avatars.githubusercontent.com/u/5074378?v=4",
+      "gravatar_id": "",
+      "url": "https://api.github.com/users/legion-implementer%5Bbot%5D",
+      "html_url": "https://github.com/apps/legion-implementer",
+      "followers_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/followers",
+      "following_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/following{/other_user}",
+      "gists_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/gists{/gist_id}",
+      "starred_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/starred{/owner}{/repo}",
+      "subscriptions_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/subscriptions",
+      "organizations_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/orgs",
+      "repos_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/repos",
+      "events_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/events{/privacy}",
+      "received_events_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/received_events",
+      "type": "Bot",
+      "user_view_type": "public",
+      "site_admin": false
+    },
+    "committer": {
+      "login": "web-flow",
+      "id": 19864447,
+      "node_id": "MDQ6VXNlcjE5ODY0NDQ3",
+      "avatar_url": "https://avatars.githubusercontent.com/u/19864447?v=4",
+      "gravatar_id": "",
+      "url": "https://api.github.com/users/web-flow",
+      "html_url": "https://github.com/web-flow",
+      "followers_url": "https://api.github.com/users/web-flow/followers",
+      "following_url": "https://api.github.com/users/web-flow/following{/other_user}",
+      "gists_url": "https://api.github.com/users/web-flow/gists{/gist_id}",
+      "starred_url": "https://api.github.com/users/web-flow/starred{/owner}{/repo}",
+      "subscriptions_url": "https://api.github.com/users/web-flow/subscriptions",
+      "organizations_url": "https://api.github.com/users/web-flow/orgs",
+      "repos_url": "https://api.github.com/users/web-flow/repos",
+      "events_url": "https://api.github.com/users/web-flow/events{/privacy}",
+      "received_events_url": "https://api.github.com/users/web-flow/received_events",
+      "type": "User",
+      "user_view_type": "public",
+      "site_admin": false
+    },
+    "parents": [
+      {
+        "sha": "3dbd603c6b6893298db051d418ded75b809988be",
+        "url": "https://api.github.com/repos/cybermonklabs/legion/commits/3dbd603c6b6893298db051d418ded75b809988be",
+        "html_url": "https://github.com/cybermonklabs/legion/commit/3dbd603c6b6893298db051d418ded75b809988be"
+      }
+    ]
+  },
+  "merge_base_commit": {
+    "sha": "9c715778818bddbafebc9b15e6ab5b11b8e246d4",
+    "node_id": "C_kwDORFy7dtoAKDljNzE1Nzc4ODE4YmRkYmFmZWJjOWIxNWU2YWI1YjExYjhlMjQ2ZDQ",
+    "commit": {
+      "author": {
+        "name": "sjawhar-agent[bot]",
+        "email": "329211056+sjawhar-agent[bot]@users.noreply.github.com",
+        "date": "2026-11-30T17:24:51Z"
+      },
+      "committer": {
+        "name": "GitHub",
+        "email": "noreply@github.com",
+        "date": "2026-11-30T17:24:51Z"
+      },
+      "message": "fix(e2e): merge_when_clean and await_merger_merge read the pull request before they check the bound (#6524)\n\nCo-authored-by: Sami Jawhar <sami@thecybermonk.com>",
+      "tree": {
+        "sha": "3a21996616457233f1623b912fb7d970bf636f4d",
+        "url": "https://api.github.com/repos/cybermonklabs/legion/git/trees/3a21996616457233f1623b912fb7d970bf636f4d"
+      },
+      "url": "https://api.github.com/repos/cybermonklabs/legion/git/commits/9c715778818bddbafebc9b15e6ab5b11b8e246d4",
+      "comment_count": 0,
+      "verification": {
+        "verified": true,
+        "reason": "valid",
+        "signature": "-----BEGIN PGP SIGNATURE-----\n\nwsFcBAABCAAQBQJrDjiaCRC1aQ7uu5UhlAAA6gQQAKkvaXpS31JsmzaaPIopkQSH\n+m8MKx9XvdAJzc2AEt+f0FqmM3pJtOx8HAYtpRImfI6TrrVzKnT8yFgfHWOPuWga\nvSqjC7SWyM5/VChhvGWgFsbPeVPv+qwcFlTJSsEvJD69uLcKwDcn7eAnUhYFa5rJ\ncuclEFufNloT06burP+a1KthZVlPhXIb5rq6CXmVS1SL9JkxX8jZQA2Q19AKrZSv\nNKybX9J4bWLMoabm2ikFLVflpuHD2nsQpeZ/85jjFMLTuAoiWJ4HkYf1zSL6Bwy5\nia2ACfiXANvEpwsDCMigRhX+fpXHblDqvXNA4yJhqTO0X6Rm70+473GIu+acau3+\nQEPYGusW8YmxvvaatY3fe2HRpcQplh5F949VKmfZVEawDQ1Z37qC/pesh1bhi0Ol\nIhknLn7H4Akt0dxSfajGxp3mB36oBt6Ws+wDDRzeTR7hcPNRfvtD2bySuh5iw+fF\nHbLTzWA1VIX2z9/KBC/OCzd4s2FX2NuLWpIWstKEtjk6DPe8LokBqGhhRhW6guyf\nRUuO2RL73Acgq8v5u9e07MsOf+xkbmHGxXSTOI+RE31AhDlFhkXhh3eSvPEpqF+F\nGui5LWzd4IQw7Ijt8/8YAdM/pxlmMbsUQW3oAnTF6dUgQ1OGpKbTvsc9hW1+XsG8\nxeScsdjGgpBemMFuXNvT\n=BMSA\n-----END PGP SIGNATURE-----\n",
+        "payload": "tree 3a21996616457233f1623b912fb7d970bf636f4d\nparent 2f2374f696794acb97bfd124f6433a50e69c0db0\nauthor sjawhar-agent[bot] <329211056+sjawhar-agent[bot]@users.noreply.github.com> 1796059491 +0000\ncommitter GitHub <noreply@github.com> 1796059491 +0000\n\nfix(e2e): merge_when_clean and await_merger_merge read the pull request before they check the bound (#6524)\n\nCo-authored-by: Sami Jawhar <sami@thecybermonk.com>",
+        "verified_at": "2026-12-01T03:01:46Z"
+      }
+    },
+    "url": "https://api.github.com/repos/cybermonklabs/legion/commits/9c715778818bddbafebc9b15e6ab5b11b8e246d4",
+    "html_url": "https://github.com/cybermonklabs/legion/commit/9c715778818bddbafebc9b15e6ab5b11b8e246d4",
+    "comments_url": "https://api.github.com/repos/cybermonklabs/legion/commits/9c715778818bddbafebc9b15e6ab5b11b8e246d4/comments",
+    "author": {
+      "login": "sjawhar-agent[bot]",
+      "id": 329211056,
+      "node_id": "BOT_kgDOE59csA",
+      "avatar_url": "https://avatars.githubusercontent.com/u/5074378?v=4",
+      "gravatar_id": "",
+      "url": "https://api.github.com/users/sjawhar-agent%5Bbot%5D",
+      "html_url": "https://github.com/apps/sjawhar-agent",
+      "followers_url": "https://api.github.com/users/sjawhar-agent%5Bbot%5D/followers",
+      "following_url": "https://api.github.com/users/sjawhar-agent%5Bbot%5D/following{/other_user}",
+      "gists_url": "https://api.github.com/users/sjawhar-agent%5Bbot%5D/gists{/gist_id}",
+      "starred_url": "https://api.github.com/users/sjawhar-agent%5Bbot%5D/starred{/owner}{/repo}",
+      "subscriptions_url": "https://api.github.com/users/sjawhar-agent%5Bbot%5D/subscriptions",
+      "organizations_url": "https://api.github.com/users/sjawhar-agent%5Bbot%5D/orgs",
+      "repos_url": "https://api.github.com/users/sjawhar-agent%5Bbot%5D/repos",
+      "events_url": "https://api.github.com/users/sjawhar-agent%5Bbot%5D/events{/privacy}",
+      "received_events_url": "https://api.github.com/users/sjawhar-agent%5Bbot%5D/received_events",
+      "type": "Bot",
+      "user_view_type": "public",
+      "site_admin": false
+    },
+    "committer": {
+      "login": "web-flow",
+      "id": 19864447,
+      "node_id": "MDQ6VXNlcjE5ODY0NDQ3",
+      "avatar_url": "https://avatars.githubusercontent.com/u/19864447?v=4",
+      "gravatar_id": "",
+      "url": "https://api.github.com/users/web-flow",
+      "html_url": "https://github.com/web-flow",
+      "followers_url": "https://api.github.com/users/web-flow/followers",
+      "following_url": "https://api.github.com/users/web-flow/following{/other_user}",
+      "gists_url": "https://api.github.com/users/web-flow/gists{/gist_id}",
+      "starred_url": "https://api.github.com/users/web-flow/starred{/owner}{/repo}",
+      "subscriptions_url": "https://api.github.com/users/web-flow/subscriptions",
+      "organizations_url": "https://api.github.com/users/web-flow/orgs",
+      "repos_url": "https://api.github.com/users/web-flow/repos",
+      "events_url": "https://api.github.com/users/web-flow/events{/privacy}",
+      "received_events_url": "https://api.github.com/users/web-flow/received_events",
+      "type": "User",
+      "user_view_type": "public",
+      "site_admin": false
+    },
+    "parents": [
+      {
+        "sha": "2f2374f696794acb97bfd124f6433a50e69c0db0",
+        "url": "https://api.github.com/repos/cybermonklabs/legion/commits/2f2374f696794acb97bfd124f6433a50e69c0db0",
+        "html_url": "https://github.com/cybermonklabs/legion/commit/2f2374f696794acb97bfd124f6433a50e69c0db0"
+      }
+    ]
+  },
+  "status": "diverged",
+  "ahead_by": 1,
+  "behind_by": 279,
+  "total_commits": 1,
+  "commits": [
+    {
+      "sha": "7036b1cf0892c61f6e93dfdfac343c0361b3d4b7",
+      "node_id": "C_kwDORFy7dtoAKDcwMzZiMWNmMDg5MmM2MWY2ZTkzZGZkZmFjMzQzYzAzNjFiM2Q0Yjc",
+      "commit": {
+        "author": {
+          "name": "legion-implementer[bot]",
+          "email": "343353655+legion-implementer[bot]@users.noreply.github.com",
+          "date": "2026-12-04T01:11:46Z"
+        },
+        "committer": {
+          "name": "legion-implementer[bot]",
+          "email": "343353655+legion-implementer[bot]@users.noreply.github.com",
+          "date": "2026-12-04T01:11:46Z"
+        },
+        "message": "INFRA-6627: the ablation plan and its measurements are documents on the Dispatch issue; no code\n\nOmp-Session: 01a23e8f-b0af-7616-b273-3bdaf9009374\nLegion-Role: implementer",
+        "tree": {
+          "sha": "3a21996616457233f1623b912fb7d970bf636f4d",
+          "url": "https://api.github.com/repos/cybermonklabs/legion/git/trees/3a21996616457233f1623b912fb7d970bf636f4d"
+        },
+        "url": "https://api.github.com/repos/cybermonklabs/legion/git/commits/7036b1cf0892c61f6e93dfdfac343c0361b3d4b7",
+        "comment_count": 0,
+        "verification": {
+          "verified": false,
+          "reason": "unsigned",
+          "signature": null,
+          "payload": null,
+          "verified_at": null
+        }
+      },
+      "url": "https://api.github.com/repos/cybermonklabs/legion/commits/7036b1cf0892c61f6e93dfdfac343c0361b3d4b7",
+      "html_url": "https://github.com/cybermonklabs/legion/commit/7036b1cf0892c61f6e93dfdfac343c0361b3d4b7",
+      "comments_url": "https://api.github.com/repos/cybermonklabs/legion/commits/7036b1cf0892c61f6e93dfdfac343c0361b3d4b7/comments",
+      "author": {
+        "login": "legion-implementer[bot]",
+        "id": 343353655,
+        "node_id": "BOT_kgDOFHcpNw",
+        "avatar_url": "https://avatars.githubusercontent.com/u/5074378?v=4",
+        "gravatar_id": "",
+        "url": "https://api.github.com/users/legion-implementer%5Bbot%5D",
+        "html_url": "https://github.com/apps/legion-implementer",
+        "followers_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/followers",
+        "following_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/following{/other_user}",
+        "gists_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/gists{/gist_id}",
+        "starred_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/starred{/owner}{/repo}",
+        "subscriptions_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/subscriptions",
+        "organizations_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/orgs",
+        "repos_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/repos",
+        "events_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/events{/privacy}",
+        "received_events_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/received_events",
+        "type": "Bot",
+        "user_view_type": "public",
+        "site_admin": false
+      },
+      "committer": {
+        "login": "legion-implementer[bot]",
+        "id": 343353655,
+        "node_id": "BOT_kgDOFHcpNw",
+        "avatar_url": "https://avatars.githubusercontent.com/u/5074378?v=4",
+        "gravatar_id": "",
+        "url": "https://api.github.com/users/legion-implementer%5Bbot%5D",
+        "html_url": "https://github.com/apps/legion-implementer",
+        "followers_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/followers",
+        "following_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/following{/other_user}",
+        "gists_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/gists{/gist_id}",
+        "starred_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/starred{/owner}{/repo}",
+        "subscriptions_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/subscriptions",
+        "organizations_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/orgs",
+        "repos_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/repos",
+        "events_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/events{/privacy}",
+        "received_events_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/received_events",
+        "type": "Bot",
+        "user_view_type": "public",
+        "site_admin": false
+      },
+      "parents": [
+        {
+          "sha": "9c715778818bddbafebc9b15e6ab5b11b8e246d4",
+          "url": "https://api.github.com/repos/cybermonklabs/legion/commits/9c715778818bddbafebc9b15e6ab5b11b8e246d4",
+          "html_url": "https://github.com/cybermonklabs/legion/commit/9c715778818bddbafebc9b15e6ab5b11b8e246d4"
+        }
+      ]
+    }
+  ],
+  "files": [
+
+  ]
+}

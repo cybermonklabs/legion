@@ -7,8 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"strconv"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -24,7 +22,7 @@ import (
 
 // A person's answer is held once, on the ask's node, and the text a person approves is the
 // document's words and blocks. What changes the bytes beside them is the answer's old second copy:
-// the server-owned attributes of every ask block (askServerAttributeNames), which the release
+// the server-owned attributes of every ask block, which the release
 // before wrote into every version. While two builds serve, the roll window keeps all of them in
 // step with each ask (rollWindowAskAttributes); once the whole fleet runs this build, every write
 // takes the answer's words and selection off, and an open ask's state, and keeps the state of an
@@ -104,46 +102,23 @@ import (
 // alone.
 
 // CarriedReviewReasonPrefix opens the reason of every review Dispatch carries forward to a later
-// version, and is what tells such a review from one a person wrote on the version it names: the
-// number that follows it is the version the person approved. The Legion daemon reads the same
-// words from its own module (intake.CarriedApprovalReasonPrefix), which no import can share.
+// version: the number that follows it is the version the person approved. The reason is for a
+// reader, and no code of Dispatch tells a carry by it: a person's own reason can hold the same
+// words, so the carry is recorded on the review itself (carries_version, writeCarriedReview). The
+// rule of migration 20261130181700 spells the sentences the releases before carries_version wrote,
+// for the rows only those releases write, so a change of their words here changes no row.
 const CarriedReviewReasonPrefix = "Carried forward from the approval of version "
 
 // restoreReason is the reason a review carried to a version restoring the approved text records,
 // naming the version of the approval it stands for (approvalOrigin), where that version's text is
 // the text restored. Like every carried reason, it is written from CarriedReviewReasonPrefix
-// rather than spelling that opening itself, so the sentence and its reader (CarriedFromVersion)
-// cannot drift apart.
+// rather than spelling that opening itself.
 const restoreReason = CarriedReviewReasonPrefix + "%d: this version's text is that version's, unchanged."
 
 // restoreCarriedReason is restoreReason where the approval restored is itself a carry: it names the
 // version the person approved (approvalOrigin), then the version whose text is restored, the one
 // that approval was carried to (restoredReason).
 const restoreCarriedReason = CarriedReviewReasonPrefix + "%d: this version's text is version %d's, unchanged, which that approval was carried to."
-
-// CarriedFromVersion reads the version a carried review's reason names, out of the sentence every
-// carry writes (carriedReasonPrefix, restoreReason, restoreCarriedReason), and reports false for
-// every reason a person wrote. It stands beside those sentences because a reader that took a
-// carried review for a person's own would quote Dispatch's own words back as the reviewer's, and
-// nothing would report it: the writer and its reader are changed together here. A reason that
-// opens with the prefix but names no number there is read as a person's, since the number is all
-// such a line would say. The Legion daemon reads the same sentence in its own module, which no
-// import can share.
-func CarriedFromVersion(reason string) (int, bool) {
-	rest, found := strings.CutPrefix(reason, CarriedReviewReasonPrefix)
-	if !found {
-		return 0, false
-	}
-	digits, _, found := strings.Cut(rest, ":")
-	if !found {
-		return 0, false
-	}
-	version, err := strconv.Atoi(digits)
-	if err != nil || version < 1 {
-		return 0, false
-	}
-	return version, true
-}
 
 // carriedReasonPrefix opens the reason of every review a carry case records, naming the version
 // of the approval it stands for (approvalOrigin): CarriedReviewReasonPrefix and the version. The
@@ -193,9 +168,9 @@ func (s *Service) gate() FormGate {
 // errApprovalCarriedTwice is the refusal a carry returns when the transaction it runs in has
 // carried an approval for the same document already (refuseSecondCarry). One carry for one
 // document in one transaction is what the carry's stored reads are right on: it reads the
-// document's newest review (NewestReview), the approved version's text and tree
-// (restoresApprovedText, approvedVersion) and the approval a carried review names
-// (approvalOrigin) from the tables, and a carry earlier in the same transaction has queued a newer
+// document's newest review (NewestReview), whose stored carry gives the approval a carried review
+// names (approvalOrigin), and the approved version's text and tree (restoresApprovedText,
+// approvedVersion) from the tables, and a carry earlier in the same transaction has queued a newer
 // review of that document and a newer version of it than any of those reads can see, so a second
 // carry would decide on a review this transaction has already moved past and record an approval
 // in a person's name from it, with nothing to show for the mistake. The ledger is built to take
@@ -233,10 +208,10 @@ func refuseSecondCarry(ctx context.Context, tx pgx.Tx, artifactID string) error 
 // write alone weigh only for those phases (decisionStepCases).
 //
 // Every read and every rule run where it is called, the transaction's read phase: the newest
-// review, the ask rows and the copies' sources the version's blocks are held to
-// (asksAgreeWithTheirNodes), the approved version's text and tree, the approval a carried review
-// names, and the request and the reviews of the other documents it names (writeCarriedReview).
-// The newest review, the approved version and the approval a carry names are stored reads, which
+// review, whose stored carry gives the approval a carried review names (approvalOrigin), the ask
+// rows and the copies' sources the version's blocks are held to (asksAgreeWithTheirNodes), the
+// approved version's text and tree, and the request and the reviews of the other documents it
+// names (writeCarriedReview). The newest review and the approved version are stored reads, which
 // are right only under the rule refuseSecondCarry holds, that one transaction carries one
 // document's approval at most once; the ask rows and the request are read as this transaction's
 // own queued writes leave them (loadAskBlocks, openApprovalAsk). The answer and the review are
@@ -309,9 +284,9 @@ func CarryUploadedApproval(ctx context.Context, tx pgx.Tx, broker *events.Broker
 // The carried reason names the version the person approved (approvalOrigin), and, where newest is
 // itself a carry to A of an earlier version's approval, A, the version the cases compared with
 // (carryInput.carriedTo, carriedChainReasonEnd), as restoredReason does for a restore. So
-// approvalOrigin is read before the verdict, which closes the reason; it reads the reviews only
-// where newest's reason is a carried one. gate is the form gate every carry asks
-// (writeCarriedReview), and logger the carrying service's, which its lines go to (logTo).
+// approvalOrigin, which reads newest's stored carry alone, is read before the verdict, which closes
+// the reason. gate is the form gate every carry asks (writeCarriedReview), and logger the carrying
+// service's, which its lines go to (logTo).
 func carryNewestApproval(ctx context.Context, logger *slog.Logger, tx pgx.Tx, broker *events.Broker, gate FormGate, artifactID string, number int, markdown string, tree *pmdoc.Node, newest model.ArtifactReview, origins text.Origins, steps decisionStepCases, sink func(model.Event)) error {
 	shown, agrees, err := asksAgreeWithTheirNodes(ctx, tx, artifactID, tree)
 	if err != nil || !agrees {
@@ -322,11 +297,8 @@ func carryNewestApproval(ctx context.Context, logger *slog.Logger, tx pgx.Tx, br
 		return err
 	}
 	if restored {
-		reason, err := restoredReason(ctx, tx, artifactID, newest)
-		if err != nil {
-			return err
-		}
-		return writeCarriedReview(ctx, logger, tx, broker, gate, artifactID, number, newest, reason, origins, sink)
+		reason, origin := restoredReason(newest)
+		return writeCarriedReview(ctx, logger, tx, broker, gate, artifactID, number, newest, reason, origin, origins, sink)
 	}
 	if len(shown.nodes) == 0 && !holdsDecision(tree) && !holdsCheckMark(tree) {
 		return nil
@@ -349,10 +321,7 @@ func carryNewestApproval(ctx context.Context, logger *slog.Logger, tx pgx.Tx, br
 	if steps.restore {
 		input.restored = restoredAskBlocks(approved, tree, steps.restored, steps.restoredShaped)
 	}
-	origin, err := approvalOrigin(ctx, tx, artifactID, newest)
-	if err != nil {
-		return err
-	}
+	origin := approvalOrigin(newest)
 	if origin != newest.Version {
 		input.carriedTo = newest.Version
 	}
@@ -363,57 +332,39 @@ func carryNewestApproval(ctx context.Context, logger *slog.Logger, tx pgx.Tx, br
 	if !carried {
 		return nil
 	}
-	return writeCarriedReview(ctx, logger, tx, broker, gate, artifactID, number, newest, fmt.Sprintf(carriedReasonPrefix, origin)+change, origins, sink)
+	return writeCarriedReview(ctx, logger, tx, broker, gate, artifactID, number, newest, fmt.Sprintf(carriedReasonPrefix, origin)+change, origin, origins, sink)
 }
 
 // restoredReason is the reason of the carry of newest, the approval of version A, to a version
-// whose text is A's stored text byte for byte: restoreReason where newest is the person's own
-// approval of A, and restoreCarriedReason where newest is a carry to A of the approval of an
-// earlier version (approvalOrigin), whose text the restored version need not hold.
-func restoredReason(ctx context.Context, tx pgx.Tx, artifactID string, newest model.ArtifactReview) (string, error) {
-	origin, err := approvalOrigin(ctx, tx, artifactID, newest)
-	if err != nil || origin == newest.Version {
-		return fmt.Sprintf(restoreReason, newest.Version), err
+// whose text is A's stored text byte for byte (restoresApprovedText), and the version that reason
+// names, the version of the approval newest stands for (approvalOrigin), which the carried review
+// records: restoreReason where newest is the person's own approval of A, and restoreCarriedReason
+// where newest is a carry to A of the approval of an earlier version, whose text the restored
+// version need not hold.
+func restoredReason(newest model.ArtifactReview) (string, int) {
+	origin := approvalOrigin(newest)
+	if origin == newest.Version {
+		return fmt.Sprintf(restoreReason, newest.Version), origin
 	}
-	return fmt.Sprintf(restoreCarriedReason, origin, newest.Version), nil
+	return fmt.Sprintf(restoreCarriedReason, origin, newest.Version), origin
 }
 
 // approvalOrigin is the version of the approval newest, an approval the document carries to a
-// later version, stands for, which the carried reason names: newest's own version where a person,
-// or a plan review, gave it; and where newest is itself a carry, the version its reason names. So
-// a carry of a carried approval names the version the person approved however many carries stand
-// between, as c-attribute-removal reads it ("The carried review records the version the person
-// approved"). A carry is told by the shape Dispatch writes it in (writeCarriedReview): a reason
-// that opens as every carried reason does (carriedReasonPrefix), naming a version before newest's
-// own, at which artifactID holds an approval by newest's own actor. A reason a person or an agent
-// wrote in that opening for a version nobody approved, or one after newest's own, names nothing,
-// and newest's own version stands. The comparison itself is with newest's own version, whose text
-// the carry stands on (restoresApprovedText, approvedVersion), and which the reason names beside
-// the person's where the two differ (restoreCarriedReason, carriedChainReasonEnd). The Legion
-// daemon reads a carried reason's opening alone (intake.CarriedApprovalReasonPrefix), never its
-// number.
-func approvalOrigin(ctx context.Context, tx pgx.Tx, artifactID string, newest model.ArtifactReview) (int, error) {
-	var origin int
-	if newest.Reason == nil {
-		return newest.Version, nil
+// later version, stands for, which the carried reason names and the carried review records
+// (carries_version): where newest is itself a carry, the version its own row records
+// (CarriesVersion), and otherwise newest's own version, where a person, or a plan review, gave it.
+// Every stored carries_version is the version the person approved, so a carry of a carried
+// approval names that version however many carries stand between. A carry is told by that stored
+// field alone, never by newest's reason, and nothing else is read: a reason a person or an agent
+// wrote in a carry's words is the reason of a review that records no carry, and newest's own
+// version stands. The comparison itself is with newest's own version, whose text the carry stands
+// on (restoresApprovedText, approvedVersion), and which the reason names beside the person's where
+// the two differ (restoreCarriedReason, carriedChainReasonEnd).
+func approvalOrigin(newest model.ArtifactReview) int {
+	if newest.CarriesVersion != nil {
+		return *newest.CarriesVersion
 	}
-	if _, err := fmt.Sscanf(*newest.Reason, carriedReasonPrefix, &origin); err != nil || origin < 1 || origin >= newest.Version {
-		return newest.Version, nil
-	}
-	var approved bool
-	if err := tx.QueryRow(ctx, `
-		select exists (
-			select 1 from artifact_reviews
-			where artifact_id = $1 and version = $2 and state = 'approved'
-			  and actor->>'kind' = $3 and actor->>'id' = $4
-		)
-	`, artifactID, origin, newest.Actor.Kind, newest.Actor.ID).Scan(&approved); err != nil {
-		return 0, fmt.Errorf("read the approval a carried review names: %w", err)
-	}
-	if !approved {
-		return newest.Version, nil
-	}
-	return origin, nil
+	return newest.Version
 }
 
 // versionAsks is what asksAgreeWithTheirNodes read of a version's ask blocks: each one by block id
@@ -584,7 +535,7 @@ func holdsDecision(tree *pmdoc.Node) bool {
 // than the source's, as its row or its node (onNode) holds it (showsItsAsksState with the source's
 // document). Its wording is the source's by the classification that found it.
 func copyAgreesWithItsSource(node *pmdoc.Node, source copiedSource, onNode model.Ask) bool {
-	if _, flagged := node.Attrs["invalid"]; flagged {
+	if _, flagged := pmdoc.AskOf(node).Invalid(); flagged {
 		return false
 	}
 	return showsItsAsksState(node, source.ask, onNode, source.document)
@@ -599,7 +550,7 @@ func copyAgreesWithItsSource(node *pmdoc.Node, source copiedSource, onNode model
 // (askBlock.asks, settlement's own test), which settlement writes back over a decided block. An
 // open row's body is free: its question is still being written, and the row takes it.
 func askAgreesWithItsNode(node *pmdoc.Node, ask, onNode model.Ask) bool {
-	if _, flagged := node.Attrs["invalid"]; flagged {
+	if _, flagged := pmdoc.AskOf(node).Invalid(); flagged {
 		return false
 	}
 	if !showsItsAsksState(node, ask, onNode, "") {
@@ -643,27 +594,32 @@ func showsItsAsksState(node *pmdoc.Node, ask, onNode model.Ask, copied string) b
 // attributesOf is a node of node's type holding a copy of its attributes alone, for a write to an
 // ask block's attributes to be tried on without changing node.
 func attributesOf(node *pmdoc.Node) *pmdoc.Node {
-	attributes := make(pmdoc.Attrs, len(node.Attrs))
-	maps.Copy(attributes, node.Attrs)
+	attributes := node.Attrs
+	attributes.Block = maps.Clone(attributes.Block)
 	return &pmdoc.Node{Type: node.Type, Attrs: attributes}
 }
 
-// writeCarriedReview writes the carry of review to version number of artifactID with reason: the
-// open approval request's answer, Approve in the approver's name, when one is open and this carry
-// leaves every document it names approved, then the approved review and its artifact.approved. It
+// writeCarriedReview writes the carry of review to version number of artifactID with reason, which
+// names carries, the version of the approval review stands for (approvalOrigin): the open approval
+// request's answer, Approve in the approver's name, when one is open and this carry leaves every
+// document it names approved, then the approved review and its artifact.approved. It
 // hands sink those events in that order, once the write phase has appended them. The carry records
 // the kind of the review it carries, since it is that review's approval it follows: a plan version
 // restored to the text its plan review approved stays approved by that plan review, not by the
 // session that wrote the version (ReviewKindPlanReview). A row read from artifact_reviews always
-// names its kind, and a review that names none is a person's, as the column's default says. It
-// holds no document service: every write it makes is a package function over tx and the broker,
-// which is what the upload's own caller outside this package holds (CarryUploadedApproval), and
-// its review's warning goes to logger, the carrying service's (queueReview).
+// names its kind, and a review that names none is a person's, as the column's default says. The
+// carry also records carries on the review it writes (carries_version), the one mark that tells
+// Dispatch's carry from a review the person gave: this release sets it here alone (queueReview's
+// carriesVersion), and a row the release before writes takes it from the insert trigger of
+// migration 20261130181700, by the rule that reads that release's carries. It holds no document
+// service: every write it makes is a package function over tx and the broker, which is what the
+// upload's own caller outside this package holds (CarryUploadedApproval), and its review's warning
+// goes to logger, the carrying service's (queueReview).
 // Every kind of carry writes here, so the form gate judges the approval first - this version, and
 // each other document of the open request the carried review is given against - and an approval
 // that breaks the form carries nothing, and nothing is written or queued in anyone's name. With
 // no gate, nothing is carried either.
-func writeCarriedReview(ctx context.Context, logger *slog.Logger, tx pgx.Tx, broker *events.Broker, gate FormGate, artifactID string, number int, review model.ArtifactReview, reason string, origins text.Origins, sink func(model.Event)) error {
+func writeCarriedReview(ctx context.Context, logger *slog.Logger, tx pgx.Tx, broker *events.Broker, gate FormGate, artifactID string, number int, review model.ArtifactReview, reason string, carries int, origins text.Origins, sink func(model.Event)) error {
 	if gate == nil {
 		return nil
 	}
@@ -718,7 +674,7 @@ func writeCarriedReview(ctx context.Context, logger *slog.Logger, tx pgx.Tx, bro
 	// the row; a review read from a row that names no kind is a person's.
 	kind := cmp.Or(review.Kind, ReviewKindPerson)
 	if err := write(ctx, tx, func(b *store.WriteBatch) error {
-		return queueReview(logger, b, broker, artifact, number, "approved", kind, review.Actor, &reason, askID, func(_ model.ArtifactReview, event model.Event) {
+		return queueReview(logger, b, broker, artifact, number, "approved", kind, review.Actor, &reason, askID, &carries, func(_ model.ArtifactReview, event model.Event) {
 			sink(event)
 		})
 	}); err != nil {
@@ -726,9 +682,9 @@ func writeCarriedReview(ctx context.Context, logger *slog.Logger, tx pgx.Tx, bro
 	}
 	// The carry's own approval is this document's newest review from here on, and no read of the
 	// table sees it until the write phase runs, so the read of the newest review that the write
-	// advice makes later in this transaction (supersededApprovalAdvice, the standing review a
-	// question's advice names) takes it off the ledger. The carry makes no such read itself: it
-	// runs at most once for a document in a transaction (refuseSecondCarry).
+	// advice makes later in this transaction (supersededApprovalAdvice) takes it off the ledger.
+	// The carry makes no such read itself: it runs at most once for a document in a transaction
+	// (refuseSecondCarry).
 	//
 	// The ledger's review is dated with tx's now() (recordPendingReview, Ledger.Now), and the row
 	// QueueReview inserts is dated by its column's default, now() (artifact_reviews.created_at,
@@ -736,13 +692,14 @@ func writeCarriedReview(ctx context.Context, logger *slog.Logger, tx pgx.Tx, bro
 	// whole transaction, and the insert runs in tx, so the two are one value: a reader before the
 	// write phase names the carry at the time the stored row carries.
 	return recordPendingReview(ctx, tx, artifactID, model.ArtifactReview{
-		ArtifactID: artifactID,
-		Version:    number,
-		State:      "approved",
-		Kind:       kind,
-		Actor:      review.Actor,
-		Reason:     &reason,
-		AskID:      askID,
+		ArtifactID:     artifactID,
+		Version:        number,
+		State:          "approved",
+		Kind:           kind,
+		CarriesVersion: &carries,
+		Actor:          review.Actor,
+		Reason:         &reason,
+		AskID:          askID,
 	})
 }
 
@@ -764,18 +721,9 @@ func writeCarriedReview(ctx context.Context, logger *slog.Logger, tx pgx.Tx, bro
 // transaction whose writes are queued runs it in its read phase, and that parse and render hold
 // no transaction id.
 func restoresApprovedText(ctx context.Context, tx pgx.Tx, artifactID string, earlier int, markdown string) (bool, error) {
-	var stored *string
-	var stamp *int
-	err := tx.QueryRow(ctx, `
-		select case when octet_length(markdown) = $3 or renderer_version is distinct from $4 then markdown end, renderer_version
-		from artifact_versions
-		where artifact_id = $1 and number = $2 and markdown is not null
-	`, artifactID, earlier, len(markdown), pmdoc.RendererVersion).Scan(&stored, &stamp)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
+	stored, stamp, err := readVersionText(ctx, tx, artifactID, earlier, &markdown)
 	if err != nil {
-		return false, fmt.Errorf("read document version %d: %w", earlier, err)
+		return false, err
 	}
 	return stored != nil && holdsRendering(*stored, stamp, markdown), nil
 }
@@ -798,13 +746,15 @@ func carriedAtNamedVersion(open *model.Ask, carried string, version int) bool {
 // and the refusal is logged, to logger (logTo). Any other error is the write's.
 func skipUnreadableVersion(logger *slog.Logger, artifactID string, number int, err error) error {
 	if errors.Is(err, pmdoc.ErrUnknownElement) {
-		return newerContent(fmt.Errorf("version %d: %w", number, err))
+		newer := newerContent(fmt.Errorf("version %d: %w", number, err))
+		newer.Version = number
+		return newer
 	}
 	if !errors.Is(err, pmdoc.ErrSchema) {
 		return err
 	}
 	logTo(logger).Warn("dispatch: skip carrying an approval over a document version outside the Proof schema",
-		"room", artifactID, "version", number, "error", err)
+		"room", artifactID, "version", number, "error", LoggedError(err))
 	return nil
 }
 
@@ -817,10 +767,10 @@ func askNodes(tree *pmdoc.Node) (map[string]*pmdoc.Node, bool) {
 	var nodes map[string]*pmdoc.Node
 	repeated := false
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		if node.Type != "ask" {
+		if !pmdoc.TypeWaitsOnPerson(node.Type) {
 			return true
 		}
-		id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
+		id := node.ID()
 		if _, repeated = nodes[id]; repeated {
 			return false
 		}
@@ -845,7 +795,7 @@ func askNodes(tree *pmdoc.Node) (map[string]*pmdoc.Node, bool) {
 // a document holds one from before an upload made a file or an image that document (the api
 // package's storeArtifact), and an approval of it - a plan review of a plan stored as a file -
 // approved no text, so it carries nothing.
-func approvedVersion(ctx context.Context, logger *slog.Logger, q Queryer, artifactID string, number int) (tree *pmdoc.Node, markdown string, otherRenderer, readable bool, err error) {
+func approvedVersion(ctx context.Context, logger *slog.Logger, q store.Queryer, artifactID string, number int) (tree *pmdoc.Node, markdown string, otherRenderer, readable bool, err error) {
 	if number < 1 {
 		return nil, "", false, false, nil
 	}
@@ -946,6 +896,6 @@ func answerApprovalAsk(ctx context.Context, tx pgx.Tx, broker *events.Broker, ar
 // parsers read an empty container as (withoutBlocksFilled). Each container on the way to an ask
 // block is a fresh node; every other node is the parsed tree's own, which nothing here changes.
 func WithoutAskBlocks(node *pmdoc.Node) *pmdoc.Node {
-	cut, _ := withoutBlocksFilled(node, func(child *pmdoc.Node) bool { return child.Type == "ask" })
+	cut, _ := withoutBlocksFilled(node, func(child *pmdoc.Node) bool { return pmdoc.TypeWaitsOnPerson(child.Type) })
 	return cut
 }
