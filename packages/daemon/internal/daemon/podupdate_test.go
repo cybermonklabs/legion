@@ -1080,6 +1080,10 @@ func TestPodUpdateEndsTheRoundOnceTheRoleStartedIntoTheKeptPodAnswers(t *testing
 
 // A worker answers from inside a turn, and that turn ends a moment later. The replacement waits
 // for it: no role process is ended mid-turn.
+// The test waits for each worker's round before it answers. The sweep records the round on each
+// claim through that claim's own queue, so a claim may not hold the round yet; an answer sent
+// then carries no round, the round's record clears it, and the round would wait for an answer
+// that never comes.
 func TestPodUpdateHoldsTheReplacementWhileAClaimIsWorking(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t,
@@ -1090,6 +1094,7 @@ func TestPodUpdateHoldsTheReplacementWhileAClaimIsWorking(t *testing.T) {
 
 	rig.tick()
 	rig.awaitRound(claim.RoleTester, podUpdateRound)
+	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
 	rig.signal(claim.RoleImplementer, "a1b2c3d")
 	rig.signal(claim.RoleTester, "a1b2c3d")
 	rig.tick()
@@ -1942,8 +1947,7 @@ func (r *podGoneAfterTheDriftRead) PodDrift(ctx context.Context, k runtime.Known
 // of the round had answered — so the worker comes back on the session it kept and a disk built
 // new, where its launch is what starts the process and nothing of the round's end prompts the
 // agent in it. What keeps that session is the launch's own ResumeSessionFile (runtime.SpawnSpec),
-// which only Resume sets, and the worker is told so in the prompt every role reads
-// (internal/prompts/go/worker-common.md, "Your process is shorter than your session").
+// which only Resume sets.
 //
 // What does prompt it is its relaunch's ready, a workflow fact that gives a phase worker holding
 // nothing its phase's task once its new process is ready

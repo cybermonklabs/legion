@@ -46,8 +46,8 @@ func writeFixture(t *testing.T, c Configuration) (string, string) {
 const live = "../../.."
 
 // liveCopy copies the checkout's catalog and workflows into a temporary root, applying each edit
-// (file relative to the root, old text, new text) exactly once, and returns the catalog and
-// ci.yaml paths.
+// exactly once, and returns the catalog and ci.yaml paths. Catalog edits name old and new
+// PatternSet.From values; workflow edits name old and new text.
 func liveCopy(t *testing.T, edits ...[3]string) (string, string) {
 	t.Helper()
 	root := t.TempDir()
@@ -69,6 +69,31 @@ func liveCopy(t *testing.T, edits ...[3]string) (string, string) {
 		text := string(body)
 		for _, edit := range edits {
 			if edit[0] != file {
+				continue
+			}
+			if file == ".github/ci/configurations.json" {
+				var catalog File
+				if err := json.Unmarshal([]byte(text), &catalog); err != nil {
+					t.Fatal(err)
+				}
+				matches := 0
+				for i := range catalog.Configurations {
+					for j := range catalog.Configurations[i].PatternSets {
+						set := &catalog.Configurations[i].PatternSets[j]
+						if set.From == edit[1] {
+							set.From = edit[2]
+							matches++
+						}
+					}
+				}
+				if matches != 1 {
+					t.Fatalf("%s holds pattern source %q %d times, want once", file, edit[1], matches)
+				}
+				raw, err := json.Marshal(catalog)
+				if err != nil {
+					t.Fatal(err)
+				}
+				text = string(raw)
 				continue
 			}
 			if strings.Count(text, edit[1]) != 1 {
@@ -104,9 +129,9 @@ func TestReadRefusesSourcesTheWorkflowsDoNotRun(t *testing.T) {
 		edit [3]string
 		want string
 	}{
-		{"caller does not call the executor workflow", [3]string{catalog, `"from":"contracts/contracts"`, `"from":"envoy-client/contracts"`},
+		{"caller does not call the executor workflow", [3]string{catalog, "contracts/contracts", "envoy-client/contracts"},
 			`ci.yaml has no job envoy-client that calls .github/workflows/ci-job-contracts.yaml`},
-		{"no executor group names the source", [3]string{catalog, `"from":"envoy-smoke/pulumi-host"`, `"from":"envoy-smoke/pulumi-hst"`},
+		{"no executor group names the source", [3]string{catalog, "envoy-smoke/pulumi-host", "envoy-smoke/pulumi-hst"},
 			`configuration "envoy-smoke-pulumi-host": pattern source "envoy-smoke/pulumi-hst": executor job envoy-smoke of .github/workflows/ci-job-envoy-smoke.yaml names it in no CONFIGURED_GROUP or BAZEL_UNIT entry`},
 		{"literal test step unit is no source", [3]string{".github/workflows/ci-job-contracts.yaml", "unit: contracts\n", "unit: contract\n"},
 			`.github/workflows/ci-job-contracts.yaml: job contracts: bazel-test source contracts/contract (job "contracts") is no pattern set's from`},

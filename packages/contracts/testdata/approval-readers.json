@@ -738,9 +738,9 @@
       "id": "T6",
       "reads": "envoy-client's review, plan-review and approval-request writes and their rows",
       "anchors": [
-        ["envoy-client/src/dispatch-write-rows.ts", "reviewArtifact: z.looseObject({"],
-        ["envoy-client/src/dispatch-write-rows.ts", "planApprove: z.looseObject({"],
-        ["envoy-client/src/dispatch-write-rows.ts", "requestApproval: z.looseObject({"]
+        ["envoy-client/src/dispatch-write-rows.ts", "reviewArtifact: writeObject({"],
+        ["envoy-client/src/dispatch-write-rows.ts", "planApprove: writeObject({"],
+        ["envoy-client/src/dispatch-write-rows.ts", "requestApproval: writeObject({"]
       ],
       "mode": "zod loose",
       "held": [

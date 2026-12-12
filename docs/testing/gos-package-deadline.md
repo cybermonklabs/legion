@@ -8,7 +8,7 @@ cd packages/envoy
 go test -timeout 20m ./internal/dispatch/api
 ```
 
-A Legion issue pod does not run that whole package: `skills/legion-worker/references/tools.md` says what the pod runs and where the rest goes.
+A Legion issue pod does not run that whole package: the shared issue prompt (`packages/daemon/internal/prompts/roles/pod.md`) says what the pod runs and where the rest goes.
 
 CI runs that package under `-race` in `envoy-go-race-api`, the job that runs it by itself, which gives it 70 minutes (`.github/workflows/ci-job-envoy-go-race-api.yaml`, which holds that job's steps);
 `envoy-go` leaves it out of its unit legs, and `text-checks` runs its nineteen source-guard tests by name.
@@ -84,7 +84,7 @@ cd packages/envoy
 go test -timeout 20m ./internal/dispatch/legion/
 ```
 
-A Legion issue pod does not run that whole package either: `skills/legion-worker/references/tools.md` says what the pod runs and where the rest goes.
+A Legion issue pod does not run that whole package either: the shared issue prompt says what the pod runs and where the rest goes.
 
 When you add, remove, rename or move a package of `packages/daemon` or `packages/envoy`, run `bazel run //:gazelle` in the same change to update its `BUILD.bazel`.
 
@@ -128,4 +128,4 @@ cd packages/daemon
 go test -race -timeout 30m ./internal/daemon/
 ```
 
-A Legion issue pod does not run that whole package either: `skills/legion-worker/references/tools.md` says what the pod runs and where the rest goes.
+A Legion issue pod does not run that whole package either: the shared issue prompt says what the pod runs and where the rest goes.

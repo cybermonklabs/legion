@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // bootReads is what boot reads from the configuration, the daemon's environment and the files they
@@ -224,6 +225,12 @@ func readBoot(cfg config.Config, lookup func(string) (string, bool), getenv func
 		r.tmux, err = readTmux(cfg, lookup, getenv, hostOMP)
 	case "kubernetes":
 		r.sandbox, err = readSandbox(cfg, r.project, credential, r.paneNatsUser, lookup, log)
+		// The git origin's CA bundle is the launch secret's bytes, read once (launchSecrets), so a
+		// pod's workspace-init, a repository cache and every role trust the one bundle boot read.
+		if ca := r.secrets[workspace.GitOriginCASecret]; ca != "" {
+			r.sandbox.opts.GitCA = []byte(ca)
+		}
+		r.sandbox.opts.GitBaseURL = cfg.GitOrigin.Base
 	default:
 		err = fmt.Errorf("runtime %q is neither tmux nor kubernetes", cfg.Runtime.Name)
 	}

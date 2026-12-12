@@ -172,6 +172,25 @@ var graphLaterMigrationRows = []graphMigrationExpectation{
 		Required: []string{"delivery_run_jobs"},
 		Target:   "delivery_run_jobs",
 	},
+	// create table kept_delivery_expiries has only its own primary key, no foreign key or
+	// separate index/trigger statement: no preexisting table is touched or first-locked.
+	{
+		Name: "20261127073000_kept_delivery_expiries.up.sql",
+		Mode: "transactional",
+	},
+	// create trigger … on asks and update asks set approval = approval: asks is required and
+	// first-locked. Both approval normalizers change NEW.approval alone; the new trigger guards
+	// the identity before reading artifact_reviews, with no graph/protocol write. The
+	// allowed-only tables follow asks' source-declared foreign keys, as in the frozen row of
+	// 20261102110100_asks_approval_documents.up.sql, plus ask_rewrites and definitions
+	// (20261119050006) and graph_nodes (20261125163550). Other column-specific triggers do not fire.
+	{
+		Name:     "20261210180602_asks_fill_approved_carries_version.up.sql",
+		Mode:     "transactional",
+		Allowed:  []string{"artifact_reviews", "artifacts", "ask_block_refs", "ask_block_state", "ask_block_texts", "ask_blocks", "ask_followers", "ask_rewrites", "asks", "comments", "definitions", "graph_nodes", "issues", "related_checks", "user_ask_snooze", "write_suggestions"},
+		Required: []string{"asks"},
+		First:    []string{"asks"},
+	},
 }
 
 func graphMigrationExpectations() (map[string]graphMigrationExpectation, error) {

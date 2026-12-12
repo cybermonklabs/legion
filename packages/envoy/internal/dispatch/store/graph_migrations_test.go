@@ -118,8 +118,8 @@ func TestGraphMigrationHistoryReceiptsCoverEveryEmbeddedPreFoundationFile(t *tes
 		t.Fatal(err)
 	}
 	historical := graphMigrationHistory(t)
-	if len(historical) != 542 {
-		t.Fatalf("historical receipts=%d; want the 542 files at main 6cece6d2631cdcae657df24b08c873a9acc6e08d", len(historical))
+	if len(historical) != 544 {
+		t.Fatalf("historical receipts=%d; want the 544 files at main 7bcce70e8c1946a079667a6686fcf328aceffeb7", len(historical))
 	}
 	if refusals := graphMigrationHistoryRefusals(migrations, historical); len(refusals) != 0 {
 		t.Fatal(strings.Join(refusals, "; "))

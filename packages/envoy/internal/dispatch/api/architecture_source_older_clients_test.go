@@ -157,7 +157,7 @@ func TestArchitectureSourceSingularSyncForOlderClients(t *testing.T) {
 			if want := []string{"legion/arch@main", "acme/infra@main"}; !reflect.DeepEqual(fake.headReads, want) {
 				t.Fatalf("head reads = %q, want both sources attempted: %q", fake.headReads, want)
 			}
-			if got := decodeStrict[architectureSourceResponse](t, synced).String(); got != tc.want {
+			if got := decodeStrict[architectureSourceWrite](t, synced).String(); got != tc.want {
 				t.Fatalf("singular sync = %s, want %s", got, tc.want)
 			}
 			if got, want := warnings(), []string{singularSyncWarning + " project=CORE"}; !reflect.DeepEqual(got, want) {

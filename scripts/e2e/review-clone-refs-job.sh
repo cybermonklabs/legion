@@ -30,10 +30,12 @@
 # one other clone-era binary must reproduce the failure as the negative control.
 #
 # The Job writes its result, one JSON document, and its whole log under --out, with the pod's own
-# credential, and this script reads both back from there: the worker deletes the Job's pods seconds
-# after the Job ends, and the cluster that takes the Job may let this pod read neither its pods nor
-# their logs. A Job holds no checkout, so the shell each container runs is written into the
-# manifest here.
+# credential, and this script reads both back from there. Each read has a cap: 1 MiB for the result
+# and for each object's metadata, and 4 MiB for the log. An object read back from --out that ran
+# past its cap ends the run with exit 2 and prints none of it. The worker deletes the Job's pods
+# seconds after the Job ends, and the cluster that takes the Job may let this pod read neither its
+# pods nor their logs. A Job holds no checkout, so the shell each container runs is written into
+# the manifest here.
 #
 # Inputs. Every value private to a deployment is an input and never a literal here: this
 # repository is public, and its deployment's namespace, compute class, bucket and the labels and
@@ -84,7 +86,8 @@
 #   0  every check held.
 #   1  the Job ran and a check did not hold: its FAIL lines say which.
 #   2  the harness could not run: a usage error, a missing input, no Kubernetes credential or a
-#      namespace that refuses the Job, or a result that could not be read. Nothing is proved.
+#      namespace that refuses the Job, a result that could not be read, or an object read back
+#      from --out that ran past its cap. Nothing is proved.
 #   3  the Job reached no result inside its deadline. Nothing is proved.
 #
 # This script is synchronous and runs for as long as the Job does, half an hour or more with two
@@ -112,6 +115,9 @@ cpu=4
 memory=8Gi
 ephemeral_storage=20Gi   # the emptyDir, the builds' caches and module downloads among it
 run_label_key=review-clone-refs-run
+result_max_bytes=$((1024 * 1024))
+metadata_max_bytes=$((1024 * 1024))
+log_max_bytes=$((4 * 1024 * 1024))
 
 image=""
 harness=""
@@ -161,7 +167,8 @@ for these legacy clone assertions. Use shared-review-kind.sh and review-head-rel
 
 
 exit statuses: 0 every check held; 1 the Job ran and a check did not hold; 2 the harness could not
-run and nothing is proved; 3 the Job reached no result inside its deadline.
+run, or an object read back from --out ran past its cap, and nothing is proved; 3 the Job reached
+no result inside its deadline.
 USAGE
 }
 
@@ -707,20 +714,46 @@ token() {
     "http://${GCE_METADATA_HOST:-metadata.google.internal}/computeMetadata/v1/instance/service-accounts/default/token" |
     jq -r .access_token
 }
-# gcs_get <object name> <file> [media]: the object's metadata, or with media its bytes, into file.
+# gcs_get <object name> <file> <cap> [media]: the object's metadata, or with media its bytes, into
+# file through head -c, so the file holds at most the cap and one byte. $work thus holds at most
+# the three caps and three bytes of read-back objects: result.json, meta.json (which both metadata
+# reads write in turn) and run.log. An object past its cap ends the run with exit 2 here, so the
+# EXIT trap still cleans up and no caller can turn it into exit 3; a failed read returns 1.
 gcs_get() {
-  local name query=""
+  local -
+  set +e
+  local name query="" kind=metadata bytes=""
+  local -a statuses
   name=$(jq -rn --arg n "$1" '$n|@uri')
-  [ "${3:-}" != media ] || query="?alt=media"
-  curl -sS -f -o "$2" -H @/dev/fd/3 "https://storage.googleapis.com/storage/v1/b/$out_bucket/o/$name$query" \
-    3< <(printf 'Authorization: Bearer %s\n' "$(token)")
+  if [ "${4:-}" = media ]; then
+    query="?alt=media"
+    kind=bytes
+  fi
+  curl -sS -f -o - -H @/dev/fd/3 "https://storage.googleapis.com/storage/v1/b/$out_bucket/o/$name$query" \
+    3< <(printf 'Authorization: Bearer %s\n' "$(token)") | head -c "$(($3 + 1))" > "$2"
+  statuses=("${PIPESTATUS[@]}")
+  # A file that cannot be measured, as after a failed redirection, is a failed read: wc's count is
+  # used only when wc itself succeeded.
+  if ! bytes=$(wc -c 2> /dev/null < "$2"); then
+    return 1
+  fi
+  # A file past the cap decides next, whatever curl's or head's status: once head stops reading,
+  # curl exits 0, 23 or 141, or another code after a partial transfer.
+  if [ "$bytes" -gt "$3" ]; then
+    echo "the $kind of gs://$out_bucket/$1 ran past the cap of $3 bytes; none of it is read"
+    exit 2
+  fi
+  if [ "${statuses[0]}" -ne 0 ] || [ "${statuses[1]}" -ne 0 ]; then
+    return 1
+  fi
+  return 0
 }
 
 echo
 echo "== the Job's result and log"
 result=$work/result.json
 log=$work/run.log
-if ! gcs_get "$result_object" "$result" media || ! jq -e . "$result" > /dev/null 2>&1; then
+if ! gcs_get "$result_object" "$result" "$result_max_bytes" media || ! jq -e . "$result" > /dev/null 2>&1; then
   echo "the result gs://$out_bucket/$result_object could not be read"
   case " $conditions " in
     *" Failed:DeadlineExceeded "*) exit 3 ;;
@@ -728,11 +761,11 @@ if ! gcs_get "$result_object" "$result" media || ! jq -e . "$result" > /dev/null
   exit 2
 fi
 for object in "$result_object" "$log_object"; do
-  if gcs_get "$object" "$work/meta.json"; then
+  if gcs_get "$object" "$work/meta.json" "$metadata_max_bytes"; then
     echo "gs://$out_bucket/$object#$(jq -r .generation "$work/meta.json")"
   fi
 done
-if gcs_get "$log_object" "$log" media; then
+if gcs_get "$log_object" "$log" "$log_max_bytes" media; then
   cat "$log"
 else
   echo "the log gs://$out_bucket/$log_object could not be read; the result still decides"

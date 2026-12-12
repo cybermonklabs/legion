@@ -409,6 +409,7 @@
   "20261126050002_graph_edges_asks_and_store_class.up.sql": "465100ff5af27c9524f37018119d05510ea8272095657ba5002a291112c2b30a",
   "20261126050007_graph_edges_store_class_last.up.sql": "a3bbcb8d886ecd27a146707f040382582426fda9cb2f761b1ca2a1929ba06355",
   "20261126203311_delivery_run_jobs_failed.up.sql": "784b652a43e59fa41807a1e1d5ce3a7bd208d50ff5e3b3f09934d3c13d4c02ab",
+  "20261127073000_kept_delivery_expiries.up.sql": "8a798e59448118917ac7097809f2ddffe168572cc09d9ddef3008ef4e214768d",
   "20261127112234_issues_done_p0.up.sql": "c2d45be4e9a28b398be316027db9ea217962c760ab02158f1da94d2980b9ccaf",
   "20261127114415_graph_supertags_plan_task_parent.up.sql": "4e32b759bbe38e842c42b27c39682a58688d9c9d5362069bd3a388a018fad21c",
   "20261127133240_delivery_changes_drain_at.up.sql": "5215100d27c09b0a74bddfb0df0cda44883f718b80b8a7e731668f1171d6d5e0",
@@ -540,5 +541,6 @@
   "20261209083726_primary_version_issue_lock_order.up.sql": "8d19a6d758bde46046602608647751bcd7f1f2c71773305ff765c2cb33a67599",
   "20261210003351_events_issue_person_events.up.sql": "c5f84a6220f1143e0589f128f76ef573e45b5b301ab586025ddfd14a4b07cbe2",
   "20261210003352_events_issue_session_writes.up.sql": "cc5998b3b2f9713d530d24b6c4a5fac8fd8f365f65c6effc4155d7327eee4cf4",
+  "20261210180602_asks_fill_approved_carries_version.up.sql": "7762313e30d98caa2bdef3701fe453fdc7fba1264d2e63ec0945e654ea19df8d",
   "20261210181500_graph_supertags_plan_task_size_skills_docs.up.sql": "3e7e7c2151e244b64be95c58f3f2f98280efb4dfd82b3c020df516f26fc1d7fd"
 }

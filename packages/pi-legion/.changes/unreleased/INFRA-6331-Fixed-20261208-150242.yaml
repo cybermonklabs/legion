@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  On Oh My Pi, the architect and the tester now see `ce-dogfood` in the list of skills their model is shown, as on Claude Code. Its compound-engineering release marks it `disable-model-invocation: true`, so Oh My Pi left it out of that list. A role's skill collection now holds a private directory for it, whose `SKILL.md` lacks that one line and whose other files link to the release's; the release's own files are unchanged. claude-envoy's build and pi-legion apply the same policy, and only a row that selects the skill gets it.
+time: 2026-12-08T15:02:42Z
+custom:
+    Issue: INFRA-6331
