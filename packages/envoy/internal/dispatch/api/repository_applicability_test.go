@@ -205,7 +205,12 @@ func TestRepositoryScopedAfterMergeRequiresItsSourceMerge(t *testing.T) {
 // Once creation is enabled, the seed must exercise the build's own writable manifest.
 func seedRepositoryApplicability(t *testing.T, seed func()) {
 	t.Helper()
-	if pmdoc.SchemaVersion() == 15 {
+	ciRepo := pmdoc.Element{Kind: pmdoc.AttributeElement, Block: "check", Name: "ci_repo"}
+	versions, declared := ciRepo.Versions()
+	if !declared {
+		t.Fatalf("the installed manifest declares no %s", ciRepo)
+	}
+	if versions.CreatableSince > pmdoc.SchemaVersion() {
 		restore := useTheNextReleasesManifest(t)
 		defer restore()
 	}
