@@ -6,11 +6,11 @@ export type FunctionBranches = Readonly<
 
 /**
  * Each class string an export of the module of classes `mod` holds, by the path a reader writes
- * it at: a class string, a plain record of them at any depth (`pageComposer.chipOff.ask`), and
+ * it at: a class string, a plain record of them at any depth (`badgePrimary.bg`), and
  * each branch `functionBranches` gives a function export (`inputClasses(true)`). An array (the
- * contrast checks, the tints, a list of other exports), a colour pair (`PAGE_COLORS` and
- * `THEME_COLORS` hold nothing else), a swatch and a function export with no branches given hold
- * none.
+ * contrast checks, the tints, a list of other exports), a colour pair (`THEME_COLORS` and an
+ * app's other `*_COLORS` tables hold nothing else), a swatch and a function export with no
+ * branches given hold none.
  */
 export function classStringsOf(
   mod: Readonly<Record<string, unknown>>,

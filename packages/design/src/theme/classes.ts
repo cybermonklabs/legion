@@ -111,7 +111,6 @@ export const THEME_COLORS = {
   "callout-success": pair(P.EMERALD_50, P.EMERALD_950),
   "callout-success-line": pair(P.EMERALD_200, P.EMERALD_900),
   "callout-success-body": pair(P.EMERALD_800, P.EMERALD_300),
-  "status-connected": pair(P.EMERALD_100, P.EMERALD_950),
   "dot-success": pair(P.EMERALD_500, P.EMERALD_400),
   "on-accent": pair(P.WHITE),
   primary: pair(P.SKY_700),
@@ -129,7 +128,6 @@ export const THEME_COLORS = {
   "rail-accent-hover": pair(P.SKY_200),
   "rail-danger": pair(P.ROSE_300),
   "rail-badge": pair(P.SKY_500),
-  "rail-needs-you": pair(P.AMBER_500),
 } as const satisfies Readonly<Record<string, ColorPair>>;
 
 /** The tint tokens a class utility names directly (translucent rules, no OKLCH swatch), each

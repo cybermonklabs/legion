@@ -96,7 +96,6 @@ const THEME_TOKENS: readonly TokenRow[] = [
   ["callout-success", "emerald-50", "emerald-950"],
   ["callout-success-line", "emerald-200", "emerald-900"],
   ["callout-success-body", "emerald-800", "emerald-300"],
-  ["status-connected", "emerald-100", "emerald-950"],
   ["dot-success", "emerald-500", "emerald-400"],
   ["on-accent", "white"],
   ["primary", "sky-700"],
@@ -114,10 +113,9 @@ const THEME_TOKENS: readonly TokenRow[] = [
   ["rail-accent-hover", "sky-200"],
   ["rail-danger", "rose-300"],
   ["rail-badge", "sky-500"],
-  ["rail-needs-you", "amber-500"],
 ];
 
-/** The eight class-role tokens no class string of the package names: a `ColorPair` constant a
+/** The six class-role tokens no class string of the package names: a `ColorPair` constant a
  *  contrast check reads, or an app's own recipe draws; `@theme static` keeps Tailwind from pruning
  *  them. */
 const STATIC_THEME_TOKENS: ReadonlySet<string> = new Set([
@@ -126,9 +124,7 @@ const STATIC_THEME_TOKENS: ReadonlySet<string> = new Set([
   "dot-danger",
   "warning-line",
   "dot-warning",
-  "status-connected",
   "dot-success",
-  "rail-needs-you",
 ]);
 
 /** Each exported `ColorPair` constant of `classes.ts` and the class-role token it renders: 55 read
@@ -666,9 +662,9 @@ describe("the colour tokens of the web app's classes", () => {
   });
 
   test("every THEME_COLORS token matches styles.css light and dark declarations", () => {
-    // 55 class-role tokens switch with the scheme; the other 17 are fixed in both.
-    expect(THEME_TOKENS.filter(([, , dark]) => dark !== undefined)).toHaveLength(55);
-    expect(THEME_TOKENS).toHaveLength(72);
+    // 54 class-role tokens switch with the scheme; the other 16 are fixed in both.
+    expect(THEME_TOKENS.filter(([, , dark]) => dark !== undefined)).toHaveLength(54);
+    expect(THEME_TOKENS).toHaveLength(70);
     const problems: string[] = [];
     for (const row of THEME_TOKENS) {
       const [token, light, dark = light] = row;
@@ -744,7 +740,7 @@ describe("the colour tokens of the web app's classes", () => {
       for (const token of reading.tokens) tokens.add(token);
       if (reading.unresolved.length > 0) {
         problems.push(
-          `${path}: ${reading.unresolved.join(", ")} name no THEME_COLORS, PAGE_COLORS or THEME_TINTS token`
+          `${path}: ${reading.unresolved.join(", ")} name no THEME_COLORS or THEME_TINTS token`
         );
       }
       const base = BASE_COLOUR_ENTRIES[path];

@@ -75,9 +75,11 @@ const THEME_TOKENS: readonly TokenRow[] = [
   ["success-strong", "emerald-600", "emerald-400"],
   ["diff-added", "emerald-100", "emerald-900"],
   ["diff-added-ink", "emerald-950", "emerald-100"],
+  ["status-connected", "emerald-100", "emerald-950"],
   ["chart-empty", "slate-300", "slate-600"],
   ["chart-target", "slate-500", "slate-300"],
   ["reference-line", "sky-300"],
+  ["rail-needs-you", "amber-500"],
   ["selection-bar", "neutral-900"],
   ["selection-bar-ink", "neutral-100"],
   ["selection-bar-key-ink", "neutral-300"],
@@ -93,7 +95,7 @@ const THEME_TOKENS: readonly TokenRow[] = [
   ["status-ink", "sky-950"],
 ];
 
-/** The package's eight class-role tokens no class string of the package names, which its
+/** The package's six class-role tokens no class string of the package names, which its
  *  `tokens.css` declares in `@theme static`: a `ColorPair` constant a contrast check reads, or a
  *  recipe of this app draws. */
 const STATIC_THEME_TOKENS: ReadonlySet<string> = new Set([
@@ -102,13 +104,15 @@ const STATIC_THEME_TOKENS: ReadonlySet<string> = new Set([
   "dot-danger",
   "warning-line",
   "dot-warning",
-  "status-connected",
   "dot-success",
-  "rail-needs-you",
 ]);
 
-/** Each exported `ColorPair` constant of `classes.ts` and the class-role token it renders: 5 read
- *  from `FEATURE_COLORS`, 15 read from the package's `THEME_COLORS`, and the 4 aliases
+/** This app's own class-role tokens no class string names, which `styles.css` declares in its own
+ *  `@theme static`: a `ColorPair` constant that only a contrast check of `classes.ts` reads. */
+const FEATURE_STATIC_THEME_TOKENS: ReadonlySet<string> = new Set(["status-connected"]);
+
+/** Each exported `ColorPair` constant of `classes.ts` and the class-role token it renders: 6 read
+ *  from `FEATURE_COLORS`, 14 read from the package's `THEME_COLORS`, and the 4 aliases
  *  `PROGRESS_TRACK`, `PROGRESS_FILL`, `STATUS_OFFLINE_BG` and `STATUS_OFFLINE_TEXT` of the
  *  package's own constants. */
 const COLOR_PAIR_TOKENS: Readonly<Record<string, string>> = {
@@ -830,7 +834,9 @@ const tokenProblems = tokenProblemsIn(TOKEN_DECLARATIONS);
 
 /** The block `styles.css` declares the class-role token `token`'s light value in. */
 function themeBlockOf(token: string): LightBlock {
-  return STATIC_THEME_TOKENS.has(token) ? "@theme static" : "@theme";
+  return STATIC_THEME_TOKENS.has(token) || FEATURE_STATIC_THEME_TOKENS.has(token)
+    ? "@theme static"
+    : "@theme";
 }
 
 /** A class-role token's problems: it names its Tailwind shade as `var(--color-<shade>)`. */
@@ -922,9 +928,9 @@ describe("the colour tokens of the web app's classes", () => {
   });
 
   test("every THEME_COLORS token matches styles.css light and dark declarations", () => {
-    // Thirteen Dispatch class-role tokens switch schemes; the other fourteen are fixed in both.
-    expect(THEME_TOKENS.filter(([, , dark]) => dark !== undefined)).toHaveLength(13);
-    expect(THEME_TOKENS).toHaveLength(27);
+    // Fourteen Dispatch class-role tokens switch schemes; the other fifteen are fixed in both.
+    expect(THEME_TOKENS.filter(([, , dark]) => dark !== undefined)).toHaveLength(14);
+    expect(THEME_TOKENS).toHaveLength(29);
     const problems: string[] = [];
     for (const row of THEME_TOKENS) {
       const [token, light, dark = light] = row;

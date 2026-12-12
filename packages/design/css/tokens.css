@@ -94,9 +94,7 @@
   --color-dot-danger: var(--color-rose-500);
   --color-warning-line: var(--color-amber-700);
   --color-dot-warning: var(--color-amber-500);
-  --color-status-connected: var(--color-emerald-100);
   --color-dot-success: var(--color-emerald-500);
-  --color-rail-needs-you: var(--color-amber-500);
 }
 
 /* The app's colour tokens in the dark scheme: each token whose colour changes with the scheme, set
@@ -156,7 +154,6 @@
     --color-callout-success: var(--color-emerald-950);
     --color-callout-success-line: var(--color-emerald-900);
     --color-callout-success-body: var(--color-emerald-300);
-    --color-status-connected: var(--color-emerald-950);
     --color-dot-success: var(--color-emerald-400);
 
     --color-root-ink: #f1f5f9; /* slate-100 */

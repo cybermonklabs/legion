@@ -35,6 +35,7 @@
   --color-chart-target: var(--color-slate-500);
 
   --color-reference-line: var(--color-sky-300);
+  --color-rail-needs-you: var(--color-amber-500);
   --color-selection-bar: var(--color-neutral-900);
   --color-selection-bar-ink: var(--color-neutral-100);
   --color-selection-bar-key-ink: var(--color-neutral-300);
@@ -94,9 +95,10 @@
 }
 
 /* The colours a script reads with `getComputedStyle` (the delivery charts' axes, marks and series,
-   and a collaborator's presence colour). `static` keeps each in the built stylesheet, though no
-   class names it. A script's token is a 6-digit hex: the charts' library parses no `oklch()`,
-   and a presence colour reaches the other collaborators as `#rrggbb`. */
+   and a collaborator's presence colour), and the class role that only a contrast check of
+   `theme/classes.ts` reads. `static` keeps each in the built stylesheet, though no class names
+   it. A script's token is a 6-digit hex: the charts' library parses no `oklch()`, and a presence
+   colour reaches the other collaborators as `#rrggbb`. */
 @theme static {
   --color-chart-axis: #cbd5e1; /* slate-300-v3 */
   --color-chart-label: #64748b; /* slate-500-v3 */
@@ -123,6 +125,8 @@
   --color-presence-4: #047857; /* emerald-700-v3 */
   --color-presence-5: #be123c; /* rose-700-v3 */
   --color-presence-6: #4338ca; /* indigo-700-v3 */
+
+  --color-status-connected: var(--color-emerald-100);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -137,6 +141,7 @@
     --color-success-strong: var(--color-emerald-400);
     --color-diff-added: var(--color-emerald-900);
     --color-diff-added-ink: var(--color-emerald-100);
+    --color-status-connected: var(--color-emerald-950);
     --color-chart-empty: var(--color-slate-600);
     --color-chart-target: var(--color-slate-300);
 
