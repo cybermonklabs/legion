@@ -216,10 +216,16 @@ func TestEachResumeStartNamesItsStepsAgent(t *testing.T) {
 						t.Fatalf("record the %s session's agent: %v", role, err)
 					}
 					var entry int64
-					if path == "owed entry" {
+					switch path {
+					case "owed entry":
 						entry = 4
 						seedPhase(t, pool, record.PhaseRow{Issue: issue.Key, Role: role, Claim: token, StepTask: "a", StepPlace: i + 2,
 							Entry: entry, EntryTask: "Continue the current step."})
+					case "silence repair":
+						// repairSilence sends a worker level with its entry the phase's resume task with the
+						// entry its phase row names as its fence (seedSilentWorker), as
+						// TestASilentWorkerIsSentTheWorkOfTheEntryItIsBehind holds.
+						entry = silenceEntry
 					}
 					switch path {
 					case "owed entry", "ready":
