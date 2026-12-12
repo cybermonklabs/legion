@@ -20,6 +20,7 @@ go_test(
     name = "fake_test",
     srcs = ["fake_test.go"],
     embed = [":fake"],
+    tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/runtime",
