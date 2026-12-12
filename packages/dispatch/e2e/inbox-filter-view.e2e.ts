@@ -53,7 +53,7 @@ const FIELDS = ["Priority", "Urgency", "Type", "Project", "Assignee"] as const;
 const FIXED_CHOICES = {
   Priority: ["P0", "P1", "P2", "P3", "No priority"],
   Urgency: ["Blocking", "High", "Medium", "Low", "No urgency"],
-  Type: ["Question", "Decision", "Approval", "Reply", "Agent message"],
+  Type: ["Question", "Decision", "Approval", "Comment", "Message", "Agent message"],
 } as const;
 /** The value the census picks in each Filter field, which the field's Clear then takes off. */
 const CENSUS_PICK = {
