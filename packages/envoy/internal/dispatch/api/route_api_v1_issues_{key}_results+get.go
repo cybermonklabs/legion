@@ -139,7 +139,9 @@ var _ = declareRoute(routeDecl{
 		"pull request can still open at the commit.\n\n" +
 		"Dispatch reads its copy of intake's CI record for every selected repository, head and check name " +
 		"in one database statement. It sends GitHub no check-run request. For each exact check run name, " +
-		"the highest run ID decides. Dispatch reads no CI record if the issue has no check that CI proves.\n\n" +
+		"the newest run that was not skipped decides: of two runs of the name that were both skipped or " +
+		"both not, the higher run ID decides, and a skipped run decides only where no other run of the " +
+		"name is at the head. Dispatch reads no CI record if the issue has no check that CI proves.\n\n" +
 		"A check that carries ci_repo is read at the heads of the issue's pull requests in that repository " +
 		"alone. Dispatch compares the names without case, trims one trailing .git as GitHub does, and reads " +
 		"an old name of a renamed repository as its new name, under which every row is stored. Each choice " +

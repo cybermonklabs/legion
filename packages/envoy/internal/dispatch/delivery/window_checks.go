@@ -14,7 +14,9 @@ package delivery
 // settlement's consumers, as the Legion daemon's reference implementation applies it
 // (packages/daemon/internal/classify: CompareAttemptSets, ClassifySettlement, EffectiveOutcome,
 // concludedBy and mergedStatuses), and skills/envoy/references/check-settlement.md describes: each
-// name decided by its newest run, and each status by its context's created_at.
+// name decided by its newest run, and each status by its context's created_at, save that a
+// skipped run decides its name only where no other run of that name is there
+// (RunRank.DecidesOver).
 
 import (
 	"bytes"
@@ -56,12 +58,20 @@ type windowChecks struct {
 	Statuses             []windowStatus       `json:"statuses,omitempty"`
 }
 
-// windowCheckRun is one check's newest run in a view: the check's name, the run's check-run id,
-// and GitHub's conclusion of the run, "" for a run that has not concluded.
+// windowCheckRun is the run that decides one check in a view (RunRank.DecidesOver): the check's
+// name, the run's check-run id, and GitHub's conclusion of the run, "" for a run that has not
+// concluded.
 type windowCheckRun struct {
 	Name       string `json:"name"`
 	ID         uint64 `json:"id"`
 	Conclusion string `json:"conclusion,omitempty"`
+}
+
+// rank is r's rank in the one order of a name's runs (RunRank.DecidesOver). A view holds no status
+// of a run, only GitHub's conclusion, which GitHub gives a run once it completes, so a run whose
+// conclusion is skipped is a skipped run, and one with no conclusion is not.
+func (r windowCheckRun) rank() RunRank {
+	return RunRank{ID: int64(r.ID), Skipped: cievidence.Conclusion(r.Conclusion) == cievidence.ConclusionSkipped}
 }
 
 // windowCheckGroup is one group of a view: its check names, sorted, and how many there are.
@@ -98,8 +108,9 @@ func (s windowChecks) failedChecks() []string {
 	return slices.Compact(names)
 }
 
-// windowRunClass is what a check's newest run came to, as the group of a view that holds it says:
-// failed, cancelled, or neither (passed, skipped, or still running, none of which fails the head).
+// windowRunClass is what the run that decides a check came to, as the group of a view that holds it
+// says: failed, cancelled, or neither (passed, skipped, or still running, none of which fails the
+// head).
 type windowRunClass int
 
 const (
@@ -108,7 +119,7 @@ const (
 	windowRunCancelled
 )
 
-// windowRun is one check's newest run: the run and what it came to.
+// windowRun is the run that decides one check, and what it came to.
 type windowRun struct {
 	ref   windowCheckRun
 	class windowRunClass
@@ -131,23 +142,58 @@ func windowCheckRuns(s windowChecks) map[string]windowRun {
 	return runs
 }
 
-// windowChecksOfCopy is the view of copied, a head as Dispatch's copy holds it: each name's run of
-// the highest check-run id, whichever App made it, as cievidence.NewestRunOfName chooses one, in the
-// group the listener's settlement put such a run in (windowRunOfCopy), and the status of each
-// context the copy holds, in any state, pending included, with GitHub's created_at. Its Generation
-// and Snapshot are zero: the copy numbers no listener generation, and reduceWindowCopy keeps the
-// generation of the row it reduces into.
+// RunRank is what the one order of one check name's runs at one head reads of a run
+// (RunRank.DecidesOver): its check-run id, and whether it was skipped (RankOfRun).
+type RunRank struct {
+	ID      int64
+	Skipped bool
+}
+
+// RankOfRun is the rank of the run of id in status with conclusion: skipped where it completed
+// with the conclusion skipped (cievidence.ConclusionSkipped). A run that has not completed is not
+// skipped.
+func RankOfRun(id int64, status cievidence.RunStatus, conclusion cievidence.Conclusion) RunRank {
+	return RunRank{ID: id, Skipped: status == cievidence.RunCompleted && conclusion == cievidence.ConclusionSkipped}
+}
+
+// DecidesOver is the one order of one check name's runs at one head: whether r decides the name
+// over other. Every choice of the run that decides a name reads it: the results read's (api's
+// newerCIRun), the window's view of the copy (windowChecksOfCopy) and its reduction into the row
+// the window holds (reduceWindowCopy, applyWindowChecks). A run that was not skipped decides over
+// a skipped one, and of two runs both skipped or both not, the run of the higher id decides, since
+// GitHub keeps every attempt of a run and the newest decides. A skipped run proves nothing of the
+// work its name names: a workflow run that does not run a job writes one under the job's name,
+// which can come after a run of that name another workflow run concluded. So a skipped run decides
+// a name only where no other run of that name is there. Neither of two ranks of one id decides
+// over the other: they are two reports of one run, and each caller keeps the newer report.
+func (r RunRank) DecidesOver(other RunRank) bool {
+	switch {
+	case r.ID == other.ID:
+		return false
+	case r.Skipped != other.Skipped:
+		return other.Skipped
+	}
+	return r.ID > other.ID
+}
+
+// windowChecksOfCopy is the view of copied, a head as Dispatch's copy holds it: the run of each
+// name that decides it (RunRank.DecidesOver), whichever App made it, in the group the listener's
+// settlement put such a run in (windowRunOfCopy), and the status of each context the copy holds,
+// in any state, pending included, with GitHub's created_at. Its Generation and Snapshot are zero:
+// the copy numbers no listener generation, and reduceWindowCopy keeps the generation of the row it
+// reduces into.
 func windowChecksOfCopy(copied CopiedHead) windowChecks {
-	newest := make(map[string]int, len(copied.Checks))
+	rank := func(check *CopiedCheck) RunRank { return RankOfRun(check.ID, check.Status, check.Conclusion) }
+	deciding := make(map[string]int, len(copied.Checks))
 	for i := range copied.Checks {
 		check := &copied.Checks[i]
-		if held, found := newest[check.Name]; !found || check.ID > copied.Checks[held].ID {
-			newest[check.Name] = i
+		if held, found := deciding[check.Name]; !found || rank(check).DecidesOver(rank(&copied.Checks[held])) {
+			deciding[check.Name] = i
 		}
 	}
-	runs := make([]windowCheckRun, 0, len(newest))
+	runs := make([]windowCheckRun, 0, len(deciding))
 	var failed, cancelled []string
-	for name, i := range newest {
+	for name, i := range deciding {
 		run, class := windowRunOfCopy(&copied.Checks[i])
 		runs = append(runs, run)
 		switch class {
@@ -186,31 +232,34 @@ func windowRunOfCopy(check *CopiedCheck) (windowCheckRun, windowRunClass) {
 //
 // The copy only gains: a head's revision only rises, and the copy deletes no check a revision
 // leaves out, so a view of it read under the row's lock is never older than an earlier view of it
-// the row holds. So in applies, at the same runs too, unless it holds a lower run of some name and
-// a higher run of none, which only a row the release before reduced from a listener settlement can
-// hold ahead of the copy; then only a status in it created after the row's status of its context
-// applies, and nothing else. Applied, it decides every name it reports at the newest run of that
-// name over both (applyWindowChecks), and a failure or cancellation held of a name it leaves out
-// stays. The view keeps held's generation, so a process of the release before, which orders the
-// listener's settlements by their generations, compares its own alone.
+// the row holds. So in applies, at the same runs too, unless the row's run of some name decides
+// over in's (RunRank.DecidesOver) and in's run of no name decides over the row's, which only a row
+// the release before reduced from a listener settlement can hold ahead of the copy; then only a
+// status in it created after the row's status of its context applies, and nothing else. A row the
+// release before wrote kept each name's run of the highest id, so it can hold a skipped run of a
+// higher id than in's concluded run of that name: in's run decides over it, and in applies.
+// Applied, it decides every name it reports at the run of that name that decides over both
+// (applyWindowChecks), and a failure or cancellation held of a name it leaves out stays. The view
+// keeps held's generation, so a process of the release before, which orders the listener's
+// settlements by their generations, compares its own alone.
 func reduceWindowCopy(held *windowChecks, in windowChecks) windowChecks {
 	if held == nil {
 		return in
 	}
 	in.Generation = held.Generation
 	known := windowCheckRuns(*held)
-	var higher, lower bool
+	var ahead, behind bool
 	for _, ref := range in.CheckRuns {
 		run, found := known[ref.Name]
 		switch {
-		case !found || ref.ID > run.ref.ID:
-			higher = true
-		case ref.ID < run.ref.ID:
-			lower = true
+		case !found || ref.rank().DecidesOver(run.ref.rank()):
+			ahead = true
+		case run.ref.rank().DecidesOver(ref.rank()):
+			behind = true
 		}
 	}
 	switch {
-	case higher || !lower:
+	case ahead || !behind:
 		return applyWindowChecks(*held, known, in)
 	case windowStatusNews(held.Statuses, in.Statuses):
 		view := *held
@@ -264,10 +313,11 @@ func windowCheckResults(s windowChecks) (failed, passed, running []string) {
 
 // applyWindowChecks is held once in, a newer or mixed observation, is applied whole.
 func applyWindowChecks(held windowChecks, known map[string]windowRun, in windowChecks) windowChecks {
-	// The fence: each name's run of highest id over both, an equal id the newer report of it.
+	// The fence: each name's run that decides over both (RunRank.DecidesOver), an equal id the
+	// newer report of it.
 	fence := known
 	for name, run := range windowCheckRuns(in) {
-		if kept, found := fence[name]; !found || run.ref.ID >= kept.ref.ID {
+		if kept, found := fence[name]; !found || !kept.ref.rank().DecidesOver(run.ref.rank()) {
 			fence[name] = run
 		}
 	}

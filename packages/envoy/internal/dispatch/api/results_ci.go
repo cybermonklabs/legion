@@ -220,8 +220,9 @@ type ciRecordRun struct {
 
 // readCIRecords reads what the copy of intake's CI record holds of heads and of their runs named in
 // names, in one statement on the request's own context (delivery.ReadCIHeadCopies, the one read of
-// the copy the merge window reads through too), and keeps the run of each name at each head by
-// newerCIRun. It answers every head given, a head the copy has no row of as
+// the copy the merge window reads through too), and keeps the run of each name at each head that
+// decides it (newerCIRun): the newest run that was not skipped, and a skipped run only where no
+// other run of that name is there. It answers every head given, a head the copy has no row of as
 // a record that is not held, and sends nothing where heads is empty. The copy keys each head by its
 // repository's canonical name, lower-cased, and its commit (delivery.CIHeadOf), and holds each run
 // under its name as GitHub writes it, which a check's trimmed `ci_check` names.
@@ -543,12 +544,17 @@ func withCIHead(heads []delivery.NewestHead, head delivery.AttributedHead) []del
 }
 
 // newerCIRun is the one choice of the run of a name at a head: whether candidate, a run of the name
-// there, is kept over held, the one kept so far, nil where none is. GitHub keeps every attempt of a
-// run, and the newest decides, so the run of the higher id is kept, of any App
-// (classify.mergeAttemptSets in the daemon keeps one name's run the same way). The read of the copy
-// of intake's CI record chooses by it (readCIRecords).
+// there, is kept over held, the one kept so far, nil where none is. It keeps candidate where it
+// decides the name over held by the one order of a name's runs (delivery.RunRank.DecidesOver), of
+// any App: a run that was not skipped over a skipped one, and else the run of the higher id, since
+// GitHub keeps every attempt of a run and the newest decides, so a skipped run answers the check
+// only where no other run of its name is at the head. The read of the copy of intake's CI record
+// chooses by it (readCIRecords), as the merge window's view of the copy chooses.
 func newerCIRun(held, candidate *ciRun) bool {
-	return held == nil || candidate.id > held.id
+	rank := func(run *ciRun) delivery.RunRank {
+		return delivery.RankOfRun(run.id, cievidence.RunStatus(run.status), cievidence.Conclusion(run.conclusion))
+	}
+	return held == nil || rank(candidate).DecidesOver(rank(held))
 }
 
 // newestResultsFirst orders results as the read of the stored ones does (loadCheckResults), by

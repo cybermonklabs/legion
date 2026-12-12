@@ -3909,6 +3909,50 @@ func TestCIResultIsTheRunOfTheHighestID(t *testing.T) {
 	assertDerived(t, check, 34, ciCheckRun, "failure", "fail", headCommit)
 }
 
+// A run a workflow run skipped proves nothing of the work its name names, so it never hides a run
+// of that name another workflow run concluded at the head, though its id is higher: c1's run
+// concluded success in a dispatched workflow run and a pull_request workflow run made after it
+// skipped a run of the same name, so the success decides c1, a pass; c3's run failed and a later
+// workflow run skipped it the same way, so the failure decides c3, a fail. c2's name has no run but
+// a skipped one, which still decides it: no result, for the case skipped, as a lone skipped run
+// answers (TestCIResultReadsEachOutcomeOfTheNamedRun).
+func TestASkippedRunDoesNotHideAConcludedRunOfItsName(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := resultsCIServed(t)
+	issue := issueInRepository(t, handler, "RESCK", "acme/widgets", "Skipped")
+	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+		ciCheckBlock("c1", ciCheckKept)+"\n"+
+			ciCheckBlock("c2", `negative_control="`+ciCheckNegativeControl+`" ci_check="lint"`)+"\n"+
+			ciCheckBlock("c3", `negative_control="`+ciCheckNegativeControl+`" ci_check="build"`))
+	writeHead(t, database, "acme/widgets", 7, headCommit, "open", issue.Key)
+
+	inWorkflowRun := func(run delivery.CopiedCheck, suite int64, event string) delivery.CopiedCheck {
+		run.CheckSuiteID, run.WorkflowEvent = suite, event
+		return run
+	}
+	writeCIRecord(t, database, "acme/widgets", headCommit,
+		inWorkflowRun(completedRun(71, ciCheckRun, "success"), 701, "workflow_dispatch"),
+		inWorkflowRun(completedRun(72, "build", "failure"), 701, "workflow_dispatch"),
+		inWorkflowRun(completedRun(81, ciCheckRun, "skipped"), 702, "pull_request"),
+		inWorkflowRun(completedRun(82, "build", "skipped"), 702, "pull_request"),
+		inWorkflowRun(completedRun(83, "lint", "skipped"), 702, "pull_request"))
+	read := readResults(t, handler, issue.Key)
+
+	passed := checkOf(t, read, "c1")
+	assertCI(t, passed, ciCheckRun, model.CIStatePass, "success", ciVerdictLineOf("c1", ciCheckRun, "pass", headCommit))
+	assertDerived(t, passed, 71, ciCheckRun, "success", "pass", headCommit)
+
+	failed := checkOf(t, read, "c3")
+	assertCI(t, failed, "build", model.CIStateFail, "failure", ciVerdictLineOf("c3", "build", "fail", headCommit))
+	assertDerived(t, failed, 72, "build", "failure", "fail", headCommit)
+
+	lone := checkOf(t, read, "c2")
+	assertCI(t, lone, "lint", model.CIStateNoResult, "skipped", ciUnconcludedLineOf("c2", "lint", "skipped"))
+	if len(lone.Results) != 0 || lone.PassStands.Answer != model.PassStandsNo {
+		t.Fatalf("c2 holds %+v and pass_stands %+v, want no result and no pass from its lone skipped run", lone.Results, lone.PassStands)
+	}
+}
+
 // A ci_check name written with spaces around it is either refused at the write or answered by
 // the run it names without them, never stored as a name no run carries: the spaces cannot be
 // seen in the editor, and docs.CarriesCICheck already trims the value, so the write path and the
