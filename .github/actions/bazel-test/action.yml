@@ -21,7 +21,7 @@ inputs:
     required: false
     default: ""
   unit:
-    description: The configured unit name (after `<caller>/` in .github/ci/configurations.json).
+    description: The configured unit name, without the caller prefix. Read from .github/ci/configurations.json.
     required: true
   leg:
     description: Which leg of the unit this runner takes, from 1.

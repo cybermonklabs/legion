@@ -1420,6 +1420,8 @@ go_srcs(
 job_steps_test(
     name = "lint_go_notices_steps",
     data = [
+        # Lint prepares this archive synchronously before its graph queries, without installing OMP.
+        ":action_install_omp",
         ":lint_go_notices_go_srcs",
         ":release_push",
         "//:.github/agent-secrets-client-targets.json",

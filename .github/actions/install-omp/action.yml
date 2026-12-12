@@ -15,11 +15,20 @@ description: >-
   A refusal names its cause and installs nothing: a pin of another shape, a Dockerfile with no
   digest, a fetch that fails, or an archive whose sha256 is not the pinned one. There is no other
   source. The download stops within 80 seconds.
+
+  With archive-only, it retains and exports the verified archive without unpacking it, installing
+  Oh My Pi or executing the linux-x64 program, so graph-only callers can run on arm64.
 inputs:
   retain-archive:
     description: >-
       'true' to keep the verified original archive and export LEGION_OMP_RELEASE_ARCHIVE for
-      targets that declare the omp_release tool. The default still removes the archive.
+      targets that declare the omp_release tool. The default removes it unless archive-only is true.
+    required: false
+    default: "false"
+  archive-only:
+    description: >-
+      'true' to retain and export LEGION_OMP_RELEASE_ARCHIVE after verification, without unpacking,
+      installing or executing Oh My Pi. This mode implies retain-archive and exports no LEGION_TEST_OMP.
     required: false
     default: "false"
 runs:
@@ -29,11 +38,16 @@ runs:
       shell: bash
       env:
         RETAIN_ARCHIVE: ${{ inputs.retain-archive }}
+        ARCHIVE_ONLY: ${{ inputs.archive-only }}
       run: |
         set -euo pipefail
         case "$RETAIN_ARCHIVE" in
           true | false) ;;
           *) echo "::error::install-omp: retain-archive must be true or false" >&2; exit 1 ;;
+        esac
+        case "$ARCHIVE_ONLY" in
+          true | false) ;;
+          *) echo "::error::install-omp: archive-only must be true or false" >&2; exit 1 ;;
         esac
         dockerfile=packages/daemon/docker/worker.Dockerfile
         pin=$(<.omp-pin)
@@ -54,8 +68,12 @@ runs:
         fi
         dir="$RUNNER_TEMP/omp"
         archive="$RUNNER_TEMP/omp.tar.gz"
-        rm -rf "$dir" "$archive"
-        mkdir -p "$dir"
+        if [ "$ARCHIVE_ONLY" = true ]; then
+          rm -f "$archive"
+        else
+          rm -rf "$dir" "$archive"
+          mkdir -p "$dir"
+        fi
         started=$(date +%s)
         # The release host can return HTTP 500 for about 7 s at a time.
         # The retry delay lets the next attempt start after such a burst.
@@ -71,6 +89,11 @@ runs:
           echo "::error file=$dockerfile::install-omp: the archive of $pin has sha256 $got, and ARG OMP_SHA256 of $dockerfile pins $digest, so it is refused and nothing is installed" >&2
           rm -f "$archive"
           exit 1
+        fi
+        if [ "$ARCHIVE_ONLY" = true ]; then
+          echo "LEGION_OMP_RELEASE_ARCHIVE=$archive" >> "$GITHUB_ENV"
+          echo "retained $pin archive (sha256 $got) in $(( $(date +%s) - started ))s without installing Oh My Pi"
+          exit 0
         fi
         tar -xzf "$archive" -C "$dir" --strip-components=1 --no-same-owner
         if [ "$RETAIN_ARCHIVE" = true ]; then

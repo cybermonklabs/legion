@@ -190,6 +190,13 @@ jobs:
           if ((${#fetch[@]} == 0)); then echo "The checkout holds every base commit, so nothing is fetched"; exit 0; fi
           git fetch --no-tags --depth=1 --filter=blob:none origin "${fetch[@]}"
 
+      # Whole-graph queries reach @omp_release; ARM64 lint needs its original verified archive,
+      # not an installation or execution of the linux-x64 program.
+      - name: Prepare the verified OMP archive for graph queries
+        uses: ./.github/actions/install-omp
+        with:
+          archive-only: 'true'
+
       # Bazel for the two pooled commands that ask it about the tree, below: here, before the first
       # command is queued, so that the image trigger check, the longest of them, starts with the
       # first commands rather than after the boundary step. It fetches nothing with git.

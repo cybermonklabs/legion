@@ -47,6 +47,10 @@
 #                              through an actual native fallback command, or ALWAYS_RUN_STEPS
 #                              names the always-run step that runs it.
 #                              Prepared native step targets remain declarations, not execution.
+#                              An assigned public service_test also holds its resolved test
+#                              executable, never every manual target or a name-based _inner set.
+#   service-wrapper-unit-coverage Assigned graph/native wrappers hold only their declared
+#                              executables; incomplete or unassigned wrappers hold none.
 #   every-test-file-in-a-target bazel/test-inventory.sh passes.
 #   tree-aggregates-complete   each tree aggregate (bazel/tree-aggregates.sh) lists the all_files
 #                              of every package under its directory, each context_tree aggregate
@@ -264,13 +268,19 @@ def pin_targets(name, units, native):
 
 
 @cache
-def native_declarations():
-    """Native source holders for lint; live framework inventories belong to coverage-list."""
+def coverage_reader():
     import importlib.util
 
     spec = importlib.util.spec_from_file_location("coverage_list", "bazel/coverage-list.py")
     coverage = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(coverage)
+    return coverage
+
+
+@cache
+def native_declarations():
+    """Native source holders for lint; live framework inventories belong to coverage-list."""
+    coverage = coverage_reader()
     checkout = coverage.Checkout(Path.cwd())
     document = load(".github/workflows/ci.yaml")
     native = ci_native()
@@ -286,6 +296,8 @@ def prepared_native_target(label, rule, coverage, checkout, rows, native):
         return False
     if label in {f"//.github/ci/jobs:{name}_steps" for name in native}:
         return True
+    if rule["kind"] == "service_test":
+        label, rule = rule["native_label"], rule["native"]
     command = coverage.checkout_command(rule)
     if command is not None and ("native-command", command) in rows:
         return True
@@ -820,10 +832,21 @@ def every_test_target_in_a_unit():
         problems.append(f"the query of the test targets no unit holds fails: {error}")
         return
     coverage, checkout, native_rows, native = native_declarations()
-    rules = coverage.query_rules("set(" + " ".join(unheld) + ")") if unheld else {}
-    for label in sorted(unheld):
-        if label in rules and prepared_native_target(label, rules[label], coverage, checkout, native_rows, native):
-            continue
+    unheld = set(unheld)
+    # Read assigned wrappers too, not just the labels left outside the configured populations.
+    # query_rules follows only their test edges and refuses missing executable declarations.
+    wrappers = f'kind("service_test", ({" + ".join(expressions)}))'
+    rules = coverage.query_rules(f"set({' '.join(sorted(unheld))}) + {wrappers}") if unheld else {}
+    executables = {rule["test"] for rule in rules.values() if rule["kind"] == "service_test"}
+    native_held = {
+        label for label in unheld - executables
+        if label in rules and prepared_native_target(label, rules[label], coverage, checkout, native_rows, native)
+    }
+    wrapped_held = {
+        rule["native_label"] for label, rule in rules.items()
+        if rule["kind"] == "service_test" and (label not in unheld or label in native_held)
+    }
+    for label in sorted(unheld - native_held - wrapped_held):
         held = ALWAYS_RUN_STEPS.get(label)
         if held is None:
             problems.append(f"{label}: no unit of any job holds it, so no job runs it")
@@ -833,6 +856,98 @@ def every_test_target_in_a_unit():
             problems.append(f"{label}: no unit holds it, and {job}'s steps no longer run {path}")
     for label in sorted(set(ALWAYS_RUN_STEPS) - set(unheld)):
         problems.append(f"{label}: a unit holds it now, so ALWAYS_RUN_STEPS names it for nothing")
+
+
+def service_wrapper_unit_coverage():
+    """Exercise the unit-inventory consumer with real wrapper resolution, without running Bazel."""
+    from copy import deepcopy
+    from unittest.mock import patch
+
+    coverage = coverage_reader()
+    checkout = coverage.Checkout(Path.cwd())
+    records = [json.loads(line) for line in Path(
+        "bazel/testdata/coverage-list/service-wrapper/query.jsonl").read_text().splitlines()]
+    public, inner = (record["rule"]["name"] for record in records)
+    orphan = "//scripts/sessions:unassigned_inner"
+    unrelated = deepcopy(records[1])
+    unrelated["rule"]["name"] = orphan
+    unrelated["rule"]["attribute"].append({"name": "tags", "stringListValue": ["manual"]})
+    records.append(unrelated)
+
+    def control(name, evidence, configured, missing, rows=(), refused=None):
+        unheld = {public, inner, orphan} - ({public} if configured else set())
+        patterns = [public] if configured else ["//.github/ci/jobs:fixture_steps"]
+        expressions = f"tests({expression(patterns)})"
+        declaration_query = f"set({' '.join(sorted(unheld))}) + kind(\"service_test\", ({expressions}))"
+        by_label = {record["rule"]["name"]: record for record in evidence}
+
+        def query_records(text, output):
+            if output != "streamed_jsonproto":
+                raise AssertionError(f"unexpected query output {output}")
+            if text == declaration_query:
+                wanted = unheld | ({public} if configured else set())
+            elif text.startswith("set(") and text.endswith(")"):
+                wanted = set(text[4:-1].split())
+            else:
+                raise AssertionError(f"unexpected declaration query {text}")
+            return [json.dumps(by_label[label]) for label in sorted(wanted) if label in by_label]
+
+        def unheld_query(text):
+            if text != f"tests(//...) except ({expressions})":
+                raise AssertionError(f"unexpected population query {text}")
+            return sorted(unheld), None
+
+        found, error = [], None
+        with patch.dict(globals(), {
+            "ci_units": lambda: {"fixture": {"unit": {"patterns": patterns}}},
+            "query": unheld_query,
+            "native_declarations": lambda: (coverage, checkout, set(rows), {"test"} if rows else set()),
+            "ALWAYS_RUN_STEPS": {},
+            "problems": found,
+        }), patch.object(bazel_patterns, "query_lines", query_records):
+            try:
+                every_test_target_in_a_unit()
+            except coverage.Failed as failure:
+                error = str(failure)
+        expected = {f"{label}: no unit of any job holds it, so no job runs it" for label in missing}
+        if refused is not None:
+            if error is None or refused not in error or found:
+                problems.append(f"{name}: expected refusal {refused!r}, got {error!r} and {found!r}")
+        elif error is not None or set(found) != expected:
+            problems.append(f"{name}: expected {sorted(expected)!r}, got {found!r} and {error!r}")
+
+    control("assigned wrapper", records, True, {orphan})
+    control("unassigned wrapper", records, False, {public, inner, orphan})
+    control("missing wrapper", records[1:], True, {inner, orphan})
+
+    no_reference = deepcopy(records)
+    no_reference[0]["rule"]["attribute"] = [
+        attr for attr in no_reference[0]["rule"]["attribute"] if attr["name"] != "test"]
+    control("missing test edge", no_reference, True, set(),
+            refused=f"service_test {public} has no test executable reference")
+    control("missing executable", [records[0], records[2]], True, set(),
+            refused=f"executable {inner} is missing from bazel query")
+
+    other_edge = deepcopy(records)
+    for attr in other_edge[0]["rule"]["attribute"]:
+        if attr["name"] == "test":
+            attr["stringValue"] = orphan
+    control("only the actual executable edge counts", other_edge, True, {inner})
+
+    # A native fallback matches the wrapper's effective command, not its executable's defaults.
+    native_records = deepcopy(records)
+    command = (".", ("bash", "scripts/e2e/stage1-skeleton.sh"))
+    for attr in native_records[0]["rule"]["attribute"]:
+        if attr["name"] == "args":
+            attr["stringListValue"] = ["--in", ".", "--", *command[1]]
+    native_records[1]["rule"]["attribute"] = [
+        {"name": "srcs", "stringListValue": [coverage.CHECKOUT_RUNNER]},
+        {"name": "args", "stringListValue": ["--in", ".", "--", "false"]},
+    ]
+    control("recognized native wrapper command", native_records, False, {orphan},
+            rows={("native-command", command)})
+    control("inner defaults cannot assign a native wrapper", native_records, False, {public, inner, orphan},
+            rows={("native-command", (".", ("false",)))})
 
 
 # The directories a step of envoy-go-build reads whole, each with the step that reads it.
@@ -903,6 +1018,7 @@ CASES = {
     "every-job-has-a-class": every_job_has_a_class,
     "every-step-file-declared": every_step_file_declared,
     "every-test-target-in-a-unit": every_test_target_in_a_unit,
+    "service-wrapper-unit-coverage": service_wrapper_unit_coverage,
     "lock-inputs": lock_inputs,
     "pin-inputs": pin_inputs,
     "step-directories-declared": step_directories_declared,
@@ -914,6 +1030,8 @@ for mode in modes:
     print(f"timing: case {mode} start", file=timing, flush=True)
     try:
         problems.clear()
+        if mode == "every-test-target-in-a-unit":
+            service_wrapper_unit_coverage()
         CASES[mode]()
         (out_dir / f"{mode}.out").write_text("\n".join(problems) + ("\n" if problems else ""))
         (out_dir / f"{mode}.status").write_text("1" if problems else "0")
@@ -989,7 +1107,7 @@ py_cases=()
 for name in "${cases[@]}"; do
   case "$name" in
     every-test-file-in-a-target | tree-aggregates-complete | go-name-lists) ;;
-    every-job-has-a-class | every-step-file-declared | every-test-target-in-a-unit | ignored-directories-untracked | lock-inputs | pin-inputs | step-directories-declared)
+    every-job-has-a-class | every-step-file-declared | every-test-target-in-a-unit | service-wrapper-unit-coverage | ignored-directories-untracked | lock-inputs | pin-inputs | step-directories-declared)
       py_cases+=("$name")
       ;;
     *)
@@ -1061,7 +1179,7 @@ for name in "${cases[@]}"; do
     every-test-file-in-a-target) run_case "$name" bazel/test-inventory.sh ;;
     tree-aggregates-complete) run_case "$name" tree_aggregates_complete ;;
     go-name-lists) run_case "$name" env PYTHONDONTWRITEBYTECODE=1 python3 .github/scripts/go_name_lists.py ;;
-    every-job-has-a-class | every-step-file-declared | every-test-target-in-a-unit | ignored-directories-untracked | lock-inputs | pin-inputs | step-directories-declared)
+    every-job-has-a-class | every-step-file-declared | every-test-target-in-a-unit | service-wrapper-unit-coverage | ignored-directories-untracked | lock-inputs | pin-inputs | step-directories-declared)
       echo "case: $name"
       if [ -f "$py_dir/$name.status" ]; then
         out=$(cat "$py_dir/$name.out")

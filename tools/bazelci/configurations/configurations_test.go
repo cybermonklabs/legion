@@ -1,9 +1,11 @@
 package configurations
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -47,7 +49,8 @@ const live = "../../.."
 
 // liveCopy copies the checkout's catalog and workflows into a temporary root, applying each edit
 // (file relative to the root, old text, new text) exactly once, and returns the catalog and
-// ci.yaml paths.
+// ci.yaml paths. JSON copies targeted by an edit are compacted first so the edit text does not
+// depend on the checkout's JSON whitespace.
 func liveCopy(t *testing.T, edits ...[3]string) (string, string) {
 	t.Helper()
 	root := t.TempDir()
@@ -67,6 +70,13 @@ func liveCopy(t *testing.T, edits ...[3]string) (string, string) {
 			t.Fatal(err)
 		}
 		text := string(body)
+		if filepath.Ext(file) == ".json" && slices.ContainsFunc(edits, func(edit [3]string) bool { return edit[0] == file }) {
+			var compact bytes.Buffer
+			if err := json.Compact(&compact, body); err != nil {
+				t.Fatal(err)
+			}
+			text = compact.String()
+		}
 		for _, edit := range edits {
 			if edit[0] != file {
 				continue
