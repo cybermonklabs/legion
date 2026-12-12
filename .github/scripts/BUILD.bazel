@@ -1098,6 +1098,23 @@ harness_test(
     ],
 )
 
+# Job test: the committed memory-guard-kill-retry declaration through the stable-proof CLI, over
+# configured-plan, complete BEP, invocation-identity and JUnit fixture artifacts.
+harness_test(
+    name = "memory_guard_proof_test",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "memory_guard_proof_test",
+    ],
+    data = glob(["testdata/ci-unit-results/**"]) + [
+        "ci_unit_results.py",
+        "memory_guard_proof_test.py",
+        "//:.github/ci/stable-proofs.json",
+        "//bazel:bazel_patterns.py",
+    ],
+)
+
 # Job tooling-checks: every changelog fragment renders (release-push.sh fold-check over the
 # packages .github/changelog-packages lists). Not a harness: the check, over the fragments each
 # listed package's HEAD holds (it lists them with git), so it runs in the checkout. It renders them

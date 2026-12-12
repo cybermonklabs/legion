@@ -614,8 +614,11 @@ check "keeps it a failure" \
 
 # A split caller carries native failures without another aggregate runner. The actual measured
 # placement reader validates every permanent guard, fast sibling and receipt relation first.
-# A native proof consumer may instead wait for its producer's plan and judge that producer's
-# artifacts with ci-unit-result: it runs no tests, and a skipped plan supplies no proof.
+# A case-proof consumer waits for its producer and judges that producer's artifacts through the
+# shared evaluator in evaluate mode, with exactly its proof, changes and result inputs. Its gate
+# reads the output of the producer's one plan step for the same proof, so it runs no tests and a
+# skipped plan supplies no proof.
+# .github/ci-notes/ci.md#a-job-split-into-legs-is-judged-through-its-caller
 gate_facts() {
   PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" "$script_dir/../workflows" "$1" "$2" "$3" <<'PY'
 import json, pathlib, re, sys, yaml
@@ -639,31 +642,34 @@ FAIL_OPEN = "fromJSON(inputs.ci-ok-changes || '{}').result != 'success'"
 def units(job):
     return {str(value).split("/", 1)[1] for key, value in (job.get("env") or {}).items()
             if re.fullmatch(r"CONFIGURED_GROUP(_[2-9])?", str(key)) and str(value).startswith(f"{caller}/")}
+def case_proof_consumer(job, condition):
+    match = re.fullmatch(r"!cancelled\(\) && needs\.([\w-]+)\.outputs\.([\w_]+) == 'planned'", condition)
+    if not match or units(job) or job.get("needs") != match[1]:
+        return False
+    producer = called.get(match[1]) or {}
+    plan = re.fullmatch(r"\$\{\{ steps\.([\w-]+)\.outputs\.state \}\}",
+                        str((producer.get("outputs") or {}).get(match[2], "")))
+    plans = [step for step in producer.get("steps") or [] if plan and step.get("id") == plan[1]]
+    steps = job.get("steps") or []
+    readers = [step for step in steps if step.get("uses") == "./.github/actions/ci-unit-result"]
+    if len(plans) != 1 or len(readers) != 1 or readers[0] is not steps[-1]:
+        return False
+    plan_inputs = plans[0].get("with") or {}
+    proof = plan_inputs.get("proof")
+    return (plans[0].get("uses") == "./.github/actions/ci-unit-result"
+            and plan_inputs.get("mode") == "plan"
+            and bool(proof)
+            and readers[0].get("with") == {
+                "proof": proof,
+                "changes": "${{ inputs.ci-ok-changes }}",
+                "result": "${{ needs." + match[1] + ".result }}",
+            }
+            and all(step is readers[0] or str(step.get("uses", "")).startswith("actions/checkout@")
+                    for step in steps))
 def own_if(job_id, job):
     condition = condition_text(job.get("if", ""))
-    if not condition:
+    if not condition or case_proof_consumer(job, condition):
         return False
-    # A native consumer judges artifacts, not another job's status alone. Its plan output must
-    # come from the matching plan step, and no test-running step may hide behind this condition.
-    match = re.fullmatch(r"!cancelled\(\) && needs\.([\w-]+)\.outputs\.([\w_]+) == 'planned'", condition)
-    steps = job.get("steps") or []
-    if match and job.get("needs") == match[1] and steps:
-        consumer = steps[-1]
-        values = consumer.get("with") or {}
-        producer = called.get(match[1]) or {}
-        plan = re.fullmatch(r"\$\{\{ steps\.([\w-]+)\.outputs\.state \}\}",
-                            str((producer.get("outputs") or {}).get(match[2], "")))
-        plans = [step for step in producer.get("steps") or [] if plan and step.get("id") == plan[1]]
-        if (consumer.get("uses") == "./.github/actions/ci-unit-result"
-                and values.get("result") == "${{ needs." + match[1] + ".result }}"
-                and values.get("proof")
-                and all(str(step.get("uses", "")).startswith("actions/checkout@")
-                        or step is consumer for step in steps)
-                and len(plans) == 1
-                and plans[0].get("uses") == "./.github/actions/ci-unit-result"
-                and (plans[0].get("with") or {}).get("mode") == "plan"
-                and (plans[0].get("with") or {}).get("proof") == values["proof"]):
-            return False
     if job_id in holds:
         if holds[job_id] is None:
             guard = "github.event_name != 'pull_request'"
@@ -752,7 +758,7 @@ for gate in envoy-go:envoy-go-legs:envoy-go daemon-go:daemon-go-legs:daemon-go \
   echo "case: a failing leg of $removed fails ci-ok through $caller, with no job between them"
   check "ci-ok needs $caller" "$(contains "$facts" '^needed=True|')"
   check "the file $caller calls holds no job $removed" "$(contains "$facts" '|removed_present=False|')"
-  check "every gate preserves its source units, the exact validated placement guard/projection or a native proof plan" \
+  check "every gate preserves its source units or the exact validated placement guard/projection; only a case-proof consumer evaluating its producer's matching plan may gate on that plan" \
     "$(contains "$facts" '|if=none|')"
   check_runs changes lint "$leg" "$leg2"
   annotations "$leg" 'Process completed with exit code 1.'
