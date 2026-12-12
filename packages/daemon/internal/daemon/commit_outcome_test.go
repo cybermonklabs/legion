@@ -67,7 +67,7 @@ func faultedPoolOf(t *testing.T, direct *store.Pool) (*store.Pool, *testdb.Commi
 func faultedStoreOf(t *testing.T, st *store.Store) (*store.Store, *testdb.CommitFault) {
 	t.Helper()
 	proxied, fault := testdb.CommitFaults(t, st.Pool().Config().ConnString())
-	opened, err := store.Open(context.Background(), proxied)
+	opened, err := testpg.OpenStore(context.Background(), proxied)
 	if err != nil {
 		t.Fatalf("open the store through the fault proxy: %v", err)
 	}

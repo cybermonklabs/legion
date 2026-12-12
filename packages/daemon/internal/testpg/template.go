@@ -76,6 +76,17 @@ func ForProject(pool store.TxPool, project string) store.TxPool {
 	return counted
 }
 
+// OpenStore is store.Open for a test that opens a store of its own on a database, its pool naming
+// Project as the project whose barrier its transactions take (ForProject).
+func OpenStore(ctx context.Context, dsn string) (*store.Store, error) {
+	st, err := store.Open(ctx, dsn)
+	if err != nil {
+		return nil, err
+	}
+	ForProject(st.Pool(), Project)
+	return st, nil
+}
+
 // TakeExclusive takes the project barrier exclusive in tx, as a write the daemon runs under
 // treelock.Exclusive does, so the writes of the code under test wait for tx: under ctx's held
 // record where tx is a transaction of a pool that names its project, else under a record of

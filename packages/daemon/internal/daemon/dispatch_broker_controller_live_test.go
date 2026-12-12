@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -44,7 +45,7 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 	}
 	boot := func(cfg config.Config, transport http.RoundTripper) (*store.Store, *workflowRuntime) {
 		t.Helper()
-		st, err := store.Open(ctx, pool.Config().ConnString())
+		st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 		if err != nil {
 			t.Fatal(err)
 		}
