@@ -240,7 +240,7 @@ func seedPlanningRoot(t *testing.T, pool *store.Pool, records record.Store, key 
 		if err != nil {
 			return err
 		}
-		if _, err := records.OpenTreeLifecycle(context.Background(), tx, project, key, treelifecycle.AuthorityWorkflow); err != nil {
+		if _, err := records.OpenTreeLifecycle(ctx, tx, project, key, treelifecycle.AuthorityWorkflow); err != nil {
 			return err
 		}
 		return records.PutSlot(context.Background(), tx, record.Slot{Issue: key, Index: 0, AdmittedAt: time.Now()})
