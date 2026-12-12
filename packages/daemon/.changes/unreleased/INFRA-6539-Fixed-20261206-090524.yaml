@@ -20,8 +20,8 @@ body: |-
   Held messages also wait for the role's current task PR head.
   A review role's phase task adopts no working copy, and its turn and background jobs hold a
   writer's adoption of the shared checkout as every role's do.
-  A workspace read through a review role on an older or unrecorded contract whose shim answers
-  clean is checked by another reader of the same pod. Workspace removal waits for every claim
+  A workspace read through the built-in reviewer on an older or unrecorded contract whose shim
+  answers clean is checked by another reader of the same pod. Workspace removal waits for every claim
   of the issue to retire.
   Rollback, slot, retro, review-round and status handling follow the stored run and planned
   steps. Public joins remain refused and the default steps remain serial.
