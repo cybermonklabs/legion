@@ -325,8 +325,30 @@ test("U+0085 marker repairs use the engine's proof-span reading", () => {
       );
       expect(readingOf(tree.content?.[0]?.content ?? [])).toEqual([
         `a\u0085${first}b cd`,
-        [`${type} 2 4`, "proofAuthored 6 7"],
+        [`${type} 2 4`, "proofAuthored 6 7"].sort(),
       ]);
     }
+  }
+});
+
+test("a quoted list that cannot interrupt a tight item's paragraph stays a list", () => {
+  for (const markdown of [
+    "- A tight item.\n  >\n  > 2. Quoted, numbered from two.\n",
+    "- Another.\n  >\n  > > 3. Two quotes down.\n",
+    "- An empty item.\n  >\n  > -\n",
+  ]) {
+    let quoted = roundTrip(markdown).content?.[0]?.content?.[0]?.content?.[1];
+    while (quoted?.type === "blockquote") quoted = quoted.content?.[0];
+    expect(quoted?.type, markdown).toMatch(/^(bullet|ordered)_list$/);
+  }
+});
+
+test("list and definition endings inside tight items keep their own blocks", () => {
+  for (const markdown of [
+    "- [^uk]: - a\n      ```\n      x\n      ```\n  tail\n",
+    "> - [^qd]: a\n>\n>   tail\n",
+    "> - [^qe]: a\n>\n>\n>   tail\n",
+  ]) {
+    roundTrip(markdown);
   }
 });
