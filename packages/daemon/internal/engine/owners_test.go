@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/engine"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
 type (
@@ -27,19 +28,29 @@ func TestAnUnownedFactIsRefusedAtBootAndAtRunTime(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewOwners: %v", err)
 	}
-	e := newEngine(t, engine.Config{Owners: owners})
+	st := storeRig(t, "")
+	e := newEngine(t, engine.Config{Owners: owners, Pool: st.PG()})
 	y := engine.KindOf(factY{})
 	opened := false
+	if marked(t, st, "1") {
+		t.Fatal("the fresh database already has the mark")
+	}
 	_, err = e.Submit(context.Background(), engine.Task{
 		Name: "unowned", Keys: []engine.Key{engine.Global()}, Root: engine.AllTrees(),
 		Fact: &engine.FactMark{Kind: y, Repeat: engine.Final, Source: "test", EventID: "1"},
-		Open: func(context.Context) error { opened = true; return nil },
+		Open: engine.Write(st.PG(), func(context.Context, pg.Tx, engine.Turn) (engine.Outcome, error) {
+			opened = true
+			return engine.Outcome{}, nil
+		}),
 	})
 	if !errors.Is(err, engine.ErrUnownedFact) || !strings.Contains(err.Error(), string(y)) {
 		t.Fatalf("Submit of an unowned fact returned %v, want ErrUnownedFact naming %s", err, y)
 	}
 	if opened {
 		t.Fatal("the unowned fact's task was opened")
+	}
+	if marked(t, st, "1") {
+		t.Fatal("the refused unowned fact wrote a processed_events row")
 	}
 	if s := e.Series(); s.QueuedTasks != 0 || s.Tasks != 0 {
 		t.Fatalf("the unowned fact took a place or ran: %+v", s)
