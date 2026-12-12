@@ -48,7 +48,7 @@ type Text = Parameters<typeof defaultHandlers.text>[0];
  *  nothing else between `<` and `>` as a link. */
 const EMAIL_AUTOLINK =
   /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$/;
-const URI_AUTOLINK = /^[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\u0000-\u0020<>\u007f]*$/;
+const URI_AUTOLINK = /^[A-Za-z][A-Za-z0-9+.-]{1,31}:[!-;=?-~\u0080-\uffff]*$/;
 
 /** An email GFM's literal transform links where a text opens with it. */
 const EMAIL_AT_START = /^[\w+.-]+@[\w-]+(?:\.[\w-]+)+/;
@@ -58,7 +58,8 @@ const EMAIL_AT_START = /^[\w+.-]+@[\w-]+(?:\.[\w-]+)+/;
  *  first character. */
 function bareEmail(node: Link, parent: Parent | undefined): boolean {
   const child = node.children[0];
-  if (parent === undefined || node.title || node.children.length !== 1 || child?.type !== "text") return false;
+  if (parent === undefined || node.title || node.children.length !== 1 || child?.type !== "text")
+    return false;
   if (`mailto:${child.value}` !== node.url || !EMAIL_AUTOLINK.test(child.value)) return false;
   const siblings = parent.children as readonly { type: string; value?: string }[];
   const index = siblings.indexOf(node);

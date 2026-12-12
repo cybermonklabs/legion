@@ -50,9 +50,13 @@ func TestBlockTextContentReadsTheItemCorporaAsTheItemDoes(t *testing.T) {
 		// refused for reading it otherwise - indented code right after a list or a quote, an empty
 		// item and a blank line inside another item - reads as one typed block and is cut; and a
 		// tab after text that parser opens no container at is kept, so a code span crossing it reads
-		// as the item's with no allowance for its ends.
+		// as the item's with no allowance for its ends. A line of a code span that starts with spaces
+		// and tabs keeps them as the item's span holds them (containerFacts.writeCodeLead), so its
+		// span reads as the item's, a tab in it compared run by run, where the cut keeps the line's
+		// blocks; the four left at their ends keep their spaces where a tab's rest counts as a
+		// character to the item's span.
 		{"random openers, markers and blank lines", randomItemTexts(7000),
-			corpusCounts{texts: 7000, cut: 7000, empty: 636, exact: 4000, byRuns: 2299, spanEnds: 9, setAside: 56}},
+			corpusCounts{texts: 7000, cut: 7000, empty: 636, exact: 4000, byRuns: 2304, spanEnds: 4, setAside: 56}},
 	} {
 		t.Run(corpus.name, func(t *testing.T) {
 			counts := corpusCounts{texts: len(corpus.texts)}

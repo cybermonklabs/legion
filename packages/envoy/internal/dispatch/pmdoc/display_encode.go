@@ -1,9 +1,7 @@
 package pmdoc
 
 // The display tree's encoding carries what a reader needs to draw the document and nothing
-// else. It is the encoding alone that is cut: ReadForDisplay's tree is untouched, so the
-// cross-reader differential, which holds that tree against the browser's engines
-// (gen/differential.sh), still compares whole trees.
+// else. Only the encoding is cut: ReadForDisplay's tree is untouched.
 //
 // What is left out is what the browser's schema puts back by itself. The dashboard builds the
 // document node by node with `schema.nodes[type].create(attrs, content, marks)`

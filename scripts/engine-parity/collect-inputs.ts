@@ -96,7 +96,7 @@ const counts = new Map<string, number>();
 
 type Input =
   | { id: string; source: string; md: string }
-  | { id: string; source: string; tree: JSONNode; expect?: unknown }
+  | { id: string; source: string; tree: JSONNode }
   | { id: string; source: string; op: { document: string; edits: unknown[] } };
 
 function writer(set: string) {
@@ -155,8 +155,6 @@ interface WriterTree {
   name: string;
   block?: "list_item" | "blockquote";
   runs: TreeRun[];
-  reading?: unknown;
-  readsBack?: unknown;
 }
 
 function paragraphDocument(runs: TreeRun[], block?: WriterTree["block"]): JSONNode {
@@ -181,12 +179,7 @@ function paragraphDocument(runs: TreeRun[], block?: WriterTree["block"]): JSONNo
 
 function putWriterTrees(put: (input: Input) => void, source: string, rows: WriterTree[]) {
   for (const row of rows) {
-    put({
-      id: `${source}:${row.name}`,
-      source,
-      tree: paragraphDocument(row.runs, row.block),
-      expect: { reading: row.reading, readsBack: row.readsBack },
-    });
+    put({ id: `${source}:${row.name}`, source, tree: paragraphDocument(row.runs, row.block) });
   }
 }
 
@@ -213,8 +206,10 @@ function collectInventories(put: (input: Input) => void) {
   for (const { name, md } of REQUIRED_TEXTS) {
     put({ id: `probe:required:${name}`, source: "probe:required", md });
   }
-  for (const input of records<Input>(join(import.meta.dir, "fixtures/spec-extract.jsonl"))) {
-    put(input);
+  for (const name of ["spec-extract", "block-cuts"]) {
+    for (const input of records<Input>(join(import.meta.dir, `fixtures/${name}.jsonl`))) {
+      put(input);
+    }
   }
   const unicode = readJSON(join(fixtures, "inline-unicode-boundaries.json")) as {
     fixtures: { name: string; input: JSONNode; seed: string; text: string; range: number[] }[];

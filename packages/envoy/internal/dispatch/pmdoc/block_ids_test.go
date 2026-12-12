@@ -1,6 +1,7 @@
 package pmdoc
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -364,5 +365,43 @@ func TestParseWrittenAsReplacementMakesNoRefusalALiveDocumentRelaxes(t *testing.
 				t.Fatalf("ParseWrittenAsReplacement beside a rendering that reads back as another document = %v, want ErrMisreadRendering", err)
 			}
 		})
+	}
+}
+
+func diffJSON(doc *Node) ([]byte, error) {
+	raw, err := doc.JSON()
+	if err != nil {
+		return nil, err
+	}
+	var tree map[string]any
+	if err := json.Unmarshal(raw, &tree); err != nil {
+		return nil, err
+	}
+	removeBlockIDs(tree)
+	return json.Marshal(tree)
+}
+
+func withoutBlockIDs(doc *Node) *Node {
+	raw, err := diffJSON(doc)
+	if err != nil {
+		panic(err)
+	}
+	out, err := FromJSON(raw)
+	if err != nil {
+		panic(err)
+	}
+	return out
+}
+
+func removeBlockIDs(node map[string]any) {
+	if attrs, ok := node["attrs"].(map[string]any); ok {
+		delete(attrs, "blockId")
+		if len(attrs) == 0 {
+			delete(node, "attrs")
+		}
+	}
+	children, _ := node["content"].([]any)
+	for _, child := range children {
+		removeBlockIDs(child.(map[string]any))
 	}
 }

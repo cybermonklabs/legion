@@ -167,9 +167,7 @@
 //     browser row of that name in
 //     packages/dispatch/e2e/inline-writer-boundaries.e2e.ts read; Go's writer,
 //     which keeps a space at a mark's edge inside the mark, is held to the
-//     tree's own reading. `readsBack`, where present, instead holds every
-//     writer to the declared reading less marks whose delimiter run stands
-//     right beside U+000B or U+0085. The corpus cannot hold them: many hold
+//     tree's own reading. The corpus cannot hold them: many hold
 //     marks held with `_`, which no parse gives, since a parse holds every
 //     mark with `*`, and the set's point is the tree a person's editing leaves,
 //     from which each writer starts, where a corpus file's tree is the

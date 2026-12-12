@@ -31,8 +31,10 @@ import {
 } from "./lib-headless.js";
 import { TYPED_BLOCK_OPENING } from "./paragraph-lines.js";
 import type { MarkdownParsedSpec } from "./proof-schema.js";
+import { withoutCommentsMeasured } from "./raw-html.js";
 import { closeUnchecked, type ParserStackLike, readRefusal } from "./server-checks.js";
 import { refusesTypedNesting } from "./strict-typed-refusals.js";
+import { type TableCodePipe, tableCodePipes } from "./table-code-pipes.js";
 import { closingFenceOf, markdownSource, openingLineOf } from "./typed-block-drawing.js";
 
 /** What the host throws to end a syntax-only read once the remark steps have left their tree. */
@@ -77,7 +79,9 @@ export type EngineRequest =
       readonly name: string;
       readonly attributes: readonly WrittenAttribute[];
     }
-  | { readonly op: "install"; readonly blockSchema: BlockSchema };
+  | { readonly op: "install"; readonly blockSchema: BlockSchema }
+  | { readonly op: "withoutHTMLComments"; readonly value: string }
+  | { readonly op: "tableCodePipes"; readonly doc: DocumentJSON };
 
 /** Where the block at `path` (the child indices from the document down to it) stands in the
  *  Markdown, in UTF-8 byte offsets. A write's span of a typed block also holds the attributes its
@@ -116,6 +120,8 @@ export type EngineAnswer =
     }
   | { readonly markdown: string; readonly blocks: BlockSpan[] }
   | { readonly attributes: string }
+  | { readonly value: string; readonly scanWork: number }
+  | { readonly tableCodePipes: TableCodePipe[] }
   | Record<string, never>
   | {
       readonly refusal: {
@@ -388,6 +394,14 @@ export function createEngineHost(blockSchema: BlockSchema): EngineHost {
           case "install":
             install(request.blockSchema);
             return {};
+          case "withoutHTMLComments":
+            return withoutCommentsMeasured(request.value);
+          case "tableCodePipes":
+            return {
+              tableCodePipes: tableCodePipes(
+                documentFromJSON(assembly("strict", true).schema, request.doc)
+              ),
+            };
           default:
             throw new Error(`unknown engine request ${JSON.stringify(op)}`);
         }

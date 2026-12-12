@@ -279,6 +279,8 @@ filegroup(
         "tsconfig.json",
         "//packages/cipher-client:srcs",
         "//packages/contracts:srcs",
+        "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
+        "//packages/proof-editor:srcs",
     ],
     visibility = ["//visibility:public"],
 )

@@ -39,7 +39,9 @@ export function addressSafeText(node: TextNode, parent: Parent, state: State, in
   const value = node.value;
   const addresses =
     value.includes("@") && value.includes("dispatch://")
-      ? referenceSpans(value, "dispatch://").filter((span) => value.slice(span.start, span.end).includes("@"))
+      ? referenceSpans(value, "dispatch://").filter((span) =>
+          value.slice(span.start, span.end).includes("@")
+        )
       : [];
   if (addresses.length === 0) return defaultHandlers.text(node, parent, state, info);
   const unsafe = state.unsafe;

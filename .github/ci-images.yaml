@@ -87,8 +87,8 @@ images:
   # "The server LEGION_TEST_PG_DSN names"), Envoy's testpg.Image, and the development, end-to-end
   # and load-test scripts.
   - built: .github/pgvector-textsearch/pgvector-textsearch.Dockerfile
-    tag: pgvector-textsearch-59cb874f
-    digest: sha256:59cb874f73670f738f9d527082a263e0548b52e083cc85f26999a5b255911df1
+    tag: pgvector-textsearch-769c2693
+    digest: sha256:769c2693efe456e6c27ad4f1a587a09b0bb921263051fbab0bfacced217425e7
 
   # PgBouncer 1.25.2, the pool internal/ompsessions' TestEveryPoolPinsItsSearchPath starts with
   # docker in transaction mode in front of its test Postgres: its PoolImage constant
@@ -298,8 +298,8 @@ images:
   # it. Every CI job that can launch WebKit or Firefox runs in
   # it, pinned at this digest by each `.github/workflows/dispatch-browser.yaml#container:`.
   - built: .github/docker/browser.Dockerfile
-    tag: browser-cc313c05
-    digest: sha256:cc313c05999e98d73173fcefe66772f007bca9d799ecef018dd2f4a0fb9fd5ed
+    tag: browser-06d9a460
+    digest: sha256:06d9a460628aa0c9d86f42a2cfc3e12c8198a11d7ad68862e932d0ab0b630073
 
   # The pinned LLVM 21.1.8 toolchain image; its last layer is /opt/llvm (.github/llvm/llvm.Dockerfile).
   - built: .github/llvm/llvm.Dockerfile

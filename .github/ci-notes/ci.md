@@ -667,8 +667,8 @@ under the group to compare every entry that can land, not just the newest entry.
 Once a preceding group merges, main's tip advances to its head and that comparison base moves with it.
 
 The native workflow steps that check a merge group's history obtain their comparison independently
-of the Bazel test environment. Envoy-go-build's edited-migrations check, pmdoc differential and
-migration lint use that producer's `migration-base` output. Other readers find their own base:
+of the Bazel test environment. Envoy-go-build's edited-migrations check and migration lint use
+that producer's `migration-base` output. Other readers find their own base:
 the README guard's base step,
 text-checks' step "Point origin/main at the commit this run's tree lands onto", the lint job's
 daemon API contract check and its ShellCheck step, which both read the commit the job's step
@@ -700,7 +700,7 @@ admitted non-pull-request runs, without reading a changed-package list
 The no-base fact, `CI_COMPARISON_KIND=none`, says that a run has no base to compare its change with, such as a contributor's run of a checker before a push.
 A run with a base sets no `CI_COMPARISON_KIND`, and with the variable unset each checker below finds its base, or the event it reads its base from, as its own header says.
 Each of them refuses `CI_COMPARISON_KIND` of any other value, the empty value and `NONE` among them, and names the value it refuses.
-Each that takes an explicit base also refuses the fact beside it: the daemon API contract check beside a `DAEMON_API_CONTRACT_BASE` that names a base, and the edited-migrations check, the clone gate and the pmdoc differential beside a `--base`, even an empty one.
+Each that takes an explicit base also refuses the fact beside it: the daemon API contract check beside a `DAEMON_API_CONTRACT_BASE` that names a base, and the edited-migrations check and the clone gate beside a `--base`, even an empty one.
 Under the fact no checker reads an event, a merge ref or a base, or fetches.
 Each still runs what it can judge from the head alone, and says that it compared nothing with a base.
 These checkers honour the fact, and each one's header says which of its rules run with no base:
@@ -709,7 +709,6 @@ These checkers honour the fact, and each one's header says which of its rules ru
 - the edited-migrations check, `packages/envoy/internal/pgmigrate/cmd/edited-migrations/main.go`;
 - the choice of `check` or `check --exact` for the lint job's step "Dispatch reaches Envoy through public packages", `.github/scripts/dispatch-modules-mode.sh`;
 - dispatch-ui's clone gate, `packages/dispatch/web/scripts/clone-gate.ts`;
-- the pmdoc differential, `packages/envoy/internal/dispatch/pmdoc/gen/differential.sh`;
 - the moves registry test, `tools/moves/registry/registry_test.go#TestRegistryMoves`.
 
 ## The commit main pointed at before the push the bypass check read
@@ -2344,7 +2343,7 @@ which `merge-references` does not post.
 ## envoy-go-build: envoy's Go build, vet, format, generated-code and migration checks
 
 envoy's Go build, vet, format, generated-code and migration checks: the Go format check, the
-generated-code checks, the pmdoc fixture check and differential, the vet of the module as darwin
+generated-code checks, the pmdoc fixture check, the vet of the module as darwin
 compiles it, the check that no migration a database may have run is edited, and the build and pack
 of the envoy commands. It also runs the tests of internal/dispatch/architecture/notes,
 internal/runnerlog, internal/dispatch/specgraph, cmd/architecture-check, cmd/spec-check,
@@ -2370,27 +2369,12 @@ The test reads their export data with the host `go list -deps -export`, and Baze
 none into the host Go build cache, so the test compiles what the restored go-envoy cache lacks
 itself.
 
-Three of the job's Bazel targets hold pmdoc's generator:
+Two of the job's Bazel targets hold pmdoc's generator:
 `//packages/envoy/internal/dispatch/pmdoc/gen:check` runs gen.ts --check over the fixtures it
-writes, `testdata/engine-answers.json` among them,
+writes, `testdata/engine-answers.json` among them, and
 `//packages/envoy/internal/dispatch/pmdoc/gen:typecheck` typechecks every script under
 `packages/envoy/internal/dispatch/pmdoc/gen` against the proof editor's committed upstream
-declarations, and `//packages/envoy/internal/dispatch/pmdoc/gen:differential_test` runs the
-checkout's gen/differential.sh to its refusals of the no-base fact.
-The job installs Bun and the workspace for the step "Compare pmdoc's reading with the browser
-editor's" (gen/differential.sh).
-The differential reads pmdoc's Markdown corpus at the base and the head with Go and the editor,
-and compares the head's display reads with the editor's read-only engine.
-Both it and the edited-migrations check take the migration-base step's base output.
-Nine nonzero counts fail the job: regressions, misreads, engine-tree regressions, head panics,
-head panics in the gate's re-read, documents newly refused by the writer, engine readings Go's
-schema refuses, display readings unlike the read-only engine's, and version readings unlike the
-editing engine's.
-Churn, engine-tree churn, and lost fixed points are reported without failing the job.
-The differential stays a step, not a Bazel target, because it builds pmdoc at a second revision
-from git with the host go.
-The job's targets reach every file it reads (pmdoc's sources and corpus, gen/, and the proof
-editor's and the contracts' sources), so a change to any of them runs the job and the step.
+declarations.
 The `envoy-go` job, not this job, runs `TestRendererVersionGoldenHoldsTheCorpus`.
 The test fails when Go's rendering of a document in `testdata/corpus/*.md` changes, and its
 message asks for a `RendererVersion` increase.
@@ -2914,8 +2898,8 @@ of pmdoc's own tests.
 
 Of this lane's jobs, envoy-go-race-api alone installs Bun: the API's
 TestAReadingIsAChildNodeOfTheDecisionItReads runs this tree's dispatch command under it. pmdoc's
-Go tests read committed fixtures without Bun; the fixture check and the differential that uses the
-browser editor run in envoy-go-build. The delivery, bus, natscred and auth service tests run NATS
+Go tests read committed fixtures without Bun; the fixture check runs in envoy-go-build. The
+delivery, bus, natscred and auth service tests run NATS
 in the test process (internal/testnats), so no job here needs a container runtime of its own.
 
 Delivery, the Dispatch store, the bus, the listener, the registry store, the session cache,

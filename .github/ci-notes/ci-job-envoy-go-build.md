@@ -26,7 +26,7 @@ The standalone actions that other repositories call without `binary` keep their 
 ## Which steps run in the pool, and in what order
 
 The job's tests, its service and helper builds and its darwin vet are the targets of its three Bazel units (`envoy-go-build`, `services` and `vet-darwin`), and each Bazel step runs its unit's reached targets beside each other.
-Four commands run in the harness pool, beside each other and beside the Bazel steps: the pack of the release's listener archives, the format check, the pmdoc differential and the migration lint (the first two also have a Bazel target each, [below](#the-bazel-targets-of-four-plain-steps)).
+Three commands run in the harness pool, beside each other and beside the Bazel steps: the pack of the release's listener archives, the format check and the migration lint (the first two also have a Bazel target each, [below](#the-bazel-targets-of-four-plain-steps)).
 Each is the body of an exported shell function, `pooled_<entry>`, that `bash -e -c` runs where its script is more than one command (.github/ci-notes/ci.md#the-harness-pool says why).
 The pack and the format check are queued after the remaining go-envoy-darwin-vet and go-envoy-linux-vet cache steps, longest first.
 The pack builds `./cmd/listener` for each release architecture with the host go, which reads the go-envoy entry restored before the paired checks.
@@ -36,7 +36,7 @@ It compares the tracked operating-limit declarations with the packages envoy-dis
 The plain step that runs `.github/scripts/edited-migrations-base.sh` and writes its `base` output follows it.
 That step is the job's one fetch with a depth, and a pooled command cannot write `GITHUB_OUTPUT`.
 The link gate, a plain step, finishes before the Bazel steps start, so its refusal stops them.
-The pmdoc differential (`--minutes 3`) and the migration lint (`--minutes 3`), which take the same `base` output, are queued right after the base step.
+The migration lint (`--minutes 3`), which takes that `base` output, is queued right after the base step.
 The README guard is not this job's: it runs in the file's second job, `readme-guard`, on a runner of its own (.github/ci-notes/ci.md#why-a-job-of-its-own-guards-the-dispatch-server-readme).
 Every step that runs bazel stays a plain step, the OpenAPI check, the spec-check guard and the edited-migrations check among them: one Bazel server runs one command at a time, so a pooled bazel command would wait for the Bazel step running beside it rather than run with it.
 The setup, cache-restore and base steps stay plain steps too: each pooled command takes the PATH and caches left before it.

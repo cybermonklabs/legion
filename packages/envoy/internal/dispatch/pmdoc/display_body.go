@@ -8,7 +8,10 @@ import (
 // Stored trees have no Markdown to parse again. Their HTML values take the same value transform
 // as the browser's rawHtml:text read, without reading their literal text as Markdown.
 func bodyRawHTML(value string) string {
-	return strings.TrimFunc(withoutHTMLComments(value), jsWhitespace)
+	if strings.Contains(value, "<!--") {
+		value = withoutHTMLComments(value)
+	}
+	return strings.TrimFunc(value, jsWhitespace)
 }
 
 func withoutHTMLComments(value string) string {
