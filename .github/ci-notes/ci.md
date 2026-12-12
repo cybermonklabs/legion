@@ -148,9 +148,11 @@ Standalone jobs whose membership is fixed keep their display names.
 The job has no Bun install step: Bazel's own Bun installs the packages inside the Bazel step (`.github/actions/bazel-test`).
 The limit holds the job's slowest run, one that restored the least Bazel cache, about twice over.
 #8492 (`4d8ffda1`) added the real-answers rows to `//packages/claude-envoy:bun_test`, about 180 s of it: on `main` the target took 416.1 s, 415.7 s and 422.3 s at `4bbe69c2`, `30c6dd0a` and `69dae624`, and 601.9 s to 650.0 s at the five heads from `401c644a` to `097cd435`.
-No run on `main` since then missed both caches: each restored the repository cache, and the remote cache answered its build actions.
-The two that missed the disk cache are the slowest: at `a4abda8c` (job 150464797697) the job took 715 s, `bun_test` 643.3 s of it, and at `097cd435` (job 150470504263) `bun_test` took 650.0 s, which with the 72 s the rest of the job took at `a4abda8c` comes to about 722 s.
-The 25-minute limit, 1500 s, holds that run about twice over.
+No run on `main` since then whose `bun_test` finished missed both the repository cache and the disk cache: each restored the repository cache, and the remote cache answered its build actions.
+Of those, the two that missed the disk cache are the slowest: at `a4abda8c` (job 150464797697) the job took 715 s, `bun_test` 643.3 s of it, and at `097cd435` (job 150470504263) `bun_test` took 650.0 s and GitHub cancelled the job at the 12-minute limit, 720 s, its steps done; with the 72 s the rest of the job took at `a4abda8c`, that run comes to about 722 s.
+At `72f8c297` (job 150566875368) the 12-minute limit cut the job off, 738 s from its start to its end, before `bun_test` finished, so that run's own time and cache restores are not known.
+The 25-minute limit, 1500 s, holds the 722 s run about twice over.
+`bun_test` carries `timeout = "long"` (`packages/claude-envoy/BUILD.bazel`), so Bazel ends the target at 900 s, before the job's limit: a hung row meets that bound first.
 
 The sections from here on are `.github/workflows/ci.yaml`'s own, the router's, in the order
 their comment blocks stood in it.
