@@ -660,7 +660,7 @@ The helper reads that row's start, so live work no longer reduces the native all
 The workflow leaves 60 seconds before the whole-job deadline for the action's evidence upload and ci-ok report, then caps the remaining allowance at 1,500 seconds, the configuration's `--test_timeout`.
 It passes that fixed absolute deadline to the test as `CARRY_NATIVE_CLOCK_DEADLINE`, so Bazel startup and other time already spent cannot reset it.
 An unreadable deadline or an allowance of at most 60 seconds fails by name, rather than skipping the unit or starting a fresh 1,500-second budget.
-A configuration's flags are literal (`tools/bazelci/configurations`), so the outer target's own `--test_timeout` stays 1,500 seconds even where less remains: a hang in setup or the controls, before the positive scenario, is cut by that timeout or by the 32-minute row limit.
+A configuration's flags are literal (`tools/bazelci/configurations`), so the outer target's own `--test_timeout` stays 1,500 seconds even where less remains; the setup script bounds its own work by the fixed deadline instead (below).
 The same 32-minute row limit also covers the job's post steps: the remote-cache drain where setup-bazel started that cache.
 The drain waits up to 60 seconds for queued uploads, and the workflow's 60-second reserve does not guarantee that it finishes.
 The outer invocation takes the configuration's flags:
@@ -678,6 +678,8 @@ A pass, a skip, a tool-launch error, an empty event stream, an unrelated setup f
 The positive native invocation is `go tool test2json -p github.com/sjawhar/legion/tools/moves/cmd/legion-carry -t <binary> -test.v=test2json -test.run=^TestNativeClockBuild$ -test.count=1 -test.timeout=<budget>s`.
 Its `<budget>` is the smaller of Bazel's remaining `TEST_TIMEOUT` after setup and the controls, and the seconds left until `CARRY_NATIVE_CLOCK_DEADLINE`, less 60 seconds for event checks and receipts.
 The script requires the fixed deadline at startup and fails by name if either bound leaves no positive Go timeout.
+Before setup and before each control, it checks the seconds left until `CARRY_NATIVE_CLOCK_DEADLINE`, less the same 60 seconds, and fails by name when too few remain: any at all for setup, and 60 for a control, which runs under a one-minute Go timeout.
+It runs each setup step that fetches or compiles (the head's fetch and checkout, the module download, the buildtools build and the test compile) under `timeout` set to those seconds, and names the step that overruns them.
 Go's timeout is below both the outer target and whole-job deadlines, allowing time for its goroutine dump and events; GitHub cancellation or work that overruns the reserved margins can still interrupt capture or upload.
 Its event reader requires exactly that named scenario to run and pass, with no skipped, failed, extra or absent test result.
 

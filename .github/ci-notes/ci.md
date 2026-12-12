@@ -2909,7 +2909,7 @@ An unreadable deadline or insufficient remaining allowance fails by name.
 The positive Go binary's timeout is the smaller of the remaining outer target allowance and the time left to that fixed deadline, less another 60 seconds for event checks and receipts.
 It must be positive and below both outer target and whole-job deadlines; otherwise the script fails by name.
 A configuration's flags are literal (`tools/bazelci/configurations/configurations.go#validate` refuses an expression), so Bazel's own timeout for the target stays 1,500 seconds even where less remains at the budget step.
-There the fixed deadline still ends the positive Go run in time, but a hang in the setup or the controls before it is cut off only by that 1,500 seconds or by the row's 32-minute limit.
+The script therefore bounds its own setup and controls by the fixed deadline: before setup and before each control it requires time left after its 60-second margin, a minute for a control, and it runs each setup step that fetches or compiles under `timeout` set to that time, naming the step that overruns it.
 These margins allow timeout diagnostics and evidence processing but do not guarantee capture or upload if GitHub cancels the job or work overruns them.
 The same 32-minute row limit also covers the job's post step, the remote-cache drain where setup-bazel started that cache.
 The drain waits up to 60 seconds for queued uploads, and the workflow's 60-second reserve does not guarantee that it finishes.

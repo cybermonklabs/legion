@@ -56,8 +56,35 @@ fi
 [[ $CARRY_NATIVE_CLOCK_HEAD_SHA =~ ^[0-9a-f]{40}$ ]] || { echo 'native clock head must be 40 lowercase hex digits' >&2; exit 2; }
 [[ ${TEST_TIMEOUT:-} =~ ^[0-9]+$ ]] || { echo 'native clock requires the Bazel test budget TEST_TIMEOUT in seconds' >&2; exit 2; }
 [[ ${CARRY_NATIVE_CLOCK_DEADLINE:-} =~ ^[1-9][0-9]*$ ]] || { echo 'native clock requires CARRY_NATIVE_CLOCK_DEADLINE: fixed workflow deadline in epoch seconds' >&2; exit 2; }
-[ "$((CARRY_NATIVE_CLOCK_DEADLINE - $(date +%s)))" -gt 60 ] || { echo 'native clock requires remaining job budget: fixed deadline is expired or leaves no positive Go timeout after the 60s evidence margin' >&2; exit 1; }
-for tool in git go bazel jq sha256sum tee mkfifo setsid ps awk; do
+# The outer target's --test_timeout is the configuration's fixed 1,500 seconds, so the script bounds
+# its own work by the fixed workflow deadline, keeping 60 seconds for its events and receipts.
+# time_left <step> <seconds>: fail by name unless <seconds> still fit before <step>, and leave the
+# seconds that fit in $left.
+time_left() {
+  left=$((CARRY_NATIVE_CLOCK_DEADLINE - $(date +%s) - 60))
+  [ "$left" -ge "$2" ] || {
+    echo "native clock requires remaining job budget before $1: ${left}s left before the fixed deadline after the 60s evidence margin, $2s needed" >&2
+    exit 1
+  }
+}
+
+# bounded <step> <command>...: run one setup command that fetches or compiles in the time left,
+# and name the step when that time runs out. timeout signals its whole process group, so the
+# recorder's stream writers and the real tool stop with it.
+bounded() {
+  local step=$1 status=0
+  shift
+  time_left "$step" 1
+  timeout -k 5 "$left" "$@" || status=$?
+  if [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; then
+    echo "native clock requires remaining job budget: $step did not finish in the ${left}s left before the fixed deadline after the 60s evidence margin" >&2
+    exit 1
+  fi
+  return "$status"
+}
+
+time_left setup 1
+for tool in git go bazel jq sha256sum tee mkfifo setsid ps awk timeout; do
   command -v "$tool" >/dev/null || { echo "native clock requires $tool on PATH" >&2; exit 2; }
 done
 
@@ -150,8 +177,8 @@ git -C "$scratch/source" remote add origin https://github.com/cybermonklabs/legi
 git -C "$scratch/source" config remote.origin.promisor true
 git -C "$scratch/source" config remote.origin.partialclonefilter blob:none
 git -C "$scratch/source" sparse-checkout set tools
-git -C "$scratch/source" fetch --depth=1 --filter=blob:none --no-tags origin "$CARRY_NATIVE_CLOCK_HEAD_SHA"
-git -C "$scratch/source" checkout -q --detach FETCH_HEAD
+bounded 'the head fetch' git -C "$scratch/source" fetch --depth=1 --filter=blob:none --no-tags origin "$CARRY_NATIVE_CLOCK_HEAD_SHA"
+bounded 'the head checkout' git -C "$scratch/source" checkout -q --detach FETCH_HEAD
 git -C "$scratch/source" rev-parse HEAD 'HEAD^{tree}' > "$CARRY_NATIVE_CLOCK_OUTPUTS/carry-source.txt"
 [ "$(git -C "$scratch/source" rev-parse HEAD)" = "$CARRY_NATIVE_CLOCK_HEAD_SHA" ]
 git -C "$scratch/source" diff --exit-code "$CARRY_NATIVE_CLOCK_HEAD_SHA" --
@@ -164,8 +191,8 @@ sha256sum "$(go env GOROOT)/bin/go" "$(cat "$scratch/real-tools/bazel")" \
   > "$CARRY_NATIVE_CLOCK_OUTPUTS/launcher-sdk.sha256"
 cp "$scratch/source/tools/go.mod" "$CARRY_NATIVE_CLOCK_OUTPUTS/carry-tools.go.mod"
 cp "$scratch/source/tools/go.sum" "$CARRY_NATIVE_CLOCK_OUTPUTS/carry-tools.go.sum"
-go -C "$scratch/source/tools" mod download
-GOPROXY=off GOSUMDB=off go -C "$scratch/source/tools" build -o "$scratch/bin/" tool
+bounded 'the module download' go -C "$scratch/source/tools" mod download
+bounded 'the buildozer and buildifier build' env GOPROXY=off GOSUMDB=off go -C "$scratch/source/tools" build -o "$scratch/bin/" tool
 for tool in buildozer buildifier; do
   printf '%s\n' "$scratch/bin/$tool" > "$scratch/real-tools/$tool"
   go version -m "$scratch/bin/$tool" > "$CARRY_NATIVE_CLOCK_OUTPUTS/$tool.buildinfo"
@@ -173,7 +200,7 @@ for tool in buildozer buildifier; do
 done
 package=github.com/sjawhar/legion/tools/moves/cmd/legion-carry
 test_dir="$scratch/source/tools/moves/cmd/legion-carry"
-(cd "$test_dir" && go test -tags=nativeclock -c -o "$scratch/carry-native.test" .)
+(cd "$test_dir" && bounded 'the nativeclock test compile' go test -tags=nativeclock -c -o "$scratch/carry-native.test" .)
 go version -m "$scratch/carry-native.test" > "$CARRY_NATIVE_CLOCK_OUTPUTS/test.buildinfo"
 sha256sum "$scratch/carry-native.test" > "$CARRY_NATIVE_CLOCK_OUTPUTS/test.sha256"
 test_args=(-test.v=test2json '-test.run=^TestNativeClockBuild$' -test.count=1)
@@ -211,6 +238,8 @@ control_path() {
 control() {
   local name=$1 expected=$2 status=0
   shift 2
+  # Each control runs under its own one-minute Go timeout.
+  time_left "the $name control" 60
   (cd "$test_dir" && env "$@" go tool test2json -p "$package" -t \
     "$scratch/carry-native.test" "${test_args[@]}" -test.timeout=1m) \
     > "$controls/$name.jsonl" 2> "$controls/$name.stderr" || status=$?
