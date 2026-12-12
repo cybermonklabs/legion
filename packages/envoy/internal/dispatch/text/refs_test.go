@@ -719,6 +719,35 @@ func TestExtractParsesProjectDocumentReferences(t *testing.T) {
 	}
 }
 
+// TestAReferenceNamesOnlyAProjectKeyTheContractsAccept: the project a document reference names,
+// in a dispatch:// address or a dashboard page, is a project key as the contracts write it, an
+// uppercase letter and then 1 to 9 uppercase letters or digits; any other word in its place makes
+// the address no reference, so the graph never holds an edge to a project no key can name.
+func TestAReferenceNamesOnlyAProjectKeyTheContractsAccept(t *testing.T) {
+	t.Parallel()
+	origins := NewOrigins("https://dispatch.example")
+	for key, accepted := range map[string]bool{
+		"CORE":        true,
+		"A1":          true,
+		"ABCDEFGHIJ":  true,
+		"ABCDEFGHIJK": false,
+		"C":           false,
+		"core":        false,
+		"1A":          false,
+	} {
+		want := Ref{Kind: "artifact", Project: key, ID: "design-notes"}
+		for _, address := range []string{
+			"dispatch://" + key + "/artifact/design-notes",
+			"https://dispatch.example/projects/" + key + "/documents/design-notes",
+		} {
+			got, ok := ParseRef(address, origins)
+			if ok != accepted || (accepted && got != want) {
+				t.Errorf("ParseRef(%q) = %#v, %t; want a reference to %s's document: %t", address, got, ok, key, accepted)
+			}
+		}
+	}
+}
+
 // A component is addressed under its project: dispatch://<PROJECT>/component/<id>, the id in
 // the architecture importer's slug charset. Anything else after component/ is not a reference.
 func TestExtractParsesComponentReferences(t *testing.T) {

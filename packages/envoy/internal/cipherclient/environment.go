@@ -16,9 +16,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/projectkeys"
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
@@ -152,10 +151,10 @@ func TradeProjects(getenv func(string) string) ([]string, error) {
 }
 
 // ParseProjectsSetting is the projects raw names, in the grammar the broker reads
-// (oauthwire.ParseProjects), sorted and each once; nil when it is blank. setting is where raw came
+// (projectkeys.Parse), sorted and each once; nil when it is blank. setting is where raw came
 // from (ProjectsVar, or a flag such as --projects), which a refusal names (ProjectsRefusal).
 func ParseProjectsSetting(setting, raw string) ([]string, error) {
-	projects, err := oauthwire.ParseProjects(raw)
+	projects, err := projectkeys.Parse(raw)
 	if err != nil {
 		return nil, ProjectsRefusal(setting, ProjectsSpaced)
 	}
@@ -174,11 +173,11 @@ const (
 // ProjectsRefusal is the error for a projects setting that is no list: it names the setting, how
 // it holds its keys (held, ProjectsSpaced or ProjectsListed) and the rule, never the value, and is
 // never a list quietly cut short. A value the setting cannot hold is where a credential pasted into
-// the wrong place shows up, and oauthwire's own errors quote the key they refuse. The helper's
+// the wrong place shows up, and projectkeys' own errors quote the key they refuse. The helper's
 // check of a register's projects says the same words, with its own way of holding them.
 func ProjectsRefusal(setting, held string) error {
 	return fmt.Errorf("%s is not a list of project keys: at most %d keys, %s, each named once and each %s",
-		setting, oauthwire.MaxProjects, held, contracts.ProjectKeyRule)
+		setting, projectkeys.MaxKeys, held, projectkeys.Rule)
 }
 
 // MachineIdentity is the identity IdentityVar names, or nil when it names none, which is a

@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/projectkeys"
 )
 
 // The three routes of an answer: the POST that asks a question, the stream that carries the
@@ -152,7 +153,7 @@ func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	project := strings.TrimSpace(input.Project)
-	if project != "" && !projectKeyPattern.MatchString(project) {
+	if project != "" && !projectkeys.ValidKey(project) {
 		writeError(w, r, apicode.InvalidProject, projectKeyProblem("project", project))
 		return
 	}

@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/projectkeys"
 )
 
 var (
@@ -133,9 +134,9 @@ var (
 	// names their projects, which is all their agents need. Nothing is written.
 	ErrRestrictedMember = errors.New("a restricted member's machine login enrolls no session, and the broker releases no secret to that person's agents")
 	// ErrProjectsInvalid refuses a list of projects that is no credential's list
-	// (oauthwire.ValidProjects): more than 16 keys, a key that is no Dispatch project key, or one
-	// named twice.
-	ErrProjectsInvalid = errors.New("projects is a list of at most 16 Dispatch project keys, each once")
+	// (projectkeys.Valid): more than projectkeys.MaxKeys keys, a key that is no Dispatch project
+	// key, or one named twice.
+	ErrProjectsInvalid = fmt.Errorf("projects is a list of at most %d Dispatch project keys, each once", projectkeys.MaxKeys)
 	// ErrProjectsNeedAPerson refuses projects named by an enrollment that acts for no person: a
 	// service's pod, whose project is the one its operator's entry maps its account to
 	// (exchange.Set.MappedProjects), and a machine's own session. A list is what a person's
@@ -240,7 +241,7 @@ type Enrollment struct {
 	LeaseExpires time.Time
 	Existing     bool // true when Create returned an already-live enrollment for the same key
 	// Projects are the Dispatch projects the session names, sorted and each once
-	// (oauthwire.ParseProjects), nil for none: the projects whose private secrets the broker may
+	// (projectkeys.Parse), nil for none: the projects whose private secrets the broker may
 	// release to it (requests.Machine). Create takes a list only from a session that acts for a
 	// person, or a person's pod (PersonPodLogin), and only when Dispatch says that person may see
 	// every project on it; the list is fixed for the enrollment's life, and an adoption never
@@ -937,7 +938,7 @@ func (s *Service) Create(ctx context.Context, cred Credential, in Enrollment) (E
 		}
 		in.Subject, in.issuer = &claims.Subject, &issuer
 	}
-	// The list is held sorted, the one order a credential's list takes (oauthwire.ValidProjects),
+	// The list is held sorted, the one order a credential's list takes (projectkeys.Valid),
 	// so a caller's order is no refusal and two spellings of one list are one list.
 	in.Projects = slices.Sorted(slices.Values(in.Projects))
 	if len(in.Projects) == 0 {
@@ -1020,7 +1021,7 @@ func (s *Service) checkMember(ctx context.Context, cred Credential, in Enrollmen
 // (ErrProjectsInvalid), and only an enrollment acting for a person names one
 // (ErrProjectsNeedAPerson).
 func checkProjectList(in Enrollment) error {
-	if err := oauthwire.ValidProjects(in.Projects); err != nil {
+	if err := projectkeys.Valid(in.Projects); err != nil {
 		return fmt.Errorf("%w: %v", ErrProjectsInvalid, err)
 	}
 	if len(in.Projects) > 0 && in.Operator == nil {

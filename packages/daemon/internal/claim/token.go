@@ -17,7 +17,8 @@ const roleGrammar = `[a-z][a-z0-9-]{0,31}`
 // ProjectKeyPattern is a Dispatch project key, the contract's PROJECT_KEY_PATTERN
 // (packages/contracts/src/dispatch-tools-constants.ts): a capital letter, then one to nine capitals or
 // digits. IsProjectKey is the one test of it, and a refusal that names the rule quotes this.
-// TestTheProjectKeyPatternIsTheContractsOwn holds it to the contract's own.
+// This module cannot import Envoy's projectkeys leaf, which generates the same pattern: INFRA-7073
+// converges the daemon on it once the root module makes it importable.
 const ProjectKeyPattern = `^[A-Z][A-Z0-9]{1,9}$`
 
 var (

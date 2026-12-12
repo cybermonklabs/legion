@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/projectkeys"
 )
 
 // jobPublic opens a job list that reaches every public project. It is the project-scope word the
@@ -15,12 +16,12 @@ const jobPublic = oauthwire.ProjectScopePublic
 
 // jobProjectsRule is the one sentence that says what a job entry's projects may be, so each
 // refusal of ParseJobProjects ends in the same words.
-var jobProjectsRule = fmt.Sprintf("a job entry's projects are one project key, or %s followed by ,<key> for each of at most %d private projects", jobPublic, oauthwire.MaxProjects)
+var jobProjectsRule = fmt.Sprintf("a job entry's projects are one project key, or %s followed by ,<key> for each of at most %d private projects", jobPublic, projectkeys.MaxKeys)
 
 // JobProjects is a job entry's list: what the token of an entry that names no person reaches.
 // It is ProjectScopeNamed with exactly one project, for which Dispatch's project check judges the
 // token as it judges a person's named token for that project, or ProjectScopePublic with 0 to
-// oauthwire.MaxProjects private projects, beside which the token reaches every public project,
+// projectkeys.MaxKeys private projects, beside which the token reaches every public project,
 // which no list names. The token carries the whole list whatever the trade names and holds no
 // OAuth scope, so a route that needs one refuses it before that check runs.
 //
@@ -36,7 +37,7 @@ type JobProjects struct {
 }
 
 // ParseJobProjects reads text as a job setting's projects field spells it: one project key, or
-// public followed by ,<key> for each private project, at most oauthwire.MaxProjects of them in
+// public followed by ,<key> for each private project, at most projectkeys.MaxKeys of them in
 // any order, public counting toward none. Every other spelling is refused, naming the rule it
 // breaks: no project, a key that is no project key, more than one key without public, public
 // anywhere but first, an empty key, a key named twice and too many keys.
@@ -62,8 +63,8 @@ func ParseJobProjects(text string) (JobProjects, error) {
 	if !public && len(keys) > 1 {
 		return JobProjects{}, fmt.Errorf("%d projects are named without %s first; %s", len(keys), jobPublic, jobProjectsRule)
 	}
-	if len(keys) > oauthwire.MaxProjects {
-		return JobProjects{}, fmt.Errorf("%d private projects are named, and %s names at most %d", len(keys), jobPublic, oauthwire.MaxProjects)
+	if len(keys) > projectkeys.MaxKeys {
+		return JobProjects{}, fmt.Errorf("%d private projects are named, and %s names at most %d", len(keys), jobPublic, projectkeys.MaxKeys)
 	}
 	slices.Sort(keys)
 	for i := 1; i < len(keys); i++ {
@@ -71,7 +72,7 @@ func ParseJobProjects(text string) (JobProjects, error) {
 			return JobProjects{}, fmt.Errorf("%s is named twice, and the list names each private project once", keys[i])
 		}
 	}
-	if err := oauthwire.ValidProjects(keys); err != nil {
+	if err := projectkeys.Valid(keys); err != nil {
 		return JobProjects{}, err
 	}
 	if !public {

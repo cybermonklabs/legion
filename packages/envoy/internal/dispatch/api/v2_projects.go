@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+	"github.com/sjawhar/envoy/internal/projectkeys"
 )
 
 // The refusals of the objects a project group route's path names (dispatch://INFRA-4071/spec R7).
@@ -839,7 +840,7 @@ func (s *server) getRelatedCheckStatsV2(w http.ResponseWriter, r *http.Request) 
 	projects := []string{}
 	for _, project := range query.Project {
 		project = strings.TrimSpace(project)
-		if !projectKeyPattern.MatchString(project) {
+		if !projectkeys.ValidKey(project) {
 			writeError(w, r, apicode.InvalidProject, projectKeyProblem("project", project))
 			return
 		}

@@ -21,13 +21,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/projectkeys"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -46,7 +46,7 @@ func edgeTestProjects(t *testing.T) []string {
 	if !set {
 		return []string{"PRIV"}
 	}
-	projects, err := oauthwire.ParseProjects(strings.ReplaceAll(raw, ",", " "))
+	projects, err := projectkeys.Parse(strings.ReplaceAll(raw, ",", " "))
 	if err != nil {
 		t.Fatalf("ENVOY_EDGE_PROJECTS=%q: %v", raw, err)
 	}

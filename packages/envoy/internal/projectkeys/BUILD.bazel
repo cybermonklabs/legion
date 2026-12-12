@@ -1,0 +1,39 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "projectkeys",
+    srcs = [
+        "generated.go",
+        "projectkeys.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/projectkeys",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "projectkeys_test",
+    srcs = [
+        "deps_test.go",
+        "parallel_rule_test.go",
+        "projectkeys_test.go",
+    ],
+    # deps_test.go runs the host go in the checkout (testcheckout), with the runner's module cache.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    deps = [
+        ":projectkeys",
+        "//packages/envoy/testcheckout",
+        "//packages/envoy/testparallel",
+    ],
+)
+
+# The file gen-go.ts --check compares with its render and the Bun tests of //packages/contracts
+# read, named in their data.
+# keep
+filegroup(
+    name = "reads_contracts",
+    srcs = ["generated.go"],
+    visibility = ["//packages/contracts:__pkg__"],
+)

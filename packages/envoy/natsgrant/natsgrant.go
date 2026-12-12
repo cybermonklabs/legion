@@ -19,8 +19,8 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/projectkeys"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -250,17 +250,17 @@ func EdgeRelayReplyPrefix(machineID string) string {
 // Edge is the grant of an edge listener's own NATS user as machine machineID, serving projects:
 // the listener that serves an outside person's sessions, which no session and no other listener
 // shares. It is Listener's set with these changes and no other. machineID must be an id
-// MachineIDToken and listenerwire.CheckListenerMachineID take, as a BROKER_NATS_SERVICES entry's machine id
-// is read: a dotted id among them, which the grant's names spell as one token
-// (listenerwire.ListenerSpelling). projects must be a non-empty list oauthwire.ValidProjects takes, as
-// ENVOY_EDGE_PROJECTS and an edge-listener entry of BROKER_NATS_SERVICES are read: project keys,
-// sorted, each once. Anything else is refused naming why before any subject is built. A key that
-// is no one subject token would widen the subjects it names to other projects'. A machine id
-// holding '%' could spell another machine's inbox prefix or receipt family (a%2Eb spells as a.b
-// does), and so could a space, which the spelling writes as a hyphen, although a shared listener's
-// ENVOY_MACHINE_ID may hold one. A wildcard or a control character is refused as a
-// BROKER_NATS_SERVICES entry refuses it. An empty list would render a grant of the whole consumer
-// and key-value reach serving no project.
+// MachineIDToken and listenerwire.CheckListenerMachineID take, as a BROKER_NATS_SERVICES entry's
+// machine id is read: a dotted id among them, which the grant's names spell as one token
+// (listenerwire.ListenerSpelling). projects must be a non-empty list projectkeys.Valid takes, as
+// ENVOY_EDGE_PROJECTS and an edge-listener entry of BROKER_NATS_SERVICES are read: at most
+// projectkeys.MaxKeys project keys, sorted, each once. Anything else is refused naming why before
+// any subject is built. A key that is no one subject token would widen the subjects it names to
+// other projects'. A machine id holding '%' could spell another machine's inbox prefix or receipt
+// family (a%2Eb spells as a.b does), and so could a space, which the spelling writes as a hyphen,
+// although a shared listener's ENVOY_MACHINE_ID may hold one. A wildcard or a control character is
+// refused as a BROKER_NATS_SERVICES entry refuses it. An empty list would render a grant of the
+// whole consumer and key-value reach serving no project.
 //
 // Publish, in place of every notification topic, this list and no other notification topic:
 //   - the agent subjects (contracts.AgentTopicPrefix): a send;
@@ -416,7 +416,7 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 	if len(projects) == 0 {
 		return Permissions{}, errors.New("natsgrant: the edge serves no project")
 	}
-	if err := oauthwire.ValidProjects(projects); err != nil {
+	if err := projectkeys.Valid(projects); err != nil {
 		return Permissions{}, fmt.Errorf("natsgrant: the edge's projects %q are no list of project keys: %w", projects, err)
 	}
 	removed := []string{

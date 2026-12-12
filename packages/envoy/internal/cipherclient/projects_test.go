@@ -15,7 +15,7 @@ import (
 )
 
 // TestTradeProjectsReadsAgentSecretsProjects: the projects a session names are
-// AGENT_SECRETS_PROJECTS in the grammar the broker reads (oauthwire.ParseProjects): blank is
+// AGENT_SECRETS_PROJECTS in the grammar the broker reads (projectkeys.Parse): blank is
 // none, and a value that is no list is an error naming the variable rather than a trade that
 // quietly names fewer projects than its session asked for.
 func TestTradeProjectsReadsAgentSecretsProjects(t *testing.T) {

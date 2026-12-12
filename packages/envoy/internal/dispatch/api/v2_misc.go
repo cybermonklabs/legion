@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
+	"github.com/sjawhar/envoy/internal/projectkeys"
 )
 
 // The refusals of the objects a route of this file names in its path (dispatch://INFRA-4071/spec
@@ -370,7 +371,7 @@ func searchParametersV2(r *http.Request, query searchResultsV2Query) (searchPara
 	var projects []string
 	for _, value := range query.Project {
 		project := strings.TrimSpace(value)
-		if !projectKeyPattern.MatchString(project) {
+		if !projectkeys.ValidKey(project) {
 			return searchParameters{}, errorf(apicode.InvalidProject, "%s", projectKeyProblem("project", project))
 		}
 		if !slices.Contains(projects, project) {
@@ -378,7 +379,7 @@ func searchParametersV2(r *http.Request, query searchResultsV2Query) (searchPara
 		}
 	}
 	numberProject := strings.TrimSpace(query.NumberProject)
-	if numberProject != "" && !projectKeyPattern.MatchString(numberProject) {
+	if numberProject != "" && !projectkeys.ValidKey(numberProject) {
 		return searchParameters{}, errorf(apicode.InvalidNumberProject, "%s", projectKeyProblem("number_project", numberProject))
 	}
 	// The decoder holds each kind to searchIndexedKinds, the enum above, so every value is known.

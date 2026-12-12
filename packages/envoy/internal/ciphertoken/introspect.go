@@ -53,7 +53,7 @@ const (
 	ProjectScopeResults = oauthwire.ProjectScopeResults
 	// ProjectScopePublic means the token is a job's whose entry names public: it names a service
 	// and no person, it reaches every public project, and Projects is the 0 to
-	// oauthwire.MaxProjects private projects its entry lists (shapeOf).
+	// projectkeys.MaxKeys private projects its entry lists (shapeOf).
 	ProjectScopePublic = oauthwire.ProjectScopePublic
 	// ProjectScopeConsented is a Dispatch sign-in token, whose scope words were approved for the
 	// token's person and which older verifiers refuse as an unknown project scope.

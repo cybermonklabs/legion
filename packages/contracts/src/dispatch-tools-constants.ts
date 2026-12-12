@@ -126,8 +126,12 @@ export function isIssueStatus(value: string): value is IssueStatus {
 export type IssueStatus = (typeof ISSUE_STATUSES)[number];
 
 /** A whole project key, as the Dispatch server creates them, generated into Go as
- *  `contracts.ProjectKeyPattern` (and held by the `projects.key` check constraint). */
+ *  `projectkeys.Pattern` (and held by the `projects.key` check constraint). */
 export const PROJECT_KEY_PATTERN = /^[A-Z][A-Z0-9]{1,9}$/;
+
+/** The most projects one broker token names, and so one list of project keys holds: generated
+ *  into Go as `projectkeys.MaxKeys`, which every bounded list reads. */
+export const MAX_PROJECT_KEYS = 16;
 
 /**
  * `--path` and what it stores, written to follow "with" in a rule or a refusal that offers it.

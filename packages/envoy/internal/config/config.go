@@ -11,8 +11,8 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/fold"
+	"github.com/sjawhar/envoy/internal/projectkeys"
 	"github.com/sjawhar/envoy/listenfd"
 )
 
@@ -219,13 +219,13 @@ func HostName(host string) string {
 const EdgeProjectsEnvVar = "ENVOY_EDGE_PROJECTS"
 
 // parseEdgeProjects reads ENVOY_EDGE_PROJECTS: project keys separated by commas or white space,
-// read by the rule a broker token's own list is read by (oauthwire.ParseProjects): sorted, each
-// once, at most oauthwire.MaxProjects, and nil when empty. A key that is not a project key, a key
+// read by the rule a broker token's own list is read by (projectkeys.Parse): sorted, each once,
+// at most projectkeys.MaxKeys, and nil when empty. A key that is not a project key, a key
 // named twice and a longer list are refused, naming the variable, and so is a value other than
 // the empty string that names no project (a lone comma, white space): that is a misspelt edge
 // setting, and a listener started from it would serve with no edge rules.
 func parseEdgeProjects(raw string) ([]string, error) {
-	projects, err := oauthwire.ParseProjects(strings.ReplaceAll(raw, ",", " "))
+	projects, err := projectkeys.Parse(strings.ReplaceAll(raw, ",", " "))
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", EdgeProjectsEnvVar, err)
 	}

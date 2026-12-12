@@ -9,7 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/projectkeys"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -155,7 +155,7 @@ const (
 // project scope can hold; an operator or probe entry with -, since the writer hold and the buckets
 // command reach no project's messages and no project scope can hold a stream create; a second
 // operator or probe entry, since a deployment has one operator identity and one probe; an edge
-// listener's entry with * or -, or whose projects are no list of at most oauthwire.MaxProjects
+// listener's entry with * or -, or whose projects are no list of at most projectkeys.MaxKeys
 // project keys named once each; an account ParseAccount refuses (a namespace's default account, a
 // Google default or service-agent account); the issuer names the account's provider refuses (one
 // BROKER_K8S_OIDC_ISSUER does not hold, one named twice, one on a google: entry, and any while that
@@ -266,7 +266,7 @@ func parseNATSService(text string, identities boot.Settings) (NATSService, error
 }
 
 // edgeProjects reads an edge listener's scope, the projects it serves: project keys separated by
-// commas, at most oauthwire.MaxProjects, each named once, answered sorted. * and - are refused:
+// commas, at most projectkeys.MaxKeys, each named once, answered sorted. * and - are refused:
 // an edge listener serves only the projects its entry names.
 func edgeProjects(text, scope string) ([]string, error) {
 	if scope == allProjectsScope || scope == exchangeScope {
@@ -274,7 +274,7 @@ func edgeProjects(text, scope string) ([]string, error) {
 	}
 	projects := strings.Split(scope, ",")
 	slices.Sort(projects)
-	if err := oauthwire.ValidProjects(projects); err != nil {
+	if err := projectkeys.Valid(projects); err != nil {
 		return nil, fmt.Errorf("%s entry %q lists projects that are no list of project keys: %w", NATSServicesVariable, text, err)
 	}
 	return projects, nil

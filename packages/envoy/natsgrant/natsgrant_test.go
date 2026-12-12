@@ -976,7 +976,7 @@ func TestEachEdgeMachineHoldsItsOwnInboxesAndReceipts(t *testing.T) {
 // character '%' (a%2Eb would spell as a.b does). It also refuses what a BROKER_NATS_SERVICES entry
 // refuses (natsgrant.MachineIDToken): a wildcard and an empty id. It takes a dotted id, which the
 // spelling makes one token. It refuses a project list it cannot name: none, which would render the
-// whole consumer and key-value reach serving no project, or one oauthwire.ValidProjects refuses (a
+// whole consumer and key-value reach serving no project, or one projectkeys.Valid refuses (a
 // wildcard here; its own tests read every rule).
 func TestTheEdgeGrantRefusesAMachineOrProjectsItCannotName(t *testing.T) {
 	for _, machineID := range []string{"example hub", "*", ">", "", "a%2Eb"} {
@@ -995,6 +995,22 @@ func TestTheEdgeGrantRefusesAMachineOrProjectsItCannotName(t *testing.T) {
 		_, err := natsgrant.Edge("m", projects)
 		require.NoError(t, err, "Edge(m, %q)", projects)
 	}
+}
+
+// Edge serves at most the projects one broker token names, projectkeys.MaxKeys (16): a list of
+// sixteen keys is granted, and a seventeenth is refused naming the bound and building no subject,
+// so an edge listener serves no wider set of projects than its sessions' tokens can name.
+func TestTheEdgeGrantHoldsSixteenProjectsAndRefusesSeventeen(t *testing.T) {
+	t.Parallel()
+	keys := make([]string, 17)
+	for i := range keys {
+		keys[i] = fmt.Sprintf("P%02d", i)
+	}
+	_, err := natsgrant.Edge("m", keys[:16])
+	require.NoError(t, err, "Edge(m, sixteen keys)")
+	grant, err := natsgrant.Edge("m", keys)
+	require.ErrorContains(t, err, "a token names at most 16", "Edge(m, seventeen keys)")
+	require.Equal(t, natsgrant.Permissions{}, grant)
 }
 
 // The edge publishes each of its own lanes and nothing else of the notification topics: no event

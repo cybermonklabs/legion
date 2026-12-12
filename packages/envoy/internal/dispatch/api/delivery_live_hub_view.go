@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/projectkeys"
 )
 
 // parseDeliveryLiveView resolves a subscribed view as the matching GET route reads its query, or
@@ -109,7 +110,7 @@ func parseLegionLiveView(spec *deliveryLiveSpec, view DeliveryLiveView) *LiveErr
 	// (legionProject), which are every project route's (INVALID_PROJECT, projectKeyProblem), so a
 	// person who meets the mistake at either door learns one name for it. A project that does not
 	// exist is the read's to refuse, as the route's is (readLegionBoardView, loadProject).
-	if !projectKeyPattern.MatchString(project) {
+	if !projectkeys.ValidKey(project) {
 		return invalidLiveView(apicode.InvalidProject.V1Name(), projectKeyProblem("project", project))
 	}
 	spec.project = project

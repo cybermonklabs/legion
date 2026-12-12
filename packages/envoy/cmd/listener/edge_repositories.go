@@ -55,7 +55,7 @@ const (
 	// edgeRepositoryReadsAtOnce bounds the reads one pass runs at once (readEach). Each project
 	// is read on its own, so a project whose read hangs holds back no other project's answer,
 	// which would otherwise age past edgeRepositoryAnswerLife behind it; and the most projects
-	// an edge serves (oauthwire.MaxProjects, 16) are read in two rounds, a pass ending within
+	// an edge serves (projectkeys.MaxKeys, 16) are read in two rounds, a pass ending within
 	// two read timeouts, well inside edgeRepositoryRefresh.
 	edgeRepositoryReadsAtOnce = 8
 	// edgeRepositoryBodyLimit bounds an answer's body; a list past it is no answer.

@@ -93,3 +93,21 @@ func TestAPrivateProjectOnlyInItsPodsParsesTheSetting(t *testing.T) {
 		}
 	})
 }
+
+// TestThePrivateProjectsSetTakesMoreThanSixteenKeys: BROKER_PRIVATE_PROJECTS is the operator's
+// declaration of every private project, not what one token names, so it holds more keys than a
+// token's list may (16) and refuses none of them for their count.
+func TestThePrivateProjectsSetTakesMoreThanSixteenKeys(t *testing.T) {
+	t.Parallel()
+	seventeen := projectKeys(17)
+	private, err := exchange.ParsePrivateProjects(strings.Join(seventeen, " "))
+	if err != nil {
+		t.Fatalf("ParsePrivateProjects of seventeen keys: %v, want no refusal: the set has no bound on its size", err)
+	}
+	if got := private.Keys(); !slices.Equal(got, seventeen) {
+		t.Fatalf("Keys() = %q, want all seventeen, %q", got, seventeen)
+	}
+	if !private.Has(seventeen[16]) {
+		t.Errorf("Has(%q) = false, want true: the seventeenth key is as private as the first", seventeen[16])
+	}
+}

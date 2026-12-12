@@ -617,7 +617,7 @@ func ownFrameAgentSubject(sessionID string, projects []string, subject string) b
 // which the plugin does at every heartbeat. An entry is forgotten once its session's record has
 // left the session cache (prune): the map holds the sessions whose records the bucket holds and
 // those admitted within the last edgeAdmissionGrace, each one session id and its token's list, at
-// most oauthwire.MaxProjects keys.
+// most projectkeys.MaxKeys keys.
 type edgeAdmissions struct {
 	mu       sync.Mutex
 	admitted map[string]edgeAdmission

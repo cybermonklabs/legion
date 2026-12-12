@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity/github"
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/projectkeys"
 )
 
 // jobList is the job list text spells, read as a job setting's projects field is.
@@ -83,12 +83,12 @@ func actionsToken(repo, path, gitRef string) map[string]any {
 
 // TestParseJobProjectsReadsOneKeyOrPublicAndItsList pins the reading of a job entry's projects:
 // one project key, whose token Dispatch's project check judges as a person's named token for that
-// project, or public followed by ,<key> for each private project, at most oauthwire.MaxProjects
+// project, or public followed by ,<key> for each private project, at most projectkeys.MaxKeys
 // of them, answered sorted; public is no project key and does not count toward them. Every other
 // spelling is refused naming the rule it breaks, so a list that is not one is never read as some
 // part of it, and the list answered is the caller's own.
 func TestParseJobProjectsReadsOneKeyOrPublicAndItsList(t *testing.T) {
-	sixteen := projectKeys(oauthwire.MaxProjects)
+	sixteen := projectKeys(projectkeys.MaxKeys)
 	for _, c := range []struct {
 		name     string
 		text     string
@@ -124,7 +124,7 @@ func TestParseJobProjectsReadsOneKeyOrPublicAndItsList(t *testing.T) {
 		{name: "public after a key", text: "ACME,public", names: "public comes first"},
 		{name: "a key named twice", text: "public,PRIVA,PRIVA", names: "PRIVA is named twice"},
 		{name: "an empty key", text: "public,", names: "an empty key"},
-		{name: "public and seventeen keys", text: "public," + strings.Join(projectKeys(oauthwire.MaxProjects+1), ","), names: fmt.Sprintf("at most %d", oauthwire.MaxProjects)},
+		{name: "public and seventeen keys", text: "public," + strings.Join(projectKeys(projectkeys.MaxKeys+1), ","), names: fmt.Sprintf("at most %d", projectkeys.MaxKeys)},
 		{name: "public twice", text: "public,public", names: "public is named twice"},
 	} {
 		t.Run(c.name, func(t *testing.T) {

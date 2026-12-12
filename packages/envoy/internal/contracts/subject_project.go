@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+
+	"github.com/sjawhar/envoy/internal/projectkeys"
 )
 
 // The readers of a message name's project, and of the two forms of the names the rename moves:
@@ -19,8 +21,6 @@ const (
 	keptPrefix      = "notifications.envoy.kept."
 )
 
-var projectKey = regexp.MustCompile(ProjectKeyPattern)
-
 // isLiteral reports whether token names one value: it is neither empty nor a wildcard.
 func isLiteral(token string) bool {
 	return token != "" && token != "*" && token != ">"
@@ -29,7 +29,7 @@ func isLiteral(token string) bool {
 // projectOfToken reads a token in a new-form name's project position: a project key is itself,
 // and NoProject, a wildcard and anything else name no project.
 func projectOfToken(token string) string {
-	if projectKey.MatchString(token) {
+	if projectkeys.ValidKey(token) {
 		return token
 	}
 	return NoProject
@@ -39,7 +39,7 @@ func projectOfToken(token string) string {
 // no issue key: a project key, a hyphen and a number.
 func IssueProject(key string) (string, bool) {
 	project, number, found := strings.Cut(key, "-")
-	if !found || number == "" || strings.Trim(number, "0123456789") != "" || !projectKey.MatchString(project) {
+	if !found || number == "" || strings.Trim(number, "0123456789") != "" || !projectkeys.ValidKey(project) {
 		return "", false
 	}
 	return project, true
@@ -295,7 +295,7 @@ func LegacyIssueFilter(topic string) (canonical string, legacy bool) {
 		return "", false
 	}
 	rest := tokens[3:]
-	if issueKeyToken(rest[0]) || (issueFilterMatches(rest, issueKeyToken) && !issueFilterMatches(rest, projectKey.MatchString, issueKeyToken)) {
+	if issueKeyToken(rest[0]) || (issueFilterMatches(rest, issueKeyToken) && !issueFilterMatches(rest, projectkeys.ValidKey, issueKeyToken)) {
 		return DispatchIssueTopicPrefix + "*." + strings.Join(rest, "."), true
 	}
 	return "", false
@@ -336,7 +336,7 @@ func issueTypeToken(token string) bool { return !strings.Contains(token, "-") }
 // isProjectPosition reports whether token may stand in a new-form name's project position for a
 // twin: a project key, NoProject, or a wildcard over every project.
 func isProjectPosition(token string) bool {
-	return projectKey.MatchString(token) || token == NoProject || token == "*"
+	return projectkeys.ValidKey(token) || token == NoProject || token == "*"
 }
 
 // LegacyTwin is the old form of a new-form topic, while readers take the old form too, and false
@@ -403,7 +403,7 @@ func TopicForms(topic string) []string {
 // role check to refuse. Until the old form is refused only.
 func CanonicalRole(role string) (project, name string, legacy bool) {
 	if project, name, found := strings.Cut(role, "."); found {
-		if (projectKey.MatchString(project) || project == NoProject) && name != "" && !strings.Contains(name, ".") {
+		if (projectkeys.ValidKey(project) || project == NoProject) && name != "" && !strings.Contains(name, ".") {
 			return project, name, false
 		}
 	}
@@ -413,9 +413,10 @@ func CanonicalRole(role string) (project, name string, legacy bool) {
 // issueEventKeyPattern is the shape of an issue key in an issue event's name as the Legion daemon
 // has always read it (packages/daemon/internal/claim.IsIssueKey): a capital letter, any capitals
 // and digits, a hyphen and a number. It holds no length to the project part, unlike a project key
-// (projectKey), because a daemon's own project is held to none: a daemon serves the project its
-// configuration names, and its own tests name sixteen-character projects. Dispatch's keys are held
-// to projectKey by its database, so every name Dispatch writes is read here too.
+// (projectkeys.ValidKey), because a daemon's own project is held to none: a daemon serves the
+// project its configuration names, and its own tests name sixteen-character projects. Dispatch's
+// keys are held to projectkeys.Pattern by its database, so every name Dispatch writes is read here
+// too.
 var issueEventKeyPattern = regexp.MustCompile(`^([A-Z][A-Z0-9]*)-[0-9]+$`)
 
 // IssueEventKey reads the issue key an issue event's name carries, in either form: the new form
@@ -477,7 +478,7 @@ func ClaimProject(role, requested string) (string, error) {
 		}
 		return own, nil
 	}
-	if !projectKey.MatchString(requested) && requested != NoProject {
+	if !projectkeys.ValidKey(requested) && requested != NoProject {
 		return "", fmt.Errorf("a claim of role %s asks for project %s, which is no project key", role, requested)
 	}
 	return requested, nil
@@ -526,7 +527,7 @@ func RoleClaimOf(role string) (RoleClaimName, error) {
 // keyed for good.
 func ParseRoleClaimKey(key string) (project, role string) {
 	if project, role, found := strings.Cut(key, "."); found {
-		if (projectKey.MatchString(project) || project == NoProject) && role != "" && !strings.Contains(role, ".") {
+		if (projectkeys.ValidKey(project) || project == NoProject) && role != "" && !strings.Contains(role, ".") {
 			return project, role
 		}
 	}

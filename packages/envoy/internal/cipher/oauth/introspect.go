@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/projectkeys"
 )
 
 // Introspect is what the broker knows about token, for the introspection route to answer with.
@@ -181,7 +182,7 @@ func (p *Provider) introspect(ctx context.Context, token string) (oauthwire.Intr
 	if !ok {
 		return oauthwire.Introspection{}, fmt.Errorf("%w: %s stores its projects as a %T, not their string", ErrStoredClaimMalformed, malformedClaimOwner(session, answer.Session), stored)
 	}
-	projects, err := oauthwire.ParseProjects(text)
+	projects, err := projectkeys.Parse(text)
 	if err != nil {
 		return oauthwire.Introspection{}, fmt.Errorf("%w: %s stores projects that do not parse: %w", ErrStoredClaimMalformed, malformedClaimOwner(session, answer.Session), err)
 	}

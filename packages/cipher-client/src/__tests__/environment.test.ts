@@ -6,6 +6,7 @@ import { afterEach, expect, test } from "bun:test";
 import { createPublicKey, generateKeyPairSync } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { MAX_PROJECT_KEYS } from "@legion/contracts/dispatch-tools-constants";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { calculateJwkThumbprint, type JWK } from "jose";
@@ -25,7 +26,6 @@ import {
   KEY_DIR_VAR,
   MACHINE_AUDIENCE_VAR,
   MACHINE_TOKEN_FILE_VAR,
-  MAX_PROJECTS,
   machineIdentity,
   PROJECTS_VAR,
   ROLE_KEY_FILE,
@@ -314,7 +314,7 @@ test("the projects a person's trade names are AGENT_SECRETS_PROJECTS, read by th
   expect(tradeProjects({ [PROJECTS_VAR]: "  " })).toEqual([]);
   expect(tradeProjects({ [PROJECTS_VAR]: "PUB  PRIV" })).toEqual(["PRIV", "PUB"]);
   const seventeen = Array.from(
-    { length: MAX_PROJECTS + 1 },
+    { length: MAX_PROJECT_KEYS + 1 },
     (_, at) => `P${String(at).padStart(2, "0")}`
   );
   for (const [bad, says] of [

@@ -559,7 +559,7 @@ func (s *sessionsLive) run(name string, gates config.DesignGate, arm string, n i
 func (s *sessionsLive) newRun(t *testing.T, name, arm string, gates config.DesignGate) *sessionsRun {
 	t.Helper()
 	cfg := workflowConfig(t, s.natsURL)
-	// A Dispatch project key is at most ten characters (contracts ProjectKeyPattern), and the
+	// A Dispatch project key is at most ten characters (claim.ProjectKeyPattern), and the
 	// daemon's project is its Dispatch project.
 	cfg.Project = s.prefix + randomSuffix(t)[:6]
 	cfg.Projects = map[string]config.Project{cfg.Project: {}}

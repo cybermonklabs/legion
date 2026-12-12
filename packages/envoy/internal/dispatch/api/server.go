@@ -55,6 +55,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/projectkeys"
 )
 
 // issueKeyShape is a Dispatch issue key, `INFRA-431`, unanchored. Go's regular expressions and
@@ -62,16 +63,13 @@ import (
 // (duplicateTitleKeyPattern) take the same shape from it.
 const issueKeyShape = `[A-Z][A-Z0-9]{1,9}-[0-9]+`
 
-var (
-	projectKeyPattern = regexp.MustCompile(contracts.ProjectKeyPattern)
-	issueKeyPattern   = regexp.MustCompile(`^` + issueKeyShape + `$`)
-)
+var issueKeyPattern = regexp.MustCompile(`^` + issueKeyShape + `$`)
 
 // projectKeyProblem is every route's refusal of a value that is not a project key: the field it
 // came in and the rule, worded once in contracts (PROJECT_KEY_RULE) so the dispatch command and
 // the server say the same thing.
 func projectKeyProblem(field, value string) string {
-	return fmt.Sprintf("%s %q is not a project key: %s", field, value, contracts.ProjectKeyRule)
+	return fmt.Sprintf("%s %q is not a project key: %s", field, value, projectkeys.Rule)
 }
 
 // ServiceTokenVerifier verifies a Kubernetes pod's projected service-account token.
