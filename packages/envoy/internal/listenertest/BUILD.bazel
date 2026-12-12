@@ -8,6 +8,7 @@ go_library(
         "jsapi.go",
         "jsapi_control.go",
         "listenertest.go",
+        "publications_control.go",
         "standin.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/listenertest",
