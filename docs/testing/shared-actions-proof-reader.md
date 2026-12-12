@@ -180,10 +180,11 @@ For a base report from the measurement commit, the provider requires `original_b
 It also lists every file the measurement commit changes against `base_sha`, with no rename or copy detection, and classifies each file from its parsed contents at both commits.
 A file that is added, deleted or of another type, or whose mode changes or is not `100644`, is `other`, also when its text change alone would be allowed.
 A `BUILD.bazel` or `BUILD` file, parsed with Bazel's `buildtools` `build` package, is `external-tag` only when the head file, with each allowed addition taken out, prints exactly as the base file.
-An allowed addition is the string `"external"` added to the `tags` list of a test rule, a rule whose kind ends in `_test` or holds `_test_`, or a new `tags = ["external"]` argument on a test rule, each with Gazelle's `# keep` marker where the tag's line carries one.
+An allowed addition is the string `"external"` added to the `tags` list of a test rule, a rule whose kind ends in `_test` or holds `_test_`, or a new `tags = ["external"]` argument on a test rule.
+Each addition may bring at most one Gazelle `# keep` marker, and only at the end of the tag's line: on the added element, on a new `tags` argument or on the `tags` list.
 Any number of test rules in one file may gain the tag, such as both of a package's test rules.
-Both files print whole, without buildifier's rewrite, which sorts lists and shortens labels: every statement, argument and comment of the file counts, also a comment at the end of another statement's line or on the line after it, and only layout does not.
-The tag on a rule that is not a test, a tag that replaces another, and any other change are `other`, with a reason that names the first rule or statement that differs.
+Both files print whole, without buildifier's rewrite, which sorts lists and shortens labels: every statement and argument counts, and so does every comment except that one marker, a whole-line `# keep` above or after the tags and a comment at the end of another statement's line or on the line after it included; only layout does not.
+The tag on a rule that is not a test, a tag that replaces another, an addition with another comment or a second marker, and any other change are `other`, with a reason that names the first rule or statement that differs.
 A workflow file under `.github/workflows/`, parsed with `gopkg.in/yaml.v3`, is `upload-overlay` only when one job's `steps` list gains exactly one step and every other key and step stays the same; comments and layout are not keys.
 The added step must equal a `go-test-events-upload` step that some workflow at `base_sha` declares, with the same keys and values.
 Every other file is `other`.

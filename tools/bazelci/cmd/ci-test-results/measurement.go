@@ -168,10 +168,11 @@ func classifyBuild(name string, before, after []byte) (class, reason string) {
 	return "other", "a comment outside the statements changes"
 }
 
-// takeOutExternal takes an "external" tag that the head statement adds out of it, with Gazelle's
-// `# keep` marker on the tag's line, and reports whether it took one out. The base statement at
-// the same place is the one the head must then print as. A reason refuses the tag on a rule that
-// is not a test, and any other comment on the added tag.
+// takeOutExternal takes an "external" tag that the head statement adds out of it, with at most
+// one Gazelle `# keep` marker at the end of the tag's line, and reports whether it took one out.
+// The base statement at the same place is the one the head must then print as. The tag on a rule
+// that is not a test is refused with a reason. An addition with another comment, a whole-line
+// comment or a second marker stays in the head, where the whole-file comparison refuses it.
 func takeOutExternal(base, head build.Expr) (bool, string) {
 	hc, ok := head.(*build.CallExpr)
 	if !ok {
@@ -197,13 +198,16 @@ func takeOutExternal(base, head build.Expr) (bool, string) {
 	if kind := (&build.Rule{Call: hc}).Kind(); !strings.HasSuffix(kind, "_test") && !strings.Contains(kind, "_test_") {
 		return false, describeStatement(head) + " is not a test rule"
 	}
-	if !onlyKeep(hl.List[at].Comment()) {
-		return false, describeStatement(head) + " gains an external tag with a comment other than Gazelle's # keep"
+	el := hl.List[at].Comment()
+	if len(el.Before) != 0 || len(el.After) != 0 || !onlyKeep(el.Suffix) {
+		return false, ""
 	}
-	hl.List = slices.Delete(hl.List, at, at+1)
-	if len(hl.List) == 0 && bt == nil {
-		if !onlyKeep(&ht.Comments, &hl.Comments, &hl.End.Comments) {
-			return false, describeStatement(head) + " gains a tags argument with a comment other than Gazelle's # keep"
+	markers := len(el.Suffix)
+	if len(hl.List) == 1 && bt == nil {
+		// A new tags argument goes whole, so it may carry nothing but the marker at its line's end.
+		whole := len(ht.Before) + len(ht.After) + len(hl.Before) + len(hl.After) + len(hl.End.Before) + len(hl.End.Suffix) + len(hl.End.After)
+		if whole != 0 || !onlyKeep(ht.Suffix) || !onlyKeep(hl.Suffix) || markers+len(ht.Suffix)+len(hl.Suffix) > 1 {
+			return false, ""
 		}
 		hc.List = slices.Delete(hc.List, hi, hi+1)
 		if bc != nil {
@@ -211,19 +215,26 @@ func takeOutExternal(base, head build.Expr) (bool, string) {
 		}
 		return true, ""
 	}
-	// The tag's line may also gain the marker, on the argument or on the list, and the list may
-	// change its layout: the base list's layout and markers are the ones the head must keep.
-	var btc, blc, ble *build.Comments
+	// The tag's line may gain the marker at its end, on the argument or on the list, and the list
+	// may change its layout: the base list's layout is the one the head must keep. Whole-line
+	// comments stay for the whole-file comparison.
+	var argWas, listWas []build.Comment
 	if bt != nil {
-		btc = &bt.Comments
+		argWas = bt.Suffix
 	}
 	if bl != nil {
-		blc, ble = &bl.Comments, &bl.End.Comments
+		listWas = bl.Suffix
+	}
+	argAdded, listAdded := max(countKeep(ht.Suffix)-countKeep(argWas), 0), max(countKeep(hl.Suffix)-countKeep(listWas), 0)
+	if markers+argAdded+listAdded > 1 {
+		return false, ""
+	}
+	hl.List = slices.Delete(hl.List, at, at+1)
+	dropKeep(&ht.Suffix, argAdded)
+	dropKeep(&hl.Suffix, listAdded)
+	if bl != nil {
 		hl.ForceMultiLine = bl.ForceMultiLine
 	}
-	dropAddedKeep(&ht.Comments, btc)
-	dropAddedKeep(&hl.Comments, blc)
-	dropAddedKeep(&hl.End.Comments, ble)
 	return true, ""
 }
 
@@ -250,32 +261,17 @@ func isKeep(c build.Comment) bool {
 	return strings.TrimSpace(c.Token) == "# keep"
 }
 
-// onlyKeep reports whether every comment of the nodes is Gazelle's `# keep` marker.
-func onlyKeep(nodes ...*build.Comments) bool {
-	for _, c := range nodes {
-		for _, group := range [][]build.Comment{c.Before, c.Suffix, c.After} {
-			if slices.ContainsFunc(group, func(c build.Comment) bool { return !isKeep(c) }) {
-				return false
-			}
-		}
-	}
-	return true
+// onlyKeep reports whether every comment of a group is Gazelle's `# keep` marker.
+func onlyKeep(group []build.Comment) bool {
+	return !slices.ContainsFunc(group, func(c build.Comment) bool { return !isKeep(c) })
 }
 
-// dropAddedKeep removes from each comment group of head the `# keep` markers beyond those of the
-// same group of base, which is nil where the base has no such node.
-func dropAddedKeep(head, base *build.Comments) {
-	var was [3][]build.Comment
-	if base != nil {
-		was = [3][]build.Comment{base.Before, base.Suffix, base.After}
-	}
-	for i, group := range []*[]build.Comment{&head.Before, &head.Suffix, &head.After} {
-		extra := countKeep(*group) - countKeep(was[i])
-		for j := len(*group) - 1; j >= 0 && extra > 0; j-- {
-			if isKeep((*group)[j]) {
-				*group = slices.Delete(*group, j, j+1)
-				extra--
-			}
+// dropKeep removes the last n `# keep` markers of a comment group.
+func dropKeep(group *[]build.Comment, n int) {
+	for j := len(*group) - 1; j >= 0 && n > 0; j-- {
+		if isKeep((*group)[j]) {
+			*group = slices.Delete(*group, j, j+1)
+			n--
 		}
 	}
 }
