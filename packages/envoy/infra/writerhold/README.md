@@ -699,6 +699,32 @@ Offline mode expects the layout written by online mode:
 
 An altered or synthetic evidence directory is a parser test, not CI proof.
 
+## Reading storage's held-route proofs
+
+Two commands read the held-route proofs of the storage topology at one pull-request head.
+Run them from the repository root, in a checkout that holds that head:
+
+```sh
+python3 .github/scripts/storage_hold_proofs.py topology --head <head>
+python3 .github/scripts/storage_hold_proofs.py lower --head <head>
+```
+
+| CLI mode | Check ID |
+|---|---|
+| `topology` | `storage-v-held-topology` |
+| `lower` | `storage-v-held-lower` |
+
+Each command reads each test from the record of the job that runs it at that head:
+
+- `heldroute_test`, `writerhold_test` and `writerhold_buckets_2151_race_test` from the Bazel record of `envoy-infra-hold`'s `writer-hold` group;
+- `streams_test`, `core_test` and `store_test` from the Bazel record of `envoy-infra-build/envoy-infra-build`;
+- the untagged `natsgrant_test`, `topology_test` and `holdrecord_test` rows from the Go test events of the `envoy-go` leg that `.github/go-legs.yaml` gives each package at that head.
+
+Each named test must read one pass, with no failure and no skip.
+An absent, skipped or failed test, or a missing run, record or events file, exits nonzero.
+No record stands for another.
+The `--run`, `--evidence` and `--offline` options work as they do for `writer_hold_proofs.py` above, and an offline exit 0 is a parser check, not CI proof.
+
 ## Stated residuals
 
 - The command bounds no restore gen of its own. `holdrecord.RestoreRow` and `Bootstrap` restore at
