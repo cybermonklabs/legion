@@ -13,7 +13,7 @@ import type {
   StepRecord,
 } from "../../api/types";
 import { dayLabel } from "../activity/activity-model";
-import { keptForRoleWait, queuedWait } from "../conversation/delivery";
+import { deferredForRoleWait, queuedWait } from "../conversation/delivery";
 import { buildIssuePath } from "../refs/page-routes";
 import { parseNodeReference, referenceHref } from "../refs/routes";
 import { stepRecord } from "../steps/step-record-fixture";
@@ -955,7 +955,7 @@ test("a delivery of an agents' thread names its agent, never its address", () =>
 // the Conversation tab's mention line do, and never the page's word for an agent nothing names.
 // A queued attempt stored for a session still names that session, and a failure aimed at a role
 // no session held still reads as that word.
-test("a delivery kept for a role names the role by its address, never an agent", () => {
+test("a delivery deferred for a role names the role by its address, never an agent", () => {
   seq = 0;
   const role = "role:legion-p-core-1-tester";
   const among = comment("among", "2026-11-15T09:00:00Z", AGENT);
@@ -995,14 +995,14 @@ test("a delivery kept for a role names the role by its address, never an agent",
     [
       "queued a comment mention for ",
       { sessionId: "reviewer", storedTitle: undefined },
-      `, which ${queuedWait}`,
+      `. ${queuedWait}`,
     ],
-    ["kept a message for ", role, `; ${keptForRoleWait}`],
-    ["kept a comment mention for ", role, `; ${keptForRoleWait}`],
+    ["queued a message for ", role, `. ${deferredForRoleWait}`],
+    ["queued a comment mention for ", role, `. ${deferredForRoleWait}`],
   ]);
-  for (const kept of lines.slice(2)) {
-    expect(kept, "a kept attempt's line does not name its role").toContain(role);
-    expect(kept, "a kept attempt's line names an agent nothing names").not.toContain(
+  for (const deferred of lines.slice(2)) {
+    expect(deferred, "a deferred attempt's line does not name its role").toContain(role);
+    expect(deferred, "a deferred attempt's line names an agent nothing names").not.toContain(
       CONTROL_LABELS.unnamed_recipient
     );
   }

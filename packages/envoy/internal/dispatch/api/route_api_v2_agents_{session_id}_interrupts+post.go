@@ -30,10 +30,12 @@ var _ = declareRow(func(s *server) routeRow {
 			"that Dispatch admitted keeps that reply window during a graceful shutdown. Stop and replay do not " +
 			"wait for the NATS connection lock or for the cleanup of the reply subscription past their own " +
 			"deadlines.\n\n" +
-			"withdrawn lists the attempts to that session whose withdrawal is recorded, in the order the session " +
-			"reported them and without duplicates. Dispatch skips malformed IDs, unknown messages and messages " +
-			"with no attempt to that session. Each new withdrawal marks the newest attempt to that session that " +
-			"existed when Stop was pressed, and appends one quiet message.withdrawn receipt. A retry made after " +
+			"withdrawn lists the messages whose marked attempt has its withdrawal recorded, in the order the " +
+			"session reported them and without duplicates. Dispatch skips malformed IDs, unknown messages and " +
+			"messages with no attempt it may mark. Each new withdrawal marks the message's newest attempt that " +
+			"existed when Stop was pressed and that names that session or, when the message's target is a role " +
+			"that session holds, is queued and names no session, never an attempt to another session, and " +
+			"appends one quiet message.withdrawn receipt. A retry made after " +
 			"the press stays unmarked, for an answer in time and for a late one. The press time is the " +
 			"database's clock, which Dispatch reads beside the Stop request: the Stop does not wait for that " +
 			"read. When a stopped answer names a withdrawal and that read fails or does not end by the Stop's " +

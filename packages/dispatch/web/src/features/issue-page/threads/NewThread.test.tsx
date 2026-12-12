@@ -159,7 +159,7 @@ describe("New thread (R10, R11, R15)", () => {
     try {
       await openNewThread(user);
       const stopped = option(STOPPED_ROLE);
-      expect(stopped).toHaveAccessibleName(`${REVIEWER_TOKEN} reviewer · not running, not told`);
+      expect(stopped).toHaveAccessibleName(`${REVIEWER_TOKEN} reviewer · not running`);
       const filter = inPanel().getByRole("combobox", { name: THREADS_WORDS.chooser_filter });
       const chooser = inPanel().getByRole("listbox", { name: THREADS_WORDS.chooser });
       expect(chooser.id).not.toBe("");

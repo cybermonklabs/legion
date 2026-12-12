@@ -79,7 +79,7 @@ const claimSelect = `select c.token, c.project, c.tree, c.issue, c.role, c.gener
 	c.plugin_contract, c.plugin_relaunch_for, c.agent_resume_generation,
 	coalesce(c.review_launch_head, ''), coalesce(c.review_launch_generation, 0), c.delivered_rows,
 	c.last_turn_start, c.last_turn_end, c.message_mark_at, coalesce(c.sign_off_mark_row, 0), c.sign_off_mark_at,
-	coalesce(c.sign_off_mark_entry, 0),
+	coalesce(c.sign_off_mark_entry, 0), c.silent_reported_at,
 	c.last_death_cause, c.last_death_at, c.last_death_digest,
 	c.last_start_failure, c.last_start_failure_at, c.last_start_failure_digest, c.last_ready,
 	c.turn_outcomes, c.abandoned_session, c.ended_work, c.session_run,
@@ -118,6 +118,13 @@ const claimSelect = `select c.token, c.project, c.tree, c.issue, c.role, c.gener
 // (MarkClaimMessageTx), but it takes the sign-off mark of the newer start row that brings it back
 // (MarkClaimSignOff), and that start's admission writes the claim still retired (AdmitClaim), so
 // only the move into retired ends it there.
+//
+// It never writes the claim's silence report (claims.silent_reported_at) either, for the same
+// reason, and MarkClaimSilentReportedTx alone writes it. This write clears the report when the
+// claim retires or once the report no longer stands by supervise.SilenceReportStands: the later of
+// the last turn start it writes and the turn start the row's step record holds (turn_started_at,
+// which PutClaimStep alone writes) is at or after the report. So the report ends where the claim
+// starts a turn.
 func (s *Store) PutClaim(ctx context.Context, c supervise.Claim) error {
 	var wrote error
 	if err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -140,6 +147,25 @@ func (s *Store) PutClaim(ctx context.Context, c supervise.Claim) error {
 // once the caller's transaction commits.
 func (s *Store) PutClaimTx(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 	return s.putClaim(ctx, tx, c)
+}
+
+// MarkClaimSilentReportedTx records that a silence report stands on token's claim at at
+// (claims.silent_reported_at). It writes nothing to a retired claim, nor to one that has started a
+// turn at or after at: one whose last turn start, or its step record's turn start, is at or after
+// it, by the rule of supervise.SilenceReportStands, so this write makes no report the rule reads
+// as ended. PutClaim clears it by the same rule, but PutClaimStep moves turn_started_at and leaves
+// the column as it is, so until the next PutClaim the row can hold a report the rule reads as
+// ended: a reader of the column applies the rule (record.RoleClaim.ReportedSilent), never the
+// column alone. This is the only write of the column beside that clear, so a machine's write of
+// the claim it holds in memory never erases a report made since it last read.
+func MarkClaimSilentReportedTx(ctx context.Context, tx pgx.Tx, token claim.Token, at time.Time) error {
+	if _, err := tx.Exec(ctx, `update claims set silent_reported_at = $2
+		where token = $1 and state <> $3
+		and (greatest(last_turn_start, turn_started_at) is null or $2 > greatest(last_turn_start, turn_started_at))`,
+		string(token), at, string(supervise.StateRetired)); err != nil {
+		return fmt.Errorf("mark %s reported silent: %w", token, err)
+	}
+	return nil
 }
 
 // PutClaimActivity writes the four activity columns of token's claim row and nothing else: what
@@ -731,6 +757,12 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		-- the mark of the row the store still holds ($88): never a newer mark it has not read.
 		sign_off_mark_at = case when excluded.state = 'retired' and claims.state <> 'retired'
 			or claims.sign_off_mark_row = nullif($88::bigint, 0) then null else claims.sign_off_mark_at end,
+		-- The silence report ends by supervise.SilenceReportStands: at a retirement, or once the
+		-- later of the claim's last turn start and its step record's is at or after it (PutClaim's
+		-- doc). greatest() passes over a null, and a comparison with a null clears nothing.
+		silent_reported_at = case when excluded.state = 'retired'
+			or greatest(excluded.last_turn_start, claims.turn_started_at) >= claims.silent_reported_at
+			then null else claims.silent_reported_at end,
 		last_death_cause = excluded.last_death_cause, last_death_at = excluded.last_death_at,
 		last_death_digest = excluded.last_death_digest,
 		last_start_failure = excluded.last_start_failure, last_start_failure_at = excluded.last_start_failure_at,
@@ -1724,6 +1756,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		startOwedGeneration                                  int64
 		endedTurnClosed, turnBefore                          *time.Time
 		startOwed                                            *time.Time
+		silentReported                                       *time.Time
 	)
 	err := row.Scan(&token, &c.Project, &c.Tree, &c.Issue, &role, &generation, &treeEpoch, &c.Session,
 		&c.SessionFile, &locator, &working, &workingIncarnation,
@@ -1735,7 +1768,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		&servingCheckLook, &servingCheckOpened, &servingRetroRun,
 		&enrollmentID, &enrollmentIC, &c.PodSessionRegistered, &by,
 		&c.PluginContract, &c.PluginRelaunchFor, &agentResumeGeneration, &c.ReviewLaunchHead, &reviewLaunchGeneration, &c.DeliveredRows,
-		&turnStart, &turnEnd, &messageMark, &c.SignOffMarkRow, &signOffMark, &c.SignOffMarkEntry,
+		&turnStart, &turnEnd, &messageMark, &c.SignOffMarkRow, &signOffMark, &c.SignOffMarkEntry, &silentReported,
 		&c.LastDeathCause, &deathAt, &deathDigest, &c.LastStartFailure, &startFailureAt, &failureDigest, &lastReady,
 		&outcomes, &abandoned, &endedWork, &sessionRun,
 		&c.UpdateRound, &c.UpdateReasons, &repository, &repositoryRound, &updateOpened, &updateTasked, &updateSignalled,
@@ -1819,6 +1852,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 	}
 	c.LastTurnStart, c.LastTurnEnd, c.LastReady = orZero(turnStart), orZero(turnEnd), orZero(lastReady)
 	c.MessageMarkAt, c.SignOffMarkAt = orZero(messageMark), orZero(signOffMark)
+	c.SilentReportedAt = orZero(silentReported)
 	// A cause's time is read only beside a cause whose digest is the one stored with the time
 	// (causeTime), and a start failure's time before last_ready is read as none, since this
 	// release drops the start failure with its time at every ready; the migration's header

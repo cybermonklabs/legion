@@ -86,7 +86,8 @@ func appliedFactKinds(t *testing.T) []string {
 	baselines := map[string]string{
 		"../workflow/engine.go": `
 			BackwardMove BasePush BasisChangesRead CatchUpApplied CheckBound CheckLookEnded CheckReport
-			CheckWakeDue ClaimFailed ClaimLaunched ClaimReady ClaimWriteRefused CloseChecksRead CloseRoot
+			CheckWakeDue ChildArchitectSilent ClaimFailed ClaimLaunched ClaimReady ClaimWriteRefused
+			CloseChecksRead CloseRoot
 			ConflictConfirmDone ControllerMemoryGuardKill ControllerTick CutoverMergerRepair DaemonBooted
 			DefectReport DefectWithdrawal DispatchApprovalMoved DispatchArtifact DispatchAskClosed
 			DispatchAskOpened DispatchAskReply DispatchAskRestored DispatchIssue DispatchResultChanged
@@ -529,7 +530,7 @@ func zeroFact(t *testing.T, kind string) intake.Fact {
 		intake.SessionLost{}, intake.SessionStoreFault{}, intake.ClaimWriteRefused{}, intake.MemoryGuardKill{}, intake.VolumeNearFull{}, intake.RetryOrEscalate{},
 		intake.RestartPhase{}, intake.SignOff{}, intake.DaemonBooted{}, intake.CutoverMergerRepair{}, intake.OwnersAcceptanceRepair{},
 		intake.CheckReport{}, intake.CheckLookEnded{}, intake.CheckWakeDue{}, intake.CheckBound{}, intake.RetroReport{}, intake.RetroBoundEnded{},
-		intake.ListenerWake{}, intake.PodBackstopDue{}, intake.WorkerSilent{}, intake.WorkerBackgroundStalled{},
+		intake.ListenerWake{}, intake.PodBackstopDue{}, intake.WorkerSilent{}, intake.WorkerBackgroundStalled{}, intake.ChildArchitectSilent{},
 		intake.ControllerTick{}, intake.SignalDeadline{}, intake.ChildAdoption{}, intake.DispatchConsumerPosition{}, intake.EntrySweep{},
 		intake.LingerDeadline{}, intake.OwedPass{},
 		// A role's agent taking its task: admission owes a pass for it and moves no phase.

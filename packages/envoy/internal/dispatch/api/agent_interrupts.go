@@ -308,11 +308,21 @@ func (s *server) logAgentStop(ctx context.Context, message string, actor model.A
 	slog.LogAttrs(ctx, slog.LevelInfo, message, attrs...)
 }
 
-// recordWithdrawals preserves the session's order for the response. The database takes locks
-// independently of that order: issue owners first (as message corrections and retries do), then
-// message rows by ID. The latest attempt at the press is read after those locks are held. It waits
-// for the press time only once the answer names a message it could withdraw, and a press-time read
-// that failed or ran out its deadline fails the record.
+// recordWithdrawals marks withdrawn, for each message the session withdrew, the message's newest
+// attempt at the press that names the session, or that is queued and names no session while the
+// message's target is a role the session holds. An attempt queued for a role with no holder names
+// no session until a reply pins it, so the holder that withdraws such a message is the session it
+// was handed to. An attempt that names another session is never marked. It reads the listener for
+// the session's roles only when a withdrawn message targets a role and has a queued attempt that
+// names no session. That read comes before the transaction opens, so no listener call waits inside
+// it. With no listener, or when that read fails, only an attempt that names the session is marked;
+// a failed read is logged unless the listener has no record of the session.
+//
+// It preserves the session's order for the response. The database takes locks independently of
+// that order: issue owners first (as message corrections and retries do), then message rows by
+// ID. The newest attempt at the press is read after those locks are held. It waits for the press
+// time only once the answer names a message it could withdraw, and a press-time read that failed
+// or ran out its deadline fails the record.
 func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessionID, turnID string, ids []string, press *pressTime) ([]string, withdrawalCounts, error) {
 	withdrawn := make([]string, 0, len(ids))
 	counts := withdrawalCounts{skipped: len(ids)}
@@ -342,6 +352,34 @@ func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 	pressedAt, err := press.wait(ctx)
 	if err != nil {
 		return nil, withdrawalCounts{}, err
+	}
+	roleTargets := []string{}
+	if s.deps.Envoy != nil {
+		pool, err := s.readyPool()
+		if err != nil {
+			return nil, withdrawalCounts{}, err
+		}
+		var roleQueued bool
+		if err := pool.QueryRow(ctx, `
+			select exists (
+				select 1 from messages m join message_deliveries d on d.message_id = m.id
+				where m.id = any($1::uuid[]) and m.target like 'role:%' and d.session_id = '' and d.state = 'queued'
+			)
+		`, valid).Scan(&roleQueued); err != nil {
+			return nil, withdrawalCounts{}, fmt.Errorf("read withdrawn messages queued for a role: %w", err)
+		}
+		if roleQueued {
+			session, err := s.deps.Envoy.Session(ctx, sessionID)
+			switch {
+			case err == nil:
+				roleTargets = make([]string, len(session.Roles))
+				for i, role := range session.Roles {
+					roleTargets[i] = "role:" + role
+				}
+			case !errors.Is(err, envoy.ErrNotFound):
+				slog.WarnContext(ctx, "dispatch: read the roles of a stopping session", "session_id", sessionID, "error", err)
+			}
+		}
 	}
 	tx, err := s.begin(ctx)
 	if err != nil {
@@ -373,12 +411,12 @@ func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 		join messages m on m.id = wanted.id
 		cross join lateral (
 			select attempt, withdrawn_at from message_deliveries
-			where message_id = m.id and session_id = $2
+			where message_id = m.id and (session_id = $2 or (session_id = '' and state = 'queued' and m.target = any($4::text[])))
 				and created_at <= $3
 			order by attempt desc limit 1
 		) d
 		order by wanted.position
-	`, valid, sessionID, pressedAt)
+	`, valid, sessionID, pressedAt, roleTargets)
 	if err != nil {
 		return nil, withdrawalCounts{}, fmt.Errorf("read attempts to stop session: %w", err)
 	}

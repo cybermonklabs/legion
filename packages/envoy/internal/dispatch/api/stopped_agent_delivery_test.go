@@ -52,12 +52,13 @@ const (
 // and while storeSends is set it takes each as the listener takes a send to a session Envoy still
 // knows that no daemon answers for: 200, stored for that session, state stopped. It records every
 // role publish's body too, and answers it as the publish route answers a role no live session
-// holds: for handedOffRole, 200 naming stopped-2 as the recipient whose daemon it was handed to,
-// recording that hand-off's subject; for any other role, 202 kept. While publishAnswer names it,
-// it answers 200 naming woken, a live holder that claimed the role meanwhile, or 404 for a publish
-// it kept nothing of. Its role lookup names roleHolder as the role's holder while that is set -
-// live, or unresponsive while holderUnresponsive is set too - and does not answer while rolesDown
-// is set.
+// holds: for handedOffRole while its project answers, 200 naming stopped-2 as the recipient whose
+// daemon it was handed to, recording that hand-off's subject; for any other role, and for every
+// role while notAnswering is set, since the listener hands nothing to a daemon of a project that
+// does not answer, 202 kept. While publishAnswer names it, it answers 200 naming woken, a live
+// holder that claimed the role meanwhile, or 404 for a publish it kept nothing of. Its role lookup
+// names roleHolder as the role's holder while that is set - live, or unresponsive while
+// holderUnresponsive is set too - and does not answer while rolesDown is set.
 type stoppedAgentListener struct {
 	*httptest.Server
 	refuseSends        atomic.Bool
@@ -163,7 +164,7 @@ func newStoppedAgentListener(t *testing.T) *stoppedAgentListener {
 				w.WriteHeader(http.StatusNotFound)
 				_, _ = w.Write([]byte(`{"error":"no holder for role ` + strings.TrimPrefix(topic, contracts.RoleTopicPrefix) +
 					`","reason":"unclaimed","claim_revision":0}`))
-			case topic == contracts.RoleTopicPrefix+handedOffRole:
+			case topic == contracts.RoleTopicPrefix+handedOffRole && !listener.notAnswering.Load():
 				listener.handoffs = append(listener.handoffs, listenerwire.LegionHandoffSubject("test", stoppedNewest))
 				_ = json.NewEncoder(w).Encode(map[string]any{
 					"event_id": "handed-off-" + strconv.Itoa(count), "topic": topic, "recipient": stoppedNewest,
@@ -338,14 +339,14 @@ func TestAMentionOfASessionWhoseReadSaysHandoffIsSentThereAndTakesItsReply(t *te
 	}
 }
 
-// A session read and a role read whose 404s say no Legion daemon takes the send - leaving handoff
-// and answering out, as a listener that predates them, an edge listener and one whose project does
-// not answer do, or writing them false - get main's answer, and nothing is sent or published: a
-// message to the session, whose answer is no live session, is queued by Dispatch itself on the
-// session's own subject (queueForUnknownSession), a mention of the session fails with that answer,
-// and a role message and a role mention fail with the listener's no-holder answer. A session whose
+// A session read whose 404 says no Legion daemon takes the send - leaving handoff out, as a
+// listener that predates it, an edge listener and one whose project does not answer do, or writing
+// it false - gets main's answer, and nothing is sent or published: a message to the session, whose
+// answer is no live session, is queued by Dispatch itself on the session's own subject
+// (queueForUnknownSession), and a mention of the session fails with that answer. A session whose
 // read names no handoff while its project answers - one no daemon answers for - is answered the
-// same way.
+// same way. A Legion role whose read says no daemon answers is kept for its next holder instead,
+// which TestARoleMentionWithNoHolderIsKeptAndHandedToLegion holds.
 func TestALookupThatNamesNoDaemonGetsMainsAnswerAndNothingIsSentOrPublished(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -353,12 +354,9 @@ func TestALookupThatNamesNoDaemonGetsMainsAnswerAndNothingIsSentOrPublished(t *t
 		notAnswering bool
 		writesFalse  bool
 		session      string
-		// role is the role a message and a mention also go to, "" for none.
-		role string
 	}{
-		{name: "both fields left out", notAnswering: true, session: stoppedAgent, role: handedOffRole},
-		{name: "both fields written false", notAnswering: true, writesFalse: true, session: stoppedAgent, role: handedOffRole},
-		{name: "an unheld role, its answering field left out", notAnswering: true, session: unknownSession, role: unstartedRole},
+		{name: "its field left out", notAnswering: true, session: stoppedAgent},
+		{name: "its field written false", notAnswering: true, writesFalse: true, session: stoppedAgent},
 		{name: "a session the read names no handoff for while its project answers", session: unknownSession},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -387,37 +385,25 @@ func TestALookupThatNamesNoDaemonGetsMainsAnswerAndNothingIsSentOrPublished(t *t
 			}
 			queued("an issue-less message", decodeBody[model.Message](t, created))
 
-			sessionTarget, roleTarget := "session:"+tc.session, "role:"+tc.role
-			want := map[string]string{sessionTarget: contracts.NoLiveSession + " " + tc.session}
-			mentions := []map[string]any{{"target": sessionTarget}}
-			if tc.role != "" {
-				noHolder := "no holder for role " + tc.role
-				roleMessage := createIssueMessage(t, handler, issue.Key, map[string]any{
-					"body": "Who holds this?", "target": roleTarget, "delivery": "btw",
-				}, "alice")
-				if got := roleMessage.Deliveries; len(got) != 1 || got[0].State != model.DeliveryStateFailed || got[0].SessionID != "" ||
-					deref(got[0].Error) != noHolder {
-					t.Fatalf("a role message: deliveries = %#v, want failed %q with no session", got, noHolder)
-				}
-				want[roleTarget] = noHolder
-				mentions = append(mentions, map[string]any{"target": roleTarget})
-			}
+			sessionTarget := "session:" + tc.session
+			failure := contracts.NoLiveSession + " " + tc.session
 			comment := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
-				"body": "Mentioning nobody live.", "mentions": mentions,
+				"body": "Mentioning nobody live.", "mentions": []map[string]any{{"target": sessionTarget}},
 			}))
 			settled := settledCommentDeliveries(t, database, comment.ID)
-			if len(settled) != len(want) {
-				t.Fatalf("mention deliveries = %#v, want one per mention", settled)
+			if len(settled) != 1 {
+				t.Fatalf("mention deliveries = %#v, want one mention", settled)
 			}
-			for _, delivery := range settled {
-				failure := want[delivery.Target]
-				if delivery.State != model.DeliveryStateFailed || delivery.SessionID != nil || deref(delivery.Error) != failure {
-					t.Fatalf("%s mention delivery = %#v (session %v, error %q), want failed %q with no session",
-						delivery.Target, delivery, deref(delivery.SessionID), deref(delivery.Error), failure)
-				}
-				if row := commentAttemptRow(t, database, comment.ID, delivery.Target, 1); row != "failed/"+failure+"//" {
-					t.Fatalf("%s mention attempt row = %q, want failed with no session", delivery.Target, row)
-				}
+			delivery := settled[0]
+			if delivery.Target != sessionTarget {
+				t.Fatalf("mention target = %q, want %q", delivery.Target, sessionTarget)
+			}
+			if delivery.State != model.DeliveryStateFailed || delivery.SessionID != nil || deref(delivery.Error) != failure {
+				t.Fatalf("%s mention delivery = %#v (session %v, error %q), want failed %q with no session",
+					delivery.Target, delivery, deref(delivery.SessionID), deref(delivery.Error), failure)
+			}
+			if row := commentAttemptRow(t, database, comment.ID, delivery.Target, 1); row != "failed/"+failure+"//" {
+				t.Fatalf("%s mention attempt row = %q, want failed with no session", delivery.Target, row)
 			}
 
 			if sent, published, handed := listener.sent(), listener.published(), listener.handedOff(); len(sent) != 0 || len(published) != 0 || len(handed) != 0 {

@@ -1,0 +1,16 @@
+load("//bazel/go:defs.bzl", "go_test")
+
+go_test(
+    name = "writerscan_test",
+    srcs = [
+        "fence_test.go",
+        "index_passes_test.go",
+        "source_test.go",
+    ],
+    # The tests read every non-test Go file of internal/dispatch and of the module's commands.
+    data = [
+        "//packages/envoy/cmd:tree",  # keep
+        "//packages/envoy/internal/dispatch:tree",  # keep
+    ],
+    deps = ["//packages/envoy/internal/dispatch/graphstore/graphstoretest"],
+)

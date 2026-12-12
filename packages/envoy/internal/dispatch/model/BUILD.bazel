@@ -14,6 +14,7 @@ go_library(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/fold",
+        "//packages/envoy/listenerwire",
     ],
 )
 

@@ -411,10 +411,11 @@ func TestStrandedLeavesOutTheWorkersTheRuleResumes(t *testing.T) {
 	unknownWorker := by(strandedClaim(t, "LEGION-3", "LEGION-3", claim.RoleReviewer, supervise.StateSuspended), supervise.SuspendedByUnknown)
 	exitWorker := by(strandedClaim(t, "LEGION-4", "LEGION-4", claim.RoleMerger, supervise.StateSuspended), supervise.SuspendedByExit)
 	daemonArchitect := by(strandedClaim(t, "LEGION-1", "LEGION-1", claim.RoleArchitect, supervise.StateSuspended), supervise.SuspendedByDaemon)
+	exitArchitect := by(strandedClaim(t, "LEGION-2", "LEGION-2", claim.RoleArchitect, supervise.StateSuspended), supervise.SuspendedByExit)
 	unknownStarted := by(strandedClaim(t, "LEGION-5", "LEGION-5", claim.RoleTester, supervise.StateSuspended), supervise.SuspendedByUnknown)
 	releasedThenRetired := by(strandedClaim(t, "LEGION-6", "LEGION-6", claim.RoleTester, supervise.StateRetired), supervise.SuspendedByReleased)
 	daemonRetired := by(strandedClaim(t, "LEGION-7", "LEGION-7", claim.RoleMerger, supervise.StateRetired), supervise.SuspendedByDaemon)
-	claims := []supervise.Claim{daemonWorker, operatorWorker, unknownWorker, exitWorker, daemonArchitect, unknownStarted,
+	claims := []supervise.Claim{daemonWorker, operatorWorker, unknownWorker, exitWorker, daemonArchitect, exitArchitect, unknownStarted,
 		releasedThenRetired, daemonRetired}
 	stored := map[claim.Token]supervise.Claim{}
 	for _, c := range claims {
@@ -430,7 +431,7 @@ func TestStrandedLeavesOutTheWorkersTheRuleResumes(t *testing.T) {
 		t.Fatalf("Stranded: %v", err)
 	}
 
-	want := []supervise.Claim{daemonArchitect, operatorWorker, unknownWorker, releasedThenRetired, daemonRetired}
+	want := []supervise.Claim{daemonArchitect, exitArchitect, operatorWorker, unknownWorker, releasedThenRetired, daemonRetired}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("stranded = %v, want %v", names(got), names(want))
 	}

@@ -47,7 +47,6 @@ import { useBlockQuestion } from "../inbox/block-question";
 import { RewriteBadge } from "../inbox/RewriteBadge";
 import { handOffFocus, useAnswerFormFocus } from "../inbox/useAnswerFormFocus";
 import type { AskAnswerForm } from "../inbox/useAskAnswerForm";
-import { REF_PICKER_ASK_ANSWER_WORDS } from "../refs/ref-picker";
 import type { DocumentOwner } from "../refs/routes";
 import { textSourceOf } from "../refs/text-references";
 import type { DwellRef } from "../shell/useDwell";
@@ -602,7 +601,6 @@ export function AskBody({
           }
           labelHidden={menu.asksBack || !reasonRequired}
           onKeyDown={props.onKeyDown}
-          pickerWords={REF_PICKER_ASK_ANSWER_WORDS}
           placeholder={menu.asksBack ? ASK_FORM_WORDS.placeholder.ask_back : answerPlaceholder}
           project={askDocumentProject(displayedAsk, askOwner)}
           writing={dispatchWritingBox("ask-answer", "ask-answer")}

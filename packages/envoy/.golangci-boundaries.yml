@@ -2546,6 +2546,9 @@ linters:
       - path: ^internal/dispatch/outbox/role_expiry_notices\.go$ # roles and bus: dispatch://INFRA-7347
         linters: [depguard]
         text: ^import 'github\.com/sjawhar/envoy/internal/(bus|roles)'
+      - path: ^internal/dispatch/outbox/role_forward_notices\.go$ # roles and bus: dispatch://INFRA-7347
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus|roles)'
       # A file with an import of each kind: dispatch://INFRA-7347 removes the one, and
       # dispatch://INFRA-7349 the other.
       - path: ^cmd/dispatch/boot_config_core\.go$ # roles and envconf: dispatch://INFRA-7347; bus: dispatch://INFRA-7349

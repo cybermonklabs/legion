@@ -430,9 +430,9 @@ type DepsInput struct {
 	// With neither it nor EnvoyAccountTokenFile, Dispatch presents no identity and refuses every
 	// send and every publish for a role (envoy.ErrNoListenerIdentity): every send carries the
 	// source dispatch, which the listener takes from Dispatch's identity alone, and a publish for a
-	// role no live session holds whose project answers carries that source and the post it
-	// delivers, so the listener keeps it and tells Dispatch the end of its copy's hour
-	// (publishForRole).
+	// Legion role no live session holds, whether or not its project answers, a project controller's
+	// role among them (unheldRoleTarget), carries that source and the post it delivers, so the
+	// listener keeps it and tells Dispatch the end of its copy's hour (publishForRole).
 	EnvoyGoogleAudience string
 	// EnvoyTimeout replaces the listener client's window. Zero keeps the client's own default;
 	// a test exercising a receipt timeout sets a short one rather than waiting that out.

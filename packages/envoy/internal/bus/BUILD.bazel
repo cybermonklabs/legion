@@ -16,6 +16,7 @@ go_library(
         "denials.go",
         "keeper.go",
         "kept_expiry.go",
+        "kept_forward.go",
         "kv.go",
         "kv_create.go",
         "kv_ensure.go",

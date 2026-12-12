@@ -58,6 +58,7 @@ go_test(
         "released_hold_test.go",
         "session_title_test.go",
         "setting_write_test.go",
+        "state_message_hold_test.go",
         "state_message_rank_test.go",
         "state_message_step_role_test.go",
         "tree_test.go",

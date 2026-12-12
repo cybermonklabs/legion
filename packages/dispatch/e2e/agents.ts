@@ -417,9 +417,11 @@ export async function expectCollaboratorsWhileListenerDown(
 
 /** Sets the answering flag every Legion project of the fake listener last stated: whether a
  *  daemon answers for the project's stopped agents. While it is set, the listener's role lookup
- *  answers its 404 for a Legion role token no live session holds with `answering: true`, so
- *  Dispatch publishes a message for that role, which the listener keeps for the role's first
- *  holder. It is false until set; a session reseed keeps it, and `resetFakeEnvoy` puts it back. */
+ *  answers its 404 for a Legion role token no live session holds with `answering: true`.
+ *  Dispatch then uses the answering path to publish for that role, which the listener keeps for
+ *  the role's first holder. When false or absent, Dispatch still publishes legitimate roles
+ *  after keptForRole's checks. It is false until set. A session reseed keeps it, and
+ *  `resetFakeEnvoy` puts it back. */
 export async function setLegionAnswering(answering: boolean): Promise<void> {
   await fixtureRequest("/__fixture/legion-answering", "PUT", { answering });
 }
@@ -560,7 +562,7 @@ export const BROADCAST_REFUSED = "no selected session can receive this message";
  *  itself. It is spelt out here rather than imported from the SPA, so a change to the SPA's
  *  wording fails the rows that read it rather than passing with it. */
 export const QUEUED = (name: string) =>
-  `Queued: ${name} is stopped; it gets the message if it runs again within 72 hours`;
+  `Queued for ${name}. Its agent is not running. The listener delivers the message if the agent starts within 72 hours.`;
 
 /** Refuses every broadcast POST as Dispatch does one no selected session can receive (400
  *  `BROADCAST_EMPTY`), until `allow()`. A broadcast tries a failed fetch, a 5xx or a 429 again

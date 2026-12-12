@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -202,6 +203,27 @@ func markClaimSignOffTx(ctx context.Context, tx pgx.Tx, token claim.Token, row i
 	}
 	mark.At = orZero(markAt)
 	return mark, nil
+}
+
+// OpenMessageWakeTx is the moment an open message wake of the claim token, issue's role, was
+// recorded in pod_resumes, and whether one stands: a resume of that claim with no first turn and no
+// close whose kind is a wake of a message (pods.MessageWakes). project is the project token, as
+// pod_resumes holds it.
+func OpenMessageWakeTx(ctx context.Context, tx pgx.Tx, project, issue string, token claim.Token) (time.Time, bool, error) {
+	var at time.Time
+	err := tx.QueryRow(ctx, `select at from pod_resumes
+		where project = $1 and issue = $2 and claim = $3
+		and first_turn_at is null and closed_at is null
+		and kind = any($4)
+		order by id limit 1`,
+		project, issue, string(token), pods.MessageWakes).Scan(&at)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return time.Time{}, false, nil
+	}
+	if err != nil {
+		return time.Time{}, false, fmt.Errorf("read the open message wake of %s's claim %s: %w", issue, token, err)
+	}
+	return at.UTC(), true, nil
 }
 
 // CloseOpenResumes closes every resume of issue no first turn has stamped: what the transaction

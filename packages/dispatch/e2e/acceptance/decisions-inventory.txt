@@ -2067,6 +2067,7 @@ packages/envoy/internal/dispatch/api/testdata/search_split/README.md	no
 packages/pi-legion/scripts/skill-scenarios/controls/patches/README.md	no
 packages/pi-legion/scripts/skill-scenarios/controls/pr-4902-head/README.md	no
 docs/rollbacks/20261203110224_claim_session_agent.md	no
+docs/rollbacks/20261203120000_child_architect_silent.md	no
 docs/rollbacks/20261204000100_task_held.md	no
 docs/rollbacks/20261204000200_step_wait.md	no
 docs/rollbacks/20261204000201_waited_starts.md	no

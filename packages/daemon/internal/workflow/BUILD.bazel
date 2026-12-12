@@ -15,6 +15,7 @@ go_library(
         "base_push.go",
         "catch_up.go",
         "check.go",
+        "child_architect_silent.go",
         "children_first_notice.go",
         "clear_generation.go",
         "close_notice.go",

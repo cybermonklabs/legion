@@ -4189,8 +4189,9 @@ test("a reader at contract 152 parses the repositories block served below 202", 
     }
   }
   // The caller is served each claim view without the two cause times contract 256 added (the
-  // daemon's `withoutCauseTimes`) and without the `launchProfile` the launch-profile entry added
-  // (the daemon's `withoutLaunchProfile`).
+  // daemon's `withoutCauseTimes`), without the `hold` the claim-hold entry added (the daemon's
+  // `withoutClaimHold`) and without the `launchProfile` the launch-profile entry added (the
+  // daemon's `withoutLaunchProfile`).
   const narrowedClaimView = (view: unknown): unknown => {
     if (!isJsonObject(view)) {
       return view;
@@ -4198,6 +4199,7 @@ test("a reader at contract 152 parses the repositories block served below 202", 
     const {
       lastDeathAt: _deathAt,
       lastStartFailureAt: _startFailureAt,
+      hold: _hold,
       launchProfile: _launchProfile,
       ...kept
     } = view;
@@ -5554,6 +5556,69 @@ test("controller workflow schemas read current empty answers and retained entry 
   const { watchedWorkflows: _secretWatched, ...secretBefore } = secret;
   expect(LegionControllerSecretResponse.safeParse(secretBefore).success).toBeFalse();
 });
+
+// A claim's hold ("operator" or "controller") rides on the state lane as a `hold` change naming
+// the claim's role, and on each claim view of the state route and its observed view. A `hold`
+// change without a role or with a non-holding source is refused, and a claim view preserves `hold`
+// when present and refuses a non-holding source.
+test("a state message carries a hold change with its role, and claim views carry hold", () => {
+  for (const change of [
+    { field: "hold", role: "architect", old: null, new: "operator" },
+    { field: "hold", role: "implementer", old: null, new: "controller" },
+    { field: "hold", role: "architect", old: "operator", new: null },
+  ]) {
+    const msg = changeMessage(change);
+    expect(legionStateMessage.safeParse(msg).error?.issues ?? []).toEqual([]);
+    expect<unknown>(legionStateMessage.parse(msg)).toEqual(msg);
+  }
+
+  // A hold change with no role, or with a non-holding source, is refused.
+  expect(
+    legionStateMessage.safeParse(changeMessage({ field: "hold", old: null, new: "operator" }))
+      .success
+  ).toBeFalse();
+  expect(
+    legionStateMessage.safeParse(
+      changeMessage({ field: "hold", role: "architect", old: null, new: "exit" })
+    ).success
+  ).toBeFalse();
+  expect(
+    legionStateMessage.safeParse(
+      changeMessage({ field: "hold", role: "architect", old: null, new: "daemon" })
+    ).success
+  ).toBeFalse();
+
+  // Claim views in LegionStateResponse and LegionObservedStateResponse preserve hold and refuse
+  // non-holding values.
+  const state = fixture("state.json") as {
+    issues: Record<string, { architect?: Record<string, unknown> }>;
+  };
+  const arch = state.issues["LEGION-218"]?.architect;
+  if (arch === undefined) throw new Error("state fixture lacks LEGION-218 architect");
+  arch.hold = "operator";
+  expect(LegionStateResponse.parse(state).issues["LEGION-218"]?.architect?.hold).toBe("operator");
+  arch.hold = "controller";
+  expect(LegionStateResponse.parse(state).issues["LEGION-218"]?.architect?.hold).toBe("controller");
+  arch.hold = "exit";
+  expect(LegionStateResponse.safeParse(state).success).toBeFalse();
+
+  const observed = fixture("observed-state.json") as {
+    issues: Record<string, { architect?: Record<string, unknown> }>;
+  };
+  const obsArch = observed.issues["LEGION-218"]?.architect;
+  if (obsArch === undefined) throw new Error("observed fixture lacks LEGION-218 architect");
+  obsArch.hold = "operator";
+  expect(LegionObservedStateResponse.parse(observed).issues["LEGION-218"]?.architect?.hold).toBe(
+    "operator"
+  );
+  obsArch.hold = "controller";
+  expect(LegionObservedStateResponse.parse(observed).issues["LEGION-218"]?.architect?.hold).toBe(
+    "controller"
+  );
+  obsArch.hold = "daemon";
+  expect(LegionObservedStateResponse.safeParse(observed).success).toBeFalse();
+});
+
 // Contract entry 20261205222410: the secret's answer carries the controller's repository role
 // file, as the golden does. An answer without it, which a project with
 // no such file and a daemon before the entry write, reads as no file.

@@ -176,20 +176,19 @@ function refusalWords(
 /** What became of the message to one recipient, as the dialog says it. */
 type Outcome =
   | { readonly kind: "sent" }
-  | { readonly kind: "stored" }
+  | { readonly kind: "queued" }
   | { readonly kind: "on its way" }
   | { readonly kind: "failed"; readonly error: string }
   | { readonly kind: "left out"; readonly reason: string };
 
 /** The words of an outcome. A session that is not running gets the message if it runs again
- *  while the stream still keeps it, which is what Dispatch stores it for: said in the words the
- *  Agents page gives a queued attempt (`queuedWait`), with their time limit. */
+ *  while the stream still keeps it, which is what Dispatch stores it for. */
 function outcomeWords(outcome: Outcome): string {
   switch (outcome.kind) {
     case "sent":
       return "Sent";
-    case "stored":
-      return `Stored for later: the session ${queuedWait}`;
+    case "queued":
+      return `Queued. ${queuedWait}`;
     case "on its way":
       return "On its way";
     case "failed":
@@ -208,7 +207,7 @@ function attemptOutcome(
     case "sent":
       return { kind: "sent" };
     case "queued":
-      return { kind: "stored" };
+      return { kind: "queued" };
     case "failed":
       return { error: attempt.error ?? "no reason was recorded", kind: "failed" };
     case "pending":

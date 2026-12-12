@@ -18,6 +18,7 @@ go_library(
         "issue_resolved_fill.go",
         "issue_sessions_fill.go",
         "kept_delivery_expiries.go",
+        "kept_delivery_forwards.go",
         "large_arguments.go",
         "machine_login_revocations.go",
         "microsecond_ceiling.go",

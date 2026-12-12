@@ -468,7 +468,8 @@
         "index": 3
       },
       "architect": {
-        "state": "suspended"
+        "state": "suspended",
+        "hold": "operator"
       },
       "workers": {
         "implementer": {

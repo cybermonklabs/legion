@@ -390,7 +390,7 @@ trying** for a broadcast or for a comment to several recipients, the dialog says
 not confirmed it and that it may have been delivered (a broadcast) or posted (a comment), never
 that it was not sent. **Send** with the same text then tries it again under its key, as **Retry**
 does elsewhere. Once the server answers, the dialog shows where the message went, for each
-recipient: sent, stored for later, failed with its error, or left out with its reason. It updates
+recipient: sent, queued, failed with its error, or left out with its reason. It updates
 as each delivery settles. **Done** closes the dialog and puts the focus back where you were: the
 **New message** control, or the row you were on.
 

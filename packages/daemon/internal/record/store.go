@@ -6889,25 +6889,50 @@ func (s *Postgres) TreeIssues(ctx context.Context, tx pgx.Tx, tree string) ([]Is
 }
 
 func (s *Postgres) EarlierNotices(ctx context.Context, tx pgx.Tx, tree string, id int64) ([]OutboxRow, error) {
+	fail := func(err error) error {
+		if id == 0 {
+			return fmt.Errorf("read the notices of %s: %w", tree, err)
+		}
+		return fmt.Errorf("read the notices of %s before row %d: %w", tree, id, err)
+	}
 	rows, err := tx.Query(ctx, `select `+outboxColumns+` from outbox
-		where kind = $1 and id < $2 and issue in (select key from issues where tree = $3)
+		where kind = $1 and ($2::bigint = 0 or id < $2) and issue in (select key from issues where tree = $3)
 		order by id`, string(OutboxKindNotice), id, tree)
 	if err != nil {
-		return nil, fmt.Errorf("read the notices of %s before row %d: %w", tree, id, err)
+		return nil, fail(err)
 	}
 	defer rows.Close()
 	earlier := []OutboxRow{}
 	for rows.Next() {
 		row, err := scanOutbox(rows)
 		if err != nil {
-			return nil, fmt.Errorf("read the notices of %s before row %d: %w", tree, id, err)
+			return nil, fail(err)
 		}
 		earlier = append(earlier, row)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the notices of %s before row %d: %w", tree, id, err)
+		return nil, fail(err)
 	}
 	return earlier, nil
+}
+
+// ArchitectOwedRows reads the rows on tree's issues alone, which the outbox's index on issue
+// (outbox_issue) serves, rather than every role message of the outbox.
+func (s *Postgres) ArchitectOwedRows(ctx context.Context, tx pgx.Tx, tree, issue string, token claim.Token) ([]OutboxRow, error) {
+	rows, err := tx.Query(ctx, `select `+outboxColumns+` from outbox
+		where issue in (select key from issues where tree = $8)
+		and ((kind = $1 and issue = $2 and payload->>'op' = 'start' and payload->>'role' = $3)
+			or (kind = $4 and payload->>'role' = $5)
+			or (kind in ($6, $7) and issue = $2 and payload->>'role' = $3))
+		order by id`,
+		string(OutboxKindSupervise), issue, string(claim.RoleArchitect),
+		string(OutboxKindRoleMessage), string(token),
+		string(OutboxKindHookPrompt), string(OutboxKindPhaseEnded), tree)
+	if err != nil {
+		return nil, fmt.Errorf("read the owed outbox rows of %s's architect: %w", issue, err)
+	}
+	defer rows.Close()
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (OutboxRow, error) { return scanOutbox(row) })
 }
 
 func (s *Postgres) TreeCloses(ctx context.Context, tx pgx.Tx, tree string) ([]OutboxRow, error) {
@@ -7314,6 +7339,7 @@ func readRoleClaims(ctx context.Context, tx pgx.Tx, tokens []string, found func(
 		c.serving_retro_run, c.serving_check_look, c.serving_check_opened_at,
 		c.session, c.completed_phase_session, c.completed_phase_generation, c.completed_phase_name, c.completed_phase_task, c.completed_phase_entry,
 		c.work_revision, c.completed_phase_revision,
+		c.last_turn_start, c.message_mark_at, c.silent_reported_at, c.provider_error_run,
 		d.claim_token is not null, coalesce(d.delivery_id, ''), coalesce(d.generation, 0), coalesce(d.phase, ''), coalesce(d.entry, 0), d.queued_at, d.confirmed_at,
 		coalesce(d.interrupted, false), coalesce(d.news_only, false), coalesce(d.check_look, 0), d.check_opened_at, coalesce(d.look_id, ''),
 		coalesce(d.retro_run, 0)
@@ -7348,12 +7374,14 @@ func readRoleClaims(ctx context.Context, tx pgx.Tx, tokens []string, found func(
 		// a claim that served no look has none, and the zero time left in its look is what says so.
 		var servingOpened *time.Time
 		var servingRetro, taskRetro uint64
+		var lastTurnStart, messageMark, silentReported *time.Time
 		if err := rows.Scan(&token, &held.State, &held.Launch, &held.Tree, &held.SuspendedBy, &held.LastStartRow, &held.RetiredAtWriteMark,
 			&held.GivenEntry, &ready, &held.Handshake.Entry, &held.Handshake.Generation, &handshakeQueued, &handshakeConfirmed,
 			&held.UpdateRound, &stepped, &turnStarted, &reported, &held.ActivityBackground, &reminder,
 			&servingRetro, &held.ServingCheckLook.Look, &servingOpened,
 			&held.Session, &held.CompletedPhase.Session, &held.CompletedPhase.Generation, &held.CompletedPhase.Phase, &held.CompletedPhase.PlanTask, &held.CompletedPhase.Entry,
 			&held.WorkRevision, &held.CompletedPhase.Revision,
+			&lastTurnStart, &messageMark, &silentReported, &held.ProviderErrorRun,
 			&pending, &task.ID, &task.Generation, &task.Phase, &task.Entry, &queued, &confirmed, &task.Interrupted, &task.NewsOnly,
 			&task.CheckLook.Look, &lookOpened, &task.LookID, &taskRetro); err != nil {
 			return fmt.Errorf("read the claims of %d role runs: %w", len(tokens), err)
@@ -7382,6 +7410,15 @@ func readRoleClaims(ctx context.Context, tx pgx.Tx, tokens []string, found func(
 		held.ServingRetroRun = supervise.RetroRun(servingRetro)
 		if servingOpened != nil {
 			held.ServingCheckLook.OpenedAt = *servingOpened
+		}
+		if lastTurnStart != nil {
+			held.LastTurnStart = lastTurnStart.UTC()
+		}
+		if messageMark != nil {
+			held.MessageMarkAt = messageMark.UTC()
+		}
+		if silentReported != nil {
+			held.SilentReportedAt = silentReported.UTC()
 		}
 		if pending {
 			if queued != nil {

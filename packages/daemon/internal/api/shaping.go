@@ -2490,6 +2490,15 @@ func withoutClaimLeft(issue Issue) (Issue, bool) {
 	return issue, moved
 }
 
+// withoutClaimHold is the issue with no claim view carrying `hold`, the one key
+// claimHoldContract added to each claim view.
+func withoutClaimHold(issue Issue) (Issue, bool) {
+	return withEachClaimView(issue, func(view ClaimView) ClaimView {
+		view.Hold = ""
+		return view
+	})
+}
+
 // withoutStartWaitsForPod is the issue the state route serves a caller below startWaitsForPodContract,
 // which knows no `startWaitsForPod`: it leaves the key off the wire by a flag on the issue
 // (Issue.startWaitsHidden), which MarshalJSON reads, and keeps the list for the band of
