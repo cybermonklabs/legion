@@ -1739,8 +1739,13 @@ Leave I/O logging off for the rule, with no `log_input`, `log_output` or I/O plu
 `NOPASSWD` is needed because nobody is at a terminal to type a password, and `SETENV` because the
 daemon runs the helper with `sudo -n -E -H -u <pane user>`: the environment it keeps is the one
 the daemon computed for that user, and a rule without `SETENV` refuses the call.
+That environment is the one a pane gets: the daemon's own less what Legion owns and less the
+daemon account's names, with the pane user's `HOME`, `USER` and `LOGNAME`, and
+`runtime.tmux.pane_env` over it, so every helper is told the `pane_env` `PATH` and finds the
+tools a pane finds.
 `-E` keeps that environment only as far as sudo and the dynamic linker let it through, and the
-boot refuses, naming each name that did not arrive.
+boot and `legion config check` refuse, naming each name that did not arrive, whether the daemon's
+own environment or `pane_env` gave it.
 sudo applies its `env_delete` and `env_check` lists to what `-E` keeps, its built-in lists among
 them, so it drops a name though no rule of the operator's names it: the built-in `env_delete`
 list holds `PYTHONPATH`, `TERMINFO` and others, and `sudo -V`, run as root, prints both lists.
@@ -1748,10 +1753,12 @@ A `Defaults` line for the daemon's user lets such a name through:
 `Defaults:legion env_delete -= "PYTHONPATH"` for a name an `env_delete` list dropped (one name, or
 several in one quoted list), and `Defaults:legion env_check -= "<name>"` for one `env_check`
 dropped, a list whose names, such as `LANG` or `TZ`, sudo drops only for a value it deems unsafe.
-Taking the name out of the daemon's own environment works whatever dropped it.
-The dynamic linker drops `LD_LIBRARY_PATH`, `LD_PRELOAD` and a few more names from the
-environment of every set-user-ID program, sudo among them, before sudo reads it, so for those
-names that is the only remedy.
+Taking the name out of the daemon's own environment, or out of `pane_env`, works whatever dropped
+it.
+The dynamic linker drops `TMPDIR`, `LD_LIBRARY_PATH`, `LD_PRELOAD` and a few more names from the
+environment of every set-user-ID program, sudo among them, before sudo reads it, so no `Defaults`
+line lets those through and no pane under a pane user can be given one: taking the name out is
+the only remedy.
 The rule admits `worker-shim` and nothing else: every pane and every helper is that one command,
 so the daemon can act as the pane user for its panes and for nothing else on the host.
 
@@ -1845,6 +1852,25 @@ A directory of the pane user's is its helper's own, and one of the daemon's with
 the layout the daemon makes under a pane user or one a pane moved; both are passed with no word,
 and nothing below them is read.
 
+A pane an earlier daemon left running as the daemon's own user is no pane of the pane user's:
+a daemon without the key starts its panes as its own user, and they go on, with the claims that
+hold them, across a restart that sets the key.
+The first orphan reconciliation of a boot under the key reads, from the kernel, the Unix user each
+such pane's worker shim runs as (`/proc/<pid>/status` of the shim, below the pane's sudo where
+sudo stays the pane's own process), and stops each pane whose shim runs as another user than the
+pane user, through the stop every claim's stop takes, which kills only the process the claim
+recorded.
+Once that process has ended, the claim resumes as the pane user on the session it recorded, which
+the daemon carries into the pane user's own sessions directory, since that user cannot read the
+daemon user's, and is charged nothing.
+Until a pane is read to run as the pane user, or is replaced, the daemon holds its shim's hello,
+so the shim redials and no agent of the daemon's own user reaches the daemon, and reports the
+pane's process uncertain rather than alive.
+A pane whose user cannot be read, and a stop that fails, are logged and read again at the next
+reconciliation, every minute, and the pane stays held and uncertain meanwhile.
+A pane the daemon launches as the pane user is never read again, and one read to run as the pane
+user is kept across every later restart, whose first reconciliation reads it again.
+
 Nothing a pane leaves in a directory the pane user writes, of the state directory or of that user's own home, stops a boot.
 These are the steps of the boot that read such a directory, and none of them stops the boot over what it finds there:
 
@@ -1926,7 +1952,11 @@ files land there.
 A pane carries the pane user's `HOME`, `USER` and `LOGNAME`, and none of the daemon account's own
 names: `TMPDIR`, `MAIL`, `DBUS_SESSION_BUS_ADDRESS`, `SSH_AUTH_SOCK` and every `XDG_*` are
 dropped, since each names a resource of the daemon's user that the pane user cannot use.
-`pane_env` may set any of those dropped names.
+`pane_env` may set `MAIL`, `DBUS_SESSION_BUS_ADDRESS`, `SSH_AUTH_SOCK` and any `XDG_*` name for
+the pane user, but not `TMPDIR`: the dynamic linker drops `TMPDIR` from the environment of the
+pane's own `sudo`, a set-user-ID program, before sudo runs, so no value written there reaches a
+pane, and the boot and `legion config check` refuse it as a name sudo dropped.
+A pane with no `TMPDIR` makes its temporary files under `/tmp`.
 It may set none of `HOME`, `USER` and `LOGNAME` while `pane_user` is set, and the boot and
 `legion config check` refuse each as a name the runtime sets on every pane itself: the pane's
 own `sudo -H -u` gives its process the account's three whatever `pane_env` says, so a value

@@ -124,6 +124,13 @@ func TestParseShellEnvironmentRefusesOtherShapesWithoutQuotingThem(t *testing.T)
 		{"A=\"leaked\"; export B;\n", globalTable, "tmux show-environment -s (global): expected `\"; export NAME;` closing the entry at byte 9, cannot read the table"},
 		{"A=leaked-value; export A;\n", globalTable, "tmux show-environment -s (global): expected `\"` after NAME= at byte 2, cannot read the table"},
 		{"leaked-value\n", globalTable, "tmux show-environment -s (global): expected NAME= at byte 0, cannot read the table"},
+		{"A=\"leaked$x\"; export A;\n", globalTable, "tmux show-environment -s (global): unescaped `$` in value at byte 9, cannot read the table"},
+		{"A=\"leaked\\\\$1\"; export A;\n", globalTable, "tmux show-environment -s (global): unescaped `$` in value at byte 11, cannot read the table"},
+		{"A=\"leaked\\101\"; export A;\n", globalTable, "tmux show-environment -s (global): unknown escape in value at byte 9, cannot read the table"},
+		{"A=\"leaked\\000\"; export A;\n", globalTable, "tmux show-environment -s (global): unknown escape in value at byte 9, cannot read the table"},
+		{"A=\"leaked\\015\"; export A;\n", globalTable, "tmux show-environment -s (global): unknown escape in value at byte 9, cannot read the table"},
+		{"A=\"leaked\\400\"; export A;\n", globalTable, "tmux show-environment -s (global): unknown escape in value at byte 9, cannot read the table"},
+		{"A=\"leaked\\s\"; export A;\n", globalTable, "tmux show-environment -s (global): unknown escape in value at byte 9, cannot read the table"},
 	} {
 		_, err := parseShellEnvironment(tc.dump, tc.table)
 		if err == nil {
@@ -201,5 +208,57 @@ func TestParseShellEnvironmentReadsEachValueAsTmuxPrintsIt(t *testing.T) {
 				t.Errorf("markers = %q, want %q", got.markers, tc.markers)
 			}
 		})
+	}
+}
+
+// bazelRlocation is the exported function Bazel 8.9.0's test setup gives every test it runs
+// (tools/test/test-setup.sh:245-252), as bash exports it: the value of BASH_FUNC_rlocation%% in
+// the environment of every daemon test Bazel starts, and so of the daemon such a test boots.
+const bazelRlocation = "() {  caller 0 | { \n read LINE SUB FILE;\n echo \"ERROR: rlocation is no longer implicitly provided by Bazel's test setup, but called from $SUB in line $LINE of $FILE. Please use https://github.com/bazelbuild/rules_shell/blob/main/shell/runfiles/runfiles.bash instead.\" 1>&2;\n exit 1\n }\n}"
+
+// A value's escapes come in two layers, show-environment's and the printer's, and tmux 3.4's
+// printer writes one more than 3.5a's: a second backslash before each `$` a letter, `_` or `{`
+// follows (valueEscape). Each row is one value as tmux 3.5a and tmux 3.4 print it between the
+// quotes, read off their sources (the first row's 3.5a text is the dump tmux 3.5a printed for
+// bazelRlocation), and the value both are read back as. Read through 3.4's rendering with that
+// backslash kept, bazelRlocation's `$SUB`, `$LINE` and `$FILE` came back each with a backslash
+// before it, so on a CI runner whose tmux is 3.4 the scrub found the function at a value that was
+// not the daemon's, set it, and refused the table it read back.
+func TestParseShellEnvironmentReadsEachEscapeAsTmux34And35aPrintIt(t *testing.T) {
+	for _, tc := range []struct {
+		name, v35a, v34, want string
+	}{
+		{
+			name: "the exported function Bazel's test setup gives every test",
+			v35a: "() {  caller 0 | { \n read LINE SUB FILE;\n echo \\\"ERROR: rlocation is no longer implicitly provided by Bazel's test setup, but called from \\$SUB in line \\$LINE of \\$FILE. Please use https://github.com/bazelbuild/rules_shell/blob/main/shell/runfiles/runfiles.bash instead.\\\" 1>&2;\n exit 1\n }\n}",
+			v34:  "() {  caller 0 | { \n read LINE SUB FILE;\n echo \\\"ERROR: rlocation is no longer implicitly provided by Bazel's test setup, but called from \\\\$SUB in line \\\\$LINE of \\\\$FILE. Please use https://github.com/bazelbuild/rules_shell/blob/main/shell/runfiles/runfiles.bash instead.\\\" 1>&2;\n exit 1\n }\n}",
+			want: bazelRlocation,
+		},
+		{name: "a dollar a letter follows", v35a: `\$SUB`, v34: `\\$SUB`, want: "$SUB"},
+		{name: "a dollar a brace follows", v35a: `\${HOME}`, v34: `\\${HOME}`, want: "${HOME}"},
+		{name: "a dollar an underscore follows", v35a: `\$_x`, v34: `\\$_x`, want: "$_x"},
+		{name: "a dollar a digit follows, which 3.4 prints as 3.5a does", v35a: `\$1`, v34: `\$1`, want: "$1"},
+		{name: "a dollar that ends the value", v35a: `a\$`, v34: `a\$`, want: "a$"},
+		{name: "a backslash before a dollar", v35a: `\\\$X`, v34: `\\\\$X`, want: `\$X`},
+		{name: "two backslashes before a dollar", v35a: `\\\\\$X`, v34: `\\\\\\$X`, want: `\\$X`},
+		{name: "a backslash before a letter", v35a: `\\n`, v34: `\\n`, want: `\n`},
+		{name: "a carriage return", v35a: `a\rb`, v34: `a\rb`, want: "a\rb"},
+		{name: "each control byte vis names by a letter", v35a: `\r\b\a\v\f`, v34: `\r\b\a\v\f`, want: "\r\b\a\v\f"},
+		{name: "an escape byte, in octal", v35a: `\033[0m`, v34: `\033[0m`, want: "\x1b[0m"},
+		{name: "DEL, in octal", v35a: `\177`, v34: `\177`, want: "\x7f"},
+		{name: "a byte that is no UTF-8, in octal", v35a: `caf\351`, v34: `caf\351`, want: "caf\xe9"},
+		{name: "a UTF-8 character, as it is", v35a: "café", v34: "café", want: "café"},
+		{name: "a tab and a newline, as they are", v35a: "a\tb\nc", v34: "a\tb\nc", want: "a\tb\nc"},
+	} {
+		for _, printed := range []struct{ version, value string }{{"3.5a", tc.v35a}, {"3.4", tc.v34}} {
+			got, err := parseShellEnvironment("V=\""+printed.value+"\"; export V;\n", globalTable)
+			if err != nil {
+				t.Errorf("%s, as tmux %s prints it: %v", tc.name, printed.version, err)
+				continue
+			}
+			if want := []envEntry{{"V", tc.want}}; !reflect.DeepEqual(got.entries, want) {
+				t.Errorf("%s, as tmux %s prints it: entries = %q, want %q", tc.name, printed.version, got.entries, want)
+			}
+		}
 	}
 }

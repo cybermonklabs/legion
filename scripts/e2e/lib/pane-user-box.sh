@@ -70,7 +70,7 @@ pane_user_box_source=''
 # output. It begins the provisioning check, and its caller ends it (pass), so a caller that needs
 # more of root makes that part of the same check.
 pane_user_box_provision() {
-  local slug=$1 version password sql ancestor daemon_account_home source_head file
+  local slug=$1 version password sql ancestor daemon_account_home source_head file jj_url jj_member jj_digest jj_dir
   pane_rig_label=$slug
   pane_rig_print_logs=1
   begin provisioning
@@ -125,26 +125,45 @@ pane_user_box_provision() {
   apt-get update >>"$evidence/logs/apt.log" 2>&1 || fail "apt-get update failed; see $evidence/logs/apt.log"
   # tmux, which the daemon supervises its panes under; sudo, which a pane switches user through;
   # PostgreSQL, the daemon's store, with the client the run makes its own database with; python3,
-  # which the rig's helpers run, with the YAML reader .github/scripts/ci-tools.sh reads its
-  # manifest with; jq, which scripts/daemon-contract.sh reads contract JSON with; curl, which
-  # reads the daemon's health and fetches the tools a caller installs; procps, for the `ps` that
-  # reads whether the pane user has a process left; and gh, the real one a boot resolves where its
-  # configuration names a project (resolveTools, which refuses a gh that is a script):
-  # .github/ci-tools.yaml has no gh row, so it is Debian 13's package, pinned by the release as
-  # every other package here is.
+  # which the rig's helpers run, with the YAML reader the jj row below is read with; jq, which
+  # scripts/daemon-contract.sh reads contract JSON with; curl, which reads the daemon's health and
+  # fetches the tools a caller installs; procps, for the `ps` that reads whether the pane user has
+  # a process left; and gh, the real one a boot resolves where its configuration names a project
+  # (resolveTools, which refuses a gh that is a script): .github/ci-tools.yaml has no gh row, so
+  # it is Debian 13's package, pinned by the release as every other package here is.
   apt-get install -y --no-install-recommends tmux sudo postgresql postgresql-client python3 \
     python3-yaml jq curl procps ca-certificates gh >>"$evidence/logs/apt.log" 2>&1 ||
     fail "the packages this proof needs did not install; see $evidence/logs/apt.log"
   note "installed $(tmux -V), $(sudo --version | sed -n 1p), $(psql --version) and $(gh --version | sed -n 1p)"
   # The jj a boot whose configuration names a project resolves (resolveTools, held to
   # checkJJVersion's floor) and pane-user-sudo.sh's round-trip row runs as the pane user, at the
-  # version CI pins and held to its digest (.github/ci-tools.yaml, the `jj` row). It goes where
-  # every user runs it.
-  (
-    # shellcheck source-path=SCRIPTDIR source=../../../.github/scripts/ci-tools.sh
-    source "$root/.github/scripts/ci-tools.sh" && ci_tools_fetch jj /usr/local/bin/jj
-  ) >>"$evidence/logs/jj.log" 2>&1 || fail "the pinned jj did not install; see $evidence/logs/jj.log"
-  chmod 0755 /usr/local/bin/jj
+  # version CI pins and held to its digest: the `jj` row of .github/ci-tools.yaml names the release
+  # tarball (mirror_from), the member of it that is the binary (mirror_member) and that binary's
+  # sha256 (digest). It goes where every user runs it. The box reads the row itself rather than
+  # source .github/scripts/ci-tools.sh: that file picks its fetch function at run time, by a name
+  # ci_tools__source_fetch writes into a variable, which the source scan of
+  # lib/start-settings.test.ts cannot read in any file a script of scripts/e2e sources.
+  { read -r jj_url && read -r jj_member && read -r jj_digest; } < <(
+    python3 - "$root/.github/ci-tools.yaml" 2>>"$evidence/logs/jj.log" <<'EOF'
+import sys
+import yaml
+
+with open(sys.argv[1]) as manifest:
+    row = next(row for row in yaml.safe_load(manifest)["tools"] if row["name"] == "jj")
+for field in ("mirror_from", "mirror_member", "digest"):
+    print(row[field])
+EOF
+  ) && [ -n "$jj_url" ] && [ -n "$jj_member" ] && [ -n "$jj_digest" ] ||
+    fail "the jj row of .github/ci-tools.yaml could not be read; see $evidence/logs/jj.log"
+  jj_dir=$(mktemp -d "/tmp/$slug-jj.XXXXXXXX") || fail "the box could not make a directory to fetch jj into"
+  curl -fsSL --retry 3 -o "$jj_dir/jj.tar.gz" "$jj_url" 2>>"$evidence/logs/jj.log" ||
+    fail "the pinned jj could not be fetched from $jj_url; see $evidence/logs/jj.log"
+  tar -xzf "$jj_dir/jj.tar.gz" -C "$jj_dir" "$jj_member" 2>>"$evidence/logs/jj.log" ||
+    fail "the tarball at $jj_url holds no $jj_member; see $evidence/logs/jj.log"
+  echo "$jj_digest  $jj_dir/$jj_member" | sha256sum -c - >>"$evidence/logs/jj.log" 2>&1 ||
+    fail "the $jj_member of $jj_url is not the jj .github/ci-tools.yaml pins (sha256 $jj_digest); see $evidence/logs/jj.log"
+  install -m 0755 "$jj_dir/$jj_member" /usr/local/bin/jj || fail "the pinned jj could not be put at /usr/local/bin/jj"
+  rm -rf -- "$jj_dir"
   note "installed $(jj --version)"
 
   # The cluster the packages above made, named by postgresql-common's own tool rather than read

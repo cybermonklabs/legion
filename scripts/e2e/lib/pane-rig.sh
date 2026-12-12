@@ -182,21 +182,24 @@ note() { echo "   $*"; }
 observed() { echo "   observed: $*"; }
 pass() { echo "ok $check ($((SECONDS - check_started))s)"; }
 # refuse is for an input of the caller's (exit 2); fail is for the box the run is on, or a
-# condition that did not hold (exit 1). Both name the check in the run's last line. The reason is
-# written to a file as well as to the variable, because a `fail` inside a command substitution
-# ends that subshell alone: the variable it set goes with the subshell, the run ends on the
-# substitution's status, and the file is what carries the reason to the last line.
+# condition that did not hold (exit 1). Both leave the reason that pane_rig_cleanup prints above
+# the run's last line. The reason is written to a file as well as to the variable, because a
+# `fail` inside a command substitution ends that subshell alone: the variable it set goes with the
+# subshell, the run ends on the substitution's status, and the file is what carries the reason to
+# the end of the run. Each sets pane_rig_why itself, and pane_rig_said reads it, so the reason's
+# words reach echo and printf alone and no other command's arguments.
 pane_rig_said() {
-  pane_rig_why="$check: $*"
   [ -z "$work" ] || printf '%s\n' "$pane_rig_why" >"$work/why"
-  echo "FAIL $check: $*" >&2
+  echo "FAIL $pane_rig_why" >&2
 }
 refuse() {
-  pane_rig_said "$@"
+  pane_rig_why="$check: $*"
+  pane_rig_said
   exit 2
 }
 fail() {
-  pane_rig_said "$@"
+  pane_rig_why="$check: $*"
+  pane_rig_said
   exit 1
 }
 
@@ -252,14 +255,16 @@ pane_rig_setup() {
   note "the run's work directory is $work, its evidence $evidence"
 }
 
-# pane_rig_cleanup STATUS ends what the run started and prints the run's last line. The reason it
-# names is the one `fail` left, in this shell or in a subshell of it (pane_rig_said), and the
-# check the run was in where it left none. A caller whose evidence directory goes with its machine
-# (pane_rig_print_logs set, as pane-user-sudo.sh's throwaway container does) has the end of each
-# log of a run that did not pass printed first, so the reason reaches the one log that stays.
+# pane_rig_cleanup STATUS ends what the run started and prints the run's last two lines. The
+# reason it prints is the one `fail` left, in this shell or in a subshell of it (pane_rig_said),
+# as `FAIL <check>: <reason>`, and the last line names the check the run was in. A caller whose
+# evidence directory goes with its machine (pane_rig_print_logs set, as pane-user-sudo.sh's
+# throwaway container does) has the end of each log of a run that did not pass printed first, so
+# the reason reaches the one log that stays. The reason goes to echo alone, and never into
+# run_verdict's arguments, so no command takes its words.
 pane_rig_cleanup() {
   local status=$1 log
-  if [ -z "$pane_rig_why" ] && [ -s "$work/why" ]; then read -r pane_rig_why <"$work/why"; fi
+  if [[ -z $pane_rig_why ]] && [ -s "$work/why" ]; then read -r pane_rig_why <"$work/why"; fi
   pane_rig_teardown "$status"
   if [ "$status" != 0 ] && [ -n "${pane_rig_print_logs:-}" ]; then
     for log in "$evidence"/logs/*; do
@@ -268,8 +273,8 @@ pane_rig_cleanup() {
       tail -n 80 "$log"
     done
   fi
-  run_verdict "$status" "$pane_rig_label: PASS" \
-    "$pane_rig_label: FAIL ${pane_rig_why:-the run stopped in $check}"
+  if [ "$status" != 0 ] && [[ -n $pane_rig_why ]]; then echo "FAIL $pane_rig_why" >&2; fi
+  run_verdict "$status" "$pane_rig_label: PASS" "$pane_rig_label: FAIL in $check"
 }
 
 # pane_rig_teardown STATUS ends everything the run started, each by the pid it was started with or
@@ -459,7 +464,10 @@ pane_rig_daemon() {
 # each: the outer tmux server is started with these names and nothing else of this shell's, and the
 # daemon in its pane holds them, plus the TMUX and TMUX_PANE that server gives its pane and the
 # TMUX_TMPDIR and LEGION_LISTEN_FD lib/held-port.py sets on the daemon itself. The three
-# credentials reach the daemon as variables of that server and stand on no command line.
+# credentials reach the daemon as variables of that server and stand on no command line: every
+# start of this array goes through exec_with_env (lib/rig.sh's read_exec_env), which exports the
+# entries in a subshell and execs, where `env -i NAME=value` would put each in env's arguments,
+# which every user of the box reads while env runs.
 #
 # PGPASSWORD is a password of the run's own, which no pane may hold. The database connection
 # reads it before any password file, so a caller whose server asks for the daemon's real
@@ -504,7 +512,9 @@ pane_rig_start_daemon() {
 # in its own process, so the pane's process is the daemon itself; it is run inside the pane
 # because tmux hands a pane's command no descriptor of the client's. The daemon's TMUX_TMPDIR is
 # set there as well, so its private tmux server stands apart from the outer one. The daemon
-# appends to one log across its starts.
+# appends to one log across its starts. The outer tmux client is started with exactly the daemon's
+# environment through exec_with_env, in a subshell, so its failure ends that subshell alone and the
+# fail below names it.
 pane_rig_launch_daemon() {
   local command
   pane_rig_daemon_environment
@@ -513,8 +523,9 @@ pane_rig_launch_daemon() {
   command+=" --env TMUX_TMPDIR=$(printf '%q' "$tmux_tmpdir") --"
   command+=" $(printf '%q' "$legion") start --config $(printf '%q' "$work/legion.yaml")"
   command+=" >>$(printf '%q' "$evidence/logs/daemon.log") 2>&1"
-  env -i "${pane_rig_environment[@]}" \
-    tmux -L "$outer_socket" -f /dev/null new-session -d -s daemon "$command" ||
+  read_exec_env
+  (exec_with_env "${pane_rig_environment[@]}" -- \
+    tmux -L "$outer_socket" -f /dev/null new-session -d -s daemon "$command") ||
     fail "the outer tmux server did not start the daemon's session"
   daemon_pid=$(TMUX_TMPDIR=$outer_tmpdir tmux -L "$outer_socket" display-message -p -t daemon '#{pane_pid}') ||
     fail "the outer tmux server names no process for the daemon's session"
@@ -545,11 +556,13 @@ pane_rig_exited() { [ "$(proc_start "$1")" != "$2" ]; }
 # environment (pane_rig_daemon_environment, with the TMUX_TMPDIR held-port.py gives the daemon),
 # as an operator checks a deployment as the daemon's user: the check reads what the boot reads, in
 # the environment the boot runs in. It prints what the check printed, and answers its status, or a
-# failure where the check has not answered within two minutes.
+# failure where the check has not answered within two minutes. The environment is exec_with_env's,
+# in a subshell, as the daemon's own start gives it, and timeout runs under it, after its `--`.
 pane_rig_config_check() {
   pane_rig_daemon_environment
-  timeout 120 env -i "${pane_rig_environment[@]}" TMUX_TMPDIR="$tmux_tmpdir" \
-    "$legion" config check --config "$work/legion.yaml" 2>&1
+  read_exec_env
+  (exec_with_env "${pane_rig_environment[@]}" TMUX_TMPDIR="$tmux_tmpdir" -- \
+    timeout 120 "$legion" config check --config "$work/legion.yaml") 2>&1
 }
 
 # pane_rig_open_the_way_down DIR gives every directory from the temporary root down to DIR a mode

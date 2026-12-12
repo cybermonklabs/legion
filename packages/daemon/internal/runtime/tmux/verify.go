@@ -307,11 +307,26 @@ func parseProcStatStartTicks(stat string) (uint64, error) {
 // when something else holds it, and Uncertain when tmux could not be listed — never read as either
 // of the first two. Under runtime.tmux.take_over, a locator of the runtime this one takes over
 // (foreign) is Gone and Displaced: its process is no pane of this server, and the claim is
-// relaunched here uncharged (displacedObservation). An error is the runtime itself failing, or a
-// locator nothing can be done with — another runtime's, without the key (paneOf).
+// relaunched here uncharged (displacedObservation). A pane this runtime stopped because its worker
+// shim ran as another Unix user than the pane user (reconcilePaneUsers) is Gone and Displaced once
+// its recorded process has ended, and Uncertain until then: it was killed on purpose, so its
+// missing pane is no death to charge, and an observation that it has gone while it still runs
+// would let the relaunch start beside it. Under a pane user, a pane that verifies as its recorded
+// process is Uncertain, not Alive, while that process is neither one this runtime launched nor
+// one a reconciliation read to run its worker shim as the pane user (paneUserUnconfirmed): its
+// agent may still run as the daemon's own user, and the next reconciliation reads it again. An
+// error is the runtime itself failing, or a locator nothing can be done with — another
+// runtime's, without the key (paneOf).
 func (r *Runtime) Probe(ctx context.Context, loc runtime.Locator) (runtime.Observation, error) {
 	if r.foreign(loc) {
 		return r.displacedObservation(loc), nil
+	}
+	if r.isReplacement(loc) {
+		if obs, ended := r.replacementObservation(loc); ended {
+			return obs, nil
+		}
+		return runtime.Observation{Locator: loc, Kind: runtime.Uncertain, At: r.now(),
+			Detail: "this daemon stopped the pane, whose worker shim ran as another Unix user than runtime.tmux.pane_user, and waits for its recorded process to end before the claim relaunches as the pane user"}, nil
 	}
 	pane, inc, err := r.paneOf(loc)
 	if err != nil {
@@ -325,6 +340,10 @@ func (r *Runtime) Probe(ctx context.Context, loc runtime.Locator) (runtime.Obser
 	switch v.reason {
 	case reasonVerified:
 		obs.Kind = runtime.Alive
+		if r.paneUserUnconfirmed(loc) {
+			obs.Kind = runtime.Uncertain
+			obs.Detail = fmt.Sprintf("pane %s runs its recorded process, and this daemon has not read that its worker shim runs as runtime.tmux.pane_user %s: the next orphan reconciliation reads it again", pane, r.pane.Account().Name)
+		}
 	case reasonPaneGone:
 		obs.Kind = runtime.Gone
 		obs.Detail = describeVerdict(pane, inc, v)

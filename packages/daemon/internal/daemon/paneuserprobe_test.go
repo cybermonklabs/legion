@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/paneuser/paneusertest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
+	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 )
@@ -145,10 +146,11 @@ func (h *probedHelper) sent() int {
 }
 
 // probedStandInPaneUser is standInPaneUser whose pane user is read as readPaneUser reads it: the
-// boot's probe runs through host over the pane user's own environment (probedPaneUser), so a row
-// reads what the boot and `legion config check` make of the probe's answer or of its end. Each of
-// adjust that is not nil changes the probe before it runs, as a row that stands in for this
-// host's /proc does.
+// boot's probe runs through host over the environment that user's helpers run under
+// (paneUserHelperEnvironment, `runtime.tmux.pane_env` included) and probedPaneUser reads it, so a
+// row reads what the boot and `legion config check` make of the probe's answer or of its end.
+// Each of adjust that is not nil changes the probe before it runs, as a row that stands in for
+// this host's /proc does.
 func probedStandInPaneUser(cfg config.Config, account paneuser.Account, host paneuser.Switch, adjust ...func(*paneUserProbe)) (config.Config, *paneUserHost) {
 	cfg, panes := standInPaneUser(cfg, account, host)
 	panes.deployment = func(cfg config.Config, environ []string, lookup func(string) (string, bool), account paneuser.Account, sudo string) (paneUserRead, error) {
@@ -156,7 +158,11 @@ func probedStandInPaneUser(cfg config.Config, account paneuser.Account, host pan
 		if err != nil {
 			return paneUserRead{}, err
 		}
-		probe := newPaneUserProbe(host, account, cfg, tmux.PaneUserEnvironment(environ, account), lookup)
+		paneEnv, err := paneUserHelperEnvironment(cfg, environ, account)
+		if err != nil {
+			return paneUserRead{}, err
+		}
+		probe := newPaneUserProbe(host, account, cfg, paneEnv, lookup)
 		for _, change := range adjust {
 			if change != nil {
 				change(&probe)
@@ -190,7 +196,11 @@ func probedLaunchGate(t *testing.T, cfg config.Config, account paneuser.Account,
 	if p.launchGate == nil {
 		t.Fatal("a boot under a pane user built no gate for its launches")
 	}
-	names := slices.Sorted(maps.Keys(tmux.PaneUserEnvironment(o.environment(), account)))
+	paneEnv, err := paneUserHelperEnvironment(cfg, o.environment(), account)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := slices.Sorted(maps.Keys(paneEnv))
 	return p.launchGate, paneuser.SelfTestAnswer{UID: account.UID, GID: account.GID, PID: os.Getpid(), Names: names}
 }
 
@@ -817,8 +827,13 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 	})
 
 	// cleanFor is the self-test answer with no fault of account's helper under cfg.
-	cleanFor := func(cfg config.Config, account paneuser.Account) paneuser.SelfTestAnswer {
-		names := slices.Sorted(maps.Keys(tmux.PaneUserEnvironment(tmuxBootEnviron(cfg.StateDir), account)))
+	cleanFor := func(t *testing.T, cfg config.Config, account paneuser.Account) paneuser.SelfTestAnswer {
+		t.Helper()
+		paneEnv, err := paneUserHelperEnvironment(cfg, tmuxBootEnviron(cfg.StateDir), account)
+		if err != nil {
+			t.Fatal(err)
+		}
+		names := slices.Sorted(maps.Keys(paneEnv))
 		return paneuser.SelfTestAnswer{UID: account.UID, GID: account.GID, PID: os.Getpid(), Names: names}
 	}
 
@@ -905,7 +920,7 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 			t.Run("boot", func(t *testing.T) {
 				t.Parallel()
 				cfg, account := deployment(t)
-				helper := tc.setup(t, account, cleanFor(cfg, account))
+				helper := tc.setup(t, account, cleanFor(t, cfg, account))
 				cfg, panes := probedStandInPaneUser(cfg, account, helper)
 				o := bootEnviron(cfg, fakeRuntime(fake.NewRuntime(), &built{}))
 				o.paneUser = panes
@@ -915,7 +930,7 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 			t.Run("config check", func(t *testing.T) {
 				t.Parallel()
 				cfg, account := deployment(t)
-				helper := tc.setup(t, account, cleanFor(cfg, account))
+				helper := tc.setup(t, account, cleanFor(t, cfg, account))
 				cfg, panes := probedStandInPaneUser(cfg, account, helper)
 				_, _, err := checkStartWith(cfg, tmuxCheckEnviron(cfg.StateDir, nil), checkGetenv(t), *panes)
 				checkRefusal(t, "legion config check", err)
@@ -944,7 +959,7 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 			return os.Getenv(name)
 		}
 		account := paneuser.Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: t.TempDir()}
-		clean := cleanFor(cfg, account)
+		clean := cleanFor(t, cfg, account)
 		helper := &probedHelper{run: &theHelpersWork{t: t}}
 		helper.answerWith(paneusertest.StandIn(t, account, paneusertest.Stops(mustJSON(t, clean))).Switch)
 		cfg, panes := probedStandInPaneUser(cfg, account, helper)
@@ -1113,6 +1128,11 @@ func TestABootWithNoPaneUserLogsThatPanesShareTheDaemonsKeys(t *testing.T) {
 // and in the development pod, which has no sudo and no second account — and once any of them is
 // set it never skips again: a switch that does not work is what this row is for.
 //
+// A name the operator's `runtime.tmux.pane_env` gives that the dynamic linker drops from the
+// environment of every set-user-ID program, sudo's own, never reaches the helper, whatever the
+// rule says: the probe over the environment readPaneUser builds the switch over
+// (paneUserHelperEnvironment) refuses the boot, naming TMPDIR and not its value.
+//
 // The legion it runs through sudo is LEGION_TEST_LEGION, the one binary the operator's rule
 // admits (docs/deployment.md). A legion of this row's own, under its own temporary directory,
 // is refused by that rule before the helper starts: sudo exits 1 with its own words before any
@@ -1169,6 +1189,24 @@ func TestRealBootProbeThroughTheSudoRule(t *testing.T) {
 		t.Fatalf("the boot probe through the operator's sudo rule: %v", err)
 	}
 
+	withTMPDIR := cfg
+	withTMPDIR.Runtime = config.Runtime{Name: "tmux", Tmux: &config.Tmux{PaneEnv: map[string]string{"TMPDIR": dir}}}
+	linkerDrops, err := paneUserHelperEnvironment(withTMPDIR, environ, account)
+	if err != nil {
+		t.Fatalf("the helper environment with a pane_env TMPDIR: %v", err)
+	}
+	if linkerDrops["TMPDIR"] != dir {
+		t.Fatalf("the helper environment holds TMPDIR=%q, want the pane_env value %q", linkerDrops["TMPDIR"], dir)
+	}
+	linkerHost, err := paneuser.NewSwitch(account, environPairs(linkerDrops), sudo, legion)
+	if err != nil {
+		t.Fatalf("the switch of the pane user %s with a pane_env TMPDIR: %v", account.Name, err)
+	}
+	err = newPaneUserProbe(linkerHost, account, withTMPDIR, linkerDrops, lookup(nil)).run(t.Context())
+	if err == nil || !strings.Contains(err.Error(), "sudo dropped TMPDIR") || strings.Contains(err.Error(), dir) {
+		t.Fatalf("the probe through the sudo rule with a pane_env TMPDIR = %v, want a refusal naming TMPDIR and not its value", err)
+	}
+
 	// And the same probe over a key that user can read refuses the boot, naming it.
 	if err := os.Chmod(key, 0o644); err != nil {
 		t.Fatal(err)
@@ -1190,5 +1228,117 @@ func TestRealBootProbeThroughTheSudoRule(t *testing.T) {
 	var unanswered *unansweredProbe
 	if err == nil || errors.As(err, &unanswered) || !strings.Contains(err.Error(), paneUserSudoRule) {
 		t.Fatalf("the probe through a legion the rule does not admit = %v, want sudo's refusal, naming the rule", err)
+	}
+}
+
+// The helpers the daemon runs as the pane user, and the boot's probe of them, read the environment
+// a pane of that user gets, the operator's `runtime.tmux.pane_env` included: a pane gets pane_env
+// on tmux's command line before its own `sudo -E`, so a helper told the daemon's own PATH would
+// find another tool than a pane finds, and a probe that held sudo to the inherited names alone
+// would pass a pane_env name that sudo or the dynamic linker drops. The row's pane_env overrides
+// one of the daemon's own variables, adds one that sudo's built-in env_delete list drops
+// (PYTHONPATH) and one the dynamic linker drops (TMPDIR), and gives a PATH of its own, which leads
+// with the launcher directory as boot holds it to.
+//
+// The helper is a script this process runs through a switch with no sudo, built over the
+// environment readPaneUser builds the switch over (paneUserHelperEnvironment): it records the
+// request the daemon wrote and two values it was handed, so the row reads the PATH a request tells
+// the helper and what the helper received. The probe then refuses each self-test answer that lacks
+// a pane_env name, naming the name and none of the values, and passes the answer that carries
+// every name. The control reads the inherited environment alone, which holds neither of the two.
+func TestThePaneUserProbeChecksPaneEnvVariablesSudoDrops(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	cfg := testConfig(t)
+	panePath := strings.Join([]string{workerbin.LauncherDir(cfg.StateDir), "/opt/pane-tools/bin", os.Getenv("PATH")}, string(filepath.ListSeparator))
+	values := map[string]string{
+		"PATH": panePath, "PYTHONPATH": "/opt/pane-tools/python", "TMPDIR": "/var/tmp/legion-pane",
+		"LEDGER_ENDPOINT": "https://pane-ledger.example",
+	}
+	cfg.Runtime.Tmux = &config.Tmux{PaneEnv: values}
+	account := paneuser.Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: t.TempDir()}
+	environ := tmuxBootEnviron(cfg.StateDir, "LEDGER_ENDPOINT=https://daemon-ledger.example")
+
+	inherited := tmux.PaneUserEnvironment(environ, account)
+	for _, name := range []string{"PYTHONPATH", "TMPDIR"} {
+		if _, held := inherited[name]; held {
+			t.Fatalf("the inherited pane environment holds %s, so this row would read nothing of pane_env", name)
+		}
+	}
+	paneEnv, err := paneUserHelperEnvironment(cfg, environ, account)
+	if err != nil {
+		t.Fatalf("the pane user's helper environment: %v", err)
+	}
+	for name, want := range values {
+		if paneEnv[name] != want {
+			t.Errorf("the helper environment holds %s=%q, want the pane_env value %q", name, paneEnv[name], want)
+		}
+	}
+
+	request, handed, helper := filepath.Join(dir, "request"), filepath.Join(dir, "handed"), filepath.Join(dir, "legion")
+	script := "#!/bin/sh\nIFS= read -r line\nprintf '%s\\n' \"$line\" >" + shellQuote(request) + "\n" +
+		"printf '%s\\n%s\\n' \"$PYTHONPATH\" \"$LEDGER_ENDPOINT\" >" + shellQuote(handed) + "\n" +
+		"printf '%s\\n' " + shellQuote(mustJSON(t, paneuser.RunAnswer{})) + "\n"
+	if err := execfile.Write(helper, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	host, err := paneuser.NewSwitch(account, environPairs(paneEnv), "", helper)
+	if err != nil {
+		t.Fatalf("the switch over the helper environment: %v", err)
+	}
+	if _, err := paneuser.HostOne[paneuser.RunAnswer](t.Context(), host, paneuser.OpRun, paneuser.RunRequest{Argv: []string{"true"}, Dir: dir}); err != nil {
+		t.Fatalf("a run through the switch over the helper environment: %v", err)
+	}
+	line, err := os.ReadFile(request)
+	if err != nil {
+		t.Fatalf("the helper recorded no request: %v", err)
+	}
+	var sent paneuser.Request
+	if err := json.Unmarshal(line, &sent); err != nil {
+		t.Fatalf("the request the helper recorded, %q: %v", line, err)
+	}
+	if sent.Path != panePath {
+		t.Errorf("the request tells the helper PATH=%q, want the pane_env PATH %q", sent.Path, panePath)
+	}
+	if got, err := os.ReadFile(handed); err != nil || string(got) != values["PYTHONPATH"]+"\n"+values["LEDGER_ENDPOINT"]+"\n" {
+		t.Errorf("the helper was handed %q (%v), want the pane_env PYTHONPATH and LEDGER_ENDPOINT", got, err)
+	}
+
+	arrived := slices.Sorted(maps.Keys(paneEnv))
+	probeOf := func(names []string) paneUserProbe {
+		self := paneuser.SelfTestAnswer{UID: account.UID, GID: account.GID, PID: os.Getpid(), Names: names}
+		probe := newPaneUserProbe(probeSwitch{self: self}, account, cfg, paneEnv, lookup(nil))
+		// A /proc with no hidepid, whatever this host mounts, and this process's own stat, which
+		// the self-test's answer names.
+		probe.readProc = func(path string) ([]byte, error) {
+			if path == "/proc/self/mountinfo" {
+				return []byte("23 28 0:21 / /proc rw,relatime shared:12 - proc proc rw,relatime\n"), nil
+			}
+			return os.ReadFile(path)
+		}
+		return probe
+	}
+	if err := probeOf(arrived).run(t.Context()); err != nil {
+		t.Fatalf("the probe of a helper that received every name = %v, want it proven", err)
+	}
+	for _, dropped := range []string{"PYTHONPATH", "TMPDIR"} {
+		err := probeOf(slices.DeleteFunc(slices.Clone(arrived), func(name string) bool { return name == dropped })).run(t.Context())
+		var unanswered *unansweredProbe
+		if err == nil || errors.As(err, &unanswered) {
+			t.Fatalf("the probe of a helper that did not receive the pane_env %s = %v, want a refusal", dropped, err)
+		}
+		for _, want := range []string{"sudo dropped " + dropped, "env_delete -= \"" + dropped + "\"", "runtime.tmux.pane_env"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("the probe = %q, want it to name %q", err, want)
+			}
+		}
+		for _, value := range values {
+			if strings.Contains(err.Error(), value) {
+				t.Errorf("the probe = %q, want none of pane_env's values, %q among them", err, value)
+			}
+		}
+		if strings.Contains(err.Error(), "https://daemon-ledger.example") {
+			t.Errorf("the probe = %q, want none of the daemon's own values", err)
+		}
 	}
 }

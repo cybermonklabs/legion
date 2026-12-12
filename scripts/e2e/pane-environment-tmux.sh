@@ -35,8 +35,8 @@
 # database on, which CI's service and a pod's own server both satisfy; the run starts no database
 # and no container. PANE_ENVIRONMENT_TMUX_EVIDENCE_DIR (a fresh directory under TMPDIR by default,
 # kept and printed) keeps the transcript, the daemon's log, the nats-server's and each answer the
-# daemon served. The last line is `pane-environment-tmux: PASS` or `pane-environment-tmux: FAIL
-# <what>`.
+# daemon served. The last line is `pane-environment-tmux: PASS` or `pane-environment-tmux: FAIL in
+# <check>`, after a `FAIL <check>: <what>` line where the run named what failed.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -133,8 +133,9 @@ observed "the daemon holds TMUX $value, the outer tmux server it was started in"
 read_value "$daemon_pid" PATH "daemon"
 [ "$value" = "$daemon_path" ] || fail "the daemon holds PATH $value, and this run started it with $daemon_path"
 observed "the daemon's own PATH is $value, which leads with $state_dir/bin"
-for name in LEGION_POSTGRES_DSN PGPASSWORD ERRANDS_TOKEN ERRANDS_HOME XDG_CONFIG_HOME; do
-  env_has "$daemon_pid" "$name" || fail "the daemon holds no $name, so this proof would read a pane for nothing"
+for pane_environment_daemon_name in LEGION_POSTGRES_DSN PGPASSWORD ERRANDS_TOKEN ERRANDS_HOME XDG_CONFIG_HOME; do
+  env_has "$daemon_pid" "$pane_environment_daemon_name" ||
+    fail "the daemon holds no $pane_environment_daemon_name, so this proof would read a pane for nothing"
 done
 observed "the daemon holds LEGION_POSTGRES_DSN, PGPASSWORD, ERRANDS_TOKEN, ERRANDS_HOME and XDG_CONFIG_HOME"
 pass

@@ -309,6 +309,10 @@ type Runtime struct {
 	// go. Keyed by claim, not incarnation: the roles of one issue share its pod, so two of them at
 	// one generation share a sandbox incarnation (`PodUID/Generation`). Guarded by trackedMu.
 	displaced map[claim.Token]runtime.Locator
+	// paneReplaced is every retained pane reconcilePaneUsers stopped because its worker shim ran as
+	// another Unix user than the pane user, by incarnation, until the sweep has reported it Gone and
+	// Displaced once its recorded process ended (paneReplacement). Guarded by trackedMu.
+	paneReplaced map[string]paneReplacement
 }
 
 // trackedProcess is one watched process: its locator, the issue it works on when the runtime
@@ -322,12 +326,16 @@ type Runtime struct {
 // first owner, sorted, as its launch took it, since the launch this runtime never saw recorded
 // nothing here.
 // role is the role the live process was launched as, empty if it was adopted.
+// paneUserConfirmed is whether a reconciliation read the adopted process's worker shim to run as
+// the deployment's pane user (reconcilePaneUsers); a process this runtime launched needs no such
+// read, since it ran through that user's switch.
 type trackedProcess struct {
-	locator   runtime.Locator
-	issue     string
-	ghRepo    ghrepo.Repository
-	ghDefault string
-	role      claim.Role
+	locator           runtime.Locator
+	issue             string
+	ghRepo            ghrepo.Repository
+	ghDefault         string
+	role              claim.Role
+	paneUserConfirmed bool
 }
 
 // New builds a runtime from opts, resolving the tmux and legion binaries now so a daemon that
@@ -462,6 +470,7 @@ func New(opts Options) (*Runtime, error) {
 		writeBundle:             ghconfig.WriteBundle,
 		tracked:                 map[string]*trackedProcess{},
 		displaced:               map[claim.Token]runtime.Locator{},
+		paneReplaced:            map[string]paneReplacement{},
 	}
 	if r.commandTimeout == 0 {
 		r.commandTimeout = defaultCommandTimeout
@@ -761,6 +770,11 @@ func (r *Runtime) untrackClaim(token claim.Token) {
 		}
 	}
 	delete(r.displaced, token)
+	for incarnation, replacement := range r.paneReplaced {
+		if replacement.locator.Claim == token {
+			delete(r.paneReplaced, incarnation)
+		}
+	}
 }
 
 // displaceExactly makes the displaced set exactly the foreign locators of the known claims a

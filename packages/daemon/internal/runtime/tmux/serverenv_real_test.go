@@ -108,6 +108,63 @@ func TestRealTmuxScrubClearsTheSessionsUnsetMarkers(t *testing.T) {
 	}
 }
 
+// A daemon Bazel starts holds the exported bash function Bazel's test setup gives every test
+// (bazelRlocation), and so does every pane it opens. tmux 3.4 and 3.5a print the function's `$SUB`
+// differently (valueEscape), and the scrub reads it back at the daemon's own value from either.
+// The row carries the function itself rather than counting on the runner's environment to: the
+// server is forked under an environment whose function an earlier daemon changed, so the scrub
+// sets it and checks the table it reads back; then a daemon that holds one more name scrubs the
+// same server again, setting that name and checking the function it leaves alone. A window opened
+// afterwards, whose command tmux runs with no shell between, holds the function byte for byte.
+func TestRealTmuxScrubKeepsAnExportedBashFunctionAtTheDaemonsValue(t *testing.T) {
+	const name = "BASH_FUNC_rlocation%%"
+	r := newRig(t)
+	ctx := testwait.Context(t)
+	base := slices.DeleteFunc(slices.Clone(r.environ), func(entry string) bool {
+		return strings.HasPrefix(entry, name+"=") || strings.HasPrefix(entry, "ERRANDS_LEDGER=")
+	})
+	earlier := strings.Replace(bazelRlocation, "$SUB", "$EARLIER_SUB", 1)
+	forked := r.newRuntime(func(o *Options) { o.Environ = append(slices.Clone(base), name+"="+earlier) })
+	if _, err := forked.ensureSession(ctx); err != nil {
+		t.Fatalf("make the private session: %v", err)
+	}
+	session := forked.Socket()
+
+	rt := r.newRuntime(func(o *Options) { o.Environ = append(slices.Clone(base), name+"="+bazelRlocation) })
+	if _, err := rt.ScrubServerEnvironment(ctx); err != nil {
+		t.Fatalf("ScrubServerEnvironment over a server holding an earlier function: %v", err)
+	}
+	if got := environmentOf(t, rt, globalTable)[name]; got != bazelRlocation {
+		t.Errorf("the global table holds %s = %q after the scrub, want the daemon's own %q", name, got, bazelRlocation)
+	}
+
+	more := r.newRuntime(func(o *Options) {
+		o.Environ = append(slices.Clone(base), name+"="+bazelRlocation, "ERRANDS_LEDGER=/opt/errands/ledger")
+	})
+	removed, err := more.ScrubServerEnvironment(ctx)
+	if err != nil {
+		t.Fatalf("ScrubServerEnvironment over a server holding the daemon's function: %v", err)
+	}
+	if slices.Contains(removed, name) {
+		t.Errorf("the scrub removed %s, which the pane environment carries (removed %q)", name, removed)
+	}
+	globals := environmentOf(t, more, globalTable)
+	if got := globals[name]; got != bazelRlocation {
+		t.Errorf("the global table holds %s = %q after the second scrub, want the daemon's own %q", name, got, bazelRlocation)
+	}
+	if got := globals["ERRANDS_LEDGER"]; got != "/opt/errands/ledger" {
+		t.Errorf("the global table holds ERRANDS_LEDGER = %q after the second scrub, want the daemon's own /opt/errands/ledger", got)
+	}
+
+	pid, err := strconv.Atoi(r.mustTmux("new-window", "-d", "-P", "-F", "#{pane_pid}", "-t", session, "sleep", "300"))
+	if err != nil {
+		t.Fatalf("open a window on the scrubbed server: %v", err)
+	}
+	if got := paneProcessEnviron(t, pid, "sleep")[name]; got != bazelRlocation {
+		t.Errorf("a window opened after the scrub holds %s = %q, want the daemon's own %q", name, got, bazelRlocation)
+	}
+}
+
 // paneProcessEnviron is the environment of the pane process pid once it runs its own command,
 // whose argv[0] is one of commands: tmux reports a pane's pid at the fork, and until that child
 // execs it is a copy of the server, carrying the environment the client that started the server

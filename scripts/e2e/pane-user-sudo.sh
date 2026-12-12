@@ -44,9 +44,13 @@
 # worker claims of the tree and the root is a third pane: three panes, two stops.
 #
 # Last, as the daemon user with LEGION_TEST_PANE_USER, LEGION_TEST_SUDO and LEGION_TEST_LEGION
-# set — the second account, the sudo and the one binary the rule admits — the six Go rows
+# set — the second account, the sudo and the one binary the rule admits — the seven Go rows
 # that need a real second Unix user and a real sudo, each of which must print its `--- PASS` line:
-# TestRealTmuxAPaneUnderThePaneUser, TestRealBootProbeThroughTheSudoRule,
+# TestRealTmuxAPaneUnderThePaneUser, TestRealTmuxPaneUserCutoverReplacesADaemonUserPane, where a
+# pane the daemon's own user started is stopped and reported displaced once the deployment names
+# the pane user, its claim is resumed on its recorded session as the pane user, and that pane is
+# kept across a restart,
+# TestRealBootProbeThroughTheSudoRule,
 # TestTheRealSwitchRoundTripsEachOpWithTheHost, TestTheRealSwitchEndsAHelperThatWillNotStop,
 # which ends, through the same sudo rule, a helper of the pane user's that stopped,
 # TestTheRealSwitchReapsItsOwnSudoWhereTheEndFails, where that end fails too and the daemon still
@@ -68,7 +72,8 @@
 # of the pinned jj (.github/ci-tools.yaml), and nothing else.
 # PANE_USER_SUDO_EVIDENCE_DIR (a fresh directory under /tmp by default, kept and printed) keeps
 # the transcript, the daemon's log, the nats-server's, each answer the daemon served and each Go
-# row's output. The last line is `pane-user-sudo: PASS` or `pane-user-sudo: FAIL <what>`.
+# row's output. The last line is `pane-user-sudo: PASS` or `pane-user-sudo: FAIL in <check>`, after
+# a `FAIL <check>: <what>` line where the run named what failed.
 set -euo pipefail
 
 script=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
@@ -236,7 +241,7 @@ the_go_row() {
 }
 
 # the_run is everything the daemon user does: the rig's daemon under a pane user, its panes, what
-# each of them could read, their stops, and the six Go rows.
+# each of them could read, their stops, and the seven Go rows.
 the_run() {
   local report claim token first second started elapsed grace_ms
   pane_user_box_daemon pane-user-sudo pane-user-sudo "${PANE_USER_SUDO_EVIDENCE_DIR:-}" \
@@ -334,13 +339,14 @@ EOF
   chmod 0755 "$work/open-to-the-pane-user"
   go_rows_failed=()
   the_go_row internal/runtime/tmux TestRealTmuxAPaneUnderThePaneUser || true
+  the_go_row internal/runtime/tmux TestRealTmuxPaneUserCutoverReplacesADaemonUserPane || true
   the_go_row internal/daemon TestRealBootProbeThroughTheSudoRule || true
   the_go_row cmd/legion TestTheRealSwitchRoundTripsEachOpWithTheHost || true
   the_go_row cmd/legion TestTheRealSwitchEndsAHelperThatWillNotStop || true
   the_go_row cmd/legion TestTheRealSwitchReapsItsOwnSudoWhereTheEndFails || true
   the_go_row cmd/legion TestTheRealSwitchEndsAWaitForAHeldClonesLockAtTheActsDeadline || true
   [ "${#go_rows_failed[@]}" -eq 0 ] ||
-    fail "${#go_rows_failed[@]} of the six Go rows did not pass: ${go_rows_failed[*]}; see each one's log under $evidence/logs"
+    fail "${#go_rows_failed[@]} of the seven Go rows did not pass: ${go_rows_failed[*]}; see each one's log under $evidence/logs"
   pass
 }
 

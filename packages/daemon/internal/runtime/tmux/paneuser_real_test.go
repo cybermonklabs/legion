@@ -137,6 +137,175 @@ func TestRealTmuxAPaneUnderThePaneUser(t *testing.T) {
 	}
 }
 
+// livePaneUser is the change of a rig's runtime that runs its panes as account through the
+// operator's real sudo rule and the legion that rule names, as the runtime of
+// TestRealTmuxAPaneUnderThePaneUser does.
+func livePaneUser(t *testing.T, account paneuser.Account, sudo, legion string) func(*Options) {
+	return func(o *Options) {
+		var environ []string
+		for name, value := range PaneUserEnvironment(o.Environ, account) {
+			environ = append(environ, name+"="+value)
+		}
+		host, err := paneuser.NewSwitch(account, environ, sudo, legion)
+		if err != nil {
+			t.Fatalf("the switch of the pane user %s: %v", account.Name, err)
+		}
+		o.Executable = func() (string, error) { return legion, nil }
+		o.PaneUser = paneUserOf(t, account, host, sudo)
+	}
+}
+
+// A deployment that enables runtime.tmux.pane_user over panes an earlier daemon of the same
+// release started as its own user, whose claims registered the current contract: the pane the
+// daemon's own user started, with the very legion the sudo rule names, is read from the kernel to
+// run its worker shim as the daemon's user and not the pane user, and the boot's reconciliation
+// stops it; its process ends, its claim's hello is held, and one sweep reports it Gone and
+// Displaced. The claim's machine answers that by resuming the same claim on its recorded session
+// after the ended incarnation, charging nothing (supervise's
+// TestAProcessEndedWithAPodTheDaemonReplacedIsRelaunchedChargingNothing), and this row makes the
+// resume the machine makes: the session the daemon-user agent kept, which the pane user cannot
+// read, is carried through the real helper into the pane user's own sessions directory, and the
+// agent resumed from it runs as the pane user and registers as the same session. That pane runs
+// through the real sudo rule, whose root process may stay sudo with the daemon's real uid; a
+// runtime built again over the same configuration, as a restart builds it, finds it Uncertain
+// and holds its hello until its reconciliation reads it as the pane user's, then keeps it running
+// and accepts its hello.
+func TestRealTmuxPaneUserCutoverReplacesADaemonUserPane(t *testing.T) {
+	account, sudo, legion := thePaneUserOfTheLiveRun(t)
+	ctx := testwait.Context(t)
+	r := newRig(t, func(o *Options) { o.Executable = func() (string, error) { return legion, nil } })
+	old := r.spec("LEGION-9", "LEGION-9", claim.RoleTester)
+	work := r.workspace(old.Issue)
+	before, err := r.rt.Spawn(ctx, old)
+	if err != nil {
+		t.Fatalf("Spawn as the daemon's own user: %v", err)
+	}
+	registration := r.daemon.awaitReady(t, old.BootToken)
+	if uid := reportOwner(t, work, descendant(t, panePid(t, before), "omp")); uid != os.Getuid() {
+		t.Fatalf("the agent before the cutover wrote its report as uid %d, want the daemon's own uid %d", uid, os.Getuid())
+	}
+	recorded, err := parseIncarnation(before.Incarnation)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The boot under the pane user: its state directory and worker stream socket at the modes and
+	// group paneuser.Modes gives them, and the rig's directories open for the pane user to walk.
+	modes := paneuser.ModesFor(account)
+	if err := paneuser.PrepareStateDir(r.stateDir, modes, StateDirLayout(r.stateDir), quietLog()); err != nil {
+		t.Fatalf("prepare the state directory under the pane user: %v", err)
+	}
+	if err := modes.Apply(filepath.Join(r.dir, "stream.sock"), modes.Socket()); err != nil {
+		t.Fatalf("give the worker stream socket to the pane user's group: %v", err)
+	}
+	openToThePaneUser(t, r.dir)
+	openToThePaneUser(t, filepath.Dir(r.omp))
+	cutover := r.newRuntime(livePaneUser(t, account, sudo, legion))
+
+	// The stand-in keeps its session in its working directory, where no Oh My Pi keeps one. The
+	// daemon-user agent's Oh My Pi kept it in this daemon's own user's sessions directory, named as
+	// Oh My Pi names a session, and the claim records that file with the session's id; the row
+	// writes it there, as the daemon's own user, holding what the stand-in reads as its session.
+	daemons, err := cutover.sessionsOfTheDaemonsOwnPanes(old.Claim, work)
+	if err != nil || len(daemons) == 0 {
+		t.Fatalf("this daemon's own panes' sessions directories = (%v, %v), want at least one", daemons, err)
+	}
+	session := filepath.Join(daemons[len(daemons)-1].Dir, "--legion-cutover--", "2026-12-12T06-00-00-000Z_"+registration.SessionID+".jsonl")
+	if err := os.MkdirAll(filepath.Dir(session), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(session, []byte(registration.SessionID+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := cutover.ReconcileOrphans(ctx, []runtime.Known{{Claim: before.Claim, Locator: &before}}, 0); err != nil {
+		t.Fatalf("the reconciliation under the pane user over the daemon-user pane: %v", err)
+	}
+	testwait.Until(t, "the daemon-user pane's process to end", paced(costlyPace, func() (bool, bool) {
+		ticks, alive, err := cutover.startTicks(recorded.pid)
+		ended := err == nil && (!alive || ticks != recorded.ticks)
+		return ended, ended
+	}))
+	if err := cutover.CheckPaneUserHello(before.Claim); err == nil {
+		t.Error("the hello of the replaced daemon-user pane's claim is accepted before its relaunch")
+	}
+	out := make(chan runtime.Observation, 4)
+	if !cutover.sweep(ctx, out) {
+		t.Fatal("the sweep ended before it finished")
+	}
+	close(out)
+	var reported []runtime.Observation
+	for obs := range out {
+		reported = append(reported, obs)
+	}
+	if len(reported) != 1 || reported[0].Locator.Incarnation != before.Incarnation || reported[0].Kind != runtime.Gone || !reported[0].Displaced {
+		t.Fatalf("the sweep after the cutover reported %+v, want the daemon-user pane Gone and Displaced once", reported)
+	}
+
+	resumed := r.spec("LEGION-9", "LEGION-9", claim.RoleTester)
+	resumed.ResumeSessionFile, resumed.ResumeSessionID = session, registration.SessionID
+	after, err := cutover.Resume(ctx, &before, resumed)
+	if err != nil {
+		t.Fatalf("Resume of the replaced claim on its recorded session under the pane user %s: %v", account.Name, err)
+	}
+	if after.Claim != before.Claim || after.Incarnation == before.Incarnation {
+		t.Fatalf("the resume answered %+v, want a new incarnation of the claim %s", after, before.Claim)
+	}
+	if again := r.daemon.awaitReady(t, resumed.BootToken); again.SessionID != registration.SessionID {
+		t.Errorf("the resumed agent registered as session %s, want the daemon-user agent's %s", again.SessionID, registration.SessionID)
+	}
+	omp := descendant(t, panePid(t, after), "omp")
+	report := readReport(t, work, omp)
+	if report["resumed"] != true || report["claimToken"] != string(before.Claim) {
+		t.Errorf("the agent after the cutover reported resumed %v as claim %v, want resumed as %s", report["resumed"], report["claimToken"], before.Claim)
+	}
+	if carried, _ := report["sessionFile"].(string); carried == session || !strings.HasSuffix(carried, filepath.Base(session)) {
+		t.Errorf("the agent after the cutover resumed %q, want the copy of %s carried into the pane user's own sessions directory", carried, session)
+	}
+	if uid := reportOwner(t, work, omp); uid != account.UID {
+		t.Errorf("the agent after the cutover wrote its report as uid %d, want the pane user %s (uid %d)", uid, account.Name, account.UID)
+	}
+	if err := cutover.CheckPaneUserHello(after.Claim); err != nil {
+		t.Errorf("the hello of the claim this runtime resumed under the pane user = %v, want it accepted", err)
+	}
+	if obs, err := cutover.Probe(ctx, after); err != nil || obs.Kind != runtime.Alive {
+		t.Errorf("the probe of the resumed pane = (%+v, %v), want it alive", obs, err)
+	}
+
+	restarted := r.newRuntime(livePaneUser(t, account, sudo, legion))
+	if obs, err := restarted.Probe(ctx, after); err != nil || obs.Kind != runtime.Uncertain {
+		t.Errorf("the probe of the pane-user pane before the restart's reconciliation = (%+v, %v), want Uncertain", obs, err)
+	}
+	if err := restarted.CheckPaneUserHello(after.Claim); err == nil {
+		t.Error("the hello of the pane-user pane is accepted before the restart's reconciliation read its user")
+	}
+	if err := restarted.ReconcileOrphans(ctx, []runtime.Known{{Claim: after.Claim, Locator: &after}}, 0); err != nil {
+		t.Fatalf("the reconciliation of a restart over the pane-user pane: %v", err)
+	}
+	if err := restarted.CheckPaneUserHello(after.Claim); err != nil {
+		t.Errorf("the hello of the pane-user pane after the restart = %v, want it accepted", err)
+	}
+	if obs, err := restarted.Probe(ctx, after); err != nil || obs.Kind != runtime.Alive {
+		t.Errorf("the probe of the pane-user pane after the restart = (%+v, %v), want it alive: pid %d is not to be replaced", obs, err, panePid(t, after))
+	}
+	if err := restarted.Release(context.Background(), runtime.Known{Claim: after.Claim, Locator: &after}); err != nil {
+		t.Errorf("Release the pane-user pane: %v", err)
+	}
+}
+
+// reportOwner is the uid that owns the report the Oh My Pi stand-in pid wrote in work once it
+// registered, waiting for the report as readReport does: the file belongs to whoever wrote it.
+func reportOwner(t *testing.T, work string, pid int) int {
+	t.Helper()
+	readReport(t, work, pid)
+	written := filepath.Join(work, fmt.Sprintf("standin-%d.json", pid))
+	info, err := os.Stat(written)
+	if err != nil {
+		t.Fatalf("the agent's own report: %v", err)
+	}
+	return int(info.Sys().(*syscall.Stat_t).Uid)
+}
+
 // openToThePaneUser gives dir, a directory of the test's own directly under the temporary
 // directory testtmp.Dir or os.MkdirTemp placed it in, a mode the pane user can walk through. It
 // is made the test user's alone, and the pane user is another user; it opens no file, only the way

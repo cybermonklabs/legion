@@ -113,7 +113,8 @@
 # PANE_USER_HOSTILE_EVIDENCE_DIR (a fresh directory under /tmp by default, kept and printed) keeps
 # the transcript, the daemon's log, the nats-server's, each answer the daemon served, each record
 # the hostile stub wrote and what `legion config check` printed. The last line is
-# `pane-user-hostile: PASS` or `pane-user-hostile: FAIL <what>`.
+# `pane-user-hostile: PASS` or `pane-user-hostile: FAIL in <check>`, after a `FAIL <check>: <what>`
+# line where the run named what failed.
 set -euo pipefail
 
 script=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")

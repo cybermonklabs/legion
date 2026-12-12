@@ -5,6 +5,7 @@ import (
 	"maps"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
@@ -312,7 +313,10 @@ func PaneEnvironment(environ []string, stateDir string) map[string]string {
 // directory fails every mktemp in the pane, MAIL and the session bus are the daemon user's own,
 // and the agent socket is the key agent of whoever started the daemon. The XDG base directories
 // go the same way and are a prefix rather than a list (xdgPrefix), XDG_RUNTIME_DIR among them. An
-// operator who wants a pane to hold one of these names it in `runtime.tmux.pane_env`.
+// operator who wants a pane to hold one of these names it in `runtime.tmux.pane_env`, all but
+// TMPDIR: the dynamic linker drops TMPDIR from the environment of the pane's own sudo, a
+// set-user-ID program, so no value of it reaches a pane, and the boot's probe refuses it
+// (internal/daemon's refuseDroppedNames).
 var daemonAccountNames = []string{"TMPDIR", "MAIL", "DBUS_SESSION_BUS_ADDRESS", "SSH_AUTH_SOCK"}
 
 // xdgPrefix begins every XDG base directory variable. Under a pane user the daemon's own are
@@ -350,11 +354,12 @@ func sudoSets(name string, account paneuser.Account) bool {
 // and answers exactly PaneEnvironment, as the zero Modes is the modes every writer has always
 // written (paneuser.ModesFor).
 //
-// It is what each helper the daemon runs as the pane user is given (paneuser.NewSwitch), so the
-// pane and the helper hold one environment, and what the scrub puts on the private server's
-// environment tables, where every pane opened afterwards inherits it. The daemon's own tmux
-// clients run under it less those three (daemonClientEnvironment): they are the daemon's own
-// processes, not the pane's.
+// Each helper the daemon runs as the pane user is given it with `runtime.tmux.pane_env` over it
+// (internal/daemon's paneUserHelperEnvironment), as a pane is, so the pane and the helper hold one
+// environment; and it is what the scrub puts on the private server's environment tables, where
+// every pane opened afterwards inherits it beneath its -e pairs. The daemon's own tmux clients run
+// under it less those three (daemonClientEnvironment): they are the daemon's own processes, not
+// the pane's.
 func PaneUserEnvironment(environ []string, account paneuser.Account) map[string]string {
 	env := PaneEnvironment(environ, "")
 	if account == (paneuser.Account{}) {
@@ -445,9 +450,64 @@ func gitConfigurationPatterns() []string {
 	return patterns
 }
 
-// shellEscaped is the set of characters tmux's `-s` output escapes inside a value with a backslash
-// (tmux 3.7c, cmd-show-environment.c): dollar, backtick, double quote, backslash.
-func shellEscaped(c byte) bool { return c == '$' || c == '`' || c == '"' || c == '\\' }
+// cStyleEscapes are the letters vis writes after a backslash for the control bytes it names
+// (VIS_CSTYLE), in the order of the bytes in cStyleBytes: carriage return, backspace, bell,
+// vertical tab and form feed. Its `\n`, `\t` and `\s` never come out of the printer, which leaves
+// newline, tab and space as they are (no VIS_NL, VIS_TAB or VIS_SP), and its `\0` never does
+// either, since no value of an environment holds a NUL.
+const cStyleEscapes, cStyleBytes = "rbavf", "\r\b\a\v\f"
+
+// valueEscape is the byte an escape of a value tmux printed stands for, and how many bytes of raw
+// the escape takes from i, a backslash; ok is false where no tmux prints one. show-environment
+// writes escapes into the line and the printer encodes that line again, and each escape of either
+// is undone here:
+//
+//   - show-environment writes a backslash before each dollar, backtick, double quote and
+//     backslash of the value (cmd-show-environment.c:57-62 in tmux 3.4 and 3.5a), so a backslash
+//     of the value is always `\\`.
+//   - The printer then encodes the whole line (cmdq_print at cmd-queue.c:857, server_client_print
+//     at server-client.c:3338-3341 in 3.5a; cmd-queue.c:848 and server-client.c:3282-3284 in
+//     3.4, the same code): utf8_strvis with VIS_OCTAL, VIS_CSTYLE and VIS_NOSLASH. Each byte
+//     that is neither printable ASCII, a space, a tab, a newline nor part of a UTF-8 character
+//     the terminal can show comes out as `\r`, `\b`, `\a`, `\v` or `\f`, else as three octal
+//     digits (vis.c:59-119), and a backslash is left as it is.
+//   - tmux 3.4's printer also writes a backslash before each `$` a letter, `_` or `{` follows,
+//     whatever its flags (utf8.c:528-533), on top of show-environment's: a value's `$SUB` prints
+//     as `\\$SUB` under 3.4 and as `\$SUB` under 3.5a, where that rule needs VIS_DQ, which the
+//     printer does not pass (utf8.c:555).
+//
+// None of these is read as another: a backslash of the value is always `\\`, and show-environment
+// escapes every `$`, so a `\\` that a bare `$` follows is 3.4's rendering of `$` and nothing
+// else, and a backslash before a letter or a digit is the printer's. Every other escape is no
+// tmux's, and so is an octal escape of a byte the printer writes as itself or by its letter, or of
+// a NUL.
+func valueEscape(raw string, i int) (c byte, width int, ok bool) {
+	if i+3 < len(raw) && raw[i+1] == '\\' && raw[i+2] == '$' {
+		if next := raw[i+3]; next >= 'a' && next <= 'z' || next >= 'A' && next <= 'Z' || next == '_' || next == '{' {
+			return '$', 3, true
+		}
+	}
+	if i+1 >= len(raw) {
+		return 0, 0, false
+	}
+	switch next := raw[i+1]; {
+	case next == '$' || next == '`' || next == '"' || next == '\\':
+		return next, 2, true
+	case strings.IndexByte(cStyleEscapes, next) >= 0:
+		return cStyleBytes[strings.IndexByte(cStyleEscapes, next)], 2, true
+	case i+3 < len(raw) && next >= '0' && next <= '3':
+		parsed, err := strconv.ParseUint(raw[i+1:i+4], 8, 8)
+		if err != nil {
+			return 0, 0, false
+		}
+		c = byte(parsed)
+		if c == 0 || c == '\t' || c == '\n' || c >= ' ' && c <= '~' || strings.IndexByte(cStyleBytes, c) >= 0 {
+			return 0, 0, false
+		}
+		return c, 4, true
+	}
+	return 0, 0, false
+}
 
 // envEntry is one entry of a tmux environment table: its name and its value, the escapes tmux
 // printed it with undone.
@@ -464,8 +524,10 @@ type envTableContents struct {
 
 // parseShellEnvironment reads `show-environment -s` output — the whole text, never line by line —
 // into the table's entries, each with its value (tmux.ts:62-120). tmux prints each entry as
-// `NAME="value"; export NAME;` and a newline, escaping each dollar, backtick, double quote, and
-// backslash inside the value with a backslash; a value's own newlines are left in place for a
+// `NAME="value"; export NAME;` and a newline, the value's escapes those valueEscape undoes: a
+// backslash before each dollar, backtick, double quote, and backslash, the printer's encoding of
+// each control byte, and under tmux 3.4 a second backslash before each `$` a letter, `_` or `{`
+// follows. A value's own newlines are left in place for a
 // UTF-8 client and printed as `_` for any other, which is why the runtime reads a table with
 // `-u` (utf8Argv) and a value read from any other dump is not the value
 // (TestParseShellEnvironmentReadsEachValueAsTmuxPrintsIt). A variable unset for new panes prints
@@ -513,18 +575,22 @@ func parseShellEnvironment(dump string, table envTable) (envTableContents, error
 			return fail(eq+1, "expected `\"` after NAME=")
 		}
 		start := eq + 2
-		j, escapes := start, 0
+		j, removed := start, 0
 		for {
 			if j >= len(dump) {
 				return fail(j, "unterminated value")
 			}
 			if dump[j] == '\\' {
-				if j+1 >= len(dump) || !shellEscaped(dump[j+1]) {
+				_, width, ok := valueEscape(dump, j)
+				if !ok {
 					return fail(j, "unknown escape in value")
 				}
-				escapes++
-				j += 2
+				removed += width - 1
+				j += width
 				continue
+			}
+			if dump[j] == '$' {
+				return fail(j, "unescaped `$` in value")
 			}
 			if dump[j] == '"' {
 				break
@@ -535,25 +601,30 @@ func parseShellEnvironment(dump string, table envTable) (envTableContents, error
 		if !strings.HasPrefix(dump[j:], trailer) {
 			return fail(j, "expected `\"; export NAME;` closing the entry")
 		}
-		contents.entries = append(contents.entries, envEntry{name, unescapeShellValue(dump[start:j], escapes)})
+		contents.entries = append(contents.entries, envEntry{name, unescapeShellValue(dump[start:j], removed)})
 		i = j + len(trailer)
 	}
 	return contents, nil
 }
 
-// unescapeShellValue is the value tmux printed as raw, its escapes undone; escapes is how many it
-// counted, so a value with none is the substring itself and copies nothing.
-func unescapeShellValue(raw string, escapes int) string {
-	if escapes == 0 {
+// unescapeShellValue is the value tmux printed as raw, each escape replaced by the byte it stands
+// for (valueEscape); removed is how many bytes those escapes add, so a value with none is the
+// substring itself and copies nothing.
+func unescapeShellValue(raw string, removed int) string {
+	if removed == 0 {
 		return raw
 	}
 	var value strings.Builder
-	value.Grow(len(raw) - escapes)
-	for i := 0; i < len(raw); i++ {
-		if raw[i] == '\\' {
+	value.Grow(len(raw) - removed)
+	for i := 0; i < len(raw); {
+		if raw[i] != '\\' {
+			value.WriteByte(raw[i])
 			i++
+			continue
 		}
-		value.WriteByte(raw[i])
+		c, width, _ := valueEscape(raw, i)
+		value.WriteByte(c)
+		i += width
 	}
 	return value.String()
 }

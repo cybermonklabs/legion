@@ -136,6 +136,14 @@ func TestArgvMatchesTheShippedStrings(t *testing.T) {
 			want: []string{"tmux", "-L", "legion-omp", "set-environment", "-g", "ERRANDS_HOME", `/opt/errands\;`},
 		},
 		{
+			// An exported bash function reaches tmux as the one token it is, its braces, newlines,
+			// quotes, `;` and `$NAME` words untouched: tmux's argv parse changes only a token's
+			// trailing `;` (cmd-parse.y:1077-1083 at tags 3.4 and 3.5a).
+			name: "set-environment of an exported bash function",
+			got:  setEnvironmentArgv(socket, globalTable, "BASH_FUNC_rlocation%%", bazelRlocation),
+			want: []string{"tmux", "-L", "legion-omp", "set-environment", "-g", "BASH_FUNC_rlocation%%", bazelRlocation},
+		},
+		{
 			// tmux.ts:156-157, tmux.test.ts:339.
 			name: "set-environment -u, the global table",
 			got:  unsetEnvironmentArgv(socket, globalTable, "FOO_SECRET"),

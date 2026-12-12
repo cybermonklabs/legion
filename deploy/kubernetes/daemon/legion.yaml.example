@@ -410,12 +410,15 @@ github_apps:
 # is instead (docs/deployment.md, "The runtime.tmux block"):
 # runtime:
 #   tmux:
-#     pane_env: { ELAN_HOME: /opt/elan } # plain variables added to every pane; refused: PATH, a name the
-#                                      # runtime sets, the git identity, a launch secret's _FILE
-#                                      # pointer, a variable that places Oh My Pi's sessions, a provider
-#                                      # key or its _FILE pointer, a credential-shaped name, and a URL
-#                                      # value with a password (a secret reaches a pane as a file,
-#                                      # never as a value on tmux's command line)
+#     pane_env: { ELAN_HOME: /opt/elan } # plain variables added to every pane; PATH and the four XDG_*
+#                                      # directories are the operator's to set here, and a PATH set
+#                                      # here must lead with <state_dir>/bin, as the daemon's own does;
+#                                      # refused: a name the runtime sets, the git identity, a launch
+#                                      # secret's _FILE pointer, a variable that places Oh My Pi's
+#                                      # sessions, a provider key or its _FILE pointer, a
+#                                      # credential-shaped name, and a URL value with a password (a
+#                                      # secret reaches a pane as a file, never as a value on tmux's
+#                                      # command line)
 #     pi_config_files: [./overlay.yml] # Oh My Pi overlays every pane names in PI_CONFIG_FILES, in order;
 #                                      # Legion adds none of its own, so these and role_config_files are all
 #     take_over: kubernetes            # only while moving a project from runtime kubernetes onto this

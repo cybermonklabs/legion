@@ -66,6 +66,7 @@ go_library(
         "owed_pass.go",
         "owner_step_notice.go",
         "paneacts.go",
+        "paneuserprobe.go",
         "parked_decision.go",
         "pause.go",
         "podkeep.go",

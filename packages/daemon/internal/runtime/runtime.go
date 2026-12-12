@@ -679,6 +679,18 @@ type PaneDataDirsNamer interface {
 	PaneDataDirs(token claim.Token, backend Backend) []string
 }
 
+// PaneUserHelloChecker is a runtime that runs its agents as a Unix user of their own and can
+// hold a claim's shim out of the worker stream until it knows the claim's process runs as that
+// user: the tmux runtime under runtime.tmux.pane_user (tmux.Runtime.CheckPaneUserHello), whose
+// orphan reconciliation reads the user of each pane an earlier daemon left and replaces one that
+// runs as another user. CheckPaneUserHello answers nil for a claim whose hello may be accepted, and
+// otherwise why it waits; the daemon answers the hello with that error, which the worker stream
+// answers by closing the connection unacked, so the shim redials (stream.HelloResolver). A runtime
+// whose agents run as no user of their own implements nothing here.
+type PaneUserHelloChecker interface {
+	CheckPaneUserHello(token claim.Token) error
+}
+
 // LaunchConfirmer is a runtime that keeps, on a cluster object of its own, the record of what each
 // generation of the project controller was started with, the role profile among it, and marks
 // that record confirmed once the daemon has accepted the generation's ready (internal/daemon's
