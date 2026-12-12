@@ -129,9 +129,9 @@ export function buildEngine(
     serialize(doc) {
       return proof.serializeMarkdown(doc);
     },
-    syntax(markdown, softBreaks = "space", rawHtml = "refuse") {
+    syntax(markdown, softBreaks = "space", rawHtml = "refuse", typedBlocks) {
       try {
-        return proof.parseSyntax(markdown, softBreaks, rawHtml);
+        return proof.parseSyntax(markdown, softBreaks, rawHtml, typedBlocks);
       } catch {
         return undefined;
       }

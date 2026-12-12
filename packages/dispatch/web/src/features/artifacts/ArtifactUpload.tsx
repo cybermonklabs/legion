@@ -1,5 +1,5 @@
 import { DISPATCH_FILE_PICKER_UPLOAD_SOURCE } from "@legion/contracts/dispatch-api-limits";
-import { isPictureType } from "@legion/contracts/dispatch-text-rules";
+import { isPictureType, pictureCaptionText } from "@legion/contracts/dispatch-text-rules";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import {
   type ChangeEvent,
@@ -279,10 +279,11 @@ export function uploadedFileText(
     return buildDispatchReference(route);
   }
   if (engine === undefined) return undefined;
-  // A caption is one line of words: a file name's runs of white space are one space each.
+  // The caption is the file's name as one line of words (`pictureCaptionText`); the serializer
+  // writes the escapes its Markdown needs.
   const picture = {
     attrs: {
-      alt: (file.name || artifact.name).replace(/\s+/g, " "),
+      alt: pictureCaptionText(file.name || artifact.name),
       src: buildDispatchReference({ ...route, version: pinned }),
     },
     type: "image",

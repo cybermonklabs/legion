@@ -288,7 +288,11 @@ function serializedHead(
     return undefined;
   }
   const linked = paragraph.firstChild?.marks.some((mark) => mark.type.name === "link") === true;
-  const references = linked ? readTextReferences(paragraph.textContent).references : [];
+  // The paragraph's words are text the engine already read, not Markdown: they hold no link
+  // destination.
+  const references = linked
+    ? readTextReferences(paragraph.textContent, { destinations: [] }).references
+    : [];
   // A size counts UTF-16 units and the room characters, so no size past twice the room fits.
   for (let size = Math.min(paragraph.content.size - 1, 2 * room); size > 0; size -= 1) {
     const shortened = paragraph.cut(0, size);
@@ -327,12 +331,14 @@ function linkStart(link: InlineLink): number {
 /** Every reference of `text` as a cut reads it (`headRefs`), none of them resolved against what
  *  Dispatch holds, since a cut that splits a reference changes what the text says whether or not
  *  its target exists: each span the shared span reader finds that is an address of Dispatch or of
- *  the dashboard at one of `origins`, read as that reader reads it - a link's address ended at the
- *  link's `)` and trimmed as any span is - and each bare key and `#id` the shared reader finds,
- *  each widened over the inline link that holds it and named as `Extent` says. The link that
- *  holds one is the first to open, as the server's link reader lists them. */
+ *  the dashboard at one of `origins`, read as that reader reads it - a link's address ended where
+ *  the one parser read its destination to end (`inlineLinks`) and trimmed as any span is - and
+ *  each bare key and `#id` the shared reader finds, each widened over the inline link that holds
+ *  it and named as `Extent` says. The link that holds one is the first to open, as the server's
+ *  link reader lists them. */
 function referenceExtents(text: string, origins: readonly string[]): Extent[] {
   const links = [...inlineLinks(text)].sort((one, other) => linkStart(one) - linkStart(other));
+  const destinations = links.map((link) => ({ end: link.addressEnd, start: link.addressStart }));
   const extents: Extent[] = [];
   const add = (start: number, end: number, names: string) => {
     const link = links.find((one) => linkStart(one) <= start && start < one.close);
@@ -342,13 +348,13 @@ function referenceExtents(text: string, origins: readonly string[]): Extent[] {
         : { end: link.close, names, start: linkStart(link) }
     );
   };
-  for (const span of referenceSpans(text)) {
+  for (const span of referenceSpans(text, "", destinations)) {
     const route = span.value === "" ? undefined : referenceRouteFromHref(span.value, origins);
     if (route !== undefined) {
       add(span.start, span.start + span.value.length, buildDispatchReference(route));
     }
   }
-  for (const reference of readTextReferences(text, { origins }).references) {
+  for (const reference of readTextReferences(text, { destinations, origins }).references) {
     if (reference.form === "key") {
       add(reference.start, reference.end, `dispatch://${reference.text}`);
     }

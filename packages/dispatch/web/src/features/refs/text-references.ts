@@ -1,11 +1,11 @@
-import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
-import { referenceSpans } from "@legion/contracts/reference-spans";
+import { isIdPrefix, type TextRange } from "@legion/contracts/dispatch-text-rules";
+import { type ReferenceSpan, referenceSpans } from "@legion/contracts/reference-spans";
 import { stepCharacters } from "@legion/contracts/text-cut";
 
 import { dispatchOrigins } from "../../api/origins";
 import { routeItem } from "./block-reference";
 import { type CodeRange, codeRanges, isInCode } from "./code-ranges";
-import { loadedEngine } from "./markdown-engine";
+import { loadedEngine, syntaxRoot, walkSyntax } from "./markdown-engine";
 import { countReferenceRead } from "./reference-reads";
 import {
   buildDispatchReference,
@@ -139,6 +139,12 @@ export interface TextReferenceFacts {
   readonly questions?: Readonly<Record<string, string>>;
   /** Each whole id a prefix resolved to, to the reference that item is stored under. */
   readonly items?: Readonly<Record<string, string>>;
+  /** Where each inline link's or picture's destination stands in the text, which ends the
+   *  address a link writes there (`referenceSpans`). A caller that has read the text's syntax tree
+   *  already passes what it read; a caller whose text is words a parse already read, not Markdown
+   *  source, passes none (`[]`). Left out, the text is Markdown source and they are read from the
+   *  one engine's syntax tree of it (`markdownReferenceSpans`). */
+  readonly destinations?: readonly TextRange[];
 }
 
 export interface TextReading {
@@ -166,6 +172,54 @@ export function uniquePrefixMatch(ids: Iterable<string>, prefix: string): string
     found = id;
   }
   return found;
+}
+
+/** The last text whose destinations `linkDestinations` read, and what it read: the readings of
+ *  one text - a body's first pass and its pass with every fact (`useTextReferences`) - parse it
+ *  once. */
+let lastDestinations:
+  | { readonly text: string; readonly destinations: readonly TextRange[] }
+  | undefined;
+
+/**
+ * Where each inline link's or picture's destination stands in `text`, Markdown source, as the one
+ * parser read it (`SyntaxFacts.resource`), in UTF-16 offsets into `text`, which the engine counts
+ * past a leading U+FEFF. A destination that ends inside a reference span ends at its link's `)`,
+ * and a span's reference, read with no destination, is trimmed of every `)` it ends with that
+ * opens nowhere (`trimReference`): so where no span's reference holds a `)`, every destination
+ * ends past it or at what the trim drops, each span reads the same whatever the destinations, and
+ * the text is not parsed. None before the engine has loaded, or for a text the parser refuses.
+ */
+function linkDestinations(text: string, spans: readonly ReferenceSpan[]): readonly TextRange[] {
+  if (!spans.some((span) => span.value.includes(")"))) return [];
+  if (lastDestinations?.text === text) return lastDestinations.destinations;
+  const tree = loadedEngine()?.syntax(text);
+  if (tree === undefined) return [];
+  const shift = text.startsWith("\ufeff") ? 1 : 0;
+  const destinations: TextRange[] = [];
+  walkSyntax(syntaxRoot(tree), (node) => {
+    const destination = node.data?.resource?.destination;
+    if (destination !== undefined) {
+      destinations.push({ end: destination.end + shift, start: destination.start + shift });
+    }
+    return true;
+  });
+  lastDestinations = { destinations, text };
+  return destinations;
+}
+
+/**
+ * Every reference span of `text`, Markdown source, that starts with `prefix` (`referenceSpans`),
+ * an inline link's or a picture's address ended where the one parser read its destination to end
+ * (`linkDestinations`): `[@Bob](dispatch://agent/abc)hello` names the session `abc`, as the server
+ * reads it. Before the engine has loaded no destination is read, so such an address reads on to
+ * the word written straight after it (`abc)hello`), where a reader that draws again once the
+ * engine loads reads it anew.
+ */
+export function markdownReferenceSpans(text: string, prefix = ""): ReferenceSpan[] {
+  const spans = referenceSpans(text, prefix);
+  const destinations = linkDestinations(text, spans);
+  return destinations.length === 0 ? spans : referenceSpans(text, prefix, destinations);
 }
 
 /** The characters of a question block's id, as an `:::ask{#id}` line declares it (the server's
@@ -546,7 +600,9 @@ function readAddress(
  * Every reference `text` holds, and what a caller would have to ask to resolve the rest. The
  * reference-shaped spans are read first, as the server reads them, and a bare key or `#id` only
  * in the gaps between them, so a key inside an address is part of that address and never a
- * mention of its own.
+ * mention of its own. An inline link's or a picture's address ends where its destination does
+ * (`TextReferenceFacts.destinations`): a text is Markdown source, read by the one parser
+ * (`markdownReferenceSpans`), unless its caller names the destinations it holds.
  *
  * Every reference - an address and a bare candidate alike, as the server marks both - carries
  * whether a code context holds it (`TextReference.inCode`). The text's code contexts are read from
@@ -580,7 +636,10 @@ export function readTextReferences(text: string, facts: TextReferenceFacts = {})
     return isInCode(code, offset);
   };
 
-  const spans = referenceSpans(text);
+  const spans =
+    facts.destinations === undefined
+      ? markdownReferenceSpans(text)
+      : referenceSpans(text, "", facts.destinations);
   let from = 0;
   for (const span of spans) {
     bareCandidates(text, from, span.start, bare);
@@ -690,7 +749,9 @@ export function readTextCandidates(
   const seenPrefixes = new Set<string>();
   let questions = false;
   for (const candidate of candidates) {
-    const reading = readTextReferences(candidate, facts);
+    // A candidate is a word the editor's reader found in its text, not Markdown source: it
+    // holds no link destination.
+    const reading = readTextReferences(candidate, { ...facts, destinations: [] });
     references.push(...reading.references);
     for (const key of reading.needs.keys) {
       if (!seenKeys.has(key)) {

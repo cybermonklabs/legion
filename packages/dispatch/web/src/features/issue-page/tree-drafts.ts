@@ -1,5 +1,4 @@
 import { parseBlockPointerValue } from "@legion/contracts/dispatch-block-ref";
-import { referenceSpans } from "@legion/contracts/reference-spans";
 
 import { primarySpec, roleDocument } from "../../api/issue-cache";
 import type {
@@ -15,7 +14,7 @@ import { decisionContent, decisionDocumentId } from "../decision-card/change-anc
 import { isDecisionEntry, personDecisionAsk } from "../issue/decision-entries";
 import { deletedLineText, type PostDeletion, postDeletion } from "../refs/post-marks";
 import { buildDispatchReference, issueOrDocumentTitle, parseNodeReference } from "../refs/routes";
-import { type TextSource, textSourceOf } from "../refs/text-references";
+import { markdownReferenceSpans, type TextSource, textSourceOf } from "../refs/text-references";
 import { historyIds } from "./agents-only";
 import { checkFacts, resultFacts } from "./check-node-facts";
 import {
@@ -233,11 +232,13 @@ function addDocumentChips(
     // The words a node is drawn by can leave a citation out - the coverage read drops every
     // link's target of a requirement, a `dispatch://` reference written as one among them
     // (`api/results.go`'s `blockWords`) - so the node's own source, the excerpt the reference
-    // read names it by, is read as well.
+    // read names it by, is read as well. The excerpt and a turn's or an ask's words are Markdown
+    // source, so a link's address ends where the one parser read its destination to end; a
+    // requirement's words from the coverage read hold no link, and read alike either way.
     const source = draft.reference === undefined ? "" : context.excerptOf(draft.reference);
     for (const span of [
-      ...referenceSpans(draft.text, "dispatch://"),
-      ...referenceSpans(source, "dispatch://"),
+      ...markdownReferenceSpans(draft.text, "dispatch://"),
+      ...markdownReferenceSpans(source, "dispatch://"),
     ]) {
       const route = parseNodeReference(span.value);
       if (route === undefined || !("key" in route) || route.key !== context.key) continue;
