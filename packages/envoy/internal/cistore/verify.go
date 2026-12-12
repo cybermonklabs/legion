@@ -890,7 +890,6 @@ func (z *summarizer) checkVerify(pub Publisher, logger *logging.Logger, key stri
 			return
 		}
 		wait.claimedAt, retaken = claimedAt, true
-		z.keepWait(key, wait)
 	}
 	if wait.requested == 0 {
 		z.ask(logger, key, st.CIHead, now, wait)
