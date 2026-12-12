@@ -35,7 +35,6 @@ const lockNotAvailable = "55P03"
 // out of a deadlock with the swap.
 var swapLocks = []struct{ table, mode string }{
 	{"graph_nodes", "share row exclusive"},
-	{"graph_tuples", "share row exclusive"},
 	{"priority_nodes", "access exclusive"},
 	{"priority_tuples", "access exclusive"},
 	{"workflow_nodes", "access exclusive"},
