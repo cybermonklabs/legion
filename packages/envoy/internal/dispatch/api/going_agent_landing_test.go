@@ -245,7 +245,7 @@ func TestASecondTryOfALandedCallAnswersItsLanding(t *testing.T) {
 	}
 	written := stored()
 	second, err := rig.call(goingRouteCall(run, token, 3, 1, "dispatch_set_issue_state", arguments))
-	if err != nil || !second.Replayed || second.Status != first.Status || !goingJSONEqual(second.Body, first.Body) {
+	if err != nil || !second.Replayed || second.Status != first.Status || !goingJSONEqual(second.Body, goingAnswerOfTheChange(t, first.Body)) {
 		t.Fatalf("the second try answered %d %s (replayed %v), %v; want the first try's %d %s replayed",
 			second.Status, second.Body, second.Replayed, err, first.Status, first.Body)
 	}
@@ -314,7 +314,7 @@ func TestRewriteAndDefinePlanCallsReplayTheirCommittedResponses(t *testing.T) {
 				goingAnswerDefinitionSideQuestion(t, rw, created.ID, agentAnswer)
 			}
 			replayed, err := rig.call(request)
-			if err != nil || !replayed.Replayed || replayed.Status != status || !goingJSONEqual(first.Body, replayed.Body) {
+			if err != nil || !replayed.Replayed || replayed.Status != status || !goingJSONEqual(goingAnswerOfTheChange(t, first.Body), replayed.Body) {
 				t.Fatalf("the committed response changed on replay: first %d %s, replay %d %s (%v)", first.Status, first.Body, replayed.Status, replayed.Body, err)
 			}
 			if got := rig.count(t, `select count(*) from going_landings where run_id = $1::uuid and phase = 'do'`, run); got != 1 {
@@ -337,6 +337,22 @@ func goingAnswerMembers(t *testing.T, encoded []byte) map[string]any {
 		t.Fatalf("decode %s as a JSON object: %v", encoded, err)
 	}
 	return members
+}
+
+// goingAnswerOfTheChange is the answer encoded without its write_recipients: the recipients layer
+// (nameWriteRecipients) names a write's audience around its route, from the events the request
+// committed, while a landing records what the route answered of the change in the commit step
+// (goingRecordAnswer). So a landed call's second try answers the change alone and names no
+// audience, which a reader takes as unknown, as it takes an older server's answer.
+func goingAnswerOfTheChange(t *testing.T, encoded []byte) json.RawMessage {
+	t.Helper()
+	members := goingAnswerMembers(t, encoded)
+	delete(members, "write_recipients")
+	change, err := json.Marshal(members)
+	if err != nil {
+		t.Fatalf("encode %s without its write_recipients: %v", encoded, err)
+	}
+	return change
 }
 
 // TestGoingLandingRecordsWhatItsRouteAnsweredOnceTheWritePhaseRan: an issue's update and an ask's
@@ -401,7 +417,10 @@ func TestGoingLandingRecordsWhatItsRouteAnsweredOnceTheWritePhaseRan(t *testing.
 				t.Fatalf("the landing recorded status %d, the route answered %d", status, answer.Code)
 			}
 			answered := goingAnswerMembers(t, answer.Body.Bytes())
+			// The recipients layer adds write_recipients around the route, after the commit step
+			// the landing records in (goingAnswerOfTheChange).
 			delete(answered, "advice")
+			delete(answered, "write_recipients")
 			held := goingAnswerMembers(t, body)
 			filled, _ := held[tc.filled].(json.Number)
 			if value, err := filled.Int64(); err != nil || value <= 0 || filled != answered[tc.filled] {
