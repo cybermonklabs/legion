@@ -150,7 +150,7 @@ func TestForcedOrderASelectionBucketIsReadOnlyOnceTheMetaLeaderHasAppliedIt(t *t
 		testnats.SetOnReached(hold, hold.Release)
 		api = append(api, hold)
 	}
-	ctx := testwait.Context(t)
+	ctx, _ := clock.WithShownDeadline(testwait.Context(t))
 	id := "ses_forced_bucket_applied"
 	agent := contracts.LegacyAgentSubject(id)
 	seqs := r.publish(t, agent, 2)

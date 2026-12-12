@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"sync"
 	"testing"
@@ -299,13 +300,23 @@ func TestAnUnansweredEnvelopeLimitReadRefusesNothing(t *testing.T) {
 // answers 413), not answered with the ended ctx's error (503): the size check reads the connection
 // the publish connected over. A disconnect hook holds nats.go's callbacks once the drop's report
 // has cleared the flag, so the reconnect's report waits; every step waits for an event.
+// Under the ended ctx each publish's reads of the connection's status and its max payload
+// (readWithin) are waited for only until readFloor from their start, so the row raises readFloor to
+// the shared give-up: the verdict reads the case, not the machine's speed.
 //
 // The controls: nats.go reads the connection connected, with the reconnect counted, while the flag
 // reads down; a fitting envelope under the same ended ctx answers that ctx's error without a
 // refusal; and once the hook lets go, a marker is the stream's first message, so neither publish
 // was stored.
 func TestAnOversizedStoredPublishIsRefusedWhileTheConnectedFlagLags(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it changes readFloor, which every readWithin in the process reads.
+	end, bounded := testwait.GiveUpAt(t)
+	raised := time.Duration(math.MaxInt64)
+	if bounded {
+		raised = time.Until(end)
+	}
+	floor := readFloor.Swap(int64(raised))
+	t.Cleanup(func() { readFloor.Store(floor) })
 	client, hold := heldHandshakeClient(t, answered(t)...)
 	conn := client.Connection()
 	limit := conn.MaxPayload()

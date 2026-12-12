@@ -49,9 +49,12 @@ type pendingSession struct {
 func (r *forcedRig) pendingSession(t *testing.T, id string) *pendingSession {
 	t.Helper()
 	ctx := testwait.Context(t)
+	// Ensure reads and writes the selection bucket, whose store gives a ctx that shows no deadline
+	// (ctx under -timeout 0) a timeout of its own, so it takes ctx's shown view; the pull keeps ctx.
+	selectionCtx, _ := clock.WithShownDeadline(ctx)
 	s := &pendingSession{id: id, agent: contracts.LegacyAgentSubject(id)}
 	s.seqs = r.publish(t, s.agent, forcedMessages)
-	start, err := r.consumers.Ensure(ctx, id, []string{s.agent}, s.seqs[0])
+	start, err := r.consumers.Ensure(selectionCtx, id, []string{s.agent}, s.seqs[0])
 	if err != nil {
 		t.Fatalf("register %s: %v", id, err)
 	}
@@ -223,7 +226,8 @@ func aRestartKilledBeforeItsCreate(t *testing.T, topo forcedTopology) {
 		fired.Add(1)
 		return killed
 	})
-	if _, err := r.consumers.RestartAtFloor(context.Background(), s.id, []string{s.agent}); !errors.Is(err, killed) {
+	ctx, _ := clock.WithShownDeadline(testwait.Context(t))
+	if _, err := r.consumers.RestartAtFloor(ctx, s.id, []string{s.agent}); !errors.Is(err, killed) {
 		t.Fatalf("the restart = %v, want the kill", err)
 	}
 	// Control: the kill reached the create.
@@ -232,7 +236,6 @@ func aRestartKilledBeforeItsCreate(t *testing.T, topo forcedTopology) {
 	}
 	r.consumers.Close()
 	other := forcedProcess(t, r.urls)
-	ctx := testwait.Context(t)
 	recovered, err := other.Ensure(ctx, s.id, []string{s.agent}, 0)
 	if err != nil {
 		t.Fatalf("the other process's registration: %v", err)
@@ -265,9 +268,10 @@ func aPausedCreator(t *testing.T, topo forcedTopology) {
 		<-release
 		return nil
 	})
+	ctx, _ := clock.WithShownDeadline(testwait.Context(t))
 	first := make(chan error, 1)
 	go func() {
-		_, err := r.consumers.Ensure(context.Background(), id, []string{agent}, seqs[0])
+		_, err := r.consumers.Ensure(ctx, id, []string{agent}, seqs[0])
 		first <- err
 	}()
 	// Control: the first creator is inside its create.
@@ -276,7 +280,6 @@ func aPausedCreator(t *testing.T, topo forcedTopology) {
 	// Age only the persisted reservation, after boundedCreate has captured the first
 	// creator's operation and entered its create. The other process can settle that input
 	// immediately; the first creator stays held until the other registration answers.
-	ctx, _ := clock.WithShownDeadline(testwait.Context(t))
 	store := r.consumers.client.SelectionStore()
 	record, revision, err := store.Read(ctx, id)
 	if err != nil {
@@ -323,13 +326,14 @@ func TestForcedOrderAReplacementLostRightAfterItsPublishStartsAtTheSavedStart(t 
 func aReplacementLostRightAfterItsPublish(t *testing.T, topo forcedTopology) {
 	r := newForcedRig(t, topo)
 	s := r.pendingSession(t, "ses_forced_lost_after_publish")
-	restarted, err := r.consumers.RestartAtFloor(context.Background(), s.id, []string{s.agent})
+	ctx, _ := clock.WithShownDeadline(testwait.Context(t))
+	restarted, err := r.consumers.RestartAtFloor(ctx, s.id, []string{s.agent})
 	if err != nil {
 		t.Fatalf("restart: %v", err)
 	}
 	r.removeFromOutside(t, forcedName(restarted, s.id))
 	other := forcedProcess(t, r.urls)
-	again, err := other.Ensure(context.Background(), s.id, []string{s.agent}, 0)
+	again, err := other.Ensure(ctx, s.id, []string{s.agent}, 0)
 	if err != nil {
 		t.Fatalf("the other process's registration: %v", err)
 	}
@@ -357,7 +361,7 @@ func TestForcedOrderARegistrationAnsweredBeforeItsConsumerIsLedIsReadOnceItIs(t 
 	// (Hooks.Hold at MetaApply).
 	skipOnARefusedServer(t)
 	r := newForcedRig(t, forcedorder.Topologies[2])
-	ctx := testwait.Context(t)
+	ctx, _ := clock.WithShownDeadline(testwait.Context(t))
 	s := r.pendingSession(t, "ses_forced_answered_unled")
 	restarted, err := r.consumers.RestartAtFloor(ctx, s.id, []string{s.agent})
 	if err != nil {
@@ -488,7 +492,7 @@ func expireHeldCreate(t *testing.T, consumers *SessionConsumers, session *pendin
 // fresh one is reserved, so the retirement followed that answer.
 func aRegistrationWhoseHeldCandidateReadsAbsent(t *testing.T, r *forcedRig, other *SessionConsumers, s *pendingSession, holds []*testnats.Hold, expire func()) {
 	t.Helper()
-	ctx := testwait.Context(t)
+	ctx, _ := clock.WithShownDeadline(testwait.Context(t))
 	type answer struct {
 		start SessionConsumerStart
 		err   error
@@ -584,10 +588,11 @@ func aDeleteOfAConsumerAlreadyGone(t *testing.T, topo forcedTopology) {
 	r := newForcedRig(t, topo)
 	s := r.pendingSession(t, "ses_forced_delete_absent")
 	r.removeFromOutside(t, forcedName(s.start, s.id))
-	floor, err := r.consumers.Delete(context.Background(), s.id, nil)
+	ctx, _ := clock.WithShownDeadline(testwait.Context(t))
+	floor, err := r.consumers.Delete(ctx, s.id, nil)
 	t.Logf("the delete of the absent consumer answered floor %d, %v", floor, err)
 	other := forcedProcess(t, r.urls)
-	again, err := other.Ensure(context.Background(), s.id, []string{s.agent}, 0)
+	again, err := other.Ensure(ctx, s.id, []string{s.agent}, 0)
 	if err != nil {
 		t.Fatalf("the next registration: %v", err)
 	}
@@ -636,7 +641,7 @@ func lostSelectionStateRefusesToCreate(t *testing.T, topo forcedTopology) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newForcedRig(t, topo)
-			ctx := context.Background()
+			ctx, _ := clock.WithShownDeadline(testwait.Context(t))
 			id := "ses_forced_lost_state"
 			agent := contracts.LegacyAgentSubject(id)
 			seqs := r.publish(t, agent, 3)
@@ -677,7 +682,7 @@ func TestForcedOrderAFullCapServesEverySessionCallWithNoCapUpdate(t *testing.T) 
 func aFullCap(t *testing.T, topo forcedTopology) {
 	// The keeper's clock never moves, so no periodic pass raises the cap this row lowers.
 	r := newForcedRig(t, topo, WithKeepClock(clocktest.New(time.Now())))
-	ctx := context.Background()
+	ctx, _ := clock.WithShownDeadline(testwait.Context(t))
 	s := r.pendingSession(t, "ses_forced_full_cap")
 	js, err := r.conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
@@ -749,10 +754,14 @@ func TestForcedOrderOutOfOrderAcksKeepTheEarlierPendingMessage(t *testing.T) {
 func outOfOrderAcks(t *testing.T, topo forcedTopology) {
 	r := newForcedRig(t, topo)
 	ctx := testwait.Context(t)
+	// The registration and the restart read and write the selection bucket, whose store gives a
+	// ctx that shows no deadline (ctx under -timeout 0) a timeout of its own, so they take ctx's
+	// shown view; the pull keeps ctx.
+	selectionCtx, _ := clock.WithShownDeadline(ctx)
 	id := "ses_forced_out_of_order"
 	agent := contracts.LegacyAgentSubject(id)
 	seqs := r.publish(t, agent, 3)
-	start, err := r.consumers.Ensure(ctx, id, []string{agent}, seqs[0])
+	start, err := r.consumers.Ensure(selectionCtx, id, []string{agent}, seqs[0])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -769,7 +778,7 @@ func outOfOrderAcks(t *testing.T, topo forcedTopology) {
 	pull.Stop()
 	// Control: the first message is still awaiting its ack.
 	waitForAckPending(t, r.consumers, id, 1)
-	restarted, err := r.consumers.RestartAtFloor(ctx, id, []string{agent})
+	restarted, err := r.consumers.RestartAtFloor(selectionCtx, id, []string{agent})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -788,7 +797,7 @@ func TestForcedOrderASavedStartRetentionPassedStartsAtTheStreamsFirstSequence(t 
 
 func aSavedStartRetentionPassed(t *testing.T, topo forcedTopology) {
 	r := newForcedRig(t, topo)
-	ctx := context.Background()
+	ctx, _ := clock.WithShownDeadline(testwait.Context(t))
 	id := "ses_forced_retention"
 	agent := contracts.LegacyAgentSubject(id)
 	first := r.publish(t, agent, 3)
@@ -833,7 +842,7 @@ func TestForcedOrderLongSessionIDsAreKeptApartAndRefusedAsToday(t *testing.T) {
 
 func longSessionIDs(t *testing.T, topo forcedTopology) {
 	r := newForcedRig(t, topo)
-	ctx := context.Background()
+	ctx, _ := clock.WithShownDeadline(testwait.Context(t))
 	long := strings.Repeat("a", 254)
 	if _, err := r.consumers.Ensure(ctx, long, []string{contracts.LegacyAgentSubject(long)}, 0); err == nil || !strings.Contains(err.Error(), "consumer name is too long, maximum allowed is 255") {
 		t.Fatalf("a 254-byte id: %v, want the server's 10102 answer", err)

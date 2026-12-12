@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -159,7 +160,7 @@ func TestTheFreshModeRefusesWithoutItsSelectionStateAndNeverUsesTheFixedName(t *
 		t.Run(name, func(t *testing.T) {
 			owner, consumers, conn := freshSessionConsumersWithoutBucket(t)
 			setup(t, conn)
-			ctx := context.Background()
+			ctx, _ := clock.WithShownDeadline(testwait.Context(t))
 			_, err := consumers.Ensure(ctx, session, filters, 0)
 			if err == nil {
 				t.Fatal("Ensure in the fresh mode was served")
@@ -186,7 +187,7 @@ func TestTheFreshModeRefusesWithoutItsSelectionStateAndNeverUsesTheFixedName(t *
 func TestTheFreshModeCreatesAFreshNameAtEachCreation(t *testing.T) {
 	t.Parallel()
 	owner, consumers, store := freshSessionConsumersOnStream(t)
-	ctx := context.Background()
+	ctx, _ := clock.WithShownDeadline(testwait.Context(t))
 	const session = "ses_fresh_names"
 	agent := contracts.LegacyAgentSubject(session)
 	filters := []string{agent}
@@ -286,7 +287,7 @@ func TestAFreshRestartThatNarrowsTheFilterReportsWhatItPassesOver(t *testing.T) 
 		defer mu.Unlock()
 		reports = append(reports, report{sessionID: sessionID, passedOver: maps.Clone(passedOver), confirmed: confirmed})
 	})
-	ctx := context.Background()
+	ctx, _ := clock.WithShownDeadline(testwait.Context(t))
 	const (
 		session = "ses_fresh_narrowing_restart"
 		dropped = "notifications.team.fresh-narrowing-dropped"
@@ -399,7 +400,11 @@ func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 		}
 	})
 	t.Run("the fresh mode", func(t *testing.T) {
-		owner, consumers, _ := freshSessionConsumersOnStream(t)
+		owner, consumers, store := freshSessionConsumersOnStream(t)
+		// The fresh mode's calls read and write the selection bucket, whose store gives a ctx that
+		// shows no deadline (ctx under -timeout 0) a timeout of its own, so they take ctx's shown
+		// view; the control's fixed-mode calls read no bucket and keep ctx.
+		selectionCtx, _ := clock.WithShownDeadline(ctx)
 		spyConn := testnats.Connect(t, testnats.URL(t))
 		t.Cleanup(spyConn.Close)
 		spy := testnats.FollowConsumerCreates(t, spyConn, Stream)
@@ -407,7 +412,7 @@ func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 		agent := contracts.LegacyAgentSubject(session)
 		filters := []string{agent}
 		publishStored(t, owner, agent, "one")
-		start, err := consumers.Ensure(ctx, session, filters, 0)
+		start, err := consumers.Ensure(selectionCtx, session, filters, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -416,7 +421,7 @@ func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 			next(t, pull)
 			pull.Stop()
 			waitForAckPending(t, consumers, session, 1)
-			if start, err = consumers.RestartAtFloor(ctx, session, filters); err != nil {
+			if start, err = consumers.RestartAtFloor(selectionCtx, session, filters); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -426,17 +431,33 @@ func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 		pull.Stop()
 		waitForAckPending(t, consumers, session, 1)
 		consumers.SetCreateFault(func(string) error { return errors.New("the create faulted") })
-		if _, err := consumers.RestartAtFloor(ctx, session, filters); err == nil {
+		if _, err := consumers.RestartAtFloor(selectionCtx, session, filters); err == nil {
 			t.Fatal("the faulted restart succeeded")
 		}
 		consumers.SetCreateFault(nil)
-		if _, err := consumers.RestartAtFloor(testwait.Context(t), session, filters); err != nil {
+		// The recovery settles the open replace only once its absent candidate's reservation is the
+		// settle age old (consumernames Names.settleOp), polling the store until then. Only the
+		// stored reservation is aged here: the settlement then reserves a fresh candidate stamped now
+		// under its own create bound (reserveFresh) before it creates, so the recovery's create keeps
+		// its whole bound.
+		reserved, revision, err := store.Read(selectionCtx, session)
+		if err != nil {
+			t.Fatalf("read the faulted restart's reservation: %v", err)
+		}
+		if op := reserved.Op; op == nil || op.Kind != consumernames.OpReplace || op.Old != start.Name || op.StartPending {
+			t.Fatalf("the reservation the faulted restart left = %+v, want an open replace of %s with its start saved", reserved.Op, start.Name)
+		}
+		reserved.Op.ReservedAt = reserved.Op.ReservedAt.Add(-time.Hour)
+		if _, err := store.Write(selectionCtx, session, reserved, revision); err != nil {
+			t.Fatalf("make the faulted restart's reservation settle-eligible: %v", err)
+		}
+		if _, err := consumers.RestartAtFloor(selectionCtx, session, filters); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := consumers.Delete(ctx, session, nil); err != nil {
+		if _, err := consumers.Delete(selectionCtx, session, nil); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := consumers.Ensure(ctx, session, filters, 0); err != nil {
+		if _, err := consumers.Ensure(selectionCtx, session, filters, 0); err != nil {
 			t.Fatal(err)
 		}
 		flushCtx, _ := clock.WithShownDeadline(ctx)
@@ -745,7 +766,7 @@ func TestAFixedModeReconnectReadsTheMarkerAgainAndStopsOnAConversion(t *testing.
 func TestARefusedKeyLeavesTheSelectionHealthAsItWas(t *testing.T) {
 	t.Parallel()
 	_, consumers, _ := freshSessionConsumersWithoutBucket(t)
-	ctx := context.Background()
+	ctx, _ := clock.WithShownDeadline(testwait.Context(t))
 	if err := consumers.CheckSelection(ctx); !consumernames.IsSelectionStateLost(err) {
 		t.Fatalf("CheckSelection with no bucket = %v, want the missing bucket", err)
 	}
@@ -777,7 +798,7 @@ func TestAFreshSessionWhoseConsumerTheServerRemovedComesBackAtItsResumePoint(t *
 	removed := func(t *testing.T, session string) (*SessionConsumers, []string, []uint64, string) {
 		t.Helper()
 		owner, consumers, store := freshSessionConsumersOnStream(t)
-		ctx := context.Background()
+		ctx, _ := clock.WithShownDeadline(testwait.Context(t))
 		agent := contracts.LegacyAgentSubject(session)
 		filters := []string{agent}
 		var seqs []uint64
@@ -816,7 +837,8 @@ func TestAFreshSessionWhoseConsumerTheServerRemovedComesBackAtItsResumePoint(t *
 		const session = "ses_fresh_resume_above"
 		consumers, filters, seqs, gone := removed(t, session)
 		resume := seqs[2]
-		back, err := consumers.Ensure(context.Background(), session, filters, resume+1)
+		ctx, _ := clock.WithShownDeadline(testwait.Context(t))
+		back, err := consumers.Ensure(ctx, session, filters, resume+1)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -839,7 +861,8 @@ func TestAFreshSessionWhoseConsumerTheServerRemovedComesBackAtItsResumePoint(t *
 		t.Parallel()
 		const session = "ses_fresh_resume_none"
 		consumers, filters, seqs, gone := removed(t, session)
-		back, err := consumers.Ensure(context.Background(), session, filters, 0)
+		ctx, _ := clock.WithShownDeadline(testwait.Context(t))
+		back, err := consumers.Ensure(ctx, session, filters, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -864,7 +887,7 @@ func TestAFreshSessionWhoseConsumerTheServerRemovedComesBackAtItsResumePoint(t *
 func TestAFreshRestartCreatesAnOpenReplacesCandidateAtItsSavedStartAfterTheServerRemovedTheCurrent(t *testing.T) {
 	t.Parallel()
 	owner, consumers, store := freshSessionConsumersOnStream(t)
-	ctx := context.Background()
+	ctx, _ := clock.WithShownDeadline(testwait.Context(t))
 	const session = "ses_fresh_restart_open_replace"
 	agent := contracts.LegacyAgentSubject(session)
 	filters := []string{agent}
@@ -894,8 +917,24 @@ func TestAFreshRestartCreatesAnOpenReplacesCandidateAtItsSavedStartAfterTheServe
 		t.Fatalf("the server's removal of %s: %v", created.Name, err)
 	}
 	consumers.SetCreateFault(nil)
+	// The recovery settles the open replace only once its absent candidate's reservation is the
+	// settle age old (consumernames Names.settleOp), polling the store until then. Only the stored
+	// reservation is aged here: the settlement then reserves a fresh candidate stamped now under its
+	// own create bound (reserveFresh) before it creates, so the recovery's create keeps its whole
+	// bound.
+	reserved, revision, err := store.Read(ctx, session)
+	if err != nil {
+		t.Fatalf("read the open replace's reservation: %v", err)
+	}
+	if op := reserved.Op; op == nil || op.Kind != record.Op.Kind || op.Candidate != record.Op.Candidate {
+		t.Fatalf("the reservation before the recovery = %+v, want the open replace %+v", reserved.Op, record.Op)
+	}
+	reserved.Op.ReservedAt = reserved.Op.ReservedAt.Add(-time.Hour)
+	if _, err := store.Write(ctx, session, reserved, revision); err != nil {
+		t.Fatalf("make the open replace's reservation settle-eligible: %v", err)
+	}
 
-	restarted, err := consumers.RestartAtFloor(testwait.Context(t), session, filters)
+	restarted, err := consumers.RestartAtFloor(ctx, session, filters)
 	if err != nil {
 		t.Fatalf("the restart after the server removed %s: %v", created.Name, err)
 	}

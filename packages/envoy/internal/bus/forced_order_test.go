@@ -416,9 +416,12 @@ type heldSession struct {
 func (r *forcedRig) heldSession(t *testing.T, id string) *heldSession {
 	t.Helper()
 	ctx := testwait.Context(t)
+	// Ensure reads and writes the selection bucket, whose store gives a ctx that shows no deadline
+	// (ctx under -timeout 0) a timeout of its own, so it takes ctx's shown view; the pull keeps ctx.
+	selectionCtx, _ := clock.WithShownDeadline(ctx)
 	s := &heldSession{id: id, agent: contracts.LegacyAgentSubject(id)}
 	s.seqs = r.publish(t, s.agent, forcedMessages)
-	start, err := r.consumers.Ensure(ctx, id, []string{s.agent}, s.seqs[0])
+	start, err := r.consumers.Ensure(selectionCtx, id, []string{s.agent}, s.seqs[0])
 	if err != nil {
 		t.Fatalf("register %s: %v", id, err)
 	}
@@ -451,6 +454,7 @@ func (r *forcedRig) heldSession(t *testing.T, id string) *heldSession {
 // restart, retried once as the relay retries a failed restart.
 func (r *forcedRig) restartUnder(t *testing.T, point testnats.Point, s *heldSession) SessionConsumerStart {
 	t.Helper()
+	ctx, _ := clock.WithShownDeadline(testwait.Context(t))
 	held := r.HoldNewer(point, Stream, s.held.Stores)
 	type answer struct {
 		start SessionConsumerStart
@@ -458,7 +462,7 @@ func (r *forcedRig) restartUnder(t *testing.T, point testnats.Point, s *heldSess
 	}
 	done := make(chan answer, 1)
 	go func() {
-		start, err := r.consumers.RestartAtFloor(context.Background(), s.id, []string{s.agent})
+		start, err := r.consumers.RestartAtFloor(ctx, s.id, []string{s.agent})
 		done <- answer{start, err}
 	}()
 	for _, hold := range held {
@@ -473,7 +477,7 @@ func (r *forcedRig) restartUnder(t *testing.T, point testnats.Point, s *heldSess
 		return a.start
 	}
 	t.Logf("the restart answered %v; the relay retries it", a.err)
-	restarted, err := r.consumers.RestartAtFloor(context.Background(), s.id, []string{s.agent})
+	restarted, err := r.consumers.RestartAtFloor(ctx, s.id, []string{s.agent})
 	if err != nil {
 		t.Fatalf("the retried restart: %v", err)
 	}
@@ -522,8 +526,9 @@ func TestForcedOrderARelayRestartUnderAHeldWriteDeliversEveryRequestedMessage(t 
 		r := newForcedRig(t, topo)
 		r.sameNameControl(t)
 		s := r.heldSession(t, "ses_forced_restart")
+		ctx, _ := clock.WithShownDeadline(testwait.Context(t))
 		mark := r.Hooks.Mark()
-		restarted, err := r.consumers.RestartAtFloor(context.Background(), s.id, []string{s.agent})
+		restarted, err := r.consumers.RestartAtFloor(ctx, s.id, []string{s.agent})
 		if err != nil {
 			t.Fatalf("restart: %v", err)
 		}
@@ -573,7 +578,7 @@ func TestForcedOrderARegistrationAfterADeleteUnderAHeldWriteDeliversEveryRequest
 		r := newForcedRig(t, topo)
 		r.sameNameControl(t)
 		s := r.heldSession(t, "ses_forced_reregister")
-		ctx := context.Background()
+		ctx, _ := clock.WithShownDeadline(testwait.Context(t))
 		floor, err := r.consumers.Delete(ctx, s.id, nil)
 		if err != nil || floor != s.seqs[forcedAcked] {
 			t.Fatalf("Delete = %d, %v; want the floor %d", floor, err, s.seqs[forcedAcked])
@@ -615,7 +620,7 @@ func TestForcedOrderARegistrationAfterAnOutsideRemovalUnderAHeldWriteDeliversEve
 			t.Fatalf("remove %s from outside: %v", s.name, err)
 		}
 		mark := r.Hooks.Mark()
-		again, err := r.consumers.Ensure(context.Background(), s.id, []string{s.agent}, 0)
+		again, err := r.consumers.Ensure(ctx, s.id, []string{s.agent}, 0)
 		if err != nil {
 			t.Fatalf("register again: %v", err)
 		}
@@ -644,7 +649,11 @@ func TestForcedOrderAReplacementOfAReplacementUnderAHeldWriteDeliversEveryReques
 		r.sameNameControl(t)
 		s := r.heldSession(t, "ses_forced_abc")
 		ctx := testwait.Context(t)
-		b, err := r.consumers.RestartAtFloor(ctx, s.id, []string{s.agent})
+		// The restarts read and write the selection bucket, whose store gives a ctx that shows no
+		// deadline (ctx under -timeout 0) a timeout of its own, so they take ctx's shown view; the
+		// pull keeps ctx.
+		selectionCtx, _ := clock.WithShownDeadline(ctx)
+		b, err := r.consumers.RestartAtFloor(selectionCtx, s.id, []string{s.agent})
 		if err != nil {
 			t.Fatalf("the first restart: %v", err)
 		}
@@ -659,7 +668,7 @@ func TestForcedOrderAReplacementOfAReplacementUnderAHeldWriteDeliversEveryReques
 		waitForAckPending(t, r.consumers, s.id, forcedMessages-forcedAcked-1)
 		storesB := r.stores(t, forcedName(b, s.id))
 		mark := r.Hooks.Mark()
-		c, err := r.consumers.RestartAtFloor(ctx, s.id, []string{s.agent})
+		c, err := r.consumers.RestartAtFloor(selectionCtx, s.id, []string{s.agent})
 		if err != nil {
 			t.Fatalf("the second restart: %v", err)
 		}

@@ -80,7 +80,8 @@ func forcedLostState(err error) bool { return consumernames.IsSelectionStateLost
 // forcedCleanup deletes sessionID's retired consumers, as the listener's sweep does.
 func forcedCleanup(t *testing.T, consumers *SessionConsumers, sessionID string) {
 	t.Helper()
-	if _, err := consumers.CleanRetired(context.Background(), sessionID); err != nil {
+	ctx, _ := clock.WithShownDeadline(testwait.Context(t))
+	if _, err := consumers.CleanRetired(ctx, sessionID); err != nil {
 		t.Fatalf("delete the retired consumers of %s: %v", sessionID, err)
 	}
 }
