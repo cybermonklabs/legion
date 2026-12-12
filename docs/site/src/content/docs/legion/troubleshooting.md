@@ -1852,6 +1852,17 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   outcome` for a prompt the agent refused, and `supervise: an event failed` with
   `event=supervise.StreamLateRefusal` for a late refusal. Nothing to do: the lines stop once the
   tree has closed.
+- **`supervise: the launch waits for what its spec reads; trying it again after retryAfter, charging
+  nothing`** (WARN) means a launch's spec read something that has not caught up yet: GitHub did
+  not answer a reviewer's pull request read, or answered it at another head than the record's, or
+  the reviewer's issue has no recorded pull request yet (`no pull request is recorded for <issue>`
+  in `error`). Nothing starts and nothing is counted; the claim waits `launching` with the reason
+  as its last start failure, and is tried again after `retryAfter`: the probe interval, or at most
+  30 seconds for a reviewer waiting for its pull request. A timer's try that waits again logs
+  **`supervise: a timer's relaunch waits again`** (WARN). A reviewer starts at the recorded head
+  once its pull request is recorded; a first message sent to it meanwhile is kept by Envoy for its
+  keep (one hour at the default), and its sender gets a dead letter when the keep ends first. A
+  claim that waits is suspended when its issue leaves the workflow. Nothing to do.
 - **`supervise: this claim's launches failed launch_failure_limit times within the hour; it takes
   no turn of the wake pacing and is launched again when the oldest of those failures is an hour
   old`** (WARN) means a claim's role failed to start `launch_failure_limit` times within the last
