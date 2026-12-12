@@ -690,6 +690,15 @@ func (l *Layout) AddedBytesForTest() (int, map[string]int) {
 				stringSliceBytesForTest(node.DropIDs) + stringSliceBytesForTest(node.ReadingIDs) +
 				stringSliceBytesForTest(node.AdmittedReadings) + stringSliceBytesForTest(node.Defs)
 			if node.Ask != nil {
+				parts["ask wording digests"] += int(unsafe.Sizeof(node.Wording))
+				parts["carry inputs"] -= int(unsafe.Sizeof(node.Wording))
+				if wording := node.Wording; wording != nil {
+					parts["ask wording digests"] += int(unsafe.Sizeof(*wording)) +
+						len(wording.Question) + len(wording.Urgency) + sliceBytesForTest(wording.Options)
+					for _, option := range wording.Options {
+						parts["ask wording digests"] += len(option.ID) + len(option.Label) + len(option.Description)
+					}
+				}
 				// The ask's wording facts share the fact's cloned attributes (carryAskFacts).
 				parts["carry inputs"] += nodeBytesForTest(node.Ask, seen)
 			} else {

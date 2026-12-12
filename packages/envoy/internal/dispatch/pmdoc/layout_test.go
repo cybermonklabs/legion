@@ -988,6 +988,75 @@ func TestIncrementalRenderLayoutRecordsBlocksAndSize(t *testing.T) {
 			t.Errorf("block %d ends at %d in %q", index, end, markdown)
 		}
 	}
+	wordings := func(layout *Layout) map[string]*AskWording {
+		found := map[string]*AskWording{}
+		layout.WalkAskWordings(func(id string, wording *AskWording) { found[id] = wording })
+		return found
+	}
+	facts := wordings(layout)
+	if len(facts) != 2 || facts["a1"] == nil || facts["a2"] == nil {
+		t.Fatalf("the layout's wording records are %v, want both readable asks", facts)
+	}
+	_, parts := layout.AddedBytesForTest()
+	if parts["ask wording digests"] <= 0 {
+		t.Fatalf("the layout retains ask wording but accounts for %d bytes", parts["ask wording digests"])
+	}
+	collision := *facts["a1"]
+	collision.Question += " Different."
+	if facts["a1"].Equal(&collision) {
+		t.Fatal("a digest hit accepted different retained wording")
+	}
+	next := replaceBlocks(doc, map[int]*Node{2: paragraph("Edited text.")})
+	_, _, keptLayout, ok := layout.Splice(markdown, offsets, changedRuns(5, []int{2}), func(index int) (*Node, error) {
+		if index != 2 {
+			t.Fatalf("an ordinary splice read unchanged block %d", index)
+		}
+		return next.Children[index], nil
+	})
+	if !ok {
+		t.Fatal("the paragraph splice declined")
+	}
+	kept := wordings(keptLayout)
+	if kept["a1"] != facts["a1"] || kept["a2"] != facts["a2"] {
+		t.Fatal("an ordinary splice rebuilt unchanged ask wording")
+	}
+	changedAsk := *doc.Children[1]
+	changedAsk.Attrs.Block = maps.Clone(changedAsk.Attrs.Block)
+	changedAsk.Attrs.Block["urgency"] = "low"
+	next = replaceBlocks(doc, map[int]*Node{1: &changedAsk})
+	_, _, changedLayout, ok := layout.Splice(markdown, offsets, changedRuns(5, []int{1}), func(index int) (*Node, error) {
+		return next.Children[index], nil
+	})
+	if !ok {
+		t.Fatal("the ask splice declined")
+	}
+	changed := wordings(changedLayout)
+	if changed["a1"] == facts["a1"] || changed["a1"].Equal(facts["a1"]) || changed["a2"] != facts["a2"] {
+		t.Fatal("the ask splice did not replace only the changed ask's wording")
+	}
+	for _, inline := range [][]*Node{
+		{{Type: "text", Text: "Which\rregion?"}},
+		{{Type: "text", Text: "Which\nregion?"}},
+		{{Type: "text", Text: "Which"}, {Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(true)}}}, {Type: "text", Text: "region?"}},
+		{{Type: "text", Text: "Which\x00region?"}},
+	} {
+		question := &Node{Type: "paragraph", Children: inline}
+		ask := &Node{Type: "ask", Attrs: doc.Children[1].Attrs, Children: []*Node{question}}
+		raw := &Node{Type: "doc", Children: []*Node{ask, paragraph("Neighbour.")}}
+		_, _, sourceLayout, err := RenderWithLayout(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		original := strings.TrimSpace(LineFeeds(TextContent(question)))
+		recorded := wordings(sourceLayout)["a1"]
+		if recorded == nil || recorded.Question != original {
+			t.Fatalf("the source asks %q but its layout retains %+v", original, recorded)
+		}
+		inline[0].Text = "Mutated after rendering."
+		if recorded.Question != original {
+			t.Fatal("the wording record retained mutable source nodes")
+		}
+	}
 	// The head holds for each block its end, its flags, the measure of it and the schema
 	// version it needs (layoutBlockBytes), the ask attributes of each of the two blocks holding
 	// an ask block, and the layout's own fields, beside the few bytes it keeps for the blocks

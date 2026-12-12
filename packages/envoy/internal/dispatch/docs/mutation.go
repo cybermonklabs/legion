@@ -3388,12 +3388,20 @@ func storableVersionTree(ctx context.Context, tx pgx.Tx, artifactID string, tree
 		return tree, err
 	}
 	return withAskBlocks(tree, func(node *pmdoc.Node) (*pmdoc.Node, bool) {
-		taken := attributesOf(node)
 		strip := withoutStoredAskAttributes
 		// kept for one release: stored-ask-state
 		if withAsk[node.ID()] {
+			if !holdsUnkeptAskAttribute(node) {
+				return node, false
+			}
 			strip = withoutUnkeptAskAttributes
+		} else if !slices.ContainsFunc(pmdoc.ServerAttributesInMarkdown(node.Type), func(name string) bool {
+			_, held := node.Attrs.Block[name]
+			return held
+		}) {
+			return node, false
 		}
+		taken := attributesOf(node)
 		if !strip(taken) {
 			return node, false
 		}
@@ -3446,9 +3454,9 @@ func keptAskBlocks(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdo
 // ask block that has an ask keeps everything but the answer's words and an open state
 // (withoutUnkeptAskAttributes), so an indexed, answered ask holding only its state and answerer
 // is neither read nor rendered, as the base strips nothing there and reuses the rendering. An
-// ask block no row indexes may still be a copy of another document's ask, which the rows cannot
-// say: its block is read and its wording matched against the candidates, as
-// readCopiedAskSources matches them, and the strip its match chooses applied.
+// ask block no row indexes may still be a copy of another document's ask. Its retained wording
+// is matched against the transaction's candidates and histories before choosing which holders
+// the strip needs to read.
 //
 // kept for one release: stored-ask-state
 func (s *Service) strippedAskBlocks(
@@ -3468,14 +3476,26 @@ func (s *Service) strippedAskBlocks(
 			return nil, err
 		}
 	}
+	// Source rows and histories are transaction-visible; the layout retains wording, not a
+	// copy verdict. Missing metadata alone may require a holder read before classification.
+	var copies map[string]bool
+	if keeping {
+		wordings, err := s.askWordingsForCopy(ctx, &rendered, write, blocks, rows)
+		if err != nil {
+			return nil, err
+		}
+		if copies, err = s.copiedAskBlocks(ctx, tx, artifactID, rows, wordings); err != nil {
+			return nil, err
+		}
+	}
 	var wanted []renderedAskBlock
 	for _, block := range blocks {
 		if !block.stored {
 			continue
 		}
-		if _, indexed := rows[block.id]; indexed && !block.unkept {
-			// The lighter strip takes off what this block does not hold, so it changes nothing
-			// and the block is neither read nor rendered.
+		if _, indexed := rows[block.id]; (indexed || copies[block.id]) && !block.unkept {
+			// A successful copy match whose strip changes nothing reads no live holder and
+			// clones no attribute map.
 			continue
 		}
 		wanted = append(wanted, block)
@@ -3486,17 +3506,6 @@ func (s *Service) strippedAskBlocks(
 	nodes, err := s.askBlockNodes(ctx, rendered, write, wanted)
 	if err != nil {
 		return nil, err
-	}
-	// kept for one release: stored-ask-state
-	// The copies are read only where an ask block holds an attribute a version keeps: with none,
-	// every block holds only what both strips take off, so the match cannot change what any of
-	// them leaves, and the base reads neither the rows nor the copies there either
-	// (keptAskBlocks).
-	var copies map[string]bool
-	if keeping {
-		if copies, err = s.copiedAskBlocks(ctx, tx, artifactID, rows, nodes); err != nil {
-			return nil, err
-		}
 	}
 	changed := map[int]*pmdoc.Node{}
 	for _, block := range wanted {

@@ -21,8 +21,8 @@ import (
 // Each per-block value a caller of this package keeps is one more slice below, dense where every
 // block holds a value and sparse, under the block's index, where few do: the cells its tables'
 // spans charged, the elements it holds that this build cannot create, its stored-ask attribute
-// inputs, its check marks, its question blocks and the reader state it carries. A value is
-// written where the layout writes the block (Layout.record and Layout.measure), and a splice
+// inputs, its canonical ask wording and digests, its check marks, its question blocks and its
+// reader state. A value is written where the layout writes the block (Layout.record and Layout.measure), and a splice
 // takes it into the new layout: for a kept block where splicer.keepRun takes the values below,
 // and for a rendered one where splicer.render records them.
 type Layout struct {
@@ -193,7 +193,7 @@ func onlyAnEmptyParagraphLayout() *Layout {
 	}
 }
 
-func (l *Layout) record(r *renderer, written *Node, otherMarker bool, spans int) {
+func (l *Layout) record(r *renderer, written, source *Node, otherMarker bool, spans int) {
 	flags := markerClass(written)
 	if carryBrowserDrops(written) {
 		flags |= blockBrowserDrops
@@ -213,7 +213,7 @@ func (l *Layout) record(r *renderer, written *Node, otherMarker bool, spans int)
 	l.flags = append(l.flags, flags)
 	l.blocks = append(l.blocks, blockRecord{})
 	l.since = append(l.since, int32(DocumentSince(written)))
-	l.recordCarryUnit(len(l.ends)-1, written, r, r.b.Bytes()[l.start(len(l.ends)-1):end])
+	l.recordCarryUnit(len(l.ends)-1, written, source, r, r.b.Bytes()[l.start(len(l.ends)-1):end])
 }
 
 // finish completes the layout of a render of written, a document as written (asWritten), with
@@ -327,6 +327,22 @@ func (l *Layout) TransactionReaderError() error {
 		}
 	}
 	return nil
+}
+
+// WalkAskWordings visits the immutable wording records in document order. A nil wording records
+// an ask the wording reader cannot parse, rather than a missing record. Kept blocks share these
+// facts through their carry units; only rendered blocks extract their wording again.
+func (l *Layout) WalkAskWordings(visit func(id string, wording *AskWording)) {
+	if l == nil {
+		return
+	}
+	for _, block := range l.carryUnits {
+		for _, fact := range block.unit.Nodes {
+			if fact.Ask != nil {
+				visit(fact.ID, fact.Wording)
+			}
+		}
+	}
 }
 
 func markerClass(block *Node) blockFlags {
@@ -1593,13 +1609,13 @@ func (s *splicer) render(block touchedBlock, old int) bool {
 	s.next.since = append(s.next.since, int32(DocumentSince(written)))
 	if s.keptCarryUnits {
 		var probe Layout
-		probe.recordCarryUnit(index, written, r, r.b.Bytes()[start:])
+		probe.recordCarryUnit(index, written, node, r, r.b.Bytes()[start:])
 		if len(probe.carryUnits) > 0 {
 			s.unshareCarryUnits(index)
 			s.next.carryUnits = append(s.next.carryUnits, probe.carryUnits...)
 		}
 	} else {
-		s.next.recordCarryUnit(index, written, r, r.b.Bytes()[start:])
+		s.next.recordCarryUnit(index, written, node, r, r.b.Bytes()[start:])
 	}
 	own := s.measure(written, start)
 	// The block's own parse defines the labels the block it stands for defined, and none where it

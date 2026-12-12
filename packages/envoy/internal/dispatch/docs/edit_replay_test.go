@@ -527,6 +527,29 @@ func replayShapes(t *testing.T) []replayShape {
 	shapes = append(shapes, replayGuardedShapes()...)
 	shapes = append(shapes, replayNamedShapes()...)
 	shapes = append(shapes, replayMoreShapes()...)
+	for index := range shapes {
+		if shapes[index].name == "named/answered-copy-of-another-documents-ask" {
+			shapes[index].prepare = func(t *testing.T, service *Service, artifactID string) {
+				seedEditCostCopySource(t, service, artifactID, "copied", nil)
+			}
+		}
+	}
+	for _, row := range editCostCopyWordingRows() {
+		shapes = append(shapes, replayShape{
+			name:     "named/answered-copy-" + row.id,
+			markdown: row.document(),
+			prepare: func(t *testing.T, service *Service, artifactID string) {
+				seedEditCostCopySource(t, service, artifactID, row.id, row.change)
+			},
+			edits: func(*pmdoc.Node) []replayEdit {
+				return []replayEdit{{
+					name:      "edit-the-paragraph",
+					ops:       []model.EditOp{{Op: "replace", Find: "Alpha paragraph holds", With: "Alpha paragraph now holds"}},
+					mustApply: true,
+				}}
+			},
+		})
+	}
 	return shapes
 }
 

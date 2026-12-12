@@ -3,8 +3,6 @@ package docs
 import (
 	"cmp"
 	"context"
-	"crypto/sha256"
-	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -90,13 +88,44 @@ func readCopiedAskSources(
 	if len(unindexed) == 0 {
 		return nil, nil
 	}
+	wordings := make([]copiedAskWording, 0, len(blocks))
+	for _, block := range blocks {
+		wordings = append(wordings, copiedAskWording{id: block.id, wording: canonicalAskWording(model.AskEditPrevious{
+			Question: block.question, Options: block.options, Multiple: block.multiple, Urgency: block.urgency,
+		})})
+	}
+	return readCopiedWordingSources(ctx, tx, artifactID, owner, wordings, unindexed)
+}
+
+type copiedAskWording struct {
+	id      string
+	wording *pmdoc.AskWording
+}
+
+// readCopiedWordingSources keeps the transaction's source ordering, queued rows and historical
+// decision timing. Only the candidate block's immutable wording comes from a rendering.
+func readCopiedWordingSources(
+	ctx context.Context,
+	tx pgx.Tx,
+	artifactID string,
+	owner artifactOwner,
+	blocks []copiedAskWording,
+	unindexed []string,
+) (map[string]copiedSource, error) {
+	if len(unindexed) == 0 {
+		return nil, nil
+	}
 	query, ownerKey := copiedAskSourcesQuery(owner)
 	found, err := tx.Query(ctx, query, unindexed, artifactID, ownerKey)
 	if err != nil {
 		return nil, fmt.Errorf("load copied ask sources: %w", err)
 	}
 	defer found.Close()
-	candidates := map[string][]copiedSource{}
+	type sourceWording struct {
+		copiedSource
+		wording *pmdoc.AskWording
+	}
+	candidates := map[string][]sourceWording{}
 	for found.Next() {
 		var issueKey *string
 		var project, slug, kind string
@@ -116,7 +145,10 @@ func readCopiedAskSources(
 			continue
 		}
 		document := refs.ArtifactRef(issueKey, project, nil, slug, kind, primary)
-		candidates[*ask.BlockID] = append(candidates[*ask.BlockID], copiedSource{ask: ask, document: document})
+		candidates[*ask.BlockID] = append(candidates[*ask.BlockID], sourceWording{
+			copiedSource: copiedSource{ask: ask, document: document},
+			wording:      canonicalAskWording(model.NewAskEditPrevious(ask)),
+		})
 	}
 	if err := found.Err(); err != nil {
 		return nil, fmt.Errorf("iterate copied ask sources: %w", err)
@@ -129,7 +161,7 @@ func readCopiedAskSources(
 	var earlier []string
 	for _, block := range blocks {
 		for _, candidate := range candidates[block.id] {
-			if block.asks(model.NewAskEditPrevious(candidate.ask)) {
+			if block.wording.Equal(candidate.wording) {
 				break
 			}
 			earlier = append(earlier, candidate.ask.ID)
@@ -144,8 +176,8 @@ func readCopiedAskSources(
 	sources := map[string]copiedSource{}
 	for _, block := range blocks {
 		for _, candidate := range candidates[block.id] {
-			if block.asks(model.NewAskEditPrevious(candidate.ask)) || histories[candidate.ask.ID].shownBy(block, candidate.ask) {
-				sources[block.id] = candidate
+			if block.wording.Equal(candidate.wording) || histories[candidate.ask.ID].shownBy(block.wording, candidate.ask) {
+				sources[block.id] = candidate.copiedSource
 				break
 			}
 		}
@@ -153,10 +185,8 @@ func readCopiedAskSources(
 	return sources, nil
 }
 
-// copiedAskBlocks reports, for each ask block of nodes that no row indexes, whether it is a copy
-// of an ask on another document of its owner: the candidates are found by block id and the match
-// compares the block's wording with each candidate's and its history's, exactly as
-// readCopiedAskSources matches them. A document whose every read block has a row asks nothing.
+// copiedAskBlocks classifies unindexed ask blocks from retained wording before their live
+// holders are materialised. A nil wording is a known malformed ask and is no copy.
 //
 // kept for one release: stored-ask-state
 func (s *Service) copiedAskBlocks(
@@ -164,21 +194,15 @@ func (s *Service) copiedAskBlocks(
 	tx pgx.Tx,
 	artifactID string,
 	rows map[string]model.Ask,
-	nodes map[string]askBlockRead,
+	wordings map[string]*pmdoc.AskWording,
 ) (map[string]bool, error) {
-	var blocks []askBlock
+	var blocks []copiedAskWording
 	var unindexed []string
-	for id, read := range nodes {
-		if _, indexed := rows[id]; indexed {
+	for id, wording := range wordings {
+		if _, indexed := rows[id]; indexed || wording == nil {
 			continue
 		}
-		block, err := parseAskBlock(read.node)
-		if err != nil {
-			// A block settlement cannot read is no copy of anything, as readableAskBlocks leaves
-			// it out of the blocks the copies are matched over.
-			continue
-		}
-		blocks = append(blocks, block)
+		blocks = append(blocks, copiedAskWording{id: id, wording: wording})
 		unindexed = append(unindexed, id)
 	}
 	if len(unindexed) == 0 {
@@ -189,7 +213,7 @@ func (s *Service) copiedAskBlocks(
 	if err != nil {
 		return nil, err
 	}
-	sources, err := readCopiedAskSources(ctx, tx, artifactID, owner, blocks, unindexed)
+	sources, err := readCopiedWordingSources(ctx, tx, artifactID, owner, blocks, unindexed)
 	if err != nil {
 		return nil, err
 	}
@@ -664,57 +688,25 @@ func (block askBlock) asks(content model.AskEditPrevious) bool {
 		block.multiple == content.Multiple && block.urgency == content.Urgency
 }
 
-// askWordingDigest is the digest of one ask wording: the SHA-256 of a length-prefixed encoding of
-// the four fields a copy's match compares (askBlock.asks) - the question, the options in order,
-// each its label and then its description, whether several may be chosen, and the urgency. Every
-// field and every boundary between them is written, so two wordings the exact comparison calls
-// equal carry one digest and two it tells apart carry two: an option split in two that joins to
-// the same text encodes its own lengths and so digests differently.
-//
-// It is the comparison the strip's copy match is to run on once the layout keeps a digest for
-// each ask block it writes: until then,
-// the match reads the blocks it has no row for and compares their wordings field by field
-// (copiedAskBlocks, readCopiedAskSources), and this is reached through AskWordingDigestForTest,
-// which holds the two against each other.
-func askWordingDigest(wording model.AskEditPrevious) [sha256.Size]byte {
-	hash := sha256.New()
-	var header [9]byte
-	write := func(tag byte, value string) {
-		header[0] = tag
-		binary.BigEndian.PutUint64(header[1:], uint64(len(value)))
-		hash.Write(header[:])
-		hash.Write([]byte(value))
+// canonicalAskWording uses the same immutable fields and digest as the layout's rendering facts.
+// Source rows and event wordings are normalised at the transaction read, never cached in a layout.
+func canonicalAskWording(wording model.AskEditPrevious) *pmdoc.AskWording {
+	options := make([]pmdoc.AskWordingOption, len(wording.Options))
+	for index, option := range wording.Options {
+		options[index] = pmdoc.AskWordingOption{ID: option.ID, Label: option.Label, Description: option.Description}
 	}
-	write('q', wording.Question)
-	binary.BigEndian.PutUint64(header[1:], uint64(len(wording.Options)))
-	header[0] = 'n'
-	hash.Write(header[:])
-	for _, option := range wording.Options {
-		write('l', option.Label)
-		write('d', option.Description)
-	}
-	multiple := "0"
-	if wording.Multiple {
-		multiple = "1"
-	}
-	write('m', multiple)
-	write('u', wording.Urgency)
-	var digest [sha256.Size]byte
-	hash.Sum(digest[:0])
-	return digest
+	return pmdoc.NewAskWording(wording.Question, options, wording.Multiple, wording.Urgency)
 }
 
-// AskWordingDigestForTest is the digest of the ask wording wording, the JSON of a
-// model.AskEditPrevious, as askWordingDigest takes it: two wordings the exact comparison calls
-// equal answer one digest. The edit-cost tests reach it by reflection, so no test file of this
-// package names a symbol only this tree has.
+// AskWordingDigestForTest reads the production wording metadata used by copied-ask matching.
+// The edit-cost tests reach it by reflection so their files also compile on the base tree.
 func (s *Service) AskWordingDigestForTest(wording []byte) []byte {
 	var decoded model.AskEditPrevious
 	if err := json.Unmarshal(wording, &decoded); err != nil {
 		return nil
 	}
-	digest := askWordingDigest(decoded)
-	return digest[:]
+	wordingFacts := canonicalAskWording(decoded)
+	return wordingFacts.Digest[:]
 }
 
 // copiedAskHistoryTypes are the events copiedAskHistoryQuery reads of each ask, as a SQL list: an
@@ -781,10 +773,10 @@ type askDecision struct {
 // the event that made it current and before the ask.edited event that retired it. An answer or a
 // resolution given after the rewording decides a question the block does not ask, and showing it
 // on the block would put a decision on a question nobody answered into a copy kept as the record.
-func (history askHistory) shownBy(block askBlock, ask model.Ask) bool {
+func (history askHistory) shownBy(block *pmdoc.AskWording, ask model.Ask) bool {
 	decided, known := history.decidedAt(ask)
 	for _, wording := range history.wordings {
-		if wording.until == 0 || !block.asks(wording.content) {
+		if wording.until == 0 || !block.Equal(canonicalAskWording(wording.content)) {
 			continue
 		}
 		if ask.State == "open" || known && decided >= wording.from && decided < wording.until {

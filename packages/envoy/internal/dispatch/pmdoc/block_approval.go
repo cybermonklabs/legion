@@ -1,21 +1,20 @@
 package pmdoc
 
-import "slices"
+import (
+	"crypto/sha256"
+	"encoding/binary"
+	"slices"
+)
 
-// What a render records of each top-level block for the approval carry (`moveApprovalAsk` and
-// `carryApproval`): which blocks hold an ask block carrying one
-// of the attributes a carry neutralises, and the block ids of the check blocks each block holds
-// that carry a mark. The carry's edit side is its own rendering with those blocks, and no other,
-// re-rendered neutralised and spliced in (Layout.SpliceSum), so it renders no whole document and
-// reads no block the write left alone.
+// Per-block ask attributes and check marks let approval readers find the blocks whose state
+// matters without reading live holders. The approval carry compares the layout's recorded
+// variants through Layout.CarryStream; it neither re-renders nor splices neutralised trees.
 
 // askBlockAttributes is which of the attributes the manifest declares for an ask block the ask
 // blocks of one top-level block carry, a bit for each in the manifest's declaration order, kept
-// under the block's index for the blocks that hold one. The attributes a carry takes off are the
-// caller's to name (Layout.AskAttributeBlocks): the layout keeps which of the declared ones each
-// block holds, so the list the caller reads them against - docs' askServerAttributeNames, which
-// that package froze to the eight a stored version may hold - stays that package's own and is
-// spelled nowhere here.
+// under the block's index for the blocks that hold one. The attributes a caller takes off are
+// the caller's to name (Layout.AskAttributeBlocks): this package records every declared name,
+// rather than keeping a second list of server-owned attributes.
 type askBlockAttributes struct {
 	block int32
 	// held is the bit of each declared attribute an ask block of this block carries, whatever
@@ -24,9 +23,9 @@ type askBlockAttributes struct {
 	held uint32
 }
 
-// askAttributeBits is how many declared attributes askBlockAttributes.held holds. The shipped
-// manifest declares ten for an ask block; a manifest declaring more than this answers no block
-// at all (Layout.AskAttributeBlocks), which sends the caller to a read of its own.
+// askAttributeBits is how many declared attributes askBlockAttributes.held holds. A manifest
+// declaring more answers no block at all (Layout.AskAttributeBlocks), which sends the caller
+// to a read of its own.
 const askAttributeBits = 32
 
 // checkBlockMarks is the block ids of the check blocks one top-level block holds that carry a
@@ -190,4 +189,59 @@ func (l *Layout) MarkedCheckIDs(index int) []string {
 		}
 	}
 	return nil
+}
+
+// AskWording is the canonical wording extracted while rendering an ask. Its fields and Options
+// are immutable. A digest mismatch rejects equality; a hit still compares every field.
+type AskWording struct {
+	Question string
+	Options  []AskWordingOption
+	Multiple bool
+	Urgency  string
+	Digest   [sha256.Size]byte
+}
+
+type AskWordingOption struct {
+	ID, Label, Description string
+}
+
+// NewAskWording takes ownership of options and normalises text as an ask's wording reader does.
+// Option ids and urgency are identifiers, not text, and keep their bytes.
+func NewAskWording(question string, options []AskWordingOption, multiple bool, urgency string) *AskWording {
+	wording := &AskWording{Question: LineFeeds(question), Options: options, Multiple: multiple, Urgency: urgency}
+	for index := range options {
+		options[index].Label = LineFeeds(options[index].Label)
+		options[index].Description = LineFeeds(options[index].Description)
+	}
+	hash := sha256.New()
+	var header [9]byte
+	write := func(tag byte, value string) {
+		header[0] = tag
+		binary.BigEndian.PutUint64(header[1:], uint64(len(value)))
+		hash.Write(header[:])
+		hash.Write([]byte(value))
+	}
+	write('q', wording.Question)
+	header[0] = 'n'
+	binary.BigEndian.PutUint64(header[1:], uint64(len(options)))
+	hash.Write(header[:])
+	for _, option := range options {
+		write('i', option.ID)
+		write('l', option.Label)
+		write('d', option.Description)
+	}
+	many := "0"
+	if multiple {
+		many = "1"
+	}
+	write('m', many)
+	write('u', urgency)
+	hash.Sum(wording.Digest[:0])
+	return wording
+}
+
+func (wording *AskWording) Equal(other *AskWording) bool {
+	return wording != nil && other != nil && wording.Digest == other.Digest &&
+		wording.Question == other.Question && wording.Multiple == other.Multiple &&
+		wording.Urgency == other.Urgency && slices.Equal(wording.Options, other.Options)
 }

@@ -37,6 +37,7 @@ type CarryNode struct {
 	Parent                                  int
 	Attrs                                   Attrs
 	Ask                                     *Node
+	Wording                                 *AskWording
 	ClosesWithReadings, ServerAttrs, Marked bool
 	DropIDs, ReadingIDs, Defs               []string
 	// AdmittedReadings keeps only the direct trailing reading ids, as written. The typed-node
@@ -141,7 +142,60 @@ func carryAskFacts(node *Node) *Node {
 	return fact
 }
 
-func carryNodes(node *Node, parent int, into []CarryNode) []CarryNode {
+// askWordingOf reads the source node, before rendering rewrites soft breaks or characters.
+// When that node is written unchanged, facts already holds its extracted text and is reused.
+func askWordingOf(node, facts *Node) *AskWording {
+	view := AskOf(node)
+	urgency, _ := view.Urgency()
+	multiple, _ := view.Multiple()
+	if node.ID() == "" || urgency == "" {
+		return nil
+	}
+	extracted := func(node, fact *Node) string {
+		if fact != nil {
+			return fact.Children[0].Text
+		}
+		return TextContent(node)
+	}
+	var paragraphs []string
+	var options []AskWordingOption
+	content, _ := TypedContent(node)
+	for index, child := range content {
+		var fact *Node
+		if facts != nil {
+			fact = facts.Children[index]
+		}
+		switch child.Type {
+		case "paragraph":
+			paragraphs = append(paragraphs, strings.TrimSpace(LineFeeds(extracted(child, fact))))
+		case "bullet_list":
+			for at, item := range child.Children {
+				if len(item.Children) == 0 {
+					return nil
+				}
+				var line *Node
+				if fact != nil {
+					line = fact.Children[at].Children[0]
+				}
+				label, description, _ := strings.Cut(strings.TrimSpace(LineFeeds(extracted(item.Children[0], line))), ": ")
+				label = strings.TrimSpace(label)
+				if label == "" {
+					return nil
+				}
+				options = append(options, AskWordingOption{Label: label, Description: strings.TrimSpace(description)})
+			}
+		default:
+			return nil
+		}
+	}
+	question := strings.TrimSpace(strings.Join(paragraphs, "\n\n"))
+	if question == "" {
+		return nil
+	}
+	return NewAskWording(question, options, multiple, string(urgency))
+}
+
+func carryNodes(node, source *Node, parent int, into []CarryNode) []CarryNode {
 	if TypeWaitsOnPerson(node.Type) || node.Type == "decision" || node.Type == "check" {
 		_, readings := TypedContent(node)
 		fact := CarryNode{ID: node.ID(), Type: node.Type, Parent: parent, Attrs: node.Attrs,
@@ -150,6 +204,11 @@ func carryNodes(node *Node, parent int, into []CarryNode) []CarryNode {
 		if TypeWaitsOnPerson(node.Type) {
 			fact.Ask = carryAskFacts(node)
 			fact.Ask.Attrs = fact.Attrs
+			var extracted *Node
+			if node == source {
+				extracted = fact.Ask
+			}
+			fact.Wording = askWordingOf(source, extracted)
 			fact.DropIDs, fact.Defs = carryTypedIDs(node), carryDefinitions(node)
 			for _, name := range ServerAttributes(node.Type) {
 				if _, held := node.Attrs.Block[name]; held {
@@ -167,11 +226,11 @@ func carryNodes(node *Node, parent int, into []CarryNode) []CarryNode {
 		parent = len(into)
 		into = append(into, fact)
 	}
-	if isTextblock(node.Type) {
+	if isTextblock(node.Type) || node.Type == "frontmatter" {
 		return into
 	}
-	for _, child := range node.Children {
-		into = carryNodes(child, parent, into)
+	for index, child := range node.Children {
+		into = carryNodes(child, source.Children[index], parent, into)
 	}
 	return into
 }
@@ -237,7 +296,7 @@ func carryDefinitions(node *Node) []string {
 	return labels
 }
 
-func (l *Layout) recordCarryUnit(index int, block *Node, r *renderer, own []byte) {
+func (l *Layout) recordCarryUnit(index int, block, source *Node, r *renderer, own []byte) {
 	defer func() {
 		r.carryEscapes = nil
 		r.carryRecording = false
@@ -245,7 +304,7 @@ func (l *Layout) recordCarryUnit(index int, block *Node, r *renderer, own []byte
 	if r.err != nil {
 		return
 	}
-	nodes, defs := carryNodes(block, -1, nil), carryDefinitions(block)
+	nodes, defs := carryNodes(block, source, -1, nil), carryDefinitions(block)
 	var ownEscapes []carryEscape
 	var refs []string
 	if len(r.carryBlockEscapes) > 0 {

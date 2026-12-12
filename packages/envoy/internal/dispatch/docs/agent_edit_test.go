@@ -1267,8 +1267,8 @@ func TestAMoveInPlaceIsNamedWithoutReadingUntouchedBlocks(t *testing.T) {
 func TestTheAskWordingDigestMatchesAsTheWordingMatch(t *testing.T) {
 	t.Parallel()
 	service, _ := newTestService(t)
-	options := []model.AskOption{{Label: "East", Description: "The quiet one."}, {Label: "West", Description: "The busy one."}}
-	held := askBlock{question: "Which region goes first?", options: options, multiple: false, urgency: "low"}
+	options := []model.AskOption{{Label: "East", Description: "The quiet one."}, {Label: "We\nst", Description: "The busy\none."}}
+	held := askBlock{question: "Which\nregion goes first?", options: options, multiple: false, urgency: "low"}
 	wording := func(block askBlock) model.AskEditPrevious {
 		return model.AskEditPrevious{Question: block.question, Options: block.options, Multiple: block.multiple, Urgency: block.urgency}
 	}
@@ -1278,6 +1278,8 @@ func TestTheAskWordingDigestMatchesAsTheWordingMatch(t *testing.T) {
 		equal     bool
 	}{
 		{"the same fields", held, true},
+		{"carriage returns and line feeds", askBlock{question: strings.ReplaceAll(held.question, "\n", "\r"), options: []model.AskOption{options[0], {Label: "We\rst", Description: "The busy\rone."}}, urgency: held.urgency}, true},
+		{"an option id differs", askBlock{question: held.question, options: []model.AskOption{{ID: "east", Label: options[0].Label, Description: options[0].Description}, options[1]}, urgency: held.urgency}, false},
 		{"the same options in another order", askBlock{question: held.question, options: []model.AskOption{options[1], options[0]}, urgency: held.urgency}, false},
 		{"a question differing by one trailing space", askBlock{question: held.question + " ", options: options, urgency: held.urgency}, false},
 		{"multiple flipped", askBlock{question: held.question, options: options, multiple: true, urgency: held.urgency}, false},
@@ -1329,6 +1331,140 @@ func editCostWordingDigestsMatch(t *testing.T, service *Service, held, candidate
 const editCostAskDocument = "Alpha paragraph holds the words the edit rewrites.\n\n" +
 	":::ask{#loose urgency=\"low\" multiple=\"false\"}\nWhich cache TTL?\n\n- Short: 60 seconds\n- Long: one hour\n:::\n\n" +
 	":::ask{#region urgency=\"low\" multiple=\"false\"}\nWhich region goes first?\n\n- East: The quiet one.\n- West: The busy one.\n:::\n"
+
+type editCostCopyWordingRow struct {
+	name, id string
+	keeps    bool
+	change   func(*model.AskEditPrevious)
+}
+
+func editCostCopyWordingRows() []editCostCopyWordingRow {
+	return []editCostCopyWordingRow{
+		{name: "the same wording", id: "copy-wording", keeps: true},
+		{name: "carriage returns and line feeds", id: "copy-cr", keeps: true, change: func(wording *model.AskEditPrevious) {
+			wording.Question = strings.ReplaceAll(wording.Question, "\n", "\r")
+			for index := range wording.Options {
+				wording.Options[index].Label = strings.ReplaceAll(wording.Options[index].Label, "\n", "\r")
+				wording.Options[index].Description = strings.ReplaceAll(wording.Options[index].Description, "\n", "\r")
+			}
+		}},
+		{name: "a different option id", id: "copy-option-id", change: func(wording *model.AskEditPrevious) {
+			wording.Options[0].ID = "source-option"
+		}},
+	}
+}
+
+func (row editCostCopyWordingRow) document() string {
+	return "Alpha paragraph holds the words the edit rewrites.\n\n" +
+		":::ask{#" + row.id + " urgency=\"low\" multiple=\"false\" state=\"answered\" answered_by=\"alice\" answered_at=\"2026-10-08T12:00:00Z\" copied_from=\"source-ask\" copied_from_document=\"dispatch://DOC-1/artifact/source-md\"}\n" +
+		"Ship on&#13;Monday?\n\n- Yes: Mon&#13;day.\n- Not&#13;yet: Later.\n:::\n"
+}
+
+// seedEditCostCopySource gives the copy a real transaction-visible source on another document of
+// its owner. A row with no node represents a source whose answer still lives in its ask row.
+func seedEditCostCopySource(t *testing.T, service *Service, artifactID, blockID string, change func(*model.AskEditPrevious)) {
+	t.Helper()
+	node := blockByID(liveTree(t, service, artifactID), blockID)
+	if node == nil {
+		t.Fatalf("the copy has no ask block %q", blockID)
+	}
+	// SeedText removes server-owned attributes, whereas replay documents encode the seeded tree
+	// directly. Put the stored state on the live block only where it is absent, so the edit
+	// meets a no-op copied-ask strip without a no-op Yjs transaction.
+	if state, _ := pmdoc.AskOf(node).State(); state != pmdoc.AskStateAnswered {
+		editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
+			target := blockByID(tree, blockID)
+			target.Attrs.Block["state"] = "answered"
+			for name, value := range map[string]string{
+				"answered_by": "alice", "answered_at": "2026-10-08T12:00:00Z",
+				"copied_from": "source-ask", "copied_from_document": "dispatch://DOC-1/artifact/source-md",
+			} {
+				if _, held := target.Attrs.Block[name]; !held {
+					target.Attrs.Block[name] = value
+				}
+			}
+			return tree
+		})
+		node = blockByID(liveTree(t, service, artifactID), blockID)
+	}
+	block, err := parseAskBlock(node)
+	if err != nil {
+		t.Fatalf("read the copy's wording: %v", err)
+	}
+	wording := model.AskEditPrevious{Question: block.question, Options: block.options, Multiple: block.multiple, Urgency: block.urgency}
+	if change != nil {
+		change(&wording)
+	}
+	options, err := json.Marshal(wording.Options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var source string
+	ctx := context.Background()
+	if err := service.store.Pool.QueryRow(ctx, `
+		insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
+		select issue_key, project_key, 'wording-source-' || id::text, 'source.md', 'doc', created_by
+		from artifacts where id = $1
+		returning id::text
+	`, artifactID).Scan(&source); err != nil {
+		t.Fatalf("create the copy's source document: %v", err)
+	}
+	if _, err := service.store.Pool.Exec(ctx, `
+		insert into asks (issue_key, author, question, options, multiple, urgency, state, answer, block_id, block_artifact_id)
+		select issue_key, '{"kind":"user","id":"alice"}', $2, $3, $4, $5, 'answered',
+			'{"user":"alice","selected":["Yes"],"at":"2026-10-08T12:00:00Z"}', $6, id
+		from artifacts where id = $1
+	`, source, wording.Question, options, wording.Multiple, wording.Urgency, blockID); err != nil {
+		t.Fatalf("seed the copy's source row: %v", err)
+	}
+}
+
+// An answered copy whose stored attributes need no change costs an ordinary edit no read or
+// copy of its holder. The base fails first on its whole-fork read count, before the head's
+// recorder is read; the same marker identifies an extra holder read at the head.
+func TestAnOrdinaryEditDoesNotReadAMatchedAskCopy(t *testing.T) {
+	t.Parallel()
+	row := editCostCopyWordingRows()[0]
+	service, artifactID := editCostRoom(t, row.document())
+	seedEditCostCopySource(t, service, artifactID, row.id, row.change)
+	indexSeededVersion(t, service, artifactID)
+	stampLatestVersionRenderer(t, service, artifactID, pmdoc.RendererVersion)
+	ids := editCostTopLevelIDs(t, service, artifactID)
+	before := readForkReads(service)
+	if _, err := editCostApply(service, artifactID, []model.EditOp{{Op: "replace", Find: "Alpha paragraph holds", With: "Alpha paragraph now holds"}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if reads := readForkReads(service).minus(before); reads.read != 1 {
+		failAsExpectedAtBase(t, "copy matching", "an untouched answered holder", "the edit read the fork %d times, want one", reads.read)
+	}
+	work, held := readBlockWork(t, service)
+	if !held {
+		t.Fatal("the edit has no block-work record")
+	}
+	want := map[string]int{ids[0]: 1}
+	if !maps.Equal(work.Read, want) || !maps.Equal(work.Copied, want) {
+		failAsExpectedAtBase(t, "copy matching", "an untouched answered holder", "the edit read %v and copied %v, want the edited paragraph alone %v", work.Read, work.Copied, want)
+	}
+	if len(work.Whole) != 0 || len(work.Loaded) != 0 {
+		t.Fatalf("the warm edit did whole work %v and loaded %v", work.Whole, work.Loaded)
+	}
+	stored := versionMarkdown(t, service.store, artifactID, latestVersionNumber(t, service, artifactID))
+	if opener := askOpeningLine(stored, row.id); !strings.Contains(opener, `state="answered"`) {
+		t.Fatalf("the copy opens %q, want its answered state kept", opener)
+	}
+	if values, hasLayout := callServiceHookForTest(t, service, "LayoutAddedBytesForTest", artifactID); hasLayout {
+		encoded, _ := values[0].Interface().([]byte)
+		var added struct {
+			Parts map[string]int `json:"parts"`
+		}
+		if err := json.Unmarshal(encoded, &added); err != nil {
+			t.Fatalf("decode the room's layout bytes: %v", err)
+		}
+		if added.Parts["ask wording digests"] <= 0 {
+			t.Fatalf("the room's layout holds a copied ask but reports %d ask wording digest bytes (%v)", added.Parts["ask wording digests"], added.Parts)
+		}
+	}
+}
 
 // A paragraph edit of a document holding ask blocks that carry stored attributes writes the
 // bytes this tree's own whole render of the edited tree writes, with the ask blocks' attributes
@@ -1411,6 +1547,42 @@ func TestAStoredAskAttributeIsStrippedBySplice(t *testing.T) {
 				t.Errorf("the indexed ask block opens %q, want it to hold the state its node holds", indexed)
 			}
 			editCostStoredTextIs(t, service, artifactID, want)
+		})
+	}
+	for _, row := range editCostCopyWordingRows() {
+		t.Run("copy/"+row.name, func(t *testing.T) {
+			t.Parallel()
+			service, artifactID := editCostRoom(t, row.document())
+			seedEditCostCopySource(t, service, artifactID, row.id, row.change)
+			ops := []model.EditOp{{Op: "replace", Find: "Alpha paragraph holds", With: "Alpha paragraph now holds"}}
+			tree, _, err := editCostAnswerOf(t, liveTree(t, service, artifactID), ops...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tx, err := service.store.Pool.Begin(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(context.Background())
+			stripped, err := storableVersionTree(context.Background(), tx, artifactID, tree)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want, err := documentMarkdown(stripped)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := editCostApply(service, artifactID, ops, nil); err != nil {
+				t.Fatal(err)
+			}
+			stored := versionMarkdown(t, service.store, artifactID, latestVersionNumber(t, service, artifactID))
+			if stored != want {
+				t.Fatalf("the copy's version is %q, want the whole strip's %q", stored, want)
+			}
+			opener := askOpeningLine(stored, row.id)
+			if got := strings.Contains(opener, `state="answered"`); got != row.keeps {
+				t.Fatalf("the copy opens %q, kept its state=%t, want %t", opener, got, row.keeps)
+			}
 		})
 	}
 }

@@ -462,13 +462,15 @@ func (s *Service) versionMentions(r *refs.Reader, markdown string, blocks []mode
 // top-level block of its own.
 func scannedBlocks(markdown string, blocks []model.ArtifactBlock, scan []int) scannedRead {
 	read := scannedRead{blocks: make([]scannedBlock, 0, len(scan)), tiles: true}
-	next, ordinal, end := 0, -1, 0
+	next, end := 0, 0
+	var walk topLevelBlockWalk
 	top := -1
 	for position, block := range blocks {
-		if top >= 0 && block.From <= blocks[top].To {
+		ordinal, starts := walk.step(block.From, block.To)
+		if !starts {
 			continue
 		}
-		if top, ordinal = position, ordinal+1; block.From != end {
+		if top = position; block.From != end {
 			read.tiles = false
 		}
 		end = block.To + len("\n\n")
@@ -535,12 +537,9 @@ func (s *Service) versionTree(ctx context.Context, artifactID, markdown string, 
 		return layout.TypedFactsTree(), nil
 	}
 	unread := map[int]struct{}{}
-	top, end := -1, -1
+	var walk topLevelBlockWalk
 	for _, offset := range offsets {
-		if offset.From >= end {
-			top++
-			end = offset.To
-		}
+		top, _ := walk.step(offset.From, offset.To)
 		if offset.Type != "decision" && offset.Type != "reading" && !pmdoc.TypeWaitsOnPerson(offset.Type) {
 			continue
 		}

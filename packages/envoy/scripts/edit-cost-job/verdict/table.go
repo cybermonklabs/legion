@@ -62,6 +62,8 @@ var plannedTests = []plannedTest{
 	{"TestEveryTextContentTypeHasAFlagRow", docsPkg, headOnly, "", nil},
 	{"TestAStoredAskAttributeIsStrippedBySplice", docsPkg, parity, "", nil},
 	{"TestTheAskWordingDigestMatchesAsTheWordingMatch", docsPkg, parity, "", nil},
+	{"TestAnOrdinaryEditDoesNotReadAMatchedAskCopy", docsPkg, newBehaviour, "copy matching an untouched answered holder", nil},
+	{"TestAnEmptyTrailingChildKeepsTheFollowingTypedBlocksInTheirHolders", docsPkg, headOnly, "", nil},
 	{"TestAnApprovalCarriesOverAnUntouchedMarkedCheck", docsPkg, parity, "", nil},
 	{"TestAListItemSelectorEditsWithoutAWholeRead", docsPkg, parity, "", nil},
 	{"TestARepeatedPhraseReadsOnlyTheChosenOccurrence", docsPkg, parity, "", nil},

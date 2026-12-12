@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -118,6 +119,60 @@ type askBlockRead struct {
 	holder *pmdoc.Node
 	node   *pmdoc.Node
 	top    int
+}
+
+// askWordingsForCopy borrows the layout's canonical wording. A nil entry is a recorded malformed
+// ask, not a reason to read it again. A rendering without a record reads that holder once and
+// retains the extracted facts for this classification and its holder for any ensuing strip.
+func (s *Service) askWordingsForCopy(ctx context.Context, rendered *renderedTree, write *liveWrite, blocks []renderedAskBlock, rows map[string]model.Ask) (map[string]*pmdoc.AskWording, error) {
+	wordings := make(map[string]*pmdoc.AskWording)
+	wanted := make(map[string]bool)
+	for _, block := range blocks {
+		if _, indexed := rows[block.id]; !indexed && block.stored {
+			wanted[block.id] = true
+		}
+	}
+	rendered.layout.WalkAskWordings(func(id string, wording *pmdoc.AskWording) {
+		if _, seen := wordings[id]; wanted[id] && !seen {
+			wordings[id] = wording
+		}
+	})
+	var missing []renderedAskBlock
+	seenMissing := make(map[string]bool)
+	for _, block := range blocks {
+		if _, recorded := wordings[block.id]; wanted[block.id] && !recorded && !seenMissing[block.id] {
+			seenMissing[block.id] = true
+			missing = append(missing, block)
+		}
+	}
+	if len(missing) == 0 {
+		return wordings, nil
+	}
+	nodes, err := s.askBlockNodes(ctx, *rendered, write, missing)
+	if err != nil {
+		return nil, err
+	}
+	holders := make(map[int]*pmdoc.Node)
+	for id, read := range nodes {
+		wordings[id] = nil
+		if block, err := parseAskBlock(read.node); err == nil {
+			wordings[id] = canonicalAskWording(model.AskEditPrevious{
+				Question: block.question, Options: block.options, Multiple: block.multiple, Urgency: block.urgency,
+			})
+		}
+		holders[read.top] = read.holder
+	}
+	rendered.tree = strippedTree(rendered.tree, holders)
+	return wordings, nil
+}
+
+// holdsUnkeptAskAttribute is the read-only predicate for withoutUnkeptAskAttributes, used before
+// copying an ask's attribute map.
+func holdsUnkeptAskAttribute(node *pmdoc.Node) bool {
+	_, selected := node.Attrs.Block["selected"]
+	_, answer := node.Attrs.Block["answer"]
+	state, _ := pmdoc.AskOf(node).State()
+	return selected || answer || state == pmdoc.AskStateOpen
 }
 
 // askBlockNodes is the node of each of wanted, with the top-level block of rendered holding it.
@@ -253,6 +308,21 @@ func (s *Service) readTopLevelBlocks(ctx context.Context, write *liveWrite, tree
 	return read, nil
 }
 
+// topLevelBlockWalk places preorder offsets in their top-level holders. An empty last child
+// starts at its container's end and is still enclosed, as refs' aloneCandidates treats it.
+type topLevelBlockWalk struct {
+	count, end int
+}
+
+func (walk *topLevelBlockWalk) step(from, to int) (ordinal int, starts bool) {
+	if walk.count > 0 && from <= walk.end {
+		return walk.count - 1, false
+	}
+	walk.count++
+	walk.end = to
+	return walk.count - 1, true
+}
+
 // topLevelBlocksOf places each ask block of wanted among the document's top-level blocks: the
 // index of the top-level block whose bytes hold it, by id, and how many top-level blocks the
 // rendering holds. A top-level block is an offset no earlier offset encloses, and every one of
@@ -265,18 +335,16 @@ func (s *Service) readTopLevelBlocks(ctx context.Context, write *liveWrite, tree
 // its ask blocks in.
 func topLevelBlocksOf(offsets []pmdoc.BlockOffset, wanted []renderedAskBlock) (map[string]int, int) {
 	placed := make(map[string]int, len(wanted))
-	tops, end, next := -1, -1, 0
+	var walk topLevelBlockWalk
+	next := 0
 	for _, offset := range offsets {
-		if offset.From >= end {
-			tops++
-			end = offset.To
-		}
+		top, _ := walk.step(offset.From, offset.To)
 		if next < len(wanted) && offset.ID == wanted[next].id && offset.From == wanted[next].from {
-			placed[offset.ID] = tops
+			placed[offset.ID] = top
 			next++
 		}
 	}
-	return placed, tops + 1
+	return placed, walk.count
 }
 
 // askBlockNodeOf is the ask block node of node carrying id, wherever it stands under it, and nil

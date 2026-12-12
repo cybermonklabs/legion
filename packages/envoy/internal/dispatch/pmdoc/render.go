@@ -252,6 +252,7 @@ func renderTree(doc *Node, spanCells int, validate, recordLayout bool) (r *rende
 	// breaks the browser editor holds that markdown has no form for are written as it draws them.
 	written := asWritten(doc)
 	breakLineHTML := htmlOnBreakLines(doc, written)
+	source := doc
 	doc = written
 	if holdsOnlyAnEmptyParagraph(doc) {
 		r = &renderer{spanBudget: spanCells}
@@ -261,14 +262,14 @@ func renderTree(doc *Node, spanCells int, validate, recordLayout bool) (r *rende
 		return r, nil
 	}
 	labels := definedFootnoteLabels(doc)
-	r = renderBlocks(doc, labels, breakLineHTML, false, spanCells, recordLayout)
+	r = renderBlocks(doc, source, labels, breakLineHTML, false, spanCells, recordLayout)
 	blankEmptyCode := r.wroteBlankEmptyCode
 	// An empty code block in a typed block in a spread list item is written with a line between its
 	// fences, as the writer before sjawhar/legion#1464 wrote it, except in a document holding a
 	// shape this parser reads only as the browser editor does, where that line is refused
 	// (emptyCodeWrittenBare): there the document is written again with the fences alone.
 	if r.err == nil && r.wroteBlankEmptyCode && holdsBrowserOnlyShape(r.b.Bytes()) {
-		r = renderBlocks(doc, labels, breakLineHTML, true, spanCells, recordLayout)
+		r = renderBlocks(doc, source, labels, breakLineHTML, true, spanCells, recordLayout)
 	}
 	if r.err != nil {
 		return nil, r.err
@@ -279,12 +280,12 @@ func renderTree(doc *Node, spanCells int, validate, recordLayout bool) (r *rende
 	return r, nil
 }
 
-func renderBlocks(doc *Node, labels footnoteLabelSet, breakLineHTML map[*Node]bool, bareEmptyCode bool, spanCells int, recordLayout bool) *renderer {
+func renderBlocks(doc, source *Node, labels footnoteLabelSet, breakLineHTML map[*Node]bool, bareEmptyCode bool, spanCells int, recordLayout bool) *renderer {
 	r := &renderer{footnoteLabels: labels, breakLineHTML: breakLineHTML, bareEmptyCode: bareEmptyCode, spanBudget: spanCells}
 	if recordLayout {
 		r.layout = newLayout(len(doc.Children))
 	}
-	r.blocks(doc.Children, "")
+	r.blocksFrom(doc.Children, source.Children, "")
 	if r.err != nil {
 		return r
 	}
@@ -377,6 +378,10 @@ func definedFootnoteLabels(doc *Node) footnoteLabelSet {
 }
 
 func (r *renderer) blocks(nodes []*Node, prefix string) {
+	r.blocksFrom(nodes, nodes, prefix)
+}
+
+func (r *renderer) blocksFrom(nodes, sources []*Node, prefix string) {
 	otherMarkers := otherListMarkers(nodes)
 	for i, n := range nodes {
 		if i > 0 {
@@ -389,7 +394,7 @@ func (r *renderer) blocks(nodes []*Node, prefix string) {
 		spans := r.spanBudget
 		r.block(n, prefix)
 		if r.layout != nil {
-			r.layout.record(r, n, otherMarkers[i], spans)
+			r.layout.record(r, n, sources[i], otherMarkers[i], spans)
 		}
 	}
 	if len(nodes) > 0 {
