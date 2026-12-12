@@ -106,6 +106,69 @@ test("a controller route the stand-in does not serve answers 404 and is logged",
   });
 });
 
+// Catches: a controller's read-back of a daemon notice by its key answered with anything but the
+// notice the launch published under that key, as the daemon answers it (api/controller_notice.go):
+// a key the launch published nothing under, a key that is no outbox key, or a grant the stand-in
+// never minted, each answered as the daemon refuses it; or the notice read before the launch
+// wrote its answer, since `--notices` names a file the launch writes after the stand-in starts.
+test("a controller's read-back answers the notice its launch published under the key, and the daemon's refusals otherwise", async () => {
+  const dir = freshDir();
+  const answer = path.join(dir, "launch-answer.json");
+  const key = "legion-outbox:18";
+  const notice = { kind: "tick", origin: "daemon", class: "wake", key };
+  await withStandin(dir, [...CONTROLLER_ARGS, "--notices", answer], async (standin) => {
+    const claim = await registerController(standin);
+    const grantId = await grant(standin, claim);
+    writeFileSync(
+      answer,
+      JSON.stringify({
+        systemPromptFile: path.join(dir, "system.md"),
+        env: {},
+        published: [
+          {
+            topic: "notifications.role.legion-w123456789-controller",
+            message: `tick on ${CONTROLLER_PROJECT}`,
+            key,
+            issue: CONTROLLER_PROJECT,
+            notice,
+          },
+        ],
+      })
+    );
+    const read = await post(standin, "/legion/v1/controller/notice", { grantId, key });
+    expect({ status: read.status, body: await read.json() }).toEqual({
+      status: 200,
+      body: { issue: CONTROLLER_PROJECT, notice },
+    });
+    const other = await post(standin, "/legion/v1/controller/notice", {
+      grantId,
+      key: "legion-outbox:19",
+    });
+    expect({ status: other.status, code: (await other.json()).code }).toEqual({
+      status: 404,
+      code: "NOTICE_NOT_FOUND",
+    });
+    const malformed = await post(standin, "/legion/v1/controller/notice", {
+      grantId,
+      key: "outbox-18",
+    });
+    expect({ status: malformed.status, code: (await malformed.json()).code }).toEqual({
+      status: 400,
+      code: "INVALID_KEY",
+    });
+    const unminted = await post(standin, "/legion/v1/controller/notice", {
+      grantId: randomUUID(),
+      key,
+    });
+    expect(unminted.status).toBe(403);
+    expect(
+      logLines(standin)
+        .filter((line) => line.path === "/legion/v1/controller/notice")
+        .map((line) => line.status)
+    ).toEqual([200, 404, 400, 403]);
+  });
+});
+
 // Catches: a record read whose path holds a `%` that two hex digits do not follow, or escapes that
 // name bytes that are no UTF-8, answered with Bun's 500 (decodeURIComponent's URIError), where the
 // daemon's net/http server refuses the first 400 in plain text before any route sees it and reads
