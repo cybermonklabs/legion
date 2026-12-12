@@ -315,8 +315,9 @@ func neededID(word string) string {
 // its `parent` names, or the task it is a part of, which its `parent` gives), each task held has and
 // next does not, and each task next adds. A change of the prose outside the task blocks changes no
 // task, and neither does a change of `serves`, which says what a task is for and nothing Legion
-// carries out, nor a change of an element, which is no task (Places), nor a pin added to or taken
-// from the same parent (sameParent). The answer is never nil.
+// carries out, nor of `size`, the task's authored estimate, which is document metadata and no task
+// data Legion runs, nor a change of an element, which is no task (Places), nor a pin added to or
+// taken from the same parent (sameParent). The answer is never nil.
 //
 // It compares the tasks as the blocks write them, so a held plan is read from the blocks of the
 // version that was given, not from the steps a task runs (a task with no steps runs the project's
@@ -455,10 +456,11 @@ func unpinned(reference string) string {
 
 // RunningChange is the refusal of next's change of task, a task of held that runs: nil where next
 // keeps the task's block but for its text (sameBesideText), which a running task takes, and
-// RunningTaskChanged where next removes it or changes any other part of its block. A change of
-// `serves` is no change of the task at all (ChangedTasks). The task's agent works on the steps,
-// and the text says what each step must do: a later text reaches the later starts of the task, and
-// leaves the work of the running step as it is.
+// RunningTaskChanged where next removes it or changes any other part of its block that Legion
+// carries out. A change of `serves`, or of `size`, the task's authored estimate and document
+// metadata rather than task data Legion runs, is no change of the task at all (ChangedTasks). The
+// task's agent works on the steps, and the text says what each step must do: a later text reaches
+// the later starts of the task, and leaves the work of the running step as it is.
 func RunningChange(held, next Plan, task string) *Refusal {
 	at := slices.IndexFunc(held.Tasks, func(t Task) bool { return t.ID == task })
 	to := slices.IndexFunc(next.Tasks, func(t Task) bool { return t.ID == task })

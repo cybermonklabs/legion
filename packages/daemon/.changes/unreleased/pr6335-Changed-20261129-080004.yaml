@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+    An issue's close reads a `before_merge` check that names branches at the heads of its own pull requests, the ones on those branches, and no longer at the head of the issue's newest merge. Once each of those pull requests has merged, the close takes the check's state at the final head of the pull request on its branches that merged last, and a check whose branches match no pull request shows in the close's wait with Dispatch's answer and reason.
+    An ordinary-read `not_yet_due` answer remains a wait even beside another check's diagnostic read at the merge head.
+time: 2026-11-29T08:00:04Z
+custom:
+    Issue: pr6335

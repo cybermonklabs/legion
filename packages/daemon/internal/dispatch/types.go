@@ -483,15 +483,19 @@ type IssueResults struct {
 
 // CheckBlock is one check of the Verification document as the results read answers it: its block
 // id, the document it is in, when it is proved (CheckBeforeMerge, CheckAfterMerge,
-// CheckDefaultBranch), the CI check that proves it where one does, what it reads and the deployed
-// program it reads, every commit and branch its results are compared with, why there are none
-// where none is, and whether a pass of it stands there. Subject is "" where the block names none,
-// which reads as CheckSubjectCode, and Program is "" where it names none. Its results are read by
-// the ids that decide its answer (PassStands.Results), so the list of every result is not kept.
+// CheckDefaultBranch), the branches it names, the CI check that proves it where one does, what it
+// reads and the deployed program it reads, every commit and branch its results are compared with,
+// why there are none where none is, and whether a pass of it stands there. Branches is each branch
+// name and `<owner>/<repo>:<branch>` entry of the block's `branches`, as the block writes it, and
+// nil where it names none: Dispatch compares a before_merge check that names branches only with
+// the heads of pull requests on them. Subject is "" where the block names none, which reads as
+// CheckSubjectCode, and Program is "" where it names none. Its results are read by the ids that
+// decide its answer (PassStands.Results), so the list of every result is not kept.
 type CheckBlock struct {
 	BlockID         string       `json:"block_id"`
 	ArtifactID      string       `json:"artifact_id"`
 	When            string       `json:"when"`
+	Branches        []string     `json:"branches,omitempty"`
 	CICheck         string       `json:"ci_check,omitempty"`
 	Subject         string       `json:"subject,omitempty"`
 	Program         string       `json:"program,omitempty"`
@@ -569,16 +573,20 @@ const (
 // one Dispatch could not place; and a read Dispatch makes did not answer. A live check has four
 // more: it names no program; Dispatch holds no deploy of its program; the current deploy does not
 // hold the merge; and no result counts at the current deploy.
+// not_yet_due means a before_merge check without branches is waiting for an open part to merge.
+// no_pull_request_on_branches means no open or merged pull request matches the check's branches.
 const (
-	PassStandsReasonFail               = "fail"
-	PassStandsReasonNoResult           = "no_result"
-	PassStandsReasonPassAndFail        = "pass_and_fail"
-	PassStandsReasonNotPlaced          = "not_placed"
-	PassStandsReasonReadFailed         = "read_failed"
-	PassStandsReasonProgramNotNamed    = "program_not_named"
-	PassStandsReasonNoDeploy           = "no_deploy"
-	PassStandsReasonDeployNotMerged    = "deploy_not_merged"
-	PassStandsReasonNoResultFromDeploy = "no_result_from_deploy"
+	PassStandsReasonFail                    = "fail"
+	PassStandsReasonNoResult                = "no_result"
+	PassStandsReasonPassAndFail             = "pass_and_fail"
+	PassStandsReasonNotPlaced               = "not_placed"
+	PassStandsReasonReadFailed              = "read_failed"
+	PassStandsReasonProgramNotNamed         = "program_not_named"
+	PassStandsReasonNoDeploy                = "no_deploy"
+	PassStandsReasonDeployNotMerged         = "deploy_not_merged"
+	PassStandsReasonNoResultFromDeploy      = "no_result_from_deploy"
+	PassStandsReasonNotYetDue               = "not_yet_due"
+	PassStandsReasonNoPullRequestOnBranches = "no_pull_request_on_branches"
 )
 
 // The kinds of CheckBasis, as Dispatch names and spells them (its model.CheckBasisNamed,

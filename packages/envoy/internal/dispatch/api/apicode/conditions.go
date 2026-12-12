@@ -409,6 +409,9 @@ var (
 	// breaks one of the rules of a check CI proves, or that carries ci_repo and breaks one of its
 	// rules: no ci_check beside it, or a value that is not one GitHub owner/repo.
 	CICheckRuleBroken = Condition{"ci check rule broken"}
+	// CheckBranchesInvalid is a check block a write puts into a document, or changes, whose
+	// branches attribute names no branch or a name git does not take as a branch name.
+	CheckBranchesInvalid = Condition{"check branches invalid"}
 	// DocumentPastSizeBound is a write that would leave a document, its margin or the marks on its
 	// text larger than the server stores.
 	DocumentPastSizeBound = Condition{"document past its size bound"}

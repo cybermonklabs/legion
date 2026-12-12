@@ -323,6 +323,7 @@ FORWARDED_FOR_INVALID 400 # #5550, a request from a trusted proxy whose X-Forwar
 INSERT_DOES_NOT_FIT 400 # #6307, a doc-edit insert lands inside its anchor's parent, and Markdown that parent cannot hold is refused
 INVALID_AS_OF 400 # #4639, read routes answer as they stood at a past time
 INVALID_ATTRIBUTE_VALUE 400 # #4193, a node state or visibility value not admitted by its attribute
+INVALID_CHECK_BRANCHES 400 # #6231, a check names the branches it belongs to
 INVALID_COMMENT 409 # #6102, dispatch follow and dispatch unfollow, and a session can leave a comment thread
 INVALID_POINTER 400 # #4193, a pointer tuple at a node its type rule does not admit
 INVALID_REPOSITORY 400 # #4457, each project has an optional default repository, and Dispatch writes no repository mapping

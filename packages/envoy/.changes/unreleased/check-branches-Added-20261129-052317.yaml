@@ -1,0 +1,32 @@
+kind: Added
+body: |-
+  Dispatch block schema version 17 reads `check.branches`, and version 18 can create it.
+  Version 17 keeps `plan_role` and `check.ci_repo` uncreatable until version 18 because their
+  writers are not on `main`; `decision`, `reading`, the `decision` attributes and `ask.shaped`
+  stay creatable from version 15, and `plan_task`'s `size`, `skills` and `docs` from version 16.
+  Version 17 makes nothing creatable.
+  Store migration `20261211221433_graph_supertags_check_branches` adds the `check.branches`
+  attribute node, moves every block type from 16 to 17 and moves the `creatable_since` of
+  `plan_role` and `check.ci_repo` from 17 to 18; it runs after
+  `20261210181500_graph_supertags_plan_task_size_skills_docs`, preserving `ask.waits_on_person: true`
+  in the whole attributes literal and the waiting-type tuple that
+  `20261203111020_graph_supertags_ask_waits_on_person` wrote.
+  It uses the runner's lock and statement timeouts and CI's migration lint.
+  There is no pre-deploy migration census or separate release prerequisite for its admission.
+  A `before_merge` check that names branches compares only with matching pull request heads.
+  A branch name matches in every repository of the issue; `<owner>/<repo>:<branch>` matches
+  only in that repository, under its new name if Dispatch records a rename.
+  A `before_merge` check with no `branches` is not yet due while any matching pull request is open.
+  A check that names a repository in `ci_repo` is a check of that repository alone:
+  it uses only that repository's heads, and with no `branches` it is not yet due only while
+  a matching pull request in that repository is open.
+  Where the block schema lets a document write add or change `branches`, the write is refused
+  with `400 INVALID_CHECK_BRANCHES` if the list is empty or an entry has an invalid Git branch
+  name or GitHub owner or repository name.
+  A repository name ending in `.git` is invalid regardless of letter case.
+  The Dispatch page shows a check that is not yet due as a state of its own, with its glyph
+  and a "Not yet due" pill, and it shows the branches a check names and why a check
+  compares with no head.
+time: 2026-11-29T05:23:17Z
+custom:
+  Issue: pr6335

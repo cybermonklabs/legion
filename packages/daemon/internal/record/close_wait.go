@@ -153,12 +153,14 @@ type CheckWait struct {
 // CheckReadAnswer is what one read of Dispatch's states for an issue's close answered, the layout
 // CheckRead.Answer keeps it in. Results is GET /api/v1/issues/{key}/results with no query.
 // AtMergeHead is the same route asked at the recorded merge's final head (?at=<merge_head>), made
-// only where another attributed pull request supplies the before_merge subjects and none names
-// that head: the close takes only its before_merge checks' answers. Children is each child of the
-// issue as Dispatch's read of its children lists it (dispatch.Client.IssueChildren). Approval is
-// the Verification document's newest approval and what it approved, nil where the issue has no
-// Verification document. MergeAncestry is positive directed evidence collected by the daemon,
-// bound to the recorded merge and the selected after_merge basis.
+// only where a check of Results with subjects is read at that head (ReadAtMergeHead): another
+// attributed pull request supplies the before_merge subjects, and the close takes only the
+// answers of such checks. Children is each child of the issue as Dispatch's read of its children
+// lists it (dispatch.Client.IssueChildren). Approval is the Verification document's newest
+// approval and what it approved, nil where the issue has no Verification document. Every field
+// uses Dispatch's own names, so a stored read decodes as the read did. MergeAncestry is positive
+// directed evidence collected by the daemon, bound to the recorded merge and the selected
+// after_merge basis.
 type CheckReadAnswer struct {
 	Results       dispatch.IssueResults  `json:"results"`
 	AtMergeHead   *dispatch.IssueResults `json:"at_merge_head,omitempty"`
@@ -203,7 +205,11 @@ const (
 //   - Beneath, OpenChildren and PullRequests are taken as the facts give them.
 //   - The read counts only where it answered and began after the issue's newest entry into
 //     verifying. Each check's basis must count for the recorded merge under its class's rule
-//     (checkAtNewestMerge). A check with no counted basis makes the read Unread and is not listed.
+//     (checkAtNewestMerge). A before_merge check that names branches and has no subject at the
+//     recorded merge's final head counts by its state at the final head of the pull request on its
+//     branches that merged last, once every pull request on its branches has merged
+//     (checkAtMergeHead). A check that does not count makes the read Unread and is not listed,
+//     since its state is of another merge, or work on its branches is still open.
 //     Each check that counts and does not pass is listed with its state (CloseCheckOf).
 //   - Unapproved compares the approved version's check blocks with the current ones
 //     (unapprovedSince).
@@ -332,8 +338,11 @@ func (f CloseFacts) freshAnswer() (CheckReadAnswer, bool) {
 //     a merge_commit only where a pull request that landed that branch holds the newest merge.
 //     That rests on Dispatch's landing rule, so the entry is fresh, and where it names none the
 //     work has not reached the default branch and Dispatch's answer is no result.
-//   - A before_merge check: its subject whose basis.commit is the newest merge's final head, else
-//     the check in the read at that head (atMergeHead), which names that head as its one basis.
+//   - A before_merge check: an ordinary-read not_yet_due answer remains deferred, even beside a
+//     diagnostic read at the newest merge's final head. A check that names branches is fresh only
+//     once every subject has merged, then uses its subject at that head or the one that merged
+//     last. Every other check uses its subject at that head, or the read at that head
+//     (atMergeHead), whose one basis names it (checkAtMergeHead).
 //
 // A check of another class is not fresh.
 func (f CloseFacts) checkAtNewestMerge(check dispatch.CheckBlock, answer CheckReadAnswer) (CheckWait, bool) {
@@ -425,35 +434,93 @@ func (f CloseFacts) LookTarget(answer CheckReadAnswer) string {
 	return target
 }
 
-// checkAtMergeHead is a before_merge check as the close reads it: its state at the final head of
-// the issue's newest merged pull request, which is the subject of the results read whose
-// basis.commit is that head, and where no subject names it, the check in the read at that head,
-// whose one basis names it. It answers false where neither read holds that head.
+// checkAtMergeHead is a before_merge check as the close reads it. An ordinary-read not_yet_due
+// answer keeps its wait reason: a diagnostic read at one commit ignores that deferral and cannot
+// decide the check. A check that names branches is fresh only once every subject has merged
+// (Basis.Merged), even if an open subject shares the recorded merge's final head.
+//
+// Otherwise the close uses the subject whose basis.commit is that head, with its answer, reason,
+// results and commit. A branch-scoped check with no subject there uses its first subject, which
+// Dispatch names alone once none of its pull requests is open: the final head of the one that
+// merged last. Dispatch's aggregate no answer omits its subject's reason, results and commit, so
+// using that aggregate would lose a fail that must start the next change. A check whose branches
+// match no pull request has no subject and keeps Dispatch's no_pull_request_on_branches answer.
+// A due check with neither branches nor a subject at that head uses the diagnostic read
+// (ReadAtMergeHead).
+//
+// It answers false where no read holds the head the check is read at, and before the first
+// merge, which has no final head.
 func (f CloseFacts) checkAtMergeHead(check dispatch.CheckBlock, atMergeHead *dispatch.IssueResults) (CheckWait, bool) {
 	if f.Merge.Head == "" {
 		return CheckWait{}, false
 	}
-	for _, subject := range check.PassStands.Subjects {
-		if sameCommit(subject.Basis.Commit, f.Merge.Head) {
-			atHead := check
-			atHead.PassStands = dispatch.PassStands{Answer: subject.Answer, Reason: subject.Reason, Results: subject.Results, Commit: subject.Basis.Commit}
-			return CloseCheckOf(atHead), true
-		}
+	if check.PassStands.Reason == dispatch.PassStandsReasonNotYetDue {
+		return CloseCheckOf(check), true
 	}
-	if atMergeHead == nil {
-		return CheckWait{}, false
-	}
-	for _, read := range atMergeHead.Checks {
-		if read.BlockID != check.BlockID || read.When != dispatch.CheckBeforeMerge {
-			continue
-		}
-		for _, basis := range read.ComparedWith {
-			if basis.Kind == dispatch.CheckBasisNamed && sameCommit(basis.Commit, f.Merge.Head) {
-				return CloseCheckOf(read), true
+	subjects := check.PassStands.Subjects
+	if len(check.Branches) > 0 {
+		for _, subject := range subjects {
+			if !subject.Basis.Merged {
+				return CheckWait{}, false
 			}
 		}
 	}
-	return CheckWait{}, false
+	if ReadAtMergeHead(check, f.Merge.Head) {
+		if atMergeHead == nil {
+			return CheckWait{}, false
+		}
+		for _, read := range atMergeHead.Checks {
+			if read.BlockID != check.BlockID || read.When != dispatch.CheckBeforeMerge {
+				continue
+			}
+			for _, basis := range read.ComparedWith {
+				if basis.Kind == dispatch.CheckBasisNamed && sameCommit(basis.Commit, f.Merge.Head) {
+					return CloseCheckOf(read), true
+				}
+			}
+		}
+		return CheckWait{}, false
+	}
+	subject, atHead := subjectAtHead(check, f.Merge.Head)
+	if !atHead {
+		if len(subjects) == 0 {
+			return CloseCheckOf(check), true
+		}
+		subject = subjects[0]
+	}
+	atSubject := check
+	atSubject.PassStands = dispatch.PassStands{Answer: subject.Answer, Reason: subject.Reason, Results: subject.Results, Commit: subject.Basis.Commit}
+	return CloseCheckOf(atSubject), true
+}
+
+// ReadAtMergeHead is the one rule of where the close reads a check at the newest merge's final
+// head, mergeHead: in the results read at that head (CheckReadAnswer.AtMergeHead), for a
+// before_merge check that names no branch, is due and has no subject at that head, since while
+// another pull request of the issue is open Dispatch's subjects are the open heads alone. A check
+// with a subject at that head is read at that subject. A check that names branches never is: Dispatch
+// compares it only with the heads of pull requests on its branches, and a read at one commit
+// ignores them, so where the newest merge is of another pull request, its head is no head of the
+// check, and the read at that head would wait for a result no role records there; the close reads
+// it at those heads (checkAtMergeHead). The close read makes the read at that head where such a
+// check has subjects (the daemon's needsReadAtHead), and the close judges such a check by that
+// read alone. Before the first merge there is no head to read at.
+func ReadAtMergeHead(check dispatch.CheckBlock, mergeHead string) bool {
+	if mergeHead == "" || check.When != dispatch.CheckBeforeMerge || len(check.Branches) > 0 ||
+		check.PassStands.Reason == dispatch.PassStandsReasonNotYetDue {
+		return false
+	}
+	_, atHead := subjectAtHead(check, mergeHead)
+	return !atHead
+}
+
+// subjectAtHead is the first subject of check whose basis.commit is head, and false where none is.
+func subjectAtHead(check dispatch.CheckBlock, head string) (dispatch.PassStandsSubject, bool) {
+	for _, subject := range check.PassStands.Subjects {
+		if sameCommit(subject.Basis.Commit, head) {
+			return subject, true
+		}
+	}
+	return dispatch.PassStandsSubject{}, false
 }
 
 // productionTerm requires a check of the newest merge and a recorded pass from every check of
@@ -564,6 +631,5 @@ func withoutMarks(attributes map[string]string) map[string]string {
 }
 
 // sameCommit says whether two commits name one: both known and equal, in either case of their hex
-// digits, as the close read's needsReadAtHead compares them. An unknown commit names none, so two
-// unknown commits are not the same merge.
+// digits. An unknown commit names none, so two unknown commits are not the same merge.
 func sameCommit(a, b string) bool { return a != "" && strings.EqualFold(a, b) }

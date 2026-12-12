@@ -22,7 +22,8 @@ var resultsFixtureDir = filepath.Join("..", "..", "..", "contracts", "fixtures",
 
 // resultsFixture is one of Dispatch's captured answers in packages/contracts/fixtures/dispatch-results
 // (its results read, or the issue read of issue-with-a-backlog-child), as Dispatch's own
-// TestTheResultsReadOfEachCodeState and TestTheResultsReadOfEachLiveState wrote it.
+// TestTheResultsReadOfEachCodeState, TestTheResultsReadOfEachLiveState and
+// TestTheResultsReadOfAPartMergedFirst wrote it.
 func resultsFixture(t *testing.T, name string) []byte {
 	t.Helper()
 	body, err := os.ReadFile(filepath.Join(resultsFixtureDir, name+".json"))
@@ -35,12 +36,12 @@ func resultsFixture(t *testing.T, name string) []byte {
 // The read of an issue's checks decodes each of Dispatch's own answers through the method its
 // request names: the read with no query through IssueResults, and the read at one commit
 // (?at=<commit>) through IssueResultsAt, whose request names that commit. Each answer decodes
-// whole, every check of it: its document, what it is compared with (the named commit, a pull
-// request's head, a branch with the merge of the work on it, a linked repository's branch) and why
-// nothing is, its answer and reason, the results that decide it and their commit, each subject's
-// state, and the current deploy of a live check. Every fixture of the directory is one of these
-// reads but issue-with-a-backlog-child, an issue read the children read's test decodes. An
-// answer for another issue than the one read is refused.
+// whole, every check of it: its document, the branches it names, what it is compared with (the
+// named commit, a pull request's head, a branch with the merge of the work on it, a linked
+// repository's branch) and why nothing is, its answer and reason, the results that decide it and
+// their commit, each subject's state, and the current deploy of a live check. Every fixture of the
+// directory is one of these reads but issue-with-a-backlog-child, an issue read the children
+// read's test decodes. An answer for another issue than the one read is refused.
 func TestIssueResultsReadsEachCheckState(t *testing.T) {
 	const (
 		// document is the fixtures' placeholder of the Verification document's id, and first and
@@ -55,6 +56,9 @@ func TestIssueResultsReadsEachCheckState(t *testing.T) {
 		// mergedHead is the final head of #101, which merged, and openHead the head of #102, open.
 		mergedHead = "1111111111111111111111111111111111111111"
 		openHead   = "2222222222222222222222222222222222222222"
+		// partHead is the final head of #1, a part on legion/ACME-1-p1, the branch its check names,
+		// which merged before the issue's own pull request.
+		partHead = "0123456789abcdef0123456789abcdef01234567"
 		// linkedMerge is the merge of #9 of acme/tools, a repository the issue links.
 		linkedMerge = "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1"
 		// m1 is #70's merge into the integration branch legion/ACME-0, m2 the merge of #5 that
@@ -72,6 +76,7 @@ func TestIssueResultsReadsEachCheckState(t *testing.T) {
 	}
 	openSubjectNoResult := []PassStandsSubject{{Basis: heads[0], Answer: PassStandsNo, Reason: PassStandsReasonNoResult}}
 	atMergedHead := []CheckBasis{{Kind: CheckBasisNamed, Commit: mergedHead}}
+	partMerged := CheckBasis{Kind: CheckBasisPullRequest, Commit: partHead, PullRequest: pullRequest(1), Merged: true}
 	// The fixture's placeholder of the deploy's time: the second time of its answer, after the result.
 	deployed := time.Date(2026, 1, 1, 0, 0, 1, 0, time.UTC)
 	cases := []struct {
@@ -123,6 +128,9 @@ func TestIssueResultsReadsEachCheckState(t *testing.T) {
 			PassStands: PassStands{Answer: PassStandsNo, Reason: PassStandsReasonFail, Results: []string{first}, Commit: mergedHead}}}},
 		{fixture: "before-merge-no-result-at-first-head", at: mergedHead, checks: []CheckBlock{{BlockID: "k1", When: CheckBeforeMerge, ComparedWith: atMergedHead,
 			PassStands: PassStands{Answer: PassStandsNo, Reason: PassStandsReasonNoResult}}}},
+		{fixture: "before-merge-part-merged-first", checks: []CheckBlock{{BlockID: "part", When: CheckBeforeMerge, Branches: []string{"legion/ACME-1-p1"},
+			ComparedWith: []CheckBasis{partMerged}, PassStands: PassStands{Answer: PassStandsYes,
+				Subjects: []PassStandsSubject{{Basis: partMerged, Answer: PassStandsYes, Results: []string{first}}}}}}},
 		{fixture: "live-no-deploy", checks: []CheckBlock{{BlockID: "live", When: CheckAfterMerge, Subject: CheckSubjectProduction, Program: "renderer", ComparedWith: mainAtMerge,
 			PassStands: PassStands{Answer: PassStandsUnknown, Reason: PassStandsReasonNoDeploy}}}},
 		{fixture: "live-no-result-from-deploy", checks: []CheckBlock{{BlockID: "live", When: CheckAfterMerge, Subject: CheckSubjectProduction, Program: "renderer", ComparedWith: mainAtMerge,

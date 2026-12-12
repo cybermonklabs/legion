@@ -745,10 +745,10 @@ type issueCheckResults struct {
 // issue has no open pull request, the read of a merged one Dispatch holds no time of merge for
 // (fillMergeTimes), which orders the merged heads. The check runs are read at each head of the
 // check a read naming no commit selects, and at the named commit too in each repository where it
-// heads an open or a merged pull request of the issue (ciHeadsOf), of the check's repository alone
+// heads an open or a merged pull request of the issue (issueCIHeads), of the check's repository alone
 // where it names one in `ci_repo`: the derived result of each is that head's, and stands at the
 // named commit only where that commit is the head. Where no pull request is open and Dispatch
-// cannot order the merged ones, ciHeadsOf returns before it joins the named commit's heads, so
+// cannot order the merged ones, issueCIHeads returns before it joins the named commit's heads, so
 // Dispatch reads no check run at any head or at the named commit, and every check CI proves of
 // those rows answers unread for the case read_failed. The check's `ci` is the read at the first
 // head the named commit is, and its pass_stands, not its `ci`, is the verdict at that commit, read

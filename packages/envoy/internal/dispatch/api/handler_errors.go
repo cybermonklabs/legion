@@ -274,6 +274,11 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		writeError(w, r, apicode.InvalidCICheck, invalidCICheck.Error())
 		return
 	}
+	var invalidCheckBranches *docs.ErrInvalidCheckBranches
+	if errors.As(err, &invalidCheckBranches) {
+		writeError(w, r, apicode.InvalidCheckBranches, invalidCheckBranches.Error())
+		return
+	}
 	// A write that states a node's state or visibility at a value that attribute does not take.
 	// The message is the refusal's own, which names the attribute, the value and the values it
 	// takes, whatever the route wrapped it in, as DOC_NEWER_CONTENT's is.

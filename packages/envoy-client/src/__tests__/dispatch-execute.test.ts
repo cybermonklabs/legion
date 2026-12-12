@@ -10217,12 +10217,16 @@ describe("executeDispatchTool", () => {
     ],
   };
 
-  async function readResults(args: Record<string, unknown>, asked: string[] = []) {
+  async function readResults(
+    args: Record<string, unknown>,
+    asked: string[] = [],
+    wire: unknown = threeResults
+  ) {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
       if (target.pathname === "/api/v1/issues/DSP-42/results") {
         asked.push(target.search);
-        return response(threeResults);
+        return response(wire);
       }
       throw new Error(`unexpected request: ${target.pathname}`);
     };
@@ -10238,25 +10242,100 @@ describe("executeDispatchTool", () => {
     });
   }
 
-  test("dispatch_results prints every result of a check with where its commit stands", async () => {
+  /** Each result `text` prints, in the order it prints: its own line, which starts `  - `, and
+   *  the lines under it. */
+  function printedResults(text: string): string[][] {
+    const results: string[][] = [];
+    for (const line of text.split("\n")) {
+      if (line.startsWith("  - ")) results.push([line]);
+      else if (line.startsWith("    ")) results[results.length - 1]?.push(line);
+    }
+    return results;
+  }
+
+  test("dispatch_results prints the recording sessions and where the results' commits stand", async () => {
     const read = await readResults({});
 
-    expect(read.text).toBe(
-      [
-        "Checks of DSP-42:",
-        "",
-        "- k1 (before_merge). Compared with the head of pull request #3530 at 1111111111111111111111111111111111111111 (Dispatch read it 2026-11-10T09:00:00Z). A pass stands: yes, from implementer.",
-        "  The check's words: Run bun test in packages/envoy-client and see every case pass.",
-        "  - fail by tester at 2222222222222222222222222222222222222222. That commit is none of the compared commits. The check's words moved after this result (result version 3, check version 4). Recorded 2026-11-10T11:30:00Z. Result res-3.",
-        `    Reading: ${longReading}`,
-        "  - pass by reviewer at 1111111111111111111111111111111111111111. That commit is the head of pull request #3530. The check's words did not move after this result (result version 4, check version 4). Recorded 2026-11-10T10:45:00Z. Result res-2.",
-        "    Retracted by user alice at 2026-11-10T12:00:00Z. The reason: The reviewer read the tester's run, not their own.",
-        "    Reading: bun test: 1598 pass, 0 fail.",
-        "  - pass by implementer at 1111111111111111111111111111111111111111. That commit is the head of pull request #3530. The check's words did not move after this result (result version 4, check version 4). Recorded 2026-11-10T10:00:00Z. Result res-1.",
-        "    Reading: bun test: 1598 pass, 0 fail.",
-      ].join("\n")
-    );
+    // Each result as it printed, in order: the id, the recording session and the commit its own
+    // line names, whether that line names pull request #3530, whose head the check compared with,
+    // and whether the retraction and which reading print under it.
+    const retraction = "The reviewer read the tester's run, not their own.";
+    const passReading = "bun test: 1598 pass, 0 fail.";
+    expect(
+      printedResults(read.text).map(([own = "", ...under]) => ({
+        id: ["res-1", "res-2", "res-3"].filter((id) => own.includes(id)),
+        session: ["session-1", "session-2", "session-3"].filter((id) => own.includes(id)),
+        commit: [headCommit, otherCommit].filter((sha) => own.includes(sha)),
+        atHead: own.includes("#3530"),
+        retracted: under.some((line) => line.includes(retraction)),
+        reading: [longReading, passReading].filter((reading) =>
+          under.some((line) => line.includes(reading))
+        ),
+      }))
+    ).toEqual([
+      {
+        id: ["res-3"],
+        session: ["session-3"],
+        commit: [otherCommit],
+        atHead: false,
+        retracted: false,
+        reading: [longReading],
+      },
+      {
+        id: ["res-2"],
+        session: ["session-2"],
+        commit: [headCommit],
+        atHead: true,
+        retracted: true,
+        reading: [passReading],
+      },
+      {
+        id: ["res-1"],
+        session: ["session-1"],
+        commit: [headCommit],
+        atHead: true,
+        retracted: false,
+        reading: [passReading],
+      },
+    ]);
     expect(read.details).toMatchObject({ issue: "DSP-42", checks: 1, results: 3 });
+  });
+
+  test("dispatch_results explains why an unscoped check is not due and a scoped check has no head", async () => {
+    const [base] = threeResults.checks;
+    const read = await readResults({}, [], {
+      ...threeResults,
+      checks: [
+        {
+          ...base,
+          block_id: "whole",
+          compared_with: [],
+          compared_nothing: "not_yet_due",
+          pass_stands: { answer: "no", reason: "not_yet_due" },
+          results: [],
+        },
+        {
+          ...base,
+          block_id: "part",
+          branches: ["acme/widgets:legion/ACME-1-p1", "legion/ACME-1-p2"],
+          compared_with: [],
+          compared_nothing: "no_pull_request_on_branches",
+          pass_stands: { answer: "no", reason: "no_pull_request_on_branches" },
+          results: [],
+        },
+      ],
+    });
+    const heads = read.text.split("\n").filter((line) => line.startsWith("- "));
+    expect(heads).toHaveLength(2);
+    const [whole = "", part = ""] = heads;
+    expect(whole.startsWith("- whole (before_merge).")).toBe(true);
+    expect(whole).not.toContain("legion/ACME-1-p");
+    expect(part).toContain("acme/widgets:legion/ACME-1-p1");
+    expect(part).toContain("legion/ACME-1-p2");
+    expect(whole.slice(whole.indexOf(". "))).not.toBe(part.slice(part.indexOf(". ")));
+    for (const code of ["not_yet_due", "no_pull_request_on_branches"]) {
+      expect(read.text).not.toContain(code);
+    }
   });
 
   // A basis in a repository the issue links a pull request in and does not resolve to carries
@@ -10355,19 +10434,29 @@ describe("executeDispatchTool", () => {
       fetchImpl: fetchImpl as typeof fetch,
     });
 
-    expect(read.text.split("\n")).toEqual([
-      "Checks of DSP-42:",
-      "",
-      `- k1 (before_merge). Compared with the head of pull request #9 at ${headCommit}, the head of acme/tools#7 at ${linkedCommit}. A pass stands: yes, from tester.`,
-      "  The check's words: The check's words.",
-      `  - pass by tester at ${linkedCommit}. That commit is the head of acme/tools#7. The check's words did not move after this result (result version 1, check version 1). Recorded 2026-11-10T10:00:00Z. Result res-1.`,
-      "    The role recorded no reading.",
-      "",
-      "- k4 (after_merge). Compared with branch main. A pass stands: yes, from tester.",
-      "  The check's words: The check's words.",
-      `  - pass by tester at ${mergeCommit}. That commit is on branch main of acme/tools. The check's words did not move after this result (result version 1, check version 1). Recorded 2026-11-10T10:00:00Z. Result res-2.`,
-      "    The role recorded no reading.",
-    ]);
+    // The linked pull request prints as GitHub names it in the head line and in the line of the
+    // result at its head, and the linked branch names its repository in the line of the result on
+    // it; the issue's own pull request and branch name none. Each result's line names the session
+    // that recorded it.
+    const heads = read.text.split("\n").filter((line) => line.startsWith("- "));
+    expect(heads).toHaveLength(2);
+    const [pullRequests = "", branch = ""] = heads;
+    expect(pullRequests).toContain("acme/tools#7");
+    expect(pullRequests.match(/\S*#9\b/g)).toEqual(["#9"]);
+    expect(branch).toContain("main");
+    expect(branch).not.toContain("acme/tools");
+    const [atLinkedHead = "", onLinkedBranch = ""] = printedResults(read.text).map(
+      ([own = ""]) => own
+    );
+    expect(atLinkedHead).toContain("acme/tools#7");
+    expect(onLinkedBranch).toContain("acme/tools");
+    for (const [own, commit] of [
+      [atLinkedHead, linkedCommit],
+      [onLinkedBranch, mergeCommit],
+    ] as const) {
+      expect(own).toContain(commit);
+      expect(own).toContain("session-1");
+    }
   });
 
   // A result whose commit is taken to be of a repository the issue links a pull request in is
@@ -10595,27 +10684,27 @@ describe("executeDispatchTool", () => {
     );
   });
 
-  // A check CI proves prints as one line: its derived result, or why it has none, in the sentence
-  // Dispatch wrote. Whether a pass of it stands follows, from the same pass_stands and in the same
-  // words as a recorded check, so the gate reads both kinds alike. The pull-request body line
-  // Dispatch wrote for it follows, since the implementer copies that line. A recorded result
-  // beside it prints exactly as it always has.
+  // A check CI proves prints as one line: the check with its derived result, or with why it has
+  // none in the sentence Dispatch wrote, and then the check's words. Whether a pass of it stands
+  // follows, then the pull-request body line Dispatch wrote for it, whole, since the implementer
+  // copies that line, then the derived result's reading. A recorded check beside it prints its one
+  // result, naming the session that recorded it and the head it stands at.
   test("dispatch_results prints a check CI proves as one line, whether a pass stands and its pull request line", async () => {
     const recorded = threeResults.checks[0];
     const derived = {
       ...recorded,
       block_id: "k5",
       ref: "dispatch://DSP-42/artifact/verification-md#b-k5",
-      text: "The contracts job passes at the head.",
+      text: "The Go test job passes at the head.",
       run: "",
-      ci_check: "contracts",
+      ci_check: "go-checks",
       pass_stands: { answer: "yes", roles: ["ci"] },
       ci: {
-        run: "contracts",
+        run: "go-checks",
         state: "pass",
         case: "success",
-        detail: `CI run contracts concluded success at ${headCommit}, the head of owner/repo#3530.`,
-        line: `- Check k5 (before_merge): pass at ${headCommit}, from CI run contracts. The contracts job passes at the head.`,
+        detail: `CI run go-checks concluded success at ${headCommit}, the head of owner/repo#3530.`,
+        line: `- Check k5 (before_merge): pass at ${headCommit}, from CI run go-checks. The Go test job passes at the head.`,
       },
       results: [
         {
@@ -10635,7 +10724,7 @@ describe("executeDispatchTool", () => {
             basis: { kind: "pull_request", commit: headCommit, pull_request: 3530 },
           },
           surface: "the test run",
-          run: "contracts",
+          run: "go-checks",
           observed:
             "conclusion: success\nAll checks passed\nhttps://github.com/owner/repo/actions/runs/7/job/9001",
           negative_control: "Break one case and see the run fail.",
@@ -10703,29 +10792,54 @@ describe("executeDispatchTool", () => {
       fetchImpl: fetchImpl as typeof fetch,
     });
 
-    expect(read.text).toBe(
-      [
-        "Checks of DSP-42:",
-        "",
-        "- k1 (before_merge). Compared with the head of pull request #3530 at 1111111111111111111111111111111111111111 (Dispatch read it 2026-11-10T09:00:00Z). A pass stands: yes, from implementer.",
-        "  The check's words: Run bun test in packages/envoy-client and see every case pass.",
-        "  - pass by implementer at 1111111111111111111111111111111111111111. That commit is the head of pull request #3530. The check's words did not move after this result (result version 4, check version 4). Recorded 2026-11-10T10:00:00Z. Result res-1.",
-        "    Reading: bun test: 1598 pass, 0 fail.",
-        "",
-        "- k5 (before_merge): pass at 1111111111111111111111111111111111111111 by ci (CI run contracts, success), that commit is the head of pull request #3530. The contracts job passes at the head.",
-        "  A pass stands: yes, from ci.",
-        "  Pull request line: - Check k5 (before_merge): pass at 1111111111111111111111111111111111111111, from CI run contracts. The contracts job passes at the head.",
-        "  Reading: conclusion: success\\nAll checks passed\\nhttps://github.com/owner/repo/actions/runs/7/job/9001",
-        "",
-        "- k6 (before_merge): no result: CI run e2e is in_progress at 1111111111111111111111111111111111111111, the head of owner/repo#3530, and has not concluded. The e2e job passes at the head.",
-        "  A pass stands: no.",
-        "  Pull request line: - Check k6 (before_merge): CI run e2e has no result (not_completed)",
-        "",
-        "- k7 (before_merge): no result: GitHub could not be read for the check runs of owner/repo at 1111111111111111111111111111111111111111: 500 Internal Server Error. The lint job passes at the head.",
-        "  A pass stands: not known.",
-        "  Pull request line: - Check k7 (before_merge): CI run lint has no result (github_unreadable)",
-      ].join("\n")
-    );
+    // The output's parts, apart: its title, the recorded check and the three checks CI proves.
+    const [, recordedCheck = "", ...proven] = read.text.split("\n\n");
+    const results = printedResults(recordedCheck);
+    expect(results).toHaveLength(1);
+    const [own = "", ...under] = results[0] ?? [];
+    for (const fact of ["res-1", "session-1", headCommit, "#3530"]) {
+      expect(own).toContain(fact);
+    }
+    expect(under.some((line) => line.includes("bun test: 1598 pass, 0 fail."))).toBe(true);
+    // Each check CI proves, apart. The derived pass: its line names the check, the verdict, the
+    // commit, the producer, the run and that run's case at the commit, and the pull request whose
+    // head that commit is; whether a pass stands names the producer; the reading keeps one line.
+    expect(proven).toHaveLength(3);
+    const [goChecks = [], e2e = [], lint = []] = proven.map((check) => check.split("\n"));
+    const [passed = "", passStands = "", passLine = "", ...reading] = goChecks;
+    expect(passed.startsWith(`- ${derived.block_id} `)).toBe(true);
+    expect(passed).toMatch(/\bpass\b/);
+    expect(passed).toMatch(/\bci\b/);
+    for (const fact of [headCommit, derived.ci.run, derived.ci.case, "#3530"]) {
+      expect(passed).toContain(fact);
+    }
+    expect(passed.endsWith(derived.text)).toBe(true);
+    expect(passStands).toMatch(/\byes\b.*\bci\b/);
+    expect(passLine).toContain(derived.ci.line);
+    expect(reading).toHaveLength(1);
+    for (const fact of [
+      "conclusion: success",
+      "All checks passed",
+      "https://github.com/owner/repo/actions/runs/7/job/9001",
+    ]) {
+      expect(reading[0]).toContain(fact);
+    }
+    // A check the run did not decide: its line names the check, no verdict, the sentence Dispatch
+    // wrote and the check's words; whether a pass stands, no or not known; its pull request line;
+    // and no reading.
+    for (const [lines, check, standing] of [
+      [e2e, unconcluded, /\bno\b/],
+      [lint, unread, /\bnot known\b/],
+    ] as const) {
+      const [own = "", stands = "", line = "", ...rest] = lines;
+      expect(own.startsWith(`- ${check.block_id} `)).toBe(true);
+      expect(own).not.toMatch(/\b(pass|fail)\b/);
+      expect(own).toContain(check.ci.detail);
+      expect(own.endsWith(check.text)).toBe(true);
+      expect(stands).toMatch(standing);
+      expect(line).toContain(check.ci.line);
+      expect(rest).toEqual([]);
+    }
     expect(read.details).toMatchObject({ issue: "DSP-42", checks: 4, results: 2 });
   });
 

@@ -1549,6 +1549,7 @@ go_test(
         "results_after_merge_rig_test.go",
         "results_after_merge_test.go",
         "results_branch_newest_test.go",
+        "results_check_branches_test.go",
         "results_ci_at_commit_test.go",
         "results_ci_each_head_test.go",
         "results_ci_each_repository_test.go",

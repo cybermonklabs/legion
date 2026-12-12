@@ -3,7 +3,7 @@ body: |-
     The block schema is version 14 (above version 13), and `GET /api/v1/schema/blocks`
     serves it. The `check` type gains `ci_repo`, a string that names one GitHub repository as
     `owner/repo`. This release reads `ci_repo` from version 14 and creates it only from version
-    15: a write that adds `ci_repo` to a document that does not already hold it is refused and
+    17: a write that adds `ci_repo` to a document that does not already hold it is refused and
     stores nothing, with
     `this Dispatch build reads attribute "ci_repo" of typed block "check" but cannot write it yet`.
     A document that already holds one stays editable, and a stored version that holds one is read.

@@ -32,6 +32,8 @@
  *   the subpath, because a value import of the package index carries every module of that
  *   package into the chunk that imports it; the types leave nothing in the build;
  * - from `../../api/types`, the type of an actor;
+ * - from its sibling `check-facts.ts`, the check state label and comparison reasons shared with
+ *   today's Verification tab;
  * - from `../project/board-model`, the issue statuses and `statusLabel` and `statusText`, the
  *   board's word for a status, which `ISSUE_STATUS_WORDS` and `issueStatusWord` say;
  * - from `../refs/actor`, `ASK_RESOLUTION_WORDS`, the words a closed question is drawn in, and
@@ -76,6 +78,11 @@ import { issueStatuses, statusLabel, statusText } from "../project/board-model";
 import { ASK_RESOLUTION_WORDS, isViewer } from "../refs/actor";
 import { POST_MARK_WORDS } from "../refs/post-marks";
 import { notSentText } from "../writes/write-words";
+import {
+  NO_PULL_REQUEST_ON_BRANCHES_REASON,
+  NOT_YET_DUE_LABEL,
+  NOT_YET_DUE_REASON,
+} from "./check-facts";
 import {
   freeze,
   HELP_LINES,
@@ -163,9 +170,9 @@ export const BLOCK_TYPE_NAMES = joinWords("BLOCK_TYPE_NAMES", {
  * gives no state: a comment is not in a state, so the page has no word to draw for one, and an
  * entry holding an empty table would invite a row to draw a blank badge.
  *
- * The ask's three states are the `state` choices of the `ask` block (`blocks.json`). The
- * check's seven are `checkState`'s (`tree-drafts.ts`), and the page
- * must tell all seven apart, so each keeps a word of its own.
+ * The ask's three states are the `state` choices of the `ask` block (`blocks.json`).
+ * The check's states are `checkStanding`'s (`statement-rules.ts`).
+ * The page must tell them apart, so each keeps a word of its own.
  *
  * A decision's states are spec R2's, "wherever a decision is drawn": `waiting_review` is an
  * agent's decision that waits for a person's review, `kept` one a person kept as it reads now -
@@ -192,6 +199,7 @@ export const NODE_STATE_WORDS = joinWords("NODE_STATE_WORDS", {
   check: {
     failed: "Failed",
     "no-result": "No result",
+    "not-yet-due": NOT_YET_DUE_LABEL,
     /** The newest result that stands does not stand at the commit the server names for the
      *  check: it was recorded against another commit, or against an older wording of the
      *  check, so it no longer speaks for the work as it stands, whatever it found. The check's
@@ -220,7 +228,7 @@ export const NODE_STATE_WORDS = joinWords("NODE_STATE_WORDS", {
     /** The payload carries no answer over the check's results at all, which is a server that
      *  does not send `pass_stands` - an older build behind the same load balancer as this
      *  one. The page says what is true of it, which is that it could not read how this check
-     *  stands: it is nothing the check did, so none of the six words above may be drawn for
+     *  stands: it is nothing the check did, so none of the other words may be drawn for
      *  it, and a page that guessed would be stating a verdict nobody recorded. */
     unreadable: "Could not read",
   },
@@ -658,6 +666,8 @@ export const PROGRESS_NOUNS = joinWords("PROGRESS_NOUNS", {
 export const STATE_LINES = joinWords("STATE_LINES", {
   advances_at_cap: `An issue advances at most ${MAX_ISSUE_ADVANCES} priorities.`,
   closed: "This issue is closed.",
+  no_pull_request_on_branches: NO_PULL_REQUEST_ON_BRANCHES_REASON,
+  not_yet_due: NOT_YET_DUE_REASON,
   /** What Details says of a GitHub link whose issue or pull request Dispatch cannot read, since
    *  it holds no GitHub token for the link's repository, which today's pages say in the link's
    *  tooltip (`features/issue/GitHubLink.tsx`). It is that tooltip's sentence without
@@ -1282,6 +1292,7 @@ export const BLOCK_ATTRIBUTE_LABELS = joinWords("BLOCK_ATTRIBUTE_LABELS", {
   answer: "answer",
   answered_at: "answered at",
   answered_by: "answered by",
+  branches: "branches",
   /** The CI run whose conclusion at the pull request's head is a check's result, read in place
    *  of one a role records. "CI" keeps its capitals: it is an initialism, not a word. */
   ci_check: "CI check",
@@ -1369,6 +1380,7 @@ export const NODE_FACT_LABELS = joinWords("NODE_FACT_LABELS", {
    *  check draws no such fact. */
   ci_unproved: "why no result",
   commit: "commit",
+  compared_nothing: "why no comparison",
   excluded: "excluded",
   failed: "failed",
   /** Why a result counts for nothing: the server's own reason (`CheckResult.not_counted`), drawn
@@ -1438,7 +1450,7 @@ export const FILE_WORDS = joinWords("FILE_WORDS", {
  * The `data-glyph` token of each shape the page draws: one per node type, one per state of the
  * three types that have states, and one per kind of author. No two types share a token and no
  * two states of one type's surface share one, so a reader who tells shapes apart tells the
- * nodes apart; a state's token carries its type, which keeps the check's seven states distinct
+ * nodes apart; a state's token carries its type, which keeps the check's states distinct
  * from the ask's own as well, including the `retracted` both of them hold.
  *
  * The four ways an ask is closed carry four tokens drawing the one closed shape
@@ -1468,6 +1480,7 @@ export const GLYPH_TOKENS = joinWords("GLYPH_TOKENS", {
     check: {
       failed: "check-failed",
       "no-result": "check-no-result",
+      "not-yet-due": "check-not-yet-due",
       older: "check-older",
       passed: "check-passed",
       retracted: "check-retracted",

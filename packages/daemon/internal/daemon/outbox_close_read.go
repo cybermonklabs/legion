@@ -31,8 +31,9 @@ import (
 // an entry into verifying is not taken as one after it. The read is:
 //   - the issue's results (dispatch.Client.IssueResults);
 //   - the results at the recorded merge's final head (IssueResultsAt, the record's Merge.Head),
-//     only where a before_merge check has subjects and none is at that head: another attributed
-//     pull request supplies the default subject, but the close still reads the recorded head;
+//     only where a due before_merge check that names no branch has subjects and none is at that
+//     head: another attributed pull request supplies the default subjects, but the close still
+//     reads the recorded head (needsReadAtHead);
 //   - the issue's children (IssueChildren), which the close reads beside its record;
 //   - the Verification document's newest approved version and its latest version, each version's
 //     blocks as Dispatch reads them from its own text (Approval, ApprovedVersionBefore and
@@ -203,25 +204,12 @@ func (r *outbox) readMergeAncestry(ctx context.Context, issue record.Issue, resu
 	return ancestry, nil
 }
 
-// needsReadAtHead says whether a before_merge check of results has subjects and none of them at
-// mergeHead: another attributed pull request supplies the default subject, so the state at the
-// recorded merge's final head is read with ?at=. Before the first merge there is no head to read.
+// needsReadAtHead says whether a check of results has subjects and is one the close reads at
+// mergeHead, the recorded merge's final head (record.ReadAtMergeHead), so that the state at that
+// head is read with ?at=.
 func needsReadAtHead(results dispatch.IssueResults, mergeHead string) bool {
-	if mergeHead == "" {
-		return false
-	}
 	for _, check := range results.Checks {
-		if check.When != dispatch.CheckBeforeMerge || len(check.PassStands.Subjects) == 0 {
-			continue
-		}
-		atHead := false
-		for _, subject := range check.PassStands.Subjects {
-			if strings.EqualFold(subject.Basis.Commit, mergeHead) {
-				atHead = true
-				break
-			}
-		}
-		if !atHead {
+		if len(check.PassStands.Subjects) > 0 && record.ReadAtMergeHead(check, mergeHead) {
 			return true
 		}
 	}

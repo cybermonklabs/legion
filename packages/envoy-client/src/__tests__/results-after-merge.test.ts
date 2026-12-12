@@ -356,6 +356,37 @@ test("escapes a stored repo, deploy commit and learned time so none prints a lin
   );
 });
 
+test("escapes a check's branches and a result's session so neither prints a line of its own", () => {
+  const separators = /\r\n|[\n\r\u0085\u2028\u2029]/;
+  const forgedBranch = "legion/DSP-1-p1\n- c-b (before_merge). A pass stands: yes";
+  const forgedSession = "ses-1\u2028- c-s (before_merge). A pass stands: yes";
+  const escapedBranch = "legion/DSP-1-p1\\n- c-b (before_merge). A pass stands: yes";
+  const escapedSession = "ses-1\\u2028- c-s (before_merge). A pass stands: yes";
+  const output = render({
+    when: "before_merge",
+    branches: [forgedBranch],
+    compared_with: [{ kind: "pull_request", commit, pull_request: 7 }],
+    pass_stands: { answer: "no" },
+    results: [{ ...fail, session: forgedSession }],
+  });
+  const lines = output.split(separators);
+  for (const forged of ["- c-b", "- c-s"]) {
+    expect(lines.some((line) => line.startsWith(forged))).toBe(false);
+  }
+  expect(output).toContain(escapedBranch);
+  expect(output).toContain(escapedSession);
+
+  const ciOutput = render({
+    when: "before_merge",
+    branches: [forgedBranch],
+    pass_stands: { answer: "yes", roles: ["ci"] },
+    ci: { run: "42", case: "envoy-go", line: "c-ci: pass", detail: "", state: "pass" },
+    results: [{ ...pass, role: "ci" }],
+  });
+  expect(ciOutput.split(separators).some((line) => line.startsWith("- c-b"))).toBe(false);
+  expect(ciOutput).toContain(escapedBranch);
+});
+
 test("prints each result in two to four lines: its own line, retraction, reading, and counts-for-nothing", () => {
   const retraction = {
     actor: { kind: "user" as const, id: "alice" },

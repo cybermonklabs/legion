@@ -28,7 +28,12 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { ReplacingUploadNote } from "../artifacts/ArtifactUpload";
-import { resultRoleWords } from "../issue-page/check-facts";
+import {
+  NO_PULL_REQUEST_ON_BRANCHES_REASON,
+  NOT_YET_DUE_LABEL,
+  NOT_YET_DUE_REASON,
+  resultRoleWords,
+} from "../issue-page/check-facts";
 import { AgentName } from "../refs/AgentName";
 import { BlockReferences } from "../refs/ReferencedBy";
 import { ReferenceLink } from "../refs/ReferenceLink";
@@ -57,18 +62,16 @@ const PASS_STANDS_TEXT: Record<CheckBlock["pass_stands"]["answer"], string> = {
 };
 
 /** Why a check compared its results with nothing at all, and why one result's commit could not
- *  be placed. A check takes all three and a result all but no_pull_request_or_branch, so the
- *  check's set types this map and answers both. Each takes the repository the answer is about
- *  where the server names one (`repo`): a result whose commit is taken to be of a repository the
- *  issue links a pull request in is decided by that repository, and "the repository" would read
- *  as the issue's own. Keyed by `compared_nothing`'s reasons, so a reason the contract adds to
- *  that union is a type error until it has words here; one it adds to `ResultCommitStands.reason`
- *  alone is not, and `reasonWords` shows it by its code, as it shows any reason this build has no
- *  words for. */
+ *  be placed. The check's set types this map and answers both. Each function takes the repository
+ *  the answer is about where the server names one (`repo`). Keyed by `compared_nothing`'s reasons,
+ *  so a new comparison reason is a type error until it has words here. A new result reason
+ *  appears by its code until it has words. */
 const REASON_WORDS: Record<
   NonNullable<CheckBlock["compared_nothing"]>,
   (repo: string | undefined) => string
 > = {
+  no_pull_request_on_branches: () => NO_PULL_REQUEST_ON_BRANCHES_REASON,
+  not_yet_due: () => NOT_YET_DUE_REASON,
   no_pull_request_or_branch: () => "This issue holds no pull request and no branch.",
   not_merged: () => "The work has no merge that Dispatch knows.",
   read_failed: (repo) =>
@@ -88,7 +91,9 @@ function isKnownReason(reason: string): reason is keyof typeof REASON_WORDS {
  *  A reason this build has no words for shows as the server gave it, with that repository beside
  *  it in parentheses, so the answer still says which repository it is about. */
 function reasonWords(reason: string, repo?: string): string {
-  if (isKnownReason(reason)) return REASON_WORDS[reason](repo);
+  if (isKnownReason(reason)) {
+    return REASON_WORDS[reason](repo);
+  }
   return repo === undefined ? reason : `${reason} (${repo})`;
 }
 
@@ -361,6 +366,10 @@ function Heads({ check }: { check: CheckBlock }): ReactNode {
  *  of names and values, then its results. */
 function Check({ check }: { check: CheckBlock }): ReactNode {
   const stands = check.pass_stands.answer;
+  const [label, tone] =
+    check.pass_stands.reason === "not_yet_due"
+      ? [NOT_YET_DUE_LABEL, textMutedOnSurfaceMuted]
+      : [PASS_STANDS_LABELS[stands], PASS_STANDS_TEXT[stands]];
   const from = passFromWords(check.pass_stands);
   const results = check.results ?? [];
   return (
@@ -372,10 +381,10 @@ function Check({ check }: { check: CheckBlock }): ReactNode {
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
         <span className="inline-flex flex-wrap items-baseline gap-x-2">
           <span
-            className={`${pillShapeClassName} ${surfaceMutedBg} ${PASS_STANDS_TEXT[stands]}`}
+            className={`${pillShapeClassName} ${surfaceMutedBg} ${tone}`}
             data-testid="verification-check-pass-stands"
           >
-            {PASS_STANDS_LABELS[stands]}
+            {label}
           </span>
           {from === "" ? null : (
             <span
@@ -396,6 +405,11 @@ function Check({ check }: { check: CheckBlock }): ReactNode {
         <Fact label="When" testId="verification-check-when">
           {check.when}
         </Fact>
+        {check.branches?.length ? (
+          <Fact label="Branches" testId="verification-check-branches">
+            {check.branches.join(", ")}
+          </Fact>
+        ) : null}
         <Fact label="Surface" testId="verification-check-surface">
           {check.surface}
         </Fact>
