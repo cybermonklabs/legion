@@ -35,7 +35,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -43,27 +42,15 @@ import (
 
 // TestFirstMessageInIssuePod runs the daemon and its listener against a real Sandbox issue pod.
 func TestFirstMessageInIssuePod(t *testing.T) {
-	host, image, kubeconfig, kubecontext := os.Getenv("LEGION_E2E_STREAM_HOST"), os.Getenv("LEGION_E2E_SANDBOX_IMAGE"), os.Getenv("LEGION_E2E_KUBECONFIG"), os.Getenv("LEGION_E2E_KUBECONTEXT")
-	for name, value := range map[string]string{"LEGION_E2E_STREAM_HOST": host, "LEGION_E2E_SANDBOX_IMAGE": image, "LEGION_E2E_KUBECONFIG": kubeconfig, "LEGION_E2E_KUBECONTEXT": kubecontext} {
+	host, image, kubeconfig, kubecontext := os.Getenv("LEGION_E2E_STREAM_HOST"), os.Getenv("LEGION_E2E_IMAGE"), os.Getenv("LEGION_E2E_KUBECONFIG"), os.Getenv("LEGION_E2E_KUBE_CONTEXT")
+	for name, value := range map[string]string{"LEGION_E2E_STREAM_HOST": host, "LEGION_E2E_IMAGE": image, "LEGION_E2E_KUBECONFIG": kubeconfig, "LEGION_E2E_KUBE_CONTEXT": kubecontext} {
 		if value == "" {
 			t.Fatalf("%s is required by scripts/e2e/first-message-pod-kind.sh", name)
 		}
 	}
-	issuer, identity := firstMessageIdentity(t)
-	r := startRig(t, rigOptions{script: "scripts/e2e/first-message-pod-kind.sh", model: rigModelStandin, dispatch: true,
-		listenerBinary: testbuild.EnvoyBinary(t, "./cmd/listener"), dispatchTokenFile: identity,
-		listenerEnv: []string{"ENVOY_OIDC_ISSUER=" + issuer, "ENVOY_OIDC_AUDIENCE=" + firstMessageAudience,
-			"ENVOY_OIDC_ACCOUNTS=" + firstMessageDispatchPrincipal, "ENVOY_DISPATCH_PRINCIPAL=" + firstMessageDispatchPrincipal}})
-	dispatchCall(t, r.scratch.base, http.MethodPost, "/api/v1/projects", map[string]string{"key": r.cfg.Project, "name": "First-message pod proof"}, nil)
+	r := startFirstMessageRig(t, "scripts/e2e/first-message-pod-kind.sh", "First-message pod proof", nil)
 	dispatchCall(t, r.scratch.base, http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": burstableLiveRepository.String()}, nil)
-	var created struct {
-		Key string `json:"key"`
-	}
-	dispatchCall(t, r.scratch.base, http.MethodPost, "/api/v1/issues", map[string]any{"project": r.cfg.Project, "title": "First-message pod proof"}, &created)
-	if created.Key == "" || !claim.KeyOfProject(r.cfg.Project, created.Key) {
-		t.Fatalf("scratch issue %q is not in project %s", created.Key, r.cfg.Project)
-	}
-	issue := created.Key
+	issue := firstMessageIssue(t, r, "First-message pod proof", false)
 	dispatchCall(t, r.scratch.base, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "in_progress", "labels": []string{"legion"}}, nil)
 
 	configPath := writeBurstableLiveConfig(t, t.TempDir(), r.cfg.Project, host, image, kubeconfig, kubecontext, "")
@@ -72,9 +59,9 @@ func TestFirstMessageInIssuePod(t *testing.T) {
 		t.Fatalf("load kind configuration: %v", err)
 	}
 	r.cfg.Runtime = podConfig.Runtime
-	r.cfg.DaemonURL = podHTTPForward(t, host, r.cfg.DaemonURL)
-	r.cfg.EnvoyURL = podHTTPForward(t, host, r.front.url)
-	r.cfg.DispatchURL, r.cfg.DispatchTokenFile = podHTTPForward(t, host, r.scratch.base), r.rt.dispatchTokenFile
+	r.cfg.DaemonURL = podURLForward(t, host, r.cfg.DaemonURL)
+	r.cfg.EnvoyURL = podURLForward(t, host, r.front.url)
+	r.cfg.DispatchURL, r.cfg.DispatchTokenFile = podURLForward(t, host, r.scratch.base), r.rt.dispatchTokenFile
 	r.cfg.NatsURLs = []string{podURLForward(t, host, r.nats.url)}
 	storeURL, err := url.Parse(r.cfg.PostgresDSN)
 	if err != nil {
@@ -175,8 +162,8 @@ func TestFirstMessageInIssuePod(t *testing.T) {
 		if !ok {
 			return false
 		}
-		first, found := firstMessageWorkInput(body)
-		return found && strings.Contains(first, "Implement the issue.")
+		inputs := sessionsReadTranscript(body).inputs
+		return len(inputs) > 0 && strings.Contains(inputs[0], "Implement the issue.")
 	})
 	firstMessagePodSessionCount(t, r, 1)
 
@@ -270,10 +257,11 @@ func firstMessagePodInput(t *testing.T, r *rig, sessions *ompsessions.Conn, toke
 		if !ok {
 			return false
 		}
-		first, found := firstMessageWorkInput(content)
-		if !found {
+		inputs := sessionsReadTranscript(content).inputs
+		if len(inputs) == 0 {
 			return false
 		}
+		first := inputs[0]
 		if !strings.Contains(first, text) {
 			t.Fatalf("first work input of %s = %q, want %q", token, first, text)
 		}
@@ -335,7 +323,7 @@ func configureFirstMessagePodModel(t *testing.T, r *rig, client *kubernetes.Clie
 	if err != nil {
 		t.Fatal(err)
 	}
-	external := podHTTPForward(t, host, r.standin.url)
+	external := podURLForward(t, host, r.standin.url)
 	if strings.Count(string(models), r.standin.url) != 1 {
 		t.Fatalf("stand-in endpoint not found once in %s", models)
 	}
@@ -352,11 +340,6 @@ func configureFirstMessagePodModel(t *testing.T, r *rig, client *kubernetes.Clie
 	pod.Volumes = []corev1.Volume{{Name: "first-message-model", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: name}}}}}
 	pod.VolumeMounts = []corev1.VolumeMount{{Name: "first-message-model", MountPath: "/home/legion/.omp/profiles/legion/agent/models.yml", SubPath: "models.yml", ReadOnly: true},
 		{Name: "first-message-model", MountPath: "/etc/legion-first-message/overlay.yml", SubPath: "overlay.yml", ReadOnly: true}}
-}
-
-func podHTTPForward(t *testing.T, host, raw string) string {
-	t.Helper()
-	return podURLForward(t, host, raw)
 }
 
 func podURLForward(t *testing.T, host, raw string) string {

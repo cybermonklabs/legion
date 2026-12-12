@@ -8,6 +8,34 @@ import { scriptFunctions } from "./script-functions";
 const scratch = temporaryDirectories("live-rig-driver");
 const host = hostGate({ programs: ["bash", "go", "cc"] });
 const prepare = scriptFunctions(join(import.meta.dir, "live-rig.sh"))("live_rig_prepare_driver");
+const subtestPattern = scriptFunctions(join(import.meta.dir, "live-rig.sh"))("live_rig_subtest_pattern");
+
+// subtestPatternOf runs live_rig_subtest_pattern for a script whose test has the subtests one and
+// two, with args as the script's arguments.
+const subtestPatternOf = (...args: string[]) =>
+  Bun.spawnSync(["bash", "-c", `set -euo pipefail\n${subtestPattern}\nlive_rig_subtest_pattern proof.sh '^TestProof$' one two -- "$@"`, "bash", ...args], {
+    env: { PATH: process.env.PATH ?? "" },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+
+test("an entry script's pattern is its test, or the one subtest its argument names", () => {
+  for (const [args, pattern] of [
+    [[], "^TestProof$"],
+    [["one"], "^TestProof$/^one$"],
+    [["two"], "^TestProof$/^two$"],
+  ] as const) {
+    const run = subtestPatternOf(...args);
+    expect(run.exitCode, run.stderr.toString()).toBe(0);
+    expect(run.stdout.toString()).toBe(`${pattern}\n`);
+  }
+  for (const args of [["three"], ["one", "two"], ["^one$"]]) {
+    const run = subtestPatternOf(...args);
+    expect(run.exitCode).toBe(2);
+    expect(run.stdout.toString()).toBe("");
+    expect(run.stderr.toString()).toBe("usage: proof.sh [one|two]\n");
+  }
+});
 
 host.describe("the live rig driver", () => {
   test("checks a prebuilt driver's actual race flag", () => {

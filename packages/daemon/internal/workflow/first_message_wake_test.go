@@ -1,8 +1,6 @@
 package workflow
 
 import (
-	"encoding/json"
-	"fmt"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -21,12 +19,7 @@ func TestAFirstKeptMessageStartsTheAbsentFutureRoleWithoutWork(t *testing.T) {
 				state:  record.TaskRunning, place: stepPlace(1),
 			})
 			token := wakeToken(t, role)
-			var fact intake.ListenerWake
-			wire := fmt.Appendf(nil, `{"Kind":"role_message","Role":%q,"Report":"first-message","Kept":true}`, token)
-			if err := json.Unmarshal(wire, &fact); err != nil {
-				t.Fatalf("read the wake report: %v", err)
-			}
-			fact.At = wakeAt
+			fact := intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: string(token), Report: "first-message", Kept: true, At: wakeAt}
 			// The same report replay must not queue a second process.
 			rig.apply("first-message", fact)
 			rig.apply("first-message-replayed", fact)
@@ -59,12 +52,7 @@ func TestAFirstMessageWakeStartsOnlyAKeptAssignedLiveRole(t *testing.T) {
 				id: "a", steps: tc.steps, agents: tc.agents, state: tc.state, place: stepPlace(1),
 			})
 			token := wakeToken(t, claim.RoleTester)
-			var fact intake.ListenerWake
-			wire := fmt.Appendf(nil, `{"Kind":"role_message","Role":%q,"Report":"first-message","Kept":%t}`, token, tc.kept)
-			if err := json.Unmarshal(wire, &fact); err != nil {
-				t.Fatalf("read the wake report: %v", err)
-			}
-			fact.At = wakeAt
+			fact := intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: string(token), Report: "first-message", Kept: tc.kept, At: wakeAt}
 			rig.apply("first-message", fact)
 			if starts := wakeStarts(t, rig.pool); len(starts) != tc.wantStarts {
 				t.Fatalf("start rows = %+v, want %d", starts, tc.wantStarts)

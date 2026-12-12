@@ -13,29 +13,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // TestFirstMessageRejectsUnassignedAndUnknownLive waits for each real wake to be acknowledged.
 func TestFirstMessageRejectsUnassignedAndUnknownLive(t *testing.T) {
-	issuer, identity := firstMessageIdentity(t)
-	r := startRig(t, rigOptions{script: "scripts/e2e/first-message-scope.sh", model: rigModelStandin, dispatch: true,
-		listenerBinary: testbuild.EnvoyBinary(t, "./cmd/listener"), dispatchTokenFile: identity,
-		listenerEnv: []string{"ENVOY_OIDC_ISSUER=" + issuer, "ENVOY_OIDC_AUDIENCE=" + firstMessageAudience,
-			"ENVOY_OIDC_ACCOUNTS=" + firstMessageDispatchPrincipal, "ENVOY_DISPATCH_PRINCIPAL=" + firstMessageDispatchPrincipal}})
-	dispatchCall(t, r.scratch.base, http.MethodPost, "/api/v1/projects",
-		map[string]string{"key": r.cfg.Project, "name": "First-message scope proof"}, nil)
-	var created struct {
-		Key string `json:"key"`
-	}
-	dispatchCall(t, r.scratch.base, http.MethodPost, "/api/v1/issues",
-		map[string]any{"project": r.cfg.Project, "title": "First-message scope proof"}, &created)
-	issue := created.Key
+	r := startFirstMessageRig(t, "scripts/e2e/first-message-scope.sh", "First-message scope proof", nil)
 	// The scratch issue's project must match the daemon for an unassigned role to exercise its guard.
-	if !claim.KeyOfProject(r.cfg.Project, issue) {
-		t.Fatalf("scratch issue %s is not in daemon project %s", issue, r.cfg.Project)
-	}
+	issue := firstMessageIssue(t, r, "First-message scope proof", false)
 	implementer, tester, merger := r.token(issue, claim.RoleImplementer), r.token(issue, claim.RoleTester), r.token(issue, claim.RoleMerger)
 	r.seed(rigSeed{issue: issue, phase: phase.Implementing, role: claim.RoleImplementer, task: "Implement the issue."})
 	seedFirstMessagePlan(t, r, issue, implementer)

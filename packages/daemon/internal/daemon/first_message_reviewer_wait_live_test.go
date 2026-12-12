@@ -21,7 +21,6 @@
 package daemon
 
 import (
-	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -29,42 +28,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func TestAReviewerFirstMessageWaitsForItsPullRequest(t *testing.T) {
-	issuer, identity := firstMessageIdentity(t)
-	listener := testbuild.EnvoyBinary(t, "./cmd/listener")
-	r := startRig(t, rigOptions{
-		script: "scripts/e2e/first-message-reviewer-wait.sh", model: rigModelStandin, dispatch: true,
-		listenerBinary: listener, dispatchTokenFile: identity,
-		listenerEnv: []string{"ENVOY_OIDC_ISSUER=" + issuer, "ENVOY_OIDC_AUDIENCE=" + firstMessageAudience,
-			"ENVOY_OIDC_ACCOUNTS=" + firstMessageDispatchPrincipal, "ENVOY_DISPATCH_PRINCIPAL=" + firstMessageDispatchPrincipal},
-	})
-	dispatchCall(t, r.scratch.base, http.MethodPost, "/api/v1/projects",
-		map[string]string{"key": r.cfg.Project, "name": "Reviewer wait proof"}, nil)
-	var created struct {
-		Key string `json:"key"`
-	}
-	dispatchCall(t, r.scratch.base, http.MethodPost, "/api/v1/issues",
-		map[string]any{"project": r.cfg.Project, "title": "Reviewer wait proof", "labels": []string{"legion"}}, &created)
-	if created.Key == "" || !claim.KeyOfProject(r.cfg.Project, created.Key) {
-		t.Fatalf("scratch issue %q is not in daemon project %s", created.Key, r.cfg.Project)
-	}
-	issue := created.Key
+	r := startFirstMessageRig(t, "scripts/e2e/first-message-reviewer-wait.sh", "Reviewer wait proof", nil)
+	issue := firstMessageIssue(t, r, "Reviewer wait proof", true)
 	// A second issue, whose reviewer waits for a pull request until the issue leaves the
 	// workflow (subtest leaves-workflow). Both are seeded before the boot, so the stand-in
 	// Dispatch the daemon reads holds both (rig_live_test.go, rigOptions.dispatch).
-	var second struct {
-		Key string `json:"key"`
-	}
-	dispatchCall(t, r.scratch.base, http.MethodPost, "/api/v1/issues",
-		map[string]any{"project": r.cfg.Project, "title": "Reviewer wait leaves-workflow", "labels": []string{"legion"}}, &second)
-	if second.Key == "" || !claim.KeyOfProject(r.cfg.Project, second.Key) {
-		t.Fatalf("scratch issue %q is not in daemon project %s", second.Key, r.cfg.Project)
-	}
-	issue2 := second.Key
+	issue2 := firstMessageIssue(t, r, "Reviewer wait leaves-workflow", true)
 	implementer := r.token(issue, claim.RoleImplementer)
 	reviewer := r.token(issue, claim.RoleReviewer)
 	implementer2 := r.token(issue2, claim.RoleImplementer)

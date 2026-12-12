@@ -19,27 +19,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // TestAFutureRoleCannotCompleteTheCurrentPhase drives both roles through their real Legion tool.
 func TestAFutureRoleCannotCompleteTheCurrentPhase(t *testing.T) {
-	issuer, identity := firstMessageIdentity(t)
-	r := startRig(t, rigOptions{script: "scripts/e2e/first-message-completion.sh", model: rigModelStandin, dispatch: true,
-		listenerBinary: testbuild.EnvoyBinary(t, "./cmd/listener"), dispatchTokenFile: identity,
-		listenerEnv: []string{"ENVOY_OIDC_ISSUER=" + issuer, "ENVOY_OIDC_AUDIENCE=" + firstMessageAudience,
-			"ENVOY_OIDC_ACCOUNTS=" + firstMessageDispatchPrincipal, "ENVOY_DISPATCH_PRINCIPAL=" + firstMessageDispatchPrincipal}})
-	dispatchCall(t, r.scratch.base, http.MethodPost, "/api/v1/projects", map[string]string{"key": r.cfg.Project, "name": "First-message completion proof"}, nil)
+	r := startFirstMessageRig(t, "scripts/e2e/first-message-completion.sh", "First-message completion proof", nil)
 	dispatchCall(t, r.scratch.base, http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": liveRepo}, nil)
-	var created struct {
-		Key string `json:"key"`
-	}
-	dispatchCall(t, r.scratch.base, http.MethodPost, "/api/v1/issues", map[string]any{"project": r.cfg.Project, "title": "Completion proof"}, &created)
-	issue := created.Key
-	if issue == "" || !claim.KeyOfProject(r.cfg.Project, issue) {
-		t.Fatalf("issue %q is not in %s", issue, r.cfg.Project)
-	}
+	issue := firstMessageIssue(t, r, "Completion proof", false)
 	dispatchCall(t, r.scratch.base, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "in_progress", "labels": []string{"legion"}}, nil)
 	r.cfg.DispatchURL, r.cfg.DispatchTokenFile = r.scratch.base, r.rt.dispatchTokenFile
 	completion := &lateCompletionLive{liveAgentProof: r.liveAgentProof, key: issue, title: "Completion proof", number: 123,

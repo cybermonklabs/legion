@@ -1859,12 +1859,27 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   the reviewer's issue has no recorded pull request yet (`no pull request is recorded for <issue>`
   in `error`). Nothing starts and nothing is counted; the claim waits `launching` with the reason
   as its last start failure, and is tried again after `retryAfter`: the probe interval, or at most
-  30 seconds for a reviewer waiting for its pull request. A timer's try that waits again logs
-  **`supervise: a timer's relaunch waits again`** (WARN). A reviewer starts at the recorded head
-  once its pull request is recorded; a first message sent to it meanwhile is kept by Envoy for its
-  keep (one hour at the default), and its sender gets a dead letter when the keep ends first. When
-  the issue leaves the workflow, the suspension is held and the next try suspends the claim instead
-  of launching it. Nothing to do.
+  30 seconds for a reviewer waiting for its pull request. A waiting reviewer's try reads the
+  record for its pull request before it takes a wake of the pacing, so the wait spends none of the
+  project's paced wakes; it logs this line again at each try. Any other timer's try that waits
+  again logs **`supervise: a timer's relaunch waits again`** (WARN). A reviewer starts at the
+  recorded head once its pull request is recorded; a first message sent to it meanwhile is kept by
+  Envoy for its keep (one hour at the default), and its sender gets a dead letter when the keep
+  ends first. When the issue leaves the workflow, the claim's suspension is held, as any launching
+  claim's is, and the next try suspends the claim instead of launching it; the tree's cleanup
+  retires it when the tree's linger ends. Nothing to do.
+- **`first-message start released: its message's keep has ended and no turn started from it, so
+  the claim's later starts run`** (INFO) means a role started by its first message (the start row
+  marked `firstMessage`) took no turn from that message within 3 hours 5 minutes of the row's
+  making (`bound`): the longest Envoy keeps a role message for a holder that has not come, plus
+  five minutes for Dispatch's reads of its expiry notices between its keeps. The daemon cannot see
+  that a kept copy was dropped, so it waits that long, holding the claim's starts that carry a
+  phase or a task behind the row so the message is read first. Past it the message can no longer
+  arrive, so the row finishes and those starts run. The line names the row, the issue, the claim,
+  its state and when the row was queued: `launching` is most often a reviewer whose pull request
+  was recorded after the keep, `ready` a launch the pause or the wake pacing held past it. The
+  message's sender got Envoy's dead letter, or Dispatch's expiry notice, when its keep ended, and
+  can send it again. Nothing to do.
 - **`supervise: this claim's launches failed launch_failure_limit times within the hour; it takes
   no turn of the wake pacing and is launched again when the oldest of those failures is an hour
   old`** (WARN) means a claim's role failed to start `launch_failure_limit` times within the last

@@ -12,44 +12,17 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // TestAStoppedTaskCannotTakeAFirstMessageQueuedDuringPause changes the task after the wake is queued.
 func TestAStoppedTaskCannotTakeAFirstMessageQueuedDuringPause(t *testing.T) {
-	issuer, identity := firstMessageIdentity(t)
-	r := startRig(t, rigOptions{script: "scripts/e2e/first-message-revalidate.sh", model: rigModelStandin, dispatch: true,
-		listenerBinary: testbuild.EnvoyBinary(t, "./cmd/listener"), dispatchTokenFile: identity,
-		listenerEnv: []string{"ENVOY_OIDC_ISSUER=" + issuer, "ENVOY_OIDC_AUDIENCE=" + firstMessageAudience,
-			"ENVOY_OIDC_ACCOUNTS=" + firstMessageDispatchPrincipal, "ENVOY_DISPATCH_PRINCIPAL=" + firstMessageDispatchPrincipal}})
+	r := startFirstMessageRig(t, "scripts/e2e/first-message-revalidate.sh", "First-message revalidation proof", nil)
 	// The operator pause is available under Kubernetes; the rig still runs local worker processes.
-	r.cfg.Runtime = config.Runtime{Name: "kubernetes", Kubernetes: &config.Kubernetes{
-		Namespace: "legion", Image: idleRigImage, StorageClass: "standard", IssueVolume: "1Gi",
-		Kubeconfig: writeKubeconfig(t, "https://127.0.0.1:1", "test"), Resources: config.DefaultResources(),
-		RepositoryCache: config.DefaultRepositoryCache(),
-		IdleRelease:     config.IdleReleaseConfig{IdleMinutes: pauseRigIdleMinutes, BackstopMinutes: pauseRigBackstopMinutes},
-	}}
-	r.cfg.WorkerWakesPerMinute, r.cfg.WorkerWakeBurst = 8, 1
-	if setting, unavailable := pause.Unavailable(r.cfg); unavailable {
-		t.Fatalf("the proof's pause configuration is unavailable: %s", setting)
-	}
-	dispatchCall(t, r.scratch.base, http.MethodPost, "/api/v1/projects", map[string]string{"key": r.cfg.Project, "name": "First-message revalidation proof"}, nil)
-	newIssue := func(title string) string {
-		var result struct {
-			Key string `json:"key"`
-		}
-		dispatchCall(t, r.scratch.base, http.MethodPost, "/api/v1/issues", map[string]any{"project": r.cfg.Project, "title": title}, &result)
-		if result.Key == "" || !claim.KeyOfProject(r.cfg.Project, result.Key) {
-			t.Fatalf("issue %q is not in %s", result.Key, r.cfg.Project)
-		}
-		return result.Key
-	}
-	stopped, live := newIssue("stop after wake"), newIssue("stay live after wake")
+	firstMessagePauseRuntime(t, r)
+	stopped, live := firstMessageIssue(t, r, "stop after wake", false), firstMessageIssue(t, r, "stay live after wake", false)
 	r.seed(rigSeed{issue: stopped, phase: phase.Implementing, role: claim.RoleImplementer, task: "Implement the stopped issue."},
 		rigSeed{issue: live, phase: phase.Implementing, role: claim.RoleImplementer, task: "Implement the live issue."})
 	for _, issue := range []string{stopped, live} {
@@ -110,12 +83,14 @@ func TestAStoppedTaskCannotTakeAFirstMessageQueuedDuringPause(t *testing.T) {
 	assertOneFirstMessageProcess(t, r, liveTester)
 }
 
+// firstMessageQueuedStart waits until issue's first-message start of token's role
+// (record.SuperviseRequest.FirstMessage) is queued, and answers its row's id.
 func firstMessageQueuedStart(t *testing.T, r *rig, issue string, token claim.Token) int64 {
 	t.Helper()
 	var id int64
 	r.await("the first-message start for "+string(token)+" to be queued", 3*time.Minute, func() bool {
 		err := r.st.Pool().QueryRow(testwait.Context(t), `select id from outbox where issue = $1 and kind = 'supervise'
-			and payload->>'op' = 'start' and payload->>'wakeKind' = 'role_message' and payload->>'wakeDetail' = $2`, issue, string(token)).Scan(&id)
+			and coalesce((payload->>'firstMessage')::boolean, false) and payload->>'wakeDetail' = $2`, issue, string(token)).Scan(&id)
 		if err == pgx.ErrNoRows {
 			return false
 		}

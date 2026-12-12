@@ -23,32 +23,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // TestFirstMessageStartsFutureRolesLive drives a real daemon, listener, Dispatch and OMP sessions.
 func TestFirstMessageStartsFutureRolesLive(t *testing.T) {
 	// Not parallel: startRig restores the operator's environment for this run.
-	issuer, identity := firstMessageIdentity(t)
-	listener := testbuild.EnvoyBinary(t, "./cmd/listener")
-	r := startRig(t, rigOptions{
-		script: "scripts/e2e/first-message-receipt.sh", model: rigModelStandin, dispatch: true,
-		listenerBinary: listener, dispatchTokenFile: identity,
-		listenerEnv: []string{"ENVOY_OIDC_ISSUER=" + issuer, "ENVOY_OIDC_AUDIENCE=" + firstMessageAudience,
-			"ENVOY_OIDC_ACCOUNTS=" + firstMessageDispatchPrincipal, "ENVOY_DISPATCH_PRINCIPAL=" + firstMessageDispatchPrincipal},
-	})
-	dispatchCall(t, r.scratch.base, http.MethodPost, "/api/v1/projects",
-		map[string]string{"key": r.cfg.Project, "name": "First-message proof"}, nil)
-	var created struct {
-		Key string `json:"key"`
-	}
-	dispatchCall(t, r.scratch.base, http.MethodPost, "/api/v1/issues",
-		map[string]any{"project": r.cfg.Project, "title": "First-message proof", "labels": []string{"legion"}}, &created)
-	if created.Key == "" || !claim.KeyOfProject(r.cfg.Project, created.Key) {
-		t.Fatalf("scratch issue %q is not in daemon project %s", created.Key, r.cfg.Project)
-	}
-	issue := created.Key
+	r := startFirstMessageRig(t, "scripts/e2e/first-message-receipt.sh", "First-message proof", nil)
+	issue := firstMessageIssue(t, r, "First-message proof", true)
 	implementer := r.token(issue, claim.RoleImplementer)
 	tester := r.token(issue, claim.RoleTester)
 	reviewer := r.token(issue, claim.RoleReviewer)
@@ -274,10 +256,11 @@ func firstMessageAwaitInput(t *testing.T, r *rig, token claim.Token, text string
 		if err != nil {
 			return false
 		}
-		first, found := firstMessageWorkInput(body)
-		if !found {
+		inputs := sessionsReadTranscript(body).inputs
+		if len(inputs) == 0 {
 			return false
 		}
+		first := inputs[0]
 		if !strings.Contains(first, text) {
 			t.Fatalf("the first work input of %s was %q, want the message %q", token, first, text)
 		}
@@ -286,7 +269,7 @@ func firstMessageAwaitInput(t *testing.T, r *rig, token claim.Token, text string
 }
 
 // firstMessageInputCount is how many of the inputs in token's transcript carry text: the Envoy
-// messages and user turns firstMessageWorkInput reads, every one of them, not only the first.
+// messages and user turns sessionsReadTranscript reads, every one of them, not only the first.
 func firstMessageInputCount(t *testing.T, r *rig, token claim.Token, text string) int {
 	t.Helper()
 	view, found := r.heldClaim(token)
@@ -298,45 +281,23 @@ func firstMessageInputCount(t *testing.T, r *rig, token claim.Token, text string
 		t.Fatalf("read %s's transcript: %v", token, err)
 	}
 	count := 0
-	for _, line := range bytes.Split(body, []byte("\n")) {
-		if input, found := firstMessageWorkInput(line); found && strings.Contains(input, text) {
+	for _, input := range sessionsReadTranscript(body).inputs {
+		if strings.Contains(input, text) {
 			count++
 		}
 	}
 	return count
 }
 
-func firstMessageWorkInput(body []byte) (string, bool) {
-	for _, line := range bytes.Split(body, []byte("\n")) {
-		var entry struct {
-			Type       string          `json:"type"`
-			CustomType string          `json:"customType"`
-			Content    json.RawMessage `json:"content"`
-			Message    *struct {
-				Role    string          `json:"role"`
-				Content json.RawMessage `json:"content"`
-			} `json:"message"`
-		}
-		if json.Unmarshal(line, &entry) != nil {
-			continue
-		}
-		if entry.Type == "custom_message" && entry.CustomType == "envoy-message" {
-			return sessionsText(entry.Content), true
-		}
-		if entry.Type == "message" && entry.Message != nil && entry.Message.Role == "user" {
-			return sessionsText(entry.Message.Content), true
-		}
-	}
-	return "", false
-}
-
+// waitFirstMessageStartSettled waits until issue's first-message start of token's role
+// (record.SuperviseRequest.FirstMessage) and its replays have all finished.
 func waitFirstMessageStartSettled(t *testing.T, r *rig, issue string, token claim.Token) {
 	t.Helper()
 	r.await("the first-message start and its replays to finish", 3*time.Minute, func() bool {
 		var count int
 		err := r.st.Pool().QueryRow(testwait.Context(t), `select count(*) from outbox
-			where issue = $1 and kind = 'supervise' and payload->>'op' = 'start'
-			and payload->>'wakeKind' = 'role_message' and payload->>'wakeDetail' = $2`,
+			where issue = $1 and kind = 'supervise' and coalesce((payload->>'firstMessage')::boolean, false)
+			and payload->>'wakeDetail' = $2`,
 			issue, string(token)).Scan(&count)
 		if err != nil {
 			t.Fatalf("read the first-message starts: %v", err)

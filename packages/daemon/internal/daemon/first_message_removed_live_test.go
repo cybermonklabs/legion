@@ -12,12 +12,9 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -29,30 +26,9 @@ func TestARemovedRoleCannotTakeAFirstMessage(t *testing.T) {
 			name = "after"
 		}
 		t.Run(name, func(t *testing.T) {
-			issuer, identity := firstMessageIdentity(t)
-			r := startRig(t, rigOptions{script: "scripts/e2e/first-message-removed.sh", model: rigModelStandin, dispatch: true,
-				listenerBinary: testbuild.EnvoyBinary(t, "./cmd/listener"), dispatchTokenFile: identity,
-				listenerEnv: []string{"ENVOY_OIDC_ISSUER=" + issuer, "ENVOY_OIDC_AUDIENCE=" + firstMessageAudience,
-					"ENVOY_OIDC_ACCOUNTS=" + firstMessageDispatchPrincipal, "ENVOY_DISPATCH_PRINCIPAL=" + firstMessageDispatchPrincipal}})
-			r.cfg.Runtime = config.Runtime{Name: "kubernetes", Kubernetes: &config.Kubernetes{
-				Namespace: "legion", Image: idleRigImage, StorageClass: "standard", IssueVolume: "1Gi",
-				Kubeconfig: writeKubeconfig(t, "https://127.0.0.1:1", "test"), Resources: config.DefaultResources(),
-				RepositoryCache: config.DefaultRepositoryCache(),
-				IdleRelease:     config.IdleReleaseConfig{IdleMinutes: pauseRigIdleMinutes, BackstopMinutes: pauseRigBackstopMinutes},
-			}}
-			r.cfg.WorkerWakesPerMinute, r.cfg.WorkerWakeBurst = 8, 1
-			if setting, unavailable := pause.Unavailable(r.cfg); unavailable {
-				t.Fatalf("the proof's pause configuration is unavailable: %s", setting)
-			}
-			dispatchCall(t, r.scratch.base, http.MethodPost, "/api/v1/projects", map[string]string{"key": r.cfg.Project, "name": "Removed-role proof"}, nil)
-			var created struct {
-				Key string `json:"key"`
-			}
-			dispatchCall(t, r.scratch.base, http.MethodPost, "/api/v1/issues", map[string]any{"project": r.cfg.Project, "title": "Removed-role proof"}, &created)
-			issue := created.Key
-			if issue == "" || !claim.KeyOfProject(r.cfg.Project, issue) {
-				t.Fatalf("issue %q is not in %s", issue, r.cfg.Project)
-			}
+			r := startFirstMessageRig(t, "scripts/e2e/first-message-removed.sh", "Removed-role proof", nil)
+			firstMessagePauseRuntime(t, r)
+			issue := firstMessageIssue(t, r, "Removed-role proof", false)
 			implementer, tester, reviewer := r.token(issue, claim.RoleImplementer), r.token(issue, claim.RoleTester), r.token(issue, claim.RoleReviewer)
 			r.seed(rigSeed{issue: issue, phase: phase.Implementing, role: claim.RoleImplementer, task: "Implement the issue."})
 			seedFirstMessagePlan(t, r, issue, implementer)

@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -21,20 +20,8 @@ import (
 func TestASuspendedRoleKeepsItsHoldOnAnotherMessage(t *testing.T) {
 	for _, source := range []string{"operator", "controller"} {
 		t.Run(source, func(t *testing.T) {
-			issuer, identity := firstMessageIdentity(t)
-			r := startRig(t, rigOptions{script: "scripts/e2e/first-message-suspension.sh", model: rigModelStandin, dispatch: true,
-				listenerBinary: testbuild.EnvoyBinary(t, "./cmd/listener"), dispatchTokenFile: identity,
-				listenerEnv: []string{"ENVOY_OIDC_ISSUER=" + issuer, "ENVOY_OIDC_AUDIENCE=" + firstMessageAudience,
-					"ENVOY_OIDC_ACCOUNTS=" + firstMessageDispatchPrincipal, "ENVOY_DISPATCH_PRINCIPAL=" + firstMessageDispatchPrincipal}})
-			dispatchCall(t, r.scratch.base, http.MethodPost, "/api/v1/projects", map[string]string{"key": r.cfg.Project, "name": "First-message suspension proof"}, nil)
-			var created struct {
-				Key string `json:"key"`
-			}
-			dispatchCall(t, r.scratch.base, http.MethodPost, "/api/v1/issues", map[string]any{"project": r.cfg.Project, "title": "Suspension proof"}, &created)
-			issue := created.Key
-			if issue == "" || !claim.KeyOfProject(r.cfg.Project, issue) {
-				t.Fatalf("issue %q is not in %s", issue, r.cfg.Project)
-			}
+			r := startFirstMessageRig(t, "scripts/e2e/first-message-suspension.sh", "First-message suspension proof", nil)
+			issue := firstMessageIssue(t, r, "Suspension proof", false)
 			implementer, tester := r.token(issue, claim.RoleImplementer), r.token(issue, claim.RoleTester)
 			r.seed(rigSeed{issue: issue, phase: phase.Implementing, role: claim.RoleImplementer, task: "Implement the issue."})
 			seedFirstMessagePlan(t, r, issue, implementer)

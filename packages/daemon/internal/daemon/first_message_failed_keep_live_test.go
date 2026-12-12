@@ -13,7 +13,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -25,24 +24,12 @@ func TestAFailedKeepDoesNotStartARole(t *testing.T) {
 			name = "permitted"
 		}
 		t.Run(name, func(t *testing.T) {
-			issuer, identity := firstMessageIdentity(t)
-			opts := rigOptions{script: "scripts/e2e/first-message-failed-keep.sh", model: rigModelStandin, dispatch: true,
-				listenerBinary: testbuild.EnvoyBinary(t, "./cmd/listener"), dispatchTokenFile: identity,
-				listenerEnv: []string{"ENVOY_OIDC_ISSUER=" + issuer, "ENVOY_OIDC_AUDIENCE=" + firstMessageAudience,
-					"ENVOY_OIDC_ACCOUNTS=" + firstMessageDispatchPrincipal, "ENVOY_DISPATCH_PRINCIPAL=" + firstMessageDispatchPrincipal}}
-			if denied {
-				opts.listenerPublishDeny = []string{"notifications.envoy.kept.>"}
-			}
-			r := startRig(t, opts)
-			dispatchCall(t, r.scratch.base, http.MethodPost, "/api/v1/projects", map[string]string{"key": r.cfg.Project, "name": "Failed keep proof"}, nil)
-			var created struct {
-				Key string `json:"key"`
-			}
-			dispatchCall(t, r.scratch.base, http.MethodPost, "/api/v1/issues", map[string]any{"project": r.cfg.Project, "title": "Failed keep proof"}, &created)
-			issue := created.Key
-			if issue == "" || !claim.KeyOfProject(r.cfg.Project, issue) {
-				t.Fatalf("issue %q is not in %s", issue, r.cfg.Project)
-			}
+			r := startFirstMessageRig(t, "scripts/e2e/first-message-failed-keep.sh", "Failed keep proof", func(opts *rigOptions) {
+				if denied {
+					opts.listenerPublishDeny = []string{"notifications.envoy.kept.>"}
+				}
+			})
+			issue := firstMessageIssue(t, r, "Failed keep proof", false)
 			implementer, tester := r.token(issue, claim.RoleImplementer), r.token(issue, claim.RoleTester)
 			r.seed(rigSeed{issue: issue, phase: phase.Implementing, role: claim.RoleImplementer, task: "Implement the issue."})
 			seedFirstMessagePlan(t, r, issue, implementer)

@@ -412,12 +412,14 @@ func sessionsApprovedReview(child, parent string, comments []string) string {
 }
 
 // sessionsTranscript is what one session's own transcript holds, as this proof reads it: the text
-// of each Envoy message card, of each prompt it was given, each tool call its model made, the
-// text of each tool result it was answered, the text of each reply its model wrote, how many of
-// its model's turns the provider refused (refused), and when the first of them was (firstRefused).
+// of each Envoy message card, of each prompt it was given, both in the order the session read them
+// (inputs), each tool call its model made, the text of each tool result it was answered, the text
+// of each reply its model wrote, how many of its model's turns the provider refused (refused), and
+// when the first of them was (firstRefused).
 type sessionsTranscript struct {
 	envoy   []string
 	user    []string
+	inputs  []string
 	calls   []sessionsCall
 	results []string
 	replies []string
@@ -465,8 +467,10 @@ func sessionsReadTranscript(body []byte) sessionsTranscript {
 		switch {
 		case entry.Type == "custom_message" && entry.CustomType == "envoy-message":
 			read.envoy = append(read.envoy, sessionsText(entry.Content))
+			read.inputs = append(read.inputs, read.envoy[len(read.envoy)-1])
 		case entry.Type == "message" && entry.Message != nil && entry.Message.Role == "user":
 			read.user = append(read.user, sessionsText(entry.Message.Content))
+			read.inputs = append(read.inputs, read.user[len(read.user)-1])
 		case entry.Type == "message" && entry.Message != nil && entry.Message.Role == "assistant":
 			// A time that does not parse is zero: no time.
 			at, _ := time.Parse(time.RFC3339Nano, entry.Timestamp)

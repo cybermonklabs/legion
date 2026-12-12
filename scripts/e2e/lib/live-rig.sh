@@ -252,6 +252,37 @@ live_rig_prepare_driver() {
   fi
 }
 
+# live_rig_subtest_pattern SCRIPT TEST NAME... -- ARG... prints the go test -run pattern an entry
+# script hands live_rig_proof: TEST with no ARG, or with one ARG that is one of the NAMEs, the
+# subtest of TEST it names (TEST/^ARG$). Any other ARG, or more than one, prints SCRIPT's usage,
+# the NAMEs as its one optional argument, and returns 2, the exit of an input of the caller's.
+live_rig_subtest_pattern() {
+  local script=$1 test=$2 name
+  local -a names=()
+  shift 2
+  while [ "$#" -gt 0 ] && [ "$1" != -- ]; do
+    names+=("$1")
+    shift
+  done
+  [ "$#" -eq 0 ] || shift
+  local usage
+  usage="usage: $script [$(IFS='|'; printf '%s' "${names[*]}")]"
+  if [ "$#" -eq 0 ]; then
+    printf '%s\n' "$test"
+    return 0
+  fi
+  if [ "$#" -eq 1 ]; then
+    for name in "${names[@]}"; do
+      if [ "$1" = "$name" ]; then
+        printf '%s/^%s$\n' "$test" "$1"
+        return 0
+      fi
+    done
+  fi
+  echo "$usage" >&2
+  return 2
+}
+
 live_rig_proof() {
   local slug=$2 pattern=$3 expect=${5:-pass} wanted=${6:-either} test_name nats_bin choice
   local base model_id key_from name repo listener_from grants_from changed missing leftovers removed
