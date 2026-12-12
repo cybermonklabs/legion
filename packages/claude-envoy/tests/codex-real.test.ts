@@ -307,7 +307,7 @@ describe.skipIf(skipped)("the Codex plugin on the real Codex binary", () => {
         "exec",
         "--skip-git-repo-check",
         "--dangerously-bypass-hook-trust",
-        "RUN: sleep 4; echo slept",
+        "RUN: echo slept",
       ],
       { cwd: work, env: environment(), stderr: "pipe", stdout: "pipe" },
     )
