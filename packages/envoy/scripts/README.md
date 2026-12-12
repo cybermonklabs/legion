@@ -77,9 +77,9 @@ output in jq's own form (two spaces of indentation, the keys in their input orde
 packages/envoy/scripts/scrub-github-fixture <body.json> >scrubbed.json
 ```
 
-Each `login` and `username` value becomes `scrubbed-login-<n>` (a `[bot]` suffix kept), and every
-word of another string that is such a login, in any letter case, becomes the same value; a login
-before `.git` (`<login>.git` in a clone URL) is such a word. Each URL's host, and the host of each
+Each `login` and `username` value becomes `scrubbed-login-<n>` (a `[bot]` suffix kept).
+Every word of another string that is such a login, in any letter case, becomes the same value, except in a URL's scheme or authority; a login before `.git` (`<login>.git` in a clone URL) is such a word.
+Each URL's host, and the host of each
 git address (`git@<host>:`, `ssh://git@<host>` and an organization's `org-<digits>@<host>:`), becomes
 `example.invalid`, with `git@` kept and the organization's id mapped as below.
 Each email becomes `<scrubbed login>@example.invalid`.
@@ -96,7 +96,9 @@ equal to no id stays too. SHA letter-and-digit runs and the hex references in a
 `compare/<hex>...<hex>` URL keep their bytes, even an all-digit SHA reference.
 A workflow job's whole `GitHub Actions <n>` runner name is also an id form when <n> equals that
 job's `runner_id`; its number takes the runner id's fixed value.
-The id rewrite reads the text as it came in, as the id checks do, and keeps each login's word and each email whole, so an id never changes a login's or email's digits and no later rewrite reaches a number.
+The id rewrite reads the text as it came in, as the id checks do.
+It writes each login's word as the login's value and keeps each email whole, so an id never changes a login's or email's digits.
+The host and email rewrites that follow replace a whole host or email, and no login is rewritten after the id rewrite, so no later rewrite turns a number the id rewrite wrote into another.
 A run of sentence or markdown punctuation (`.` `,` `)` `]` `'` `` ` `` `*` `!` `?` `;` `:`) that ends a URL is no part of the URL, so the number before it is read as a path segment or query value like any other, and the punctuation stays.
 
 It refuses a body it cannot scrub whole, writes nothing, names each field (its jq path) on standard
@@ -105,7 +107,10 @@ error and exits 1: a URL that carries userinfo other than `ssh://git@`, an IP ad
 an email (`github.com/octocat` in a text, or `github.com` after an `@` that begins no email, as in
 `<name>@github.com`), a digits-only URL path segment or query value outside a
 known id or non-id context whose number equals no id in the body, and an id-equal numeric token
-outside a recognized id form in a field a consumer reads. Field paths match case-insensitively for
+outside a recognized id form in a field a consumer reads.
+A host left outside a URL is found wherever it starts, after a `.`, a backtick or a `]` too, and a `\.` (an escaped period) parts its labels as a `.` does, so the rest of a host that a URL's rewritten host leaves (``https://example.invalid`.corp.mycompany.com``) is refused.
+It also refuses a login made only of digits (a `login` or `username` value, less a `[bot]` suffix), and an email in a text whose user, less a `<digits>+` prefix and a `[bot]` suffix, is made only of digits, printing no email: the scrub cannot tell such a word from a number.
+Field paths match case-insensitively for
 ASCII letters, including strings nested in the number fields consumers stringify; the scrub refuses
 rather than change their nonidentity values. An input that is not one JSON object also exits 1, and
 a usage error exits 2. It needs jq 1.7 or later.
