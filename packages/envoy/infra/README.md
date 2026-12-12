@@ -3624,11 +3624,14 @@ Waiting for the service to reach steady state before creating the alarm did not 
 in the sandbox. The metric is free and the alarm costs $0.10 a month.
 
 A planned stop of Dispatch, such as a restore, can also page. Before the stop, either disable the
-alarm's actions or set `runningTaskAlarm: false` and apply. After the service resumes, wait about
-seven minutes before re-enabling its actions or turning the alarm back on, because the alarm judges
-each minute about three minutes after it ends. If the alarm still exists, wait until it reads OK
-before re-enabling its actions; if it was removed, turn it back on after the wait and confirm it is
-OK. Behind a load balancer `no-healthy-targets` watches the task instead; NATS makes no alarm topic
+alarm's actions or set `runningTaskAlarm: false` and apply. An apply sets the alarm's actions back
+on (the component leaves `actionsEnabled` at the provider's default), so for a stop that spans an
+apply use `runningTaskAlarm: false` instead, then turn it back on as the rest of this paragraph
+says. After the service resumes, wait about seven minutes before turning the alarm back on or
+re-enabling its actions, because the alarm judges each minute about three minutes after it ends. If
+the alarm still exists, wait until it reads OK before re-enabling its actions; if it was removed,
+turn it back on after the wait and confirm it is OK.
+Behind a load balancer `no-healthy-targets` watches the task instead; NATS makes no alarm topic
 and has no such alarm.
 
 For a listener on the NATS service's network, give `clients` the groups of the listener's callers,

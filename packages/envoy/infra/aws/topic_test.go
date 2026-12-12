@@ -186,12 +186,12 @@ func TestAlarmTopicListenerRefusesAdministratorsWithoutMadeKey(t *testing.T) {
 
 // When both inputs are invalid, the missing key is reported before an administrator's ARN.
 func TestAlarmTopicListenerNoKeyRefusalPrecedesInvalidAdministrator(t *testing.T) {
-	for _, encryption := range []string{"none", ""} {
-		t.Run(encryption, func(t *testing.T) {
+	for _, row := range []struct{ name, encryption string }{{"unencrypted topic", "none"}, {"named topic", ""}} {
+		t.Run(row.name, func(t *testing.T) {
 			args := minimalListenerArgs()
 			args.Administrators = []string{"not-an-arn"}
-			if encryption == "none" {
-				args.AlarmTopicEncryption = encryption
+			if row.encryption == "none" {
+				args.AlarmTopicEncryption = row.encryption
 			} else {
 				args.AlarmTopicArn = pulumi.String(alarmTopicArn)
 			}
