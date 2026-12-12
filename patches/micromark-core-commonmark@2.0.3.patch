@@ -1,5 +1,5 @@
 diff --git a/dev/lib/attention.js b/dev/lib/attention.js
-index 9c93eb83f76e7948172bb84eb49acfc3595b84ad..f01650fc70ec23c25b2c44acbbb3d3ec1aa38741 100644
+index 9c93eb83f76e7948172bb84eb49acfc3595b84ad..3411942ad33642dd992c79664e1ccaf35a691478 100644
 --- a/dev/lib/attention.js
 +++ b/dev/lib/attention.js
 @@ -31,7 +31,17 @@ export const attention = {
@@ -74,7 +74,7 @@ index 9c93eb83f76e7948172bb84eb49acfc3595b84ad..f01650fc70ec23c25b2c44acbbb3d3ec
          ) {
            // If the opening can close or the closing can open,
            // and the close size *is not* a multiple of three,
-@@ -92,101 +117,215 @@ function resolveAllAttention(events, context) {
+@@ -92,101 +117,220 @@ function resolveAllAttention(events, context) {
              continue
            }
  
@@ -99,11 +99,6 @@ index 9c93eb83f76e7948172bb84eb49acfc3595b84ad..f01650fc70ec23c25b2c44acbbb3d3ec
 -            type: use > 1 ? types.strongSequence : types.emphasisSequence,
 -            start: {...events[index][1].start},
 -            end
--          }
--          text = {
--            type: use > 1 ? types.strongText : types.emphasisText,
--            start: {...events[open][1].end},
--            end: {...events[index][1].start}
 +          const opener = events[open][1]
 +          const closer = events[index][1]
 +
@@ -155,10 +150,10 @@ index 9c93eb83f76e7948172bb84eb49acfc3595b84ad..f01650fc70ec23c25b2c44acbbb3d3ec
 +
 +            unbuilt = Math.max(0, levels - nestingCap.null[0])
            }
--          group = {
--            type: use > 1 ? types.strong : types.emphasis,
--            start: {...openingSequence.start},
--            end: {...closingSequence.end}
+-          text = {
+-            type: use > 1 ? types.strongText : types.emphasisText,
+-            start: {...events[open][1].end},
+-            end: {...events[index][1].start}
 +
 +          /** @type {Token | undefined} */
 +          let openerData
@@ -187,9 +182,11 @@ index 9c93eb83f76e7948172bb84eb49acfc3595b84ad..f01650fc70ec23c25b2c44acbbb3d3ec
 +            opener.end = {...dataStart}
 +            closer.start = {...dataEnd}
            }
- 
--          events[open][1].end = {...openingSequence.start}
--          events[index][1].start = {...closingSequence.end}
+-          group = {
+-            type: use > 1 ? types.strong : types.emphasis,
+-            start: {...openingSequence.start},
+-            end: {...closingSequence.end}
++
 +          /** @type {Array<Array<Event>>} */
 +          const openings = []
 +          /** @type {Array<Array<Event>>} */
@@ -257,6 +254,13 @@ index 9c93eb83f76e7948172bb84eb49acfc3595b84ad..f01650fc70ec23c25b2c44acbbb3d3ec
 +            ) {
 +              break
 +            }
+           }
+ 
+-          events[open][1].end = {...openingSequence.start}
+-          events[index][1].start = {...closingSequence.end}
++          const guard = context.parser.constructs.elementGuardMatch
++          if (guard && guard.null) {
++            for (const count of guard.null) count(openings.length + unbuilt, context)
 +          }
  
            nextEvents = []
@@ -355,7 +359,7 @@ index 9c93eb83f76e7948172bb84eb49acfc3595b84ad..f01650fc70ec23c25b2c44acbbb3d3ec
      }
    }
  
-@@ -195,11 +334,19 @@ function resolveAllAttention(events, context) {
+@@ -195,11 +339,19 @@ function resolveAllAttention(events, context) {
  
    while (++index < events.length) {
      if (events[index][1].type === 'attentionSequence') {
@@ -377,6 +381,33 @@ index 9c93eb83f76e7948172bb84eb49acfc3595b84ad..f01650fc70ec23c25b2c44acbbb3d3ec
  }
  
  /**
+diff --git a/dev/lib/autolink.js b/dev/lib/autolink.js
+index b951120f88df46eeb96aa1137ca85fd6d8de3f6b..c6c3687389cfdb0a088c013970341bf8f19f9a66 100644
+--- a/dev/lib/autolink.js
++++ b/dev/lib/autolink.js
+@@ -25,6 +25,22 @@ export const autolink = {name: 'autolink', tokenize: tokenizeAutolink}
+  * @type {Tokenizer}
+  */
+ function tokenizeAutolink(effects, ok, nok) {
++  const self = this
++  const startOffset = self.now().offset
++  const accepted = ok
++  const rejected = nok
++  ok = function (code) {
++    self.parser.constructs.inlineSourceFact?.null?.[0]?.('autolinkAttempt', {
++      start: startOffset, end: self.now().offset, closed: true
++    })
++    return accepted(code)
++  }
++  nok = function (code) {
++    self.parser.constructs.inlineSourceFact?.null?.[0]?.('autolinkAttempt', {
++      start: startOffset, end: self.now().offset, closed: false
++    })
++    return rejected(code)
++  }
+   let size = 0
+ 
+   return start
 diff --git a/dev/lib/code-text.js b/dev/lib/code-text.js
 index 0f4096f7ba7d24f5e6e82cb31b55aaf7df80acd4..59170df2ed04dc160c14979a1d1e496c9fa63796 100644
 --- a/dev/lib/code-text.js
@@ -439,8 +470,34 @@ index ac7df7d79141514367f4b124db8f3076cebcd43d..c9f3f04f0447cdec6e48f93b3daf2ffd
        return ok(code)
      }
  
+diff --git a/dev/lib/html-text.js b/dev/lib/html-text.js
+index 386199fd79f026cae0c05ea860be519a47dc6960..e2b411132e8944fb70019ccf42d31dd5328b2b3e 100644
+--- a/dev/lib/html-text.js
++++ b/dev/lib/html-text.js
+@@ -29,6 +29,21 @@ export const htmlText = {name: 'htmlText', tokenize: tokenizeHtmlText}
+  */
+ function tokenizeHtmlText(effects, ok, nok) {
+   const self = this
++  const startOffset = self.now().offset
++  const accepted = ok
++  const rejected = nok
++  ok = function (code) {
++    self.parser.constructs.inlineSourceFact?.null?.[0]?.('htmlTextAttempt', {
++      start: startOffset, end: self.now().offset, closed: true
++    })
++    return accepted(code)
++  }
++  nok = function (code) {
++    self.parser.constructs.inlineSourceFact?.null?.[0]?.('htmlTextAttempt', {
++      start: startOffset, end: self.now().offset, closed: false
++    })
++    return rejected(code)
++  }
+   /** @type {NonNullable<Code> | undefined} */
+   let marker
+   /** @type {number} */
 diff --git a/dev/lib/label-end.js b/dev/lib/label-end.js
-index 492756f04eb7e5f0b77d0c4283692ef7457e6d7c..4f4cd101e0ff362490d69211f9a1792b14ca90fa 100644
+index 492756f04eb7e5f0b77d0c4283692ef7457e6d7c..87c33e7ac5d944b2fffdc9268f623957a9cb5653 100644
 --- a/dev/lib/label-end.js
 +++ b/dev/lib/label-end.js
 @@ -2,6 +2,7 @@
@@ -483,7 +540,27 @@ index 492756f04eb7e5f0b77d0c4283692ef7457e6d7c..4f4cd101e0ff362490d69211f9a1792b
    let index = events.length
    let offset = 0
    /** @type {Token} */
-@@ -187,24 +197,71 @@ function resolveToLabelEnd(events, context) {
+@@ -117,6 +127,11 @@ function resolveToLabelEnd(events, context) {
+   assert(open !== undefined, '`open` is supposed to be found')
+   assert(close !== undefined, '`close` is supposed to be found')
+ 
++  const guard = context.parser.constructs.elementGuard
++  if (guard && guard.null) {
++    for (const fold of guard.null) fold(events, context, true)
++  }
++
+   const group = {
+     type: events[open][1].type === types.labelLink ? types.link : types.image,
+     start: {...events[open][1].start},
+@@ -176,6 +191,7 @@ function resolveToLabelEnd(events, context) {
+   media = push(media, [['exit', group, context]])
+ 
+   splice(events, open, events.length, media)
++  if (guard && guard.null) context._elementGuardFrom = events.length
+ 
+   return events
+ }
+@@ -187,24 +203,71 @@ function resolveToLabelEnd(events, context) {
   */
  function tokenizeLabelEnd(effects, ok, nok) {
    const self = this
@@ -557,7 +634,7 @@ index 492756f04eb7e5f0b77d0c4283692ef7457e6d7c..4f4cd101e0ff362490d69211f9a1792b
    return start
  
    /**
-@@ -243,16 +300,12 @@ function tokenizeLabelEnd(effects, ok, nok) {
+@@ -243,16 +306,12 @@ function tokenizeLabelEnd(effects, ok, nok) {
        return labelEndNok(code)
      }
  
@@ -576,7 +653,7 @@ index 492756f04eb7e5f0b77d0c4283692ef7457e6d7c..4f4cd101e0ff362490d69211f9a1792b
      return after
    }
  
-@@ -358,17 +411,116 @@ function tokenizeLabelEnd(effects, ok, nok) {
+@@ -358,17 +417,116 @@ function tokenizeLabelEnd(effects, ok, nok) {
     * @type {State}
     */
    function labelEndNok(code) {
@@ -693,7 +770,7 @@ index 492756f04eb7e5f0b77d0c4283692ef7457e6d7c..4f4cd101e0ff362490d69211f9a1792b
    return resourceStart
  
    /**
-@@ -461,7 +613,7 @@ function tokenizeResource(effects, ok, nok) {
+@@ -461,7 +619,7 @@ function tokenizeResource(effects, ok, nok) {
     * @type {State}
     */
    function resourceDestinationMissing(code) {
@@ -702,7 +779,7 @@ index 492756f04eb7e5f0b77d0c4283692ef7457e6d7c..4f4cd101e0ff362490d69211f9a1792b
    }
  
    /**
-@@ -480,10 +632,33 @@ function tokenizeResource(effects, ok, nok) {
+@@ -480,10 +638,33 @@ function tokenizeResource(effects, ok, nok) {
        code === codes.apostrophe ||
        code === codes.leftParenthesis
      ) {
@@ -737,7 +814,7 @@ index 492756f04eb7e5f0b77d0c4283692ef7457e6d7c..4f4cd101e0ff362490d69211f9a1792b
          types.resourceTitle,
          types.resourceTitleMarker,
          types.resourceTitleString
-@@ -493,6 +668,35 @@ function tokenizeResource(effects, ok, nok) {
+@@ -493,6 +674,35 @@ function tokenizeResource(effects, ok, nok) {
      return resourceEnd(code)
    }
  
@@ -773,7 +850,7 @@ index 492756f04eb7e5f0b77d0c4283692ef7457e6d7c..4f4cd101e0ff362490d69211f9a1792b
    /**
     * In resource, after title, at optional whitespace.
     *
-@@ -504,6 +708,8 @@ function tokenizeResource(effects, ok, nok) {
+@@ -504,6 +714,8 @@ function tokenizeResource(effects, ok, nok) {
     * @type {State}
     */
    function resourceTitleAfter(code) {
@@ -782,7 +859,7 @@ index 492756f04eb7e5f0b77d0c4283692ef7457e6d7c..4f4cd101e0ff362490d69211f9a1792b
      return markdownLineEndingOrSpace(code)
        ? factoryWhitespace(effects, resourceEnd)(code)
        : resourceEnd(code)
-@@ -524,11 +730,17 @@ function tokenizeResource(effects, ok, nok) {
+@@ -524,11 +736,17 @@ function tokenizeResource(effects, ok, nok) {
        effects.enter(types.resourceMarker)
        effects.consume(code)
        effects.exit(types.resourceMarker)
@@ -802,7 +879,7 @@ index 492756f04eb7e5f0b77d0c4283692ef7457e6d7c..4f4cd101e0ff362490d69211f9a1792b
    }
  }
  
-@@ -539,6 +751,7 @@ function tokenizeResource(effects, ok, nok) {
+@@ -539,6 +757,7 @@ function tokenizeResource(effects, ok, nok) {
   */
  function tokenizeReferenceFull(effects, ok, nok) {
    const self = this
@@ -810,7 +887,7 @@ index 492756f04eb7e5f0b77d0c4283692ef7457e6d7c..4f4cd101e0ff362490d69211f9a1792b
  
    return referenceFull
  
-@@ -576,13 +789,15 @@ function tokenizeReferenceFull(effects, ok, nok) {
+@@ -576,13 +795,15 @@ function tokenizeReferenceFull(effects, ok, nok) {
     * @type {State}
     */
    function referenceFullAfter(code) {
@@ -833,7 +910,7 @@ index 492756f04eb7e5f0b77d0c4283692ef7457e6d7c..4f4cd101e0ff362490d69211f9a1792b
    }
  
    /**
-@@ -596,6 +811,12 @@ function tokenizeReferenceFull(effects, ok, nok) {
+@@ -596,6 +817,12 @@ function tokenizeReferenceFull(effects, ok, nok) {
     * @type {State}
     */
    function referenceFullMissing(code) {
@@ -846,6 +923,25 @@ index 492756f04eb7e5f0b77d0c4283692ef7457e6d7c..4f4cd101e0ff362490d69211f9a1792b
      return nok(code)
    }
  }
+diff --git a/dev/lib/label-start-image.js b/dev/lib/label-start-image.js
+index 4448cc9df858c62d9aeb06170dd1a1523323eeae..bf10be9da179053f138aed326c4819ba15c6e73f 100644
+--- a/dev/lib/label-start-image.js
++++ b/dev/lib/label-start-image.js
+@@ -25,6 +25,14 @@ export const labelStartImage = {
+  */
+ function tokenizeLabelStartImage(effects, ok, nok) {
+   const self = this
++  const startOffset = self.now().offset
++  const rejected = nok
++  nok = function (code) {
++    self.parser.constructs.inlineSourceFact?.null?.[0]?.('imagePrefix', {
++      start: startOffset, end: startOffset + 1
++    })
++    return rejected(code)
++  }
+ 
+   return start
+ 
 diff --git a/dev/lib/list.js b/dev/lib/list.js
 index 55671e12ec43194115cecf4e58c23bc4b2e5fcb5..d3461fc656e862ab288b6d78665676e8562cd511 100644
 --- a/dev/lib/list.js
@@ -921,7 +1017,7 @@ index 55671e12ec43194115cecf4e58c23bc4b2e5fcb5..d3461fc656e862ab288b6d78665676e8
  
  /**
 diff --git a/lib/attention.js b/lib/attention.js
-index 1040eb0498e88cae2a24997296689f56add69a0c..c4f0598cd97f249a003296fe340d1b2e8f1ae865 100644
+index 1040eb0498e88cae2a24997296689f56add69a0c..cbd7cfe49e107ea3af869ed2fea3edc4af518f5e 100644
 --- a/lib/attention.js
 +++ b/lib/attention.js
 @@ -28,7 +28,17 @@ export const attention = {
@@ -981,7 +1077,7 @@ index 1040eb0498e88cae2a24997296689f56add69a0c..c4f0598cd97f249a003296fe340d1b2e
            // If the opening can close or the closing can open,
            // and the close size *is not* a multiple of three,
            // but the sum of the opening and closing size *is* multiple of three,
-@@ -70,84 +89,141 @@ function resolveAllAttention(events, context) {
+@@ -70,84 +89,145 @@ function resolveAllAttention(events, context) {
              continue;
            }
  
@@ -1127,6 +1223,10 @@ index 1040eb0498e88cae2a24997296689f56add69a0c..c4f0598cd97f249a003296fe340d1b2e
 -            ...closingSequence.end
 -          };
 +          }
++          const guard = context.parser.constructs.elementGuardMatch;
++          if (guard && guard.null) {
++            for (const count of guard.null) count(openings.length + unbuilt, context);
++          }
            nextEvents = [];
 -
            // If there are more markers in the opening, add them before.
@@ -1184,7 +1284,7 @@ index 1040eb0498e88cae2a24997296689f56add69a0c..c4f0598cd97f249a003296fe340d1b2e
      }
    }
  
-@@ -155,10 +231,19 @@ function resolveAllAttention(events, context) {
+@@ -155,10 +235,19 @@ function resolveAllAttention(events, context) {
    index = -1;
    while (++index < events.length) {
      if (events[index][1].type === 'attentionSequence') {
@@ -1205,6 +1305,33 @@ index 1040eb0498e88cae2a24997296689f56add69a0c..c4f0598cd97f249a003296fe340d1b2e
  }
  
  /**
+diff --git a/lib/autolink.js b/lib/autolink.js
+index a73d2b5c6582704ae5e5f1120fa793769df0771b..0db826bdc30afaea09de6ea33c04af92bc717cef 100644
+--- a/lib/autolink.js
++++ b/lib/autolink.js
+@@ -20,6 +20,22 @@ export const autolink = {
+  * @type {Tokenizer}
+  */
+ function tokenizeAutolink(effects, ok, nok) {
++  const self = this;
++  const startOffset = self.now().offset;
++  const accepted = ok;
++  const rejected = nok;
++  ok = function (code) {
++    self.parser.constructs.inlineSourceFact?.null?.[0]?.('autolinkAttempt', {
++      start: startOffset, end: self.now().offset, closed: true
++    });
++    return accepted(code);
++  };
++  nok = function (code) {
++    self.parser.constructs.inlineSourceFact?.null?.[0]?.('autolinkAttempt', {
++      start: startOffset, end: self.now().offset, closed: false
++    });
++    return rejected(code);
++  };
+   let size = 0;
+   return start;
+ 
 diff --git a/lib/code-text.js b/lib/code-text.js
 index c31568e892015ff204b81f0693506bd1a20069c6..de3393c33e76e3b8473488ec9bbfb4045841a59e 100644
 --- a/lib/code-text.js
@@ -1267,8 +1394,34 @@ index 530ade444940b25445aa831a8161a7d5ae6cb079..e7d0aa62ca9fef45e2c0210b5d90aa73
        return ok(code);
      }
      return nok(code);
+diff --git a/lib/html-text.js b/lib/html-text.js
+index a455bb09227fc88e0e72932bdd1a3daa00885910..0c5cb4f5d27b8fd9726e8d06440c90642ba6e24e 100644
+--- a/lib/html-text.js
++++ b/lib/html-text.js
+@@ -23,6 +23,21 @@ export const htmlText = {
+  */
+ function tokenizeHtmlText(effects, ok, nok) {
+   const self = this;
++  const startOffset = self.now().offset;
++  const accepted = ok;
++  const rejected = nok;
++  ok = function (code) {
++    self.parser.constructs.inlineSourceFact?.null?.[0]?.('htmlTextAttempt', {
++      start: startOffset, end: self.now().offset, closed: true
++    });
++    return accepted(code);
++  };
++  nok = function (code) {
++    self.parser.constructs.inlineSourceFact?.null?.[0]?.('htmlTextAttempt', {
++      start: startOffset, end: self.now().offset, closed: false
++    });
++    return rejected(code);
++  };
+   /** @type {NonNullable<Code> | undefined} */
+   let marker;
+   /** @type {number} */
 diff --git a/lib/label-end.js b/lib/label-end.js
-index 927808f648bac3803c8149d3b24c97e6def7e103..e4ebe6c253415f6c9eedc58f669ba755026181d1 100644
+index 927808f648bac3803c8149d3b24c97e6def7e103..f7a5fe4fa1edb27df353ac536176bedeb0630b7c 100644
 --- a/lib/label-end.js
 +++ b/lib/label-end.js
 @@ -40,7 +40,7 @@ const referenceCollapsedConstruct = {
@@ -1303,7 +1456,26 @@ index 927808f648bac3803c8149d3b24c97e6def7e103..e4ebe6c253415f6c9eedc58f669ba755
    let index = events.length;
    let offset = 0;
    /** @type {Token} */
-@@ -160,19 +169,54 @@ function resolveToLabelEnd(events, context) {
+@@ -101,6 +110,10 @@ function resolveToLabelEnd(events, context) {
+       close = index;
+     }
+   }
++  const guard = context.parser.constructs.elementGuard;
++  if (guard && guard.null) {
++    for (const fold of guard.null) fold(events, context, true);
++  }
+   const group = {
+     type: events[open][1].type === "labelLink" ? "link" : "image",
+     start: {
+@@ -150,6 +163,7 @@ function resolveToLabelEnd(events, context) {
+   // Media close.
+   media = push(media, [['exit', group, context]]);
+   splice(events, open, events.length, media);
++  if (guard && guard.null) context._elementGuardFrom = events.length;
+   return events;
+ }
+ 
+@@ -160,19 +174,54 @@ function resolveToLabelEnd(events, context) {
   */
  function tokenizeLabelEnd(effects, ok, nok) {
    const self = this;
@@ -1360,7 +1532,7 @@ index 927808f648bac3803c8149d3b24c97e6def7e103..e4ebe6c253415f6c9eedc58f669ba755
    return start;
  
    /**
-@@ -208,15 +252,12 @@ function tokenizeLabelEnd(effects, ok, nok) {
+@@ -208,15 +257,12 @@ function tokenizeLabelEnd(effects, ok, nok) {
      if (labelStart._inactive) {
        return labelEndNok(code);
      }
@@ -1378,7 +1550,7 @@ index 927808f648bac3803c8149d3b24c97e6def7e103..e4ebe6c253415f6c9eedc58f669ba755
      return after;
    }
  
-@@ -310,17 +351,103 @@ function tokenizeLabelEnd(effects, ok, nok) {
+@@ -310,17 +356,103 @@ function tokenizeLabelEnd(effects, ok, nok) {
     * @type {State}
     */
    function labelEndNok(code) {
@@ -1482,7 +1654,7 @@ index 927808f648bac3803c8149d3b24c97e6def7e103..e4ebe6c253415f6c9eedc58f669ba755
    return resourceStart;
  
    /**
-@@ -397,7 +524,7 @@ function tokenizeResource(effects, ok, nok) {
+@@ -397,7 +529,7 @@ function tokenizeResource(effects, ok, nok) {
     * @type {State}
     */
    function resourceDestinationMissing(code) {
@@ -1491,7 +1663,7 @@ index 927808f648bac3803c8149d3b24c97e6def7e103..e4ebe6c253415f6c9eedc58f669ba755
    }
  
    /**
-@@ -412,11 +539,55 @@ function tokenizeResource(effects, ok, nok) {
+@@ -412,11 +544,55 @@ function tokenizeResource(effects, ok, nok) {
     */
    function resourceBetween(code) {
      if (code === 34 || code === 39 || code === 40) {
@@ -1548,7 +1720,7 @@ index 927808f648bac3803c8149d3b24c97e6def7e103..e4ebe6c253415f6c9eedc58f669ba755
    /**
     * In resource, after title, at optional whitespace.
     *
-@@ -428,6 +599,8 @@ function tokenizeResource(effects, ok, nok) {
+@@ -428,6 +604,8 @@ function tokenizeResource(effects, ok, nok) {
     * @type {State}
     */
    function resourceTitleAfter(code) {
@@ -1557,7 +1729,7 @@ index 927808f648bac3803c8149d3b24c97e6def7e103..e4ebe6c253415f6c9eedc58f669ba755
      return markdownLineEndingOrSpace(code) ? factoryWhitespace(effects, resourceEnd)(code) : resourceEnd(code);
    }
  
-@@ -446,10 +619,16 @@ function tokenizeResource(effects, ok, nok) {
+@@ -446,10 +624,16 @@ function tokenizeResource(effects, ok, nok) {
        effects.enter("resourceMarker");
        effects.consume(code);
        effects.exit("resourceMarker");
@@ -1576,7 +1748,7 @@ index 927808f648bac3803c8149d3b24c97e6def7e103..e4ebe6c253415f6c9eedc58f669ba755
    }
  }
  
-@@ -460,6 +639,7 @@ function tokenizeResource(effects, ok, nok) {
+@@ -460,6 +644,7 @@ function tokenizeResource(effects, ok, nok) {
   */
  function tokenizeReferenceFull(effects, ok, nok) {
    const self = this;
@@ -1584,7 +1756,7 @@ index 927808f648bac3803c8149d3b24c97e6def7e103..e4ebe6c253415f6c9eedc58f669ba755
    return referenceFull;
  
    /**
-@@ -487,7 +667,15 @@ function tokenizeReferenceFull(effects, ok, nok) {
+@@ -487,7 +672,15 @@ function tokenizeReferenceFull(effects, ok, nok) {
     * @type {State}
     */
    function referenceFullAfter(code) {
@@ -1601,7 +1773,7 @@ index 927808f648bac3803c8149d3b24c97e6def7e103..e4ebe6c253415f6c9eedc58f669ba755
    }
  
    /**
-@@ -501,6 +689,12 @@ function tokenizeReferenceFull(effects, ok, nok) {
+@@ -501,6 +694,12 @@ function tokenizeReferenceFull(effects, ok, nok) {
     * @type {State}
     */
    function referenceFullMissing(code) {
@@ -1614,6 +1786,25 @@ index 927808f648bac3803c8149d3b24c97e6def7e103..e4ebe6c253415f6c9eedc58f669ba755
      return nok(code);
    }
  }
+diff --git a/lib/label-start-image.js b/lib/label-start-image.js
+index 064080a6d43025768d6465f74321d22ed95a16ef..c46816421055a857b7116878bec049a60f5cc678 100644
+--- a/lib/label-start-image.js
++++ b/lib/label-start-image.js
+@@ -23,6 +23,14 @@ export const labelStartImage = {
+  */
+ function tokenizeLabelStartImage(effects, ok, nok) {
+   const self = this;
++  const startOffset = self.now().offset;
++  const rejected = nok;
++  nok = function (code) {
++    self.parser.constructs.inlineSourceFact?.null?.[0]?.('imagePrefix', {
++      start: startOffset, end: startOffset + 1
++    });
++    return rejected(code);
++  };
+   return start;
+ 
+   /**
 diff --git a/lib/list.js b/lib/list.js
 index dd3368ecbc8a1995cfdaab38b08738f01b4c02b1..b994a2c81df5ab4ac0b717b8f6788cbbe0e7d34d 100644
 --- a/lib/list.js

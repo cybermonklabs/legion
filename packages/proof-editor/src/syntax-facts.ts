@@ -244,9 +244,10 @@ interface ContainerOpener {
   readonly _contentColumns?: readonly (number | undefined)[];
 }
 
-/** The starts a container's tokenizer recorded, by line, in line order. */
+/** Line numbers leave holes before a container far down the document; own array keys enumerate
+ *  only present entries, in numeric order, instead of probing every preceding line. */
 function inLineOrder(starts: readonly (number | undefined)[]): number[] {
-  return starts.filter((start): start is number => start !== undefined);
+  return Object.values(starts).filter((start): start is number => start !== undefined);
 }
 
 /** The token nearest the top of the token stack of one of `types`. */

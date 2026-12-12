@@ -182,10 +182,10 @@ function readingOf(runs: readonly Run[], block = "paragraph"): Reading {
 
 /** The reading of each top-level block of `doc`, a ProseMirror document as JSON: its text nodes in
  *  order, each under its marks' types, inline HTML as its value, a hard break as a line feed, and
- *  each footnote reference as its label, which the schema draws (`<sup data-type=
- *  "footnote_reference">` holding the label, `@milkdown/preset-gfm`'s `toDOM`). A code block's
- *  words are code, which the page draws in `<code>` as it draws a code span: they read under
- *  `inlineCode`, the name `drawnReadings` gives that element. */
+ *  each footnote reference or definition's label, which the schema draws in `<sup>` or `<dt>`
+ *  (`@milkdown/preset-gfm`'s `toDOM`). A code textblock's words are code, which the page draws in
+ *  `<code>` as it draws a code span: they read under `inlineCode`, the name `drawnReadings` gives
+ *  that element. */
 function documentReadings(doc: DocumentJSON | undefined): Reading[] {
   return (doc?.content ?? []).map((block) => {
     const runs: Run[] = [];
@@ -195,14 +195,15 @@ function documentReadings(doc: DocumentJSON | undefined): Reading[] {
           ? String(node.attrs?.value ?? "")
           : node.type === "hardbreak"
             ? "\n"
-            : node.type === "footnote_reference"
+            : node.type === "footnote_reference" || node.type === "footnote_definition"
               ? String(node.attrs?.label ?? "")
               : node.text;
       if (text !== undefined) {
         const marks = (node.marks ?? []).map(({ type }) => type);
         runs.push({ marks: code ? ["inlineCode", ...marks] : marks, text });
       }
-      for (const child of node.content ?? []) visit(child, code || node.type === "code_block");
+      for (const child of node.content ?? [])
+        visit(child, code || CODE_TEXTBLOCKS[node.type] === true);
     };
     visit(block, false);
     return readingOf(runs, block.type);

@@ -3388,6 +3388,8 @@ Only this build downloads LLVM's 2 GB release archive.
 Bazel and `.github/actions/install-llvm` download that last layer alone, about 166 MB on amd64.
 The Envoy Docker build copies the same `/opt/llvm`; its pull also reads the Debian base it
 already shares with its runtime stage.
+The tree image check reads the Docker `COPY --from` reference too, so the Envoy image cannot copy
+an LLVM digest absent from `.github/ci-images.yaml`.
 
 ## One clang for every Markdown engine build
 

@@ -189,6 +189,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [c-server-production-route-p90.py](docs/c-server-production-route-p90.md)
 
+## [c-engine-limits-busiest-hour.py](docs/c-engine-limits-busiest-hour.md)
+
 ## [owner-steps-client.sh](docs/owner-steps-client.md)
 
 ## [delivery-rank.sh](docs/delivery-rank.md)

@@ -1,0 +1,36 @@
+diff --git a/dev/lib/syntax.js b/dev/lib/syntax.js
+--- a/dev/lib/syntax.js
++++ b/dev/lib/syntax.js
+@@ -125,6 +125,14 @@ export function gfmStrikethrough(options) {
+ 
+     while (++index < events.length) {
+       if (events[index][1].type === 'strikethroughSequenceTemporary') {
++        const token = events[index][1]
++        context.parser.constructs.inlineSourceFact?.null?.[0]?.('attention', {
++          start: token.start.offset,
++          end: token.end.offset,
++          marker: '~',
++          open: Boolean(token._open),
++          close: Boolean(token._close)
++        })
+         events[index][1].type = types.data
+       }
+     }
+diff --git a/lib/syntax.js b/lib/syntax.js
+--- a/lib/syntax.js
++++ b/lib/syntax.js
+@@ -96,6 +96,14 @@ export function gfmStrikethrough(options) {
+     index = -1;
+     while (++index < events.length) {
+       if (events[index][1].type === 'strikethroughSequenceTemporary') {
++        const token = events[index][1];
++        context.parser.constructs.inlineSourceFact?.null?.[0]?.('attention', {
++          start: token.start.offset,
++          end: token.end.offset,
++          marker: '~',
++          open: Boolean(token._open),
++          close: Boolean(token._close)
++        });
+         events[index][1].type = "data";
+       }
+     }
