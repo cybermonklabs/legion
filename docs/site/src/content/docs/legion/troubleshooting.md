@@ -1259,9 +1259,9 @@ A `turnLate` there is a turn, or the daemon's decision after it, that came more 
 A `catch-up` that waited names the same fields, its work starting when the outbox publishes it.
 It names `letOutAt` but no `joinedAt`, since its notice records no join.
 To see why one claim waits, read its lines in the daemon's log: `supervise: this launch waits for
-its turn in the wake pacing` when it joined, with the turns and both queues ahead of it, and
-`supervise: the launch waiting for its turn in the wake pacing was dropped` with the `cause`, where
-a decision took it off the pacing rather than run it.
+its turn in the wake pacing` when it joined, with the turns ahead of it and the three queues'
+lengths, and `supervise: the launch waiting for its turn in the wake pacing was dropped` with the
+`cause`, where a decision took it off the pacing rather than run it.
 An empty array says the wave has
 gone out; the latest `dueAt` in it is the pacing's estimate of when the last of the wave goes.
 A claim on that list needs

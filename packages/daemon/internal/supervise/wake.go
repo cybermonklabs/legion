@@ -129,7 +129,7 @@ func StartsProcess(kind WakeKind) bool {
 // how long after its let-out a place its caller took may reach the gate and still run at once,
 // and the rate and the burst are what the line that launch writes says it was held to (wakeRan).
 type WakePace struct {
-	// Pacer is the daemon's two queues in front of its one limiter (wakepace.Pacer): a paced
+	// Pacer is the daemon's three queues in front of its one limiter (wakepace.Pacer): a paced
 	// wake takes a place in the queue its claim's class names (WakeQueue), or back at the
 	// position a suspension or stop kept for the claim's launch (placeFor), and runs when the
 	// pacer lets that place out. A waiting place has drawn no token, so a wake that leaves its

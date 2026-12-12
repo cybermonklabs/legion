@@ -31,7 +31,7 @@ func TestABootGivesNoPlaceToAnUnfinishedLaunchHeldForItsFailedLaunches(t *testin
 	r := newBootRigEdited(t, 2, &outboxClaimStore{}, func(claims []supervise.Claim) {
 		now := time.Now().UTC()
 		claims[1].LaunchFailureTimes = []time.Time{now.Add(-20 * time.Minute), now.Add(-10 * time.Minute)}
-	})
+	}, nil)
 
 	if refused := r.s.launchUnfinished(context.Background(), waitingLaunches(unfinishedOf(r.claims))); len(refused) != 0 {
 		t.Fatalf("the relaunch refused %v", refused)

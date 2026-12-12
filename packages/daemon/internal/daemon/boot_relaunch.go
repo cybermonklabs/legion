@@ -242,19 +242,18 @@ func (s *supervision) recordedDeath(token claim.Token) (*bootRelaunch, bool) {
 //
 // A claim whose release the store refused keeps the place it was handed for the sweep that retries
 // it, so a refusal that clears costs the claim no place: its place goes back into its queue's pool,
-// and each claim of the retry takes its place in owed order. A kept place that waits in the second
-// queue of a claim the first queue's rule names now moves there (wakepace.Place.Mark), and one that
-// waits outside the new queue of a claim now classed a first start is given up
-// (wakepace.Place.Leave), and the claim joins the new queue's pool, as the gate would move them
-// (supervise's placeFor). The pool is what keeps that order when places are let out: a kept place
-// the pacer let out while its claim was refused — a turn spent, since nothing was bound to it — is
-// replaced by a place joined afresh at its queue's back, but the pool sorts the places still
-// waiting ahead of the fresh ones and hands the earliest to the claim owed longest, so the claims
-// owed longest do not launch last, and a place let out long ago is never run at once, which would
-// let every claim a store outage held launch together outside the pace. A refused claim whose place
-// the pacer let out is handed none and joins none while it stays refused, so a refusal that never
-// clears does not take a turn of the pacing at every sweep; its release, when it comes, joins it
-// one.
+// and each claim of the retry takes its place in owed order. A kept place that still waits is kept
+// or given up by the claim's class now, as the gate would (supervise.KeepCarriedPlace): one in the
+// second queue moves to the first where the first queue's rule names the claim now, and one given
+// up for a claim now classed a first start leaves the claim to join the new queue's pool. The pool
+// is what keeps that order when places are let out: a kept place the pacer let out while its claim
+// was refused — a turn spent, since nothing was bound to it — is replaced by a place joined afresh
+// at its queue's back, but the pool sorts the places still waiting ahead of the fresh ones and
+// hands the earliest to the claim owed longest, so the claims owed longest do not launch last, and
+// a place let out long ago is never run at once, which would let every claim a store outage held
+// launch together outside the pace. A refused claim whose place the pacer let out is handed none,
+// joins none and reads no class while it stays refused, so a refusal that never clears does not
+// take a turn of the pacing at every sweep; its release, when it comes, joins it one.
 func (s *supervision) placeRelaunches(ctx context.Context, launches []*bootRelaunch) {
 	deps := &s.supervisor.deps
 	type owed struct {
@@ -277,22 +276,18 @@ func (s *supervision) placeRelaunches(ctx context.Context, launches []*bootRelau
 			l.place = nil
 			continue
 		}
+		var out bool
+		if l.place != nil {
+			_, out = l.place.Let()
+		}
+		if out && l.release == releaseRefused {
+			continue
+		}
 		queue := supervise.LaunchQueue(ctx, deps, &c, supervise.WakeLaunch)
 		if l.place != nil {
-			if _, out := l.place.Let(); out {
-				if l.release == releaseRefused {
-					continue
-				}
-			} else if queue == wakepace.New && l.place.Queue() != wakepace.New {
-				// A first start waits in the new queue whatever place it kept, as the gate would
-				// give that place up for a new-queue join (supervise's placeFor).
-				l.place.Leave()
-			} else {
-				// A claim marked since its place was taken waits in the first queue, as the gate
-				// would move its place there (supervise's placeFor).
-				if queue == wakepace.First {
-					l.place.Mark()
-				}
+			// A kept place that still waits moves as the gate would move it, or is given up for a
+			// first start's new-queue place (supervise's placeFor).
+			if !out && supervise.KeepCarriedPlace(l.place, queue) {
 				queue = l.place.Queue()
 				queues[queue].kept = append(queues[queue].kept, l.place)
 			}

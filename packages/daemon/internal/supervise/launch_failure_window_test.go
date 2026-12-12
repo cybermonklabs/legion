@@ -2,7 +2,7 @@ package supervise
 
 // A claim whose launches end before ready
 // launch_failure_limit times within the hour is launched no more in that hour, and takes no turn of
-// either queue of the wake pacing, until the hour has passed or a retry a person or the controller
+// any queue of the wake pacing, until the hour has passed or a retry a person or the controller
 // asks starts its count over, or a person's re-admission of its issue does, once. A launch that
 // reaches ready clears the count. A launch a suspension or the daemon's stop cancels, and an end
 // the charge policy exempts (Charges), adds nothing.

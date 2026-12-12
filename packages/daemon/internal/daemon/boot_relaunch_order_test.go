@@ -64,20 +64,13 @@ type bootRig struct {
 
 func newBootRig(t *testing.T, n int, store supervise.Store, restored ...supervise.Claim) *bootRig {
 	t.Helper()
-	return newBootRigEdited(t, n, store, nil, restored...)
+	return newBootRigEdited(t, n, store, nil, nil, restored...)
 }
 
 // newBootRigEdited is newBootRig with edit, when not nil, changing its n unfinished launches before
-// the boot restores them.
-func newBootRigEdited(t *testing.T, n int, store supervise.Store, edit func([]supervise.Claim), restored ...supervise.Claim) *bootRig {
-	t.Helper()
-	return newBootRigTuned(t, n, store, edit, nil, restored...)
-}
-
-// newBootRigTuned is newBootRigEdited with tune, when not nil, setting what else the supervisor's
-// Deps need before the boot restores its machines over them, as the daemon sets them
-// (openSupervision).
-func newBootRigTuned(t *testing.T, n int, store supervise.Store, edit func([]supervise.Claim), tune func(*supervise.Deps),
+// the boot restores them, and tune, when not nil, setting what else the supervisor's Deps need
+// before the boot restores its machines over them, as the daemon sets them (openSupervision).
+func newBootRigEdited(t *testing.T, n int, store supervise.Store, edit func([]supervise.Claim), tune func(*supervise.Deps),
 	restored ...supervise.Claim) *bootRig {
 	t.Helper()
 	project, _ := claim.ProjectToken("legion")
@@ -250,7 +243,7 @@ func TestABootRelaunchesAFirstStartAheadOfEveryRestart(t *testing.T) {
 	t.Parallel()
 	const n = 3
 	// claims[0] is owed least and never ran a process in its issue's run 2; the other two did.
-	r := newBootRigTuned(t, n, &outboxClaimStore{}, func(claims []supervise.Claim) {
+	r := newBootRigEdited(t, n, &outboxClaimStore{}, func(claims []supervise.Claim) {
 		claims[1].ProcessRun, claims[2].ProcessRun = 2, 2
 	}, func(deps *supervise.Deps) {
 		deps.IssueRun = func(context.Context, supervise.Claim) (uint64, error) { return 2, nil }
@@ -338,7 +331,7 @@ func TestABootRelaunchOfAClaimHoldingOnlyItsRelaunchNoticeGoesBehindOwedWork(t *
 	const n = 4
 	r := newBootRigEdited(t, n, &outboxClaimStore{}, func(claims []supervise.Claim) {
 		claims[n-1].Pending.ID = "relaunch:the-last-process-ended"
-	})
+	}, nil)
 
 	if refused := r.s.launchUnfinished(context.Background(), waitingLaunches(unfinishedOf(r.claims))); len(refused) != 0 {
 		t.Fatalf("the relaunch refused %v", refused)

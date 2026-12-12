@@ -172,6 +172,17 @@ func (c *waveClock) fireNext() bool {
 	return true
 }
 
+// dropTimers ends every timer armed on the clock, as a stopped daemon's timers end with its
+// process: none of them fires into a later move of the clock.
+func (c *waveClock) dropTimers() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, timer := range c.timers {
+		timer.done = true
+	}
+	c.timers = nil
+}
+
 // advanceToLaunch moves the clock on from timer to timer until the runtime has made want
 // launches (advanceUntil), so each launch runs at a turn of the pacer's own.
 func advanceToLaunch(t *testing.T, clock *waveClock, rt *waveRuntime, want int) {

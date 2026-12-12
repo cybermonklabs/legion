@@ -351,7 +351,7 @@ func (p *Pacer) turn() {
 		p.letOut(pl, now, p.turns-pl.joined, now.Sub(p.pending))
 		release, let, pl.release = pl.release, pl.let, nil
 	}
-	if len(p.queues[New])+len(p.queues[First])+len(p.queues[Second]) > 0 {
+	if p.head() != nil {
 		next = p.limiter.Reserve(now)
 		p.pending, p.held, arm = next, true, true
 	}

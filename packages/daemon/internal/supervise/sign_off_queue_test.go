@@ -106,7 +106,7 @@ func TestEveryOtherStartKeepsItsQueueAndThePace(t *testing.T) {
 			c := wakeClaim(claim.Token("legion-legion-legion-209-"+string(role)), StateSuspended)
 			c.Role = role
 			// The claim ran a process in its issue's run 1, so its launch there is a restart, which
-			// this rule is of (FirstStart).
+			// this rule is of (firstStart).
 			c.ProcessRun = 1
 			if got := WakeQueue(&c, WakeLaunch, 1); got != wakepace.Second {
 				t.Errorf("a paced wake of the %s's claim with no mark waits in the %s queue, want the second (other)", role, got)

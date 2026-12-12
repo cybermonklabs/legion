@@ -11,12 +11,13 @@ package daemon
 // Each first start reaches the daemon by the path that raises it in production: Dispatch's
 // issue.updated of a person handing a root to Legion, which admission admits or re-admits and
 // whose architect it starts; the start row the workflow writes for a phase worker's start
-// (workflow.StartOrOwe), which the outbox runs; and the owner's sign-off and the retro's completion,
-// applied as the API applies them, which start the merger. The backlog is a restart's: the
-// launches the daemon before left unfinished, which the boot relaunches; the stale-plugin lane's
-// refreshes; the resumes of claims the idle release suspended, raised by a listener's report of a
-// message and by a wake's start row; and the relaunches the runtime's ends raise. The controller's
-// actions go through the daemon's routes under a registered controller's grant.
+// (workflow.StartOrOwe), which the outbox runs; the controller's resume of a claim it suspended
+// while its launch waited; and the owner's sign-off and the retro's completion, applied as the API
+// applies them, which start the merger. The backlog is a restart's: the launches the daemon before
+// left unfinished, which the boot relaunches; the stale-plugin lane's refreshes; the resumes of
+// claims the idle release suspended, raised by a listener's report of a message and by a wake's
+// start row; and the relaunches the runtime's ends raise. The controller's actions go through the
+// daemon's routes under a registered controller's grant.
 //
 // Every assertion reads what production serves: GET /legion/v1/state's wakesWaiting and their
 // estimates, the daemon's JSON log lines of a join (`supervise: this launch waits for its turn in
@@ -50,11 +51,14 @@ import (
 
 // The proof's issues, by number, each a root of its own tree.
 const (
-	// The unfinished launches the first boot relaunches as restarts: firstStartMarked from 101,
-	// each marked for a waiting message, in the first queue, and firstStartUnmarked from 201 in the
-	// second. They are the backlog every later step lets turns go to.
-	firstStartMarked   = 8
-	firstStartUnmarked = 44
+	// The unfinished launches the first boot relaunches as restarts: firstStartMarkedCount of them
+	// from firstStartMarkedFrom, each marked for a waiting message, in the first queue, and
+	// firstStartUnmarkedCount from firstStartUnmarkedFrom in the second. They are the backlog every
+	// later step lets turns go to.
+	firstStartMarkedFrom    = 101
+	firstStartMarkedCount   = 8
+	firstStartUnmarkedFrom  = 201
+	firstStartUnmarkedCount = 44
 	// The stale claims the first boot's stale-plugin pass refreshes: 301 and 302 in the second
 	// queue, and 303, marked for a message, in the first.
 	firstStartStale       = 301
@@ -68,9 +72,9 @@ const (
 	// The first starts of step 2: 600, a new root a person hands to Legion; 601, a running issue
 	// with no claim, whose implementer and second implementer start; 602, a parked root whose
 	// architect ran a process in its run before, which a person hands back; 603, a running issue
-	// whose implementer was stopped while its launch waited, before any process started, and is
-	// marked for a message; and
-	// 604, a root at its owner's acceptance, whose merger starts after the sign-off.
+	// whose implementer the controller suspended while its launch waited, before any process
+	// started, marked for a message, which the controller resumes; and 604, a root at its owner's
+	// acceptance, whose merger starts after the sign-off.
 	firstStartAdmitted   = 600
 	firstStartWorkers    = 601
 	firstStartReadmitted = 602
@@ -83,7 +87,8 @@ const (
 	// parked root whose architect's process still runs.
 	firstStartRetired     = 801
 	firstStartAliveParked = 802
-	// The roots whose held catch-ups the second and third boots let out by their burst.
+	// The roots whose held catch-ups the second and third boots let out by their burst: two of the
+	// unmarked restarts' roots (from firstStartUnmarkedFrom), reused for their architects' catch-ups.
 	firstStartSecondBurst = 202
 	firstStartThirdBurst  = 203
 )
@@ -109,9 +114,6 @@ type firstStartProof struct {
 	failed string
 	// judged is how many of the epoch's turns have been held to their lines (judgeTurns).
 	judged int
-	// controller is the project's registered controller, whose grants the controller's actions
-	// carry.
-	controller *p0StartLive
 	// The claims seeded for the wakes step 1 raises after the boot.
 	withMessage, withNone, displaced, aliveArchitect supervise.Claim
 	// firsts is step 2's first starts in the order they joined, and backlog every other wake
@@ -173,12 +175,12 @@ func (p *firstStartProof) bootLeavesABacklog() {
 	r := p.r
 	t := r.t
 	var waits []*pacingWake
-	for i := range firstStartMarked {
-		n := 101 + i
+	for i := range firstStartMarkedCount {
+		n := firstStartMarkedFrom + i
 		waits = append(waits, r.pacedWake(n, fmt.Sprintf("marked restart %d", n), firstStartPriority, true, supervise.WakeLaunch, r.unfinished))
 	}
-	for i := range firstStartUnmarked {
-		n := 201 + i
+	for i := range firstStartUnmarkedCount {
+		n := firstStartUnmarkedFrom + i
 		waits = append(waits, r.pacedWake(n, fmt.Sprintf("restart %d", n), firstStartPriority, false, supervise.WakeLaunch, r.unfinished))
 	}
 	for n := firstStartStale; n <= firstStartStaleMarked; n++ {
@@ -189,7 +191,7 @@ func (p *firstStartProof) bootLeavesABacklog() {
 	p.displaced = r.owing(firstStartDisplaced, r.idle(firstStartDisplaced, r.key(firstStartDisplaced), api.DaemonAPIVersion()))
 	r.root(firstStartDisplaced, firstStartPriority, p.displaced)
 	p.seedFirstStartIssues()
-	last := r.key(200 + firstStartUnmarked)
+	last := r.key(firstStartUnmarkedFrom + firstStartUnmarkedCount - 1)
 	burst := r.expect("the burst's catch-up", r.architectKey(last), last, pacingSecond, r.catchUp(last))
 
 	r.boot()
@@ -222,10 +224,11 @@ func (p *firstStartProof) bootLeavesABacklog() {
 // Step 2. The first starts join, in this order: the architect of a root admission admits; the
 // first start of a phase worker's claim of a running issue that has run no process in the run; a
 // second claim of that same role; the architect of a re-admitted root, which ran a process in an
-// earlier run; a first start whose claim has a message waiting as it joins; and the merger's first
-// start after the owner's sign-off, which carries the sign-off's mark. Each joins the queue new,
-// its line naming the three queues as they stood, and the state puts each at the next turns, in
-// that order, ahead of every wake of the backlog.
+// earlier run; the controller's resume of a first start it suspended while its launch waited,
+// whose claim has a message waiting as it joins; and the merger's first start after the owner's
+// sign-off, which carries the sign-off's mark. Each joins the queue new, its line naming the three
+// queues as they stood, and the state puts each at the next turns, in that order, ahead of every
+// wake of the backlog.
 func (p *firstStartProof) firstStartsJoin() {
 	r := p.r
 	t := r.t
@@ -250,8 +253,9 @@ func (p *firstStartProof) firstStartsJoin() {
 	p.firstJoined("the architect of a re-admitted root", pacingKey{claim: r.token(issue, claim.RoleArchitect), kind: supervise.WakeLaunch}, issue)
 
 	issue = r.key(firstStartMarkedNew)
-	p.phaseStart(issue, claim.RoleImplementer, "", phase.Implementing)
-	p.firstJoined("a first start marked for a message as it joins", pacingKey{claim: r.token(issue, claim.RoleImplementer), kind: supervise.WakeLaunch}, issue)
+	name := "the controller's resume of a first start marked for a message as it joins"
+	r.controllerAction(p.registerController(), "/legion/v1/agents/resume", &pacingWake{issue: issue, name: name})
+	p.firstJoined(name, pacingKey{claim: r.token(issue, claim.RoleImplementer), kind: supervise.WakeLaunch}, issue)
 
 	issue = p.signOffIntoMerging(firstStartSignedOff)
 	p.firstJoined("the merger's first start after the sign-off", pacingKey{claim: r.token(issue, claim.RoleMerger), kind: supervise.WakeLaunch}, issue)
@@ -568,22 +572,25 @@ func (p *firstStartProof) seedFirstStartIssues() {
 
 	key := r.key(firstStartReadmitted)
 	architect := r.token(key, claim.RoleArchitect)
-	p.rootAt(firstStartReadmitted, phase.Admitted, "backlog", &lingers, supervise.Claim{Token: architect, Project: project, Tree: key, Issue: key,
-		Role: claim.RoleArchitect, Generation: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon,
-		Session: "ses_" + string(architect), SessionFile: "/sessions/" + string(architect) + ".jsonl", ServingGeneration: 1,
-		PluginContract: current, ProcessRun: 1, BootTokenHash: supervise.HashBootToken("seeded-" + string(architect))})
+	r.rootIn(firstStartReadmitted, firstStartPriority, phase.Admitted, "backlog", &lingers, supervise.Claim{Token: architect,
+		Project: project, Tree: key, Issue: key, Role: claim.RoleArchitect, Generation: 1, State: supervise.StateSuspended,
+		SuspendedBy: supervise.SuspendedByDaemon, Session: "ses_" + string(architect), SessionFile: "/sessions/" + string(architect) + ".jsonl",
+		ServingGeneration: 1, PluginContract: current, ProcessRun: 1, BootTokenHash: supervise.HashBootToken("seeded-" + string(architect))})
 
+	// The controller suspended the implementer of 603 while its first launch waited, before any
+	// process started, so it ran none in the run; a message for it comes before the boot, which the
+	// store marks a suspended claim for.
 	key = r.key(firstStartMarkedNew)
-	stopped := r.token(key, claim.RoleImplementer)
-	r.root(firstStartMarkedNew, firstStartPriority, supervise.Claim{Token: stopped, Project: project, Tree: key, Issue: key,
-		Role: claim.RoleImplementer, Generation: 1, State: supervise.StateRetired, Session: "ses_" + string(stopped),
-		SessionFile: "/sessions/" + string(stopped) + ".jsonl", PluginContract: current,
-		BootTokenHash: supervise.HashBootToken("seeded-" + string(stopped))})
-	r.marked(stopped)
+	suspended := r.token(key, claim.RoleImplementer)
+	r.root(firstStartMarkedNew, firstStartPriority, supervise.Claim{Token: suspended, Project: project, Tree: key, Issue: key,
+		Role: claim.RoleImplementer, Generation: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByController,
+		Session: "ses_" + string(suspended), SessionFile: "/sessions/" + string(suspended) + ".jsonl", PluginContract: current,
+		BootTokenHash: supervise.HashBootToken("seeded-" + string(suspended))})
+	r.marked(suspended)
 
 	key = r.key(firstStartSignedOff)
 	owner := r.idleRole(firstStartSignedOff, key, key, claim.RoleArchitect, current)
-	p.rootAt(firstStartSignedOff, phase.Accepting, workflow.PhaseStatus(phase.Accepting), nil, owner,
+	r.rootIn(firstStartSignedOff, firstStartPriority, phase.Accepting, workflow.PhaseStatus(phase.Accepting), nil, owner,
 		r.idleRole(1000+firstStartSignedOff, key, key, claim.RoleImplementer, current))
 	seedAcceptanceRun(r.t, r.st.Pool(), key, "default", 1, owner.Token, record.RunOpen, r.origin)
 
@@ -597,27 +604,7 @@ func (p *firstStartProof) seedFirstStartIssues() {
 	key = r.key(firstStartAliveParked)
 	p.aliveArchitect = r.idleRole(firstStartAliveParked, key, key, claim.RoleArchitect, current)
 	p.aliveArchitect.ProcessRun = 1
-	p.rootAt(firstStartAliveParked, phase.Admitted, "backlog", &lingers, p.aliveArchitect)
-}
-
-// rootAt seeds issue n as a root of its own tree in ph at generation 1, handed to Legion and on
-// Dispatch's board at status, as root does for one in implementing; lingers, where set, is when
-// the linger of a root a person parked runs out (record.Issue.Lingers).
-func (p *firstStartProof) rootAt(n int, ph phase.Phase, status string, lingers *time.Time, claims ...supervise.Claim) string {
-	r := p.r
-	key := r.key(n)
-	own, _ := record.DispatchPriority(firstStartPriority.own)
-	resolved, _ := record.DispatchPriority(firstStartPriority.resolved)
-	seedWorkflowTreeIn(r.t, r.st, r.project, record.Issue{Key: key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo,
-		Project: r.cfg.Project, Tree: key, Title: key, Phase: ph, Generation: 1, Status: status, DispatchStatus: status,
-		HandedOver: true, Rank: "U", LastDispatchSeq: 1, LingerUntil: lingers, Priority: own,
-		Resolved: record.Resolved{Known: true, Priority: resolved}}, claims...)
-	r.board.place(key, status, "", true)
-	r.board.prioritize(key, firstStartPriority)
-	for _, c := range claims {
-		writePrompt(r.t, r.cfg, c.Token)
-	}
-	return key
+	r.rootIn(firstStartAliveParked, firstStartPriority, phase.Admitted, "backlog", &lingers, p.aliveArchitect)
 }
 
 // released seeds issue n as a running root whose implementer the idle release suspended: its
@@ -883,15 +870,7 @@ func (p *firstStartProof) readmitted(issue string) {
 	r := p.r
 	testwait.Eventually(r.t, issue+"'s re-admission and its starts", func() bool {
 		p.dueNow(issue)
-		if r.d.state().Issues[issue].Generation != 2 {
-			return false
-		}
-		var left int
-		if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and kind = 'supervise'`,
-			issue).Scan(&left); err != nil {
-			r.t.Fatalf("count the supervise rows of %s: %v", issue, err)
-		}
-		return left == 0
+		return r.d.state().Issues[issue].Generation == 2 && outboxRowsOfKind(r.t, r.st.Pool(), issue, record.OutboxKindSupervise) == 0
 	})
 }
 
@@ -936,10 +915,10 @@ func (p *firstStartProof) inPhase(issue string, want phase.Phase) {
 	})
 }
 
-// registerController registers the project's controller with the daemon now booted, whose grants
-// the controller's actions carry (p0StartLive.registerController).
+// registerController registers the project's controller with the daemon now booted and answers
+// it, whose grants the controller's actions carry (p0StartLive.registerController).
 func (p *firstStartProof) registerController() *p0StartLive {
-	p.controller = &p0StartLive{liveProof: p.r.liveProof}
-	p.controller.registerController()
-	return p.controller
+	controller := &p0StartLive{liveProof: p.r.liveProof}
+	controller.registerController()
+	return controller
 }

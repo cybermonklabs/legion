@@ -639,15 +639,15 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	// would let their wakes out on the same instants, and the organization they share would see
 	// both bursts in one minute.
 	//
-	// Every paced wake waits in front of that limiter in the pacer's two queues, on the machines'
-	// own clock (wakepace.NewPacer, plan.clock): a wake for a role with an Envoy message waiting,
-	// or the relaunch of a role whose own process died, goes ahead of a restart's backlog,
-	// and the pacer draws each turn from the limiter, so the rate stays
-	// the daemon's one rate. wakeInterval is what one wake of the limiter costs, which the gate
-	// reads how late a place the boot took may run at once by (supervise.WakePace.Interval). A
-	// rate of zero is the pacing off, and each lane is handed no pacer at all rather than one that
-	// paces nothing, which is how both read the pacing off (workflow.Config.HoldCatchUp,
-	// supervise.WakePace.Pacer).
+	// Every paced wake waits in front of that limiter in the pacer's three queues, on the machines'
+	// own clock (wakepace.NewPacer, plan.clock): an agent's first start in its issue's run goes
+	// ahead of every restart, then a wake for a role with an Envoy message waiting, or the relaunch
+	// of a role whose own process died, goes ahead of a restart's backlog, and the pacer draws each
+	// turn from the limiter, so the rate stays the daemon's one rate. wakeInterval is what one wake
+	// of the limiter costs, which the gate reads how late a place the boot took may run at once by
+	// (supervise.WakePace.Interval). A rate of zero is the pacing off, and each lane is handed no
+	// pacer at all rather than one that paces nothing, which is how both read the pacing off
+	// (workflow.Config.HoldCatchUp, supervise.WakePace.Pacer).
 	var (
 		wakePacer    *wakepace.Pacer
 		wakeInterval time.Duration
@@ -2836,7 +2836,7 @@ func pacedCatchUps(ctx context.Context, tx pgx.Tx, records record.Store, project
 // records its boot, and after one with it did, which then stamps that boot (Run).
 //
 // pacer is the daemon's one wake pacer (run builds it, then shares it with the workflow):
-// the two queues every paced launch and catch-up takes a place in, and nil while the operator
+// the three queues every paced launch and catch-up takes a place in, and nil while the operator
 // paces nothing, which is the gate's reading
 // of the pacing off (supervise's reserveWake). interval is that limiter's Interval, and it must
 // come from the same limiter: the gate reads how late a place the boot took may run at once by it

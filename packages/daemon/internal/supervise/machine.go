@@ -675,7 +675,7 @@ type Claim struct {
 	// (claim.StartGeneration: the tree's run for the tree's own architect, the issue's own
 	// generation for every other claim), which Deps.IssueRun reads from the record. It is what
 	// tells a launch that is the claim's first start in its issue's run from a restart
-	// (FirstStart, WakeQueue): neither Generation, which grows before a try that may start no
+	// (firstStart, WakeQueue): neither Generation, which grows before a try that may start no
 	// process (writeTry), nor the count of launches can. Three decisions stamp it, each keeping the
 	// larger of the stamp and the run it names: the launch try that starts a process, with the run
 	// its start serves (launchTries, Start.Generation); the first gone verdict of the process the
@@ -1562,7 +1562,7 @@ type Deps struct {
 	// (record.Issue.GenerationOf of a start: the tree's run for the tree's own architect, the
 	// issue's own generation for every other role), and 0 for an issue the record does not hold
 	// (internal/daemon's workflowRuntime.issueRun). A launch's class reads it (LaunchQueue,
-	// FirstStart), and the gone verdict and the let-go of a live process stamp the claim with it
+	// firstStart), and the gone verdict and the let-go of a live process stamp the claim with it
 	// (stampRunNow, Claim.ProcessRun). nil — a daemon with no workflow, and every harness that sets
 	// none — reads none: no launch is a first start, and neither stamp reads a run.
 	IssueRun func(ctx context.Context, c Claim) (uint64, error)
@@ -7113,7 +7113,7 @@ func (m *Machine) reportedProcess(observation runtime.Observation) (cleared, del
 // read now, which it records with the end (stampRunNow, Claim.ProcessRun). A claim that records no
 // process has none to mark.
 func (m *Machine) markProcessEnded(ctx context.Context) bool {
-	if m.claim.Locator == nil || !m.claim.ProcessEndedAt().IsZero() {
+	if !m.claim.processAlive() {
 		return false
 	}
 	if !m.launchMet() && !IsStarting(m.claim.State) {

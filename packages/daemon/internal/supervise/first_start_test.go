@@ -52,20 +52,6 @@ func (r *issueRuns) readsSoFar() int {
 	return r.reads
 }
 
-// issueRunHarness is newHarnessOf over c whose machines read their issue's run through runs, with
-// no pacing: every launch runs where it is raised.
-func issueRunHarness(t *testing.T, c Claim, runs *issueRuns) *harness {
-	t.Helper()
-	h := newBareHarness(t)
-	h.deps.IssueRun = runs.read
-	h.token = c.Token
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
-		t.Fatal(err)
-	}
-	h.start(c)
-	return h
-}
-
 // wantProcessRun is the claim's record of the newest run it ran a process in, in memory and in
 // the store alike.
 func (h *harness) wantProcessRun(when string, want uint64) {
@@ -82,7 +68,7 @@ func (h *harness) wantProcessRun(when string, want uint64) {
 // that records a process alive now, restarts in the queue its reason names; a plugin refresh and a
 // launch of no run read are never first starts.
 //
-// Negative controls: FirstStart reading the claim's Generation or its launches in place of
+// Negative controls: firstStart reading the claim's Generation or its launches in place of
 // ProcessRun fails the re-admitted row and the rows of a claim that never ran; a mark ahead of the
 // class fails the marked rows; a live process read by ProcessRun alone fails the live rows.
 func TestAFirstStartIsALaunchOfAClaimThatRanNoProcessInItsIssuesRun(t *testing.T) {
@@ -130,8 +116,8 @@ func TestAFirstStartIsALaunchOfAClaimThatRanNoProcessInItsIssuesRun(t *testing.T
 			if got := WakeQueue(&c, row.kind, row.run); got != row.want {
 				t.Errorf("a %s wake waits in the %s queue, want the %s", row.kind, got, row.want)
 			}
-			if got, want := FirstStart(&c, row.kind, row.run), row.want == wakepace.New; got != want {
-				t.Errorf("FirstStart = %t, want %t", got, want)
+			if got, want := firstStart(&c, row.kind, row.run), row.want == wakepace.New; got != want {
+				t.Errorf("firstStart = %t, want %t", got, want)
 			}
 		})
 	}
@@ -242,7 +228,7 @@ func TestAClaimRecordsTheRunsItRanAProcessIn(t *testing.T) {
 	t.Run("the let-go of a live process stamps the run read then", func(t *testing.T) {
 		t.Parallel()
 		runs := &issueRuns{runs: []uint64{3}}
-		h := issueRunHarness(t, queuedClaim(), runs)
+		h := newHarnessOf(t, queuedClaim(), func(d *Deps) { d.IssueRun = runs.read })
 		h.reach(StateIdle)
 		h.wantProcessRun("before the let-go", 0)
 		h.must(RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Reason: "its pod was released"})
@@ -253,7 +239,7 @@ func TestAClaimRecordsTheRunsItRanAProcessIn(t *testing.T) {
 	t.Run("the first gone verdict stamps the run, and the let-go of the dead process keeps it", func(t *testing.T) {
 		t.Parallel()
 		runs := &issueRuns{runs: []uint64{2, 9}}
-		h := issueRunHarness(t, queuedClaim(), runs)
+		h := newHarnessOf(t, queuedClaim(), func(d *Deps) { d.IssueRun = runs.read })
 		h.reach(StateReady)
 		h.observe(runtime.Gone)
 		h.relaunched()
@@ -286,7 +272,7 @@ func TestAStampWhoseReadFailsTakesTheRunTheClaimKnows(t *testing.T) {
 	runs := &issueRuns{err: errors.New("the record did not answer")}
 	c := queuedClaim()
 	c.ServingGeneration = 6
-	h := issueRunHarness(t, c, runs)
+	h := newHarnessOf(t, c, func(d *Deps) { d.IssueRun = runs.read })
 	h.reach(StateReady)
 	h.must(RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Reason: "its pod was released"})
 	h.wantProcessRun("after a let-go whose read failed", 6)

@@ -186,14 +186,22 @@ func (r *pacingLive) architectKey(issue string) pacingKey {
 // listing changes nothing of it. It answers the issue's key.
 func (r *pacingLive) root(n int, priority liveDispatchPriority, claims ...supervise.Claim) string {
 	r.t.Helper()
+	return r.rootIn(n, priority, phase.Implementing, "in_progress", nil, claims...)
+}
+
+// rootIn is root in ph, on Dispatch's board and in the record at status; lingers, where set, is
+// when the linger of a root a person parked runs out (record.Issue.Lingers).
+func (r *pacingLive) rootIn(n int, priority liveDispatchPriority, ph phase.Phase, status string, lingers *time.Time,
+	claims ...supervise.Claim) string {
+	r.t.Helper()
 	key := r.key(n)
 	own, _ := record.DispatchPriority(priority.own)
 	resolved, _ := record.DispatchPriority(priority.resolved)
 	seedWorkflowTreeIn(r.t, r.st, r.project, record.Issue{Key: key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo,
-		Project: r.cfg.Project, Tree: key, Title: key, Parent: record.ParentOf(priority.from), Phase: phase.Implementing, Generation: 1,
-		Status: "in_progress", DispatchStatus: "in_progress", HandedOver: true, Rank: "U", LastDispatchSeq: 1,
+		Project: r.cfg.Project, Tree: key, Title: key, Parent: record.ParentOf(priority.from), Phase: ph, Generation: 1,
+		Status: status, DispatchStatus: status, HandedOver: true, Rank: "U", LastDispatchSeq: 1, LingerUntil: lingers,
 		Priority: own, Resolved: record.Resolved{Known: true, Priority: resolved, From: priority.from}}, claims...)
-	r.board.place(key, "in_progress", priority.from, true)
+	r.board.place(key, status, priority.from, true)
 	r.board.prioritize(key, priority)
 	for _, c := range claims {
 		writePrompt(r.t, r.cfg, c.Token)
@@ -251,11 +259,16 @@ func (r *pacingLive) owing(n int, c supervise.Claim) supervise.Claim {
 
 // marked is token's claim marked for an Envoy message before the boot, as a listener's report
 // marked it under the daemon before (store.MarkClaimMessage): its paced wake waits in the first
-// queue.
+// queue, unless it is a first start. A claim the store takes no mark for, as it takes none for a
+// retired claim, fails the fixture, which would otherwise seed a mark that is not there.
 func (r *pacingLive) marked(token claim.Token) {
 	r.t.Helper()
-	if _, err := store.MarkClaimMessage(context.Background(), r.st.Pool(), token, r.origin.Add(-time.Minute)); err != nil {
+	mark, err := store.MarkClaimMessage(context.Background(), r.st.Pool(), token, r.origin.Add(-time.Minute))
+	if err != nil {
 		r.t.Fatalf("mark %s for a waiting message: %v", token, err)
+	}
+	if mark.IsZero() {
+		r.t.Fatalf("the store took no mark for %s, as it takes none for a retired claim", token)
 	}
 }
 
@@ -338,12 +351,7 @@ func (r *pacingLive) reboot(seed func()) []*pacingWake {
 	r.d.stop()
 	// The stopped daemon's timers end with its process: none of them fires into the clock the
 	// next daemon reads.
-	r.clock.mu.Lock()
-	for _, timer := range r.clock.timers {
-		timer.done = true
-	}
-	r.clock.timers = nil
-	r.clock.mu.Unlock()
+	r.clock.dropTimers()
 	r.mu.Lock()
 	r.sup, r.apply = nil, nil
 	r.mu.Unlock()

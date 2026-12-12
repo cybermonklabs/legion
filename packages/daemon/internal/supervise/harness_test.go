@@ -927,10 +927,14 @@ func newHarness(t *testing.T) *harness {
 	return newHarnessOf(t, queuedClaim())
 }
 
-// newHarnessOf is newHarness over the queued claim c; the walks drive c's token.
-func newHarnessOf(t *testing.T, c Claim) *harness {
+// newHarnessOf is newHarness over the queued claim c; the walks drive c's token. tune is whatever
+// else the test's own Deps need, set before the machine exists, as pacedHarness sets them.
+func newHarnessOf(t *testing.T, c Claim, tune ...func(*Deps)) *harness {
 	t.Helper()
 	h := newBareHarness(t)
+	for _, set := range tune {
+		set(&h.deps)
+	}
 	h.token = c.Token
 	if err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)

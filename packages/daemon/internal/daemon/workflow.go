@@ -828,7 +828,7 @@ func proveAppKeys(ctx context.Context, apps appauth.OwnerInstallations, installe
 // name (readBoot): the engine is given each hook's words, never a path.
 //
 // pacer is the daemon's one wake pacer as the engine's catch-ups reach it (run builds it, before
-// this and before supervision, whose launches wait in the same two queues): the catch-up a start
+// this and before supervision, whose launches wait in the same three queues): the catch-up a start
 // writes in place of a launch joins its second queue (workflow's claimReady, catchUpPacing), and
 // nil while the operator paces nothing, which is the engine's reading of the pacing off — the
 // catch-up is then due at once, as it always was.
@@ -1932,20 +1932,16 @@ func (w *workflowRuntime) phaseHolds(ctx context.Context, c supervise.Claim, d s
 	return true, nil
 }
 
-// issueRun answers supervise's Deps.IssueRun from the issue record in one read-only transaction:
-// the run of c's issue that a start of c's role serves now (record.Issue.GenerationOf of a start,
-// the tree's run for the tree's own architect and the issue's own generation for every other
-// role), and 0 for an issue the record does not hold, such as an operator's spawn's, whose launch is
-// then no first start. The wake pacing reads it to tell a claim's first start in its issue's run
-// from a restart (supervise.WakeQueue), and the claim's machine stamps it at the gone verdict and
-// the let-go of its process (supervise.Claim.ProcessRun).
+// issueRun answers supervise's Deps.IssueRun from the issue record, read in a transaction of its
+// own (recordedIssue): the run of c's issue that a start of c's role serves now
+// (record.Issue.GenerationOf of a start, the tree's run for the tree's own architect and the
+// issue's own generation for every other role), and 0 for an issue the record does not hold, such
+// as an operator's spawn's, whose launch is then no first start. The wake pacing reads it to tell a
+// claim's first start in its issue's run from a restart (supervise.WakeQueue), and the claim's
+// machine stamps it at the gone verdict and the let-go of its process (supervise.Claim.ProcessRun).
 func (w *workflowRuntime) issueRun(ctx context.Context, c supervise.Claim) (uint64, error) {
-	var issue *record.Issue
-	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		issue, err = w.records.Issue(ctx, tx, c.Issue)
-		return err
-	}); err != nil {
+	issue, err := w.recordedIssue(ctx, c.Issue)
+	if err != nil {
 		return 0, fmt.Errorf("read %s for the run its %s's start serves: %w", c.Issue, c.Role, err)
 	}
 	if issue == nil {
