@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  NATS test fixtures start the declared native natsd instead of Docker containers.
+  Bazel supplies the executable; native developer runs set LEGION_TEST_NATSD.
+  Authentication grants, deadlines and client-leak checks remain unchanged.
+time: 2026-12-12T06:19:44Z
+custom:
+  Issue: pr8923

@@ -1,12 +1,19 @@
 package runtimeinputs
 
 import (
-	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/tools/bazelci/inputidentity"
 )
@@ -20,6 +27,8 @@ case "$1" in
 -print-file-name=crtendS.o) printf '%s\n' "$FAKE_GCC_DIR/sub/../crtendS.o" ;;
 -print-file-name=libgcc.a) printf '%s\n' "$FAKE_GCC_DIR/libgcc.a" ;;
 -print-file-name=liblto_plugin.so) printf '%s\n' "$FAKE_GCC_DIR/liblto_plugin.so" ;;
+-E) printf '#include <...> search starts here:\n %s/include\nEnd of search list.\n' "$FAKE_GCC_DIR" >&2 ;;
+-###) printf '"%s/../bin2/collect2"\n' "$FAKE_GCC_DIR" >&2 ;;
 *) printf '%s\n' "${1#*=}" ;;
 esac
 `
@@ -28,10 +37,8 @@ const fixtureGit = "#!/bin/sh\nprintf '%s\\n' \"$FAKE_GIT_EXEC_PATH\"\n"
 const fixtureLDD = "#!/bin/sh\nprintf '%s' \"$FAKE_LDD_OUTPUT\"\n"
 const fixtureLDDOutput = "\tlinux-vdso.so.1 (0x00007ffc00000000)\n\tlibfake.so.1 => $ROOT/lib/libfake.so.1 (0x00007f0000000000)\n\t$ROOT/lib/ld-fake.so (0x00007f0000001000)\n"
 
-// fixtureRunner makes the exact layout the Python encoder read for pythonRunner. It covers
-// executable lookup, the compiler's absolute, PATH and absent paths, symlinks followed before
-// "..", shared libraries and their symlinks, recursive and hidden tree files, a symlinked file
-// versus a symlinked directory, broken links, and hard links within and between the Git trees.
+// fixtureRunner covers lookup, symlinks followed before "..", loader-resolved libraries,
+// recursive/hidden tree files, symlinked files versus directories and hard-linked aliases.
 func fixtureRunner(t *testing.T) (string, Host) {
 	t.Helper()
 	root, err := filepath.EvalSymlinks(t.TempDir())
@@ -87,6 +94,7 @@ func fixtureRunner(t *testing.T) (string, Host) {
 			t.Fatal(err)
 		}
 	}
+	writeFixture(t, root+"/gcc/include/stddef.h", "builtin header\n", 0o644)
 	host := Host{Path: root + "/bin1:" + root + "/bin2", GitTemplateDir: root + "/templates", Machine: "x86_64"}
 	t.Setenv("PATH", host.Path)
 	t.Setenv("FAKE_GIT_EXEC_PATH", root+"/helpers")
@@ -103,38 +111,6 @@ func writeFixture(t *testing.T, path, contents string, mode os.FileMode) {
 	}
 	if err := os.WriteFile(path, []byte(contents), mode); err != nil {
 		t.Fatal(err)
-	}
-}
-
-func TestRunnerMatchesPython(t *testing.T) {
-	root, host := fixtureRunner(t)
-	value, err := Runner(host)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, err := inputidentity.Canonical(value)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if normalized := strings.ReplaceAll(string(got), root, "$ROOT"); normalized != pythonRunner {
-		t.Errorf("runner value:\n got %s\nwant %s", normalized, pythonRunner)
-	}
-}
-
-func TestRunnerWithNoToolsMatchesPython(t *testing.T) {
-	root, host := fixtureRunner(t)
-	host.Path = root + "/empty-path"
-	value, err := Runner(host)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, err := inputidentity.Identity(value)
-	if err != nil {
-		t.Fatal(err)
-	}
-	const want = "v1:sha256:17f9de5638d4eb9135805da5268780ed2e0c39f60a6862ceaa3499afe3e229d8"
-	if got != want {
-		t.Errorf("runner identity %s, want Python's %s", got, want)
 	}
 }
 
@@ -162,7 +138,7 @@ func TestLDDNonzeroExitAndMissingResolvedFile(t *testing.T) {
 
 func TestCachesDigestHardlinksAndLibraries(t *testing.T) {
 	root, host := fixtureRunner(t)
-	r := &runner{host: host, digests: map[fileKey]fileDigest{}, libraries: map[string]map[string]string{}, hash: sha256.New(), buf: make([]byte, 1024)}
+	r := newRunner(host)
 	for _, dir := range []string{"helpers", "templates"} {
 		if _, err := r.tree(root + "/" + dir); err != nil {
 			t.Fatal(err)
@@ -191,7 +167,7 @@ func TestCachesDigestHardlinksAndLibraries(t *testing.T) {
 
 func TestTreeAbsentEmptyAndSymlinkedRoot(t *testing.T) {
 	root, host := fixtureRunner(t)
-	r := &runner{host: host, digests: map[fileKey]fileDigest{}, hash: sha256.New(), buf: make([]byte, 1024)}
+	r := newRunner(host)
 	for _, name := range []string{"missing", "helpers/git-add"} {
 		got, err := r.tree(root + "/" + name)
 		if err != nil || got != nil {
@@ -251,6 +227,802 @@ func TestLookupAndKernelMachine(t *testing.T) {
 	}
 }
 
-// Python's canonical value after reading fixtureRunner's layout; only its temporary absolute
-// root has been replaced. No digest or projection is computed by the code under test here.
-const pythonRunner = `{"compiler":{"cc1":{"bytes":"6a9b62ed34f291a4eac3b0a5ae4e8c2329334ce6c94a74714d045b829809a34b","libraries":{}},"collect2":{"bytes":"b6783e8117ca9089c1c3c87ab1f295d4a76c2205f2bc26556a30569e036e0e04","libraries":{}},"crtbegin.o":{"bytes":"8b3fd87f69cc56b3db11ca3a08264b03acd56617ea28c7909d4ac51efda2ea31","libraries":{}},"crtbeginS.o":null,"crtend.o":null,"crtendS.o":{"bytes":"a686a2bb9313f0564abcb9cdeb359bc3c3e33e0ab43e235007790e1ad7b5ae02","libraries":{}},"libgcc.a":{"bytes":"f0a17a43c74d2fe5474fa2fd29c8f14799e777d7d75a2cc4d11c20a6e7b161c5","libraries":{}},"libgcc_s.so.1":null,"liblto_plugin.so":{"bytes":"a2760b3ad107a56d74b3a4429f4b432db50c18427a0064357b5c1b17093bba0c","libraries":{"$ROOT/lib/ld-fake.so":"a7b535ddecc78867166390caf10d3772a3b033a3161bb5703e8b0d6b6d78cc18","$ROOT/lib/libfake.so.1.2":"717e91cb3bfd776bfbd979fabeb2c0a0e5a7d49f1ff35ec8b0713f3cc30032ec"}},"lto-wrapper":null,"lto1":null,"specs":null},"git_helpers":{".hidden":"e084a3683ef795d1cdbf5e9b253f2ca1f783ae0d0d6e47e419acbbc4fc80bbfa","a/b/c/deep":"64896f89fd11190013b70103e603a1c5826e56b7fb7d2197ab279b0690043599","bad\udcff":"1d7a363ce12430881ec56c9cf1409c49c491043618e598c356e2959040872f5a","caf\u00e9":"f6c83e3641a08ec21aebc01296ff12f5a46780f0fbadb1c8101309123b95d2c6","git-add":"0a18bec5e4bc66027ad63599f4ff2c31102274b6ecf596a0228dca6df5369ea6","git-commit":"0a18bec5e4bc66027ad63599f4ff2c31102274b6ecf596a0228dca6df5369ea6","mergetools/link":"ffc4d59b64ec9cb285f4ea0b69799aab12dd05d4aefb8ab5694c5363ea02ecf5","mergetools/meld":"ffc4d59b64ec9cb285f4ea0b69799aab12dd05d4aefb8ab5694c5363ea02ecf5"},"git_templates":{"description":"699aea17cac71d0302d7979d92197faa9981524f6d2f10d6b7aedd6f55a18cce","hooks/pre-commit.sample":"0a18bec5e4bc66027ad63599f4ff2c31102274b6ecf596a0228dca6df5369ea6","info/exclude":"7fe9659aaee5f225c10e7b1625369bfd2d59c82b4d446fb47b5505b8c6b40057"},"machine":"x86_64","schema":1,"tools":{"ar":null,"as":null,"bash":null,"cc":{"bytes":"42a063b9742244e42f9d95fb64afef33da4a80d63085909fe41506693bec26d7","libraries":{}},"chmod":null,"cp":null,"curl":{"bytes":"07912551645109ad90e181a16be432ba940e6aab1e839850748d04f620a9430d","libraries":{"$ROOT/lib/ld-fake.so":"a7b535ddecc78867166390caf10d3772a3b033a3161bb5703e8b0d6b6d78cc18","$ROOT/lib/libfake.so.1.2":"717e91cb3bfd776bfbd979fabeb2c0a0e5a7d49f1ff35ec8b0713f3cc30032ec"}},"dirname":null,"docker":null,"find":null,"flock":null,"gcc":{"bytes":"42a063b9742244e42f9d95fb64afef33da4a80d63085909fe41506693bec26d7","libraries":{}},"git":{"bytes":"6ae551e9f95d99cf7c23e51ebd919305b807d2ac6624a1f24e62fe7f1fbe5368","libraries":{}},"grep":null,"jq":{"bytes":"8196d23ac8c03c26070c76c0f35d4a0f0b79d0b6aaca2a3a91ab317524645c24","libraries":{}},"ld":null,"ln":null,"mkdir":null,"mktemp":null,"mv":null,"pgrep":null,"pkg-config":null,"python3":null,"readlink":null,"rm":null,"sed":null,"seq":null,"sh":null,"sha256sum":null,"sort":null,"strace":null,"tar":null,"uname":null,"unzip":null,"xargs":null}}`
+func identityOf(t *testing.T, value any) string {
+	t.Helper()
+	id, err := inputidentity.Identity(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+func pythonProbeJSON(t *testing.T, runtime map[string]any) string {
+	t.Helper()
+	encodePath := func(value any) any {
+		if value == nil {
+			return nil
+		}
+		return hex.EncodeToString([]byte(value.(string)))
+	}
+	document := map[string]any{"version_info": runtime["version_info"]}
+	for _, key := range []string{"executable", "libpq"} {
+		document[key] = encodePath(runtime[key])
+	}
+	modules := map[string]any{}
+	for name, path := range runtime["modules"].(map[string]any) {
+		modules[name] = encodePath(path)
+	}
+	document["modules"] = modules
+	for _, key := range []string{"stdlib_roots", "site_roots", "yaml_roots"} {
+		paths := []any{}
+		for _, path := range runtime[key].([]any) {
+			paths = append(paths, encodePath(path))
+		}
+		document[key] = paths
+	}
+	encoded, err := json.Marshal(document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(encoded)
+}
+
+func TestRunnerDeclaredToolBytes(t *testing.T) {
+	for _, name := range runnerTools {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			path := filepath.Join(root, name)
+			body := "#!/bin/sh\nexit 0\n"
+			switch name {
+			case "git":
+				body = "#!/bin/sh\nprintf '%s\\n' '" + root + "/absent-helpers'\n"
+			case "python3":
+				probe := pythonProbeJSON(t, map[string]any{
+					"executable": path, "version_info": map[string]any{"major": 3}, "libpq": nil,
+					"modules": map[string]any{}, "stdlib_roots": []any{}, "site_roots": []any{}, "yaml_roots": []any{},
+				})
+				body = "#!/bin/sh\nprintf '%s\\n' '" + probe + "'\n"
+			case "docker":
+				body = "#!/bin/sh\nprintf '{}\\n'\n"
+			case "gcc":
+				writeFixture(t, root+"/include/header.h", "header", 0o644)
+				body = "#!/bin/sh\ncase \"$1\" in\n-E) printf '#include <...> search starts here:\\n " + root + "/include\\nEnd of search list.\\n' >&2 ;;\n-###) printf 'collect2\\n' >&2 ;;\n*) printf '%s\\n' \"${1#*=}\" ;;\nesac\n"
+			}
+			writeFixture(t, path, body, 0o755)
+			host := Host{Path: root, GitTemplateDir: root + "/absent", Machine: "fixture"}
+			before, err := Runner(host)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if before["tools"].(map[string]any)[name] == nil {
+				t.Fatal("selected executable recorded absent")
+			}
+			writeFixture(t, path, body+"\n# upgraded executable bytes\n", 0o755)
+			after, err := Runner(host)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if identityOf(t, before) == identityOf(t, after) {
+				t.Fatal("executable byte mutation did not change runner identity")
+			}
+		})
+	}
+	root, host := fixtureRunner(t)
+	value, err := Runner(host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	compiler := value["compiler"].(map[string]any)
+	expected, err := newRunner(host).executableInputs(root + "/gcc/deep/crtendS.o")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(compiler["crtendS.o"], expected) {
+		t.Fatal("compiler path cleaned before resolving its symlink")
+	}
+	files := value["git_helpers"].(map[string]string)
+	for _, name := range []string{".hidden", "a/b/c/deep", "café", "bad\xff", "mergetools/link"} {
+		if files[name] == "" {
+			t.Errorf("missing helper %q", name)
+		}
+	}
+	if _, exists := files["linkdir/meld"]; exists {
+		t.Fatal("followed a Git helper directory symlink")
+	}
+	tools := value["tools"].(map[string]any)
+	if !reflect.DeepEqual(tools["cc"], tools["gcc"]) {
+		t.Fatal("tool symlink did not select actual executable bytes")
+	}
+	host.Path = root + "/absent"
+	absent, err := Runner(host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, value := range absent["tools"].(map[string]any) {
+		if value != nil {
+			t.Errorf("absent %s is not null", name)
+		}
+	}
+	for _, name := range []string{"omp", "python", "compiler", "git_helpers", "docker_daemon"} {
+		if absent[name] != nil {
+			t.Errorf("absent %s is not null", name)
+		}
+	}
+}
+
+func TestCompilerPayloadIdentities(t *testing.T) {
+	root, host := fixtureRunner(t)
+	for path, content := range map[string]string{
+		"gcc/crti.o": "startup", "gcc/custom-start.o": "driver-selected startup", "gcc/libc.so.6": "runtime",
+		"gcc/libc_nonshared.a": "!<arch>\narchive", "headers/features.h": "system header",
+		"headers/sys/types.h": "nested header", "headers/header.gch/precompiled": "gch", "headers/header.pch": "pch",
+		"external/target.h": "external header", "external/nested/deep.h": "external nested header",
+		"headers/.cache/derived": "cache", "headers/__pycache__/derived": "cache", "headers/derived.pyc": "cache", "headers/derived.pyo": "cache",
+	} {
+		writeFixture(t, root+"/"+path, content, 0o644)
+	}
+	writeFixture(t, root+"/gcc/libc.so", "/* GNU ld script */ GROUP ( "+root+"/gcc/libc.so.6 AS_NEEDED ( "+root+"/gcc/libc_nonshared.a ) )\n", 0o644)
+	if err := os.Symlink("sys", root+"/headers/sys-alias"); err != nil {
+		t.Fatal(err)
+	}
+	for _, link := range [][2]string{
+		{"external-dir", "../external"}, {"external-file.h", "../external/target.h"},
+		{"chain.h", "external-file.h"}, {"dangling.h", "../missing-header"},
+	} {
+		if err := os.Symlink(link[1], root+"/headers/"+link[0]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink("../target.h", root+"/external/nested/link.h"); err != nil {
+		t.Fatal(err)
+	}
+	script := strings.Replace(fixtureGCC, "-print-prog-name=cc1)", "-print-file-name=crti.o) printf '%s\\n' \"$FAKE_GCC_DIR/crti.o\" ;;\n-print-file-name=libc.so) printf '%s\\n' \"$FAKE_GCC_DIR/libc.so\" ;;\n-print-prog-name=cc1)", 1)
+	script = strings.Replace(script, "-E) printf", "-E) printf '%s\\n' \"$FAKE_HEADER_REPORT\" >&2 ;;\n-unused) printf", 1)
+	script = strings.Replace(script, "-###) printf", "-###) printf '%s\\n' \"$FAKE_LINK_REPORT\" >&2 ;;\n-unused-link) printf", 1)
+	writeFixture(t, root+"/bin1/gcc", script, 0o755)
+	headerReport := "#include <...> search starts here:\n " + root + "/gcc/include\n " + root + "/headers\nEnd of search list."
+	t.Setenv("FAKE_HEADER_REPORT", headerReport)
+	linkReport := fmt.Sprintf("%q %q %q -lc -o /dev/null", root+"/bin2/collect2", root+"/gcc/custom-start.o", root+"/uncreated.o")
+	t.Setenv("FAKE_LINK_REPORT", linkReport)
+	compute := func(t *testing.T) map[string]any {
+		t.Helper()
+		value, err := newRunner(host).compiler(root + "/bin1/gcc")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return value.(map[string]any)
+	}
+	before := compute(t)
+	links := before["link_inputs"].(map[string]any)
+	for _, name := range []string{"custom-start.o", "libc.so.6", "libc_nonshared.a"} {
+		if links[root+"/gcc/"+name] == nil {
+			t.Errorf("missing selected link input %s", name)
+		}
+	}
+	headers := before["headers"].([]any)[1].(map[string]any)["files"].(map[string]string)
+	if headers["sys/types.h"] == "" || headers["sys/types.h"] != headers["sys-alias/types.h"] {
+		t.Fatal("in-root directory alias lost header payload")
+	}
+	if headers["external-dir/target.h"] == "" || headers["external-dir/target.h"] != headers["external-file.h"] || headers["chain.h"] != headers["external-file.h"] || headers["external-dir/nested/deep.h"] == "" {
+		t.Fatal("external directory, file or chained alias lost header bytes")
+	}
+	headerLinks := before["headers"].([]any)[1].(map[string]any)["links"].(map[string]any)
+	dangling := headerLinks[root+"/headers/dangling.h"].(map[string]any)
+	if dangling["text"] != "../missing-header" || dangling["target"] != nil || headers["dangling.h"] != "" {
+		t.Fatal("dangling link lost its text or manufactured target bytes")
+	}
+	externalLink := headerLinks[root+"/headers/external-dir"].(map[string]any)
+	chainLink := headerLinks[root+"/headers/chain.h"].(map[string]any)
+	nestedLink := headerLinks[root+"/headers/external-dir/nested/link.h"].(map[string]any)
+	if len(externalLink) != 2 || externalLink["text"] != "../external" || externalLink["target"] != root+"/external" ||
+		chainLink["text"] != "external-file.h" || chainLink["target"] != root+"/external/target.h" ||
+		nestedLink["text"] != "../target.h" || nestedLink["target"] != root+"/external/target.h" {
+		t.Fatal("logical link path, text, resolved target or nested alias provenance omitted")
+	}
+	t.Run("reported_roots", func(t *testing.T) {
+		if err := os.Symlink("headers", root+"/reported"); err != nil {
+			t.Fatal(err)
+		}
+		paths := []string{root + "/reported", root + "/headers/./", root + "/reported"}
+		value, err := newRunner(host).compilerHeaders(paths)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(value) != len(paths) {
+			t.Fatal("duplicate include roots were lost")
+		}
+		for i, entry := range value {
+			projected := entry.(map[string]any)
+			if len(projected) != 4 || projected["directory"] != root+"/headers" || projected["reported_directory"] != paths[i] {
+				t.Fatal("ordered reported/resolved root contract changed")
+			}
+			if i != 1 {
+				links := projected["links"].(map[string]any)
+				link := links[root+"/reported"].(map[string]any)
+				if link["text"] != "headers" || link["target"] != root+"/headers" || links[root+"/reported/external-dir"] == nil {
+					t.Fatal("reported-root link or its alias's logical link path omitted")
+				}
+			}
+		}
+	})
+	if before["libgcc_eh.a"] != nil {
+		t.Fatal("missing support file was not null")
+	}
+	id := identityOf(t, before)
+	t.Setenv("FAKE_LINK_REPORT", strings.Replace(linkReport, "uncreated.o", "different-temporary.o", 1))
+	if identityOf(t, compute(t)) != id {
+		t.Fatal("nonexistent temporary object affected identity")
+	}
+	t.Setenv("FAKE_HEADER_REPORT", "a different compiler banner\n"+headerReport)
+	if identityOf(t, compute(t)) != id {
+		t.Fatal("compiler banner affected identity")
+	}
+	for _, name := range []string{
+		"gcc/cc1", "bin2/collect2", "gcc/crti.o", "gcc/crtbegin.o", "gcc/custom-start.o", "gcc/libc.so",
+		"gcc/libc.so.6", "gcc/libc_nonshared.a", "gcc/include/stddef.h", "headers/features.h", "headers/sys/types.h",
+		"headers/header.gch/precompiled", "headers/header.pch", "external/target.h", "external/nested/deep.h",
+	} {
+		t.Run("mutation/"+name, func(t *testing.T) {
+			previous := id
+			path := root + "/" + name
+			content, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeFixture(t, path, string(content)+"\n/* changed */\n", 0o755)
+			id = identityOf(t, compute(t))
+			if id == previous {
+				t.Fatal("compiler payload mutation did not change identity")
+			}
+		})
+	}
+	for _, name := range []string{".cache/derived", "__pycache__/derived", "derived.pyc", "derived.pyo"} {
+		writeFixture(t, root+"/headers/"+name, "changed derived bytes", 0o644)
+	}
+	if identityOf(t, compute(t)) != id {
+		t.Fatal("derived compiler cache affected identity")
+	}
+	for _, link := range []struct{ name, target string }{
+		{"external-dir", "../external/."}, {"dangling.h", "../another-missing-header"},
+	} {
+		if err := os.Remove(root + "/headers/" + link.name); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(link.target, root+"/headers/"+link.name); err != nil {
+			t.Fatal(err)
+		}
+		next := identityOf(t, compute(t))
+		if next == id {
+			t.Fatal("changed link text did not change identity")
+		}
+		id = next
+	}
+	writeFixture(t, root+"/external-copy/target.h", "same bytes", 0o644)
+	writeFixture(t, root+"/external/target.h", "same bytes", 0o644)
+	// Retarget an intermediate directory alias with identical bytes and outer file-link text.
+	if err := os.Symlink(root+"/external", root+"/headers-base"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(root+"/headers-base/target.h", root+"/headers/retarget.h"); err != nil {
+		t.Fatal(err)
+	}
+	id = identityOf(t, compute(t))
+	if err := os.Remove(root + "/headers-base"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(root+"/external-copy", root+"/headers-base"); err != nil {
+		t.Fatal(err)
+	}
+	next := identityOf(t, compute(t))
+	if next == id {
+		t.Fatal("resolved target change with identical bytes and outer link text was omitted")
+	}
+	id = next
+	t.Setenv("FAKE_HEADER_REPORT", "#include <...> search starts here:\n "+root+"/headers\n "+root+"/gcc/include\nEnd of search list.")
+	if identityOf(t, compute(t)) == id {
+		t.Fatal("header search order did not change identity")
+	}
+	t.Run("refusals", func(t *testing.T) {
+		host.Home = root
+		if _, err := newRunner(host).compilerHeaders([]string{root}); err == nil {
+			t.Fatal("accepted broad home root")
+		}
+		if err := os.Symlink(root, root+"/headers/broad"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := newRunner(host).compilerHeaders([]string{root + "/headers"}); err == nil || !strings.Contains(err.Error(), "broad") {
+			t.Fatalf("broad-target link: %v", err)
+		}
+		if err := os.Remove(root + "/headers/broad"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(".", root+"/headers/cycle"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := newRunner(host).compilerHeaders([]string{root + "/headers"}); err == nil || !strings.Contains(err.Error(), "cycle") {
+			t.Fatalf("directory alias cycle: %v", err)
+		}
+		writeFixture(t, root+"/gcc/unsupported.so", "GROUP ( libc.so ) SEARCH_DIR ( /usr/lib )", 0o644)
+		if _, err := newRunner(host).compilerLinks(root+"/bin1/gcc", nil, []string{root + "/gcc/unsupported.so"}); err == nil {
+			t.Fatal("accepted unsupported linker search directive")
+		}
+		writeFixture(t, root+"/gcc/cycle.so", "INPUT ( cycle.so )", 0o644)
+		if _, err := newRunner(host).compilerLinks(root+"/bin1/gcc", nil, []string{root + "/gcc/cycle.so"}); err == nil {
+			t.Fatal("accepted linker script cycle")
+		}
+	})
+}
+
+func TestCompilerHeaderClosureBounds(t *testing.T) {
+	root := t.TempDir()
+	writeFixture(t, root+"/include/header.h", "1234", 0o644)
+	host := Host{}
+	compute := func(entries, bytes int64) ([]any, error) {
+		return newRunner(host).compilerHeadersWithin([]string{root + "/include"}, entries, bytes)
+	}
+	if _, err := compute(2, 4); err != nil {
+		t.Fatalf("exact entry/byte boundary: %v", err)
+	}
+	for _, limit := range []struct {
+		name           string
+		entries, bytes int64
+	}{{"entries", 1, 4}, {"bytes", 2, 3}} {
+		t.Run(limit.name, func(t *testing.T) {
+			value, err := compute(limit.entries, limit.bytes)
+			if err == nil || value != nil || !strings.Contains(err.Error(), "header.h") || !strings.Contains(err.Error(), "limit exceeded") {
+				t.Fatalf("over-bound file: %#v, %v", value, err)
+			}
+		})
+	}
+	t.Run("streamed_bytes_exceed_stat", func(t *testing.T) {
+		path := root + "/growing.h"
+		writeFixture(t, path, "1", 0o644)
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeFixture(t, path, "12345", 0o644)
+		if _, err := newRunner(host).digestWithin(path, info, 4); err == nil || !strings.Contains(err.Error(), path) {
+			t.Fatalf("stat size bypassed actual-byte bound: %v", err)
+		}
+	})
+	t.Run("combined_roots_share_bounds", func(t *testing.T) {
+		writeFixture(t, root+"/second/header.h", "5678", 0o644)
+		paths := []string{root + "/include", root + "/second"}
+		if _, err := newRunner(host).compilerHeadersWithin(paths, 4, 8); err != nil {
+			t.Fatalf("exact combined-root boundary: %v", err)
+		}
+		for _, bounds := range [][2]int64{{3, 8}, {4, 7}} {
+			if _, err := newRunner(host).compilerHeadersWithin(paths, bounds[0], bounds[1]); err == nil || !strings.Contains(err.Error(), "limit exceeded") {
+				t.Fatalf("include roots reset the shared bound: %v", err)
+			}
+		}
+	})
+	t.Run("dangling_links_count", func(t *testing.T) {
+		dir := root + "/dangling"
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"one", "two"} {
+			if err := os.Symlink("missing-"+name, dir+"/"+name); err != nil {
+				t.Fatal(err)
+			}
+		}
+		value, err := newRunner(host).compilerHeadersWithin([]string{dir}, 3, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		entry := value[0].(map[string]any)
+		links := entry["links"].(map[string]any)
+		if len(entry["files"].(map[string]string)) != 0 || len(links) != 2 {
+			t.Fatal("dangling links manufactured bytes or lost provenance")
+		}
+		for _, name := range []string{"one", "two"} {
+			link := links[dir+"/"+name].(map[string]any)
+			if link["text"] != "missing-"+name || link["target"] != nil {
+				t.Fatal("dangling link metadata changed")
+			}
+		}
+		if _, err := newRunner(host).compilerHeadersWithin([]string{dir}, 2, 0); err == nil {
+			t.Fatal("dangling links bypassed entry bound")
+		}
+	})
+	t.Run("cached_aliases_count", func(t *testing.T) {
+		if err := os.Symlink("header.h", root+"/include/alias.h"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := compute(4, 8); err != nil {
+			t.Fatalf("exact alias entry/byte boundary: %v", err)
+		}
+		for _, bounds := range [][2]int64{{3, 8}, {4, 7}} {
+			if _, err := compute(bounds[0], bounds[1]); err == nil || !strings.Contains(err.Error(), "limit exceeded") {
+				t.Fatalf("alias bypassed bound: %v", err)
+			}
+		}
+	})
+	t.Run("unsupported", func(t *testing.T) {
+		path := root + "/unsupported/fifo.h"
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := syscall.Mkfifo(path, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := newRunner(host).compilerHeaders([]string{filepath.Dir(path)}); err == nil || !strings.Contains(err.Error(), "fifo.h") {
+			t.Fatalf("unsupported header input: %v", err)
+		}
+	})
+	t.Run("link_cycle", func(t *testing.T) {
+		path := root + "/link-cycle"
+		if err := os.Mkdir(path, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for _, link := range [][2]string{{"a", "b"}, {"b", "a"}} {
+			if err := os.Symlink(link[1], filepath.Join(path, link[0])); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := newRunner(host).compilerHeaders([]string{path}); err == nil || !strings.Contains(err.Error(), "cycle") {
+			t.Fatalf("file link cycle: %v", err)
+		}
+	})
+}
+
+func TestCompilerHeaderUnreadableInputs(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads files and directories whatever their modes")
+	}
+	root := t.TempDir()
+	writeFixture(t, root+"/file/blocked.h", "unreadable header", 0o000)
+	writeFixture(t, root+"/targets/blocked-directory/header.h", "unreadable directory", 0o644)
+	blocked := root + "/targets/blocked-directory"
+	if err := os.Chmod(blocked, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	// Registered after TempDir's own cleanup, so it runs first and lets that removal read it.
+	t.Cleanup(func() {
+		if err := os.Chmod(blocked, 0o755); err != nil {
+			t.Error(err)
+		}
+	})
+	for _, link := range []struct{ directory, name, target string }{
+		{"linked-file", "blocked.h", "../file/blocked.h"},
+		{"linked-directory", "blocked", "../targets/blocked-directory"},
+	} {
+		dir := filepath.Join(root, link.directory)
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(link.target, filepath.Join(dir, link.name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"file", "linked-file", "linked-directory"} {
+		t.Run(name, func(t *testing.T) {
+			value, err := newRunner(Host{}).compilerHeaders([]string{root + "/" + name})
+			if value != nil || !errors.Is(err, os.ErrPermission) || !strings.Contains(err.Error(), "blocked") {
+				t.Fatalf("unreadable compiler header: %#v, %v", value, err)
+			}
+		})
+	}
+}
+
+func TestOMPPayloadIdentities(t *testing.T) {
+	root := t.TempDir()
+	host := Host{Path: root + "/absent", Home: root + "/home"}
+	compute := func(path string) any {
+		t.Helper()
+		value, err := newRunner(host).omp(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return value
+	}
+	if compute("") != nil {
+		t.Fatal("optional OMP is not null")
+	}
+	writeFixture(t, root+"/not-executable", "not executable", 0o644)
+	for _, path := range []string{root, root + "/missing", root + "/not-executable"} {
+		if _, err := newRunner(host).omp(path); err == nil || !strings.Contains(err.Error(), "LEGION_TEST_OMP") {
+			t.Errorf("invalid OMP %q: %v", path, err)
+		}
+	}
+	for _, shape := range []string{"direct", "prefix-local", "outer-payload", "external"} {
+		t.Run(shape, func(t *testing.T) {
+			base := filepath.Join(root, shape)
+			exe := base + "/install/bin/omp"
+			writeFixture(t, exe, "executable", 0o755)
+			payload := base + "/install/lib/payload.js"
+			writeFixture(t, payload, "payload", 0o644)
+			selection := exe
+			switch shape {
+			case "prefix-local":
+				exe = base + "/shared-interpreter"
+				writeFixture(t, exe, "shared executable", 0o755)
+				if err := os.Remove(selection); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(exe, selection); err != nil {
+					t.Fatal(err)
+				}
+			case "outer-payload":
+				exe = base + "/install/lib/package/bin/omp"
+				writeFixture(t, exe, "nested executable", 0o755)
+				if err := os.Remove(selection); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(exe, selection); err != nil {
+					t.Fatal(err)
+				}
+			case "external":
+				selection = base + "/omp-link"
+				if err := os.Symlink(exe, selection); err != nil {
+					t.Fatal(err)
+				}
+				if identityOf(t, compute(selection)) != identityOf(t, compute(exe)) {
+					t.Fatal("external symlink selected a different payload")
+				}
+			}
+			before := compute(selection).(map[string]any)
+			if before["install_tree"].(map[string]string)["lib/payload.js"] == "" {
+				t.Fatal("install payload omitted")
+			}
+			id := identityOf(t, before)
+			writeFixture(t, payload, "changed payload", 0o644)
+			after := identityOf(t, compute(selection))
+			if after == id {
+				t.Fatal("payload mutation did not change OMP identity")
+			}
+			writeFixture(t, exe, "changed executable", 0o755)
+			if identityOf(t, compute(selection)) == after {
+				t.Fatal("executable mutation did not change OMP identity")
+			}
+		})
+	}
+	writeFixture(t, host.Home+"/.local/bin/omp", "shared-prefix executable", 0o755)
+	writeFixture(t, host.Home+"/.local/unrelated", "unrelated", 0o644)
+	selected := compute("~/.local/bin/omp").(map[string]any)
+	if selected["install_tree"] != nil {
+		t.Fatal("shared local prefix included")
+	}
+	id := identityOf(t, selected)
+	writeFixture(t, host.Home+"/.local/unrelated", "unrelated changed", 0o644)
+	if identityOf(t, compute("~/.local/bin/omp")) != id {
+		t.Fatal("unrelated shared-prefix bytes affected OMP")
+	}
+	writeFixture(t, root+"/standalone", "standalone", 0o755)
+	if compute(root + "/standalone").(map[string]any)["install_tree"] != nil {
+		t.Fatal("standalone OMP gained an install tree")
+	}
+	t.Setenv("HOME", "")
+	expanded, err := newRunner(Host{}).omp("~" + root + "/standalone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if identityOf(t, expanded) != identityOf(t, compute(root+"/standalone")) {
+		t.Fatal("empty HOME did not preserve Python-compatible ~ expansion")
+	}
+}
+
+func TestPythonPayloadIdentities(t *testing.T) {
+	root, host := fixtureRunner(t)
+	for name, content := range map[string]string{
+		"python-real": "interpreter", "libpq.so": "loaded libpq", "_ctypes.so": "\x7fELF extension",
+		"runtime/json/__init__.py": "json", "runtime/json/decoder.py": "decoder", "runtime/ctypes/util.py": "resolver",
+		"runtime/urllib/parse.py": "parser", "runtime/ipaddress.py": "dependency", "runtime/re/_compiler.py": "regex",
+		"runtime/lib-dynload/extension.so": "extension", "site/yaml/__init__.py": "yaml", "site/yaml/loader.py": "loader",
+		"runtime/bad\xff.py":                   "module with filesystem-byte path",
+		"runtime/json/__pycache__/decoder.pyc": "cache", "runtime/json/decoder.pyc": "cache", "runtime/json/decoder.pyo": "cache",
+		"runtime/site-packages/other.py": "application", "runtime/dist-packages/other.py": "application", "runtime/vendor/other.py": "application",
+		"site/yaml/__pycache__/loader.pyc": "cache",
+	} {
+		writeFixture(t, root+"/"+name, content, 0o755)
+	}
+	if err := os.Symlink("python-real", root+"/python-link"); err != nil {
+		t.Fatal(err)
+	}
+	probe := map[string]any{
+		"executable": root + "/python-link", "version_info": map[string]any{"major": 3, "minor": 12, "micro": 1, "releaselevel": "final", "serial": 0},
+		"libpq": root + "/libpq.so", "modules": map[string]any{"_ctypes": root + "/_ctypes.so", "json": root + "/runtime/json/__init__.py", "yaml": root + "/site/yaml/__init__.py", "byte_path": root + "/runtime/bad\xff.py", "optional": nil},
+		"stdlib_roots": []any{root + "/runtime"}, "site_roots": []any{root + "/runtime/vendor"}, "yaml_roots": []any{root + "/site/yaml"},
+	}
+	probeFile := root + "/python-probe.json"
+	writeProbe := func() {
+		t.Helper()
+		writeFixture(t, probeFile, pythonProbeJSON(t, probe), 0o644)
+	}
+	writeProbe()
+	writeFixture(t, root+"/bin1/python3", "#!/bin/sh\n[ \"$1\" = -I ] && [ \"$2\" = -c ] || exit 8\nexec /bin/cat '"+probeFile+"'\n", 0o755)
+	compute := func(t *testing.T) map[string]any {
+		t.Helper()
+		value, err := newRunner(host).python(root + "/bin1/python3")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return value.(map[string]any)
+	}
+	before := compute(t)
+	modules := before["modules"].(map[string]any)
+	if modules["optional"] != nil || modules["_ctypes"].(map[string]any)["libraries"].(map[string]string)[root+"/lib/libfake.so.1.2"] == "" {
+		t.Fatal("optional module or loaded extension dependency changed")
+	}
+	payloads := before["payloads"].(map[string]any)
+	if payloads["stdlib"].([]any)[0].(map[string]any)["json/decoder.py"] == nil || payloads["yaml"].([]any)[0].(map[string]any)["loader.py"] == nil {
+		t.Fatal("nested Python payload omitted")
+	}
+	encoded, err := inputidentity.Canonical(before)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(encoded), `bad\udcff.py`) {
+		t.Fatal("Python filesystem-byte path was replaced during introspection")
+	}
+	id := identityOf(t, before)
+	for _, name := range []string{
+		"python-real", "libpq.so", "_ctypes.so", "lib/libfake.so.1.2", "runtime/json/__init__.py", "runtime/json/decoder.py",
+		"runtime/ctypes/util.py", "runtime/urllib/parse.py", "runtime/ipaddress.py", "runtime/re/_compiler.py",
+		"runtime/lib-dynload/extension.so", "site/yaml/__init__.py", "site/yaml/loader.py",
+		"runtime/bad\xff.py",
+	} {
+		t.Run("mutation/"+name, func(t *testing.T) {
+			previous := id
+			content, err := os.ReadFile(root + "/" + name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeFixture(t, root+"/"+name, string(content)+" upgraded", 0o755)
+			id = identityOf(t, compute(t))
+			if id == previous {
+				t.Fatal("Python runtime byte mutation did not change identity")
+			}
+		})
+	}
+	for _, name := range []string{"runtime/json/__pycache__/decoder.pyc", "runtime/json/decoder.pyc", "runtime/json/decoder.pyo", "runtime/site-packages/other.py", "runtime/dist-packages/other.py", "runtime/vendor/other.py", "site/yaml/__pycache__/loader.pyc"} {
+		writeFixture(t, root+"/"+name, "changed irrelevant bytes", 0o644)
+	}
+	if identityOf(t, compute(t)) != id {
+		t.Fatal("cache or unrelated installed application affected Python identity")
+	}
+	probe["version_info"].(map[string]any)["micro"] = 2
+	writeProbe()
+	if identityOf(t, compute(t)) == id {
+		t.Fatal("interpreter version tuple omitted")
+	}
+	probe["libpq"] = nil
+	probe["yaml_roots"] = []any{}
+	writeProbe()
+	absent := compute(t)
+	if absent["libpq"] != nil || absent["payloads"].(map[string]any)["yaml"] != nil {
+		t.Fatal("optional libpq/PyYAML not null")
+	}
+	host.Home = root
+	if _, err := newRunner(host).pythonTree(root, nil); err == nil {
+		t.Fatal("accepted broad Python home root")
+	}
+	if _, err := newRunner(host).pythonTree(root+"/runtime", []string{root + "/runtime"}); err == nil {
+		t.Fatal("accepted site root as runtime payload")
+	}
+	if err := os.Symlink(root+"/site", root+"/runtime/linked"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := newRunner(host).pythonTree(root+"/runtime", nil); err == nil {
+		t.Fatal("accepted Python payload directory symlink")
+	}
+	probe["modules"].(map[string]any)["json"] = root + "/runtime/json/decoder.pyc"
+	writeProbe()
+	if _, err := newRunner(host).python(root + "/bin1/python3"); err == nil {
+		t.Fatal("accepted imported bytecode")
+	}
+	if value, err := newRunner(host).python(""); err != nil || value != nil {
+		t.Fatalf("absent Python: %v, %v", value, err)
+	}
+}
+
+func TestDockerDaemonIdentity(t *testing.T) {
+	version := object(t, `{"Version":"28","ApiVersion":"1.48","MinAPIVersion":"1.24","GitCommit":"build","GoVersion":"go1","Os":"linux","Arch":"amd64","Components":[{"Name":"Engine","Version":"28","Details":{"GitCommit":"engine","BuildTime":"excluded-time","Endpoint":"excluded-endpoint"}},{"Name":"containerd","Version":"2","Details":{"GitCommit":"containerd"}}]}`)
+	info := object(t, `{"Architecture":"x86_64","OSType":"linux","KernelVersion":"6.8","OperatingSystem":"Ubuntu","ServerVersion":"28","Driver":"overlay2","CgroupDriver":"systemd","CgroupVersion":"2","DefaultRuntime":"runc","InitBinary":"docker-init","InitCommit":{"ID":"init"},"ContainerdCommit":{"ID":"containerd"},"RuncCommit":{"ID":"runc"},"LiveRestoreEnabled":false,"Isolation":"default","Runtimes":{"runc":{"path":"runc","runtimeArgs":[],"runtimeType":"runc","options":{},"status":"excluded-runtime-id"}},"SecurityOptions":["name=seccomp","name=cgroupns"],"ID":"excluded-id","Name":"excluded-host","HTTPProxy":"excluded-credential"}`)
+	compute := func(version, info map[string]any) any {
+		t.Helper()
+		value, err := daemonInputs(version, info)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return value
+	}
+	baseline := identityOf(t, compute(version, info))
+	slices.Reverse(version["Components"].([]any))
+	slices.Reverse(info["SecurityOptions"].([]any))
+	for _, key := range []string{"ID", "Name", "SystemTime", "Containers", "ContainersRunning", "ContainersPaused", "ContainersStopped", "Images", "MemTotal", "NCPU", "HTTPProxy", "Labels", "DockerRootDir"} {
+		info[key] = "different excluded value"
+	}
+	if identityOf(t, compute(version, info)) != baseline {
+		t.Fatal("daemon ordering or volatile fields changed identity")
+	}
+	encoded, err := inputidentity.Canonical(compute(version, info))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), "excluded-") {
+		t.Fatal("daemon projection contains excluded metadata")
+	}
+	clone := func(value map[string]any) map[string]any {
+		t.Helper()
+		data, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return object(t, string(data))
+	}
+	for _, key := range serverFields {
+		changed := clone(version)
+		changed[key] = "changed stable field"
+		if identityOf(t, compute(changed, info)) == baseline {
+			t.Errorf("server %s did not affect identity", key)
+		}
+	}
+	for _, key := range append(slices.Clone(daemonFields), "Runtimes", "SecurityOptions") {
+		changed := clone(info)
+		switch key {
+		case "Runtimes":
+			changed[key].(map[string]any)["runc"].(map[string]any)["path"] = "new-runc"
+		case "SecurityOptions":
+			changed[key] = append(changed[key].([]any), "name=changed")
+		case "LiveRestoreEnabled":
+			changed[key] = true
+		default:
+			changed[key] = "changed stable field"
+		}
+		if identityOf(t, compute(version, changed)) == baseline {
+			t.Errorf("daemon %s did not affect identity", key)
+		}
+	}
+	for _, key := range []string{"Name", "Version", "Details"} {
+		changed := clone(version)
+		component := changed["Components"].([]any)[0].(map[string]any)
+		if key == "Details" {
+			component[key].(map[string]any)["GitCommit"] = "new-commit"
+		} else {
+			component[key] = "changed"
+		}
+		if identityOf(t, compute(changed, info)) == baseline {
+			t.Errorf("component %s omitted", key)
+		}
+	}
+	root := t.TempDir()
+	host := Host{Path: root, GitTemplateDir: root + "/absent"}
+	for _, body := range []string{"exit 1", "printf 'null\\n'", "if [ \"$1\" = version ]; then printf '{}\\n'; else exit 1; fi"} {
+		writeFixture(t, root+"/docker", "#!/bin/sh\n"+body+"\n", 0o755)
+		value, err := Runner(host)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if value["tools"].(map[string]any)["docker"] == nil || value["docker_daemon"] != nil {
+			t.Fatal("Docker client presence manufactured daemon availability")
+		}
+	}
+	writeFixture(t, root+"/docker", "#!/bin/sh\nexec /bin/sleep 30\n", 0o755)
+	timedOut, err := Runner(host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if timedOut["tools"].(map[string]any)["docker"] == nil || timedOut["docker_daemon"] != nil {
+		t.Fatal("timed-out optional daemon was not explicitly absent")
+	}
+	if daemon, err := newRunner(host).dockerDaemon(""); err != nil || daemon != nil {
+		t.Fatalf("absent daemon: %v, %v", daemon, err)
+	}
+}
+
+func TestRuntimeCommandDeadlineAndSanitization(t *testing.T) {
+	_, _, err := commandWithin(30*time.Millisecond, t.TempDir(), nil, "/bin/sh", "-c", "exec /bin/sleep 5", "excluded-container-id", "credential-value")
+	if err == nil || inspectionError(err).Error() != "runtime input inspection timed out" {
+		t.Fatalf("deadline: %v", err)
+	}
+	for _, cause := range []error{err, errors.New("excluded-container-id credential-value")} {
+		for _, text := range []string{"excluded-container-id", "credential-value"} {
+			if strings.Contains(inspectionError(cause).Error(), text) {
+				t.Fatal("command error leaked arguments")
+			}
+		}
+	}
+}

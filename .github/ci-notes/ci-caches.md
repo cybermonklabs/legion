@@ -958,7 +958,7 @@ The service addresses, normal test environment, flags, sources, dependencies and
 These inputs invalidate a result when a pin changes.
 For a test of a server the job starts, a matching key does not make a result eligible for reuse: the key holds nothing of that server's state (its roles, its rows, whether it answers), so a pass taken on one run says nothing of the same server on a later run.
 So a test that uses the job's Postgres, through `DISPATCH_TEST_DATABASE_URL`, `BROKER_TEST_DATABASE_URL` or `LEGION_TEST_PG_DSN`, carries `external` and executes on every invocation; the Bun suites that reach the job's NATS service through `LEGION_TEST_NATS_URL` run outside the sandbox and are `external` already.
-That `external` may come from the target's own declaration, from the target a part inherits its tags from, or from `bazel/sh/defs.bzl#test_tags`, which adds it to a `no-sandbox` or `requires-network` target; each protects the test alike.
+That `external` may come from the target's own declaration, from the target a part inherits its tags from, or from `bazel/tools/defs.bzl#test_tags`, which adds it to a `no-sandbox` or `requires-network` target; each protects the test alike.
 A part (`bazel/go/defs.bzl#go_test_part`) takes its target's tags unless it gives its own, which replace them, and either set passes through `test_tags`.
 So a part whose tests use the service and that gives its own tags still carries `external`, named among them or added by `test_tags` for a `no-sandbox` or `requires-network` tag among them.
 A part of such a target whose own tests use no service gives an empty list, `tags = []`, so that its result may still be reused.
@@ -971,29 +971,36 @@ The digest is SHA-256 of UTF-8 JSON with recursively sorted object keys, compact
 `//tools/bazelci/cmd/runtime-inputs` projects the runner and service inputs using it:
 
 - After restoring the caches and starting the remote cache, `setup-bazel` builds the program once with Bazel's pinned Go SDK and copies it to `$RUNNER_TEMP/legion-runtime-inputs/runtime-inputs`.
-  It calls `runner` once and writes `LEGION_RUNNER_TOOLS` plus the identities of no services to `GITHUB_ENV`.
+  It calls `runner` once with the caller's repeatable `--require` subjects and writes `LEGION_RUNNER_TOOLS` plus empty service identities to `GITHUB_ENV` only after required-input validation.
+  Its opt-in checkout mode also exports `LEGION_CHECKOUT_STATE`; the declared Go tool verifies that inherited value before the native command without refreshing it.
   Query-only and installation-check jobs skip this build.
-  The runner key holds executable bytes, their loader-resolved library bytes, Git's exec-path helpers and init templates, and GCC's explicitly resolved helper programs and support objects.
+  Direct service-identity callers use that copied binary, so they need neither another build nor a host Go toolchain for encoding.
+  The runner key holds executable bytes, their loader-resolved library bytes, Git's exec-path helpers and init templates, GCC's selected helpers, startup objects and recursive linker-script dependencies, and its ordered include-root payloads.
+  It also includes the selected OMP executable and dedicated install tree, the isolated Python interpreter's modules, stdlib/extension/PyYAML payloads and actually loaded libpq, and stable Docker engine version/runtime/security settings.
   It does not scan every system library or walk GCC's entire directory; Git's hard-linked helper aliases share one content read.
   The PostgreSQL repository separately resolves the declared clients with their bundled libpq, watches the exact host libraries and loader mapping, and declares `host-runtime.json` with their byte digests as a test input.
   This covers client 18 even when a different client is on the host PATH, without hashing unrelated host libraries in every setup job.
   These identities record actual content, not version banners or a weekly runner image name.
 
-- `services` takes `toJSON(job.services)` with `--services-json` and prints `LEGION_SERVICE_IMAGES` and `LEGION_SERVICE_SETTINGS`.
+- The Go `services --services-json` command reads explicitly supplied service metadata and exports `LEGION_SERVICE_IMAGES` and `LEGION_SERVICE_SETTINGS`.
   Image identity holds each service's pinned manifest reference and the actual platform image digest read from its container.
   Settings hold the actual command, entrypoint, sorted environment, user, working directory, health check and resource/security settings from Docker.
   Container IDs are lookup handles only; IDs, hostnames, networks, published ports and connection addresses are absent from the identities.
-  With `--bazelrc <absolute path>` it prints nothing and writes the two identities to that file as `test:ci --test_env=NAME=value` lines, replacing the file only when both are computed.
-  A step that starts a job's services runs it as `bazel run //tools/bazelci/cmd/runtime-inputs -- services --bazelrc "$RUNNER_TEMP/runtime.bazelrc" …`, and each test step then runs `bazel --bazelrc="$RUNNER_TEMP/runtime.bazelrc" test --config=ci …`.
-  The lines are `test:ci`, not `test`: `--config=ci` on the command line expands the `test:ci --test_env=NAME` line in `.bazelrc`, which takes the client's value, after every plain `test` line of every rc file, and before the `test:ci` lines of a `--bazelrc` file; so the file applies only to a command that passes `--config=ci`.
-  No CI step calls `services` yet, so each job's two service keys are the identities of no services that `runner` wrote.
+  With `--bazelrc <absolute-path>` it prints nothing and writes both service identities atomically as `test:ci --test_env=NAME=value` lines.
+  Pass that file to `bazel --bazelrc=<absolute-path> test --config=ci`; a plain `test` line would lose to `.bazelrc` forwarding when the command line expands `--config=ci`.
+  No workflow step uses this file yet.
 
-- `--images-json` and `--settings-json` take named JSON objects for services outside `job.services`.
+- Direct callers can supply additional named JSON objects through `services --images-json` and `--settings-json`.
   Those declarations name immutable image bytes and effective settings, never connection coordinates.
   Names must not duplicate a job service.
+  `--docker-images-json` supplies preloaded digest-pinned images; the writer inspects each platform digest and image defaults, merging same-name run settings as distinct `image` and `run` values.
+  Each external runtime inspection has a ten-second bound.
+  An unavailable optional daemon is null; a required unavailable input or a failed required inspection refuses before any assignment.
 
-- `.bazelrc` passes all three keys under `--config=ci`.
-  The API targets inherit `LEGION_RUNNER_TOOLS` too (`env_inherit`), and not the two service keys: Bazel takes an `env_inherit` variable from the client environment over a `--bazelrc` file's value, and `runner` writes the identities of no services into the client environment.
+- The configured `bazel-test` action does not call `services` or forward named image/settings inputs.
+  It runs each planned group once, with no paired comparison invocation.
+  `.bazelrc` accepts all three keys under `--config=ci`.
+  The API targets inherit only `LEGION_RUNNER_TOOLS`, not the two service keys: Bazel takes `env_inherit` from the client over an explicit rc-file value, and setup exports identities of no services to that client.
 
 Service JSON must be well-formed Unicode: invalid UTF-8 and unpaired UTF-16 surrogate escapes are refused before decoding can replace them.
 

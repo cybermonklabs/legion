@@ -31,15 +31,14 @@ _TEST_DATA = _PACK_DATA + [
 ]
 
 # Job pi-envoy (unit pi-envoy/pi-envoy): the package's test script (`bun run test`), with
-# LEGION_E2E on, which runs the reply-grant row of extensions/envoy.test.ts under the runner's
-# Docker. The eight *-omp.test.ts files run the pinned Oh My Pi (LEGION_TEST_OMP, which --config=ci
-# passes), one in a tmux of its own (tmux on PATH), and refuse on GitHub Actions without them;
-# four of them (card-delivery, live-stop, session-surface, tmux-place) deliver through the job's
-# NATS service (LEGION_TEST_NATS_URL, which --config=ci passes). The Docker row talks to the
-# runner's Docker daemon, so the target runs outside the sandbox, as every target that uses Docker
-# does. @legion/envoy-client/test/route-answers, which envoy.test.ts and the stand-ins import,
-# reads packages/contracts/schemas/dispatch-openapi.json, which the install's postinstall
-# assembles from the committed entries, so the copy assembles it first (GEN_API).
+# LEGION_E2E on, which runs the reply-grant row of extensions/envoy.test.ts on its own
+# authenticated JetStream natsd. The nine *-omp.test.ts files run the pinned Oh My Pi
+# (LEGION_TEST_OMP, which --config=ci passes), one in a tmux of its own (tmux on PATH), and refuse
+# on GitHub Actions without them; four of them (card-delivery, live-stop, session-surface,
+# tmux-place) deliver through this target's separate core-only NATS service.
+# @legion/envoy-client/test/route-answers, which envoy.test.ts and the stand-ins import, reads
+# packages/contracts/schemas/dispatch-openapi.json, which the install's postinstall assembles
+# from the committed entries, so the copy assembles it first (GEN_API).
 # The retention regression's real role takeover preflight checks bin/envoy-channel.ts for
 # readability; the fixture exits at trap installation without running the server.
 bun_test(
@@ -49,8 +48,16 @@ bun_test(
     before = GEN_API,
     data = _TEST_DATA + [
         "//packages/claude-envoy:bin/envoy-channel.ts",
+        "//packages/envoy/internal/testnats/cmd/natsd",
+        "//scripts/e2e/lib:process-tree.sh",
     ],
-    env = {"LEGION_E2E": "1"},
+    env = {
+        "LEGION_E2E": "1",
+        "LEGION_TEST_NATSD": "$(rlocationpath //packages/envoy/internal/testnats/cmd/natsd)",
+        "LEGION_TEST_NATS_OWNER": "//packages/pi-envoy:bun_test",
+        "LEGION_TEST_PROCESS_TREE": "$(rlocationpath //scripts/e2e/lib:process-tree.sh)",
+    },
+    services = ["nats_core"],
     tags = [
         "no-sandbox",
         "requires-network",

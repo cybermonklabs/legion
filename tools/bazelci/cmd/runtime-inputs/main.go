@@ -1,19 +1,14 @@
-// Command runtime-inputs prints, as NAME=value lines for GITHUB_ENV or a shell's export, the
-// identities of the inputs a CI job's results depend on outside the repository.
+// Command runtime-inputs prints computed runtime identities as NAME=value lines. It writes
+// nothing to stdout until every requested input has been inspected and validated.
 //
-//	runtime-inputs runner
-//	runtime-inputs services [--services-json JSON] [--images-json JSON] [--settings-json JSON] [--bazelrc PATH]
+//	runtime-inputs runner [--require NAME ...]
+//	runtime-inputs services [--services-json JSON] [--images-json JSON] [--settings-json JSON] [--docker-images-json JSON] [--bazelrc PATH]
+//	runtime-inputs checkout [--root DIR] [--verify]
+//	runtime-inputs browser --lane {full,pull-request,references}
 //
-// runner prints LEGION_RUNNER_TOOLS, the identity of this runner's tools, then the service
-// identities of a job with no services. services prints LEGION_SERVICE_IMAGES and
-// LEGION_SERVICE_SETTINGS: --services-json is the job's service containers by name (toJSON of the
-// job's services), each read with docker inspect; --images-json and --settings-json are the
-// inputs of services the job starts itself, by name. Empty JSON is {}. With --bazelrc, services
-// prints nothing and writes the two identities to PATH, an absolute path, as the lines
-// `test:ci --test_env=NAME=value` of a file that `bazel --bazelrc=PATH test --config=ci` reads.
-//
-// Exit codes: 0 done, 1 a failure, 2 a usage error. Only the identities go to standard output;
-// a failure prints none of them and leaves the --bazelrc file as it was.
+// Exit codes: 0 done, 1 computation/refusal failure, 2 usage error. Checkout verification
+// is silent on success; browser prints images/settings JSON for GITHUB_OUTPUT. Services with
+// --bazelrc writes test:ci --test_env lines atomically to that absolute path instead of stdout.
 package main
 
 import (
@@ -29,24 +24,41 @@ import (
 	"github.com/sjawhar/legion/tools/bazelci/runtimeinputs"
 )
 
-const usage = "usage: runtime-inputs {runner,services} [--services-json JSON] [--images-json JSON] [--settings-json JSON] [--bazelrc PATH]"
+const usage = "usage: runtime-inputs {runner,services,checkout,browser} [options]"
 
-func main() {
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+type options struct {
+	kind                                     string
+	services, images, settings, dockerImages string
+	require                                  []string
+	root                                     string
+	verify                                   bool
+	lane                                     string
+	bazelrc                                  string
 }
+
+func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
 func run(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("runtime-inputs", flag.ContinueOnError)
 	flags.SetOutput(stderr)
-	flags.Usage = func() {
-		fmt.Fprintln(stderr, usage)
-		flags.PrintDefaults()
-	}
-	servicesJSON := flags.String("services-json", "{}", "the job's service containers by name, as JSON")
-	imagesJSON := flags.String("images-json", "{}", "the images of the services the job starts itself, by name, as JSON")
-	settingsJSON := flags.String("settings-json", "{}", "the settings of the services the job starts itself, by name, as JSON")
-	bazelrc := flags.String("bazelrc", "", "services only: write the identities to this absolute path as test:ci --test_env lines instead of printing them")
-	// The kind may come before, between or after the options.
+	flags.Usage = func() { fmt.Fprintln(stderr, usage); flags.PrintDefaults() }
+	var opts options
+	flags.StringVar(&opts.services, "services-json", "{}", "the job's service containers by name, as JSON")
+	flags.StringVar(&opts.images, "images-json", "{}", "additional service images by name, as JSON")
+	flags.StringVar(&opts.settings, "settings-json", "{}", "additional service settings by name, as JSON")
+	flags.StringVar(&opts.dockerImages, "docker-images-json", "{}", "preloaded digest-pinned Docker images by name, as JSON")
+	flags.StringVar(&opts.root, "root", ".", "checkout root")
+	flags.BoolVar(&opts.verify, "verify", false, "refuse missing, invalid or stale LEGION_CHECKOUT_STATE")
+	flags.StringVar(&opts.lane, "lane", "", "prepared browser lane: full, pull-request or references")
+	flags.StringVar(&opts.bazelrc, "bazelrc", "", "services only: write identities to this absolute path as test:ci --test_env lines instead of printing them")
+	flags.Func("require", "required runner input (repeatable)", func(name string) error {
+		if !runtimeinputs.ValidRequirement(name) {
+			return fmt.Errorf("unknown runner input: %s", name)
+		}
+		opts.require = append(opts.require, name)
+		return nil
+	})
+	// The kind may appear before, between or after options.
 	var kinds []string
 	for {
 		if err := flags.Parse(args); err != nil {
@@ -61,30 +73,45 @@ func run(args []string, stdout, stderr io.Writer) int {
 		kinds = append(kinds, flags.Arg(0))
 		args = flags.Args()[1:]
 	}
-	if len(kinds) != 1 || (kinds[0] != "runner" && kinds[0] != "services") {
-		fmt.Fprintf(stderr, "runtime-inputs: want one kind, runner or services; got %q\n%s\n", kinds, usage)
+	if len(kinds) != 1 || (kinds[0] != "runner" && kinds[0] != "services" && kinds[0] != "checkout" && kinds[0] != "browser") {
+		fmt.Fprintln(stderr, "runtime-inputs: want one kind, runner, services, checkout or browser\n"+usage)
 		return 2
 	}
-	writeFile := false
-	flags.Visit(func(f *flag.Flag) { writeFile = writeFile || f.Name == "bazelrc" })
-	if writeFile && kinds[0] != "services" {
-		fmt.Fprintf(stderr, "runtime-inputs: --bazelrc writes the service identities, so it goes with services, not %s\n%s\n", kinds[0], usage)
+	opts.kind = kinds[0]
+	invalid, writeFile := false, false
+	flags.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "require":
+			invalid = invalid || opts.kind != "runner"
+		case "root", "verify":
+			invalid = invalid || opts.kind != "checkout"
+		case "lane":
+			invalid = invalid || opts.kind != "browser"
+		case "services-json", "images-json", "settings-json", "docker-images-json":
+			invalid = invalid || opts.kind != "runner" && opts.kind != "services"
+		case "bazelrc":
+			writeFile = true
+			invalid = invalid || opts.kind != "services"
+		}
+	})
+	if invalid || opts.kind == "browser" && opts.lane != "full" && opts.lane != "pull-request" && opts.lane != "references" {
+		fmt.Fprintln(stderr, "runtime-inputs: option does not apply to the selected kind\n"+usage)
 		return 2
 	}
-	// Under `bazel run` the working directory is the program's runfiles, not the caller's.
-	if writeFile && !filepath.IsAbs(*bazelrc) {
-		fmt.Fprintf(stderr, "runtime-inputs: --bazelrc %q: want an absolute path\n%s\n", *bazelrc, usage)
+	// Under bazel run the working directory is the program's runfiles, not the caller's.
+	if writeFile && !filepath.IsAbs(opts.bazelrc) {
+		fmt.Fprintf(stderr, "runtime-inputs: --bazelrc %q: want an absolute path\n%s\n", opts.bazelrc, usage)
 		return 2
 	}
-	assignments, err := identities(kinds[0], *servicesJSON, *imagesJSON, *settingsJSON)
+	lines, err := identities(opts)
 	if err != nil {
 		fmt.Fprintf(stderr, "runtime-inputs: %v\n", err)
 		return 1
 	}
 	if writeFile {
-		err = writeBazelrc(*bazelrc, assignments)
+		err = writeBazelrc(opts.bazelrc, lines)
 	} else {
-		_, err = io.WriteString(stdout, strings.Join(assignments, "\n")+"\n")
+		_, err = io.WriteString(stdout, lines)
 	}
 	if err != nil {
 		fmt.Fprintf(stderr, "runtime-inputs: %v\n", err)
@@ -93,21 +120,16 @@ func run(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// writeBazelrc writes each NAME=value assignment to path as the line `test:ci --test_env=NAME=value`.
-//
-// The lines are test:ci, not test: a CI step passes --config=ci on its command line, and Bazel
-// expands that config after every rc file's plain test lines, so .bazelrc's
-// `test:ci --test_env=NAME`, which takes the client's value, would come later than a plain test
-// line and win. Within the expansion of --config=ci, Bazel reads .bazelrc's test:ci lines before
-// those of a --bazelrc file, so this file's value is the one a test sees; and so the file applies
-// only to a command that passes --config=ci. A target whose env_inherit names NAME still takes the
-// client's value over the file's, so no target that reads these keys inherits them.
-//
-// It writes a file beside path and renames it over path, so a failure leaves path as it was.
-func writeBazelrc(path string, assignments []string) error {
+// writeBazelrc writes each NAME=value assignment as test:ci --test_env=NAME=value. A plain
+// test line would lose to .bazelrc's forwarding when --config=ci expands on the command line.
+// A target whose env_inherit names NAME still takes the client's value over this file's.
+// A file beside path is renamed over it only after a complete successful write.
+func writeBazelrc(path, assignments string) error {
 	var text strings.Builder
-	for _, assignment := range assignments {
-		text.WriteString("test:ci --test_env=" + assignment + "\n")
+	for assignment := range strings.SplitSeq(strings.TrimSuffix(assignments, "\n"), "\n") {
+		text.WriteString("test:ci --test_env=")
+		text.WriteString(assignment)
+		text.WriteByte('\n')
 	}
 	file, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
 	if err != nil {
@@ -130,47 +152,89 @@ func writeBazelrc(path string, assignments []string) error {
 	return nil
 }
 
-// identities returns the NAME=value assignments kind prints. runner reads no option.
-func identities(kind, servicesJSON, imagesJSON, settingsJSON string) ([]string, error) {
-	var assignments []string
-	var services, extraImages, extraSettings map[string]any
-	if kind == "runner" {
+func identities(opts options) (string, error) {
+	if opts.kind == "checkout" {
+		if opts.verify {
+			return "", runtimeinputs.VerifyCheckout(opts.root, os.Getenv("LEGION_CHECKOUT_STATE"))
+		}
+		value, err := runtimeinputs.Checkout(opts.root)
+		if err != nil {
+			return "", err
+		}
+		id, err := inputidentity.Identity(value)
+		if err != nil {
+			return "", err
+		}
+		return "LEGION_CHECKOUT_STATE=" + id + "\n", nil
+	}
+	if opts.kind == "browser" {
 		host, err := runtimeinputs.CurrentHost()
 		if err != nil {
-			return nil, err
+			return "", err
+		}
+		images, settings, err := runtimeinputs.BrowserInputs(host, runtimeinputs.Browser{
+			Root: ".", Lane: opts.lane, LegacyWebDist: os.Getenv("DISPATCH_E2E_LEGACY_WEB_DIST"),
+			PostgreSQLBin: "/usr/lib/postgresql/18/bin", Connections: os.Getenv("CONNECTIONS"),
+		})
+		if err != nil {
+			return "", err
+		}
+		imageJSON, err := inputidentity.Canonical(images)
+		if err != nil {
+			return "", err
+		}
+		settingsJSON, err := inputidentity.Canonical(settings)
+		if err != nil {
+			return "", err
+		}
+		return "images=" + string(imageJSON) + "\nsettings=" + string(settingsJSON) + "\n", nil
+	}
+	var lines string
+	var services, extraImages, extraSettings, named map[string]any
+	if opts.kind == "runner" {
+		host, err := runtimeinputs.CurrentHost()
+		if err != nil {
+			return "", err
 		}
 		value, err := runtimeinputs.Runner(host)
 		if err != nil {
-			return nil, err
+			return "", err
 		}
-		tools, err := inputidentity.Identity(value)
+		if err := runtimeinputs.Require(value, opts.require); err != nil {
+			return "", err
+		}
+		id, err := inputidentity.Identity(value)
 		if err != nil {
-			return nil, err
+			return "", err
 		}
-		assignments = append(assignments, "LEGION_RUNNER_TOOLS="+tools)
+		lines = "LEGION_RUNNER_TOOLS=" + id + "\n"
 	} else {
 		var err error
-		if services, err = runtimeinputs.ParseObject(servicesJSON); err != nil {
-			return nil, fmt.Errorf("--services-json: %w", err)
+		if services, err = runtimeinputs.ParseObject(opts.services); err != nil {
+			return "", errors.New("--services-json: invalid JSON object")
 		}
-		if extraImages, err = runtimeinputs.ParseObject(imagesJSON); err != nil {
-			return nil, fmt.Errorf("--images-json: %w", err)
+		if extraImages, err = runtimeinputs.ParseObject(opts.images); err != nil {
+			return "", errors.New("--images-json: invalid JSON object")
 		}
-		if extraSettings, err = runtimeinputs.ParseObject(settingsJSON); err != nil {
-			return nil, fmt.Errorf("--settings-json: %w", err)
+		if extraSettings, err = runtimeinputs.ParseObject(opts.settings); err != nil {
+			return "", errors.New("--settings-json: invalid JSON object")
+		}
+		named, err = runtimeinputs.ParseObject(opts.dockerImages)
+		if err != nil {
+			return "", errors.New("--docker-images-json: invalid JSON object")
 		}
 	}
-	images, settings, err := runtimeinputs.Services(services, runtimeinputs.DockerInspect, extraImages, extraSettings)
+	images, settings, err := runtimeinputs.Services(services, runtimeinputs.DockerInspect, extraImages, extraSettings, named, runtimeinputs.DockerImageInspect)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
-	imagesID, err := inputidentity.Identity(images)
+	imageID, err := inputidentity.Identity(images)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	settingsID, err := inputidentity.Identity(settings)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
-	return append(assignments, "LEGION_SERVICE_IMAGES="+imagesID, "LEGION_SERVICE_SETTINGS="+settingsID), nil
+	return lines + "LEGION_SERVICE_IMAGES=" + imageID + "\nLEGION_SERVICE_SETTINGS=" + settingsID + "\n", nil
 }

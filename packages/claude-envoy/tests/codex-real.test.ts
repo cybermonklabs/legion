@@ -11,8 +11,10 @@
 // (`GITHUB_ACTIONS`, not `CI`: agent harnesses export `CI=true`). CI's claude-envoy-share lane
 // installs the release .codex-pin names through .github/actions/install-codex. Measured on Codex
 // CLI 0.154.0 and 0.171.0. The reference rows (`real references: …`) also need a NATS server:
-// the one at `LEGION_TEST_NATS_URL`, else one they start with Docker. The SessionStart/inbox,
-// side-question and Stop rows need neither.
+// `referenceNats` uses `LEGION_TEST_NATS_URL` when set, else starts its own native natsd
+// declared through `LEGION_TEST_NATSD`. Native developer runs without a URL supply the executable's
+// absolute path in `LEGION_TEST_NATSD`. The SessionStart/inbox, side-question and Stop rows
+// need no NATS server.
 
 import { afterAll, afterEach, beforeAll, describe, expect, onTestFinished, test } from "bun:test"
 import { randomUUID } from "node:crypto"
@@ -512,8 +514,9 @@ describe.skipIf(skipped)("the Codex plugin on the real Codex binary", () => {
     return undefined
   }
 
-  // Only the reference rows relay over NATS, so only they start its server
-  // (`referenceNats`): a run with neither LEGION_TEST_NATS_URL nor Docker fails these rows alone.
+  // Only the reference rows relay over NATS. `referenceNats` uses LEGION_TEST_NATS_URL or
+  // starts declared native natsd from LEGION_TEST_NATSD (an absolute path for native runs).
+  // A run with neither prerequisite fails these rows alone.
   describe("over NATS", () => {
     const natsUrl = referenceNats(false)
 

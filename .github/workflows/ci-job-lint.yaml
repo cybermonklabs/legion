@@ -23,8 +23,10 @@ name: CI job lint
 # install --lockfile-only rewrites bun.lock, which check-playwright-version.sh and the tree-wide
 # scans read), on a merge group the step that finds main's commit under the group and fetches
 # it, the step that fetches each base commit the daemon API contract check, ShellCheck and
-# the quality report compare with that the checkout lacks, and setup-bazel, which puts bazel on
-# the PATH the Bazel commands take. Those two fetches are the job's only fetches
+# the quality report compare with that the checkout lacks, verified archive-only preparation,
+# and setup-bazel. Archive-only preparation supplies @omp_release before whole-graph queries
+# without installing or executing the linux-x64 program; setup-bazel puts bazel on their PATH.
+# Those two fetches are the job's only fetches
 # with a depth, which write the checkout's shallow file under a lock, so no second such fetch may
 # run beside either; after them none of those three fetches a commit. Before the four commands
 # that run go: setup-go and the go-notices restore, since each pooled command takes the PATH the
@@ -95,11 +97,12 @@ jobs:
   lint:
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04-arm
-    # Above the sum of what its steps take: every step but the quality report took 10.3 min at
+    # Historical timing basis: every step but the quality report took 10.3 min at
     # most on green pull-request runs; the Gazelle diff and the test inventory, pooled below, took
     # 1.8 min at most together, cold; the inventory cases, pooled below, carry 10; and the report
     # ends where it leaves the steps after it 3 minutes of the job's limit
     # (tools/quality/cmd/quality's --job-timeout): 10.3 + 1.8 + 10 + 3 = 25.1, under 30.
+    # Those readings predate archive-only preparation and the wrapper inventory extension.
     timeout-minutes: 30
     env:
       JOB_TIMEOUT_MINUTES: 30 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
@@ -189,6 +192,13 @@ jobs:
           done
           if ((${#fetch[@]} == 0)); then echo "The checkout holds every base commit, so nothing is fetched"; exit 0; fi
           git fetch --no-tags --depth=1 --filter=blob:none origin "${fetch[@]}"
+
+      # Whole-graph queries reach @omp_release; ARM64 lint needs its original verified archive,
+      # not an installation or execution of the linux-x64 program.
+      - name: Prepare the verified OMP archive for graph queries
+        uses: ./.github/actions/install-omp
+        with:
+          archive-only: 'true'
 
       # Bazel for the two pooled commands that ask it about the tree, below: here, before the first
       # command is queued, so that the image trigger check, the longest of them, starts with the
@@ -541,6 +551,7 @@ jobs:
       # and 27 s (step-directories-declared) in the same pod (ignored-directories-untracked reads
       # git ls-files and REPO.bazel alone, < 1 s); 10 minutes leaves a cold runner's first load of
       # the graph its room (the image trigger check took 113 s of such a load, cold).
+      # These readings predate the wrapper-query extension and service-wrapper-unit-coverage controls.
       # why: .github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel
       - name: Check every Go package's BUILD.bazel is the one Gazelle writes, then every job's units, step files, lock and pin inputs and Go name lists against the Bazel graph
         run: |
@@ -552,7 +563,7 @@ jobs:
               else echo "::error::a BUILD.bazel is not the one Gazelle writes; run bazel run //:gazelle from the repository root and commit what it changes" >&2; fi
               failed=1
             }
-            timeout 10m .github/scripts/ci-bazel-jobs.test.sh every-job-has-a-class every-step-file-declared step-directories-declared ignored-directories-untracked every-test-target-in-a-unit tree-aggregates-complete lock-inputs pin-inputs go-name-lists || { s=$?; [ "$s" != 124 ] || echo "::error::.github/scripts/ci-bazel-jobs.test.sh ran past its 10 minutes"; failed=1; }
+            timeout 10m .github/scripts/ci-bazel-jobs.test.sh every-job-has-a-class every-step-file-declared step-directories-declared ignored-directories-untracked every-test-target-in-a-unit service-wrapper-unit-coverage tree-aggregates-complete lock-inputs pin-inputs go-name-lists || { s=$?; [ "$s" != 124 ] || echo "::error::.github/scripts/ci-bazel-jobs.test.sh ran past its 10 minutes"; failed=1; }
             exit "$failed"
           }
           export -f pooled_bazel_go

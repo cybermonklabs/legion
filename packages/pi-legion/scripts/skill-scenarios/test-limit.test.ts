@@ -21,7 +21,7 @@ test("a row's limit is the bounds of what it waits for, its own work and the mar
 
 // Catches: a Docker call's bound in other than whole seconds, which rig.sh refuses, or under the
 // slowest measured row, which a daemon that answers would then fail. The margin over that row is
-// copied from nats-server.ts's prose (test-limit.ts), and no row here checks it against that file.
+// documented beside DOCKER_BOUND_MARGIN in test-limit.ts, not checked by this row.
 test("a Docker call's bound is whole seconds, and no less than the slowest measured row", () => {
   expect(JUDGE_DOCKER_CALL.boundMs % 1_000).toBe(0);
   expect(JUDGE_DOCKER_CALL.boundMs).toBeGreaterThanOrEqual(JUDGE_ROW_WORK.boundMs);

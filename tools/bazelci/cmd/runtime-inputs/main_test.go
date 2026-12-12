@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
@@ -69,6 +70,7 @@ func TestRunnerCommandAssignments(t *testing.T) {
 	write(t, templates+"/description", "Unnamed repository\n", 0o644)
 	t.Setenv("PATH", root)
 	t.Setenv("GIT_TEMPLATE_DIR", templates)
+	t.Setenv("LEGION_TEST_OMP", "")
 	host, err := runtimeinputs.CurrentHost()
 	if err != nil {
 		t.Fatal(err)
@@ -81,9 +83,6 @@ func TestRunnerCommandAssignments(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if host.Machine == "x86_64" && identity != "v1:sha256:e6945b88ac5cd9f906487eb511df29e942a8a37be24101aebdd6fec5040bb555" {
-		t.Errorf("bare runner identity %s differs from Python's", identity)
-	}
 	var stdout, stderr bytes.Buffer
 	// runner, like the Python CLI, does not parse JSON options it does not use.
 	code := run([]string{"runner", "--services-json", "invalid", "--images-json", "invalid", "--settings-json", "invalid"}, &stdout, &stderr)
@@ -94,7 +93,11 @@ func TestRunnerCommandAssignments(t *testing.T) {
 }
 
 func TestCommandUsageErrors(t *testing.T) {
-	for _, args := range [][]string{nil, {"other"}, {"runner", "services"}, {"services", "extra"}, {"services", "--unknown"}, {"services", "--services-json"}} {
+	for _, args := range [][]string{
+		nil, {"other"}, {"runner", "services"}, {"services", "extra"}, {"services", "--unknown"}, {"services", "--services-json"},
+		{"runner", "--require", "unknown"}, {"services", "--require", "python"}, {"runner", "--verify"},
+		{"checkout", "--images-json", "{}"}, {"browser"}, {"browser", "--lane", "unknown"},
+	} {
 		var stdout, stderr bytes.Buffer
 		code := run(args, &stdout, &stderr)
 		if code != 2 || stdout.Len() != 0 || stderr.Len() == 0 {
@@ -124,30 +127,36 @@ func TestCommandFailuresUseStderrOnly(t *testing.T) {
 	write(t, root+"/"+strings.Repeat("1", 64)+".json", "["+strings.Replace(cliInspect, "postgres:17@sha256:"+strings.Repeat("b", 64), "postgres:17", 1)+"]", 0o644)
 	assertCommandFailure(t, []string{"services", "--services-json", cliServices}, "no pinned image digest")
 	write(t, root+"/docker", "#!/bin/sh\necho 'inspect failure' >&2\nexit 7\n", 0o755)
-	assertCommandFailure(t, []string{"services", "--services-json", cliServices}, "inspect failure")
+	assertCommandFailure(t, []string{"services", "--services-json", cliServices}, "could not inspect a required runtime input")
 }
 
 func TestCommandsRejectIllFormedUnicode(t *testing.T) {
 	root := dockerFixture(t)
-	for _, c := range []struct{ name, text, message string }{
-		{"lone_high", `{"value":"\ud800"}`, "UTF-16"},
-		{"lone_low", `{"value":"\udc00"}`, "UTF-16"},
-		{"high_key", `{"\ud800":1}`, "UTF-16"},
-		{"low_key", `{"\udfff":1}`, "UTF-16"},
-		{"invalid_utf8_string", "{\"value\":\"\xff\"}", "UTF-8"},
-		{"invalid_utf8_key", "{\"\xff\":1}", "UTF-8"},
-		{"invalid_pair", `{"value":"\udbff\ue000"}`, "UTF-16"},
-		{"separate_strings", `{"value":["\ud800","\udc00"]}`, "UTF-16"},
+	for _, c := range []struct{ name, text string }{
+		{"lone_high", `{"value":"\ud800"}`},
+		{"lone_low", `{"value":"\udc00"}`},
+		{"high_key", `{"\ud800":1}`},
+		{"low_key", `{"\udfff":1}`},
+		{"invalid_utf8_string", "{\"value\":\"\xff\"}"},
+		{"invalid_utf8_key", "{\"\xff\":1}"},
+		{"invalid_pair", `{"value":"\udbff\ue000"}`},
+		{"separate_strings", `{"value":["\ud800","\udc00"]}`},
 	} {
-		for _, option := range []string{"--services-json", "--images-json", "--settings-json"} {
+		for _, option := range []string{"--services-json", "--images-json", "--settings-json", "--docker-images-json"} {
 			t.Run(c.name+"/"+option, func(t *testing.T) {
-				assertCommandFailure(t, []string{"services", option, c.text}, c.message)
+				assertCommandFailure(t, []string{"services", option, c.text}, option+": invalid JSON object")
 			})
 		}
 		t.Run(c.name+"/inspect", func(t *testing.T) {
 			inspect := "[" + strings.TrimSuffix(cliInspect, "}") + `,"unicode":` + c.text + "}]"
 			write(t, root+"/"+strings.Repeat("1", 64)+".json", inspect, 0o644)
-			assertCommandFailure(t, []string{"services", "--services-json", cliServices}, c.message)
+			assertCommandFailure(t, []string{"services", "--services-json", cliServices}, "could not inspect a required runtime input")
+		})
+		t.Run(c.name+"/image_inspect", func(t *testing.T) {
+			write(t, root+"/docker", "#!/bin/sh\nexec /bin/cat \"$FAKE_DOCKER_DIR/image.json\"\n", 0o755)
+			write(t, root+"/image.json", "["+c.text+"]", 0o644)
+			assertCommandFailure(t, []string{"services", "--docker-images-json", `{"judge":"example/judge@sha256:` + strings.Repeat("a", 64) + `"}`}, "could not inspect a required runtime input")
+			write(t, root+"/docker", "#!/bin/sh\nexec cat \"$FAKE_DOCKER_DIR/$4.json\"\n", 0o755)
 		})
 	}
 }
@@ -198,6 +207,98 @@ func TestOutputFailureUsesStderr(t *testing.T) {
 	}
 }
 
+func TestRuntimeInputRequiredInputs(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("PATH", root)
+	t.Setenv("GIT_TEMPLATE_DIR", root+"/absent")
+	t.Setenv("LEGION_TEST_OMP", "")
+	for _, name := range strings.Fields("ar as awk base64 basename bash cat cc chmod cmp cp curl cut date dirname docker env find flock gcc getent git grep gzip head id jj jq ld ln ls mkdir mkfifo mktemp mv node openssl paste pgrep pkg-config ps python3 readlink realpath rm rmdir sed seq setsid sh sha256sum sleep sort stat strace tail tar tee timeout tmux touch tr uname unzip wc wget xargs omp python libpq docker_daemon") {
+		t.Run("missing/"+name, func(t *testing.T) {
+			assertCommandFailure(t, []string{"runner", "--require", name}, "missing required runner inputs: "+name)
+		})
+	}
+	assertCommandFailure(t, []string{"runner", "--require", "omp", "--require", "libpq", "--require", "omp"}, "missing required runner inputs: libpq, omp")
+	write(t, root+"/docker", "#!/bin/sh\nexit 1\n", 0o755)
+	probe := `{"executable":"` + hex.EncodeToString([]byte(root+"/python3")) + `","version_info":{"major":3},"libpq":null,"modules":{},"stdlib_roots":[],"site_roots":[],"yaml_roots":[]}`
+	write(t, root+"/python3", "#!/bin/sh\nprintf '%s\\n' '"+probe+"'\n", 0o755)
+	assertCommandFailure(t, []string{"runner", "--require", "docker", "--require", "python", "--require", "libpq", "--require", "docker_daemon"}, "missing required runner inputs: docker_daemon, libpq")
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"--require", "python", "runner", "--require", "docker"}, &stdout, &stderr); code != 0 || !strings.HasPrefix(stdout.String(), "LEGION_RUNNER_TOOLS=") || stderr.Len() != 0 {
+		t.Fatalf("available clients: exit %d stdout %q stderr %q", code, &stdout, &stderr)
+	}
+	for _, path := range []string{root + "/missing", root + "/not-executable"} {
+		if path == root+"/not-executable" {
+			write(t, path, "not executable", 0o644)
+		}
+		t.Setenv("LEGION_TEST_OMP", path)
+		assertCommandFailure(t, []string{"runner"}, "LEGION_TEST_OMP")
+	}
+	t.Setenv("LEGION_TEST_OMP", "")
+	for _, body := range []string{
+		"printf '%s\\n' 'excluded-container-id credential-value' >&2; exit 7",
+		"printf '%s\\n' 'excluded-container-id credential-value'",
+	} {
+		write(t, root+"/docker", "#!/bin/sh\n"+body+"\n", 0o755)
+		for _, args := range [][]string{
+			{"services", "--services-json", `{"postgres":{"id":"excluded-container-id"}}`},
+			{"services", "--docker-images-json", `{"judge":"example/judge@sha256:` + strings.Repeat("a", 64) + `"}`},
+		} {
+			var out, diagnostic bytes.Buffer
+			code := run(args, &out, &diagnostic)
+			if code != 1 || out.Len() != 0 || diagnostic.Len() == 0 {
+				t.Fatalf("inspection refusal: exit %d stdout %q stderr %q", code, &out, &diagnostic)
+			}
+			for _, sensitive := range []string{"excluded-container-id", "credential-value"} {
+				if strings.Contains(diagnostic.String(), sensitive) {
+					t.Fatal("inspection failure leaked lookup arguments or inspected content")
+				}
+			}
+		}
+	}
+	// Exercise the production ten-second bound, not a fixture's own timeout or a build failure.
+	for _, kind := range []string{"runner-probe", "named-image"} {
+		t.Run("timeout/"+kind, func(t *testing.T) {
+			args := []string{"runner", "--require", "python"}
+			program := root + "/python3"
+			if kind == "named-image" {
+				args = []string{"services", "--docker-images-json", `{"judge":"example/judge@sha256:` + strings.Repeat("a", 64) + `"}`}
+				program = root + "/docker"
+			}
+			write(t, program, "#!/bin/sh\nexec /bin/sleep 30\n", 0o755)
+			assertCommandFailure(t, args, "runtime input inspection timed out")
+		})
+	}
+	// A preloaded-image/job-service collision refuses without consulting a daemon.
+	assertCommandFailure(t, []string{"services", "--services-json", `{"judge":{"id":"excluded-container-id"}}`, "--docker-images-json", `{"judge":"example/judge@sha256:` + strings.Repeat("a", 64) + `"}`}, "duplicate service input: judge")
+}
+
+func TestNamedImageCommand(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("PATH", root)
+	digest := "sha256:" + strings.Repeat("b", 64)
+	reference := "example/judge@sha256:" + strings.Repeat("a", 64)
+	write(t, root+"/docker", "#!/bin/sh\nprintf '%s\\n' '[{\"Id\":\""+digest+"\",\"Architecture\":\"amd64\",\"Os\":\"linux\",\"Config\":{\"Env\":[\"Z=last\",\"A=first\"],\"Entrypoint\":[\"/judge\"],\"Cmd\":[\"run\"]}}]'\n", 0o755)
+	named := `{"judge":"` + reference + `"}`
+	settings := `{"judge":{"cpus":"2","memory":"4g","read_only":true}}`
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"--docker-images-json", named, "services", "--settings-json", settings}, &stdout, &stderr)
+	images := map[string]any{"schema": 1, "images": map[string]any{"judge": map[string]any{"reference": reference, "platform_image": digest}}}
+	defaults := map[string]any{"environment": []string{"A=first", "Z=last"}, "entrypoint": []string{"/judge"}, "command": []string{"run"}, "user": "", "working_directory": "", "architecture": "amd64", "os": "linux"}
+	runSettings := map[string]any{"cpus": "2", "memory": "4g", "read_only": true}
+	imageID, err := inputidentity.Identity(images)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settingsID, err := inputidentity.Identity(map[string]any{"schema": 1, "settings": map[string]any{"judge": map[string]any{"image": defaults, "run": runSettings}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "LEGION_SERVICE_IMAGES=" + imageID + "\nLEGION_SERVICE_SETTINGS=" + settingsID + "\n"
+	if code != 0 || stdout.String() != want || stderr.Len() != 0 {
+		t.Fatalf("named image command: exit %d stdout %q stderr %q; want %q", code, &stdout, &stderr, want)
+	}
+}
+
 // The file `bazel --bazelrc=PATH test --config=ci` reads: exactly the two service identities, each
 // as a test:ci line, since a plain test line loses to the --config=ci expansion of .bazelrc.
 func TestServicesBazelrcLines(t *testing.T) {
@@ -242,6 +343,8 @@ func TestBazelrcUsageErrorsWriteNothing(t *testing.T) {
 	t.Chdir(directory)
 	for _, args := range [][]string{
 		{"runner", "--bazelrc", filepath.Join(directory, "runtime.bazelrc")},
+		{"checkout", "--bazelrc", filepath.Join(directory, "runtime.bazelrc")},
+		{"browser", "--lane", "full", "--bazelrc", filepath.Join(directory, "runtime.bazelrc")},
 		{"services", "--bazelrc", ""},
 		{"services", "--bazelrc", "runtime.bazelrc"},
 		{"services", "--bazelrc=./runtime.bazelrc"},

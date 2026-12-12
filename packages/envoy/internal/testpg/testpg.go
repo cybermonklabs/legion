@@ -37,12 +37,12 @@ const databaseURLEnv = "DISPATCH_TEST_DATABASE_URL"
 // dropped when the test ends. It is reached two ways.
 //
 // With DISPATCH_TEST_DATABASE_URL set, the database is created on the server that variable names
-// — the Postgres service the envoy-go job of .github/workflows/ci.yaml already runs — and
-// dropped from it afterwards. That variable is
-// storetest's own, reused rather than doubled: it is how every Postgres-backed Dispatch test is
-// already told which server CI provides, and a second name would have to be set beside it on every
-// job and in every developer's shell for the same answer. Its database path is ignored exactly as
-// storetest ignores it: the admin connection uses the postgres database.
+// and dropped from it afterwards: a job's Postgres service, or the target's own
+// //bazel/postgres:server when its go_test opts into bazel/go/defs.bzl's postgres service.
+// That variable is storetest's own, reused rather than doubled: it is how every Postgres-backed
+// Dispatch test is already told which server it has, and a second name would have to be set
+// beside it on every job, target and developer's shell for the same answer. Its database path is
+// ignored exactly as storetest ignores it: the admin connection uses the postgres database.
 //
 // With it unset, Image is started as a container and the whole server ends with the test. A
 // developer with a container runtime and no server therefore needs no setup, and a lane that has

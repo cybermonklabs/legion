@@ -35,16 +35,55 @@ var (
 //
 // services are the job's service containers by name, each an object whose "id" is the id of its
 // container, which inspect reads; extraImages and extraSettings are the inputs of services the job
-// starts itself, by name, taken as they are. A name in services that is also in either extra is
-// an error, and so is a running service whose image is not pinned by digest. A service's settings
-// are its command, entrypoint, sorted environment, user, working directory, health check and
+// starts itself, by name, taken as they are. dockerImages names preloaded pinned images,
+// whose defaults inspectImage reads and merges with same-name run settings. A name shared by a
+// job service and another input, or by extraImages and dockerImages, is an error.
+// A running service's settings are its command, entrypoint, sorted environment, user, working directory, health check and
 // resource limits. Nothing about how a test reaches a service (its container id, hostname, ports,
 // network or address) is an input.
-func Services(services map[string]any, inspect Inspect, extraImages, extraSettings map[string]any) (map[string]any, map[string]any, error) {
-	imageInputs := make(map[string]any, len(extraImages)+len(services))
+func Services(services map[string]any, inspect Inspect, extraImages, extraSettings, dockerImages map[string]any, inspectImage Inspect) (map[string]any, map[string]any, error) {
+	imageInputs := make(map[string]any, len(extraImages)+len(services)+len(dockerImages))
 	maps.Copy(imageInputs, extraImages)
-	settingInputs := make(map[string]any, len(extraSettings)+len(services))
+	settingInputs := make(map[string]any, len(extraSettings)+len(services)+len(dockerImages))
 	maps.Copy(settingInputs, extraSettings)
+	for _, name := range slices.Sorted(maps.Keys(dockerImages)) {
+		_, extra := imageInputs[name]
+		_, job := services[name]
+		if extra || job {
+			return nil, nil, fmt.Errorf("duplicate service input: %s", name)
+		}
+		reference, ok := dockerImages[name].(string)
+		if !ok || !strictReference.MatchString(reference) {
+			return nil, nil, fmt.Errorf("%s: the Docker image reference must end with a pinned sha256 digest", name)
+		}
+		image, err := inspectImage(reference)
+		if err != nil {
+			return nil, nil, inspectionError(err)
+		}
+		digest, _ := image["Id"].(string)
+		if !pinnedImage.MatchString(digest) {
+			return nil, nil, fmt.Errorf("%s: the inspected Docker image has no platform sha256 digest", name)
+		}
+		config, ok := image["Config"].(map[string]any)
+		if !ok && !isFalse(image["Config"]) {
+			return nil, nil, errors.New("Docker image has no Config object")
+		}
+		environment, err := sortedEnvironment(config["Env"])
+		if err != nil {
+			return nil, nil, err
+		}
+		defaults := map[string]any{
+			"environment": environment, "entrypoint": config["Entrypoint"], "command": config["Cmd"],
+			"user": valueOr(config, "User", ""), "working_directory": valueOr(config, "WorkingDir", ""),
+			"architecture": image["Architecture"], "os": image["Os"],
+		}
+		imageInputs[name] = map[string]any{"reference": reference, "platform_image": digest}
+		if run, exists := settingInputs[name]; exists {
+			settingInputs[name] = map[string]any{"image": defaults, "run": run}
+		} else {
+			settingInputs[name] = defaults
+		}
+	}
 	for _, name := range slices.Sorted(maps.Keys(services)) {
 		_, isImage := imageInputs[name]
 		_, isSetting := settingInputs[name]
@@ -58,7 +97,7 @@ func Services(services map[string]any, inspect Inspect, extraImages, extraSettin
 		}
 		container, err := inspect(id)
 		if err != nil {
-			return nil, nil, fmt.Errorf("%s: %w", name, err)
+			return nil, nil, inspectionError(err)
 		}
 		config, ok := container["Config"].(map[string]any)
 		if !ok {
@@ -78,10 +117,6 @@ func Services(services map[string]any, inspect Inspect, extraImages, extraSettin
 		if err != nil {
 			return nil, nil, fmt.Errorf("%s: %w", name, err)
 		}
-		resources := make(map[string]any, len(resourceKeys))
-		for _, key := range resourceKeys {
-			resources[key] = host[key]
-		}
 		settingInputs[name] = map[string]any{
 			"command":           config["Cmd"],
 			"entrypoint":        config["Entrypoint"],
@@ -89,7 +124,7 @@ func Services(services map[string]any, inspect Inspect, extraImages, extraSettin
 			"user":              valueOr(config, "User", ""),
 			"working_directory": valueOr(config, "WorkingDir", ""),
 			"healthcheck":       config["Healthcheck"],
-			"resources":         resources,
+			"resources":         selectFields(host, resourceKeys[:], true),
 		}
 	}
 	return map[string]any{"schema": 1, "images": imageInputs}, map[string]any{"schema": 1, "settings": settingInputs}, nil
@@ -173,17 +208,40 @@ func DockerInspect(containerID string) (map[string]any, error) {
 	}
 	value, err := decode(out)
 	if err != nil {
-		return nil, fmt.Errorf("docker inspect %s: %w", containerID, err)
+		return nil, errors.New("could not decode Docker inspection")
 	}
 	containers, _ := value.([]any)
 	if len(containers) == 0 {
-		return nil, fmt.Errorf("docker inspect %s printed no container", containerID)
+		return nil, errors.New("Docker inspection printed no object")
 	}
 	container, ok := containers[0].(map[string]any)
 	if !ok {
-		return nil, fmt.Errorf("docker inspect %s printed no container object", containerID)
+		return nil, errors.New("Docker inspection printed no object")
 	}
 	return container, nil
+}
+
+var strictReference = regexp.MustCompile(`^[^@\t-\r\x1c-\x1f\x85\pZ]+@sha256:[0-9a-f]{64}$`)
+
+// DockerImageInspect reads a preloaded platform image, not a running container.
+func DockerImageInspect(reference string) (map[string]any, error) {
+	out, err := output("docker", "image", "inspect", reference)
+	if err != nil {
+		return nil, err
+	}
+	value, err := decode(out)
+	if err != nil {
+		return nil, errors.New("could not decode Docker image inspection")
+	}
+	images, _ := value.([]any)
+	if len(images) == 0 {
+		return nil, errors.New("Docker image inspection printed no object")
+	}
+	image, ok := images[0].(map[string]any)
+	if !ok {
+		return nil, errors.New("Docker image inspection printed no object")
+	}
+	return image, nil
 }
 
 // decode rejects ill-formed Unicode before encoding/json can replace it with U+FFFD, then reads

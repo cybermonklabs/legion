@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  The standalone `natsd` test fixture accepts `-core-only` to run core NATS without JetStream
+  and `-claim-dir` to keep loopback address claims in a test-owned directory.
+  JetStream remains enabled by default, with the existing `-store_dir` persistence behavior.
+  The fixture refuses `-core-only` combined with `-callout-keys`.
+time: 2026-12-11T10:52:40Z
+custom:
+    Issue: natsd-core-and-owned-claims

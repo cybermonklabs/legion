@@ -1,74 +1,61 @@
-import { rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import {
+  appendFileSync,
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { readFile } from "node:fs/promises";
 import * as path from "node:path";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import type { Subprocess } from "bun";
 import sessionGrantFixture from "../../contracts/fixtures/session-grant.json";
-
-/**
- * The NATS server image the tests run. The envoy-client and claude-envoy jobs pull it before their
- * tests; the pi-envoy job pulls none, so there the start's `docker run` pulls it, within the
- * start's deadline.
- * ghcr.io/cybermonklabs/legion/ci, the copy of nats:2.10 (.github/ci-images.yaml).
- */
-const NATS_IMAGE =
-  "ghcr.io/cybermonklabs/legion/ci@sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f";
+import { awaitReady, natsdAddresses } from "./envoy-stack";
 
 /**
  * How long the test server waits for a client's authentication, in seconds: a hang guard, which
  * decides no verdict, since no row using these configurations asserts it. nats-server's 2 s
  * default refused a client under CPU load before the reply-grant scenario began. Under the
  * calibrated load (the 96 rung: Job infra-6556-t2-au-5qv7h of the cluster's `builds` namespace,
- * two CPUs, 8 GiB, 109 busy loops, row A 38.4 s, at 1d69eeb2, with the native nats-server
- * v2.10.29 in the image's place), a connect to the reply-grant row's server as its session or its
- * requester user, from the dial to the server's answer to the client's CONNECT, took at most
+ * two CPUs, 8 GiB, 109 busy loops, row A 38.4 s, at 1d69eeb2, using native nats-server
+ * v2.10.29), a connect to the reply-grant row's server as its session or its requester
+ * user, from the dial to the server's answer to the client's CONNECT, took at most
  * 4 769.13 ms over 600 connects. 30 s is 6.29 times that.
  */
 const NATS_AUTH_TIMEOUT_SECONDS = 30;
 
 /**
- * A NATS server container of its own, uniquely named, with JetStream. A test file makes it at
- * the scope that uses it, starts it in a `beforeAll` and stops it in an `afterAll`, so a start
- * that fails leaves whatever it got to for the `afterAll` to remove, rather than spending its
- * own hook's time on the removal. Each docker call either one makes is bounded by the deadline
- * its hook hands it ({@link natsHookDeadline}): no fixed span of this module decides how long the
- * Docker daemon may take.
+ * A native NATS server of its own, with JetStream and private state. A test file makes it at
+ * the scope that uses it, starts it in a `beforeAll` and stops it in an `afterAll`. A failed
+ * start leaves its partial state and exact child for `stop` to remove in the teardown hook.
  */
 export interface NatsServer {
-  /** The container's name, which every error of `start` and `stop` names. */
+  /** The instance's unique name, which every start, stop and log error names. */
   readonly name: string;
-  /** The server's client URL, `nats://127.0.0.1:<port>`. It throws until `start` reads the client
-   *  port. A later monitor-port read can still fail the start after this URL becomes available. */
+  /** The actual claimed loopback client URL. Throws until startup reads both native endpoints. */
   readonly url: string;
   /**
-   * Writes the server's configuration file, runs the container, waits until the server logs that
-   * it is ready, and reads its client and monitor ports. Each docker call is killed at `deadline`
-   * (a `performance.now()` reading); a start that fails throws naming the container and the step it
-   * was in, with the error it wraps, which says whether docker failed or the time ran out.
+   * Resolves the declared executable, writes this instance's configuration, and waits for natsd
+   * to report both endpoints and readiness, bounded by `deadline` (`performance.now()`).
    */
   start(deadline: number): Promise<void>;
   /**
-   * Reads the server's own clients (its monitor's /connz) until none is left, then removes the
-   * container with its volume and the configuration file, whatever `start` got to. The read ends
-   * {@link NATS_REMOVAL_MS} before `deadline`, so the removal keeps its own bound, and the removal
-   * is killed at `deadline`. A removal that exits non-zero, with what docker printed, or is killed
-   * throws naming the container. After the removal, a stop whose server still had a client when
-   * the read ended throws naming the container and each client: the server listens on 127.0.0.1,
-   * on a port Docker takes from the kernel's ephemeral range, so a client a test left open would
-   * keep reconnecting to that address after the container is gone, and Docker can publish another
-   * test's server on the same port, which the stray client then reaches. Every client a test opens
-   * is closed before its server stops.
+   * Reads /connz until no client remains, then stops and reaps only this instance's child and
+   * removes its state, whatever startup reached. The client read ends NATS_REMOVAL_MS before
+   * `deadline`; shutdown gets the rest, with SIGKILL at that deadline followed by reaping.
    *
-   * If the first monitor response cannot be read, cleanup still runs before the stop throws.
-   * Once the first stop's read settles, it retires the monitor address before removal can release
-   * its port. Later stops still remove the container by its unique name and the configuration
-   * file, without reading the retired address. A removal error takes precedence over a read or
-   * leak error.
+   * A first monitor-read failure still cleans up before throwing. A read cut after an earlier
+   * answer retains that answer, so leaked clients are named. The monitor is retired before
+   * shutdown can free its address, and later stops never read that retired endpoint. Cleanup
+   * errors take precedence over monitor-read and client-leak errors.
    */
   stop(deadline: number): Promise<void>;
-  /**
-   * The server's own log so far (nats-server writes it to stderr), where it names every publish
-   * it refused: `Publish Violation`, then the subject. The `docker logs` call is killed at
-   * `deadline` (a `performance.now()` reading), and one that fails throws naming the container.
-   */
+  /** Reads the native log by `deadline`, including `Publish Violation` and its refused subject. */
   log(deadline: number): Promise<string>;
 }
 
@@ -140,33 +127,41 @@ export function sessionReplySubject(inbox: string, sessionID: string): string {
   return `${inbox}.${sessionID}.${token}`;
 }
 
-/** Runs `docker args…` and returns its stdout and stderr, trimmed. It throws on a non-zero exit,
- *  naming the exit and what docker printed on stderr, and kills the call once `deadline` (a
- *  `performance.now()` reading) has passed, naming what it ran and that `whose` time ran out. */
-async function docker(
-  deadline: number,
-  whose: string,
-  ...args: string[]
-): Promise<{ stdout: string; stderr: string }> {
-  const run = Bun.spawn(["docker", ...args], {
-    stdout: "pipe",
-    stderr: "pipe",
-    timeout: Math.max(1, Math.ceil(deadline - performance.now())),
-    killSignal: "SIGKILL",
-  });
-  const [stdout, stderr, exitCode] = await Promise.all([
-    new Response(run.stdout).text(),
-    new Response(run.stderr).text(),
-    run.exited,
-  ]);
-  if (run.signalCode !== null) {
-    throw new Error(`docker ${args.join(" ")} had not returned when ${whose} time ran out`);
-  }
-  if (exitCode !== 0) {
-    throw new Error(`docker ${args.join(" ")} exited ${exitCode}: ${stderr.trim()}`);
-  }
-  return { stdout: stdout.trim(), stderr: stderr.trim() };
+/** Resolves a direct declared runfile, or an absolute path supplied to a native developer run.
+ *  Called only at startup: importing a skipped suite needs no executable or runfiles tree. */
+function declaredFile(variable: string): string {
+  const value = process.env[variable];
+  if (!value) throw new Error(`${variable} must name its declared file`);
+  if (path.isAbsolute(value)) return realpathSync(value);
+  const { TEST_SRCDIR, RUNFILES_DIR } = process.env;
+  const runfiles = TEST_SRCDIR || RUNFILES_DIR;
+  if (!runfiles) throw new Error(`${variable} is a runfile but no runfiles directory is set`);
+  return realpathSync(path.join(runfiles, value));
 }
+
+/**
+ * In a Linux Bazel run, record the child's own identity before exec, using the same process
+ * primitive and receipt schema as bazel/nats/nats_server.sh. Exec retains this PID/start pair.
+ * The log and receipts live outside the state that stop removes. No process scan reconstructs
+ * a launch after the test, and no receipt substitutes for native readiness.
+ */
+const RECORDED_LAUNCH = `
+set -euo pipefail
+source "$1"
+base=$2
+receipt=$3
+outputs=$4
+shift 4
+child=$BASHPID
+ticks=$(proc_start "$child")
+[ -n "$ticks" ]
+jq -c --argjson pid "$child" --arg start_ticks "$ticks" \\
+  '. + {pid:$pid,start_ticks:$start_ticks,incarnation:(($pid|tostring)+":"+$start_ticks)}' \\
+  "$base" >"$receipt"
+jq -c '. + {part:"launch",readiness:"pending"}' "$receipt" >>"$outputs/services-lifecycle.jsonl"
+jq -c '. + {part:"launch"}' "$receipt" >>"$outputs/services-start.jsonl"
+exec "$@"
+`;
 
 /** What a failed step's error says, for the message that wraps it. */
 function reason(error: unknown): string {
@@ -179,49 +174,44 @@ function reason(error: unknown): string {
  *
  * Every test file that starts a server calls this once, at its own module scope, as
  * `const serverDirectory = useNatsServerDirectory()`, and hands the path to
- * {@link natsServer}. One directory holds every server of the file: each writes a file named
- * after its own container, so two servers started at once do not meet.
+ * {@link natsServer}. One directory holds every server of the file: each has a unique child
+ * directory, so two servers started at once do not meet.
  *
  * The call cannot live in this module's body: `temporaryDirectory` registers the `beforeAll`
  * that makes the directory and the `afterAll` that removes it where it is called, and Bun
  * evaluates an imported module once per process, so a hook here would take the scope of
  * whichever test file imported this one first. Module scope rather than the `describe` body
  * that starts the servers, because Bun runs a scope's `afterAll` hooks in the order they were
- * registered, and the configuration a container reads is mounted into it until `stop`.
+ * registered, and each native server keeps its state until `stop`.
  */
 export function useNatsServerDirectory(): string {
   return temporaryDirectory("nats-server");
 }
 
 /**
- * The room a hook keeps after its docker calls' deadline, for its own steps and for a call killed
- * at the deadline to return and throw, so that a call that runs out fails by its own message
+ * The room a hook keeps after its operations' deadline, for its own steps and for a child killed
+ * at the deadline to be reaped and throw, so that an operation fails by its own message
  * rather than as the hook's timeout.
  */
 const HOOK_ROOM_MS = 10_000;
 
 /**
- * The deadline, a `performance.now()` reading, of the docker calls of a hook whose bound is
- * `hookMs`, read as the hook starts: the hook's own bound, less its room. The calls take all the
- * rest of it, so a slow call spends the hook's bound and one that runs out fails naming itself.
+ * The deadline, a `performance.now()` reading, of a hook whose bound is `hookMs`, read as the
+ * hook starts: the hook's own bound, less its room. Operations take the rest of it, so a slow
+ * operation spends the hook's bound and one that runs out fails naming itself.
  */
 export function natsHookDeadline(hookMs: number): number {
   return performance.now() + hookMs - HOOK_ROOM_MS;
 }
 
 /**
- * The bound of a hook that starts a file's servers, side by side, and the starts' only bound. It
- * is a hang guard, which no correct start comes near: on the shared development machine on
- * 2026-11-21, at a one-minute load of 1,531 to 1,620, `docker run -d` of this image took 113.4 s,
- * 81.5 s and 6.3 s, and each server was ready at the first `docker logs` after it (0.12 s to
- * 0.16 s later), so the time is the Docker daemon's, not the server's. A start has 500 s of it,
- * 4.4 times the slowest.
+ * The start-hook hang guard allows 500 s for startup and the hook's 10 s room.
  */
 export const NATS_START_HOOK_MS = 510_000;
 
 /**
- * The bound of a removal: a hang guard. `docker rm -f -v` took 133.1 s, 26.1 s and 8.9 s after
- * those same three starts, and a removal has 270 s, twice the slowest.
+ * The 270 s removal reserve. Client reads must leave this much of the stop deadline
+ * for shutdown and state removal, including after partial startup.
  */
 const NATS_REMOVAL_MS = 270_000;
 
@@ -230,7 +220,7 @@ const NATS_REMOVAL_MS = 270_000;
  * near. A client a test closed leaves the server's /connz as soon as the server reads its close;
  * one left open never does, so the read runs to this bound and the stop fails naming it. On the
  * shared development machine, at a one-minute load of 1,091 to 1,114, 600 clients
- * of this image's server, each closed as a test closes it, left its /connz 0.3 ms after the close
+ * of the measured server, each closed as a test closes it, left its /connz 0.3 ms after the close
  * returned at the median and 10.8 ms at the slowest; the read has 30 s, over 2,700 times that.
  */
 const NATS_CLIENTS_READ_MS = 30_000;
@@ -273,11 +263,11 @@ async function connectedClients(monitor: string, window: AbortSignal): Promise<s
 }
 
 /**
- * A NATS server container, not started, whose only user is the nkey user `nkeyUser` when given;
+ * A native NATS server, not started, whose only user is the nkey user `nkeyUser` when given;
  * otherwise it asks for no credential.
  *
  * `directory` is the one the caller reserved with {@link useNatsServerDirectory}; `start` writes
- * the server's configuration file there, and `stop` removes that file.
+ * the instance's configuration and state below it, and `stop` removes that state.
  */
 export function natsServer(directory: string, nkeyUser?: string): NatsServer {
   return natsServerWithConfig(
@@ -289,125 +279,237 @@ export function natsServer(directory: string, nkeyUser?: string): NatsServer {
 }
 
 /**
- * A NATS server container as {@link natsServer} makes, whose whole configuration is
+ * A native NATS server as {@link natsServer} makes, whose whole configuration is
  * `configuration`: a row that needs users with grants of their own writes their `authorization`
  * block.
  */
 export function natsServerWithConfig(directory: string, configuration: string): NatsServer {
   const name = `legion-nats-test-${crypto.randomUUID()}`;
-  const config = path.join(directory, `${name}.conf`);
+  const state = path.resolve(directory, name);
+  const config = path.join(state, "nats.conf");
+  let receipt: string | undefined;
+  let child: Subprocess | undefined;
   let url: string | undefined;
-  // The server's monitor, `host:port`, which the first `stop` reads its clients from; set once
-  // `start` read it. That stop retires it as soon as its read has ended, before its removal can
-  // release the port to another server, so a later stop reads no retired address.
   let monitor: string | undefined;
+  let log: string | undefined;
+  let outputs: string | undefined;
+  let pid: number | undefined;
+  let stopping: Promise<void> | undefined;
+
+  /** Appends a lifecycle row for this instance's child, whose launch receipt the wrapper wrote
+   *  before exec. A stop records nothing when the wrapper ended before writing it. */
+  const record = (part: "healthy" | "stop", extra: Record<string, unknown> = {}) => {
+    if (
+      outputs === undefined ||
+      receipt === undefined ||
+      (part === "stop" && !existsSync(receipt))
+    ) {
+      return;
+    }
+    const identity = JSON.parse(readFileSync(receipt, "utf8")) as Record<string, unknown>;
+    if (identity["pid"] !== pid) {
+      throw new Error(
+        `its launch receipt names pid ${String(identity["pid"])}, not its child ${pid}`
+      );
+    }
+    appendFileSync(
+      path.join(outputs, "services-lifecycle.jsonl"),
+      `${JSON.stringify({
+        ...identity,
+        endpoint: url?.slice("nats://".length) ?? null,
+        client: url?.slice("nats://".length) ?? null,
+        monitor: monitor ?? null,
+        part,
+        readiness: url !== undefined ? "passed" : "not-ready",
+        ...extra,
+      })}\n`
+    );
+  };
+
   return {
     name,
     get url() {
-      if (url === undefined) throw new Error(`NATS container ${name} has not started`);
+      if (url === undefined) throw new Error(`NATS server ${name} has not started`);
       return url;
     },
     async start(deadline) {
-      writeFileSync(config, configuration, { mode: 0o644 });
-      // Each step's failure names the container and the step; the error it wraps says whether
-      // the step's docker call failed or the start's time ran out.
-      await docker(
-        deadline,
-        "the start's",
-        "run",
-        "-d",
-        // A container that dies on its own is gone with it, so the readiness loop's `docker logs`
-        // fails at once instead of spinning to its deadline (docs/testing.md).
-        "--rm",
-        "--name",
-        name,
-        // Capped, as every container the repository's tests start is on a shared host: a test
-        // server holds a few small streams.
-        "--cpus",
-        "1",
-        "--memory",
-        "512m",
-        "-p",
-        "127.0.0.1::4222",
-        "-p",
-        "127.0.0.1::8222",
-        "-v",
-        `${config}:/etc/nats/test.conf:ro`,
-        NATS_IMAGE,
-        "-c",
-        "/etc/nats/test.conf",
-        // The monitoring endpoint on 8222, whatever the configuration says, for `stop`'s read.
-        "-m",
-        "8222"
-      ).catch((error: unknown) => {
-        throw new Error(`NATS container ${name}: its docker run failed: ${reason(error)}`);
-      });
-      // nats-server logs to stderr.
-      for (let logs = 1; ; logs += 1) {
-        const read = await docker(deadline, "the start's", "logs", name).catch((error: unknown) => {
-          throw new Error(
-            `NATS container ${name} was not ready after ${logs} reads of its logs: ${reason(error)}`
+      try {
+        const executable = declaredFile("LEGION_TEST_NATSD");
+        const { PATH = "", TEST_TMPDIR, TEST_UNDECLARED_OUTPUTS_DIR } = process.env;
+        outputs =
+          process.platform === "linux" ? TEST_UNDECLARED_OUTPUTS_DIR || TEST_TMPDIR : undefined;
+        receipt = outputs === undefined ? undefined : path.join(outputs, `${name}.receipt.json`);
+        const processTree =
+          outputs === undefined ? undefined : declaredFile("LEGION_TEST_PROCESS_TREE");
+        mkdirSync(state, { mode: 0o700 });
+        writeFileSync(config, configuration, { mode: 0o600 });
+        const logFile = path.join(outputs ?? state, `${name}.log`);
+        log = logFile;
+        const command = [
+          executable,
+          "-c",
+          config,
+          // -1 is RANDOM_PORT; zero selects the default client port or disables monitoring.
+          "-p",
+          "-1",
+          "-m",
+          "-1",
+          "-store_dir",
+          path.join(state, "store"),
+          "-claim-dir",
+          path.join(state, "claims"),
+        ];
+        if (outputs !== undefined && processTree !== undefined && receipt !== undefined) {
+          const base = path.join(state, "launch.json");
+          writeFileSync(
+            base,
+            JSON.stringify({
+              service: "nats",
+              fixture: name,
+              mode: "jetstream",
+              label: process.env["LEGION_TEST_NATS_OWNER"] ?? process.env["TEST_TARGET"] ?? "",
+              executable,
+              sha256: createHash("sha256").update(readFileSync(executable)).digest("hex"),
+              endpoint: null,
+              client: null,
+              monitor: null,
+              state_root: state,
+            })
           );
-        });
-        if (read.stderr.includes("Server is ready")) break;
-        await Bun.sleep(100);
+          command.unshift("bash", "-c", RECORDED_LAUNCH, "--", processTree, base, receipt, outputs);
+        }
+        const out = openSync(logFile, "w", 0o600);
+        try {
+          child = Bun.spawn(command, {
+            cwd: state,
+            env: { PATH },
+            stdio: ["ignore", out, out],
+          });
+          pid = child.pid;
+        } finally {
+          closeSync(out);
+        }
+        await awaitReady(
+          `NATS server ${name}`,
+          child,
+          logFile,
+          { timeoutMs: deadline - performance.now(), tailLines: 10 },
+          async () => natsdAddresses(logFile) !== undefined
+        );
+        const addresses = natsdAddresses(logFile);
+        if (addresses === undefined)
+          throw new Error("natsd reported no client and monitor endpoints");
+        url = `nats://${addresses.client}`;
+        monitor = addresses.monitor;
+        record("healthy");
+      } catch (error) {
+        throw new Error(`NATS server ${name}: its native start failed: ${reason(error)}`);
       }
-      const port = (
-        await docker(deadline, "the start's", "port", name, "4222/tcp").catch((error: unknown) => {
-          throw new Error(`NATS container ${name}: its docker port failed: ${reason(error)}`);
-        })
-      ).stdout.split("\n")[0];
-      url = `nats://${port}`;
-      monitor = (
-        await docker(deadline, "the start's", "port", name, "8222/tcp").catch((error: unknown) => {
-          throw new Error(
-            `NATS container ${name}: its docker port of the monitor failed: ${reason(error)}`
-          );
-        })
-      ).stdout.split("\n")[0];
     },
     async stop(deadline) {
-      // The read ends before the removal's own bound, and the removal runs whatever the read gave.
-      const clients =
-        monitor === undefined
-          ? []
-          : await connectedClients(
-              monitor,
-              AbortSignal.timeout(
-                Math.max(1, Math.ceil(deadline - NATS_REMOVAL_MS - performance.now()))
-              )
-            ).catch(
-              (error: unknown) => new Error(`its clients could not be read: ${reason(error)}`)
-            );
-      // The read has ended; the removal below can release the monitor's port.
-      monitor = undefined;
+      if (stopping !== undefined) return stopping;
+      stopping = (async () => {
+        const clients =
+          monitor === undefined
+            ? []
+            : await connectedClients(
+                monitor,
+                AbortSignal.timeout(
+                  Math.max(1, Math.ceil(deadline - NATS_REMOVAL_MS - performance.now()))
+                )
+              ).catch(
+                (error: unknown) => new Error(`its clients could not be read: ${reason(error)}`)
+              );
+        // Retire before signalling: normal natsd shutdown releases its claimed address.
+        const retiredMonitor = monitor;
+        monitor = undefined;
+        let exitCode: number | undefined;
+        let signal: string | null = null;
+        let removalError: unknown;
+        try {
+          const running = child;
+          if (running !== undefined) {
+            let timedOut = false;
+            const kill = () => {
+              if (running.exitCode !== null || running.signalCode !== null) return;
+              timedOut = true;
+              running.kill("SIGKILL");
+            };
+            const timer = setTimeout(kill, Math.max(1, Math.ceil(deadline - performance.now())));
+            try {
+              if (running.exitCode === null && running.signalCode === null) {
+                if (performance.now() >= deadline) kill();
+                else running.kill("SIGTERM");
+              }
+              await running.exited;
+            } finally {
+              clearTimeout(timer);
+              // A signalling failure must not leave an unreaped child behind.
+              try {
+                if (running.exitCode === null && running.signalCode === null) {
+                  running.kill("SIGKILL");
+                }
+              } finally {
+                exitCode = await running.exited;
+                signal = running.signalCode;
+                child = undefined;
+              }
+            }
+            if (timedOut) throw new Error("natsd had not stopped when the removal's time ran out");
+          }
+        } catch (error) {
+          removalError = error;
+        }
+        try {
+          rmSync(state, { recursive: true, force: true });
+        } catch (error) {
+          removalError ??= error;
+        }
+        try {
+          if (exitCode !== undefined) {
+            record("stop", {
+              monitor: retiredMonitor ?? null,
+              exit_code: exitCode,
+              signal,
+              wrapper_exit_code:
+                removalError === undefined && !(clients instanceof Error) && clients.length === 0
+                  ? 0
+                  : 1,
+            });
+          }
+        } catch (error) {
+          removalError ??= error;
+        }
+        if (removalError !== undefined) {
+          throw new Error(
+            `NATS server ${name}: its native removal failed: ${reason(removalError)}`
+          );
+        }
+        if (clients instanceof Error) throw new Error(`NATS server ${name}: ${clients.message}`);
+        if (clients.length > 0) {
+          throw new Error(
+            `NATS server ${name}: the NATS server at ${url} still had ${clients.length} client(s) connected when its test stopped it (${clients.join(", ")}): ` +
+              "a client left open keeps reconnecting after its server is gone; close every client before stopping its server"
+          );
+        }
+      })();
       try {
-        // With -v, since the image declares a VOLUME a plain `docker rm -f` leaves on the host
-        // (docs/testing.md). With -f, a container that is not there, one a start never made or
-        // `--rm` already removed, is no error: docker exits 0 for it.
-        await docker(deadline, "the removal's", "rm", "-f", "-v", name);
-      } catch (error) {
-        throw new Error(`NATS container ${name}: its docker rm failed: ${reason(error)}`);
+        await stopping;
       } finally {
-        rmSync(config, { force: true });
-      }
-      if (clients instanceof Error) throw new Error(`NATS container ${name}: ${clients.message}`);
-      if (clients.length > 0) {
-        throw new Error(
-          `NATS container ${name}: the NATS server at ${url} still had ${clients.length} client(s) connected when its test stopped it (${clients.join(", ")}): ` +
-            "a client left open keeps reconnecting to that address after the container is gone, and Docker can publish " +
-            "another test's server on the same port; close every client before stopping its server"
-        );
+        stopping = undefined;
       }
     },
     async log(deadline) {
-      // `docker logs` splits the container's output into the two streams it was written to.
-      const { stdout, stderr } = await docker(deadline, "the log read's", "logs", name).catch(
-        (error: unknown) => {
-          throw new Error(`NATS container ${name}: its docker logs failed: ${reason(error)}`);
-        }
-      );
-      return `${stdout}\n${stderr}`;
+      try {
+        if (log === undefined) throw new Error("no native log has been created");
+        if (performance.now() >= deadline) throw new Error("the log read's time ran out");
+        return await readFile(log, {
+          encoding: "utf8",
+          signal: AbortSignal.timeout(Math.max(1, Math.ceil(deadline - performance.now()))),
+        });
+      } catch (error) {
+        throw new Error(`NATS server ${name}: its native log read failed: ${reason(error)}`);
+      }
     },
   };
 }

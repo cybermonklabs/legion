@@ -27178,8 +27178,8 @@ describe.skipIf(!envoyStackEnabled)("against a real natsd and Envoy listener", (
 // (`runReplayGrantScenario`): a replay asked on a reply subject naming the session is answered;
 // one asked on nats.go's own request inbox is refused by the
 // server and reaches nobody; the session then answers on its own prefix again. This row keeps the
-// extension's own boot, connection and shutdown. Docker-backed: the pi-envoy job runs this suite
-// with LEGION_E2E=1, its NATS service having pulled the image.
+// extension's own boot, connection and shutdown. The pi-envoy job runs this suite with
+// LEGION_E2E=1 and its own declared native natsd, separate from the OMP suites' core server.
 const replyGrantServerDirectory = useNatsServerDirectory();
 
 describe.skipIf(process.env.LEGION_E2E !== "1")(

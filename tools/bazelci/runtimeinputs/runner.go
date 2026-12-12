@@ -1,9 +1,8 @@
-// Package runtimeinputs projects the inputs that a CI job's results depend on outside the
-// repository into the values whose identities (inputidentity.Identity) key those results: the
-// runner's tools, with the bytes of each program and of each library the loader resolves for it,
-// Git's helpers and templates and GCC's named helpers and support files; and the images and
-// settings of the job's services. No connection coordinate is an input: no container id,
-// hostname, port, network or address reaches a value.
+// Package runtimeinputs projects runtime inputs into the values whose identities
+// (inputidentity.Identity) key CI results: executable and loader-resolved library bytes,
+// Git helpers/templates, compiler support and header closure, OMP and Python payloads,
+// Docker engine and service settings, checkout provenance and prepared browser artifacts.
+// Service connection coordinates never identify an input.
 package runtimeinputs
 
 import (
@@ -15,6 +14,7 @@ import (
 	"hash"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -25,10 +25,12 @@ import (
 
 // runnerTools are the programs whose bytes the runner's value holds, by the name each is run by.
 var runnerTools = [...]string{
-	"ar", "as", "bash", "cc", "chmod", "cp", "curl", "dirname", "docker",
-	"find", "flock", "gcc", "git", "grep", "jq", "ld", "ln", "mkdir", "mktemp", "mv",
-	"pgrep", "pkg-config", "python3", "readlink", "rm", "sed", "seq", "sh",
-	"sha256sum", "sort", "strace", "tar", "uname", "unzip", "xargs",
+	"ar", "as", "awk", "base64", "basename", "bash", "cat", "cc", "chmod", "cmp", "cp", "curl", "cut",
+	"date", "dirname", "docker", "env", "find", "flock", "gcc", "getent", "git", "grep", "gzip", "head", "id",
+	"jj", "jq", "ld", "ln", "ls", "mkdir", "mkfifo", "mktemp", "mv", "node", "openssl", "paste",
+	"pgrep", "pkg-config", "ps", "python3", "readlink", "realpath", "rm", "rmdir", "sed", "seq",
+	"setsid", "sh", "sha256sum", "sleep", "sort", "stat", "strace", "tail", "tar", "tee",
+	"timeout", "tmux", "touch", "tr", "uname", "unzip", "wc", "wget", "xargs", "yes",
 }
 
 // compilerFiles are the files GCC names for each option: its helper programs, then its support
@@ -37,10 +39,17 @@ var compilerFiles = [...]struct {
 	option string
 	names  []string
 }{
-	{"-print-prog-name=", []string{"cc1", "collect2", "lto-wrapper", "lto1"}},
+	{"-print-prog-name=", []string{"as", "cc1", "cc1plus", "collect2", "ld", "lto-wrapper", "lto1"}},
 	{"-print-file-name=", []string{
-		"crtbegin.o", "crtbeginS.o", "crtend.o", "crtendS.o",
-		"libgcc.a", "libgcc_s.so.1", "liblto_plugin.so", "specs",
+		"crt1.o", "Scrt1.o", "rcrt1.o", "gcrt1.o", "crti.o", "crtn.o",
+		"crtbegin.o", "crtbeginS.o", "crtbeginT.o", "crtend.o", "crtendS.o",
+		"libgcc.a", "libgcc_eh.a", "libgcc_s.so", "libgcc_s.so.1", "liblto_plugin.so",
+		"libc.so", "libc.so.6", "libc.a", "libc_nonshared.a",
+		"libpthread.so", "libpthread.so.0", "libpthread.a",
+		"libresolv.so", "libresolv.so.2", "libresolv.a",
+		"libdl.so", "libdl.so.2", "libdl.a", "librt.so", "librt.so.1", "librt.a",
+		"libm.so", "libm.so.6", "libm.a", "libmvec.so.1",
+		"libatomic.so", "libatomic.so.1", "libatomic.a", "specs",
 	}},
 }
 
@@ -60,6 +69,9 @@ type Host struct {
 	GitTemplateDir string
 	// Machine is the kernel's machine name, as uname -m prints it.
 	Machine string
+	// OMP selects the optional dedicated installation; Home supplies ~ and shared-root exclusions.
+	OMP  string
+	Home string
 }
 
 // CurrentHost reads Host from this process: PATH, or /bin:/usr/bin when it is unset;
@@ -78,19 +90,18 @@ func CurrentHost() (Host, error) {
 	if err != nil {
 		return Host{}, err
 	}
-	return Host{Path: path, GitTemplateDir: templates, Machine: name}, nil
+	home, _ := os.UserHomeDir()
+	return Host{Path: path, GitTemplateDir: templates, Machine: name, OMP: os.Getenv("LEGION_TEST_OMP"), Home: home}, nil
 }
 
 // Runner returns the runner's value, whose identity is LEGION_RUNNER_TOOLS. A tool, a Git
 // directory or a GCC file that is not there is null. A tool's bytes and its libraries come from
 // its real path, every symlink resolved; a library ldd cannot resolve is an error.
 func Runner(host Host) (map[string]any, error) {
-	r := &runner{
-		host:      host,
-		digests:   map[fileKey]fileDigest{},
-		libraries: map[string]map[string]string{},
-		hash:      sha256.New(),
-		buf:       make([]byte, 64<<10),
+	r := newRunner(host)
+	omp, err := r.omp(host.OMP)
+	if err != nil {
+		return nil, err
 	}
 	tools := make(map[string]any, len(runnerTools))
 	for _, name := range runnerTools {
@@ -123,12 +134,23 @@ func Runner(host Host) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
+	python, err := r.python(lookPath("python3", host.Path))
+	if err != nil {
+		return nil, err
+	}
+	daemon, err := r.dockerDaemon(lookPath("docker", host.Path))
+	if err != nil {
+		return nil, err
+	}
 	return map[string]any{
 		"schema":        1,
 		"machine":       host.Machine,
 		"tools":         tools,
 		"git_helpers":   helpers,
 		"git_templates": templates,
+		"omp":           omp,
+		"python":        python,
+		"docker_daemon": daemon,
 		"compiler":      compiler,
 	}, nil
 }
@@ -145,6 +167,15 @@ type runner struct {
 	hash      hash.Hash
 	buf       []byte
 	sum       [sha256.Size]byte
+	// emptyLibraries is the one read-only library value of every program that is not ELF.
+	emptyLibraries map[string]string
+}
+
+func newRunner(host Host) *runner {
+	return &runner{
+		host: host, digests: map[fileKey]fileDigest{}, libraries: map[string]map[string]string{},
+		emptyLibraries: map[string]string{}, hash: sha256.New(), buf: make([]byte, 64<<10),
+	}
 }
 
 type fileKey struct {
@@ -153,8 +184,10 @@ type fileKey struct {
 }
 
 type fileDigest struct {
-	sum string
-	elf bool
+	size    int64
+	sum     string
+	elf     bool
+	archive bool
 }
 
 // executableInputs returns a program's bytes and the bytes of each library the loader resolves
@@ -178,76 +211,43 @@ func (r *runner) executableInputs(path string) (map[string]any, error) {
 // resolvedLibraries returns the libraries ldd resolves for an ELF program, by their real paths:
 // the loader's actual files, not a package version. A program that is not ELF has none.
 func (r *runner) resolvedLibraries(program string, elf bool) (map[string]string, error) {
+	if !elf {
+		return r.emptyLibraries, nil
+	}
 	if libraries, ok := r.libraries[program]; ok {
 		return libraries, nil
 	}
+	ldd := lookPath("ldd", r.host.Path)
+	if ldd == "" {
+		return nil, fmt.Errorf("%s: no ldd on PATH to resolve its runtime libraries", program)
+	}
+	// ldd exits nonzero for a program that is not dynamic, and prints no library for it.
+	out, _, err := command("", nil, ldd, program)
+	var exit *exec.ExitError
+	if err != nil && !errors.As(err, &exit) {
+		return nil, inspectionError(err)
+	}
 	libraries := map[string]string{}
-	if elf {
-		ldd := lookPath("ldd", r.host.Path)
-		if ldd == "" {
-			return nil, fmt.Errorf("%s: no ldd on PATH to resolve its runtime libraries", program)
+	for line := range bytes.SplitSeq(out, []byte("\n")) {
+		if bytes.Contains(line, []byte("=> not found")) {
+			return nil, fmt.Errorf("%s: unresolved runtime library: %s", program, bytes.TrimSpace(line))
 		}
-		// ldd exits nonzero for a program that is not dynamic, and prints no library for it.
-		out, err := exec.Command(ldd, program).Output()
-		var exit *exec.ExitError
-		if err != nil && !errors.As(err, &exit) {
-			return nil, fmt.Errorf("%s %s: %w", ldd, program, err)
+		match := libraryPath.FindSubmatch(line)
+		if match == nil {
+			continue
 		}
-		for line := range bytes.SplitSeq(out, []byte("\n")) {
-			if bytes.Contains(line, []byte("=> not found")) {
-				return nil, fmt.Errorf("%s: unresolved runtime library: %s", program, bytes.TrimSpace(line))
-			}
-			match := libraryPath.FindSubmatch(line)
-			if match == nil {
-				continue
-			}
-			real, err := resolve(string(match[1]))
-			if err != nil {
-				return nil, err
-			}
-			digest, err := r.digest(real, nil)
-			if err != nil {
-				return nil, err
-			}
-			libraries[real] = digest.sum
+		real, err := resolve(string(match[1]))
+		if err != nil {
+			return nil, err
 		}
+		digest, err := r.digest(real, nil)
+		if err != nil {
+			return nil, err
+		}
+		libraries[real] = digest.sum
 	}
 	r.libraries[program] = libraries
 	return libraries, nil
-}
-
-// compiler returns GCC's named helper programs and support files. GCC prints each one's path, or
-// its bare name when it has none; a bare name is searched for on PATH and otherwise taken from
-// the working directory. A file that is not a regular file there is null.
-func (r *runner) compiler(gcc string) (any, error) {
-	if gcc == "" {
-		return nil, nil
-	}
-	inputs := map[string]any{}
-	for _, files := range compilerFiles {
-		for _, name := range files.names {
-			found, err := output(gcc, files.option+name)
-			if err != nil {
-				return nil, err
-			}
-			path := found
-			if !filepath.IsAbs(path) {
-				if onPath := lookPath(found, r.host.Path); onPath != "" {
-					path = onPath
-				}
-			}
-			if !isRegular(path) {
-				inputs[name] = nil
-				continue
-			}
-			file, err := r.executableInputs(path)
-			if err != nil {
-				return nil, err
-			}
-			inputs[name] = file
-		}
-	}
-	return inputs, nil
 }
 
 // tree returns the digest of each regular file under root, by its slash-separated name relative
@@ -305,15 +305,27 @@ func (r *runner) walk(dir, prefix string, files map[string]string) error {
 // digest returns the SHA-256 of a file's bytes, and whether it is ELF. info is the file's
 // os.Stat, or nil to stat it here.
 func (r *runner) digest(path string, info fs.FileInfo) (fileDigest, error) {
+	return r.digestWithin(path, info, math.MaxInt64)
+}
+
+// digestWithin is digest refusing, with errByteLimit, a file of more than limit bytes: by its
+// stat size, by a cached digest's size, or by the bytes actually read, which can exceed the stat.
+func (r *runner) digestWithin(path string, info fs.FileInfo, limit int64) (fileDigest, error) {
 	if info == nil {
 		var err error
 		if info, err = os.Stat(path); err != nil {
 			return fileDigest{}, err
 		}
 	}
+	if info.Size() > limit {
+		return fileDigest{}, fmt.Errorf("%s: %w", path, errByteLimit)
+	}
 	stat := info.Sys().(*syscall.Stat_t)
 	key := fileKey{dev: uint64(stat.Dev), ino: stat.Ino, size: info.Size(), mtime: info.ModTime().UnixNano()}
 	if digest, ok := r.digests[key]; ok {
+		if digest.size > limit {
+			return fileDigest{}, fmt.Errorf("%s: %w", path, errByteLimit)
+		}
 		return digest, nil
 	}
 	file, err := os.Open(path)
@@ -324,10 +336,20 @@ func (r *runner) digest(path string, info fs.FileInfo) (fileDigest, error) {
 	r.hash.Reset()
 	var head [4]byte
 	n := 0
+	var size int64
 	for {
-		k, err := file.Read(r.buf)
-		n += copy(head[n:], r.buf[:k])
-		r.hash.Write(r.buf[:k])
+		// Read at most one byte past the allowance, so a larger file is refused without
+		// reading or holding the rest of it.
+		buf := r.buf
+		if remaining := limit - size; remaining < int64(len(buf)) {
+			buf = buf[:remaining+1]
+		}
+		k, err := file.Read(buf)
+		if size += int64(k); size > limit {
+			return fileDigest{}, fmt.Errorf("%s: %w", path, errByteLimit)
+		}
+		n += copy(head[n:], buf[:k])
+		r.hash.Write(buf[:k])
 		if err == io.EOF {
 			break
 		}
@@ -335,7 +357,12 @@ func (r *runner) digest(path string, info fs.FileInfo) (fileDigest, error) {
 			return fileDigest{}, err
 		}
 	}
-	digest := fileDigest{sum: hex.EncodeToString(r.hash.Sum(r.sum[:0])), elf: n == len(head) && head == elfMagic}
+	digest := fileDigest{
+		size:    size,
+		sum:     hex.EncodeToString(r.hash.Sum(r.sum[:0])),
+		elf:     n == len(head) && head == elfMagic,
+		archive: n == len(head) && (head == [4]byte{'!', '<', 'a', 'r'} || head == [4]byte{'!', '<', 't', 'h'}),
+	}
 	r.digests[key] = digest
 	return digest, nil
 }
@@ -393,13 +420,9 @@ func resolve(path string) (string, error) {
 
 // output runs a program and returns its standard output, white space trimmed.
 func output(name string, args ...string) (string, error) {
-	out, err := exec.Command(name, args...).Output()
+	out, _, err := command("", nil, name, args...)
 	if err != nil {
-		var exit *exec.ExitError
-		if errors.As(err, &exit) && len(exit.Stderr) > 0 {
-			return "", fmt.Errorf("%s %s: %w: %s", name, strings.Join(args, " "), err, bytes.TrimSpace(exit.Stderr))
-		}
-		return "", fmt.Errorf("%s %s: %w", name, strings.Join(args, " "), err)
+		return "", inspectionError(err)
 	}
 	return strings.TrimSpace(string(out)), nil
 }

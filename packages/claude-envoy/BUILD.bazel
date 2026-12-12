@@ -111,15 +111,15 @@ _ALONE = [
 
 # Job claude-envoy (unit claude-envoy/claude-envoy): the test script's first command
 # (`bun run test:main`): four workers after the build its tests read (_BUILT). With LEGION_E2E on,
-# tests/agent-stream-reply-grant.test.ts runs the NATS image under the runner's Docker.
+# tests/agent-stream-reply-grant.test.ts starts its own declared native natsd.
 # tests/send-arguments.test.ts runs a row under zsh, refusing on GitHub Actions without it. This
 # command excludes the files of _ALONE; bun_test_alone runs them. They stay in this copy because
 # tests/transpiler-cache.test.ts scans every .ts file under tests/ for the Bun processes it starts
 # and expects open-asks-hook.test.ts among them. Both targets reserve all four CPUs (cpu:4), so
 # Bazel cannot run their tests beside each other on the job's four-CPU runner.
 # tests/build-inputs.test.ts holds the bundles' reads to paths inside the repository's root: the
-# store is inside the copy (store_in_copy), as in bun_test_build_inputs below. Its hard links and
-# the runner's Docker daemon are outside the sandbox's mounts, so the target runs outside it.
+# store is inside the copy (store_in_copy), as in bun_test_build_inputs below. Its hard links are
+# outside the sandbox's mounts, so the target runs outside it.
 bun_test(
     name = "bun_test",
     timeout = "long",
@@ -128,8 +128,16 @@ bun_test(
         exclude = _ALONE,
     ),
     before = _SAME_TEST_SCRIPT + _BUILT,
-    data = _TEST_DATA + _ALONE,
-    env = {"LEGION_E2E": "1"},
+    data = _TEST_DATA + _ALONE + [
+        "//packages/envoy/internal/testnats/cmd/natsd",
+        "//scripts/e2e/lib:process-tree.sh",
+    ],
+    env = {
+        "LEGION_E2E": "1",
+        "LEGION_TEST_NATSD": "$(rlocationpath //packages/envoy/internal/testnats/cmd/natsd)",
+        "LEGION_TEST_NATS_OWNER": "//packages/claude-envoy:bun_test",
+        "LEGION_TEST_PROCESS_TREE": "$(rlocationpath //scripts/e2e/lib:process-tree.sh)",
+    },
     script = "test:main",
     store_in_copy = True,
     tags = [
@@ -154,15 +162,22 @@ bun_test(
 # bun_test in CI (job 150545040111) and passed in runs of the files one after another.
 # stop-open-asks-claude.test.ts runs Claude Code with this package as its plugin directory, whose
 # dist/ the build gives; the other three build the plugin they run themselves. The reference rows
-# of answers-claude.test.ts and codex-real.test.ts start a NATS server under the runner's Docker
-# when LEGION_TEST_NATS_URL is unset, and that daemon is outside the sandbox's mounts, so the
-# target runs outside it. None of the five reads LEGION_E2E.
+# of answers-claude.test.ts and codex-real.test.ts start their own declared native natsd when
+# LEGION_TEST_NATS_URL is unset. None of the five reads LEGION_E2E.
 bun_test(
     name = "bun_test_alone",
     timeout = "long",
     srcs = _ALONE,
     before = _SAME_TEST_SCRIPT + _BUILT,
-    data = _TEST_DATA,
+    data = _TEST_DATA + [
+        "//packages/envoy/internal/testnats/cmd/natsd",
+        "//scripts/e2e/lib:process-tree.sh",
+    ],
+    env = {
+        "LEGION_TEST_NATSD": "$(rlocationpath //packages/envoy/internal/testnats/cmd/natsd)",
+        "LEGION_TEST_NATS_OWNER": "//packages/claude-envoy:bun_test_alone",
+        "LEGION_TEST_PROCESS_TREE": "$(rlocationpath //scripts/e2e/lib:process-tree.sh)",
+    },
     script = "test:alone",
     tags = [
         "cpu:4",

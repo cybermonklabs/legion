@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  Add optional Bazel services for PostgreSQL 18 and SeaweedFS, with checksum-pinned
+  PostgreSQL 16 and PgBouncer archives for tests that start their own processes.
+  Cipher's `storetest` and `tests3` accept pinned binaries from runfiles without changing
+  their default host and container routes.
+  Embedded NATS starts support caller-owned shutdown and stores under `TEST_TMPDIR`.
+  Test helpers record server and template startup timing in Bazel's undeclared outputs
+  when configured.
+  Existing test targets keep their services, tags and routes; workflows do not change.
+time: 2026-12-11T09:52:10Z
+custom:
+  Issue: INFRA-8844

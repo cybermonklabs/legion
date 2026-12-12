@@ -61,8 +61,25 @@ func StartCluster(t testing.TB, n int) *Cluster {
 func StartClusterConfig(t testing.TB, n int, config string) *Cluster {
 	t.Helper()
 	cluster := noFileStoreLimit.startCluster(t, n, config)
-	cluster.AwaitReady(t)
+	cluster.awaitInitial(t)
 	return cluster
+}
+
+// awaitInitial measures only construction, including any recovery inside AwaitReady.
+// With observations disabled it adds no clock read or member allocation.
+func (c *Cluster) awaitInitial(t testing.TB) {
+	t.Helper()
+	began := observeBegin()
+	c.AwaitReady(t)
+	if began.IsZero() {
+		return
+	}
+	took := time.Since(began)
+	members := make([]string, len(c.Servers))
+	for i, server := range c.Servers {
+		members[i] = server.id
+	}
+	writeTiming(t, "nats-ready", took, "", "cluster", members)
 }
 
 // FileStoreLimit is a file store limit in bytes, which each member of a cluster started through
@@ -90,7 +107,7 @@ func (l FileStoreLimit) StartCluster(t testing.TB, n int) *Cluster {
 	t.Helper()
 	l.require(t)
 	cluster := l.startCluster(t, n, "")
-	cluster.AwaitReady(t)
+	cluster.awaitInitial(t)
 	return cluster
 }
 
@@ -134,7 +151,7 @@ func (l FileStoreLimit) startCluster(t testing.TB, n int, config string) *Cluste
 				return "", errors.New("the NATS server has not started")
 			}
 			return server.clusterAddress()
-		}, false)
+		}, false, "")
 		t.Cleanup(func() { routeRelay.Close(t) })
 		relays[i] = routeRelay
 	}

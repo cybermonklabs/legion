@@ -1,0 +1,2 @@
+{"id":{"structuredCommandLine":{"commandLineLabel":"canonical"}},"structuredCommandLine":{"commandLineLabel":"canonical","sections":[{"sectionLabel":"command options","optionList":{"option":[{"combinedForm":"--config=ci","optionName":"config","optionValue":"ci","effectTags":["UNKNOWN"]}]}}]}}
+{"id":{"testResult":{"label":"//scripts/sessions:bun_test","run":1,"shard":1,"attempt":1,"configuration":{"id":"280d3d4058a904c109c83b7dabe477516e6f61e3a35a28d340c8a8336996fb86"}}},"testResult":{"status":"PASSED","executionInfo":{"strategy":"processwrapper-sandbox"}}}

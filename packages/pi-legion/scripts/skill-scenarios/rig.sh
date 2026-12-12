@@ -106,6 +106,9 @@
 #                                                  <dir>/judge-model.txt.
 #   rig.sh judge-image                             pulls the judges' container image unless Docker
 #                                                  holds it: the pull judge-omp makes when it must
+#   rig.sh judge-inputs                            prints the judge image and source-built argument
+#                                                  templates with explicit runtime-input roles;
+#                                                  starts no service or container
 #   rig.sh owner-cases-session <run> <label> <run case>
 #                                                  the owner's session of an owner-cases run, which
 #                                                  owner-cases-run.ts starts as the launcher of the
@@ -2630,22 +2633,16 @@ judge_check_system_view() {
 
 # Both runners use cmd_judge_omp's judge_env and judge_command and record the command's status.
 judge_run_docker() {
-  local route=(-v "$keys:/opt/key:ro") host ip extra=() word
-  [ -z "$key_file" ] || route+=(-v "$key_file:$key_file:ro")
+  local host ip
   # Any route can name a tailnet endpoint. Pass Docker the address that the host resolves.
   host=$(sed -n 's#^ *"\{0,1\}baseUrl"\{0,1\}: *"\{0,1\}https\{0,1\}://\([^/:"]*\).*#\1#p' "$agent/models.yml" | head -1)
   ip=$(getent hosts "$host" 2>/dev/null | awk '{print $1; exit}') || ip=
-  [ -z "$ip" ] || [ "$ip" = "$host" ] || route+=(--add-host "$host:$ip")
-  for word in "${judge_env[@]}"; do extra+=(-e "$word"); done
+  local -a judge_args
+  judge_docker_args
   judge_image_present judge-omp
   local run_timeout=$((docker_timeout + omp_timeout))
   late_refusal="docker run $judge_image did not end within its bound of $run_timeout s: the daemon's $docker_timeout s (SKILL_SCENARIOS_DOCKER_TIMEOUT) and omp's own $omp_timeout s (SKILL_SCENARIOS_TIMEOUT)"
-  bounded_call "$run_timeout" --foreground docker run --rm --init --cpus 2 --memory 4g --user "$(id -u):$(id -g)" --read-only \
-    --tmpfs /tmp:exec,mode=1777 --tmpfs "$h:exec,uid=$(id -u),gid=$(id -g)" \
-    -v "$(dirname "$omp"):/opt/omp:ro" -v "$agent:/opt/profile:ro" \
-    "${route[@]}" \
-    -v "$dir:$dir:ro" -v "$dir/sessions:$dir/sessions" -v "$dir/$output:$dir/$output" \
-    -w "$dir" "${extra[@]}" "$judge_image" "${judge_command[@]}" </dev/null >"$dir/out.txt" 2>&1 || status=$?
+  bounded_call "$run_timeout" --foreground docker "${judge_args[@]}" </dev/null >"$dir/out.txt" 2>&1 || status=$?
 }
 
 judge_run_bwrap() {
@@ -2715,15 +2712,100 @@ stop_judge() {
 # that names the call and its bound: no further call, and no further pull after a pull its bound
 # ended, waits on a daemon that stalled, so a stalled daemon costs a judge one call's bound, not the
 # sum of every call's. A stall shorter than the bound costs only time.
+
+# Both sandbox runners and the input declaration use the same environment and OMP command.
+# Prompt contents and generated paths are supplied by the caller, never read by the declaration.
+judge_command_args() {
+  local prompt=$1 skills word
+  case $kind in ste) skills=(--skills asd-ste100) ;; bare) skills=(--no-skills) ;; esac
+  judge_env=(HOME="$h" USER=judge TERM=xterm-256color TMPDIR=/tmp OMP_PROFILE="judge-$kind"
+    PI_NOTIFICATIONS=off PI_NO_TITLE=1 ENVOY_URL=http://127.0.0.1:1)
+  for word in ${SKILL_SCENARIOS_JUDGE_ENV:-}; do judge_env+=("$word"); done
+  # shellcheck disable=SC2016 # the sandbox's own bash expands the script's words
+  local judge_script='
+      a=$HOME/.omp/profiles/$OMP_PROFILE/agent
+      mkdir -p "$a" && cp /opt/profile/config.yml "$a"/ || exit 125
+      cp /opt/key/models.yml "$a"/ || exit 125
+      if [ -d /opt/profile/skills ]; then cp -r /opt/profile/skills "$a"/ || exit 125; fi
+      exec timeout "$1" "$2" "${@:3}"'
+  judge_command=(bash -c "$judge_script" - "$omp_timeout" "/opt/omp/$(basename "$omp")"
+    -p "$prompt" --no-extensions "${skills[@]}"
+    --model "$judge_model" --thinking "$judge_thinking" --session-dir "$dir/sessions")
+}
+
+# Real Docker execution and metadata use this exact argument builder.
+judge_docker_args() {
+  local route=(-v "$keys:/opt/key:ro") extra=() word
+  [ -z "$key_file" ] || route+=(-v "$key_file:$key_file:ro")
+  [ -z "$ip" ] || [ "$ip" = "$host" ] || route+=(--add-host "$host:$ip")
+  for word in "${judge_env[@]}"; do extra+=(-e "$word"); done
+  judge_args=(
+    run --rm --init --cpus 2 --memory 4g --user "$(id -u):$(id -g)" --read-only
+    --tmpfs '/tmp:exec,mode=1777' --tmpfs "$h:exec,uid=$(id -u),gid=$(id -g)"
+    -v "$(dirname "$omp"):/opt/omp:ro" -v "$agent:/opt/profile:ro"
+    "${route[@]}"
+    -v "$dir:$dir:ro" -v "$dir/sessions:$dir/sessions" -v "$dir/$output:$dir/$output"
+    -w "$dir" "${extra[@]}" "$judge_image" "${judge_command[@]}"
+  )
+}
+
+# Generated paths, prompt/secret contents and connection coordinates are input roles, not stable
+# identities. Enumerate both native kinds and each optional mount/host shape with the real builder;
+# the target also declares the test sources that supply these roles' per-row values and guards.
+cmd_judge_inputs() {
+  [ $# = 0 ] || fail "usage: rig.sh judge-inputs"
+  local kind dir='/<judge-directory>' output='<answer-file>' omp='/<omp-bin>/omp'
+  local agent='/<profile-agent>' keys='/<keys>' key_file host='<model-host>' ip
+  local omp_timeout='<omp-timeout-seconds>' with_key with_host variants h=/home/judge
+  local SKILL_SCENARIOS_JUDGE_ENV='<environment-name>=<environment-value>'
+  local -a judge_args judge_env judge_command
+  variants=$(
+    for kind in ste bare; do
+      for with_key in false true; do
+        for with_host in false true; do
+          key_file='' ip=''
+          if [ "$with_key" = true ]; then key_file='/<key-file>'; fi
+          if [ "$with_host" = true ]; then ip='<model-address>'; fi
+          judge_command_args '<prompt.txt contents>'
+          judge_docker_args
+          jq -cn --arg kind "$kind" --argjson key_file "$with_key" --argjson host_alias "$with_host" \
+            --args '{kind:$kind,key_file:$key_file,host_alias:$host_alias,docker_args:$ARGS.positional}' \
+            -- "${judge_args[@]}"
+        done
+      done
+    done
+  )
+  jq -cn --arg image "$judge_image" --argjson invocations "$(jq -sc . <<<"$variants")" '{
+    images:{judge:$image},
+    settings:{judge:{
+      invocations:$invocations,
+      runtime_inputs:{
+        "/<judge-directory>":"generated world; working directory and read-only input tree",
+        "<answer-file>":"caller-selected answer file name; writable inside the world",
+        "/<omp-bin>":"selected OMP bin directory, including the isolation rows native stand-in",
+        "/<profile-agent>":"generated profile configuration and selected skills",
+        "/<keys>":"per-judge key directory; secret contents are not metadata",
+        "/<key-file>":"optional route-selected key file or directory",
+        "<model-host>":"model endpoint hostname; a connection coordinate",
+        "<model-address>":"resolved model address; a connection coordinate",
+        "<prompt.txt contents>":"generated judge prompt",
+        "<environment-name>=<environment-value>":"zero or more SKILL_SCENARIOS_JUDGE_ENV words, each passed through the builders -e option",
+        "<omp-timeout-seconds>":"SKILL_SCENARIOS_TIMEOUT; the native rows declare their value in test-limit.ts",
+        docker_call_timeout:"SKILL_SCENARIOS_DOCKER_TIMEOUT; bounded_call and cmd_judge_omp retain their native bounds"
+      }
+    }}
+  }'
+}
+
 # Under bubblewrap, omp still gets SKILL_SCENARIOS_TIMEOUT. The outer hard limit gives
 # setup and shutdown 30 additional seconds before killing the process group.
 cmd_judge_omp() {
   [ $# = 3 ] || fail "usage: rig.sh judge-omp <ste|bare> <dir> <output file name>"
-  local kind=$1 dir output=$3 skills status=0 omp P agent keys key_file h=/home/judge
+  local kind=$1 dir output=$3 status=0 omp P agent keys key_file h=/home/judge
   local omp_timeout=${SKILL_SCENARIOS_TIMEOUT:-1500} docker_timeout bwrap cap=() run_judge
   local late='' late_refusal
   local judge_isolation='A judge runs in Docker or under bwrap with a memory cap.'
-  case $kind in ste) skills=(--skills asd-ste100) ;; bare) skills=(--no-skills) ;; *) fail "judge-omp: '$kind' is ste or bare" ;; esac
+  case $kind in ste | bare) ;; *) fail "judge-omp: '$kind' is ste or bare" ;; esac
   dir=$(cd "$2" && pwd -P) || fail "judge-omp: $2 is not a directory"
   [ -f "$dir/prompt.txt" ] || fail "judge-omp: $dir has no prompt.txt"
   case $output in
@@ -2768,19 +2850,8 @@ cmd_judge_omp() {
     omp=$(rig_omp "$pin" "$digest") || exit 1
   fi
   [ -x "$omp" ] || fail "judge-omp: $omp is not an executable omp"
-  local judge_env=(HOME="$h" USER=judge TERM=xterm-256color TMPDIR=/tmp OMP_PROFILE="judge-$kind"
-    PI_NOTIFICATIONS=off PI_NO_TITLE=1 ENVOY_URL=http://127.0.0.1:1) word
-  for word in ${SKILL_SCENARIOS_JUDGE_ENV:-}; do judge_env+=("$word"); done
-  # shellcheck disable=SC2016 # the sandbox's own bash expands the script's words
-  local judge_script='
-      a=$HOME/.omp/profiles/$OMP_PROFILE/agent
-      mkdir -p "$a" && cp /opt/profile/config.yml "$a"/ || exit 125
-      cp /opt/key/models.yml "$a"/ || exit 125
-      if [ -d /opt/profile/skills ]; then cp -r /opt/profile/skills "$a"/ || exit 125; fi
-      exec timeout "$1" "$2" "${@:3}"'
-  local judge_command=(bash -c "$judge_script" - "$omp_timeout" "/opt/omp/$(basename "$omp")"
-    -p "$(<"$dir/prompt.txt")" --no-extensions "${skills[@]}"
-    --model "$judge_model" --thinking "$judge_thinking" --session-dir "$dir/sessions")
+  local -a judge_env judge_command
+  judge_command_args "$(<"$dir/prompt.txt")"
   "$run_judge"
   echo "exit=$status" >>"$dir/out.txt"
   [ -z "$late" ] || fail "judge-omp: $late_refusal"
@@ -5500,6 +5571,7 @@ plans-capture) shift && cmd_plans_capture "$@" ;;
 judge) shift && cmd_judge "$@" ;;
 judge-omp) shift && cmd_judge_omp "$@" ;;
 judge-image) shift && cmd_judge_image "$@" ;;
+judge-inputs) shift && cmd_judge_inputs "$@" ;;
 owner-cases-session) shift && cmd_owner_cases_session "$@" ;;
 *) sed -n '2,/^set -euo/p' "${BASH_SOURCE[0]}" | sed '$d' | sed 's/^# \{0,1\}//' && exit 2 ;;
 esac; exit

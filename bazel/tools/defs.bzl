@@ -11,7 +11,6 @@ from a workflow step. The go tool also holds //:go_work, the workspace and modul
 """
 
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
-load("//bazel/sh:defs.bzl", "test_tags")
 
 TOOLS = {
     "bun": struct(path = ["@bun//:bun"]),
@@ -22,7 +21,16 @@ TOOLS = {
         },
         data = ["//:bun_install_inputs"],
     ),
+    "checkout_state": struct(files = {
+        "LEGION_CHECKOUT_STATE_TOOL": "//tools/bazelci/cmd/runtime-inputs:runtime-inputs",
+    }),
     "go": struct(path = ["//bazel/tools:go"], data = ["//:go_work"]),
+    "go_workspace": struct(
+        path = ["//bazel/tools:go"],
+        dirs = {"LEGION_GO_WORKSPACE_PROXY": "@go_workspace_proxy//:proxy"},
+        data = ["//:go_work"],
+    ),
+    "omp_release": struct(dirs = {"LEGION_OMP_RELEASES": "@omp_release//:releases"}),
     "postgresql": struct(path = ["@postgresql//:psql"], dirs = {"PGBIN": "@postgresql//:psql"}),
 }
 
@@ -65,14 +73,26 @@ def merge_data(data, extra):
             merged.append(label)
     return merged
 
-def with_tools_test(name, test, tools, env = {}, tags = [], cacheable = False, **kwargs):
+def test_tags(tags, cacheable = False):
+    """Keep undeclared reads external unless this target explicitly proves cacheability.
+
+    cacheable is an eligibility opt-out, not an assertion that keyed job services
+    belong to the target. It never removes an explicitly supplied external tag.
+    No current target opts out.
+    """
+    tags = list(tags or [])
+    if not cacheable and ("no-sandbox" in tags or "requires-network" in tags) and "external" not in tags:
+        return tags + ["external"]
+    return tags
+
+def with_tools_test(name, test, tools, data = [], env = {}, tags = [], cacheable = False, **kwargs):
     """The test name: an sh_test that runs with-tools.sh, which resolves the tools' runfiles and
     execs test, the label of the wrapped test, with this target's args (Bazel passes a target's
     args to its own executable only, so the wrapped test gets them once, from here).
 
-    The wrapped test is this target's data, so its runfiles, its data among them, are this
-    target's; its own env and args are not read. env, tags and kwargs (size, timeout, flaky,
-    shard_count, args, env_inherit, visibility) are this target's, with tags through test_tags."""
+    The wrapped test contributes its runfiles; data also names caller inputs needed to expand
+    this target's environment. Its own env and args are not read. env, tags and kwargs (size,
+    timeout, flaky, shard_count, args, env_inherit, visibility) are this target's."""
     if not tools:
         fail("with_tools_test %s: no tools; make the test %s the target" % (name, test))
     declared = tool_attributes(tools)
@@ -82,7 +102,7 @@ def with_tools_test(name, test, tools, env = {}, tags = [], cacheable = False, *
     sh_test(
         name = name,
         srcs = [Label("//bazel/tools:with-tools.sh")],
-        data = merge_data([test], declared.data),
+        data = merge_data(merge_data([test], data), declared.data),
         env = test_env,
         tags = test_tags(tags, cacheable = cacheable),
         **kwargs

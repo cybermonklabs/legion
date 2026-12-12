@@ -16,8 +16,7 @@ manifests, patches/ and .bun-version), so a change to any of them reaches it.
 """
 
 load("@bazel_skylib//lib:shell.bzl", "shell")
-load("@rules_shell//shell:sh_test.bzl", "sh_test")
-load("//bazel/sh:defs.bzl", "test_tags")
+load("//bazel/sh:defs.bzl", "wrap_non_go_service_test")
 
 _PINS = [
     "@bun//:bun",
@@ -57,7 +56,7 @@ if [ "$got" != '{want}' ]; then
 fi
 """.format(package = package, want = want)
 
-def _runner_test(name, command, data, install, directory, junit, before, tmpdir_left_empty, env, tags, checkout = False, git_index = False, store_in_copy = False, output_files = [], **kwargs):
+def _runner_test(name, command, data, install, directory, junit, before, tmpdir_left_empty, env, tags, checkout = False, git_index = False, store_in_copy = False, services = [], service_aliases = {}, tools = [], cacheable = False, output_files = [], **kwargs):
     options = []
     if junit:
         options.append("--junit")
@@ -79,14 +78,15 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
         options += ["--output-file", shell.quote(path.replace("$", "$$"))]
     env = dict(env or {})
     if before:
-        # Bazel expands Make variables in env: each $ of the script is written $$ for it.
-        env["BUN_RUNNER_BEFORE"] = before.replace("$", "$$")
-    tags = test_tags(list(tags or []))
+        # Native sh_test env expands Make variables, so escape each $ as $$.
+        # service_test env expands only locations, so pass the script unchanged.
+        env["BUN_RUNNER_BEFORE"] = before if services else before.replace("$", "$$")
+    tags = list(tags or [])
     if not install:
         # .github/scripts/ci-bazel-jobs.test.sh's lock-inputs case holds the install's inputs to
         # every Bun target but these.
         tags.append("bun-no-install")
-    sh_test(
+    wrap_non_go_service_test(
         name = name,
         srcs = ["//bazel/bun:runner.sh"],
         # A file a target names twice (a package glob and a shared list both holding it) is
@@ -100,6 +100,10 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
         ] + options + ["--"] + command,
         env = env,
         tags = tags,
+        services = services,
+        service_aliases = service_aliases,
+        tools = tools,
+        cacheable = cacheable,
         **kwargs
     )
 
@@ -118,6 +122,10 @@ def bun_test(
         store_in_copy = False,
         env = None,
         tags = None,
+        services = [],
+        service_aliases = {},
+        tools = [],
+        cacheable = False,
         output_files = [],
         **kwargs):
     """One `bun test` run: the test files srcs.
@@ -143,6 +151,10 @@ def bun_test(
         allows them) for tests that hold what a build reads to paths inside the repository.
       env: the environment the tests read beyond the runner's.
       tags: Bazel's tags.
+      services: servers the target starts before Bun.
+      service_aliases: exported URL variable names mapped to services; replaces their defaults.
+      tools: pinned tools declared by bazel/tools/defs.bzl.
+      cacheable: opt out of automatic external tagging for this target only.
       output_files: files relative to the command's directory to keep in Bazel's undeclared
         outputs, under the same paths, after the command, pass or fail. Paths must be relative
         with no .. component. A missing, unreadable or uncopied file fails an otherwise
@@ -150,7 +162,7 @@ def bun_test(
       **kwargs: passed to sh_test.
     """
     command = ["bun", "run", script] if script else ["bun", "test"]
-    _runner_test(name, command + bun_args, srcs + data, install, directory, True, before, tmpdir_left_empty, env, tags, checkout = checkout, git_index = git_index, store_in_copy = store_in_copy, output_files = output_files, **kwargs)
+    _runner_test(name, command + bun_args, srcs + data, install, directory, True, before, tmpdir_left_empty, env, tags, checkout = checkout, git_index = git_index, store_in_copy = store_in_copy, services = services, service_aliases = service_aliases, tools = tools, cacheable = cacheable, output_files = output_files, **kwargs)
 
 def bun_script_test(
         name,
@@ -163,6 +175,10 @@ def bun_script_test(
         before = None,
         env = None,
         tags = None,
+        services = [],
+        service_aliases = {},
+        tools = [],
+        cacheable = False,
         **kwargs):
     """One step of a package that is no test run: `bun run <script>`, or command.
 
@@ -179,10 +195,14 @@ def bun_script_test(
       before: a bash script that runs from the copy's root before the step.
       env: the environment the step reads beyond the runner's.
       tags: Bazel's tags.
+      services: servers the target starts before Bun.
+      service_aliases: exported URL variable names mapped to services; replaces their defaults.
+      tools: pinned tools declared by bazel/tools/defs.bzl.
+      cacheable: opt out of automatic external tagging for this target only.
       **kwargs: passed to sh_test.
     """
     if command == None:
         command = ["bun", "run", script or name] + bun_args
     elif script or bun_args:
         fail("bun_script_test %s: command replaces script and bun_args" % name)
-    _runner_test(name, command, data, install, directory, False, before, False, env, tags, **kwargs)
+    _runner_test(name, command, data, install, directory, False, before, False, env, tags, services = services, service_aliases = service_aliases, tools = tools, cacheable = cacheable, **kwargs)
