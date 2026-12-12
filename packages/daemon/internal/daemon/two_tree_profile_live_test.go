@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -380,9 +381,13 @@ func (r *lateCompletionLive) bootTwoTree(work string, backend runtime.Backend, c
 	r.setGitHubPull(false)
 	proxy, ca := loopbackGitHub(t, gitRoot, r.head, r.proxyGitHub)
 	r.cfg.EnvoyURL = newPaneListener(t)
+	// The daemon refuses a role overlay that runtime.tmux.pi_config_files already gives every role
+	// (config's checkRoleConfigFiles), so each role names only the overlay it adds after those.
 	r.cfg.RoleConfigFiles = map[claim.Role][]string{}
 	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger, claim.RoleArchitect} {
-		r.cfg.RoleConfigFiles[role] = r.overlays[r.token(role)]
+		r.cfg.RoleConfigFiles[role] = slices.DeleteFunc(slices.Clone(r.overlays[r.token(role)]), func(file string) bool {
+			return slices.Contains(r.spareOverlays, file)
+		})
 	}
 	r.cfg.Runtime = config.Runtime{Name: "tmux", Tmux: &config.Tmux{PiConfigFiles: r.spareOverlays}}
 	r.twoTree = newTwoTreeHarness(t, r.cfg, r.home, r.profile, proxy, ca)

@@ -1205,14 +1205,16 @@ func (e *Engine) sendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role
 // read from the run alone, so it holds the same task whether or not the turn that took it has
 // ended, and the return decorates it once.
 //
-// Without a saved composed task, a round-naming role needs a fresh undecorated resume task:
-// its stored entry text already carries the old round's suffix. The return adds its new suffix
-// once, after the children that merged. Other roles can reuse the stored entry text.
+// The reviewer and a deployment role's review step can carry the old round's suffix in their
+// stored entry text. Without a saved composed task, they need a fresh undecorated resume task so
+// the return adds the new suffix once, after the children that merged. Other steps keep their
+// entry's reason, which a generic resume task would lose.
 func (e *Engine) entryWork(ctx context.Context, tx pgx.Tx, s TaskScope, run record.Run) (string, record.PullRequestSnapshot, error) {
 	if given, ok := run.GivenFor(s.issue.Generation); ok {
 		return given, run.Entry.GivenPull, nil
 	}
-	if run.Entry.Task != "" && !NamesTheRound(run.Role) {
+	if run.Entry.Task != "" && run.Role != claim.RoleReviewer &&
+		!(claim.IsDeploymentRole(run.Role) && plan.Type(run.Kept.Type) == plan.TypeReview) {
 		return run.Entry.Task, record.PullRequestSnapshot{}, nil
 	}
 	pull, err := e.startPull(ctx, tx, s, taskPull{})

@@ -65,6 +65,11 @@ func seed() error {
 		if err := records.PutIssue(ctx, tx, issue); err != nil {
 			return err
 		}
+		// The move out of admitted writes the run's row of run_retros, and this seed makes no move:
+		// with no row the run walks retro then merge, not the retro beside the merge its start writes.
+		if err := records.MarkRunStarted(ctx, tx, input.Issue, issue.Generation, input.Issue, time.Now(), true); err != nil {
+			return err
+		}
 		if err := records.PutIssue(ctx, tx, record.Issue{Key: input.Unrelated, Repo: input.Repository, DefaultBranch: "main", GitHubRepo: input.Repository,
 			Tree: input.Unrelated, Project: input.Project, Title: "Unrelated task", Phase: phase.Implementing, Generation: 1, Status: "in_progress",
 			DispatchStatus: "in_progress", Rank: "z", LastDispatchSeq: input.UnrelatedSeq}); err != nil {

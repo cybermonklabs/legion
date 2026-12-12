@@ -200,6 +200,7 @@ go_test(
         "entry_runs_test.go",
         "entry_task_claim_test.go",
         "entry_test.go",
+        "entry_work_round_test.go",
         "every_claim_test.go",
         "every_claim_walk_test.go",
         "every_start_waits_test.go",

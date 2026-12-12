@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -142,7 +143,13 @@ func (r *lateCompletionLive) assertPaneBackend(role claim.Role) {
 		if got := values["ANTHROPIC_BASE_URL"]; got != "" {
 			r.t.Fatalf("pane-backend: %s OMP launch inherited Claude endpoint %q", token, got)
 		}
-		if want := strings.Join(r.overlays[token], ":"); want == "" || !strings.HasSuffix(values["PI_CONFIG_FILES"], want) {
+		// A real daemon composes every role's overlays (runtime.tmux.pi_config_files) before the
+		// role's own (role_config_files); the local runtime hands the pane its overlays as they are.
+		overlays := r.overlays[token]
+		if r.twoTree != nil && len(overlays) != 0 {
+			overlays = append(slices.Clone(r.spareOverlays), r.cfg.RoleConfigFiles[role]...)
+		}
+		if want := strings.Join(overlays, ":"); want == "" || !strings.HasSuffix(values["PI_CONFIG_FILES"], want) {
 			r.t.Fatalf("pane-backend: %s OMP overlays %q, want role overlays %q last", token, values["PI_CONFIG_FILES"], want)
 		}
 	}

@@ -574,8 +574,8 @@ func TestAStepThatReadsAPullRequestNamesARoleOfTheDeploymentThatNeedsNone(t *tes
 // A role runs at most one step of a task: a role of the deployment named at two steps is refused
 // as Legion's own roles are, so neither an owner's plan (api's register_plan) nor a project's
 // default steps (config's checkDefaultSteps), the two writers of a task's steps, can name one. The
-// daemon reads the role of the step a task stands at as the step (record.Issue.HoldsQueued, the
-// phases row of a role), which holds only while this does. The control: the same deployment's
+// daemon reads the role of the step a task stands at from that step's run (record.Issue.RunWorkerAt),
+// which names one step only while this holds. The control: the same deployment's
 // plan that names the role once, beside another role of the deployment, is taken.
 func TestARoleOfTheDeploymentAtTwoStepsIsRefused(t *testing.T) {
 	d := withRole("checker", TypeTesting)

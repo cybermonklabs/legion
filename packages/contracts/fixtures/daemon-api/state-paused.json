@@ -1323,6 +1323,12 @@
       "phaseEntry": 1,
       "treeMovedAt": "2126-09-22T08:36:09Z",
       "quietHours": 0.7002777777777778,
+      "startWaitsForPod": [
+        {
+          "role": "checker",
+          "token": "legion-legion-legion-240-checker"
+        }
+      ],
       "tasks": [
         {
           "id": "a",
@@ -1337,12 +1343,6 @@
             "pass": 0,
             "rounds": 0
           }
-        }
-      ],
-      "startWaitsForPod": [
-        {
-          "role": "checker",
-          "token": "legion-legion-legion-240-checker"
         }
       ]
     },

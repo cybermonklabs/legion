@@ -43,14 +43,23 @@ func reportsAtEntry(t *testing.T, pool *pgxpool.Pool, engine *Engine, id, key st
 	}
 }
 
-// stepReviewedHead reads the report of task a's second step, not another task's row of this role.
+// A generation clear detaches the report from its former step. StepRowOf also finds that cleared
+// row before promotion assigns it to the step again.
 func stepReviewedHead(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role) string {
 	t.Helper()
-	var head string
-	if err := pool.QueryRow(t.Context(), `select reviewed_head from phases where issue = $1 and role = $2 and step_task = 'a' and step_place = 2`, key, string(role)).Scan(&head); err != nil {
-		t.Fatalf("read the reviewed commit of the %s's step of %s: %v", role, key, err)
+	var rows map[string][]record.PhaseRow
+	if err := pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
+		var err error
+		rows, err = record.NewStore().PhasesOf(t.Context(), tx, []string{key})
+		return err
+	}); err != nil {
+		t.Fatalf("read the phases rows of %s: %v", key, err)
 	}
-	return head
+	row, found := record.StepRowOf(rows[key], role, "a", 2)
+	if found == record.NoRowOfTheStep {
+		t.Fatalf("%s holds no row of the %s's step 2 of task a, nor the %s's row of no step", key, role, role)
+	}
+	return row.ReviewedHead
 }
 
 // A step of the type review whose role the deployment defines gets the commit its run before read,

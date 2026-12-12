@@ -492,6 +492,12 @@ func (r *lateCompletionLive) seed() {
 		if err != nil {
 			return err
 		}
+		// The move out of admitted writes the run's row of run_retros (workflow's markRunStarted),
+		// and a seed at implementing makes no move: with no row the run walks the release before's
+		// line, retro then merge, where a run of this release walks the retro beside the merge.
+		if err := r.records.MarkRunStarted(ctx, tx, r.key, issue.Generation, r.key, time.Now().UTC(), true); err != nil {
+			return err
+		}
 		if err := r.records.PutPullRequest(ctx, tx, record.PullRequest{
 			State: record.PullRequestOpen, Issue: r.key, Repo: liveRepo, Number: r.number, Branch: "legion/" + r.key,
 			HeadSHA: r.head, Base: "main", Failing: []string{},

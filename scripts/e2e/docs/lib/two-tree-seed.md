@@ -11,6 +11,8 @@ the database, the project, the issue and its title, head, rank, pull request num
 and the unrelated issue with its sequence.
 It writes the issue in implementing with its open, mergeable, clean pull request,
 the unrelated issue in implementing, the issue's admission slot and its workflow-owned tree lifecycle.
+It also writes the start of the issue's run, as the move out of admitted would, so the run walks the retro beside the merge:
+the architect's `sign_off` moves the issue into merging, not into retro.
 The release's `workflow.Engine.StartArchitect` queues the root architect's ordinary admission start,
 then `StartPromotedWorker` queues the implementer's existing work in the same transaction.
 The architect stays on real OMP in both host modes; only the implementer, tester, reviewer and merger use the selected backend.
