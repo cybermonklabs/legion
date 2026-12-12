@@ -144,7 +144,7 @@ func TestRolesGenerationShowPrintsBodyAndNumber(t *testing.T) {
 		t.Fatalf("the fake stored the body at object generation %d, want %d", got, objectGeneration)
 	}
 
-	show := func(t *testing.T, want map[string]string) {
+	expectShow := func(t *testing.T, want map[string]string) {
 		t.Helper()
 		stdout, stderr, code := runRoles(t, "roles", "generation", "show", "--object", generationObject)
 		if code != 0 || stderr != "" {
@@ -154,7 +154,7 @@ func TestRolesGenerationShowPrintsBodyAndNumber(t *testing.T) {
 			t.Errorf("show printed %q, want exactly the keys and raw values %v", stdout, want)
 		}
 	}
-	show(t, map[string]string{
+	expectShow(t, map[string]string{
 		"generation":        "9",
 		"recovery_id":       `"r-9"`,
 		"state":             `"serving"`,
@@ -181,7 +181,7 @@ func TestRolesGenerationShowPrintsBodyAndNumber(t *testing.T) {
 	if body.Generation != 10 || body.RecoveryID != "r-10" || body.State != rolegeneration.Moving || body.From != nil || body.Stamp != nil {
 		t.Errorf("advance stored %s, want generation 10, recovery id r-10, state moving, from and stamp null", stored)
 	}
-	show(t, map[string]string{
+	expectShow(t, map[string]string{
 		"generation":        "10",
 		"recovery_id":       `"r-10"`,
 		"state":             `"moving"`,

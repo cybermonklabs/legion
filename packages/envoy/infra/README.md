@@ -100,8 +100,7 @@ with your cloud credentials, so check the archive's provenance before you instal
 amd64:
 
 ```sh
-gh release download envoy-infra-v<version> --repo cybermonklabs/legion --pattern envoy-infra-linux-amd64.tar.gz
-gh release download envoy-infra-v<version> --repo cybermonklabs/legion --pattern SHA256SUMS
+gh release download envoy-infra-v<version> --repo cybermonklabs/legion --pattern envoy-infra-linux-amd64.tar.gz --pattern SHA256SUMS
 grep '  envoy-infra-linux-amd64.tar.gz$' SHA256SUMS | sha256sum -c -
 gh attestation verify envoy-infra-linux-amd64.tar.gz --repo cybermonklabs/legion \
   --cert-identity https://github.com/cybermonklabs/legion/.github/workflows/release-envoy-infra.yaml@refs/heads/main \
@@ -4819,7 +4818,7 @@ It runs in a Kubernetes Job in namespace `builds`, after `release-envoy-infra.ya
 It reaches Cloud Storage with the Job's Application Default Credentials and GitHub with no token.
 Its three inputs, all required, come from the environment: `GENERATION_TEST_RELEASE`, the release's tag, `envoy-infra-v<version>`; `GENERATION_TEST_OBJECT`, a new object `gs://<bucket>/<name>` for this run; and `GENERATION_TEST_MERGE_COMMIT`, the full 40-hex commit the release must contain.
 
-Before it extracts anything, it checks that the tag names one commit, read with `git ls-remote`, and that the merge commit is an ancestor of that commit, in the tag's history fetched without trees.
+Before it extracts anything, it fetches the tag's history without trees, with no token, takes the tag's commit from it, and checks that the merge commit is an ancestor of that commit.
 It downloads this machine's archive and `SHA256SUMS` with `gh release download`, and checks the archive's SHA-256 against its one line of `SHA256SUMS`.
 Then it verifies the archive's provenance with the constraints of [The command](#the-command), plus `--source-digest` set to the tag's commit.
 `gh attestation verify` fetches attestations only with a token, so the script fetches the archive's attestation bundles itself, with no token, from the public endpoint `https://api.github.com/repos/cybermonklabs/legion/attestations/sha256:<digest>`, and verifies the archive against them with `--bundle`.

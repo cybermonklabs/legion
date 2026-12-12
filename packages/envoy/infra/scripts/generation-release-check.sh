@@ -145,45 +145,15 @@ export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
 say "merge commit: $merge_commit"
 say "release tag: $tag"
 
-# The tag's commit, from the peeled line where the tag is annotated.
-if ! git ls-remote "$repo_url" "refs/tags/$tag" "refs/tags/$tag^{}" >"$scratch/ls-remote" 2>"$scratch/ls-remote.stderr"; then
-	show_file "git ls-remote stderr" "$scratch/ls-remote.stderr"
-	fail "git ls-remote $repo_url failed"
-fi
-peeled_count=0
-peeled=""
-direct_count=0
-direct=""
-while IFS=$'\t' read -r sha ref || [ -n "${sha:-}" ]; do
-	case "$ref" in
-	"refs/tags/$tag^{}")
-		peeled_count=$((peeled_count + 1))
-		peeled=$sha
-		;;
-	"refs/tags/$tag")
-		direct_count=$((direct_count + 1))
-		direct=$sha
-		;;
-	esac
-done <"$scratch/ls-remote"
-if [ "$peeled_count" -gt 0 ]; then
-	[ "$peeled_count" -eq 1 ] || fail "refs/tags/$tag^{} names $peeled_count commits on $repo_url, not one"
-	release_commit=$peeled
-else
-	[ "$direct_count" -eq 1 ] || fail "refs/tags/$tag names $direct_count objects on $repo_url, not one"
-	release_commit=$direct
-fi
-[[ $release_commit =~ ^[0-9a-f]{40}$ ]] || fail "git ls-remote answered no commit for $tag"
-say "release commit: $release_commit"
-
+# The tag's history without trees, and its commit, peeled where the tag is annotated.
 history="$scratch/history"
 git init -q "$history"
 if ! git -C "$history" fetch -q --filter=tree:0 --no-tags "$repo_url" "refs/tags/$tag:refs/tags/$tag" 2>"$scratch/fetch.stderr"; then
 	show_file "git fetch stderr" "$scratch/fetch.stderr"
 	fail "could not fetch $tag's history from $repo_url"
 fi
-fetched=$(git -C "$history" rev-parse --verify -q "refs/tags/$tag^{commit}") || fail "the fetched $tag names no commit"
-[ "$fetched" = "$release_commit" ] || fail "the fetched $tag names $fetched, git ls-remote $release_commit"
+release_commit=$(git -C "$history" rev-parse --verify -q "refs/tags/$tag^{commit}") || fail "the fetched $tag names no commit"
+say "release commit: $release_commit"
 ancestor=0
 git -C "$history" merge-base --is-ancestor "$merge_commit" "$release_commit" 2>"$scratch/merge-base.stderr" || ancestor=$?
 case "$ancestor" in

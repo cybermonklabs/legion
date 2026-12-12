@@ -112,53 +112,56 @@ func rolesCommand(ctx context.Context, args []string, stdout, stderr io.Writer) 
 		// ParseURI's error quotes the value; the usage error names only the flag.
 		return usage("--object is not gs://<bucket>/<name> with a bucket and an object name")
 	}
-	if sub == "show" {
-		return show(ctx, program, *object, stdout, stderr)
-	}
-	if recoveryID == "" {
-		return usage("--recovery-id is required; it has no default")
-	}
-	// Whether --create-at was given is read from the flags given, not from its value, so no value
-	// it may be given stands for "not given".
-	createAtGiven := false
-	flags.Visit(func(f *flag.Flag) {
-		if f.Name == "create-at" {
-			createAtGiven = true
-		}
-	})
 	var createAt int64
-	if createAtGiven {
-		n, err := strconv.ParseInt(createAtText, 10, 64)
-		if err != nil || n < 1 || n > rolegeneration.MaxGeneration {
-			return usage(fmt.Sprintf("--create-at is a generation from 1 to %d (2^53-1), in decimal", rolegeneration.MaxGeneration))
+	createAtGiven := false
+	if sub == "advance" {
+		if recoveryID == "" {
+			return usage("--recovery-id is required; it has no default")
 		}
-		createAt = n
+		// Whether --create-at was given is read from the flags given, not from its value, so no
+		// value it may be given stands for "not given".
+		flags.Visit(func(f *flag.Flag) {
+			if f.Name == "create-at" {
+				createAtGiven = true
+			}
+		})
+		if createAtGiven {
+			n, err := strconv.ParseInt(createAtText, 10, 64)
+			if err != nil || n < 1 || n > rolegeneration.MaxGeneration {
+				return usage(fmt.Sprintf("--create-at is a generation from 1 to %d (2^53-1), in decimal", rolegeneration.MaxGeneration))
+			}
+			createAt = n
+		}
 	}
-	return advance(ctx, program, *object, recoveryID, createAtGiven, createAt, stdout, stderr)
-}
-
-// advance runs Advance, or CreateAt where --create-at was given, and prints the generation the
-// object holds after it.
-func advance(ctx context.Context, program, uri, recoveryID string, create bool, createAt int64, stdout, stderr io.Writer) int {
-	object, closeClient, err := rolegeneration.Open(ctx, uri)
+	target, closeClient, err := rolegeneration.Open(ctx, *object)
 	if err != nil {
 		fmt.Fprintf(stderr, "%s: %v\n", program, err)
 		return 1
 	}
 	// Close releases the client's idle connections; its error changes nothing the command did.
 	defer func() { _ = closeClient() }()
+	if sub == "show" {
+		return show(ctx, program, target, stdout, stderr)
+	}
+	return advance(ctx, program, target, recoveryID, createAtGiven, createAt, stdout, stderr)
+}
+
+// advance runs Advance, or CreateAt where --create-at was given, and prints the generation the
+// object holds after it.
+func advance(ctx context.Context, program string, object *rolegeneration.Object, recoveryID string, create bool, createAt int64, stdout, stderr io.Writer) int {
 	var generation int64
+	var err error
 	if create {
 		generation, err = object.CreateAt(ctx, recoveryID, createAt)
 	} else {
 		generation, err = object.Advance(ctx, recoveryID)
 	}
 	if err != nil {
+		hint := ""
 		if !create && errors.Is(err, rolegeneration.ErrNoObject) {
-			fmt.Fprintf(stderr, "%s: %v; give --create-at <n> to create it\n", program, err)
-			return 1
+			hint = "; give --create-at <n> to create it"
 		}
-		fmt.Fprintf(stderr, "%s: %v\n", program, err)
+		fmt.Fprintf(stderr, "%s: %v%s\n", program, err, hint)
 		return 1
 	}
 	if _, err := fmt.Fprintf(stdout, "%d\n", generation); err != nil {
@@ -169,14 +172,7 @@ func advance(ctx context.Context, program, uri, recoveryID string, create bool, 
 }
 
 // show prints the object's body and its Cloud Storage generation as one JSON object on one line.
-func show(ctx context.Context, program, uri string, stdout, stderr io.Writer) int {
-	object, closeClient, err := rolegeneration.Open(ctx, uri)
-	if err != nil {
-		fmt.Fprintf(stderr, "%s: %v\n", program, err)
-		return 1
-	}
-	// Close releases the client's idle connections; its error changes nothing the command did.
-	defer func() { _ = closeClient() }()
+func show(ctx context.Context, program string, object *rolegeneration.Object, stdout, stderr io.Writer) int {
 	read, err := object.Read(ctx)
 	if err != nil {
 		fmt.Fprintf(stderr, "%s: %v\n", program, err)

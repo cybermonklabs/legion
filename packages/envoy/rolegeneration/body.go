@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"unicode/utf8"
 )
@@ -92,7 +93,7 @@ func Decode(raw []byte) (Body, error) {
 		if _, seen := values[key]; seen {
 			return Body{}, unreadable("the body gives %q twice", key)
 		}
-		if !isBodyKey(key) {
+		if !slices.Contains(bodyKeys[:], key) {
 			return Body{}, unreadable("the body holds the unknown key %q", key)
 		}
 		var value json.RawMessage
@@ -185,15 +186,6 @@ func (b Body) check() error {
 }
 
 func (s State) valid() bool { return s == Moving || s == Serving }
-
-func isBodyKey(key string) bool {
-	for _, k := range bodyKeys {
-		if k == key {
-			return true
-		}
-	}
-	return false
-}
 
 func isNull(value json.RawMessage) bool { return string(value) == "null" }
 

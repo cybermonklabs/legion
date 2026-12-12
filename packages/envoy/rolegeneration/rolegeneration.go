@@ -58,8 +58,7 @@ type Copy struct {
 
 // Object is the one Cloud Storage object that holds a role's holder generation.
 type Object struct {
-	handle       *storage.ObjectHandle
-	bucket, name string
+	handle *storage.ObjectHandle
 }
 
 // ParseURI reads gs://<bucket>/<name> into its bucket and object name, both non-empty; the name is
@@ -79,7 +78,7 @@ func ParseURI(uri string) (bucket, name string, err error) {
 // New is the object bucket/name reached through client, whose reads may go through the JSON API
 // (storage.WithJSONReads(), as Open's client) or the XML API: both answer the object generation.
 func New(client *storage.Client, bucket, name string) *Object {
-	return &Object{handle: client.Bucket(bucket).Object(name), bucket: bucket, name: name}
+	return &Object{handle: client.Bucket(bucket).Object(name)}
 }
 
 // Open is the object uri names (ParseURI) reached through a client of its own, which reads through
@@ -98,7 +97,7 @@ func Open(ctx context.Context, uri string) (*Object, func() error, error) {
 }
 
 // uri is the object's gs:// address, for errors.
-func (o *Object) uri() string { return "gs://" + o.bucket + "/" + o.name }
+func (o *Object) uri() string { return "gs://" + o.handle.BucketName() + "/" + o.handle.ObjectName() }
 
 // Read reads the whole body and the object generation number the reader answered with it. A
 // missing object is an error wrapping ErrNoObject and storage.ErrObjectNotExist; a body Decode
