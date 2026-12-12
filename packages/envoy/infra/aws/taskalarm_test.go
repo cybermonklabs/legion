@@ -39,7 +39,7 @@ func runRunningTask(t *testing.T, component string) runningTaskRun {
 
 // Both tailnet services alarm on FILL of their one-minute CPU sample count, with three breaching
 // periods and the topic as both alarm and OK action.
-func TestRunningTaskAlarmWatchesTheService(t *testing.T) {
+func TestRunningTaskAlarmFillsMissingMinutesWithZero(t *testing.T) {
 	for _, component := range []string{"dispatch", "broker"} {
 		t.Run(component, func(t *testing.T) {
 			run := runRunningTask(t, component)
