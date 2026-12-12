@@ -27,7 +27,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -166,19 +168,30 @@ func (g *handoffGitHub) serves() []string {
 // The issue's repository is acme/widgets, so a read minted for anyone but acme shows.
 func newHandoffHarness(t *testing.T, github *handoffGitHub, grants *credential.Grants, refusal *intake.Refusal) (*harness, *factRecorder) {
 	t.Helper()
+	return newHandoffHarnessWith(t, github, grants, refusal, nil)
+}
+
+// newHandoffHarnessWith is newHandoffHarness with adjust, where it is not nil, changing the
+// server's Options before the server is built.
+func newHandoffHarnessWith(t *testing.T, github *handoffGitHub, grants *credential.Grants, refusal *intake.Refusal, adjust func(*Options)) (*harness, *factRecorder) {
+	t.Helper()
 	h := newHarness(t)
 	if grants == nil {
 		grants = credential.New(nil)
 	}
 	facts := &factRecorder{refusal: refusal}
 	h.handoffs = &statusRecorder{}
-	h.handler = NewServer("127.0.0.1", 8437, Options{
+	opts := Options{
 		Steps:      config.DesignGateRootIssues.Steps(),
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, DispatchProject: testDispatchProject, OperatorToken: testOperatorToken,
 		Controller: h.store, Grants: grants, Pool: h.store.Pool(), Record: record.NewStore(),
 		Handlers: []intake.Handler{facts}, Dispatch: h.handoffs, PluginRelaunchable: true,
 		Tokens: handoffTokens{}, GitHubAPI: github.url, HandoffCompleted: facts.completed,
-	}).Handler
+	}
+	if adjust != nil {
+		adjust(&opts)
+	}
+	h.handler = NewServer("127.0.0.1", 8437, opts).Handler
 	return h, facts
 }
 
@@ -233,17 +246,13 @@ func seedIssueAt(t *testing.T, h *harness, key string, at phase.Phase) {
 	seedIssueOn(t, h, key, at, "acme/widgets")
 }
 
-// seedIssueOn records key as a root at the given phase on repo, the repository its record names.
+// seedIssueOn records key as a root at the given phase on repo, the repository its record names
+// (recordtest.SeedAt).
 func seedIssueOn(t *testing.T, h *harness, key string, at phase.Phase, repo string) {
 	t.Helper()
-	err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return record.NewStore().PutIssue(context.Background(), tx, record.Issue{
-			Key: key, Repo: repo, DefaultBranch: "main", GitHubRepo: repo, Tree: key, Project: testProject, Title: key, Phase: at, Generation: 1, Status: "in_progress",
-		})
-	})
-	if err != nil {
-		t.Fatalf("seed %s at %s: %v", key, at, err)
-	}
+	recordtest.Seed(t, h.store.Pool(), record.Issue{
+		Key: key, Repo: repo, DefaultBranch: "main", GitHubRepo: repo, Tree: key, Project: testProject, Title: key, Generation: 1, Status: "in_progress",
+	}, at)
 }
 
 // seedPullRequest records acme/widgets#42 as key's open pull request at head.
@@ -363,7 +372,7 @@ func handoffRecord(t *testing.T, h *harness, key string) (phase.Phase, *record.P
 			return err
 		}
 		at = issue.Phase
-		pr, err = records.PullRequest(context.Background(), tx, key)
+		pr, err = records.PullRequestOnBranch(context.Background(), tx, key, claim.IssueBranch(key))
 		return err
 	}); err != nil {
 		t.Fatalf("read the records of %s: %v", key, err)
@@ -925,6 +934,10 @@ func TestHandoffCompleteHoldsALateCompletionToTheRecordOfThePhaseItLeft(t *testi
 			h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
 			seedIssueAt(t, h, "LEGION-208", phase.Implementing)
 			seedEntry(t, h, "LEGION-208", claim.RoleReviewer, 1)
+			// The reviewer's run of reviewing, step 4 of the default plan, which its request for
+			// changes ended when it moved the task back to its implementer's step: the run the
+			// late completion is of (record.Run.Phase).
+			ranStep(t, h, "LEGION-208", plan.DefaultTask, 4, freshSessionToken(t, "LEGION-208", claim.RoleReviewer), false)
 			reviewer := newLiveClaim(t, h, "LEGION-208", claim.RoleReviewer)
 			named := tc.record(h, reviewer)
 			recorder := h.complete(HandoffCompleteRequest{GrantID: reviewer.grant(t), Summary: "reviewed", HandoffID: named, HandoffVersion: 1})
@@ -966,12 +979,11 @@ func TestHandoffCompleteRecordsALateCompletionOfReviewingWhileTheIssueIsAcceptin
 	assertIssuePhase(t, h, phase.Accepting)
 }
 
-// markPhaseStarted adds the durable start without replacing a fixture's review decision.
+// markPhaseStarted adds the durable start without replacing a fixture's review decision: role's
+// entry 1 on the run of its step (seedEntryRun), which leaves its phases row as it stands.
 func markPhaseStarted(t *testing.T, h *harness, issue string, role claim.Role) {
 	t.Helper()
-	if _, err := h.store.Pool().Exec(t.Context(), "update phases set entry = 1, entry_task = 'review this change' where issue = $1 and role = $2", issue, string(role)); err != nil {
-		t.Fatal(err)
-	}
+	seedEntryRun(t, h, issue, role, record.RunEntry{Entry: 1, Task: "review this change"})
 }
 
 // A completion of a phase its role has left that names no record — its commit alone, as the
@@ -2236,7 +2248,7 @@ func holdingTask(t *testing.T, h *harness, c liveClaim, task supervise.RequestDe
 	if held.Pending == nil || !held.Pending.DeliveredAt.IsZero() || !held.Pending.ConfirmedAt.IsZero() {
 		t.Fatalf("the pending task = %+v, want it held unacknowledged and unconfirmed", held.Pending)
 	}
-	if run, entry := held.ServingRun(), held.ServingEntry(); run != task.Generation || entry != task.Entry {
+	if run, entry := held.ServingRun(), held.ServingEntry(held.Role); run != task.Generation || entry != task.Entry {
 		t.Fatalf("the claim serves run %d and entry %d, want the held task's %d and %d", run, entry, task.Generation, task.Entry)
 	}
 }

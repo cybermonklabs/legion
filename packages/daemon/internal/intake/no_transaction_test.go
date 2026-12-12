@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -224,15 +225,17 @@ func processedEvents(t *testing.T, pool *pgxpool.Pool) int {
 	return count
 }
 
-// recordPullRequest records key, on sjawhar/legion, with its open pull request number on its
-// issue branch, as the workflow records one from its opened event.
+// recordPullRequest records key, on sjawhar/legion, standing in implementing as its walk leaves it
+// there (recordtest.SeedAt), with its open pull request number on its issue branch, as the
+// workflow records one from its opened event.
 func recordPullRequest(t *testing.T, pool *pgxpool.Pool, key string, number int) {
 	t.Helper()
 	ctx := context.Background()
 	records := record.NewStore()
 	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		if err := records.PutIssue(ctx, tx, record.Issue{Key: key, Tree: key, Project: "LEGION", Title: key, Phase: phase.Implementing,
-			Generation: 1, Status: "in_progress", Rank: "U", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion"}); err != nil {
+		if _, err := recordtest.SeedAt(ctx, tx, records, record.Issue{Key: key, Tree: key, Project: "LEGION", Title: key, Phase: phase.Implementing,
+			Generation: 1, Status: "in_progress", Rank: "U", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion"},
+			phase.Implementing); err != nil {
 			return err
 		}
 		return records.PutPullRequest(ctx, tx, record.PullRequest{Issue: key, Repo: "sjawhar/legion", Number: number, Branch: "legion/" + key,

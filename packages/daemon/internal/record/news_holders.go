@@ -51,8 +51,8 @@ func OwedNewsItems(news TreeNews, root string) []OwedNewsItem {
 // the send and the root architect's summary all name it (NewsClaims.HolderOf): the claim of the
 // role of the member's step that takes work and that agent works (PhaseHolder), or, for a member
 // in accepting, the architect that owns it. Issue is the issue whose role that claim holds, the
-// member itself or the issue the owning architect's token names, Phase is the phase of that
-// running step (empty for an architect), and Role and Token are the claim's.
+// member itself or the issue the owning architect's token names, Role is that role, Phase is the
+// phase of that running step (empty for an architect), and Token is the claim's.
 type NewsHolder struct {
 	Issue Issue
 	Role  claim.Role
@@ -60,53 +60,54 @@ type NewsHolder struct {
 	Token claim.Token
 }
 
-// PhaseHolder is the holder of agent's step of member where a phase worker holds it: in the
-// project whose token is c.project, the claim that works the role of member's running step whose
-// agent is agent (Issue.Running, by RunningStep.RunsAsAgent), one of the steps that take work
-// (Issue.TakesWork: not held, not the architect's). The claim is the worker of that running step
-// (StepWorkerAt) over the step's row among the member's phases rows (readPhases): the row of the
-// step's task and place (StepRowOf), and for a run with no plan rows the role's row now
-// (PhaseRowOf, RowNow), as RoleRowAt reads every role of such a run. So where two tasks each stand
-// at a step of one role, each agent's holder is the claim of its own step. The plan of the
-// member's run (readPlan), whose task's steps StepWorkerAt reads where the step's own row does not
-// stand, is read only there. An agent with no step that takes work or a role whose own token
-// cannot be built has no phase holder and causes no read. A StepWorkerAt error after that token
-// check breaks an invariant: it must yield either a stored claim, the claim of a plan step, or the
-// role's own token.
+// PhaseHolder reads the claim of the stored run that works agent's open step.
+// A step that has not started uses the assigned claim name until its run exists.
 func PhaseHolder(ctx context.Context, tx pgx.Tx, c *NewsClaims, records Store, member Issue, agent claim.Agent) (NewsHolder, bool, error) {
-	running := member.Running
-	at := slices.IndexFunc(running, func(step RunningStep) bool {
-		return member.TakesWork(step) && step.RunsAsAgent == agent
-	})
-	if at < 0 {
+	if len(member.Running) == 0 {
 		return NewsHolder{}, false, nil
 	}
-	step := running[at]
-	if _, err := claim.NewToken(c.project, member.Key, step.Role); err != nil {
-		return NewsHolder{}, false, nil
-	}
-	rows, err := c.readPhases(ctx, tx, records, member.Key)
+	runs, err := c.readRuns(ctx, tx, records, member.Key)
 	if err != nil {
 		return NewsHolder{}, false, err
 	}
-	row, found := StepRowOf(rows, step.Role, step.Task, step.Place.Position)
-	var steps []PlanStep
-	if found != RowOfTheStep {
-		stored, err := c.readPlan(ctx, tx, records, member)
-		switch {
-		case err != nil:
-			return NewsHolder{}, false, err
-		case stored == nil:
-			row, found = PhaseRowOf(rows, step.Role), RowNow
-		default:
-			steps = stored.Steps[step.Task]
+	for _, step := range member.Running {
+		if !member.TakesWork(step) {
+			continue
+		}
+		var token claim.Token
+		run, open := RunOfStep(runs, member.Key, step)
+		if open {
+			var ours bool
+			token, ours = run.ClaimOf(c.project)
+			if !ours {
+				continue
+			}
+		} else {
+			if step.Place.Kind == PlaceRetro && step.RunsAsAgent == "" {
+				token, err = OwnerClaim(member)
+			} else {
+				token, err = claim.AgentToken(c.project, member.Key, step.RunsAsAgent)
+			}
+			if err != nil {
+				return NewsHolder{}, false, err
+			}
+		}
+		if newsAgent(step, run, open) == agent {
+			return NewsHolder{Issue: member, Role: step.Role, Phase: step.Phase, Token: token}, true, nil
 		}
 	}
-	token, err := StepWorkerAt(c.project, member.Key, step.Role, row, found, step.Place, steps)
-	if err != nil {
-		return NewsHolder{}, false, fmt.Errorf("resolve the worker claim of %s's %s step: %w", member.Key, step.Role, err)
+	return NewsHolder{}, false, nil
+}
+
+// newsAgent is the name whose record keeps the news of step: the agent of its stored run's claim,
+// or the assigned name before a run starts. A step with no assigned issue agent keeps the issue's
+// own record, including the key owner's acceptance and retro.
+func newsAgent(step RunningStep, run Run, open bool) claim.Agent {
+	if step.RunsAsAgent != "" && open {
+		_, agent, _ := run.Claim.Cut()
+		return agent
 	}
-	return NewsHolder{Issue: member, Role: step.Role, Phase: step.Phase, Token: token}, true, nil
+	return step.RunsAsAgent
 }
 
 // NewsClaims names the holder of each member of one tree (HolderOf). project is the tree's project
@@ -120,16 +121,14 @@ func PhaseHolder(ctx context.Context, tx pgx.Tx, c *NewsClaims, records Store, m
 // phase. runs is the daemon's outbox's live view of whether an architect's claim holds its role,
 // which the outbox's start weighs the owner walk by (WithLiveView), nil for a reader that weighs
 // the claims the store records. owner is that walk, built the first time an owner is asked
-// (owningIssue), and nil until then. phaseRows and plans are each issue's phases rows and the plan
-// of its run, each read once (readPhases, readPlan).
+// (owningIssue), and nil until then. openRuns caches each member's open runs for this read.
 type NewsClaims struct {
-	project   string
-	root      Issue
-	members   map[string]Issue
-	phaseRows map[string][]PhaseRow
-	plans     map[string]*StoredPlan
-	runs      func(claim.Token) bool
-	owner     func(Issue) string
+	project  string
+	root     Issue
+	members  map[string]Issue
+	openRuns map[string][]Run
+	runs     func(claim.Token) bool
+	owner    func(Issue) string
 }
 
 // NewNewsClaims names the holders of root's tree. facts is what the caller read of the tree in its
@@ -152,14 +151,32 @@ func NewNewsClaims(root Issue, facts *NewsFacts) *NewsClaims {
 // Root is the tree root whose tree c names the holders of.
 func (c *NewsClaims) Root() Issue { return c.root }
 
-// Seed holds each issue of the tree, as facts its caller read in its transaction name it, under
-// its key where c holds no issue of that key yet, so Member reads the tree's issues again only for
-// a key of no issue of the tree. An issue c already holds was read in the same transaction, and is
-// kept.
+// Seed holds each issue and its open runs from facts where c has not read that key yet.
+// Members with no runs are cached too. Facts and any cached values were read in the same
+// transaction, so Member and readRuns need not read them again.
 func (c *NewsClaims) Seed(facts *NewsFacts) {
+	var unread map[string][]Run
 	for _, member := range facts.Members {
 		if _, held := c.members[member.Key]; !held {
 			c.members[member.Key] = member
+		}
+		if _, read := c.openRuns[member.Key]; !read {
+			if unread == nil {
+				unread = make(map[string][]Run, len(facts.Members))
+			}
+			unread[member.Key] = nil
+		}
+	}
+	for _, run := range facts.Runs {
+		if runs, needed := unread[run.Ref.Issue()]; needed {
+			unread[run.Ref.Issue()] = append(runs, run)
+		}
+	}
+	if c.openRuns == nil {
+		c.openRuns = unread
+	} else {
+		for issue, runs := range unread {
+			c.openRuns[issue] = runs
 		}
 	}
 }
@@ -187,41 +204,20 @@ func (c *NewsClaims) Member(ctx context.Context, tx pgx.Tx, records Store, key s
 	return issue, nil
 }
 
-// readPhases reads each issue's phases rows once in the caller's transaction: a phase holder's
-// claim (PhaseHolder) and every owed holder's entry (ReadOwedHolders) are read from those rows, so
-// a phase holder's entry comes from the read that named its claim.
-func (c *NewsClaims) readPhases(ctx context.Context, tx pgx.Tx, phases PhaseReader, issue string) ([]PhaseRow, error) {
-	if rows, read := c.phaseRows[issue]; read {
-		return rows, nil
+// readRuns reads a member's open runs once for every agent whose news is being read.
+func (c *NewsClaims) readRuns(ctx context.Context, tx pgx.Tx, records Store, issue string) ([]Run, error) {
+	if runs, read := c.openRuns[issue]; read {
+		return runs, nil
 	}
-	rows, err := phases.Phases(ctx, tx, issue)
+	runs, err := records.OpenRuns(ctx, tx, []string{issue})
 	if err != nil {
-		return nil, fmt.Errorf("read the phases rows of %s: %w", issue, err)
+		return nil, fmt.Errorf("read the open runs of %s: %w", issue, err)
 	}
-	if c.phaseRows == nil {
-		c.phaseRows = make(map[string][]PhaseRow)
+	if c.openRuns == nil {
+		c.openRuns = make(map[string][]Run)
 	}
-	c.phaseRows[issue] = rows
-	return rows, nil
-}
-
-// readPlan is the plan of member's run (Store.Plan at its generation, which the read of its running
-// steps reads, pods.RunningColumn), nil for a run with no plan rows, reading each issue's plan once
-// in the caller's transaction: what a phase holder reads where its step's own row does not stand
-// (PhaseHolder).
-func (c *NewsClaims) readPlan(ctx context.Context, tx pgx.Tx, records Store, member Issue) (*StoredPlan, error) {
-	if stored, read := c.plans[member.Key]; read {
-		return stored, nil
-	}
-	stored, err := records.Plan(ctx, tx, member.Key, member.Generation)
-	if err != nil {
-		return nil, fmt.Errorf("read the plan of %s: %w", member.Key, err)
-	}
-	if c.plans == nil {
-		c.plans = make(map[string]*StoredPlan)
-	}
-	c.plans[member.Key] = stored
-	return stored, nil
+	c.openRuns[issue] = runs
+	return runs, nil
 }
 
 // HolderOf is the one answer to which claim holds agent's step of member now, and whether one does:
@@ -229,10 +225,11 @@ func (c *NewsClaims) readPlan(ctx context.Context, tx pgx.Tx, records Store, mem
 // member itself, as the reviewer's approval notice that moved it there was routed and as sign_off
 // accepts it, which ends at its own architect while that claim holds its role, else at the nearest
 // one above it whose claim does, else at the tree root's), told on the record of agent, its
-// accepting step's; for a member in any other phase, the claim of the role of the agent's step
-// that takes work (PhaseHolder). The daemon's reconcile hands an agent's news to it, a start
-// carries the news of the agents it holds, a send tells an agent only while the claim it is held
-// for is it, and the root architect's summary says how it is told.
+// accepting step's; for a member in any other phase, the claim that works the role of the agent's
+// step that takes work, read from the member's stored runs (PhaseHolder). The daemon's reconcile
+// hands an agent's news to it, a start carries the news of the agents it holds, a send tells an
+// agent only while the claim it is held for is it, and the root architect's summary says how it is
+// told.
 //
 // An agent it names no holder of is held by no claim, in every one of those readers alike: an
 // agent that works no step that takes work, and a token that cannot be built, the owning
@@ -269,11 +266,17 @@ func (c *NewsClaims) HolderOf(ctx context.Context, tx pgx.Tx, records Store, mem
 // whose agent reads it is told nothing of it.
 func (c *NewsClaims) HoldsRecord(ctx context.Context, tx pgx.Tx, records Store, member Issue, told []DesignTold,
 	agent claim.Agent, token claim.Token) (bool, error) {
+	runs, err := c.readRuns(ctx, tx, records, member.Key)
+	if err != nil {
+		return false, err
+	}
 	for _, step := range member.Running {
-		if ToldRow(told, member.Key, AudienceHolder, step.RunsAsAgent).Agent != agent {
+		run, open := RunOfStep(runs, member.Key, step)
+		name := newsAgent(step, run, open)
+		if ToldRow(told, member.Key, AudienceHolder, name).Agent != agent {
 			continue
 		}
-		holder, held, err := c.HolderOf(ctx, tx, records, member, step.RunsAsAgent)
+		holder, held, err := c.HolderOf(ctx, tx, records, member, name)
 		if err != nil {
 			return false, err
 		}
@@ -333,12 +336,7 @@ func (c *NewsClaims) RootArchitect() (NewsHolder, bool) {
 	return NewsHolder{Issue: c.root, Role: claim.RoleArchitect, Token: token}, true
 }
 
-// OwedHolder is the holder of one told row news owes (NewsHolder), with what the record holds of
-// its claim: the entry its role's phases row names, 0 where the row names none, the plan task
-// that row runs (PhaseRow.StepTask, empty for a run with no plan rows and for an architect), and
-// its run (RoleRun: its queued starts and its claim). An architect's entry is read as a phase
-// worker's is: a root's architect holds a phases row that states the work it is owed, and a
-// child's own architect, which no start hands an entry, holds none.
+// OwedHolder records the holder, its run's entry and task, and its queued and claimed work.
 type OwedHolder struct {
 	NewsHolder
 	Entry    int64
@@ -353,11 +351,7 @@ type OwedHolder struct {
 // an error (NewsClaims.Member). The daemon's reconcile asks it of the rows it sends news to, and
 // the root architect's summary of the record of each agent of a member owed news, to say how each
 // is told.
-//
-// Every holder's entry is read here, from its issue's phases rows (readPhases), so all holders on
-// one issue share one read, even under the reconcile's fact lock: a phase worker's from the rows
-// its claim was named from (PhaseHolder), and an architect's, named without phases rows, from its
-// issue's rows.
+// Worker entries come from their own stored runs. The architect retains its own phase row.
 func ReadOwedHolders(ctx context.Context, tx pgx.Tx, records Store, claims *NewsClaims, keys []ToldKey) (map[ToldKey]OwedHolder, error) {
 	holders := make(map[ToldKey]OwedHolder, len(keys))
 	for _, key := range keys {
@@ -380,15 +374,46 @@ func ReadOwedHolders(ctx context.Context, tx pgx.Tx, records Store, claims *News
 		}
 	}
 	runKeys := make([]RoleRunKey, 0, len(holders))
-	for key, holder := range holders {
-		rows, err := claims.readPhases(ctx, tx, records, holder.Issue.Key)
-		if err != nil {
-			return nil, err
+	issues := make([]string, 0, len(holders))
+	seen := make(map[string]struct{}, len(holders))
+	for _, holder := range holders {
+		if holder.Role == claim.RoleArchitect {
+			continue
 		}
-		row := PhaseRowOf(rows, holder.Role)
-		holder.Entry = row.Entry
-		if holder.Role != claim.RoleArchitect {
-			holder.PlanTask = row.StepTask
+		if _, read := seen[holder.Issue.Key]; !read {
+			seen[holder.Issue.Key] = struct{}{}
+			issues = append(issues, holder.Issue.Key)
+		}
+	}
+	entries, err := records.EntryRuns(ctx, tx, issues)
+	if err != nil {
+		return nil, err
+	}
+	architects := make(map[string]int64)
+	for key, holder := range holders {
+		if holder.Role == claim.RoleArchitect {
+			entry, read := architects[holder.Issue.Key]
+			if !read {
+				rows, err := records.Phases(ctx, tx, holder.Issue.Key)
+				if err != nil {
+					return nil, err
+				}
+				entry = ArchitectRow(rows).Entry
+				architects[holder.Issue.Key] = entry
+			}
+			holder.Entry = entry
+		} else {
+			var latest Run
+			found := false
+			for _, run := range entries {
+				if run.Claim == holder.Token && run.Role == holder.Role &&
+					(!found || run.Entry.Entry > latest.Entry.Entry) {
+					latest, found = run, true
+				}
+			}
+			if found {
+				holder.Entry, holder.PlanTask = latest.Entry.Entry, latest.Ref.Task().String()
+			}
 		}
 		holders[key] = holder
 		runKeys = append(runKeys, RunKey(holder.Token, holder.Issue, holder.Role))
@@ -458,11 +483,14 @@ func NewsClaimTakes(given, entry int64, state supervise.ClaimState, suspensionHo
 }
 
 // RecordedClaimTakesNews is NewsClaimTakes over a claim as the record holds it (RoleClaim), nil
-// for a role the record holds no claim of, which takes no news.
-func RecordedClaimTakesNews(held *RoleClaim, entry int64) bool {
+// for a role the record holds no claim of, which takes no news. role is the role of the holder's
+// step, whose entry the claim's given entry of that same role is weighed against
+// (RoleClaim.GivenEntryOf): a claim whose agent works steps of two roles was given each role's
+// entries apart.
+func RecordedClaimTakesNews(held *RoleClaim, role claim.Role, entry int64) bool {
 	if held == nil {
 		return false
 	}
 	holds := held.State == supervise.StateSuspended && held.SuspendedBy.Holds()
-	return NewsClaimTakes(held.GivenEntry, entry, held.State, holds)
+	return NewsClaimTakes(held.GivenEntryOf(role), entry, held.State, holds)
 }

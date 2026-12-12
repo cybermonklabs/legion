@@ -97,6 +97,7 @@ func claimWithEveryFieldSet(t *testing.T) supervise.Claim {
 		Generation: 3, TreeEpoch: 2,
 		Session: "ses_implementer_500", SessionFile: "/var/lib/legion/sessions/ses_implementer_500.jsonl",
 		ServingGeneration: 2, GivenEntry: 7, ServedEntry: 6,
+		RoleEntries:    supervise.RoleEntries{claim.RoleTester: {Given: 2, Served: 1}},
 		CompletedPhase: supervise.PhaseCompletion{Session: "ses_implementer_500", Generation: 2, Phase: phase.Implementing, Entry: 6},
 		WorkRevision:   9, WorkRevisionOp: "operation",
 		WorkAdvance:      supervise.WorkAdvance{Base: 9, IDs: []string{"pending"}},

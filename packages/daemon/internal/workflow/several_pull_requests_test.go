@@ -174,6 +174,7 @@ func TestAnIssueWithTwoPullRequestsClosesAtTheLastMerge(t *testing.T) {
 		pool := migratedPool(t)
 		engine := noCheckEngine()
 		root := stepRoot(t, pool, phase.Merging)
+		seedAt(t, pool, root, phase.Merging)
 		apply := applyFacts(t, pool, engine)
 		linkDeploy(t, pool, apply, root.Key, "", 2, "fix/deploy")
 		return pool, engine, apply, root
@@ -220,6 +221,7 @@ func TestAnIssueWithTwoPullRequestsClosesAtTheLastMerge(t *testing.T) {
 		pool := migratedPool(t)
 		engine := noCheckEngine()
 		root := stepRoot(t, pool, phase.Reviewing)
+		seedAt(t, pool, root, phase.Reviewing)
 		apply := applyFacts(t, pool, engine)
 		linkDeploy(t, pool, apply, root.Key, "", 2, "fix/deploy")
 		mustSpend(t, "the merge of "+linkedPR, apply("merged-6990", deployMerged))
@@ -236,6 +238,7 @@ func TestAnIssueWithTwoPullRequestsClosesAtTheLastMerge(t *testing.T) {
 		pool := migratedPool(t)
 		engine := noCheckEngine()
 		root := stepRoot(t, pool, phase.Retro)
+		seedAt(t, pool, root, phase.Retro)
 		seedPR(t, pool, record.PullRequest{State: record.PullRequestMerged, Issue: root.Key, Repo: "sjawhar/legion", Number: 42,
 			Branch: claim.IssueBranch(root.Key), HeadSHA: "head", MergeSHA: "merge-42", Failing: []string{}})
 		seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, Claim: "implement-claim"})
@@ -335,6 +338,7 @@ func TestAnIssueWithTwoPullRequestsClosesAtTheLastMerge(t *testing.T) {
 		pool := migratedPool(t)
 		engine := noCheckEngine()
 		root := stepRoot(t, pool, phase.Merging)
+		seedAt(t, pool, root, phase.Merging)
 		apply := applyFacts(t, pool, engine)
 		mustSpend(t, "the link of #42", apply("linked-42", linkEvent(t, pool, root.Key, "", 2, intake.PullRequestLink{Repo: "sjawhar/legion", Number: 42})))
 		if pr := storedPullRequest(t, pool, "sjawhar/legion", 42); pr == nil || !pr.Linked {
@@ -352,6 +356,7 @@ func TestAnOpenLinkedPullRequestThatHoldsTheCloseIsToldOnce(t *testing.T) {
 	pool := migratedPool(t)
 	engine := noCheckEngine()
 	root := stepRoot(t, pool, phase.Merging)
+	seedAt(t, pool, root, phase.Merging)
 	apply := applyFacts(t, pool, engine)
 	linkDeploy(t, pool, apply, root.Key, "", 2, "fix/deploy")
 	mustSpend(t, "the merge of #42", apply("merged-42", ownMergedFact()))
@@ -380,6 +385,7 @@ func TestAnOpenLinkedPullRequestThatHoldsTheCloseIsToldOnce(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
 			root := stepRoot(t, pool, phase.Merging)
+			seedAt(t, pool, root, phase.Merging)
 			apply := applyFacts(t, pool, noCheckEngine())
 			read := refused.read
 			read.Issue = root.Key
@@ -402,6 +408,7 @@ func TestAnOpenLinkedPullRequestThatHoldsTheCloseIsToldOnce(t *testing.T) {
 		t.Parallel()
 		pool := migratedPool(t)
 		root := stepRoot(t, pool, phase.Merging)
+		seedAt(t, pool, root, phase.Merging)
 		apply := applyFacts(t, pool, noCheckEngine())
 		merged := linkRead(root.Key, deployLink.Repo, deployLink.Number, record.PullRequestMerged, "fix/deploy")
 		mustSpend(t, "the link of "+linkedPR, apply("linked", linkEvent(t, pool, root.Key, "", 2, deployLink)))
@@ -438,7 +445,7 @@ func TestAPullRequestACorrectionLeftIsInNoViewAndHoldsNoClose(t *testing.T) {
 	pool := migratedPool(t)
 	root := record.Issue{Key: "LEGION-208", Repo: leftRepo, DefaultBranch: "main", GitHubRepo: leftRepo, Tree: "LEGION-208",
 		Project: "LEGION", Title: "root", Phase: phase.Merging, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}
-	seedIssue(t, pool, root)
+	seedAt(t, pool, root, phase.Merging)
 	seedTreeLifecycle(t, pool, root.Key)
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: leftRepo, Number: 4251,
 		Branch: "legion/LEGION-208", HeadSHA: "head-left", Failing: []string{}})

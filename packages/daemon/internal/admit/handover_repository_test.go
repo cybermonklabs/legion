@@ -36,10 +36,10 @@ func seedHandOverFence(t *testing.T, pool *pgxpool.Pool, repo, branch string) {
 	inTx(t, pool, func(tx pgx.Tx) {
 		records, ctx := record.NewStore(), context.Background()
 		for _, put := range []error{
-			records.PutIssue(ctx, tx, record.Issue{Key: fencedRoot, Repo: repo, DefaultBranch: branch, GitHubRepo: repo, Tree: fencedRoot,
+			seedPut(ctx, tx, records, record.Issue{Key: fencedRoot, Repo: repo, DefaultBranch: branch, GitHubRepo: repo, Tree: fencedRoot,
 				Project: testProject, Title: fencedRoot, Phase: phase.Done, Generation: 1, Status: "done", DispatchStatus: "done", Rank: "A",
 				HandedOver: handed, LingerUntil: &until, LastDispatchSeq: 3}),
-			records.PutIssue(ctx, tx, record.Issue{Key: fencedChild, Repo: repo, DefaultBranch: branch, GitHubRepo: repo, Tree: fencedRoot,
+			seedPut(ctx, tx, records, record.Issue{Key: fencedChild, Repo: repo, DefaultBranch: branch, GitHubRepo: repo, Tree: fencedRoot,
 				Project: testProject, Title: fencedChild, Parent: &parent, Phase: phase.Planning, Generation: 1, Status: "in_progress",
 				DispatchStatus: "todo", Rank: "B", HandedOver: handed, LastDispatchSeq: 4}),
 			records.PutHandover(ctx, tx, record.Handover{Issue: fencedChild, Tree: fencedRoot, Generation: 1}),

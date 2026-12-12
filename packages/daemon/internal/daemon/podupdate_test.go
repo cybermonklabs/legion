@@ -106,9 +106,9 @@ var podUpdateStart = time.Date(2026, 10, 29, 9, 0, 0, 0, time.UTC)
 // this claim retired, zero for a claim that has retired none, which is what says which run of the
 // issue its worker is on (supervise.Claim.ServingRun, which the silence sweep reads); given is the
 // phase entry the claim was last given work of (supervise.Claim.GivenEntry), which a start weighs
-// against the entry its role's phases row names (workflow.OwedEntry); agent is the role whose own
-// token the claim holds where that is not role, as a claim that took another role since it was
-// made does.
+// against the entry its role's run names (record.RunEntry, workflow.OwedEntry); agent is the role
+// whose own token the claim holds where that is not role, as a claim that took another role since
+// it was made does.
 type podUpdateRole struct {
 	role        claim.Role
 	state       supervise.ClaimState
@@ -325,7 +325,7 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 		// issue's record holds among them, so a supervision this rig relaunches keeps it: it
 		// copies the plan (podUpdateRig.restart).
 		plan: plan{clock: clock, project: podUpdateProject, pluginRelaunchable: true, orphanSweep: orphanSweepInterval,
-			enqueue: w.enqueueOutbox, recordedRepository: recordedRepositoryOf(w.recordedIssue), phaseHolds: w.phaseHolds},
+			enqueue: w.enqueueOutbox, recordedRepository: recordedRepositoryOf(w.recordedIssue), stepStands: w.stepStands},
 		runtime: swept, supervisor: sup,
 		applySweepFacts: w.applySweepFacts,
 		refreshGate:     supervise.NewRefreshGate(0),
@@ -345,6 +345,7 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 		// hands its one runtime to both: a start's fence and the resume's end of a pause's holds
 		// read the roles a pod lacks through it (runtime.IssuePodRoles).
 		Runtime: swept, Conns: conns, Store: st, Specs: recordSpecs{read: w.recordedIssue}, Clock: clock, Log: quietLogger(),
+		StepStands: w.stepStands,
 		// The store's read of a launch's activity report, as openSupervision wires it: what a
 		// relaunch records the background work it ended from (supervise's recordEnd).
 		ClaimActivity:  st.ClaimActivity,

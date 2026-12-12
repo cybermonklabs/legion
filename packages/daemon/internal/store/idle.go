@@ -118,16 +118,15 @@ const slotWaitingStart = `kind = 'supervise' and payload->>'op' = 'start' and co
 // that is the claim the row carries and its executor publishes to
 // (`outbox.payload->>'claim'`, record.CapPrompt.Claim, the daemon's capPrompt): the worker on its
 // agent's step when the cap was reached, which can be another role's claim, as the planner's can
-// work the implementer's step. A later change of the role's phases row does not move it — a new
-// generation clears the row's step_task and keeps its claim — and the pause's read of the row
-// names the same claim (record's pauseHeldClaim). For a hook prompt and a phase-ended message it is
-// the claim the daemon's executor delivers it to (record.ClaimOrOwn): the claim the row names
-// (record.HookPrompt.Claim, record.PhaseEnded.Claim), which a writer names wherever it is not the
-// role's own token, else the role's own claim, whose token names the role's own agent
-// (claim.NewToken, `legion-<project>-<issue, lower case>-<role>`), whatever role that claim is on
-// now. A claim takes the role of each step its agent runs, so a claim on the row's role need not be
-// the claim the row reaches: a row whose role's own claim has failed holds no pod, though a keyed
-// agent's claim on that role runs. The claims it reads are the issue's own
+// work the implementer's step. A later change of the role's run does not move it, and the pause's
+// read of the row names the same claim (record's pauseHeldClaim). For a hook prompt and a
+// phase-ended message it is the claim the daemon's executor delivers it to (record.ClaimOrOwn):
+// the claim the row names (record.HookPrompt.Claim, record.PhaseEnded.Claim), which a writer
+// names wherever it is not the role's own token, else the role's own claim, whose token names the
+// role's own agent (claim.NewToken, `legion-<project>-<issue, lower case>-<role>`), whatever role
+// that claim is on now. A claim takes the role of each step its agent runs, so a claim on the
+// row's role need not be the claim the row reaches: a row whose role's own claim has failed holds
+// no pod, though a keyed agent's claim on that role runs. The claims it reads are the issue's own
 // project's, the project the issue's key names, in the spelling claims.project holds
 // (claim.ProjectToken of a Dispatch key): `c.project = lower(split_part(outbox.issue, '-', 1))`,
 // the part of the key the outbox's own scope reads (record's dueRowsSQL, claim.KeyOfProject).
@@ -665,8 +664,8 @@ func insertOutboxRow(ctx context.Context, tx pgx.Tx, project, issue string, row 
 // what the read found: the working-copy commit, how many commits on a working copy or a local
 // bookmark no branch or tag on origin holds, and whether the working copy holds a change; a read
 // that failed found none of them. PodUID is the pod the read was made in, "" where the runtime
-// could not say. Message is the one row that tells the role the release waits for its push; nil
-// sends none.
+// could not say. Claim is the recipient of a role's workspace message, if any. Message tells that
+// claim that the release waits for its push. A nil Message sends nothing.
 //
 // Kept is the decline of a pod in which no role process runs, whose launcher made the read (R6 of
 // #5285): the release of a pod no claim owns or the close of a left pod with no live
@@ -682,6 +681,7 @@ func insertOutboxRow(ctx context.Context, tx pgx.Tx, project, issue string, row 
 type IdleReleaseDecline struct {
 	At       time.Time
 	Role     claim.Role
+	Claim    claim.Token
 	Reason   string
 	Head     string
 	Commits  int
@@ -778,7 +778,7 @@ func (s *Store) PodKeepOf(ctx context.Context, project, issue string) (pods.Step
 			return err
 		}
 		keep.Phase, keep.HeldFrom = phase.Phase(issuePhase), phase.Phase(heldFrom)
-		keep.Running, keep.Planned, err = pods.DecodeRunning(running)
+		keep.Running, keep.Planned, err = pods.DecodeRunning(ctx, running)
 		return err
 	})
 	if err != nil {
@@ -876,20 +876,19 @@ var leftPodTurnedQuery = builtSQL(`select exists (select 1 from claims where pro
 // checked_at keeps the newest check's moment (latestDeclineCheck). An older read that commits
 // after a newer read of the same pod leaves that moment unchanged.
 //
-// A decline that finds the same work as the decline on record, read through the same role — the
-// same working-copy commit, the same count of commits, the same change and the same role — is a
-// read that role was already told of: it moves checked_at, started_row and pod_uid, sets the
-// reason, keeps declined_at, and queues no message. That is what ends the loop a message would
-// otherwise start. The message starts a turn in the role's session, the turn ends the decline (it
-// can change the workspace), the next read finds the same work, and a second message would start
-// the next turn. The role is part of the key because the row names the role that was told: a role
-// that takes over, the next phase's worker, is told of the work once, as its own.
+// A decline that finds the same work as the decline on record, through the same role and for
+// the same recipient claim, has already told that claim. It compares the working-copy commit,
+// commit count and whether the working copy changed. A repeat moves checked_at, started_row
+// and pod_uid, sets the reason, keeps declined_at, and queues no message. Otherwise the message
+// would start another turn that ends the decline, and the next read would find the same work
+// and send again. Both role and recipient are part of the comparison, so a different claim
+// that takes over the work is told once even if it holds the same role.
 //
-// A decline whose read failed (pods.DeclineWorkspaceUnread) says nothing of the work, so it keeps
-// what the last read that could read found, and the role that read told: on a row that stands it
-// moves the reason, checked_at, started_row and pod_uid alone. The next read that finds the same
-// work through the same role then tells nobody, and the pod's disk is still read as holding that
-// work where no role runs to read it again (pods.IdleDecline.Work). A failed read made in another
+// A decline whose read failed (pods.DeclineWorkspaceUnread) says nothing of the work. On a row
+// that stands, it keeps what the last successful read found and the role and claim it told.
+// It moves the reason, checked_at, started_row and pod_uid alone. The next successful read
+// of the same work for the same role and recipient then tells nobody. The pod's disk is still
+// read as holding that work where no role runs to read it again (pods.IdleDecline.Work). A failed read made in another
 // pod than the row's keeps no work, since the work was found on a disk that pod replaced. On no
 // row, it writes a row that holds no work. Any other decline replaces the work and the telling
 // at its own moment, and queues its message.
@@ -900,8 +899,11 @@ var leftPodTurnedQuery = builtSQL(`select exists (select 1 from claims where pro
 // confirmation cannot delete work an earlier read of the same pod found (Store.ConfirmPodRelease,
 // pods.IdleDecline.HoldsUnpushedWork). It keeps declined_at where the row already stands as such a
 // decline of the same pod, so that moment is when the daemon first found the pod unreadable.
-// Its notices are the observation's, written beside it once for each pod (recordNoReader), so a
-// second read of the same pod, after a turn, a start, a restart or the row's delete, tells nobody.
+// It writes its own role on the row, and keeps the claim the row told where that role is the
+// row's already, else writes its own claim, so a later read that finds the same work for the same
+// role and recipient still tells nobody. Its notices are the observation's, written beside it once
+// for each pod (recordNoReader), so a second read of the same pod, after a turn, a start, a restart
+// or the row's delete, tells nobody.
 //
 // A Kept decline, the read of a pod's launcher where no role process runs (R6 of
 // #5285), tells the issue's architect once for each pod, and whether the architect
@@ -926,6 +928,13 @@ var leftPodTurnedQuery = builtSQL(`select exists (select 1 from claims where pro
 // controller is therefore a row whose told pod the controller was told of, which internal/daemon's
 // podHolds.keptForWaitingLaunch reads before it opens no round over the pod.
 func recordDecline(ctx context.Context, tx pgx.Tx, project, issue string, decline IdleReleaseDecline) (bool, error) {
+	var named claim.Token
+	if decline.Claim != "" {
+		var err error
+		if named, err = decline.Claim.NamedForRole(project, issue, decline.Role); err != nil {
+			return false, err
+		}
+	}
 	const startedRow = `(select coalesce(max(last_start_row), 0) from claims where project = $1 and issue = $2)`
 	// told is a Kept decline whose pod the architect was already told of (told_pod), or, for the
 	// controller's decline, whose pod and reason the controller was already told of.
@@ -942,34 +951,34 @@ func recordDecline(ctx context.Context, tx pgx.Tx, project, issue string, declin
 	}
 	unread := decline.Reason == pods.DeclineWorkspaceUnread
 	noReader := decline.Reason == pods.DeclineWorkspaceNoReader
-	// same is a read that could read and found the work the row names, through the role it names.
+	// same is a successful read of the same work for the same role and recipient.
 	var same bool
 	if !unread && !noReader {
-		err := tx.QueryRow(ctx, `select head = $3 and commits = $4 and changed = $5 and role = $6
+		err := tx.QueryRow(ctx, `select head = $3 and commits = $4 and changed = $5 and role = $6 and claim = $7
 			from idle_release_declines where project = $1 and issue = $2 for update`,
-			project, issue, decline.Head, decline.Commits, decline.Changed, string(decline.Role)).Scan(&same)
+			project, issue, decline.Head, decline.Commits, decline.Changed, string(decline.Role), string(named)).Scan(&same)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return false, fmt.Errorf("read the decline of %s's release: %w", issue, err)
 		}
 	}
 	// tells is whether the decline queues its message, decided once: a Kept decline tells unless
 	// the architect was told of its pod (told), and any other tells only where it replaces the row
-	// whole, since its role was told of the work the row names and a failed read tells a role
-	// nothing.
+	// whole, since the claim was told of the work the row names and a failed read tells it nothing.
 	tells := decline.Message != nil && !told && (decline.Kept || (!unread && !same))
 	switch {
 	case noReader:
 		// The row stands as a decline of this pod that no path can read.
 		const again = `idle_release_declines.reason = excluded.reason and idle_release_declines.pod_uid = excluded.pod_uid`
 		if _, err := tx.Exec(ctx, `insert into idle_release_declines
-			(project, issue, declined_at, checked_at, role, reason, started_row, pod_uid)
-			values ($1, $2, $3, $3, $4, $5, `+startedRow+`, $6)
+			(project, issue, declined_at, checked_at, role, reason, started_row, pod_uid, claim)
+			values ($1, $2, $3, $3, $4, $5, `+startedRow+`, $6, $7)
 			on conflict (project, issue) do update set
 				declined_at = case when `+again+` then idle_release_declines.declined_at else excluded.declined_at end,
 				checked_at = `+latestDeclineCheck+`,
+				claim = case when idle_release_declines.role = excluded.role then idle_release_declines.claim else excluded.claim end,
 				role = excluded.role, reason = excluded.reason, `+keptWork+`,
 				started_row = excluded.started_row, pod_uid = excluded.pod_uid`,
-			project, issue, decline.At, string(decline.Role), decline.Reason, decline.PodUID); err != nil {
+			project, issue, decline.At, string(decline.Role), decline.Reason, decline.PodUID, string(named)); err != nil {
 			return false, fmt.Errorf("record the decline of %s's release: %w", issue, err)
 		}
 	case unread:
@@ -983,8 +992,8 @@ func recordDecline(ctx context.Context, tx pgx.Tx, project, issue string, declin
 			return false, fmt.Errorf("record the decline of %s's release: %w", issue, err)
 		}
 		if tells {
-			if _, err := tx.Exec(ctx, `update idle_release_declines set role = $3, declined_at = $4
-				where project = $1 and issue = $2`, project, issue, string(decline.Role), decline.At); err != nil {
+			if _, err := tx.Exec(ctx, `update idle_release_declines set role = $3, declined_at = $4, claim = $5
+				where project = $1 and issue = $2`, project, issue, string(decline.Role), decline.At, string(named)); err != nil {
 				return false, fmt.Errorf("record the decline of %s's release: %w", issue, err)
 			}
 		}
@@ -996,14 +1005,14 @@ func recordDecline(ctx context.Context, tx pgx.Tx, project, issue string, declin
 		}
 	default:
 		if _, err := tx.Exec(ctx, `insert into idle_release_declines
-			(project, issue, declined_at, checked_at, role, reason, head, commits, changed, started_row, pod_uid)
-			values ($1, $2, $3, $3, $4, $5, $6, $7, $8, `+startedRow+`, $9)
+			(project, issue, declined_at, checked_at, role, reason, head, commits, changed, started_row, pod_uid, claim)
+			values ($1, $2, $3, $3, $4, $5, $6, $7, $8, `+startedRow+`, $9, $10)
 			on conflict (project, issue) do update set declined_at = excluded.declined_at,
 				checked_at = `+latestDeclineCheck+`, role = excluded.role, reason = excluded.reason,
 				head = excluded.head, commits = excluded.commits, changed = excluded.changed,
-				started_row = excluded.started_row, pod_uid = excluded.pod_uid`,
+				started_row = excluded.started_row, pod_uid = excluded.pod_uid, claim = excluded.claim`,
 			project, issue, decline.At, string(decline.Role), decline.Reason, decline.Head, decline.Commits, decline.Changed,
-			decline.PodUID); err != nil {
+			decline.PodUID, string(named)); err != nil {
 			return false, fmt.Errorf("record the decline of %s's release: %w", issue, err)
 		}
 	}
@@ -1165,7 +1174,7 @@ func deleteIssueRelease(ctx context.Context, tx pgx.Tx, project, issue string) e
 // record: record's own tests import this package. So the daemon hands the reader in
 // (ReadIdleRecordsWith), as it hands UnownedPods and CancelIssueRelease the workflow's rule for a
 // status out of the workflow (record.OutOfWorkflow).
-type IdleRecords func(ctx context.Context, tx pgx.Tx, issue string, standing pods.StepStanding, claims []pods.IdleClaim) error
+type IdleRecords func(ctx context.Context, tx pgx.Tx, issue string, generation uint64, standing pods.StepStanding, claims []pods.IdleClaim) error
 
 // ReadIdleRecordsWith hands the idle view the record's half of it (IdleRecords): from this call
 // on, each view ReleaseIdleIssue reads gives its claims what the record holds of their roles,
@@ -1188,8 +1197,12 @@ func (s *Store) idleRecordsOf() IdleRecords {
 
 // idleIssueSQL is readIdleView's read of the issue and its tree root. The root's generation it
 // reads is the tree's run, root.tree_generation, which fences the release and the close it decides:
-// a root's next change raises the root's own generation and ends no member's pod.
-var idleIssueSQL = builtSQL(`select i.tree, i.phase, coalesce(i.held_from, ''), i.status, i.generation, i.linger_until,
+// a root's next change raises the root's own generation and ends no member's pod. The materialized
+// claims relation scopes RunningColumn's recorded agent-role lookups to this issue and project
+// once, through claims_issue, instead of probing the token index for every plan step.
+var idleIssueSQL = builtSQL(`with claims as materialized (
+		select token, role from claims where issue = $1 and project = $2)
+	select i.tree, i.phase, coalesce(i.held_from, ''), i.status, i.generation, i.linger_until,
 		root.phase, root.status, root.tree_generation, root.linger_until,
 		root.phase = 'awaiting_person', root.awaiting_answered_at is not null, ` + string(retroHoldsPod) + `, ` + pods.RunningColumn("i.key", "i.generation") + `
 		from issues i join issues root on root.key = i.tree where i.key = $1 and lower(i.project) = $2`)
@@ -1214,9 +1227,7 @@ var idleIssueSQL = builtSQL(`select i.tree, i.phase, coalesce(i.held_from, ''), 
 // (pods.IdleView.RetroHolds) is read in the same statement (retroHoldsPod, idleIssueSQL), and so are
 // the view's running steps, the read record.issueColumns makes of them (pods.RunningColumn), beside
 // the phase its hold is from, so the workflow reads them as the issue's own record reads them
-// (record.IssueStanding). The issue's phases rows are read beside its claims (phasesOf), so a
-// reader of the view reads the claim that works each role's step as the record gives it
-// (pods.IdleView.Phases).
+// (record.IssueStanding). The record reader supplies each claim's own stored-run work and entries.
 func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records IdleRecords) (pods.IdleView, error) {
 	view := pods.IdleView{Issue: issue, Project: project}
 	var issueGeneration, rootGeneration int64
@@ -1234,15 +1245,22 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 	}
 	view.Found = true
 	view.Phase, view.Root.Phase, view.HeldFrom = phase.Phase(issuePhase), phase.Phase(rootPhase), phase.Phase(heldFrom)
-	if view.Running, view.Planned, err = pods.DecodeRunning(running); err != nil {
+	if view.Running, view.Planned, err = pods.DecodeRunning(ctx, running); err != nil {
 		return pods.IdleView{}, fmt.Errorf("read %s for its idle view: %w", issue, err)
 	}
 	view.Generation, view.Root.Generation = uint64(issueGeneration), uint64(rootGeneration)
+	// Read each claim's idle facts and the inputs to ServingAt together. The record reader fills
+	// the claim's stored-run work below, then ReadServing applies the supervisor's one rule to
+	// this same claim snapshot; two agents on one role never share serving entries.
+	var served []supervise.Claim
 
 	claims, err := tx.Query(ctx, `select c.token, c.role, c.state, c.plugin_contract,
 		c.last_start_row, c.activity_at, c.activity_background, c.activity_kinds, c.activity_next_reminder_at,
 		c.update_round, c.updated_at, c.locator is not null, c.suspended_by,
-		greatest(d.delivered_at, d.confirmed_at), c.last_turn_start
+		greatest(d.delivered_at, d.confirmed_at), c.last_turn_start,
+		c.serving_generation, c.served_entry, c.role_entries, c.update_signalled_at,
+		d.delivery_id is not null, coalesce(d.delivery_id, ''), coalesce(d.phase, ''), coalesce(d.generation, 0), coalesce(d.entry, 0),
+		d.delivered_at, d.confirmed_at, coalesce(d.prompted, false), coalesce(d.role, '')
 		from claims c left join pending_task_deliveries d on d.claim_token = c.token
 		where c.project = $1 and c.issue = $2 order by c.token`, project, issue)
 	if err != nil {
@@ -1251,11 +1269,21 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 	defer claims.Close()
 	for claims.Next() {
 		var c pods.IdleClaim
+		var of supervise.Claim
+		var pending supervise.Delivery
+		var servingGeneration, pendingGeneration int64
+		var roleEntries []byte
+		var pendingPhase, pendingRole string
+		var hasPending bool
+		var delivered, confirmed *time.Time
 		var token, role, state, kinds, suspendedBy string
 		var activityAt, reminder, lastTurn, lastTurnStart *time.Time
 		if err := claims.Scan(&token, &role, &state, &c.PluginContract, &c.LastStartRow,
 			&activityAt, &c.ActivityBackground, &kinds, &reminder, &c.UpdateRound, &c.UpdatedAt,
-			&c.HasProcess, &suspendedBy, &lastTurn, &lastTurnStart); err != nil {
+			&c.HasProcess, &suspendedBy, &lastTurn, &lastTurnStart,
+			&servingGeneration, &of.ServedEntry, &roleEntries, &of.UpdateSignalledAt,
+			&hasPending, &pending.ID, &pendingPhase, &pendingGeneration, &pending.Entry,
+			&delivered, &confirmed, &pending.Prompted, &pendingRole); err != nil {
 			return pods.IdleView{}, fmt.Errorf("read the claims of %s for its idle view: %w", issue, err)
 		}
 		c.Token, c.Role, c.State = claim.Token(token), claim.Role(role), supervise.ClaimState(state)
@@ -1266,39 +1294,31 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 			c.ActivityKinds = strings.Split(kinds, ",")
 		}
 		view.Claims = append(view.Claims, c)
+		of.Token, of.Role, of.ServingGeneration, of.UpdateRound = c.Token, c.Role, uint64(servingGeneration), c.UpdateRound
+		if of.RoleEntries, err = supervise.DecodeRoleEntries(roleEntries); err != nil {
+			return pods.IdleView{}, fmt.Errorf("read the entries of claim %s for its idle view: %w", token, err)
+		}
+		if hasPending {
+			pending.Phase, pending.Role, pending.Generation = phase.Phase(pendingPhase), claim.Role(pendingRole), uint64(pendingGeneration)
+			pending.DeliveredAt, pending.ConfirmedAt = orZero(delivered), orZero(confirmed)
+			of.Pending = &pending
+		}
+		served = append(served, of)
 	}
 	if err := claims.Err(); err != nil {
 		return pods.IdleView{}, fmt.Errorf("read the claims of %s for its idle view: %w", issue, err)
 	}
-	if view.Phases, err = phasesOf(ctx, tx, issue); err != nil {
-		return pods.IdleView{}, fmt.Errorf("read the phases rows of %s for its idle view: %w", issue, err)
-	}
-	// The run and the entry each claim serves are supervise.Claim.ServingAt's answer at the
-	// issue's run and phase, the one reading every reader of what a claim owes takes
-	// (pods.IdleClaim.ReadServing), so the claims are read again as the supervisor reads them
-	// (claimSelect) and that rule is applied rather than written a second time: it reads the
-	// pending delivery, the run and the entry the claim last served and its update round
-	// together. So the reminder hold reads a fresh claim whose first task of the run is not yet
-	// delivered as serving that task's run and entry, as the owed answer does. The two reads are
-	// joined by token, the one name of a claim: two claims of one issue can hold one role (the
-	// claim of an agent working a step of another role, beside that role's own claim), so each
-	// claim serves what its own row says.
-	served, err := readClaims(ctx, tx, " where c.project = $1 and c.issue = $2", project, issue)
-	if err != nil {
-		return pods.IdleView{}, fmt.Errorf("read the claims of %s for its idle view: %w", issue, err)
-	}
-	for i := range view.Claims {
-		for _, c := range served {
-			if c.Token == view.Claims[i].Token {
-				view.Claims[i].ReadServing(c, view.Generation, view.Phase)
-				break
-			}
-		}
-	}
 	if records != nil {
-		if err := records(ctx, tx, issue, view.StepStanding, view.Claims); err != nil {
+		if err := records(ctx, tx, issue, view.Generation, view.StepStanding, view.Claims); err != nil {
 			return pods.IdleView{}, fmt.Errorf("read the record of %s's roles for its idle view: %w", issue, err)
 		}
+	}
+	for i := range view.Claims {
+		at := view.Phase
+		if view.Claims[i].WorkTask != "" {
+			at = view.Claims[i].WorkPhase
+		}
+		view.Claims[i].ReadServing(served[i], view.Generation, at)
 	}
 
 	// The rows of a close are read with the rows that wait for a role, in the one statement:
@@ -1374,30 +1394,4 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 	}
 	view.Holding = holding
 	return view, nil
-}
-
-// phasesOf is issue's phases rows as tx reads them, keyed by role: each role's claim and the task
-// of the plan step its row runs (phases.claim and phases.step_task), what record.WorkerClaim reads
-// of a row, and nil where the issue has none. The idle view carries them (pods.IdleView.Phases).
-// The phases table keys a row by issue, role and step, so a role can hold several rows; the read
-// takes each role's row now, the first in record's phaseRowNowOrder, as record.WorkerClaim reads it.
-func phasesOf(ctx context.Context, tx pgx.Tx, issue string) (map[claim.Role]pods.IdlePhase, error) {
-	rows, err := tx.Query(ctx, `select distinct on (role) role, claim, step_task from phases where issue = $1
-		order by role, entry desc, step_task collate "C" desc, step_place desc`, issue)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var phases map[claim.Role]pods.IdlePhase
-	for rows.Next() {
-		var role, token, stepTask string
-		if err := rows.Scan(&role, &token, &stepTask); err != nil {
-			return nil, err
-		}
-		if phases == nil {
-			phases = map[claim.Role]pods.IdlePhase{}
-		}
-		phases[claim.Role(role)] = pods.IdlePhase{Claim: claim.Token(token), StepTask: stepTask}
-	}
-	return phases, rows.Err()
 }

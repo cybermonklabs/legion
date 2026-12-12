@@ -19,16 +19,6 @@ func oneTask(id, steps string) Plan {
 	return Plan{Tasks: []Task{{ID: id, Steps: parsed}}}
 }
 
-// defaultSteps is the project's default steps as the configuration ships them.
-func defaultSteps(t *testing.T) []Step {
-	t.Helper()
-	steps, err := ParseSteps("planner implementer tester reviewer acceptance:owner")
-	if err != nil {
-		t.Fatalf("ParseSteps of the default steps: %v", err)
-	}
-	return steps
-}
-
 // A step is a role or a role and a key, each matching [a-z][a-z0-9-]*, with one space between
 // two steps. A word with an upper-case letter, a second colon or an empty key is refused, so a
 // plan that Legion takes names each role and each key in one spelling.
@@ -122,7 +112,7 @@ func TestAnAgentsIDIsOneExactlyForOneAgent(t *testing.T) {
 // The default steps walk today's line: the five steps' phases in order, then Legion's own retro
 // and merge.
 func TestLineOfTheDefaultStepsIsTodaysOrder(t *testing.T) {
-	if got := Line(defaultSteps(t), true); !reflect.DeepEqual(got, phase.Order) {
+	if got := Line(DefaultSteps(), true); !reflect.DeepEqual(got, phase.Order) {
 		t.Fatalf("Line(default steps) = %v, want %v", got, phase.Order)
 	}
 	steps, _ := ParseSteps("implementer reviewer")
@@ -218,7 +208,7 @@ func TestADeploymentDefinesTheRolesOfItsTable(t *testing.T) {
 // A task with neither steps nor a sub-owner runs the project's default steps, and a block
 // whose `steps` is empty is the same as a block with none. Neither check refuses such a plan.
 func TestATaskWithNoStepsRunsTheDefaultSteps(t *testing.T) {
-	defaults := defaultSteps(t)
+	defaults := DefaultSteps()
 	if got := StepsOf(Task{ID: "a"}, defaults); !reflect.DeepEqual(got, defaults) {
 		t.Fatalf("StepsOf(a task with no steps) = %+v, want the defaults %+v", got, defaults)
 	}

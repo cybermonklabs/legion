@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
 // taskHeldVersion is the version of the migration this file tests, so the test can migrate through
@@ -27,6 +28,12 @@ const taskHeldRelease = "the release that holds a task where it stands"
 // the release before decodes: the plan task a start starts the step of
 // (record.SuperviseRequest.PlanTask).
 var taskHeldAddedFields = []string{"PlanTask"}
+
+// claimReadVersions are the migrations above 20261207052831_step_runs whose columns the store's
+// read of a claim (claims.go) names: the claim's process lifetime, a delivery's step-run wait, the
+// incarnation its pod session registered in, and the completed phase assignment and work revision
+// of a claim and its delivery.
+var claimReadVersions = []int{claimProcessLifetimeVersion, stepRunWaitsVersion, 20261210175931, 20261211074433, 20261211130303}
 
 // decodeWithout decodes payload strictly (record.DecodeOutboxPayload's DisallowUnknownFields) into
 // shape's type without the fields added: the type as a release before the one that added them
@@ -92,6 +99,10 @@ func keptAllBut(t *testing.T, what, queued string, payload []byte, keys ...strin
 // task of each held issue again, no task holds a start, and the plan task's column stands again.
 // The way back runs again with no error, as each project's session of a rollback runs it: where
 // the columns are gone, and where plan_tasks is gone, which the way back of 20261117034837 drops.
+// Each migrate stops before 20261207052831_step_runs, which drops the columns of a task's held
+// start: there they stand. The store's read of a claim names columns that five migrations above it
+// add (claimReadVersions), which no column this test reads depends on, so the test applies those
+// alone after its first migrate, before it reads a claim.
 //
 // The fault it catches is an upgrade that leaves the running task of a held issue running (its
 // control: the migration without its update, where the task of each held issue reads running), a
@@ -207,8 +218,20 @@ func TestMigrationTaskHeldHoldsTheTaskOfEachHeldIssue(t *testing.T) {
 		return pending{id: held.ID, task: held.Task, planTask: held.PlanTask, phase: held.Phase, generation: held.Generation, entry: held.Entry}
 	}
 
-	if _, err := st.Migrate(ctx); err != nil {
-		t.Fatalf("migrate through the held task: %v", err)
+	migrateThrough(t, st, stepRunsVersion-1)
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatalf("read the embedded migrations: %v", err)
+	}
+	// The store's read of a claim names the columns of later migrations, so they run here too, in
+	// their order, before the reads below.
+	for _, migration := range all {
+		if !slices.Contains(claimReadVersions, migration.Version) {
+			continue
+		}
+		if _, err := st.apply(ctx, migration); err != nil {
+			t.Fatalf("apply %s, whose column the store's read of a claim names: %v", migration.Name, err)
+		}
 	}
 	const implementersPlanTask = `select coalesce(plan_task, 'null') from pending_task_deliveries where delivery_id = 'outbox:7'`
 	if got := rowsAsText(t, st, implementersPlanTask); !slices.Equal(got, []string{""}) {
@@ -348,9 +371,7 @@ func TestMigrationTaskHeldHoldsTheTaskOfEachHeldIssue(t *testing.T) {
 	if got := rowsAsText(t, st, `select count(*)::text from schema_version where version = 20261204000100`); len(got) != 1 || got[0] != "0" {
 		t.Fatalf("the version row after the way back = %v, want none", got)
 	}
-	if _, err := st.Migrate(ctx); err != nil {
-		t.Fatalf("migrate again after the way back: %v", err)
-	}
+	migrateThrough(t, st, stepRunsVersion-1)
 	if err := exec(planTaskWrite); err != nil {
 		t.Fatalf("a write of pending_task_deliveries.plan_task after the roll forward = %v, want the column to stand again", err)
 	}

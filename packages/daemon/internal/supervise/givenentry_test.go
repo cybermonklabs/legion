@@ -78,8 +78,8 @@ func TestARestartReadsTheGivenEntryAndTheServedEntryBack(t *testing.T) {
 
 // A task of an entry no turn confirmed never reached the worker, so its retirement puts
 // GivenEntry back to ServedEntry: the role is owed that entry's work again, which is what the
-// admission pass reads off the difference between the entry its phases row names
-// (record.PhaseRow.Entry) and the entry its claim was given. The start that carries that entry's
+// admission pass reads off the difference between the entry its role stands on, its run's
+// (record.RunEntry.Entry), and the entry its claim was given. The start that carries that entry's
 // work then queues a task where the duplicate rule declined one before.
 func TestAnUnconfirmedRetirementMakesTheGivenEntryOwedAgain(t *testing.T) {
 	h := newHarness(t)
@@ -293,7 +293,7 @@ func TestEntryGivenRaisesTheGivenEntryAndNeverLowersIt(t *testing.T) {
 	h.reach(StateReady)
 	writes := len(h.store.history())
 
-	if err := h.m.EntryGiven(h.ctx, 4); err != nil {
+	if err := h.m.EntryGiven(h.ctx, "", 4); err != nil {
 		t.Fatalf("record entry 4 as given: %v", err)
 	}
 	if c := h.claim(); c.GivenEntry != 4 {
@@ -308,7 +308,7 @@ func TestEntryGivenRaisesTheGivenEntryAndNeverLowersIt(t *testing.T) {
 	}
 
 	for _, entry := range []int64{4, 3} {
-		if err := h.m.EntryGiven(h.ctx, entry); err != nil {
+		if err := h.m.EntryGiven(h.ctx, "", entry); err != nil {
 			t.Fatalf("record entry %d as given: %v", entry, err)
 		}
 		if c := h.claim(); c.GivenEntry != 4 {

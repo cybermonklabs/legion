@@ -2369,6 +2369,8 @@ A version does not say which release added a migration: one that landed late can
 **In what order.**
 The ways back run newest first, whatever the version: in the reverse of the order the store applied the migrations, `order by applied_at desc, version desc` on `schema_version`.
 `Migrate` applies the migrations a store lacks in version order, each in a transaction of its own (`internal/store/store.go`), so this order takes the store back the way it came, and two migrations recorded at one moment come off the higher version first.
+When a rollback removes both, the way back of `20261211171401_saved_start_pull` drops its nine saved-selection columns and first-start marker (ten columns total) before `20261207052831_step_runs` folds the runs.
+The [saved-start rollback page](rollbacks/20261211171401_saved_start_pull.md) describes the selection and first-start metadata the rollback loses; it leaves all saved text unchanged.
 
 **The command that prints them.**
 Run it from the root of a checkout of the release the rollback leaves, with `<tag>` the release it goes to, such as `legion-v26.95.0`, and the database as [Reaching the daemon's database by hand](#reaching-the-daemons-database-by-hand) gives it:
@@ -2925,6 +2927,7 @@ This section is a file of its own: [`docs/rollbacks/sections/rolling-back-the-re
 #### Rolling back the release whose owner's plan picks the steps
 
 This section is a file of its own: [`docs/rollbacks/20261117034837_issue_plans.md`](rollbacks/20261117034837_issue_plans.md#rolling-back-the-release-whose-owners-plan-picks-the-steps).
+Where the store also recorded the companion step-wait migrations, follow [`docs/rollbacks/20261204000201_waited_starts.md`](rollbacks/20261204000201_waited_starts.md) before [`docs/rollbacks/20261204000200_step_wait.md`](rollbacks/20261204000200_step_wait.md) in recorded application order.
 
 #### Rolling back the release that gives each owner the deployment's plan guidance
 
@@ -3328,13 +3331,18 @@ The commits already stamped keep their line: it is in their messages, which noth
 **The phase entry (daemon API contract 94).**
 A release at contract 94 holds the work a role is owed as numbers of the record rather than as one token carried on one outbox row.
 `phases` carries `entry`, `entry_task` and `entry_raised_at` — the entry the role of the issue's current phase stands on, the work of that entry, and when the transition raised it — and `claims` carries `given_entry` and `served_entry`, the entry of the last task the claim was queued and the entry its worker confirmed, with `pending_task_deliveries.entry` carrying the number from the start row to the claim.
-An issue of `GET /legion/v1/state` carries `phaseEntry` and `givenEntry` from those columns where `phase.RoleFor` names a role for the issue's current phase (`internal/projection/project.go`), and the daemon sends the entry's own work to every role whose claim stands below the entry its `phases` row names, on each admission pass and on a sweep of its own each minute.
+An issue of `GET /legion/v1/state` carries `phaseEntry` and `givenEntry` for the role of its current phase (`record.Issue.RunWorkerAt` in `internal/record/step_starts.go`), and the daemon sends the entry's own work to every role whose claim stands below its entry, on each admission pass and on a sweep of its own each minute.
 Both keys are absent together for an issue in a phase no role works — `awaiting_person`, `awaiting_children`, `done` and `held` — and each is absent where it is 0 (`internal/api/state.go`), so an issue whose role the daemon holds no claim row of carries `phaseEntry` alone.
-A root at `admitted` carried neither key at contract 94, when `phase.RoleFor` named no role for that phase;
-from contract 146 that phase is the architect's, so such a root carries its architect's two numbers by the same rules, and the two times the next paragraph names by its own.
+A root at `admitted` carried neither key at contract 94, when that phase had no working role.
+From contract 146 that phase is the architect's, so such a root carries its architect's two numbers by the same rules, and the two times the next paragraph names by its own.
 A caller from a pod whose claims record a contract below 94 is served the issues without either key (`withoutPhaseEntries` in `internal/api/shaping.go`).
 Store migration 20261111225552_phase_entry adds the six columns, fills them from the assignment token the release before it minted at each phase change (a role that release had handed work stands at entry 1, with the task of the start row its issue still owes it), stamps that entry into the payload of each of those start rows, and drops the three columns that token was held in:
 `phases.assignment`, `claims.serving_assignment` and `pending_task_deliveries.assignment`.
+From store migration 20261207052831_step_runs on, a phase worker's entry is its run's (`step_starts.entry`, `entry_task` and `given_task`, with the run's start moment as the moment the entry was raised), and every reader of it reads the run: the `phases` entry columns of a worker's row keep what the release before wrote, and the architect, which runs no step, keeps its entry on its own `phases` row.
+From that migration on, `record.Issue.RunWorkerAt` selects the first running step at the issue's phase with an open run, in task id order.
+If none has an open run, it selects the first running step there.
+It uses the selected step's role.
+With no running step there, it uses the architect at `admitted` and `record.TodaysRole` elsewhere.
 
 **A root's architect in the phase entry (daemon API contract 146).**
 A release at contract 146 gives a root's own architect a `phases` row, and each start that hands that architect work it was not on raises the row's entry and writes the entry's task, as a phase worker's start does.
@@ -10352,7 +10360,7 @@ The launcher sends SIGTERM to that role's process, and SIGKILL once the stop gra
 It ends that role's process alone: the issue's other roles run on in the pod, which stays.
 Before a new generation of a role starts, the daemon sends the same stop to a launcher still running an earlier generation of it.
 Two generations of a role never run side by side (`relaunch`, `internal/runtime/sandbox/relaunch.go`).
-That role's next generation runs in the same issue pod, unless that pod is gone or must be replaced first, and shares its working copy with the other roles.
+That role's next generation runs in the same issue pod, unless that pod is gone or must be replaced first, and works in the working copy its step names: its task's, which that task's other roles share.
 Its Secret is `<sandbox>-<role>-boot`, holding its launcher token and gh bundle.
 The issue's release, close or pod replacement deletes the issue pod.
 

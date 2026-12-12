@@ -197,11 +197,11 @@ func (r *admissionIssuesLive) seedTrees() {
 		}); err != nil {
 			return err
 		}
-		if err := r.records.PutIssue(ctx, tx, record.Issue{
+		if _, err := seedIssueAt(ctx, tx, r.records, record.Issue{
 			Key: r.accepting, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: r.accepting, Project: r.cfg.Project,
 			Title: "the second tree, accepting", Phase: phase.Accepting, Generation: 1, Status: "needs_review",
 			DispatchStatus: "needs_review", Rank: "A2", LastDispatchSeq: 1, HandedOver: true,
-		}); err != nil {
+		}, phase.Accepting); err != nil {
 			return err
 		}
 		if err := r.records.PutPullRequest(ctx, tx, record.PullRequest{

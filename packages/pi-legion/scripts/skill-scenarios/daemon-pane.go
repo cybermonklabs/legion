@@ -5,10 +5,8 @@
 // daemon-pane.ts runs it with `go run -overlay` as a main inside a checkout's packages/daemon, the
 // one place the daemon's internal packages can be imported from.
 //
-//	phase <role>             prints the phase the role's worker runs in, the first phase
-//	                         workflow.RoleFor gives to the role, then on a second line the word of
-//	                         the handoff record that phase ends with (handoffWords), empty for a
-//	                         phase that ends with none
+//	phase <role>             prints the phase rolePhases gives the role, then on a second line
+//	                         the handoff word (handoffWords), empty for merger and architect
 //	pane                     reads a paneRequest (JSON) on stdin, writes the claim's gh bundle
 //	                         under its LEGION_GH_OWNERS_DIR, and prints its paneResponse (JSON);
 //	                         a tree's root architect is told the design gate steps of a deployment
@@ -51,7 +49,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 const usage = "usage: daemon-pane phase <role> | pane < request.json | prompt <role> <root|child> <repository> <default branch> [--plan-guidance <file>]"
@@ -83,10 +80,18 @@ func main() {
 // checkout of the daemon module, and that table has had more than one name (phase.HandoffFile,
 // then phase.Handoff). The program's other copies of the daemon, each carried for the same reason
 // and each saying so, are realGH, the join of rolePrompt, the write of systemPromptArgument,
-// ownsPlan, readPlanGuidance and planGuidanceCopy; every other answer here is the daemon's own
-// function (daemon-pane.ts).
+// rolePhases, ownsPlan, readPlanGuidance and planGuidanceCopy; every other answer here is the
+// daemon's own function (daemon-pane.ts).
 var handoffWords = map[phase.Phase]string{
 	phase.Planning: "plan", phase.Implementing: "implement", phase.Testing: "test", phase.Reviewing: "review",
+}
+
+// rolePhases gives each supported role one phase: this program's second restatement of the daemon,
+// for the reason handoffWords is one. A merger works merging and an architect begins at admitted.
+// Neither phase writes a handoff record, so handoffWords gives each an empty word.
+var rolePhases = map[claim.Role]phase.Phase{
+	claim.RolePlanner: phase.Planning, claim.RoleImplementer: phase.Implementing, claim.RoleTester: phase.Testing,
+	claim.RoleReviewer: phase.Reviewing, claim.RoleMerger: phase.Merging, claim.RoleArchitect: phase.Admitted,
 }
 
 // ownsPlan is whether c's launch is an owner's, the launch whose prompt carries the deployment's
@@ -150,14 +155,13 @@ func planGuidanceKeyed() bool {
 }
 
 func printPhase(role claim.Role) error {
-	for _, p := range phase.All {
-		if workflow.RoleFor(p) == role {
-			fmt.Println(p)
-			fmt.Println(handoffWords[p])
-			return nil
-		}
+	p, ok := rolePhases[role]
+	if !ok {
+		return fmt.Errorf("%q works no phase", role)
 	}
-	return fmt.Errorf("%q works no phase", role)
+	fmt.Println(p)
+	fmt.Println(handoffWords[p])
+	return nil
 }
 
 // rigProject, rigRoot and rigChild are the claim `prompt` composes for: the rig's project, the

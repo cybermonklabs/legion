@@ -17,7 +17,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -71,19 +73,32 @@ func newReadyWorkerRig(t *testing.T) *readyWorkerRig {
 	if _, err := st.OpenTreeLifecycle(ctx, "legion", issue.Key, treelifecycle.AuthorityWorkflow); err != nil {
 		t.Fatalf("admit the tree: %v", err)
 	}
-	token := mustClaimToken(t, issue.Key, claim.RoleTester)
+	var run record.Run
+	var agent planwords.AgentID
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := records.PutSlot(ctx, tx, record.Slot{Issue: issue.Key, Index: 0, AdmittedAt: time.Now().UTC()}); err != nil {
 			return err
 		}
-		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: issue.Key, Role: claim.RoleTester, Claim: token, Entry: 1, EntryTask: "Test it."})
+		var err error
+		run, err = recordtest.SeedEntry(ctx, tx, records, issue.Key, claim.RoleTester, record.RunEntry{Entry: 1, Task: "Test it."}, time.Time{})
+		if err != nil {
+			return err
+		}
+		stored, err := records.Plan(ctx, tx, issue.Key, run.Ref.Generation())
+		if err != nil {
+			return err
+		}
+		step, _ := record.StepAt(stored.Steps[run.Ref.Task().String()], run.Ref.Place().TaskPlace())
+		agent = step.PlanAgent().ID()
+		return nil
 	}); err != nil {
 		t.Fatalf("give the running tree its admission slot: %v", err)
 	}
+	token := run.Claim
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.Store = st
 	sup.deps.ClaimActivity = st.ClaimActivity
-	sup.deps.PhaseHolds = (&workflowRuntime{pool: pool, records: records}).phaseHolds
+	sup.deps.StepStands = (&workflowRuntime{pool: pool, records: records}).stepStands
 	engine := workflow.New(records, workflow.Config{Project: issue.Project, Repositories: testRepositories}, quietLogger())
 	sup.OnDurableState((&workflowRuntime{pool: pool, records: records, handlers: []intake.Handler{engine}, log: quietLogger()}).terminal)
 	rig := &readyWorkerRig{t: t, pool: pool, st: st, sup: sup, rt: rt, issue: issue, engine: engine,
@@ -103,7 +118,8 @@ func newReadyWorkerRig(t *testing.T) *readyWorkerRig {
 	// The start that moved the issue into testing: it creates the claim, launches it and hands it
 	// the phase's task, which waits for the agent to be ready.
 	if err := rig.runner.execute(ctx, mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree,
-		Role: claim.RoleTester, Generation: issue.Generation, Entry: 1, Phase: phase.Testing, Task: "Test it."}, time.Now())); err != nil {
+		Role: claim.RoleTester, Claim: run.Claim, Generation: issue.Generation, Entry: 1, Phase: phase.Testing, Task: "Test it.",
+		PlanTask: run.Ref.Task().String(), Agent: agent}, time.Now())); err != nil {
 		t.Fatalf("start the tester: %v", err)
 	}
 	machine, found := sup.Machine(rig.token)
@@ -420,9 +436,8 @@ func TestANewerPhaseEntryIsDeliveredAfterACompletedTask(t *testing.T) {
 	rig.workTheTask()
 	const newTask = "Test the revised entry."
 	if err := store.Transact(context.Background(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return record.NewStore().PutPhase(ctx, tx, record.PhaseRow{
-			Issue: rig.issue.Key, Role: claim.RoleTester, Claim: rig.token, Entry: 2, EntryTask: newTask,
-		})
+		_, err := recordtest.SeedEntry(ctx, tx, record.NewStore(), rig.issue.Key, claim.RoleTester, record.RunEntry{Entry: 2, Task: newTask}, time.Time{})
+		return err
 	}); err != nil {
 		t.Fatalf("raise the tester's entry: %v", err)
 	}
@@ -472,7 +487,7 @@ func bootAfterCompletedTask(t *testing.T, missing, legacy bool) (*readyWorkerRig
 	sup.deps.Store = rig.st
 	sup.deps.ClaimActivity = rig.st.ClaimActivity
 	records := record.NewStore()
-	sup.deps.PhaseHolds = (&workflowRuntime{pool: rig.pool, records: records}).phaseHolds
+	sup.deps.StepStands = (&workflowRuntime{pool: rig.pool, records: records}).stepStands
 	sup.deps.Conns.(*fake.Conns).Register(rig.token, rig.conn)
 	sup.OnDurableState((&workflowRuntime{pool: rig.pool, records: records, handlers: []intake.Handler{rig.engine}, log: quietLogger()}).terminal)
 	if _, err := sup.restore(ctx, []supervise.Claim{saved}); err != nil {

@@ -9,6 +9,7 @@ import {
   DAEMON_MODULE,
   goInDaemonModule,
   RIG_GH_TOKEN,
+  runDaemonPane,
   workerPane,
 } from "./daemon-pane";
 import { RIG_OWNER, RIG_WORLD, worldIssueKey } from "./rig-world";
@@ -67,6 +68,22 @@ const inherited = {
 // 30 s. CI's pi-legion job restores the go-daemon cache before it, so CI runs it warm. No row waits
 // through the shared wait, so none sets a row guard for it.
 const DAEMON_PANE_GUARD_MS = 1_215_000;
+
+test.skipIf(skip)(
+  "the phase command gives a merger merging with no handoff word",
+  () => {
+    expect(runDaemonPane(DAEMON_MODULE, ["phase", "merger"])).toBe("merging\n\n");
+  },
+  DAEMON_PANE_GUARD_MS
+);
+
+test.skipIf(skip)(
+  "the phase command gives an architect admitted with no handoff word",
+  () => {
+    expect(runDaemonPane(DAEMON_MODULE, ["phase", "architect"])).toBe("admitted\n\n");
+  },
+  DAEMON_PANE_GUARD_MS
+);
 
 test.skipIf(skip)(
   "strips an inherited Anthropic key and GitHub token, and gives the pane the claim's gh files and no grant file",

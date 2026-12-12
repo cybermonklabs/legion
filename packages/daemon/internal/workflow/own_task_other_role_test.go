@@ -44,7 +44,9 @@ func retriedBy(t *testing.T, starts []record.SuperviseRequest, key string, agent
 // legion/LEGION-208.b, whose pull request is #45 at ownTaskHeadB: each is open and its head
 // confirmed conflicting with main. Where ask is given, the record of each holds it, made of its own
 // head; where it is nil, the record of each holds the notice of its conflict (otherRoleNotice). The
-// phases row of each step of b up to at names its role's claim, as b's entries wrote them.
+// phases row of each step of b up to at names its role's claim, as b's entries wrote them, and
+// each such step ran under that claim, the step at at open and the earlier one ended; the copy of
+// where the issue stands is where those rows put it (standAsRows).
 func otherRoleIssue(t *testing.T, pool *pgxpool.Pool, at phase.Phase, ask *record.MergeForward) *Engine {
 	t.Helper()
 	root := stepRoot(t, pool, at)
@@ -58,15 +60,14 @@ func otherRoleIssue(t *testing.T, pool *pgxpool.Pool, at phase.Phase, ask *recor
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		records := record.NewStore()
 		for _, task := range []string{"a", "b"} {
-			if _, err := records.AssignTaskBranch(t.Context(), tx, root.Key, root.Generation, task); err != nil {
+			if _, err := records.AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, task)); err != nil {
 				return err
 			}
 		}
-		return records.MoveTask(t.Context(), tx, root.Key, root.Generation, "b", stepPlace(step), record.TaskRunning)
+		return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, "b"), stepPlace(step), record.TaskRunning)
 	})
-	for i, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester}[:step] {
-		seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: role, Claim: agentClaim(t, root.Key, claim.Agent(role)), StepTask: "b", StepPlace: i + 1, Entry: 1})
-	}
+	// Each pull request is recorded before the runs of b's steps start, so each run names b's own
+	// pull request from its start (insertRun), the ended one of b's implementer too.
 	for _, row := range []struct {
 		number       int
 		branch, head string
@@ -81,10 +82,16 @@ func otherRoleIssue(t *testing.T, pool *pgxpool.Pool, at phase.Phase, ask *recor
 		seedPR(t, pool, pr)
 		if ask == nil {
 			seedRecord(t, pool, func(tx pgx.Tx) error {
-				return record.NewStore().PutConflictNotice(t.Context(), tx, root.Key, row.number, otherRoleNotice(t, at, row.head))
+				return record.NewStore().PutConflictNotice(t.Context(), tx, root.Key, pr.Repo, row.number, otherRoleNotice(t, at, row.head))
 			})
 		}
 	}
+	for i, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester}[:step] {
+		place := record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: i + 1}
+		seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: role, Claim: agentClaim(t, root.Key, claim.Agent(role)), StepTask: "b", StepPlace: i + 1})
+		seedRunAt(t, pool, root.Key, root.Generation, place, agentClaim(t, root.Key, claim.Agent(role)), record.RunEntry{Entry: 1}, stepClock, i+1 == step)
+	}
+	standAsRows(t, pool, root.Key)
 	return returnEngine()
 }
 
@@ -92,7 +99,7 @@ func otherRoleIssue(t *testing.T, pool *pgxpool.Pool, at phase.Phase, ask *recor
 // delivered at launch 1, as otherRoleIssue seeds it on each pull request.
 func otherRoleNotice(t *testing.T, at phase.Phase, head string) record.ConflictNoticeState {
 	t.Helper()
-	return record.ConflictNoticeState{Head: head, Generation: 1, Phase: at, Owner: agentClaim(t, "LEGION-208", claim.Agent(RoleFor(at))),
+	return record.ConflictNoticeState{Head: head, Generation: 1, Phase: at, Owner: agentClaim(t, "LEGION-208", claim.Agent(record.TodaysRole(at))),
 		Delivered: true, SentLaunch: 1}
 }
 
@@ -101,6 +108,17 @@ func otherRoleNotice(t *testing.T, at phase.Phase, head string) record.ConflictN
 func otherRoleMessage(role claim.Role, step record.MergeForwardStep) record.MergeForwardMessage {
 	return record.MergeForwardMessage{Role: role, Step: step, Head: ownTaskHeadB, Base: "main", Phase: phase.Testing, Repo: "sjawhar/legion", PullRequest: 45,
 		Why: record.ConflictCheckNotGreen}
+}
+
+// effectiveRepos clones messages and reads their effective repositories with
+// record.MergeForwardMessage.RepoOf under issueRepo. Older stored rows can omit Repo to name
+// the issue's repository; every other field and each nonempty repository stays as stored.
+func effectiveRepos(messages []record.MergeForwardMessage, issueRepo string) []record.MergeForwardMessage {
+	read := slices.Clone(messages)
+	for i := range read {
+		read[i].Repo = read[i].RepoOf(issueRepo)
+	}
+	return read
 }
 
 // b45Notice is the delivery of the notice of b's conflict on #45 in implementing, at launch.
@@ -158,9 +176,9 @@ func conflictDeliveries(t *testing.T, pool *pgxpool.Pool) []record.ConflictDeliv
 //   - the end of that notice's delivery at launch 2 records it on b's #45 (ConflictNoticeEnded).
 //
 // The fault it catches is a reader of the issue's pull request, which is the pull request of the
-// task that merges (its controls: each of the eight readers reading the issue's own pull request,
-// record.Store.PullRequestRow, so each row withdraws, holds, asks, names, drops, tells, fences or
-// ends on a's #42, or on nothing, and a's record changes where a row writes it).
+// task that merges (its controls: each of the eight readers reading the pull request on the
+// issue's own branch, so each row withdraws, holds, asks, names, drops, tells, fences or ends on
+// a's #42, or on nothing, and a's record changes where a row writes it).
 func TestAConflictOfATaskOfAnotherRoleIsAskedForItsOwnPullRequest(t *testing.T) {
 	t.Parallel()
 	askedInImplementing, askedInTesting := ownTaskAsk(phase.Implementing), ownTaskAsk(phase.Testing)
@@ -173,7 +191,7 @@ func TestAConflictOfATaskOfAnotherRoleIsAskedForItsOwnPullRequest(t *testing.T) 
 		taskMoves(t, pool, engine, "LEGION-208", "b", TriggerImplementationReady, "")
 
 		want := []record.MergeForwardMessage{otherRoleMessage(claim.RoleImplementer, record.MergeForwardWithdrawn)}
-		if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, want) {
+		if got, repo := mergeForwardMessages(t, pool), storedIssue(t, pool, "LEGION-208").GitHubRepo; !reflect.DeepEqual(effectiveRepos(got, repo), effectiveRepos(want, repo)) {
 			t.Fatalf("after b's move into testing the merge-forward messages are %+v, want %+v", got, want)
 		}
 		if mf := ownTaskPullRequest(t, pool, "b").MergeForward; mf == nil || mf.Head != ownTaskHeadB || mf.Asked() != claim.RoleImplementer ||
@@ -191,7 +209,7 @@ func TestAConflictOfATaskOfAnotherRoleIsAskedForItsOwnPullRequest(t *testing.T) 
 		applyRefusingNothing(t, pool, engine, intake.ClaimReady{Issue: "LEGION-208", Role: claim.RoleTester, Launch: 1})
 
 		want := []record.MergeForwardMessage{otherRoleMessage(claim.RoleTester, record.MergeForwardHold)}
-		if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, want) {
+		if got, repo := mergeForwardMessages(t, pool), storedIssue(t, pool, "LEGION-208").GitHubRepo; !reflect.DeepEqual(effectiveRepos(got, repo), effectiveRepos(want, repo)) {
 			t.Fatalf("after the tester's ready the merge-forward messages are %+v, want %+v", got, want)
 		}
 		assertMergingTaskAsSeeded(t, pool, askedInTesting)
@@ -205,7 +223,7 @@ func TestAConflictOfATaskOfAnotherRoleIsAskedForItsOwnPullRequest(t *testing.T) 
 		applyRefusingNothing(t, pool, engine, intake.ClaimReady{Issue: "LEGION-208", Role: claim.RoleImplementer, Launch: 2})
 
 		want := []record.MergeForwardMessage{sentAgain(otherRoleMessage(claim.RoleImplementer, record.MergeForwardAsk), 2)}
-		if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, want) {
+		if got, repo := mergeForwardMessages(t, pool), storedIssue(t, pool, "LEGION-208").GitHubRepo; !reflect.DeepEqual(effectiveRepos(got, repo), effectiveRepos(want, repo)) {
 			t.Fatalf("after the implementer's ready of launch 2 the merge-forward messages are %+v, want %+v", got, want)
 		}
 		assertMergingTaskAsSeeded(t, pool, askedInTesting)
@@ -294,8 +312,8 @@ func TestAConflictOfATaskOfAnotherRoleIsAskedForItsOwnPullRequest(t *testing.T) 
 // and starts its reviewer again, told b's #45.
 //
 // The fault it catches is a retry whose task is composed from the issue's pull request (its
-// control: scopePullRequest reading the issue's own pull request, record.Store.PullRequestRow,
-// under which the reviewer is told a's #42).
+// control: scopePullRequest reading the pull request on the issue's own branch, under which the
+// reviewer is told a's #42).
 func TestARetryOfATaskOfAnotherRoleIsToldItsOwnPullRequest(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -307,7 +325,7 @@ func TestARetryOfATaskOfAnotherRoleIsToldItsOwnPullRequest(t *testing.T) {
 		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		for _, task := range []string{"b", "a"} {
-			if _, err := record.NewStore().AssignTaskBranch(t.Context(), tx, root.Key, root.Generation, task); err != nil {
+			if _, err := record.NewStore().AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, record.NewStore(), root.Key, root.Generation, task)); err != nil {
 				return err
 			}
 		}
@@ -315,8 +333,10 @@ func TestARetryOfATaskOfAnotherRoleIsToldItsOwnPullRequest(t *testing.T) {
 	})
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 45,
 		Branch: "legion/LEGION-208.b", HeadSHA: "head-b", Failing: []string{}})
-	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleReviewer, Claim: agentClaim(t, root.Key, "reviewer"), StepTask: "b",
-		StepPlace: 1, Entry: 1})
+	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleReviewer, Claim: agentClaim(t, root.Key, "reviewer"), StepTask: "b", StepPlace: 1})
+	seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: 1}, agentClaim(t, root.Key, "reviewer"),
+		record.RunEntry{Entry: 1}, stepClock, true)
+	standAsRows(t, pool, root.Key)
 	apply := applyFacts(t, pool, engine)
 
 	mustTake(t, "the failure of b's reviewer", apply("reviewer-failed", failedClaim(root.Key, claim.RoleReviewer)))

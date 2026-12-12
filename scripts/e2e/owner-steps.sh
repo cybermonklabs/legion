@@ -29,9 +29,9 @@
 #     merge for verifying or done, and holds issue_plans version 0 of the source default, its task
 #     default done, plan_steps at places 1 to 5, one start of each step, and the seven records of
 #     task default in `dispatch steps`;
-#   - control-default-rows-deleted: the third issue, given no plan, has its plan rows deleted while
-#     its planner works; it walks today's line to its merge, and the check of walk-default-steps'
-#     rows fails on it, naming its issue_plans rows as none;
+#   - control-default-rows-deleted: the third issue, given no plan, finishes the default walk through its merge.
+#     The row check passes before plan_steps, plan_tasks and issue_plans are deleted from that issue.
+#     The same check then fails, naming its issue_plans rows as [].
 #   - control-refused: a plan whose task a names `implementer checker` is refused 409 PLAN_REFUSED
 #     with the reason that no deployment and no plan defines the role checker, naming task a;
 #   - control-no-plan-rows: the fourth issue is given the plan `implementer reviewer`, and its rows

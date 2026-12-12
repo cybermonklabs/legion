@@ -51,15 +51,17 @@ func newRetroBesideMergeClaim(t *testing.T, h *harness) (liveClaim, uint64) {
 func seedRetroBesideMergeClaim(t *testing.T, h *harness) (liveClaim, uint64) {
 	t.Helper()
 	const key = "LEGION-208"
-	seedIssueAt(t, h, key, phase.Merging)
 	seedTaskPlan(t, h, key, taskStanding{task: "a"})
 	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return record.NewStore().MoveTask(ctx, tx, key, 1, "a", record.TaskPlace{Kind: record.PlaceMerge}, record.TaskRunning)
+		records := record.NewStore()
+		return records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "a"), record.TaskPlace{Kind: record.PlaceMerge}, record.TaskRunning)
 	}); err != nil {
 		t.Fatalf("stand the task of %s at its merge: %v", key, err)
 	}
+	// The issue is seeded over the plan's rows, which say where it stands (recordtest.SeedAt).
+	seedIssueAt(t, h, key, phase.Merging)
 	implementer := newLiveClaim(t, h, key, claim.RoleImplementer)
-	run := seedRetroAfterClose(t, h, key, implementer.token)
+	run := seedRetroAfterClose(t, h, key, implementer.token, 0)
 	if retro := runRetroRow(t, h, key, run); !retro.Open() || !retro.RetroBesideMerge {
 		t.Fatalf("the record of %s run %d = %+v, want the retro open on a run of the retro beside the merge: this case proves nothing", key, run, retro)
 	}

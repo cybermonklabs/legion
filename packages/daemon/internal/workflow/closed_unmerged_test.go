@@ -19,7 +19,7 @@ import (
 var ownClosed = intake.PullRequestClosed{Repo: "sjawhar/legion", Number: 42, HeadSHA: "head", UpdatedAt: linkedAt.Add(2 * time.Minute)}
 
 func todaysUnmerged(at phase.Phase) string {
-	return "pull request sjawhar/legion#42 closed without merging while LEGION-208 was in " + string(at)
+	return "pull request sjawhar/legion#42 of LEGION-208 closed without merging while its task \"default\" was in " + string(at)
 }
 
 var foundOpen = intake.PullRequestOpened{Repo: "sjawhar/legion", Number: 43, Branch: "legion/LEGION-208", Base: "main", HeadSHA: "head-43",
@@ -78,6 +78,7 @@ func TestAPullRequestClosedUnmergedWhileAnotherIsOpenKeepsTheOtherInTheSet(t *te
 	pool := migratedPool(t)
 	engine := noCheckEngine()
 	root := stepRoot(t, pool, phase.Reviewing)
+	seedAt(t, pool, root, phase.Reviewing)
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 42,
 		Branch: claim.IssueBranch(root.Key), HeadSHA: headOne, Failing: []string{}})
 	seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
@@ -108,7 +109,7 @@ func TestAPullRequestClosedUnmergedWhileAnotherIsOpenKeepsTheOtherInTheSet(t *te
 		By: claim.Token(treeRoleToken(t, root.Key, claim.RoleArchitect)), Entry: record.StepEntry{Place: placeOf("step", 5), Starts: 1}}))
 	stillOpen(t, pool, root.Key, phase.Retro, "sign-off")
 	mustSpend(t, "retro completes", apply("retro-done", intake.HandoffComplete{Generation: 1, Issue: root.Key,
-		Role: claim.RoleImplementer, Claim: "implement-claim", Summary: "retro done", Commit: headOne}))
+		Role: claim.RoleImplementer, Claim: claim.Token(treeRoleToken(t, root.Key, claim.RoleImplementer)), Summary: "retro done", Commit: headOne}))
 	stillOpen(t, pool, root.Key, phase.Merging, "retro")
 	mustSpend(t, "the merge of #42", apply("merged-42", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-42", HeadSHA: headOne}))
 	closedDone(t, pool, root.Key, "the merge of #42")
@@ -125,6 +126,7 @@ func TestTheLastOpenPullRequestClosedUnmergedAfterAnotherMergedJudgesTheCloseAga
 		t.Helper()
 		pool := migratedPool(t)
 		root := stepRoot(t, pool, phase.Merging)
+		seedAt(t, pool, root, phase.Merging)
 		apply := applyFacts(t, pool, noCheckEngine())
 		linkDeploy(t, pool, apply, root.Key, "", 2, "fix/deploy")
 		return pool, apply, root
@@ -208,6 +210,7 @@ func TestTheLastOpenPullRequestClosedUnmergedWithNoneMergedTellsTheArchitectAsTo
 		t.Run(row.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			root := stepRoot(t, pool, phase.Reviewing)
+			seedAt(t, pool, root, phase.Reviewing)
 			apply := applyFacts(t, pool, noCheckEngine())
 			if row.linked {
 				linkDeploy(t, pool, apply, root.Key, "", 2, "fix/deploy")
@@ -244,6 +247,92 @@ func TestTheLastOpenPullRequestClosedUnmergedWithNoneMergedTellsTheArchitectAsTo
 			if told := noticesOf(t, pool, root.Key, "pr-closed-unmerged"); len(told) != 0 {
 				t.Fatalf("the read of the branch sent pr-closed-unmerged %+v, want none: sjawhar/legion#43 is open", told)
 			}
+		})
+	}
+}
+
+// Close and early-merge notices name the pull request's task: a is reviewing while b leaves the
+// issue in implementing. Close cases cover a known open peer, a peer found by the branch read,
+// and no peer; the early merge has no peer.
+func TestCloseNoticesNameTheClosedPullRequestsTaskPhase(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		known  bool
+		found  bool
+		merged bool
+	}{
+		{name: "another pull request is already recorded open", known: true},
+		{name: "the branch read finds another pull request open", found: true},
+		{name: "the branch read finds no pull request open"},
+		{name: "the pull request merges before its task reaches merging", merged: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			engine := noCheckEngine()
+			root := stepRoot(t, pool, phase.Implementing)
+			seedTasks(t, pool, root.Key, root.Generation,
+				planTask{id: "a", steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer"}, needs: []string{"b"}, state: record.TaskRunning, place: stepPlace(1)},
+				planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskRunning, place: stepPlace(1)})
+			seedTaskBranch(t, pool, root.Key, "a", claim.IssueBranch(root.Key))
+			seedTaskBranch(t, pool, root.Key, "b", claim.IssueBranch(root.Key)+".b")
+			stillOpen(t, pool, root.Key, phase.Implementing, "seeding the two task phases")
+			peer := foundOpen
+			peer.Branch = claim.IssueBranch(root.Key) + ".b"
+			peer.HeadSHA = "head-b"
+			if tc.known {
+				seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: peer.Repo, Number: peer.Number,
+					Branch: peer.Branch, Base: peer.Base, HeadSHA: peer.HeadSHA, Failing: []string{}})
+			}
+			apply := applyFacts(t, pool, engine)
+			if tc.merged {
+				mustSpend(t, "the merge of #42", apply("merged-42", intake.PullRequestMerged{
+					Repo: ownClosed.Repo, Number: ownClosed.Number, HeadSHA: ownClosed.HeadSHA, MergeSHA: "merge-a", Base: "main",
+					MergedAt: ownClosed.UpdatedAt}))
+			} else {
+				mustSpend(t, "the close of #42", apply("closed-42", ownClosed))
+			}
+			if tc.known {
+				if reads := branchReadsOf(t, pool, root.Key); len(reads) != 0 {
+					t.Fatalf("the close queued branch reads %+v, want none while #43 is recorded open", reads)
+				}
+			} else if !tc.merged {
+				undecided(t, pool, root.Key, "the close of #42")
+				if tc.found {
+					readBranches(t, pool, apply, root.Key, peer)
+				} else {
+					readBranches(t, pool, apply, root.Key)
+				}
+			}
+			kind, other := record.NoticeKind("pr-closed-unmerged"), record.NoticeKind("pr-closed-others-open")
+			want := []string{"sjawhar/legion#42", root.Key, "task \"a\"", string(phase.Reviewing)}
+			if tc.known || tc.found {
+				kind, other = other, kind
+				want = append(want, "sjawhar/legion#43")
+			}
+			if tc.merged {
+				kind = "pr-merged"
+			}
+			told := noticesOf(t, pool, root.Key, kind)
+			if len(told) != 1 {
+				t.Fatalf("the close sent %s %+v, want one notice", kind, told)
+			}
+			for _, fragment := range want {
+				if !strings.Contains(told[0].Reason, fragment) {
+					t.Fatalf("the close notice = %q, want it to name %q", told[0].Reason, fragment)
+				}
+			}
+			if strings.Contains(told[0].Reason, string(phase.Implementing)) {
+				t.Fatalf("the close notice = %q, want task a's reviewing phase, not the issue's implementing phase", told[0].Reason)
+			}
+			if told := noticesOf(t, pool, root.Key, other); len(told) != 0 {
+				t.Fatalf("the close also sent %s %+v, want none", other, told)
+			}
+			stillOpen(t, pool, root.Key, phase.Implementing, "the close notice")
+			tasks := tasksOf(t, pool, engine, root.Key)
+			assertTask(t, tasks, "a", record.TaskRunning, stepPlace(1))
+			assertTask(t, tasks, "b", record.TaskRunning, stepPlace(1))
 		})
 	}
 }

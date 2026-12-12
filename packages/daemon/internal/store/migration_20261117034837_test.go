@@ -107,6 +107,21 @@ func TestTheIssuePlansMigrationLeavesEveryRowItFindsWithNoStep(t *testing.T) {
 		}
 	}
 
+	migrateThrough(t, store, issuePlansVersion)
+	var task, handoff string
+	var place, rounds int
+	var entry int64
+	if err := store.Pool().QueryRow(ctx, `select step_task, step_place, handoff_commit, rounds, entry
+		from phases where issue = 'LEGION-208' and role = 'implementer'`).Scan(&task, &place, &handoff, &rounds, &entry); err != nil {
+		t.Fatalf("read the implementer's row at the issue-plans migration boundary: %v", err)
+	}
+	if task != "" || place != 0 {
+		t.Fatalf("the implementer's row at the issue-plans migration boundary runs step %d of task %q, want no step: no plan ran before it", place, task)
+	}
+	if handoff != "abc123" || rounds != 2 || entry != 3 {
+		t.Fatalf("the implementer's row at the issue-plans migration boundary holds handoff %q, rounds %d, entry %d, want abc123, 2, 3", handoff, rounds, entry)
+	}
+
 	if _, err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate through the issue plans: %v", err)
 	}
@@ -116,7 +131,7 @@ func TestTheIssuePlansMigrationLeavesEveryRowItFindsWithNoStep(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		implementer = record.PhaseRowOf(rows, claim.RoleImplementer)
+		implementer = record.RoleRowNow(rows, nil, "LEGION-208", claim.RoleImplementer)
 		return nil
 	}); err != nil {
 		t.Fatalf("read LEGION-208 after the migration: %v", err)
@@ -124,7 +139,8 @@ func TestTheIssuePlansMigrationLeavesEveryRowItFindsWithNoStep(t *testing.T) {
 	if implementer.HandoffCommit != "abc123" || implementer.Rounds != 2 || implementer.Entry != 3 {
 		t.Fatalf("the implementer's row after the migration = %+v, want the row the release before left", implementer)
 	}
-	if implementer.StepTask != "" || implementer.StepPlace != 0 {
-		t.Fatalf("the implementer's row after the migration runs step %d of task %q, want no step: no plan ran before it", implementer.StepPlace, implementer.StepTask)
+	// The step-run upgrade backfills today's default plan and stamps the old worker rows.
+	if implementer.StepTask != "default" || implementer.StepPlace != 2 {
+		t.Fatalf("the implementer's row after the step-run upgrade runs step %d of task %q, want step 2 of task default", implementer.StepPlace, implementer.StepTask)
 	}
 }

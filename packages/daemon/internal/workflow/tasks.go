@@ -11,12 +11,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// needsDone says whether each task that task needs is done in stored, the plan of its run. A need
-// the plan does not hold is never done: a later version that removes a task another needs is
-// refused (plan.Validate).
+// needsDone says whether each need finished its own steps. Runs admitted before attestation
+// retain the earlier rule, which requires final done.
 func needsDone(stored *record.StoredPlan, task record.PlanTask) bool {
 	for _, need := range task.Needs {
-		if row, ok := stored.TaskOf(need); !ok || row.State != record.TaskDone {
+		if row, ok := stored.TaskOf(need); !ok || row.State != record.TaskDone && !(stored.TaskAttestations && row.State == record.TaskPassed) {
 			return false
 		}
 	}
@@ -78,11 +77,12 @@ func tasksWaitingOn(stored *record.StoredPlan, task string) []string {
 // (ReturnFromChildren).
 //
 // At the gate's opening the run's plan node is written once, after the first task's status and
-// before its start (writePlanOn), and the architect is told the gate's opening once, after that
-// start (noticeFor), so the rows read status, node, start, notice for every plan; a gate that
-// starts no task writes neither. Each task's scope is read on stored as the writes before it left
-// it (TaskScope.plan), so a ready start reads the plan twice: where the start gives the task its
-// branch (startTaskCopy) and where it writes the issue and its status (arrive's tasksStanding).
+// before its start (writePlanOn), holding each task of the plan as that start left it (walksOf),
+// and the architect is told the gate's opening once, after that start (noticeFor), so the rows
+// read status, node, start, notice for every plan; a gate that starts no task writes neither.
+// Each task's scope is read on stored as the writes before it left it (TaskScope.plan), so a ready
+// start reads the plan twice: where the start gives the task its branch (startTaskCopy) and where
+// it writes the issue and its status (arrive's tasksStanding).
 //
 // At the gate's opening of a next change, each task's first start names each reason the change
 // carries, whatever its kind (carriedByChange, withChangeReasons, D7), as transition's start names
@@ -152,11 +152,7 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 			readmission = row.Readmission
 		}
 		if trigger != TriggerGateOpened {
-			pr, err := e.scopePullRequest(ctx, tx, s)
-			if err != nil {
-				return err
-			}
-			open, err := e.childrenHoldingStart(ctx, tx, s.issue, steps[0], pr)
+			open, _, err := e.childrenHoldingTaskStart(ctx, tx, s, steps[0])
 			if err != nil {
 				return err
 			}
@@ -179,18 +175,19 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		// first step: the role that step names (Walk.endingRole), at step a role the deployment
 		// defines, as transition reads the role it starts.
 		role := s.walk.endingRole(steps[0])
-		if _, err := e.clearHandoff(ctx, tx, s.issue, s.walk, role); err != nil {
+		if err := e.clearHandoff(ctx, tx, s.issue, s.walk, role); err != nil {
 			return err
 		}
 		if opening {
-			if err := e.writePlanOn(ctx, tx, s.issue, s.walk); err != nil {
+			if err := e.writePlanOn(ctx, tx, s.issue, walksOf(s.issue.Key, stored)); err != nil {
 				return err
 			}
 		}
 		// The first start of a task names no pull request, as the move out of admitted never named
-		// one, and no report; its reason names what a next change carries (startReason, changing),
-		// and is empty for every other start.
-		if err := e.start(ctx, tx, s, role, record.WaitedStart{StepWaitFrom: from, StartReason: startReason, Readmission: readmission}); err != nil {
+		// one, and no report (firstStartPull), though its step's record still starts at the task's
+		// head; its reason names what a next change carries (startReason, changing), and is empty for
+		// every other start.
+		if err := e.start(ctx, tx, s, role, record.WaitedStart{StepWaitFrom: from, StartReason: startReason, Readmission: readmission}, firstStartPull); err != nil {
 			return err
 		}
 		if err := e.queueMovedNews(ctx, tx, s.issue); err != nil {
@@ -214,29 +211,32 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 // guard holds the start its row chose (holdForChildren): the task, which waits for that step, moves
 // to it, running (moveTask), and the issue moves to awaiting_children in place of the start
 // (awaitChildren), holding it on the task's row with the task the step's worker would have been
-// given, composed as startReady's start composes it (task), cause, what made the task ready, as
-// what the start was for, and readmission, the person's re-admission the task's row kept for that
-// start (waitAtNoAct), which the return's start names. No role is started, and no step ends, since
-// the task stood at no act.
+// given, composed as startReady's start composes it (task) and naming no pull request of its own,
+// beside the row the first-start rule resolves for that start, or a known absence (resolvedFirst),
+// which the return's run, start commit and snapshot use; cause, what made the task ready, as what
+// the start was for; and readmission, the person's re-admission the task's row kept for that start
+// (waitAtNoAct), which the return's start names. No role is started, and no step ends, since the
+// task stood at no act.
 func (e *Engine) holdFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, first phase.Phase, cause string, open []record.OpenChild,
 	readmission *record.Readmission) error {
+	from := s.at()
 	moved := s
 	if err := e.moveTask(ctx, tx, &moved, first, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
 		return err
 	}
-	at, err := e.standingPart(ctx, tx, moved, nil)
+	pull, err := e.resolvedFirst(ctx, tx, moved, firstStartPull)
+	if err != nil {
+		return err
+	}
+	at, err := e.standingPart(ctx, tx, moved, nil, pull)
 	if err != nil {
 		return err
 	}
 	e.logOnCommit(ctx, "workflow: a task's first step waits on the issue's open Dispatch children", "issue", s.issue.Key, "tree", s.issue.Tree,
 		"task", s.walk.Task, "holds", first, "cause", cause)
-	// The wait is written on the copy as the task stood, its task where the move put it.
+	// The wait is written on the issue as the task stood, its task where the move put it.
 	waiting := s
 	waiting.walk = moved.walk
-	work, err := task(moved.issue, at, record.PhaseRow{}, nil, "")
-	if err != nil {
-		return err
-	}
-	return e.awaitChildren(ctx, tx, waiting, childrenHold{Start: first, Task: work, Cause: cause, Open: open,
-		Readmission: readmission})
+	return e.awaitChildren(ctx, tx, waiting, from, childrenHold{Start: first, Task: task(moved.issue, at, record.PhaseRow{}, ""), TaskPull: pull.snapshot(),
+		Cause: cause, Open: open, Readmission: readmission})
 }

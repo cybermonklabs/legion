@@ -56,11 +56,12 @@ func TestTheForwardMergeReadMigrationAddsItsIndependentColumnAndItsWayBackRemove
 				pr.ForwardRead = &read
 			}
 			held[key] = pr
-			if err := records.PutIssue(ctx, tx, record.Issue{
-				Key: key, Project: strings.Split(key, "-")[0], Tree: key, Repo: "acme/widgets",
-				GitHubRepo: "acme/widgets", DefaultBranch: "main", Title: key, Phase: phase.Merging, Generation: 1, Status: "retro", Rank: "U",
-				LastDispatchSeq: 1,
-			}); err != nil {
+			// The issue is written in the columns issues has at this version: today's issue writer
+			// (PutIssue) names columns later migrations add, such as children_wait_owner
+			// (20261209072212_children_wait_owner).
+			if _, err := tx.Exec(ctx, `insert into issues (key, project, tree, repo, github_repo, default_branch, title, phase, generation,
+				status, rank, last_dispatch_seq) values ($1, $2, $1, 'acme/widgets', 'acme/widgets', 'main', $1, 'merging', 1, 'retro', 'U', 1)`,
+				key, strings.Split(key, "-")[0]); err != nil {
 				return err
 			}
 			if err := records.PutPullRequest(ctx, tx, record.PullRequest{

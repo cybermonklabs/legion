@@ -227,6 +227,22 @@ func (r *priorityWakeRig) signedOffBeforeTheReview(oldLine bool) string {
 	applyFact(r.t, r.pool, "github", "approved-"+key, intake.PullRequestReview{Repo: "acme/widgets", Number: number,
 		State: "approved", CommitID: head, HeadSHA: head, Author: reviewReadApp,
 		Body: "ship it" + legionFooter("ses-reviewer", head)}, engine)
+	// The real outbox verifies the last own-step head before the merge gate opens.
+	var reviewed record.Run
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var found bool
+		var err error
+		reviewed, found, err = r.records.LatestRun(ctx, tx, key, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 3})
+		if err == nil && !found {
+			return fmt.Errorf("the reviewer's run of %s is missing", key)
+		}
+		return err
+	}); err != nil {
+		r.t.Fatal(err)
+	}
+	applyFact(r.t, r.pool, "outbox", "verified-head-"+key, intake.TaskJoined{Issue: key, Generation: 1, Task: "a",
+		Branch: claim.IssueBranch(key), Head: head, Inputs: map[string]string{"head:a": head}, SourceHeads: map[string]string{},
+		ReadAttestations: true, AttestationPosition: 3, AttestationEntry: reviewed.Entry.Entry}, engine)
 	applyFact(r.t, r.pool, "api", "reviewed-"+key, intake.HandoffComplete{Generation: 1, Issue: key, Task: "a",
 		Role: claim.RoleReviewer, Claim: mustClaimToken(r.t, key, claim.RoleReviewer), Summary: "approved",
 		Commit: head, HandoffRecord: "review-" + key, HandoffVersion: 1}, engine)
@@ -722,7 +738,7 @@ func TestTheMergerStartKeepsTheFirstQueueAcrossARestartAndAPause(t *testing.T) {
 // a pause's start that marks the claim whatever work the issue stands on launches the merger first,
 // with the reason "sign-off".
 //
-// The machine judges that work again, from the record as the daemon wires it (phaseHolds), where
+// The machine judges that work again, from the record as the daemon wires it (stepStands), where
 // the launch's park ends. The pause's start runs while the work holds and marks the claim, and its
 // launch waits first in the pacing; then the issue leaves merging, or leaves and enters it again
 // unsigned, which moves the merger's entry on. At the launch's turn the machine finds that work
@@ -774,7 +790,7 @@ func TestAPauseStartOfTheMergerKeepsTheFirstQueueOnlyForTheWorkItCarriesOn(t *te
 			t.Parallel()
 			r := newSignOffWakeRig(t)
 			pauses := r.pausable()
-			r.sup.deps.PhaseHolds = (&workflowRuntime{pool: r.pool, records: r.records}).phaseHolds
+			r.sup.deps.StepStands = (&workflowRuntime{pool: r.pool, records: r.records}).stepStands
 			displaced := r.displacedRelaunches(20)
 			key := r.signedOffIntoMerging()
 			merger := r.runQueuedStart(key, claim.RoleMerger, phase.Merging)

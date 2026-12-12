@@ -1,4 +1,4 @@
-package record
+package record_test
 
 import (
 	"context"
@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	. "github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // PhasesOf and PlansOf read the phases rows and the plans of many issues, each in one statement
@@ -17,7 +18,7 @@ import (
 // plan of an older generation and no phases row, so it has no entry in either answer; LEGION-211
 // holds a plan at its generation whose one task was deleted, which both reads answer as a plan of
 // no task; LEGION-212 holds a plan at its generation whose run's row of run_retros marks the line
-// of the retro beside the merge (MarkRunStarted writes the column's default), which both reads
+// of the retro beside the merge (MarkRunStarted with besideMerge true), which both reads
 // answer as StoredPlan.RetroBesideMerge, while the other runs have no such row and walk the line
 // whose retro comes before the merge. No issues reads nothing, in no statement.
 //

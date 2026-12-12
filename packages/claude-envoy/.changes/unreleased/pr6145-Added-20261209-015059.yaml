@@ -1,0 +1,5 @@
+kind: Added
+body: Add declare_wait and stored-run quiet-wait handling through the shared phase tool and reminder. Actual inbound news reports carry their delivery key and survive a relaunch until the daemon answers. Daemon prompts and pod-update messages do not cancel declared waits. Existing WAITING-line and background-work waits remain supported.
+time: 2026-12-09T01:50:59Z
+custom:
+    Issue: pr6145

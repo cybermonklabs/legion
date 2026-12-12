@@ -70,8 +70,8 @@ type pathRow struct {
 // newsPathRig is one tree on a database of its own, gated on its spec, with the daemon's path from
 // a fact to a confirmation wired as production wires it (openSupervision, newOutbox): the engine and
 // admission that apply each fact, the outbox that runs each row, and a supervisor whose machines
-// write to the daemon's store and ask the workflow runtime whether a task's phase holds, whether a
-// root hears, and what a task's news says at its send (PhaseHolds, RootHears, RootTask,
+// write to the daemon's store and ask the workflow runtime whether a task's step stands, whether a
+// root hears, and what a task's news says at its send (StepStands, RootHears, RootTask,
 // DesignNews). Each member holds an open pull request at a head of its own, the phases row of the
 // role its phase names, and the admission slot its work runs under.
 //
@@ -127,7 +127,7 @@ func newNewsPathRig(t *testing.T, approved int, members ...pathMember) *newsPath
 	r.sup, r.rt = newOutboxSupervisor(t, "legion", t.TempDir())
 	answers := &workflowRuntime{pool: pool, records: records, gatedSteps: steps, dispatchProject: "LEGION", log: quietLogger()}
 	r.sup.deps.Store = st
-	r.sup.deps.PhaseHolds, r.sup.deps.RootHears = answers.phaseHolds, answers.rootHears
+	r.sup.deps.StepStands, r.sup.deps.RootHears = answers.stepStands, answers.rootHears
 	r.sup.deps.RootTask, r.sup.deps.DesignNews = answers.rootTask, answers.designNews
 	r.conns = r.sup.deps.Conns.(*fake.Conns)
 	r.runner = &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: r.sup, trees: st,
@@ -170,7 +170,7 @@ func (r *newsPathRig) member(m pathMember, i int) {
 			MergeState: record.MergeStateClean, Failing: []string{}}); err != nil {
 			return err
 		}
-		role := phase.RoleFor(m.at)
+		role := record.TodaysRole(m.at)
 		if role == "" || role == claim.RoleArchitect {
 			return nil
 		}
@@ -260,7 +260,7 @@ func (r *newsPathRig) dispatchEvent(kind intake.DispatchArtifactKind, version in
 func (r *newsPathRig) complete(key string) {
 	r.t.Helper()
 	issue := readIssue(r.t, r.pool, key)
-	role := phase.RoleFor(issue.Phase)
+	role := record.TodaysRole(issue.Phase)
 	word, _, _ := phase.Handoff(issue.Phase)
 	fact := intake.HandoffComplete{Generation: issue.Generation, Issue: key, Role: role, Claim: mustClaimToken(r.t, key, role), Summary: "done",
 		Commit: pathHead(key), HandoffRecord: fmt.Sprintf("%s-%d", word, issue.Generation), HandoffVersion: 1}

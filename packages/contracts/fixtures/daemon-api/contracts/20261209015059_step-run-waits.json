@@ -1,0 +1,134 @@
+{
+  "answers": [
+    {
+      "answer": "issue-record",
+      "addKeyPaths": [
+        "waits",
+        "waits.*",
+        "waits.*.attempt",
+        "waits.*.claim",
+        "waits.*.declaredAt",
+        "waits.*.generation",
+        "waits.*.id",
+        "waits.*.issue",
+        "waits.*.kind",
+        "waits.*.position",
+        "waits.*.takenDelivery",
+        "waits.*.takenEntry",
+        "waits.*.task",
+        "waits.*.waitingOn",
+        "waits.*.wakeAt"
+      ]
+    },
+    {
+      "answer": "owed",
+      "addKeyPaths": [
+        "wait",
+        "wait.attempt",
+        "wait.claim",
+        "wait.declaredAt",
+        "wait.generation",
+        "wait.id",
+        "wait.issue",
+        "wait.kind",
+        "wait.position",
+        "wait.takenDelivery",
+        "wait.takenEntry",
+        "wait.task",
+        "wait.waitingOn",
+        "wait.wakeAt"
+      ]
+    },
+    {
+      "answer": "state",
+      "addKeyPaths": [
+        "issues.*.waits",
+        "issues.*.waits.*",
+        "issues.*.waits.*.attempt",
+        "issues.*.waits.*.claim",
+        "issues.*.waits.*.declaredAt",
+        "issues.*.waits.*.generation",
+        "issues.*.waits.*.id",
+        "issues.*.waits.*.issue",
+        "issues.*.waits.*.kind",
+        "issues.*.waits.*.position",
+        "issues.*.waits.*.takenDelivery",
+        "issues.*.waits.*.takenEntry",
+        "issues.*.waits.*.task",
+        "issues.*.waits.*.waitingOn",
+        "issues.*.waits.*.wakeAt"
+      ]
+    },
+    {
+      "answer": "wait",
+      "change": "add",
+      "noBody": false,
+      "addKeyPaths": [
+        "wait",
+        "wait.attempt",
+        "wait.claim",
+        "wait.declaredAt",
+        "wait.generation",
+        "wait.id",
+        "wait.issue",
+        "wait.kind",
+        "wait.position",
+        "wait.takenDelivery",
+        "wait.takenEntry",
+        "wait.task",
+        "wait.waitingOn",
+        "wait.wakeAt"
+      ]
+    },
+    {
+      "answer": "wait-news",
+      "change": "add",
+      "noBody": false,
+      "addKeyPaths": [
+        "ended",
+        "updateAsk"
+      ]
+    }
+  ],
+  "routes": [
+    {
+      "route": "POST /legion/v1/claims/wait",
+      "change": "add",
+      "addFieldPaths": [
+        "claimToken",
+        "secret",
+        "sessionId",
+        "waitingOn",
+        "wakeAt"
+      ]
+    },
+    {
+      "route": "POST /legion/v1/claims/wait-news",
+      "change": "add",
+      "addFieldPaths": [
+        "claimToken",
+        "deliveryKey",
+        "secret",
+        "sessionId",
+        "waitId"
+      ]
+    }
+  ],
+  "answerRows": [
+    {
+      "id": "wait",
+      "routes": [
+        "POST /legion/v1/claims/wait"
+      ],
+      "noBody": false
+    },
+    {
+      "id": "wait-news",
+      "routes": [
+        "POST /legion/v1/claims/wait-news"
+      ],
+      "noBody": false
+    }
+  ],
+  "enumeratedRows": []
+}

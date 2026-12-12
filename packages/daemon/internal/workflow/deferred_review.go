@@ -13,13 +13,44 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// technicalReviewReadOwed is the rule both the completion and the read scheduler use.
-func (e *Engine) technicalReviewReadOwed(issue record.Issue, reviewer record.PhaseRow, pr *record.PullRequest) bool {
-	if e.cfg.ReadMergeState == nil || issue.Phase != phase.Reviewing || !record.InWorkflow(issue) || !classify.ReviewedConflictingHead(&reviewer, pr) {
+// technicalReviewReadOwed is the rule both the completion and the read scheduler use, of issue
+// whose reviewer's step stands at at (the task's standing, TaskScope.at).
+func (e *Engine) technicalReviewReadOwed(issue record.Issue, at phase.Phase, reviewer record.PhaseRow, pr *record.PullRequest) bool {
+	if e.cfg.ReadMergeState == nil || at != phase.Reviewing || !record.InWorkflow(issue) || !classify.ReviewedConflictingHead(&reviewer, pr) {
 		return false
 	}
-	_, owed := record.OwedMergeForward(*pr, issue.Phase)
+	_, owed := record.OwedMergeForward(*pr, at)
 	return !owed
+}
+
+// ConflictReviewer is the reviewer's own phases row for pr's task, as store holds it in tx, and
+// false where that task stands outside reviewing or the record holds no issue of pr. The task's
+// scope (pullRequestScopeIn) selects the task whose branch pr is on, else the task that merges.
+// taskReviewer reads the role's row where that task stands, as mergeability weighs the conflict
+// it confirms. Every planned step, including one of a plan of one task, reads its own row; a run
+// with no plan rows reads the role's row now.
+func ConflictReviewer(ctx context.Context, store record.Store, tx pgx.Tx, pr record.PullRequest) (record.PhaseRow, bool, error) {
+	issue, err := store.Issue(ctx, tx, pr.Issue)
+	if err != nil || issue == nil {
+		return record.PhaseRow{}, false, err
+	}
+	stored, err := store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return record.PhaseRow{}, false, err
+	}
+	s, err := pullRequestScopeIn(*issue, stored, pr)
+	if err != nil {
+		return record.PhaseRow{}, false, err
+	}
+	if s.at() != phase.Reviewing {
+		return record.PhaseRow{}, false, nil
+	}
+	rows, err := store.Phases(ctx, tx, issue.Key)
+	if err != nil {
+		return record.PhaseRow{}, false, err
+	}
+	_, row := taskReviewer(s, rows)
+	return row, true, nil
 }
 
 func reviewDecisionCopy(decision *record.ReviewDecision) record.ReviewDecision {
@@ -53,13 +84,14 @@ func (e *Engine) clearDeferredReview(ctx context.Context, tx pgx.Tx, row record.
 
 // finishDeferredReview consumes the wait in the transaction that sends its notice. An open
 // merge request takes the notice's place. A lingering tree leaves the notice pending. s is the
-// scope of the task whose round the wait is of, the one pr's facts are read on (pullRequestScope).
+// scope of the task whose round the wait is of, the one pr's facts are read on (pullRequestScope),
+// and the phase its reviewer's step stands at is that task's standing (TaskScope.at).
 func (e *Engine) finishDeferredReview(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, pr *record.PullRequest, by string) error {
-	issue := s.issue
+	issue, at := s.issue, s.at()
 	if !record.InWorkflow(issue) {
 		return nil
 	}
-	if _, owed := record.OwedMergeForward(*pr, issue.Phase); owed {
+	if _, owed := record.OwedMergeForward(*pr, at); owed {
 		return e.clearDeferredReview(ctx, tx, row)
 	}
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
@@ -72,16 +104,20 @@ func (e *Engine) finishDeferredReview(ctx context.Context, tx pgx.Tx, s TaskScop
 	if err != nil {
 		return err
 	}
-	return e.tellStuckReview(ctx, tx, issue, e.reviewRound(issue, row, pulls), by)
+	return e.tellStuckReview(ctx, tx, s, e.reviewRound(at, row, pulls), by)
 }
 
-// tellStuckReview tells the architect a stuck review round, in a notice whose summary is by and
-// whose topic is the topic of the claim of the worker on the reviewer's step (stepWorker).
-// With no reviewer claim, the notice has no topic.
-func (e *Engine) tellStuckReview(ctx context.Context, tx pgx.Tx, issue record.Issue, r round, by string) error {
-	reviewer, err := e.stepWorker(ctx, tx, issue, claim.RoleReviewer, nil)
-	if err != nil {
-		return err
+// tellStuckReview tells the architect about this task's stuck review round. Its topic names the
+// reviewer claim of this task's stored run, not a reviewer working another task.
+func (e *Engine) tellStuckReview(ctx context.Context, tx pgx.Tx, s TaskScope, r round, by string) error {
+	issue := s.issue
+	var reviewer claim.Token
+	if recordsSteps(issue) {
+		var err error
+		reviewer, err = e.taskWorkerOf(ctx, tx, s, claim.RoleReviewer)
+		if err != nil {
+			return err
+		}
 	}
 	var topic string
 	if reviewer != "" {
@@ -119,29 +155,56 @@ func (e *Engine) expireDeferredReviews(ctx context.Context, tx pgx.Tx) error {
 	for i := range issues {
 		byKey[issues[i].Key] = &issues[i]
 	}
+	plans := make(map[string]*record.StoredPlan)
 	for _, row := range due {
 		issue := byKey[row.Issue]
-		var pr *record.PullRequest
-		if issue != nil && row.Decision != nil && row.Decision.DeferredStuck != nil {
-			waiting := row.Decision.DeferredStuck
-			var readErr error
-			pr, readErr = e.store.PullRequestRowByNumber(ctx, tx, waiting.Repo, waiting.Number)
-			if readErr != nil {
-				return readErr
-			}
-			if pr != nil && pr.Issue != issue.Key {
-				pr = nil
-			}
-		}
-		if issue == nil || !record.InWorkflow(*issue) || deferredReviewOf(row, pr) == nil {
+		if issue == nil || !record.InWorkflow(*issue) {
 			if err := e.clearDeferredReview(ctx, tx, row); err != nil {
 				return err
 			}
 			continue
 		}
-		s, err := pullRequestScope(ctx, e.store, tx, *issue, *pr)
-		if err != nil {
-			return err
+		stored, seen := plans[row.Issue]
+		if !seen {
+			if stored, err = e.store.Plan(ctx, tx, issue.Key, issue.Generation); err != nil {
+				return err
+			}
+			plans[row.Issue] = stored
+		}
+		var s TaskScope
+		var found bool
+		if row.StepTask == "" {
+			s, err = standingScopeOn(*issue, stored)
+			if err != nil {
+				return err
+			}
+			found = true
+		} else {
+			s, found = scopeOrNoPlan(*issue, stored, row.StepTask)
+		}
+		if !found || s.at() != phase.Reviewing {
+			if err := e.clearDeferredReview(ctx, tx, row); err != nil {
+				return err
+			}
+			continue
+		}
+		// The wait names the pull request whose merge state it waits for, the task's own or one
+		// the issue links (record.DeferredReviewStuck's Repo and Number).
+		var pr *record.PullRequest
+		if row.Decision != nil && row.Decision.DeferredStuck != nil {
+			waiting := row.Decision.DeferredStuck
+			if pr, err = e.store.PullRequestRowByNumber(ctx, tx, waiting.Repo, waiting.Number); err != nil {
+				return err
+			}
+			if pr != nil && pr.Issue != issue.Key {
+				pr = nil
+			}
+		}
+		if deferredReviewOf(row, pr) == nil {
+			if err := e.clearDeferredReview(ctx, tx, row); err != nil {
+				return err
+			}
+			continue
 		}
 		if err := e.finishDeferredReview(ctx, tx, s, row, pr, "the wait for a merge-state answer expired"); err != nil {
 			return err

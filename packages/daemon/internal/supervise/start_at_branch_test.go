@@ -286,15 +286,13 @@ func TestStartAtBranchIsMadeOnceForATaskSentAgain(t *testing.T) {
 	}
 }
 
-// The start of the working copy at the branch
-// waits while another claim of the issue is in a turn, as an adoption does: the tester's turn
-// holds the implementer's task of the next change, written before the generation's start at the
-// branch ran, and its end lets the start and the task go, once.
+// Roles that share a working copy cannot start its branch while another claim has a turn in it.
+// The tester's turn holds the implementer's next-change task until that turn ends.
 func TestStartAtBranchWaitsForAnotherClaimsTurn(t *testing.T) {
 	testerInTurn := true
 	h := identityHarness(t, func(deps *Deps) {
-		deps.IssueInTurn = func(issue string, except claim.Token) (claim.Token, bool) {
-			if except != testToken || !testerInTurn {
+		deps.IssueInTurn = func(adoption AdoptionCopy) (claim.Token, bool) {
+			if adoption.Claim != testToken || !testerInTurn {
 				return "", false
 			}
 			return testerToken, true

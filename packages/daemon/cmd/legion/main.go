@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"reflect"
 	"runtime/debug"
 	"slices"
 	"strconv"
@@ -786,6 +787,13 @@ func runState(ctx context.Context, c *operatorCall, asJSON bool, stdout, stderr 
 	fmt.Fprintln(stdout, roundsSummary(state.Issues))
 	fmt.Fprintln(stdout, openCallsSummary(state.Issues))
 	fmt.Fprintln(stdout, entrySummary(state.Issues))
+	for _, key := range slices.Sorted(maps.Keys(state.Issues)) {
+		for _, wait := range state.Issues[key].Waits {
+			fmt.Fprintf(stdout, "wait %s: %s task %s %s %d attempt %d, claim %s; declared %s; wake %s; %s\n",
+				wait.ID, wait.Issue, wait.Task, wait.Kind, wait.Position, wait.Attempt, wait.Claim,
+				wait.DeclaredAt.Format(time.RFC3339), wait.WakeAt.Format(time.RFC3339), wait.WaitingOn)
+		}
+	}
 	fmt.Fprintln(stdout, pendingSummary(state.PendingStatusWrites))
 	fmt.Fprintln(stdout, heldSummary(state.HeldOutboxRows))
 	for _, line := range branchRefusedLines(state.Issues) {
@@ -1194,9 +1202,10 @@ func checksSummary(checks []issueCheck) string {
 }
 
 // issueMergeWait is one review round's wait on GitHub (api.MergeWaitView) with the issue it
-// belongs to, the pull request the wait is on, which is where the number the line names comes
-// from, and the issue's own pull request (api.Issue.PullRequest), whose repository says whether
-// the line names the repository beside that number.
+// belongs to and the pull request the wait is on: the merging task's when its wait matches, else
+// the issue's set matched by head, then the issue's own pull request (mergeWaits). That pull
+// request supplies the number the line names; the issue's own pull request (api.Issue.PullRequest)
+// supplies the repository used to decide whether to name the repository beside that number.
 type issueMergeWait struct {
 	issue string
 	wait  api.MergeWaitView
@@ -1210,18 +1219,39 @@ type issueMergeWait struct {
 // that has stood longest, the smallest `headUpdatedAt`, because the wait an operator must act on
 // is the one a head has sat through, not the one the daemon last read.
 //
-// Each wait is paired with the pull request of the issue's set (api.Issue.PullRequests) whose
-// head is the one the wait is on: the wait is the round of the newest open pull request of the
-// set, which may be in any repository, while `pullRequest` is the task's own. Where the set is
-// absent, as a daemon below the contract entry that added it serves it, or holds no pull request
-// at that head, the wait is paired with the issue's `pullRequest`.
+// For an issue with tasks, each wait is paired with its merging task's pull request when that
+// task's MergeWait equals the issue's and its PullRequest is present. The merging task is the one
+// task no task needs (record.StoredPlan.MergingTask, plan.Sinks), chosen by its identity rather
+// than by head: two pull requests can share a head. Otherwise, for an issue with no plan rows or
+// one whose issue-level wait came from an earlier daemon, the wait is paired with the first pull
+// request of the issue's set (api.Issue.PullRequests) at its head, then the issue's `pullRequest`
+// where no member matches.
 func mergeWaits(issues map[string]api.Issue) []issueMergeWait {
 	var waits []issueMergeWait
 	for key, issue := range issues {
 		if issue.MergeWait != nil {
-			pull := issue.PullRequest
-			if i := slices.IndexFunc(issue.PullRequests, func(p api.SetPullRequestView) bool { return p.Head == issue.MergeWait.WaitsOn }); i >= 0 {
-				pull = &issue.PullRequests[i].PullRequestView
+			var pull *api.PullRequestView
+			if len(issue.Tasks) > 0 {
+				tasks := make([]plan.Task, len(issue.Tasks))
+				for i := range issue.Tasks {
+					task := &issue.Tasks[i]
+					tasks[i] = plan.Task{ID: task.ID, Needs: task.Needs}
+				}
+				if sinks := plan.Sinks(tasks); len(sinks) == 1 {
+					for i := range issue.Tasks {
+						task := &issue.Tasks[i]
+						if task.ID == sinks[0] && task.PullRequest != nil && reflect.DeepEqual(task.MergeWait, issue.MergeWait) {
+							pull = task.PullRequest
+							break
+						}
+					}
+				}
+			}
+			if pull == nil {
+				pull = issue.PullRequest
+				if i := slices.IndexFunc(issue.PullRequests, func(p api.SetPullRequestView) bool { return p.Head == issue.MergeWait.WaitsOn }); i >= 0 {
+					pull = &issue.PullRequests[i].PullRequestView
+				}
 			}
 			waits = append(waits, issueMergeWait{issue: key, wait: *issue.MergeWait, pull: pull, own: issue.PullRequest})
 		}
@@ -1500,10 +1530,10 @@ func strandedSummary(stranded []api.StrandedClaim, suspended api.Suspenders) str
 }
 
 // entryBehind is one issue the plain state names for its phase entry: the issue, the role it is
-// named for, the entry the phases row of the role of its current phase stands on and the entry
-// that role was given (record.Issue.RoleAt: phase.RoleFor, or at step the role of the running
-// step, the role the state's two numbers are of), and, for a root's architect, the arms the state
-// names for it.
+// named for, the entry the open run of the role of its current phase raised and the entry that
+// role was given (the architect at admitted, at step the role of the running step, and the role
+// of the phase on today's line otherwise: the role the state's two numbers are of), and, for a
+// root's architect, the arms the state names for it.
 type entryBehind struct {
 	issue string
 	role  legionclaim.Role
@@ -1531,18 +1561,25 @@ type entryBehind struct {
 // issue whose tree is its own key (api.Issue.Tree, claim.IsTreeRoot), and the numbers it carries
 // past its architect's phases are its phase worker's, which the line names for no root. The
 // numbers are named for the role a phase worker works on any other issue, which is
-// dispatch://INFRA-2800's line; a role of the architect's, a child at admitted among them, which
-// phase.RoleFor names the architect's phase, is named for nothing. At step the role is the one
-// that runs the issue's step, which the state names (api.Issue.StepRole) and no phase does, as
-// record.Issue.ObservedStepRole records it. An issue whose current phase names no role at all, a
-// held one among them, carries neither number and is never named for them: the projection writes
-// them only where a role works the issue's phase, and that is the role this reads back for the line.
+// dispatch://INFRA-2800's line; a role of the architect's, a child at admitted among them, whose
+// phase the architect works, is named for nothing. The role is read as the projection reads it
+// where no step's run is open (record.Issue.RunWorkerAt), from the plan's line, since the state
+// serves no role beside the two numbers: the architect at admitted, which no step runs; at step
+// the role that runs the issue's step, which the state names (api.Issue.StepRole) and no phase
+// does, as record.Issue.ObservedStepRole records it; and at every other phase the role that works
+// it on today's line (record.TodaysRole), which is Legion's own step's role there whatever the
+// plan. An issue whose current phase names no role at all, a held one among them, carries neither
+// number and is never named for them: the projection writes them only where a role works the
+// issue's phase, and that is the role this reads back for the line.
 func entriesBehind(issues map[string]api.Issue) []entryBehind {
 	var behind []entryBehind
 	for _, key := range slices.Sorted(maps.Keys(issues)) {
 		issue := issues[key]
-		role := phase.RoleFor(issue.Phase)
-		if issue.Phase == phase.Step {
+		role := record.TodaysRole(issue.Phase)
+		switch issue.Phase {
+		case phase.Admitted:
+			role = legionclaim.RoleArchitect
+		case phase.Step:
 			role = legionclaim.Role(issue.StepRole)
 		}
 		if legionclaim.IsTreeRoot(key, issue.Tree) {
@@ -1581,7 +1618,7 @@ func entriesBehind(issues map[string]api.Issue) []entryBehind {
 // skips and sends nothing to at all (admit's owedEntryRoles, which states each skip), whose
 // difference stands until something outside that pass moves it.
 //
-// The daemon's own "a role was behind the entry its phases row names" log line names the roles
+// The daemon's own "a role was behind the entry it stands on" log line names the roles
 // that pass sends the work to and no others, so a difference of that last kind on such an issue is
 // read here and nowhere else. A root is named for the arms the state serves instead
 // (entriesBehind), whatever its numbers say.

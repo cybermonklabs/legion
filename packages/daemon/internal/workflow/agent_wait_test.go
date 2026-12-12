@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -33,8 +34,8 @@ type keyedTask struct {
 // seedKeyed writes version 1 of the owner's plan of key at generation, holding tasks (seedTasks),
 // with the agent of each step named by the base's one rule of a name (record.NameAgents), where
 // each key the steps name holds its own word as its name: so the steps of key k are one agent, k,
-// in every task, and a step with no key is the agent of its own role (claim.RoleAgentName). Taking a
-// key off a step gives that step an agent of its own.
+// in every task. A step with no key gets the stable name NameAgents assigns it. It writes the
+// copy of where those rows put key last (standAsRows).
 func seedKeyed(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, tasks ...keyedTask) {
 	t.Helper()
 	var steps []record.PlanStep
@@ -59,6 +60,34 @@ func seedKeyed(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 		}
 	}
 	seedTasks(t, pool, key, generation, seeded...)
+	standAsRows(t, pool, key)
+}
+
+// assertSupportedPlan fails unless the plan of key at generation, as the store holds it, is one
+// Legion takes (plan.Refusals, over the deployment of Legion's own roles). seedKeyed writes a plan
+// through the store, past the check register_plan makes, so a fixture that must state a plan
+// Legion carries out checks it here.
+func assertSupportedPlan(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) {
+	t.Helper()
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		stored, err := record.NewStore().Plan(t.Context(), tx, key, generation)
+		if err != nil {
+			return err
+		}
+		if stored == nil {
+			t.Fatalf("%s has no plan at generation %d", key, generation)
+		}
+		given := plan.Plan{}
+		for _, row := range stored.Tasks {
+			task := row.Block()
+			task.Steps = record.NamedSteps(stored.Steps[row.Task])
+			given.Tasks = append(given.Tasks, task)
+		}
+		if refusals := plan.Refusals(given, record.BuiltinDeployment); len(refusals) != 0 {
+			t.Fatalf("the plan of %s is not one Legion takes: %+v", key, refusals)
+		}
+		return nil
+	})
 }
 
 // waitEngine is returnEngine logging into a buffer the test reads, on a clock one second later at
@@ -125,11 +154,11 @@ func assertNothingStarted(t *testing.T, pool *pgxpool.Pool, key, task string, pl
 
 // ownersMoveBack is the owner's move back of task of key to its first step, for reason, as the
 // architect's backward move makes it: on the copy of key read for task, with the architect's
-// phases row and the issue's pull request.
+// phases row and the pull request of that task (Engine.scopePullRequest).
 func ownersMoveBack(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task, reason string) {
 	t.Helper()
 	onTask(t, pool, engine, key, task, func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
-		pr, err := engine.store.PullRequest(ctx, tx, key)
+		pr, err := engine.scopePullRequest(ctx, tx, s)
 		if err != nil {
 			return err
 		}
@@ -144,8 +173,9 @@ func ownersMoveBack(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task,
 // An agent does one step at a time: tasks x and y each have one step of the implementer keyed
 // k, and z, a reviewer's, needs both. At the first step x and y run, and the one start queued is
 // of x's step for agent k; y's step waits for its agent, with no start counted and no record of
-// it, and the log says that it waits, for agent k, which runs step 1 of x. x's step passes: in that
-// transaction y's step starts, for agent k. y's step passes: z starts.
+// it, and the log says that it waits, for agent k, which runs step 1 of x. x's step passes, on
+// stepRoot's #42 on the issue's branch, which x took: in that transaction y's step starts, for agent
+// k. y's step passes, on its own pull request: z starts.
 //
 // The fault it catches is one agent on two steps at one time (its control: the key taken off y's
 // step, so the plan gives it an agent of its own, which starts at the first step beside x's, and
@@ -184,7 +214,11 @@ func TestAStepWaitsForItsAgentInAnotherTask(t *testing.T) {
 	assertTask(t, tasks, "x", record.TaskDone, stepPlace(1))
 	assertWaits(t, tasks, "y", stepPlace(1), record.StepWaitNone)
 	assertStartOf(t, newestStart(t, pool, root.Key, claim.RoleImplementer), "y")
+	if got, want := startClaim(t, root.Key, newestStart(t, pool, root.Key, claim.RoleImplementer)), agentClaim(t, root.Key, "k"); got != want {
+		t.Fatalf("y's start names claim %q, want agent k's claim %q", got, want)
+	}
 
+	seedTaskPRs(t, pool, root.Key, "y")
 	taskMoves(t, pool, engine, root.Key, "y", TriggerImplementationReady, "")
 
 	tasks = tasksOf(t, pool, engine, root.Key)
@@ -194,15 +228,17 @@ func TestAStepWaitsForItsAgentInAnotherTask(t *testing.T) {
 }
 
 // The move of a task to its next step obeys the same rule as its first start: task x is
-// `implementer tester:k`, y is `tester:k`, and z needs both. At the first step y's tester starts
-// at once, for agent k. x's implementer passes: x stands at its tester's step, which waits for k,
-// with nothing of it started, and the one start of the tester stands queued, y's. y's step ends:
-// x's tester's step starts, for agent k.
+// `implementer tester:k`, y is `tester:k` and needs p, an implementation task already done, so the
+// plan is one Legion takes (assertSupportedPlan), and z needs x and y. p holds the issue's branch,
+// and each of p, x and y has a pull request of its own (seedTaskPRs), p's in place of stepRoot's
+// #42. At the first step y's tester starts at once, for agent k. x's implementer passes: x stands
+// at its tester's step, which waits for k, with nothing of it started, and the one start of the
+// tester stands queued, y's. y's step ends: x's tester's step starts, for agent k.
 //
 // The owner's move back of a task to a step of k while k works another task waits the same way:
 // task m runs its step of k, and w, `implementer:k reviewer`, stands at its review; the owner moves
-// w back to its first step, which waits for k with nothing of it started. m passes, and w's step
-// starts for k.
+// w back to its first step, which waits for k with nothing of it started. m passes, on its own
+// pull request, and w's step starts for k.
 //
 // The fault it catches is a rule that only the first start of a task obeys (its control: the wait
 // read only at a task's first start, startReady, so the transition queues a second start of k).
@@ -214,9 +250,15 @@ func TestATransitionToTheNextStepOfABusyAgentWaits(t *testing.T) {
 		root := stepRoot(t, pool, phase.Admitted)
 		seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
 		seedKeyed(t, pool, root.Key, root.Generation,
+			keyedTask{id: "p", steps: []string{"implementer:p"}, state: record.TaskDone, place: stepPlace(1)},
 			keyedTask{id: "x", steps: []string{"implementer", "tester:k"}, state: record.TaskWaiting},
-			keyedTask{id: "y", steps: []string{"tester:k"}, state: record.TaskWaiting},
+			keyedTask{id: "y", steps: []string{"tester:k"}, needs: []string{"p"}, state: record.TaskWaiting},
 			keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
+		assertSupportedPlan(t, pool, root.Key, root.Generation)
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			return engine.store.DeletePullRequest(t.Context(), tx, root.Repo, 42)
+		})
+		seedTaskPRs(t, pool, root.Key, "p", "x", "y")
 
 		firstStep(t, pool, engine, root.Key)
 		tasks := tasksOf(t, pool, engine, root.Key)
@@ -250,6 +292,7 @@ func TestATransitionToTheNextStepOfABusyAgentWaits(t *testing.T) {
 			keyedTask{id: "m", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1)},
 			keyedTask{id: "w", steps: []string{"implementer:k", "reviewer"}, state: record.TaskRunning, place: stepPlace(2)},
 			keyedTask{id: "z", steps: []string{"tester"}, needs: []string{"m", "w"}, state: record.TaskWaiting})
+		seedTaskPRs(t, pool, root.Key, "m")
 
 		ownersMoveBack(t, pool, engine, root.Key, "w", "the owner sends the work back")
 
@@ -314,8 +357,8 @@ func TestAnAgentFreedByAMoveToANextStepGoesToItsWaiter(t *testing.T) {
 
 // A freed agent takes the step that waited longest for it, not the step a move makes ready in the
 // same act: the steps of tasks p and q wait for k, which does s's step, since t1 and t2, and r,
-// which needs s, has a first step of k. s passes: r is ready and runs in that act, and its step
-// waits for k behind p and q; p's step starts for k; q's and r's wait.
+// which needs s, has a first step of k. s passes, on its own pull request: r is ready and runs in
+// that act, and its step waits for k behind p and q; p's step starts for k; q's and r's wait.
 //
 // The fault it catches is a step that takes an agent ahead of steps that waited for it longer
 // (its control: start's check without the steps that wait, AgentWaiters, so r's step takes k and
@@ -331,6 +374,7 @@ func TestAFreedAgentTakesTheStepThatWaitedLongest(t *testing.T) {
 		keyedTask{id: "r", steps: []string{"implementer:k"}, needs: []string{"s"}, state: record.TaskWaiting},
 		keyedTask{id: "s", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1)},
 		keyedTask{id: "z", steps: []string{"tester"}, needs: []string{"p", "q", "r"}, state: record.TaskWaiting})
+	seedTaskPRs(t, pool, root.Key, "s")
 	t1, t2 := stepClock.Add(-2*time.Hour), stepClock.Add(-time.Hour)
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		if err := record.NewStore().SetStepWait(t.Context(), tx, root.Key, root.Generation, "p", record.StepWaitAgent, &t1); err != nil {
@@ -352,7 +396,10 @@ func TestAFreedAgentTakesTheStepThatWaitedLongest(t *testing.T) {
 
 // aWaitsWhileMWorks is the issue TestAStepThatWaitsIsNoRunningStep reads: task m does its step of
 // agent k, x, a tester's, has passed, and a, `implementer:k`, which needs x and comes before m in
-// task id order, waits for k. z, a reviewer's, needs a and m.
+// task id order, waits for k. z, a reviewer's, needs a and m. x needs p, an implementation task
+// already done, whose head head-p the store records (seedTasks), so the plan is one Legion takes
+// (assertSupportedPlan). p worked on a branch of its own (seedTaskBranch), so m, the first task to
+// start, takes the issue's branch and stepRoot's #42 at head.
 func aWaitsWhileMWorks(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue) {
 	t.Helper()
 	pool := migratedPool(t)
@@ -362,8 +409,11 @@ func aWaitsWhileMWorks(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue) {
 	seedKeyed(t, pool, root.Key, root.Generation,
 		keyedTask{id: "a", steps: []string{"implementer:k"}, needs: []string{"x"}, state: record.TaskWaiting},
 		keyedTask{id: "m", steps: []string{"implementer:k"}, state: record.TaskWaiting},
-		keyedTask{id: "x", steps: []string{"tester"}, state: record.TaskWaiting},
+		keyedTask{id: "p", steps: []string{"implementer:p"}, state: record.TaskDone, place: stepPlace(1)},
+		keyedTask{id: "x", steps: []string{"tester"}, needs: []string{"p"}, state: record.TaskWaiting},
 		keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"a", "m"}, state: record.TaskWaiting})
+	assertSupportedPlan(t, pool, root.Key, root.Generation)
+	seedTaskBranch(t, pool, root.Key, "p", claim.TaskBranch(root.Key, "p"))
 	firstStep(t, pool, engine, root.Key)
 	taskMoves(t, pool, engine, root.Key, "x", TriggerTesterPassed, "")
 
@@ -373,19 +423,51 @@ func aWaitsWhileMWorks(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue) {
 	return pool, engine, root
 }
 
+// seedSuspendedAgent records the claim of agent on key, a root, as a claim of role the daemon's own
+// rule suspended at launch 1, the one state the boot's resume acts on (booted), and answers its
+// token (agentClaim).
+func seedSuspendedAgent(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role, agent claim.Agent) claim.Token {
+	t.Helper()
+	token := agentClaim(t, key, agent)
+	if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
+		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, suspended_by)
+		values ($1, 'legion', $2, $2, $3, 1, 'ses', '/sessions/ses.jsonl', 'suspended', 0, 0, 0, 0, 'daemon')`,
+		string(token), key, string(role)); err != nil {
+		t.Fatalf("seed the suspended claim of %s on %s: %v", agent, key, err)
+	}
+	return token
+}
+
+// bootOwners is the suspended phase owners the boot's resume reads now (suspendedPhaseOwners).
+func bootOwners(t *testing.T, pool *pgxpool.Pool, engine *Engine) []suspendedOwner {
+	t.Helper()
+	var owners phaseOwners
+	if err := pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
+		var err error
+		owners, err = engine.suspendedPhaseOwners(t.Context(), tx)
+		return err
+	}); err != nil {
+		t.Fatalf("read the boot's owners: %v", err)
+	}
+	return owners.suspended
+}
+
 // A step that waits is no running step, so no reader that gives work reaches it: task m does its
-// step of agent k, x, a tester's, passes, and a, `implementer:k`, which needs x and comes before m
-// in task id order, waits for k. The issue's running steps hold m's and not a's; the boot's resume
-// reaches the claim that works k's step, the implementer's, once, at m's phase; and a failed claim
-// of the implementer, a fact that names no claim and so reaches the first running step of its role,
-// holds m and leaves a waiting.
+// step of agent k, x, a tester's that needs p, an implementation task already done, passes, and a,
+// `implementer:k`, which needs x and comes before m in task id order, waits for k. The issue's
+// running steps hold m's and not a's; of k's claim and the implementer's own, both suspended, the
+// boot's resume names k's, the agent the plan names for m's step, once, at m's phase; and a failed
+// claim of k (failedClaimOf) holds m and leaves a waiting.
 // A completion of k that names no task, which the engine reads as the task of the step k runs, is
-// m's: m is done, and a is not.
+// m's: m is done, and a is not. Its stored run names k's full claim, which the completion must
+// name too.
 //
 // The fault it catches is a reader that gives a step that never started the work of its agent (its
 // control: the issue's read of its running steps without the filter of the wait, so a's step is
 // read as k's: the failed claim holds a, whose step never started, and k's completion makes a
-// done and leaves m at work).
+// done and leaves m at work), and a boot that reads the owner of a step of one of several tasks
+// from the role's phases row (its control: suspendedPhaseOwners reading workers.of(step.Role),
+// under which the boot names the implementer's own claim, which works no step).
 func TestAStepThatWaitsIsNoRunningStep(t *testing.T) {
 	t.Parallel()
 	t.Run("its reads, the boot's resume and a failed claim of the implementer", func(t *testing.T) {
@@ -395,30 +477,13 @@ func TestAStepThatWaitsIsNoRunningStep(t *testing.T) {
 			t.Fatalf("the running steps of %s = %+v, want m's alone, of agent k: a's step waits", root.Key, issue.Running)
 		}
 
-		project, err := claim.ProjectToken("LEGION")
-		if err != nil {
-			t.Fatal(err)
-		}
-		implementer := agentClaim(t, root.Key, "implementer")
-		if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-			state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, suspended_by)
-			values ($1, $2, $3, $3, 'implementer', 1, 'ses', '/sessions/ses.jsonl', 'suspended', 0, 0, 0, 0, 'daemon')`,
-			string(implementer), project, root.Key); err != nil {
-			t.Fatalf("seed the suspended claim of the implementer: %v", err)
-		}
-		var owners phaseOwners
-		if err := pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
-			var err error
-			owners, err = engine.suspendedPhaseOwners(t.Context(), tx)
-			return err
-		}); err != nil {
-			t.Fatalf("read the boot's owners: %v", err)
-		}
-		if len(owners.suspended) != 1 || owners.suspended[0].token != implementer || owners.suspended[0].scope.issue.Phase != phase.Implementing {
-			t.Fatalf("the boot's owners of %s = %+v, want the implementer's claim once, at m's implementing", root.Key, owners.suspended)
+		k := seedSuspendedAgent(t, pool, root.Key, claim.RoleImplementer, "k")
+		seedSuspendedAgent(t, pool, root.Key, claim.RoleImplementer, "implementer")
+		if owners := bootOwners(t, pool, engine); len(owners) != 1 || owners[0].token != k || owners[0].scope.issue.Phase != phase.Implementing {
+			t.Fatalf("the boot's owners of %s = %+v, want k's claim once, at m's implementing: the agent of m's step", root.Key, owners)
 		}
 
-		mustTake(t, "the failure of the implementer", applyFacts(t, pool, engine)("k-failed", failedClaim(root.Key, claim.RoleImplementer)))
+		mustTake(t, "the failure of k", applyFacts(t, pool, engine)("k-failed", failedClaimOf(t, root.Key, claim.RoleImplementer, "k")))
 		tasks := tasksOf(t, pool, engine, root.Key)
 		assertHeld(t, tasks, "m", stepPlace(1), "")
 		assertWaits(t, tasks, "a", stepPlace(1), record.StepWaitAgent)
@@ -426,11 +491,9 @@ func TestAStepThatWaitsIsNoRunningStep(t *testing.T) {
 
 	t.Run("k's completion moves m", func(t *testing.T) {
 		pool, engine, root := aWaitsWhileMWorks(t)
-		// k's steps are the implementer's, and k is no name of that role, so they run on the
-		// implementer's own claim (record.PlanStep.RunsAsAgent): the step-worker fence takes only the
-		// claim that runs the step, so k's completion comes from that claim.
+		// The run that actually started m names k, independent of the number of plan tasks.
 		completed := intake.HandoffComplete{Generation: root.Generation, Issue: root.Key, Role: claim.RoleImplementer,
-			Claim: agentClaim(t, root.Key, "implementer"), Summary: "done", Commit: "head", HandoffRecord: "k-m", HandoffVersion: 1}
+			Claim: agentClaim(t, root.Key, "k"), Summary: "done", Commit: "head", HandoffRecord: "k-m", HandoffVersion: 1}
 
 		mustTake(t, "k's completion", applyFacts(t, pool, engine)("k-implemented", completed))
 
@@ -438,6 +501,25 @@ func TestAStepThatWaitsIsNoRunningStep(t *testing.T) {
 		assertTask(t, tasks, "m", record.TaskDone, stepPlace(1))
 		assertTask(t, tasks, "a", record.TaskRunning, stepPlace(1))
 	})
+}
+
+// The boot reads a one-task plan's owner from its stored run, as it does for several tasks. The
+// step names keyed agent k. Both k and the role's own claim are suspended, but only k's claim
+// works the run, so only that claim is resumed.
+func TestTheBootsOwnerOfAPlanOfOneTaskIsItsStoredRunClaim(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine, _ := waitEngine()
+	root := stepRoot(t, pool, phase.Admitted)
+	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
+	seedKeyed(t, pool, root.Key, root.Generation, keyedTask{id: "m", steps: []string{"implementer:k"}, state: record.TaskWaiting})
+	firstStep(t, pool, engine, root.Key)
+	k := seedSuspendedAgent(t, pool, root.Key, claim.RoleImplementer, "k")
+	seedSuspendedAgent(t, pool, root.Key, claim.RoleImplementer, "implementer")
+
+	if owners := bootOwners(t, pool, engine); len(owners) != 1 || owners[0].token != k || owners[0].scope.placedAt() != phase.Implementing {
+		t.Fatalf("the boot's owners of %s = %+v, want k's stored run claim once, at implementing", root.Key, owners)
+	}
 }
 
 // The hand-on goes on to each issue a fact wrote after one the record does not hold: the fact
@@ -484,10 +566,10 @@ type moveBack struct {
 }
 
 // moveBackStart is the start of w's first step, `implementer:k`, after back moved w there, and the
-// implementer's phases row after that start. Task m, `implementer:k`, holds k at its step where
-// busy, and w's step waits for k until m passes; else m is done and w's step starts at once. z,
-// which needs m and w, is of a role neither runs.
-func moveBackStart(t *testing.T, back moveBack, busy bool) (record.SuperviseRequest, record.PhaseRow) {
+// run of the implementer's entry after that start (entryOf). Task m holds k at its step when
+// busy and passes on its own pull request (seedTaskPRs). Otherwise m is done and w starts at
+// once. Task w holds the issue branch and reads its own #42 again after the wait.
+func moveBackStart(t *testing.T, back moveBack, busy bool) (record.SuperviseRequest, record.Run) {
 	t.Helper()
 	pool := migratedPool(t)
 	engine, _ := waitEngine()
@@ -503,6 +585,8 @@ func moveBackStart(t *testing.T, back moveBack, busy bool) (record.SuperviseRequ
 	seedKeyed(t, pool, root.Key, root.Generation, m,
 		keyedTask{id: "w", steps: []string{"implementer:k", back.second}, state: record.TaskRunning, place: stepPlace(2)},
 		keyedTask{id: "z", steps: []string{last}, needs: []string{"m", "w"}, state: record.TaskWaiting})
+	seedTaskBranch(t, pool, root.Key, "w", "legion/"+root.Key)
+	seedTaskPRs(t, pool, root.Key, "m")
 	if back.report != nil {
 		row := *back.report
 		row.Issue, row.Claim = root.Key, agentClaim(t, root.Key, claim.Agent(back.second))
@@ -518,7 +602,7 @@ func moveBackStart(t *testing.T, back moveBack, busy bool) (record.SuperviseRequ
 	assertWaits(t, tasksOf(t, pool, engine, root.Key), "w", stepPlace(1), record.StepWaitNone)
 	start := newestStart(t, pool, root.Key, claim.RoleImplementer)
 	assertStartOf(t, start, "w")
-	return start, phaseRowOf(t, pool, claim.RoleImplementer)
+	return start, entryOf(t, pool, root.Key, claim.RoleImplementer)
 }
 
 // A move back whose step waits for its agent keeps what makes it a move back until the agent is
@@ -527,7 +611,7 @@ func moveBackStart(t *testing.T, back moveBack, busy bool) (record.SuperviseRequ
 // told word for word what the start of the same move back is told where k was free: the report of
 // the step that sent the work back, once, with the head it names, the pull request, and the move's
 // own reason, a person's or a review's text. Each start's entry counts as raised by a move back
-// (record.PhaseRow.EntryMovedBack), from the phase the move left (record.PhaseRow.EntryFrom). Three
+// (record.RunEntry.MovedBack), from the phase the move left (record.RunEntry.From). Three
 // move backs: a tester's fail, which gives a report and no reason; a review's request for changes,
 // which gives both; and the owner's send-back, which gives a reason alone.
 //
@@ -575,19 +659,25 @@ func TestAMoveBackWhoseAgentIsBusyKeepsItsMarkThroughTheWait(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			at, atRow := moveBackStart(t, tc.back, false)
-			waited, waitedRow := moveBackStart(t, tc.back, true)
-			if waited.Task != at.Task {
-				t.Fatalf("the start after the wait for k is told %q,\nwant what the start where k was free is told: %q", waited.Task, at.Task)
-			}
-			if !atRow.EntryMovedBack || !waitedRow.EntryMovedBack || waitedRow.EntryFrom != atRow.EntryFrom {
-				t.Fatalf("the implementer's entry is counted as raised by a move back %t from %q where k was free and %t from %q after the wait for k, want both, from one phase",
-					atRow.EntryMovedBack, atRow.EntryFrom, waitedRow.EntryMovedBack, waitedRow.EntryFrom)
-			}
-			if slices.ContainsFunc(tc.names, func(name string) bool { return !strings.Contains(at.Task, name) }) ||
-				strings.Count(at.Task, "Handoff:") != tc.handoffs {
-				t.Fatalf("the start of the move back is told %q,\nwant the report %d times and the names %q", at.Task, tc.handoffs, tc.names)
-			}
+			at, atRun := moveBackStart(t, tc.back, false)
+			waited, waitedRun := moveBackStart(t, tc.back, true)
+			t.Run("told", func(t *testing.T) {
+				if waited.Task != at.Task {
+					t.Fatalf("the start after the wait for k is told %q,\nwant what the start where k was free is told: %q", waited.Task, at.Task)
+				}
+			})
+			t.Run("entry mark", func(t *testing.T) {
+				if !atRun.Entry.MovedBack || !waitedRun.Entry.MovedBack || waitedRun.Entry.From != atRun.Entry.From {
+					t.Fatalf("the implementer's entry is counted as raised by a move back %t from %q where k was free and %t from %q after the wait for k, want both, from one phase",
+						atRun.Entry.MovedBack, atRun.Entry.From, waitedRun.Entry.MovedBack, waitedRun.Entry.From)
+				}
+			})
+			t.Run("report and names", func(t *testing.T) {
+				if slices.ContainsFunc(tc.names, func(name string) bool { return !strings.Contains(at.Task, name) }) ||
+					strings.Count(at.Task, "Handoff:") != tc.handoffs {
+					t.Fatalf("the start of the move back is told %q,\nwant the report %d times and the names %q", at.Task, tc.handoffs, tc.names)
+				}
+			})
 		})
 	}
 }
@@ -636,59 +726,44 @@ func TestAStepOfThePlansOneTaskStartsForItsAgentAtOnce(t *testing.T) {
 	})
 }
 
-// An agent freed by a task is handed on while the issue stands in awaiting_children holding
-// another task's start (handOnAgents, handOn): tasks a, b and c run on LEGION-208, with b's step
-// and c's waiting step on one agent k, and an open Dispatch child holds a's next start so the
-// issue stands in awaiting_children while b works on at its own place (record.StandingOfTask).
-// (1) b's step passes and frees k: c's waiting step starts for k in that transaction.
-// (2) b's next step also uses k (on a merged pull request so the open child holds only a's start):
-// b's step passes, c starts for k, and b waits behind c with nothing of b's next step started.
-// (3) While b still holds k and the issue stands in awaiting_children, a settle of the issue leaves
-// c waiting: handOn reads the busy agent from the running steps of the task's copy
-// (record.Store.RunningSteps), not from the stored issue, whose record.RunningOf answers none in
-// awaiting_children.
-// (4) The agent's longest waiter (a) has its start held by the children wait while a later waiter
-// of k (c) holds no start of the wait: when b finishes and frees k, c starts on k and a stays held
-// and waiting.
-// (5) a's held start shares k (reviewer:k, running with step_wait empty and HeldStart set): when b
-// finishes and frees k, c starts on k while a's held step stays held with nothing started.
-//
-// The faults it catches are: handOnAgents skipping every issue in awaiting_children (its control:
-// `if issue == nil || issue.Phase == phase.AwaitingChildren {` in internal/workflow/run_end.go,
-// under which c stays waiting in (1) and (2)); handOn reading the busy agent off the stored issue
-// (its control: a check that any running step of the stored issue's Running names agent as its
-// plan agent, RunningStep.Agent, in place of agentBusyIn in internal/workflow/run_end.go, under
-// which handOn logs a hand-on of k to c while b still runs on k in (3), and c's start waits
-// again in waitForAgent); handOnAgents trying only the first waiter of each agent (its control: a
-// map of tried agents in handOnAgents's loop over waiting that skips later waiters of an
-// already-tried agent, under which c stays waiting in (4)); waitForAgent not skipping held
-// waiters (its control: `if waiter.Agent != agent {` in internal/workflow/effects.go, without
-// record.StartHeldByChildren, under which c's start waits behind a in (4)); and the busy rule
-// handOn and waitForAgent share counting a running step whose own start the children wait holds
-// (its control: `return step.Agent == agent && step.Task != task` in agentBusyIn in
-// internal/workflow/effects.go, under which a's held step reads as holding k and c stays waiting in
-// (5)).
+// This starts from the state the owner migration leaves; no register_plan reaches it.
+// a owns its held reviewer start, b runs on k, c waits for k, and z needs all three.
+// The issue stands in implementing beside a's wait. Each case seeds that migrated state
+// directly with seedTasks and cwOwnedWait rather than changing a running one-task plan.
+// b's pass frees k for c; if b's next step also needs k, b waits behind c. A settle while b
+// still holds k starts nothing. If a's held reviewer also uses k, it neither reserves k against
+// c nor takes c's turn when b frees it. No case starts a's held review.
 func TestAFreedAgentIsHandedOnWhileAnotherTasksStartWaitsOnChildren(t *testing.T) {
 	t.Parallel()
 	t.Run("b finishes and frees k", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine, _ := waitEngine()
-		root := stepRoot(t, pool, phase.Admitted)
+		root := stepRoot(t, pool, phase.Implementing)
 		seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
-		seedKeyed(t, pool, root.Key, root.Generation,
-			keyedTask{id: "a", steps: []string{"tester", "reviewer"}, state: record.TaskWaiting},
-			keyedTask{id: "b", steps: []string{"implementer:k"}, state: record.TaskWaiting},
-			keyedTask{id: "c", steps: []string{"implementer:k"}, state: record.TaskWaiting},
-			keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"a", "b", "c"}, state: record.TaskWaiting})
-		firstStep(t, pool, engine, root.Key)
-		assertWaits(t, tasksOf(t, pool, engine, root.Key), "c", stepPlace(1), record.StepWaitAgent)
-
-		mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
-		taskMoves(t, pool, engine, root.Key, "a", TriggerTesterPassed, "")
-		if waiting := issueOf(t, pool, engine, root.Key); waiting.Phase != phase.AwaitingChildren || waiting.ChildrenWait == nil {
-			t.Fatalf("%s after a's tester passed stands in %s holding %+v, want awaiting_children", root.Key, waiting.Phase, waiting.ChildrenWait)
+		seedTasks(t, pool, root.Key, root.Generation,
+			planTask{id: "a", steps: []string{"tester", "reviewer"}, agents: []claim.Agent{"tester", "reviewer"}, state: record.TaskRunning, place: stepPlace(2)},
+			planTask{id: "b", steps: []string{"implementer:k"}, agents: []claim.Agent{"k"}, state: record.TaskRunning, place: stepPlace(1)},
+			planTask{id: "c", steps: []string{"implementer:k"}, agents: []claim.Agent{"k"}, state: record.TaskRunning, place: stepPlace(1)},
+			planTask{id: "z", steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer-z"}, needs: []string{"a", "b", "c"}, state: record.TaskWaiting})
+		for _, task := range []string{"b", "c"} {
+			seedTaskBranch(t, pool, root.Key, task, claim.TaskBranch(root.Key, task))
 		}
+		since := stepClock.Add(-time.Hour)
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			return record.NewStore().SetStepWait(t.Context(), tx, root.Key, root.Generation, "c", record.StepWaitAgent, &since)
+		})
+		mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
+		cwOwnedWait(t, pool, root.Key, "a", phase.Reviewing, phase.Implementing, "in_progress")
+		seedRun(t, pool, root.Key, root.Generation, "b", 1, agentClaim(t, root.Key, "k"), true)
+		seedOutboxRow(t, pool, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Key, Role: claim.RoleImplementer,
+			Claim: agentClaim(t, root.Key, "k"), PlanTask: "b", Branch: claim.TaskBranch(root.Key, "b"),
+			Generation: root.Generation, Phase: phase.Implementing, Task: "Continue b. Task: b.", NeedsSlot: true})
+		root = storedIssue(t, pool, root.Key)
+		assertWaits(t, tasksOf(t, pool, engine, root.Key), "b", stepPlace(1), record.StepWaitNone)
+		assertWaits(t, tasksOf(t, pool, engine, root.Key), "c", stepPlace(1), record.StepWaitAgent)
+		assertStartOf(t, newestStart(t, pool, root.Key, claim.RoleImplementer), "b")
 
+		seedTaskPRs(t, pool, root.Key, "b")
 		taskMoves(t, pool, engine, root.Key, "b", TriggerImplementationReady, "")
 
 		tasks := tasksOf(t, pool, engine, root.Key)
@@ -700,32 +775,36 @@ func TestAFreedAgentIsHandedOnWhileAnotherTasksStartWaitsOnChildren(t *testing.T
 	t.Run("b's next step also uses k", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine, _ := waitEngine()
-		root := stepRoot(t, pool, phase.Admitted)
+		root := stepRoot(t, pool, phase.Implementing)
 		seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
-		seedKeyed(t, pool, root.Key, root.Generation,
-			keyedTask{id: "a", steps: []string{"tester", "reviewer"}, state: record.TaskWaiting},
-			keyedTask{id: "b", steps: []string{"implementer:k", "reviewer:k"}, state: record.TaskWaiting},
-			keyedTask{id: "c", steps: []string{"implementer:k"}, state: record.TaskWaiting},
-			keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"a", "b", "c"}, state: record.TaskWaiting})
-		firstStep(t, pool, engine, root.Key)
-		assertWaits(t, tasksOf(t, pool, engine, root.Key), "c", stepPlace(1), record.StepWaitAgent)
-
-		// Put a merged pull request on LEGION-208's branch so b's move onto its reviewer's step
-		// is not held by the open child (childrenHoldingStart), while a's move still is on its
-		// own unmerged task branch.
-		seedPR(t, pool, record.PullRequest{Issue: root.Key, Repo: root.Repo, Branch: claim.IssueBranch(root.Key),
-			Base: root.DefaultBranch, Number: 11, State: record.PullRequestMerged, HeadSHA: "head-b"})
-		mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
-		onTask(t, pool, engine, root.Key, "a", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
-			row, err := engine.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleTester)
-			if err != nil {
-				return err
-			}
-			return engine.transition(ctx, tx, s, TriggerTesterPassed, record.TaskPlace{}, row, nil, "")
-		})
-		if waiting := issueOf(t, pool, engine, root.Key); waiting.Phase != phase.AwaitingChildren || waiting.ChildrenWait == nil {
-			t.Fatalf("%s after a's tester passed stands in %s holding %+v, want awaiting_children", root.Key, waiting.Phase, waiting.ChildrenWait)
+		seedTasks(t, pool, root.Key, root.Generation,
+			planTask{id: "a", steps: []string{"tester", "reviewer"}, agents: []claim.Agent{"tester", "reviewer"}, state: record.TaskRunning, place: stepPlace(2)},
+			planTask{id: "b", steps: []string{"implementer:k", "reviewer:k"}, agents: []claim.Agent{"k", "k"}, state: record.TaskRunning, place: stepPlace(1)},
+			planTask{id: "c", steps: []string{"implementer:k"}, agents: []claim.Agent{"k"}, state: record.TaskRunning, place: stepPlace(1)},
+			planTask{id: "z", steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer-z"}, needs: []string{"a", "b", "c"}, state: record.TaskWaiting})
+		for _, task := range []string{"b", "c"} {
+			seedTaskBranch(t, pool, root.Key, task, claim.TaskBranch(root.Key, task))
 		}
+		since := stepClock.Add(-time.Hour)
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			return record.NewStore().SetStepWait(t.Context(), tx, root.Key, root.Generation, "c", record.StepWaitAgent, &since)
+		})
+		mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
+		cwOwnedWait(t, pool, root.Key, "a", phase.Reviewing, phase.Implementing, "in_progress")
+		seedRun(t, pool, root.Key, root.Generation, "b", 1, agentClaim(t, root.Key, "k"), true)
+		seedOutboxRow(t, pool, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Key, Role: claim.RoleImplementer,
+			Claim: agentClaim(t, root.Key, "k"), PlanTask: "b", Branch: claim.TaskBranch(root.Key, "b"),
+			Generation: root.Generation, Phase: phase.Implementing, Task: "Continue b. Task: b.", NeedsSlot: true})
+		root = storedIssue(t, pool, root.Key)
+		assertWaits(t, tasksOf(t, pool, engine, root.Key), "b", stepPlace(1), record.StepWaitNone)
+		assertWaits(t, tasksOf(t, pool, engine, root.Key), "c", stepPlace(1), record.StepWaitAgent)
+		assertStartOf(t, newestStart(t, pool, root.Key, claim.RoleImplementer), "b")
+
+		// Put a merged pull request on b's own branch so b's move onto its reviewer's step is not
+		// held by the open child (childrenHoldingStart), while a's move, on stepRoot's #42 on the
+		// issue's branch, which a took, still is.
+		seedPR(t, pool, record.PullRequest{Issue: root.Key, Repo: root.Repo, Branch: claim.TaskBranch(root.Key, "b"),
+			Base: root.DefaultBranch, Number: 11, State: record.PullRequestMerged, HeadSHA: "head-b"})
 
 		taskMoves(t, pool, engine, root.Key, "b", TriggerImplementationReady, "")
 
@@ -739,21 +818,30 @@ func TestAFreedAgentIsHandedOnWhileAnotherTasksStartWaitsOnChildren(t *testing.T
 	t.Run("k is still held by b", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine, logged := waitEngine()
-		root := stepRoot(t, pool, phase.Admitted)
+		root := stepRoot(t, pool, phase.Implementing)
 		seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
-		seedKeyed(t, pool, root.Key, root.Generation,
-			keyedTask{id: "a", steps: []string{"tester", "reviewer"}, state: record.TaskWaiting},
-			keyedTask{id: "b", steps: []string{"implementer:k"}, state: record.TaskWaiting},
-			keyedTask{id: "c", steps: []string{"implementer:k"}, state: record.TaskWaiting},
-			keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"a", "b", "c"}, state: record.TaskWaiting})
-		firstStep(t, pool, engine, root.Key)
-		assertWaits(t, tasksOf(t, pool, engine, root.Key), "c", stepPlace(1), record.StepWaitAgent)
-
-		mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
-		taskMoves(t, pool, engine, root.Key, "a", TriggerTesterPassed, "")
-		if waiting := issueOf(t, pool, engine, root.Key); waiting.Phase != phase.AwaitingChildren || waiting.ChildrenWait == nil {
-			t.Fatalf("%s after a's tester passed stands in %s holding %+v, want awaiting_children", root.Key, waiting.Phase, waiting.ChildrenWait)
+		seedTasks(t, pool, root.Key, root.Generation,
+			planTask{id: "a", steps: []string{"tester", "reviewer"}, agents: []claim.Agent{"tester", "reviewer"}, state: record.TaskRunning, place: stepPlace(2)},
+			planTask{id: "b", steps: []string{"implementer:k"}, agents: []claim.Agent{"k"}, state: record.TaskRunning, place: stepPlace(1)},
+			planTask{id: "c", steps: []string{"implementer:k"}, agents: []claim.Agent{"k"}, state: record.TaskRunning, place: stepPlace(1)},
+			planTask{id: "z", steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer-z"}, needs: []string{"a", "b", "c"}, state: record.TaskWaiting})
+		for _, task := range []string{"b", "c"} {
+			seedTaskBranch(t, pool, root.Key, task, claim.TaskBranch(root.Key, task))
 		}
+		since := stepClock.Add(-time.Hour)
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			return record.NewStore().SetStepWait(t.Context(), tx, root.Key, root.Generation, "c", record.StepWaitAgent, &since)
+		})
+		mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
+		cwOwnedWait(t, pool, root.Key, "a", phase.Reviewing, phase.Implementing, "in_progress")
+		seedRun(t, pool, root.Key, root.Generation, "b", 1, agentClaim(t, root.Key, "k"), true)
+		seedOutboxRow(t, pool, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Key, Role: claim.RoleImplementer,
+			Claim: agentClaim(t, root.Key, "k"), PlanTask: "b", Branch: claim.TaskBranch(root.Key, "b"),
+			Generation: root.Generation, Phase: phase.Implementing, Task: "Continue b. Task: b.", NeedsSlot: true})
+		root = storedIssue(t, pool, root.Key)
+		assertWaits(t, tasksOf(t, pool, engine, root.Key), "b", stepPlace(1), record.StepWaitNone)
+		assertWaits(t, tasksOf(t, pool, engine, root.Key), "c", stepPlace(1), record.StepWaitAgent)
+		assertStartOf(t, newestStart(t, pool, root.Key, claim.RoleImplementer), "b")
 
 		// Touch the issue in a settled transaction while b still holds k: handOn must see b's
 		// running step on s.issue and leave c waiting, without logging a hand-on.
@@ -771,84 +859,40 @@ func TestAFreedAgentIsHandedOnWhileAnotherTasksStartWaitsOnChildren(t *testing.T
 		}
 	})
 
-	t.Run("a held waiter waits longer than c", func(t *testing.T) {
-		pool := migratedPool(t)
-		engine, _ := waitEngine()
-		root := stepRoot(t, pool, phase.Admitted)
-		seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
-		seedKeyed(t, pool, root.Key, root.Generation,
-			keyedTask{id: "a", steps: []string{"implementer:k"}, needs: []string{"x"}, state: record.TaskWaiting},
-			keyedTask{id: "b", steps: []string{"implementer:k"}, state: record.TaskWaiting},
-			keyedTask{id: "c", steps: []string{"implementer:k"}, needs: []string{"y"}, state: record.TaskWaiting},
-			keyedTask{id: "x", steps: []string{"tester:x"}, state: record.TaskWaiting},
-			keyedTask{id: "y", steps: []string{"tester:y"}, state: record.TaskWaiting},
-			keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"a", "b", "c"}, state: record.TaskWaiting})
-		firstStep(t, pool, engine, root.Key)
-		taskMoves(t, pool, engine, root.Key, "x", TriggerTesterPassed, "")
-		taskMoves(t, pool, engine, root.Key, "y", TriggerTesterPassed, "")
-
-		mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
-		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-			issue, err := engine.store.Issue(ctx, tx, root.Key)
-			if err != nil {
-				return err
-			}
-			moved, err := engine.StopForChildren(ctx, tx, *issue, []record.OpenChild{{Key: cwChild, Status: "todo"}}, nil)
-			if err != nil {
-				return err
-			}
-			if !moved {
-				t.Fatalf("StopForChildren did not move %s to awaiting_children", root.Key)
-			}
-			return nil
-		})
-		if waiting := issueOf(t, pool, engine, root.Key); waiting.Phase != phase.AwaitingChildren || waiting.ChildrenWait == nil {
-			t.Fatalf("%s after StopForChildren stands in %s holding %+v, want awaiting_children", root.Key, waiting.Phase, waiting.ChildrenWait)
-		}
-		before := tasksOf(t, pool, engine, root.Key)
-		assertWaits(t, before, "a", stepPlace(1), record.StepWaitAgent)
-		assertWaits(t, before, "c", stepPlace(1), record.StepWaitAgent)
-		if before["a"].HeldStart.Start != phase.Implementing || before["c"].HeldStart != (record.HeldStart{}) {
-			t.Fatalf("held starts before b finishes: a=%+v c=%+v, want a holding implementing and c holding none", before["a"].HeldStart, before["c"].HeldStart)
-		}
-
-		taskMoves(t, pool, engine, root.Key, "b", TriggerImplementationReady, "")
-
-		tasks := tasksOf(t, pool, engine, root.Key)
-		assertTask(t, tasks, "b", record.TaskDone, stepPlace(1))
-		assertWaits(t, tasks, "c", stepPlace(1), record.StepWaitNone)
-		assertStartOf(t, newestStart(t, pool, root.Key, claim.RoleImplementer), "c")
-		assertWaits(t, tasks, "a", stepPlace(1), record.StepWaitAgent)
-		if tasks["a"].HeldStart.Start != phase.Implementing {
-			t.Fatalf("task a's held start after b finishes = %+v, want implementing", tasks["a"].HeldStart)
-		}
-		assertNothingStarted(t, pool, root.Key, "a", stepPlace(1))
-	})
-
 	t.Run("a's held start shares k", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine, _ := waitEngine()
-		root := stepRoot(t, pool, phase.Admitted)
+		root := stepRoot(t, pool, phase.Implementing)
 		seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
-		seedKeyed(t, pool, root.Key, root.Generation,
-			keyedTask{id: "a", steps: []string{"tester", "reviewer:k"}, state: record.TaskWaiting},
-			keyedTask{id: "b", steps: []string{"implementer:k"}, state: record.TaskWaiting},
-			keyedTask{id: "c", steps: []string{"implementer:k"}, state: record.TaskWaiting},
-			keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"a", "b", "c"}, state: record.TaskWaiting})
-		firstStep(t, pool, engine, root.Key)
-		assertWaits(t, tasksOf(t, pool, engine, root.Key), "c", stepPlace(1), record.StepWaitAgent)
-
-		mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
-		taskMoves(t, pool, engine, root.Key, "a", TriggerTesterPassed, "")
-		if waiting := issueOf(t, pool, engine, root.Key); waiting.Phase != phase.AwaitingChildren || waiting.ChildrenWait == nil {
-			t.Fatalf("%s after a's tester passed stands in %s holding %+v, want awaiting_children", root.Key, waiting.Phase, waiting.ChildrenWait)
+		seedTasks(t, pool, root.Key, root.Generation,
+			planTask{id: "a", steps: []string{"tester", "reviewer:k"}, agents: []claim.Agent{"tester", "k"}, state: record.TaskRunning, place: stepPlace(2)},
+			planTask{id: "b", steps: []string{"implementer:k"}, agents: []claim.Agent{"k"}, state: record.TaskRunning, place: stepPlace(1)},
+			planTask{id: "c", steps: []string{"implementer:k"}, agents: []claim.Agent{"k"}, state: record.TaskRunning, place: stepPlace(1)},
+			planTask{id: "z", steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer-z"}, needs: []string{"a", "b", "c"}, state: record.TaskWaiting})
+		for _, task := range []string{"b", "c"} {
+			seedTaskBranch(t, pool, root.Key, task, claim.TaskBranch(root.Key, task))
 		}
+		since := stepClock.Add(-time.Hour)
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			return record.NewStore().SetStepWait(t.Context(), tx, root.Key, root.Generation, "c", record.StepWaitAgent, &since)
+		})
+		mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
+		cwOwnedWait(t, pool, root.Key, "a", phase.Reviewing, phase.Implementing, "in_progress")
+		seedRun(t, pool, root.Key, root.Generation, "b", 1, agentClaim(t, root.Key, "k"), true)
+		seedOutboxRow(t, pool, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Key, Role: claim.RoleImplementer,
+			Claim: agentClaim(t, root.Key, "k"), PlanTask: "b", Branch: claim.TaskBranch(root.Key, "b"),
+			Generation: root.Generation, Phase: phase.Implementing, Task: "Continue b. Task: b.", NeedsSlot: true})
+		root = storedIssue(t, pool, root.Key)
+		assertWaits(t, tasksOf(t, pool, engine, root.Key), "b", stepPlace(1), record.StepWaitNone)
+		assertWaits(t, tasksOf(t, pool, engine, root.Key), "c", stepPlace(1), record.StepWaitAgent)
+		assertStartOf(t, newestStart(t, pool, root.Key, claim.RoleImplementer), "b")
 		before := tasksOf(t, pool, engine, root.Key)
 		assertWaits(t, before, "a", stepPlace(2), record.StepWaitNone)
-		if before["a"].HeldStart.Start != phase.Reviewing {
-			t.Fatalf("task a's held start before b finishes = %+v, want reviewing", before["a"].HeldStart)
+		if waiting := issueOf(t, pool, engine, root.Key); waiting.ChildrenWait.Start != phase.Reviewing {
+			t.Fatalf("the start %s's wait holds before b finishes = %s, want a's reviewing", root.Key, waiting.ChildrenWait.Start)
 		}
 
+		seedTaskPRs(t, pool, root.Key, "b")
 		taskMoves(t, pool, engine, root.Key, "b", TriggerImplementationReady, "")
 
 		tasks := tasksOf(t, pool, engine, root.Key)
@@ -856,8 +900,9 @@ func TestAFreedAgentIsHandedOnWhileAnotherTasksStartWaitsOnChildren(t *testing.T
 		assertWaits(t, tasks, "c", stepPlace(1), record.StepWaitNone)
 		assertStartOf(t, newestStart(t, pool, root.Key, claim.RoleImplementer), "c")
 		assertWaits(t, tasks, "a", stepPlace(2), record.StepWaitNone)
-		if tasks["a"].HeldStart.Start != phase.Reviewing {
-			t.Fatalf("task a's held start after b finishes = %+v, want reviewing", tasks["a"].HeldStart)
+		if waiting := issueOf(t, pool, engine, root.Key); waiting.Phase != phase.Implementing || waiting.ChildrenWait == nil ||
+			waiting.ChildrenWait.Start != phase.Reviewing || waiting.ChildrenWait.Owner != root.ChildrenWait.Owner {
+			t.Fatalf("%s after b finishes stands in %s holding %+v, want c's implementing phase holding a's reviewing", root.Key, waiting.Phase, waiting.ChildrenWait)
 		}
 		assertNothingStarted(t, pool, root.Key, "a", stepPlace(2))
 	})
@@ -868,9 +913,10 @@ func TestAFreedAgentIsHandedOnWhileAnotherTasksStartWaitsOnChildren(t *testing.T
 // `implementer:k`, and c, `implementer reviewer:k`, run at their implementer's steps, and z, a
 // tester's, needs both. c's reviewer requested changes at entry 1, on headOne, and c's pull request
 // #44 on its own branch stands at head-c since. c's implementer passes: c's reviewer's step waits
-// for k, which does b's step, and its row still stands at entry 1, with its handoff and its
-// decision cleared (clearHandoff). The review reaches #44 during the wait; then b passes and frees
-// k, and c's reviewer's step starts for k, raising entry 2 on that row as it stands (stepRunRow).
+// for k, which does b's step, and its run still stands at entry 1, its row's handoff and decision
+// cleared (clearHandoff). The review reaches #44 during the wait; then b passes and frees k, and
+// c's reviewer's step starts for k, raising entry 2 on the run it starts, its row as it stands
+// (stepRunRow).
 // (1) A late review-App review of entry 1, the reviewer's own (its footer names the session c's
 // reviewer's claim records, headOne and entry 1), writes no refusal and no decision on c's
 // reviewer's row, and the round the hand-on starts holds none.
@@ -912,17 +958,20 @@ func TestAReviewAppReviewDecidesNothingForAStepThatWaitsForItsAgent(t *testing.T
 				keyedTask{id: "z", steps: []string{"tester"}, needs: []string{"b", "c"}, state: record.TaskWaiting})
 			seedTaskPRs(t, pool, root.Key, "c")
 			k := agentClaim(t, root.Key, "k")
-			seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleReviewer, Claim: k, StepTask: "c", StepPlace: 2, Entry: 1,
-				EntryTask: "Continue root. Issue: LEGION-208. Task: c. Phase: reviewing. Pull request: #44.", EntryRaisedAt: raised,
+			// c's reviewer's run of its step raised entry 1, and its row holds the round's report
+			// and decision. The plan holds three tasks, so the run is seeded at c's step by name.
+			seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleReviewer, Claim: k, StepTask: "c", StepPlace: 2,
 				HandoffRecord: "review-c", HandoffVersion: 1, Summary: "reviewed",
 				Decision: &record.ReviewDecision{State: "changes_requested", Body: "rename the widget", Head: headOne}})
+			seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "c", Kind: record.PlaceStep, Place: 2}, k,
+				record.RunEntry{Entry: 1, Task: "Continue root. Issue: LEGION-208. Task: c. Phase: reviewing. Pull request: #44."}, raised, false)
 			seedClaimSession(t, pool, k, "ses-reviewer")
 			assertRound := func(when string, entry int64) {
 				t.Helper()
 				row, _ := record.StepRowOf(issuePhases(t, pool, root.Key), claim.RoleReviewer, "c", 2)
-				switch {
-				case row.Entry != entry:
-					t.Fatalf("c's reviewer's row %s stands at entry %d, want %d", when, row.Entry, entry)
+				switch run := roleEntryRuns(t, pool, root.Key, claim.RoleReviewer)[rowStep{"c", 2}]; {
+				case run.Entry.Entry != entry:
+					t.Fatalf("c's reviewer's run %s stands at entry %d, want %d", when, run.Entry.Entry, entry)
 				case tc.decides == "" && row.Decision != nil:
 					t.Fatalf("c's reviewer's row %s holds %+v, want no decision and no refusal: a review-App review decides nothing for a step that waits for its agent",
 						when, *row.Decision)
@@ -943,6 +992,172 @@ func TestAReviewAppReviewDecidesNothingForAStepThatWaitsForItsAgent(t *testing.T
 			assertTask(t, tasks, "b", record.TaskDone, stepPlace(1))
 			assertWaits(t, tasks, "c", stepPlace(2), record.StepWaitNone)
 			assertRound("in the round the hand-on started", 2)
+		})
+	}
+}
+
+// A person's approval before a keyed reviewer's first entry remains on that step through its
+// agent wait. Tasks a and b are each `implementer reviewer:k`: k's first step is a's review, so k
+// is a reviewer agent. k works a's review on an open run of a's step, whose start raised the
+// reviewer's entry 1, and b's review waits for k. No run of b's step exists during the wait, so
+// the approval creates neither a worker nor a run identity. Once a's review passes and frees k, the
+// start opens b's reviewer's run on k at entry 2, one above a's, and keeps the approval.
+// This catches a review that loses the decision during the wait or starts the role's own claim.
+func TestAPersonsReviewBeforeAKeyedReviewersEntryLeavesItsStepToThatAgent(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine, _ := waitEngine()
+	root := stepRoot(t, pool, phase.Implementing)
+	seedKeyed(t, pool, root.Key, root.Generation,
+		keyedTask{id: "a", steps: []string{"implementer", "reviewer:k"}, state: record.TaskRunning, place: stepPlace(2)},
+		keyedTask{id: "b", steps: []string{"implementer", "reviewer:k"}, state: record.TaskRunning, place: stepPlace(1)},
+		keyedTask{id: "z", steps: []string{"tester"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+	seedTaskPRs(t, pool, root.Key, "b")
+	k := agentClaim(t, root.Key, "k")
+	// k works a's review: the open run of a's step, whose start raised the reviewer's entry 1, the
+	// row that start wrote for the step, and k's claim, of the reviewer.
+	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleReviewer, StepTask: "a", StepPlace: 2})
+	seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 2}, k,
+		record.RunEntry{Entry: 1, Task: "Continue root. Issue: LEGION-208. Task: a. Phase: reviewing."}, stepClock, true)
+	seedClaimSession(t, pool, k, "ses-k")
+	assertRow := func(when string, entry int64) {
+		t.Helper()
+		row, found := record.StepRowOf(issuePhases(t, pool, root.Key), claim.RoleReviewer, "b", 2)
+		run := roleEntryRuns(t, pool, root.Key, claim.RoleReviewer)[rowStep{"b", 2}]
+		wantWorker := claim.Token("")
+		if entry != 0 {
+			wantWorker = k
+		}
+		switch {
+		case found != record.RowOfTheStep || run.Entry.Entry != entry:
+			t.Fatalf("b's reviewer's run %s is %+v (row found %d), want entry %d", when, run, found, entry)
+		case run.Claim != wantWorker:
+			t.Fatalf("b's reviewer's run %s names claim %s, want %s", when, run.Claim, wantWorker)
+		case row.Decision == nil || row.Decision.State != "approved" || !row.Decision.Person:
+			t.Fatalf("b's reviewer's row %s holds %+v, want the person's approval", when, row.Decision)
+		}
+		var worker claim.Token
+		onTask(t, pool, engine, root.Key, "b", func(ctx context.Context, tx pgx.Tx, s TaskScope) (err error) {
+			worker, err = entryWorker(s, claim.RoleReviewer, run)
+			return err
+		})
+		if worker != k {
+			t.Fatalf("the worker of b's reviewer's step %s is %s, want its planned claim %s before the start and its stored claim after it", when, worker, k)
+		}
+	}
+
+	taskMoves(t, pool, engine, root.Key, "b", TriggerImplementationReady, "")
+	assertWaits(t, tasksOf(t, pool, engine, root.Key), "b", stepPlace(2), record.StepWaitAgent)
+	if _, found := record.StepRowOf(issuePhases(t, pool, root.Key), claim.RoleReviewer, "b", 2); found != record.NoRowOfTheStep {
+		t.Fatalf("b's reviewer's step waits for k with its row found %d, want none: the step has not been entered", found)
+	}
+
+	mustTake(t, "a person's approval", applyFacts(t, pool, engine)("review-in-the-wait", intake.PullRequestReview{Repo: "sjawhar/legion",
+		Number: 44, ID: 1, State: "approved", CommitID: "head-b", Author: "a-writer", AuthorCanWrite: true,
+		Body: "Approved on the owner's account.", SubmittedAt: stepClock.Add(time.Hour)}))
+	assertWaits(t, tasksOf(t, pool, engine, root.Key), "b", stepPlace(2), record.StepWaitAgent)
+	assertRow("during the wait", 0)
+
+	taskMoves(t, pool, engine, root.Key, "a", TriggerReviewApproved, "")
+	tasks := tasksOf(t, pool, engine, root.Key)
+	assertTask(t, tasks, "a", record.TaskDone, stepPlace(2))
+	assertWaits(t, tasks, "b", stepPlace(2), record.StepWaitNone)
+	assertRow("in the round the hand-on started", 2)
+}
+
+// A review-App review that reaches a task while a step of it that is not the reviewer's waits for
+// its agent decides nothing, in the wait and in the reviewer's next round after it, and the pull
+// request records it as the newest deciding review it has had (record.PullRequest.ReviewSeen), as
+// it records one that reaches a task in any phase of no review round. Tasks a, `implementer:k`,
+// and b, `implementer reviewer:r tester:k`, run, and z, a tester's, needs both: a holds agent k at
+// its step, and b stands at its review, at entry 1, with its pull request #44 at head-b. b's review
+// is approved: b's tester's step waits for k, and b's reviewer's row still stands at entry 1.
+// The reviewer's own approval of entry 1 and head-b, submitted before that move and delivered
+// late, reaches #44 in the wait: b's step still waits, the reviewer's row holds no decision and no
+// refusal, and #44 has seen the review (its id and its time). Then a passes and frees k, b's
+// tester's step starts, its fail sends b back to its first step, and its implementer's pass starts
+// b's reviewer's step for round 2, raising entry 2. The daemon's read of the pull request's
+// reviews lists each review newer than ReviewSeen, so it would bring the review again, and here
+// it arrives again as a read brings it: the reviewer's row still holds no decision, and #44 has
+// seen the review it had. Two rows: the review's footer names entry 1, which the time and entry
+// rule of earlierRound drops in round 2 whether or not #44 has seen the review, and its footer
+// names no entry, which that rule does not drop: only ReviewSeen keeps it out of round 2.
+//
+// The fault it catches is a review of the round before that the wait drops and records nothing
+// of, so that a footer that names no entry decides round 2 (its control: `if false {` in place of
+// `if seen {` in review in internal/workflow/review.go, under which #44 has not seen the review
+// in the wait, in both rows, and, were that not asserted, the row of a footer that names no entry
+// holds the approval in round 2).
+func TestAReviewAppReviewOfTheRoundBeforeDecidesNoLaterRoundWhileALaterStepWaitsForItsAgent(t *testing.T) {
+	t.Parallel()
+	raised := stepClock.Add(-time.Hour)
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{name: "a footer that names the entry", body: reviewBodyOfEntry("ship it", "ses-reviewer", "head-b", 1)},
+		{name: "a footer that names no entry", body: reviewBody("ship it", "head-b")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			review := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 44, ID: 1, State: "approved", CommitID: "head-b",
+				Author: testReviewApp, Body: tc.body, SubmittedAt: raised.Add(time.Minute)}
+			pool := migratedPool(t)
+			engine, _ := waitEngine()
+			root := stepRoot(t, pool, phase.Implementing)
+			seedKeyed(t, pool, root.Key, root.Generation,
+				keyedTask{id: "a", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1)},
+				keyedTask{id: "b", steps: []string{"implementer", "reviewer:r", "tester:k"}, state: record.TaskRunning, place: stepPlace(2)},
+				keyedTask{id: "z", steps: []string{"tester"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+			seedTaskPRs(t, pool, root.Key, "b")
+			reviewer := agentClaim(t, root.Key, "r")
+			seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleReviewer, Claim: reviewer, StepTask: "b", StepPlace: 2,
+				HandoffRecord: "review-b", HandoffVersion: 1, Summary: "reviewed"})
+			seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: 2}, reviewer,
+				record.RunEntry{Entry: 1, Task: "Continue root. Issue: LEGION-208. Task: b. Phase: reviewing. Pull request: #44."}, raised, true)
+			seedClaimSession(t, pool, reviewer, "ses-reviewer")
+			assertRow := func(when string, entry int64) {
+				t.Helper()
+				row, _ := record.StepRowOf(issuePhases(t, pool, root.Key), claim.RoleReviewer, "b", 2)
+				switch run := roleEntryRuns(t, pool, root.Key, claim.RoleReviewer)[rowStep{"b", 2}]; {
+				case run.Entry.Entry != entry:
+					t.Fatalf("b's reviewer's run %s stands at entry %d, want %d", when, run.Entry.Entry, entry)
+				case row.Decision != nil:
+					t.Fatalf("b's reviewer's row %s holds %+v, want no decision and no refusal: a review of the round before decides nothing of this round",
+						when, *row.Decision)
+				}
+			}
+			assertSeen := func(when string) {
+				t.Helper()
+				got := pullRequestsOf(t, pool, root.Key)[44].ReviewSeen
+				if got.ID != review.ID || !got.SubmittedAt.Equal(review.SubmittedAt) {
+					t.Fatalf("b's pull request %s has seen %+v, want the review %d of %s: a review of the round before is recorded as the newest deciding review, so that no round after the wait takes it",
+						when, got, review.ID, review.SubmittedAt)
+				}
+			}
+
+			taskMoves(t, pool, engine, root.Key, "b", TriggerReviewApproved, "")
+			assertWaits(t, tasksOf(t, pool, engine, root.Key), "b", stepPlace(3), record.StepWaitAgent)
+
+			mustTake(t, tc.name, applyFacts(t, pool, engine)("review-in-the-wait", review))
+			assertWaits(t, tasksOf(t, pool, engine, root.Key), "b", stepPlace(3), record.StepWaitAgent)
+			assertRow("during the wait", 1)
+			assertSeen("during the wait")
+
+			taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
+			tasks := tasksOf(t, pool, engine, root.Key)
+			assertTask(t, tasks, "a", record.TaskDone, stepPlace(1))
+			assertWaits(t, tasks, "b", stepPlace(3), record.StepWaitNone)
+			taskMoves(t, pool, engine, root.Key, "b", TriggerTesterFailed, "")
+			taskMoves(t, pool, engine, root.Key, "b", TriggerImplementationReady, "")
+			assertWaits(t, tasksOf(t, pool, engine, root.Key), "b", stepPlace(2), record.StepWaitNone)
+			assertRow("in round 2", 2)
+
+			listed := review
+			listed.ReadFromList = true
+			mustTake(t, tc.name, applyFacts(t, pool, engine)("review-listed-in-round-2", listed))
+			assertRow("after the read of the reviews in round 2", 2)
+			assertSeen("after the read of the reviews in round 2")
 		})
 	}
 }

@@ -36,7 +36,7 @@ func (p *pullRequestHead) set(head string) {
 	p.head = head
 }
 
-func (p *pullRequestHead) read(context.Context, string) (string, error) {
+func (p *pullRequestHead) read(context.Context, string, claim.Token) (string, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.head, nil
@@ -71,8 +71,8 @@ func TestAReviewersNextRoundWaitsForAProcessAtTheNewHead(t *testing.T) {
 		},
 		hostWorkspaces:  true,
 		ensureWorkspace: func(context.Context, string, ghrepo.Repository, string) error { return nil },
-		reviewCommits: func(ctx context.Context, issue string) (string, string, error) {
-			head, err := recorded.read(ctx, issue)
+		reviewCommits: func(ctx context.Context, issue string, token claim.Token) (string, string, error) {
+			head, err := recorded.read(ctx, issue, token)
 			return head, "", err
 		},
 		prepareReview: func(_ context.Context, _ string, _ ghrepo.Repository, _, _, at string) error {
@@ -165,7 +165,7 @@ func (s headSpecs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.Sp
 	if err != nil || c.Role != claim.RoleReviewer {
 		return spec, err
 	}
-	spec.ReviewHead, err = s.recorded.read(ctx, c.Issue)
+	spec.ReviewHead, err = s.recorded.read(ctx, c.Issue, c.Token)
 	return spec, err
 }
 

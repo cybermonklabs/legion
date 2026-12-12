@@ -12,7 +12,7 @@
 // Nothing of the branch's path or of the completion's is stood in for. Dispatch is the real server
 // this checkout builds (startHandoffDispatch), on a database of its own on LEGION_TEST_PG_DSN's
 // server. The daemon is the whole daemon (run, through startDaemonLogging) with dispatch_url at that
-// server, booted on the owner's rig (newOwnerStepsRigSeeded) over four issues of one project. GitHub's
+// server, booted on the owner's rig (seededOwnerStepsRig) over four issues of one project. GitHub's
 // acme/widgets is a real bare git repository (githubtest.GitRepo): the daemon's branch rows read and
 // write its refs through GitHub's REST routes, which the GitHub stand-in answers through that
 // repository's own Handler (stepRecordsGitHub.serveRepository). Each implementer's workspace is a
@@ -36,6 +36,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -47,11 +48,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // afterMergePlan is the plan each arm's issue is given: one task a, the implementer then the
@@ -119,11 +122,15 @@ func newIssueBranchAfterMergeLive(t *testing.T) *issueBranchAfterMergeLive {
 	owner, name, _ := strings.Cut(liveRepo, "/")
 	l := &issueBranchAfterMergeLive{root: root, origin: githubtest.GitRepository(t, owner, name, "main"),
 		fixture: fixturegit.Isolated(t, t.TempDir()), shell: t.TempDir(), merges: map[string]priorMerge{}}
-	l.ownerStepsRig = newOwnerStepsRigSeeded(t, proof, startHandoffDispatch(t, root).scratchDispatch, 4, config.Project{}, l.seedHistory)
+	r := seededOwnerStepsRig(t, proof, startHandoffDispatch(t, root).scratchDispatch, 4, config.Project{}, newStepRecordsGitHub(t))
+	l.seedHistory(r)
+	r.boot()
+	r.registerArchitects()
+	l.ownerStepsRig = r
 	return l
 }
 
-// seedHistory builds, once newOwnerStepsRigSeeded has recorded the four issues, what each arm's
+// seedHistory builds, once seededOwnerStepsRig has recorded the four issues, what each arm's
 // issue holds before the daemon boots, on origin with git and in the store, and has the GitHub
 // stand-in serve origin as acme/widgets and each of the three pull requests merged at its real head
 // and merge commit:
@@ -364,13 +371,20 @@ func (l *issueBranchAfterMergeLive) startTask() *stepClaimant {
 }
 
 // workspace is the implementer's workspace of issue: a colocated jj clone of origin, made by the
-// real jj under an environment of the test's own (fixturegit.Isolated), in a directory of its own.
+// real jj under an environment of the test's own (fixturegit.Isolated), at the canonical location
+// workspace.Location gives the issue in its own temporary state directory.
 func (l *issueBranchAfterMergeLive) workspace(issue string) string {
 	l.t.Helper()
-	parent := l.t.TempDir()
-	workspace := filepath.Join(parent, strings.ToLower(issue))
-	l.fixture.Run(parent, "jj", "git", "clone", "--colocate", l.origin.Dir(), workspace)
-	return workspace
+	state := l.t.TempDir()
+	located, err := workspace.Location(state, ghrepo.MustParse(liveRepo), issue)
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(located.Dir), 0o755); err != nil {
+		l.t.Fatal(err)
+	}
+	l.fixture.Run(state, "jj", "git", "clone", "--colocate", l.origin.Dir(), located.Dir)
+	return located.Dir
 }
 
 // standOnMergedHead stands workspace on head, the merged head of issue's pull request, as the

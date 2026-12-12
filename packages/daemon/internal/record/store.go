@@ -90,10 +90,14 @@ func (s *Postgres) StatePublished() bool { return s.state.Load() != nil }
 // lifecycles, the design gates, the outbox rows of the starts owed (OwedStarts), the Dispatch
 // mirror with its claims (DispatchIssuesOf, DispatchChildren), the plan rows each issue's
 // record reads its running steps from (issueColumns' last column, pods.RunningColumn,
-// Issue.Running), and the delivery rank state the line is ordered by (RankState).
+// Issue.Running), the daemon's claims, whose recorded role says whether each such step is of its
+// agent's own role and so which claim it runs on (pods.AgentRoleSQL, PlanStep.OfAnotherRole), the
+// step-run rows the record of an issue at step, or held from step, computes its step role from
+// (observedStepRoleColumn, pods.StepRoleSQL, Issue.ObservedStepRole), and the delivery rank state
+// the line is ordered by (RankState).
 // TestAnAdmissionJudgementReadsOnlyTheJudgedTables holds a judgement's reads to this list.
 var judgedTables = []string{"issues", "issue_holds", "slots", "slot_waits", "tree_lifecycles", "design_gates", "outbox",
-	"dispatch_issues", "dispatch_claims", "issue_plans", "plan_tasks", "plan_steps", "admission_rank"}
+	"dispatch_issues", "dispatch_claims", "issue_plans", "plan_tasks", "plan_steps", "claims", "step_starts", "admission_rank"}
 
 // JudgedWrites is how many rows tx has inserted, updated or deleted so far in the tables an
 // admission judgement reads (judgedTables), as Postgres counts the current transaction's own
@@ -157,33 +161,47 @@ func (s *Postgres) Processed(ctx context.Context, tx pgx.Tx, source, eventID str
 // no document (PutIssue). It reads claim_left, the entry of the newest claim release that left the
 // issue's claim (RecordClaimLeft), as the JSON it stores, null for none, and
 // branch_started_generation, the newest generation whose start of the working copy at the issue's
-// branch has run (MarkBranchStarted), as it stands, observed_step_role, the step role the issue's
-// last write recorded (Issue.ObservedStepRole), as it stands, and tree_generation, the tree's run
-// (Issue.TreeGeneration). The four issues.memory_*
+// branch has run (MarkBranchStarted), as it stands, the step role the issue stands at, computed
+// from its step-run rows as it is read (observedStepRoleColumn, Issue.ObservedStepRole), and not
+// the copy its last write recorded, the issue's own state (issues.issue_state, Issue.OwnState) as
+// it stands, and tree_generation, the tree's run (Issue.TreeGeneration). The four issues.memory_*
 // columns are no part of it: what a unit was drawn is an assignment row of its own (AssignmentsOf,
 // AssignmentsFor), and nothing this release's daemon runs reads the columns but the back-fill of
 // 20261111045636_experiment_assignments. The merge snapshot reads as the empty Merge where none
-// stands. Its second-last column is the time the issue's hold began (Hold.Since), read off
+// stands. After the slot binding comes the time the issue's hold began (Hold.Since), read off
 // issue_holds, which only the engine's four moves into held write (MarkHoldBegan: a failed claim's
 // hold, the stop of a task, a parent's hold before its retro and the move of a task that leaves the
-// issue held for another task's hold); scanIssue keeps it for a held issue alone, so the lookup
-// runs for a held issue alone too. Its last column is no column of issues: it is the read of the
+// issue held for another task's hold); the lookup runs only where the copy names the phase the
+// hold came from (held_from), so a hold whose origin the record does not know, which began before
+// this release and which no move of it begins, reads no time an earlier hold left in the table
+// (Hold). Its last column is no column of issues: it is the read of the
 // issue's running steps from the plan rows of its generation (pods.RunningColumn), one row for each
 // task whose step runs, which scanIssue reads as Issue.Running. So issueColumns is no constant, and
 // each statement that selects it is a package variable built once (issueByKeySQL and those beside
 // each reader below), never text built again at every call.
-var issueColumns = builtSQL(`key, tree, project, title, parent, phase, generation, status, rank, handed_over, taken_back, linger_until, held_from, last_dispatch_seq, coalesce(hold_reason, ''), dispatch_status, repo, default_branch, github_repo, repo_before, repo_corrected_at, repo_change_pending, repo_change_reason, awaiting_ask, awaiting_gate_version, coalesce(awaiting_artifact, ''), awaiting_answered_at, coalesce(awaiting_answered_by, ''), coalesce(awaiting_answered_detail, ''), coalesce(awaiting_answered_document_at = awaiting_answered_at, false), coalesce(awaiting_answered_version, 0), coalesce(awaiting_answered_artifact, ''), coalesce(awaiting_answered_step, ''), awaiting_since_seq, awaiting_since, handout_seq, coalesce(declared_seq, 0), declared_at, nullif(ancestry, '{}'), handed_over_from, coalesce(told_parent, ''), moved_at, tree_stalled_told_at, released_for_wait_at, coalesce(view_of, ''), children_wait_start, children_wait_task, children_wait_reason, children_wait_since, nullif(children_wait_children, '{}'), children_waited_at, members_owed, priority, resolved_known, resolved_priority, priority_from, ` +
+var issueColumns = builtSQL(`key, tree, project, title, parent, phase, issues.issue_state, generation, status, rank, handed_over, taken_back, linger_until, held_from, last_dispatch_seq, coalesce(hold_reason, ''), dispatch_status, repo, default_branch, github_repo, repo_before, repo_corrected_at, repo_change_pending, repo_change_reason, awaiting_ask, awaiting_gate_version, coalesce(awaiting_artifact, ''), awaiting_answered_at, coalesce(awaiting_answered_by, ''), coalesce(awaiting_answered_detail, ''), coalesce(awaiting_answered_document_at = awaiting_answered_at, false), coalesce(awaiting_answered_version, 0), coalesce(awaiting_answered_artifact, ''), coalesce(awaiting_answered_step, ''), awaiting_since_seq, awaiting_since, handout_seq, coalesce(declared_seq, 0), declared_at, nullif(ancestry, '{}'), handed_over_from, coalesce(told_parent, ''), moved_at, tree_stalled_told_at, released_for_wait_at, coalesce(view_of, ''), children_wait_start, children_wait_task, children_wait_reason, children_wait_since, nullif(children_wait_children, '{}'), children_waited_at, members_owed, priority, resolved_known, resolved_priority, priority_from, ` +
 	`coalesce(merge_number, 0), coalesce(merge_head, ''), coalesce(merge_sha, ''), coalesce(merge_base, ''), coalesce(merge_repo, ''), merged_at, ` +
-	`close_wait_since, close_wait, closed_on_checks_at, coalesce(next_change, 0), coalesce(next_change_follows, 0), coalesce(next_change_follows_repo, ''), coalesce(next_change_start_number, 0), coalesce(next_change_start_base, ''), coalesce(next_change_start_head, ''), branch_started_generation, next_changes, merger_completion_owed, standing_told_at, coalesce(observed_step_role, ''), tree_generation, readmitted_generation, readmitted_seq, children_wait_readmission, claim_left, ` +
+	`close_wait_since, close_wait, closed_on_checks_at, coalesce(next_change, 0), coalesce(next_change_follows, 0), coalesce(next_change_follows_repo, ''), coalesce(next_change_start_number, 0), coalesce(next_change_start_base, ''), coalesce(next_change_start_head, ''), branch_started_generation, next_changes, merger_completion_owed, standing_told_at, ` + string(observedStepRoleColumn) + `, tree_generation, readmitted_generation, readmitted_seq, children_wait_readmission, children_wait_owner, claim_left, ` +
+	`children_wait_pull_known, children_wait_pull_repo, children_wait_pull_number, ` +
 	`slot_binding_tree, slot_binding_generation, slot_binding_task, slot_binding_pr, slot_binding_entry, ` +
 	`slot_binding_head, slot_binding_at, slot_binding_owed, ` +
 	`case when held_from is not null then (select held_at from issue_holds where issue_holds.issue = issues.key) end, ` +
 	pods.RunningColumn("issues.key", "issues.generation"))
 
+// observedStepRoleColumn is the step role of the issue of the outer row of issues, as its read
+// computes it from the issue's step-run rows (pods.StepRoleSQL, the one function of it), where the
+// issue stands at step, held from step or not (StandsAt), and the empty role at every other phase:
+// Issue.ObservedStepRole, which the state route serves. PutIssue writes issues.observed_step_role
+// from the same function, the copy a state event compares, so the route and the events answer
+// with one value.
+var observedStepRoleColumn = builtSQL(`case when issues.phase = '` + string(phase.Step) + `' or issues.phase = '` + string(phase.Held) +
+	`' and issues.held_from = '` + string(phase.Step) + `' and coalesce(issues.hold_reason, '') <> '` + string(HoldForChildren) +
+	`' then ` + pods.StepRoleSQL("issues.key", "issues.generation") + ` else '' end`)
+
 var issueByKeySQL builtSQL = "select " + issueColumns + " from issues where key = $1"
 
 func (s *Postgres) Issue(ctx context.Context, tx pgx.Tx, key string) (*Issue, error) {
-	issue, err := scanIssue(tx.QueryRow(ctx, string(issueByKeySQL), key))
+	issue, err := scanIssue(ctx, tx.QueryRow(ctx, string(issueByKeySQL), key))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -302,7 +320,7 @@ func queryIssues(ctx context.Context, tx pgx.Tx, query string, args ...any) ([]I
 	defer rows.Close()
 	issues := []Issue{}
 	for rows.Next() {
-		issue, err := scanIssue(rows)
+		issue, err := scanIssue(ctx, rows)
 		if err != nil {
 			return nil, err
 		}
@@ -331,7 +349,7 @@ func (s *Postgres) SlottedIssues(ctx context.Context, tx pgx.Tx, project string)
 	defer rows.Close()
 	issues := []Issue{}
 	for rows.Next() {
-		issue, err := scanIssue(rows)
+		issue, err := scanIssue(ctx, rows)
 		if err != nil {
 			return nil, fmt.Errorf("read a slotted issue of project %s: %w", project, err)
 		}
@@ -397,9 +415,9 @@ func (s *Postgres) SlottedIssues(ctx context.Context, tx pgx.Tx, project string)
 // columns (close_wait_since to standing_told_at) are
 // the record's own, written whole from the copy as every other field is, and so is
 // next_change_follows_repo, the repository of the merge the newest next change follows beside
-// next_change_follows (Issue.NextChangeFollowsRepo), the insert's value $59. The merge that
+// next_change_follows (Issue.NextChangeFollowsRepo), the insert's value $61. The merge that
 // change starts its branch from, next_change_start_number, _base and _head
-// (Issue.NextChangeStart), is written by the insert alone, $60 to $62, none where its number is 0,
+// (Issue.NextChangeStart), is written by the insert alone, $62 to $64, none where its number is 0,
 // as the insert alone writes tree_generation from the copy: a new row holds nothing another writer
 // set. The update names none of the three, so a copy read before a write of them never writes them
 // back: workflow's StartNextChange sets them whole through PutNextChangeStart,
@@ -420,31 +438,46 @@ func (s *Postgres) SlottedIssues(ctx context.Context, tx pgx.Tx, project string)
 // (issueColumns) takes the document only while that moment is the answer's now standing. A
 // zero version and an empty document or step are written as null, as the migration leaves them.
 //
-// observed_step_role is no value of the issue handed in: where the issue stands at step ($54,
-// StandsAt), it is read from the plan rows as they stand when the issue is written
-// (pods.StepRoleSQL over the key, $1, and the generation, $7), which a move of the task wrote
-// first, and it is empty at every other phase. So each write records in the column the role of
-// the step the issue stands at as that write left it.
+// The phase copy (phase $6, held_from $13, hold_reason $15 and observed_step_role) is written only
+// where the write carries one ($60): PutStanding's write, which only the workflow's one writer
+// makes (workflow's putStanding), with the standing the workflow's one function computed
+// (PhaseCopy), and never from a field of the issue handed in. PutIssue's write carries none: an
+// update leaves the four columns as they stand, and an insert writes the issue at admitted with no
+// hold, as a record no move has reached stands. issue_state ($59) is the issue's own state as given
+// (Issue.OwnState), never taken from the phase. observed_step_role is no value of the issue handed
+// in either: where the standing stands at step ($54, StandsAtOf), it is the one function of the
+// step role over the issue's step-run rows as they stand when the issue is written
+// (pods.StepRoleSQL over the key, $1, and the generation, $7), which a start of the step wrote
+// first, and it is empty at every other phase. So each write of the copy records in the column the
+// role of the step the issue stands at as that write left it, the copy a state event compares; the
+// issue's read computes the same function (observedStepRoleColumn). The copy is written in the one
+// statement that writes the issue, since the checks of the issues table hold the waits' columns
+// to the phase in one row (issues_awaiting_shape, issues_children_wait_shape), and Postgres defers
+// no check. children_wait_owner ($65) is the name alone of the task the wait on the children
+// holds (ChildrenWait.Owner); the issue row's own key and generation qualify it.
 var putIssueSQL = builtSQL(`insert into issues (key, tree, project, title, parent, phase, generation, status, rank, handed_over, taken_back, linger_until, held_from, last_dispatch_seq, hold_reason, dispatch_status, repo, default_branch, github_repo,
 		awaiting_ask, awaiting_gate_version, awaiting_artifact, awaiting_answered_at, awaiting_answered_by, awaiting_answered_detail, awaiting_since_seq, awaiting_since,
 		ancestry, handed_over_from, told_parent, awaiting_answered_version, awaiting_answered_document_at, awaiting_answered_artifact, awaiting_answered_step, view_of,
 		children_wait_start, children_wait_task, children_wait_reason, children_wait_since, children_wait_children, children_waited_at, priority,
 		resolved_known, resolved_priority, priority_from,
 		close_wait_since, close_wait, closed_on_checks_at, next_change, next_change_follows, next_changes, merger_completion_owed, standing_told_at, tree_generation,
-		observed_step_role, readmitted_generation, readmitted_seq, children_wait_readmission, next_change_follows_repo,
-		next_change_start_number, next_change_start_base, next_change_start_head)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, nullif($15::text, ''), $16, $17, $18, $19, $20, $21, $22, $23, nullif($24::text, ''), nullif($25::text, ''), $26, $27,
+		observed_step_role, readmitted_generation, readmitted_seq, children_wait_readmission, issue_state, next_change_follows_repo,
+		next_change_start_number, next_change_start_base, next_change_start_head, children_wait_owner,
+		children_wait_pull_known, children_wait_pull_repo, children_wait_pull_number)
+		values ($1, $2, $3, $4, $5, $6::text, $7, $8, $9, $10, $11, $12, $13::text, $14,
+		nullif($15::text, ''), $16, $17, $18, $19, $20, $21, $22, $23, nullif($24::text, ''), nullif($25::text, ''), $26, $27,
 		coalesce($28::text[], '{}'), $29, nullif($30::text, ''), nullif($31::integer, 0), $32, nullif($33::text, ''), nullif($34::text, ''), nullif($35::text, ''),
 		$36, $37, $38, $39, nullif($40::text[], '{}'), $41, $42, $43, $44, $45, $46, $47, $48, nullif($49::bigint, 0), nullif($50::integer, 0), $51, $52, $53,
 		coalesce(nullif($55::bigint, 0), $7),
-		case when $54::boolean then ` + pods.StepRoleSQL("$1", "$7") + ` else '' end, $56, $57, $58, nullif($59::text, ''),
-		nullif($60::integer, 0), case when $60::integer > 0 then nullif($61::text, '') end, case when $60::integer > 0 then nullif($62::text, '') end)
+		case when $54::boolean then ` + pods.StepRoleSQL("$1", "$7") + ` else '' end, $56, $57, $58, $59, nullif($61::text, ''),
+		nullif($62::integer, 0), case when $62::integer > 0 then nullif($63::text, '') end, case when $62::integer > 0 then nullif($64::text, '') end,
+		$65::text, $66::boolean, $67::text, $68::integer)
 		on conflict (key) do update set tree = excluded.tree, project = excluded.project, title = excluded.title,
-		parent = excluded.parent, phase = excluded.phase, generation = excluded.generation,
+		parent = excluded.parent, phase = case when $60::boolean then excluded.phase else issues.phase end, generation = excluded.generation,
 		status = excluded.status, rank = excluded.rank, handed_over = excluded.handed_over, taken_back = excluded.taken_back,
 		linger_until = excluded.linger_until,
-		held_from = excluded.held_from, last_dispatch_seq = excluded.last_dispatch_seq,
-		hold_reason = excluded.hold_reason, dispatch_status = excluded.dispatch_status,
+		held_from = case when $60::boolean then excluded.held_from else issues.held_from end, last_dispatch_seq = excluded.last_dispatch_seq,
+		hold_reason = case when $60::boolean then excluded.hold_reason else issues.hold_reason end, dispatch_status = excluded.dispatch_status,
 		awaiting_ask = excluded.awaiting_ask, awaiting_gate_version = excluded.awaiting_gate_version,
 		awaiting_artifact = excluded.awaiting_artifact,
 		awaiting_answered_at = excluded.awaiting_answered_at, awaiting_answered_by = excluded.awaiting_answered_by,
@@ -465,16 +498,39 @@ var putIssueSQL = builtSQL(`insert into issues (key, tree, project, title, paren
 		merger_completion_owed = excluded.merger_completion_owed,
 		standing_told_at = excluded.standing_told_at,
 		tree_generation = case when issues.tree = excluded.tree then issues.tree_generation else excluded.generation end,
-		observed_step_role = excluded.observed_step_role,
+		observed_step_role = case when $60::boolean then excluded.observed_step_role else issues.observed_step_role end,
 		readmitted_generation = excluded.readmitted_generation,
 		readmitted_seq = excluded.readmitted_seq,
-		children_wait_readmission = excluded.children_wait_readmission
+		children_wait_readmission = excluded.children_wait_readmission,
+		issue_state = excluded.issue_state, children_wait_owner = excluded.children_wait_owner,
+		children_wait_pull_known = excluded.children_wait_pull_known, children_wait_pull_repo = excluded.children_wait_pull_repo,
+		children_wait_pull_number = excluded.children_wait_pull_number
 		returning ` + observedIssueColumns + `, now()`)
 
+// PutIssue records issue as it is handed in, with none of the copy of its phase and its hold
+// (issues.phase, held_from, hold_reason, observed_step_role), which only PutStanding writes: an
+// update leaves the copy as it stands, and a new record stands at admitted with no hold. No code of
+// the daemon writes an issue through it: the workflow and admission write every issue through the
+// workflow's one writer (workflow's putStanding), which writes the copy beside it.
 func (s *Postgres) PutIssue(ctx context.Context, tx pgx.Tx, issue Issue) error {
+	return s.putIssue(ctx, tx, issue, nil)
+}
+
+// PutStanding records issue with stands, where the workflow's one function puts it, as the copy of
+// its phase and its hold for Dispatch's status and Dispatch's API (PhaseCopy), in one statement:
+// the one write of issues.phase, held_from, hold_reason and observed_step_role, none of which a
+// field of issue gives. Its one caller is the workflow's one writer (workflow's putStanding).
+func (s *Postgres) PutStanding(ctx context.Context, tx pgx.Tx, issue Issue, stands PhaseCopy) error {
+	if stands.Phase == "" {
+		return fmt.Errorf("put issue %s: the standing it is put at names no phase", issue.Key)
+	}
+	return s.putIssue(ctx, tx, issue, &stands)
+}
+
+// putIssue is PutIssue's and PutStanding's one upsert (putIssueSQL): the copy of the issue's
+// phase and hold where stands is not nil, and none of it where it is nil.
+func (s *Postgres) putIssue(ctx context.Context, tx pgx.Tx, issue Issue, stands *PhaseCopy) error {
 	switch {
-	case issue.ViewTask != "":
-		return fmt.Errorf("put issue %s: a copy read for task %s is written by the workflow's putScope, which derives the issue's phase", issue.Key, issue.ViewTask)
 	case issue.Repo == "":
 		return fmt.Errorf("record issue %s: repository is required", issue.Key)
 	case issue.DefaultBranch == "":
@@ -490,10 +546,21 @@ func (s *Postgres) PutIssue(ctx context.Context, tx pgx.Tx, issue Issue) error {
 			issue.Key, issue.NextChange, issue.TreeGeneration, issue.ReadmittedGeneration)
 	}
 	noteIssueWrite(ctx, issue.Key)
+	copied := stands != nil
+	var standing PhaseCopy
+	if copied {
+		standing = *stands
+	} else {
+		standing.Phase = phase.Admitted
+	}
+	// A hold whose origin the record does not know (Hold.From "") writes held_from as null, as the
+	// release before it left the hold, and never the empty text, which names no phase the table
+	// takes; the trigger issues_hold_reason_follows_hold keeps its reason while the issue stands in
+	// held (store migration 20261207052831_step_runs).
 	var heldFrom any
 	var holdReason HoldReason
-	if issue.Hold != nil {
-		heldFrom, holdReason = string(issue.Hold.From), issue.Hold.Reason
+	if standing.Hold != nil {
+		heldFrom, holdReason = nullableText(string(standing.Hold.From)), standing.Hold.Reason
 	}
 	var awaitingAsk, awaitingGate, awaitingArtifact, answeredAt, answeredDocumentAt, sinceSeq, since any
 	var answeredBy Answer
@@ -518,18 +585,30 @@ func (s *Postgres) PutIssue(ctx context.Context, tx pgx.Tx, issue Issue) error {
 		answeredBy, answeredDetail = issue.Awaiting.AnsweredBy, issue.Awaiting.AnsweredDetail
 		sinceSeq, since = markValues(issue.Awaiting.Since)
 	}
-	var childrenWaitStart, childrenWaitTask, childrenWaitReason, childrenWaitSince any
+	var childrenWaitStart, childrenWaitTask, childrenWaitReason, childrenWaitSince, childrenWaitOwner any
 	var childrenWaitChildren []string
 	var childrenWaitReadmission []byte
-	if issue.ChildrenWait != nil {
-		childrenWaitStart = nullableText(string(issue.ChildrenWait.Start))
-		childrenWaitTask = nullableText(issue.ChildrenWait.Task)
-		childrenWaitReason = nullableText(issue.ChildrenWait.Reason)
-		if !issue.ChildrenWait.Since.IsZero() {
-			childrenWaitSince = issue.ChildrenWait.Since
+	var childrenWaitPull PullRequestSnapshot
+	if wait := issue.ChildrenWait; wait != nil {
+		// The wait holds the start of one task of this row's run: its owner is a task of this issue
+		// at this generation, which the row's own key and generation name again when it is read
+		// (scanIssue). A write that opens another generation clears the wait with its owner
+		// (Issue.SetChildrenWait), so a wait carried over to it, which would name a task of the
+		// same name at the new generation on its read, is refused here, before anything is written.
+		if owner := wait.Owner; owner.zero() || owner.issue != issue.Key || owner.generation != issue.Generation {
+			return fmt.Errorf("put issue %s at generation %d: its wait on its children holds the start of task %q of %q at generation %d, and a wait holds the start of a task of its own issue's generation alone",
+				issue.Key, issue.Generation, owner.id, owner.issue, owner.generation)
 		}
-		childrenWaitChildren = issue.ChildrenWait.Children
-		childrenWaitReadmission = readmissionColumn(issue.ChildrenWait.Readmission)
+		childrenWaitStart = nullableText(string(wait.Start))
+		childrenWaitTask = nullableText(wait.Task)
+		childrenWaitReason = nullableText(wait.Reason)
+		if !wait.Since.IsZero() {
+			childrenWaitSince = wait.Since
+		}
+		childrenWaitChildren = wait.Children
+		childrenWaitReadmission = readmissionColumn(wait.Readmission)
+		childrenWaitOwner = wait.Owner.id
+		childrenWaitPull = wait.TaskPull
 	}
 	// The priority is written as Dispatch's own level, the record's Priority.Level, null for
 	// NoPriority, as issueColumns reads it back, and the resolved priority beside it the same way,
@@ -543,7 +622,7 @@ func (s *Postgres) PutIssue(ctx context.Context, tx pgx.Tx, issue Issue) error {
 	if len(issue.CloseWait) > 0 {
 		closeWait = []byte(issue.CloseWait)
 	}
-	args := []any{issue.Key, issue.Tree, issue.Project, issue.Title, issue.Parent, string(issue.Phase), int64(issue.Generation), issue.Status,
+	args := []any{issue.Key, issue.Tree, issue.Project, issue.Title, issue.Parent, string(standing.Phase), int64(issue.Generation), issue.Status,
 		issue.Rank, issue.HandedOver, issue.TakenBack, issue.LingerUntil, heldFrom, issue.LastDispatchSeq, string(holdReason), issue.DispatchStatus,
 		issue.Repo, issue.DefaultBranch, issue.GitHubRepo, awaitingAsk, awaitingGate, awaitingArtifact, answeredAt, string(answeredBy), answeredDetail,
 		sinceSeq, since, issue.Ancestry, issue.HandedOverFrom, issue.ToldParent, answeredDocument.Version, answeredDocumentAt,
@@ -551,8 +630,9 @@ func (s *Postgres) PutIssue(ctx context.Context, tx pgx.Tx, issue Issue) error {
 		childrenWaitStart, childrenWaitTask, childrenWaitReason, childrenWaitSince, childrenWaitChildren, issue.ChildrenWaitedAt,
 		issue.Priority.Level(), issue.Resolved.Known, resolvedLevel, issue.Resolved.From,
 		issue.CloseWaitSince, closeWait, issue.ClosedOnChecksAt, int64(issue.NextChange), issue.NextChangeFollows, issue.NextChanges, issue.MergerCompletionOwed, issue.StandingToldAt,
-		StandsAt(issue) == phase.Step, int64(issue.TreeGeneration), int64(issue.ReadmittedGeneration), issue.ReadmittedSeq, childrenWaitReadmission,
-		issue.NextChangeFollowsRepo, issue.NextChangeStart.Number, issue.NextChangeStart.Base, issue.NextChangeStart.Head}
+		StandsAtOf(standing.Phase, standing.Hold) == phase.Step, int64(issue.TreeGeneration), int64(issue.ReadmittedGeneration), issue.ReadmittedSeq, childrenWaitReadmission,
+		string(issue.OwnState), copied, issue.NextChangeFollowsRepo, issue.NextChangeStart.Number, issue.NextChangeStart.Base, issue.NextChangeStart.Head,
+		childrenWaitOwner, childrenWaitPull.Known, childrenWaitPull.Repo, childrenWaitPull.Number}
 	// With the state events on (PublishState), the write is compared with the row it replaces:
 	// the observed columns are read with the row locked, so nothing moves them before the upsert,
 	// and the upsert returns them as Postgres stores them — its times at microseconds — so the
@@ -717,100 +797,112 @@ func (s *Postgres) UnnamedIssues(ctx context.Context, tx pgx.Tx, project string)
 	return issues, nil
 }
 
-// handedOffSQL is the statement of HandedOffWithoutOpenOrMergedPullRequest: for each issue, the
-// listing of its run's one row (handedOffNowSQL) or of its tasks (handedOffTasksSQL), whichever the
-// count of the tasks of its plan at its generation calls for (handedOffTaskCount), each with the
-// branch whose pull requests it is waiting for (handed_branch, "" for every pull request of the
-// issue). It reads no pull request: the method keeps a listed row whose issue's task pull requests
-// on that branch (Store.TaskPullRequestRowsOf) hold none that lets its implementation move
-// (LetsImplementationMove), so a linked pull request, and one of another repository, holds no
-// completion back.
-var handedOffSQL builtSQL = "select " + issueColumns + ", handed.handed_commit, handed.handed_task, handed.handed_branch from issues" +
-	" join lateral (" + builtSQL(handedOffNowSQL) + " union all " + handedOffTasksSQL + ") handed (handed_commit, handed_task, handed_branch)" +
-	" on handed.handed_commit <> ''" +
-	" where project = $1 and github_repo <> '' order by key, handed.handed_task"
+// handedOffSQL reads each running task's latest stored run at its current place and generation,
+// whether open or ended, and the completion on that step's own row. A later attempt with no
+// completion cannot inherit an earlier attempt's dated report. completed_at is non-null: $2 is
+// Go's zero time, its existing unknown-time value. An unknown completion or start keeps its
+// existing meaning; starts and generation clears empty old handoffs.
+// The run's stored role decides which worker the read concerns; its stored pull request repository
+// and number identify the row the method reads in one batch (issueRows, pullRequestOfRunSQL).
+// No later pull request on the same branch replaces an ended run's own. StandingOfTask applies
+// the issue's own waits after decoding; plan.Line needs only the ordered step roles and keys,
+// not their agents' claim roles.
+// Group the select, joins and conditions separately so the claims-inventory walk can read the
+// composed statement without an unnecessarily deep concatenation chain.
+var handedOffSQL = builtSQL(("select issue.*, " + planTaskColumns +
+	", run.kind, run.place, run.starts, run.pr_repo, run.pr_number, f.handoff_commit, steps.roles, steps.keys" +
+	" from (select " + string(issueColumns) + " from issues where project = $1 and github_repo <> '') issue") +
+	(" join plan_tasks on plan_tasks.issue = issue.key and plan_tasks.generation = issue.generation" +
+		" join lateral (select r.kind, r.place, r.starts, r.role, r.pr_repo, r.pr_number, r.started_at from step_starts r" +
+		" where r.issue = plan_tasks.issue and r.generation = plan_tasks.generation and r.task = plan_tasks.task" +
+		" and r.kind = plan_tasks.running_kind and r.place = plan_tasks.position order by r.starts desc limit 1) run on true" +
+		" join phases f on f.issue = plan_tasks.issue and f.role = " + pods.RunRoleSQL("run") +
+		" and f.step_task = plan_tasks.task and f.step_place = run.place") +
+	(" join lateral (select coalesce(array_agg(s.role order by s.position), '{}') roles," +
+		" coalesce(array_agg(s.agent_key order by s.position), '{}') keys from plan_steps s where s.issue = plan_tasks.issue" +
+		" and s.generation = plan_tasks.generation and s.task = plan_tasks.task) steps on true") +
+	(" where plan_tasks.state = '" + string(TaskRunning) + "' and plan_tasks.running_kind = '" + PlaceStep + "'" +
+		" and plan_tasks.step_wait = '" + string(StepWaitNone) + "' and " + pods.RunRoleSQL("run") + " = '" + string(claim.RoleImplementer) + "'" +
+		" and f.handoff_commit <> '' and (f.completed_at = $2 or run.started_at is null or f.completed_at >= run.started_at)" +
+		" order by issue.key, plan_tasks.task"))
 
-// handedOffTaskCount is the count of the tasks of the plan of the issue of the outer row at its
-// generation: 0 for a run with no plan rows.
-const handedOffTaskCount = "(select count(*) from plan_tasks n where n.issue = issues.key and n.generation = issues.generation)"
-
-// handedOffNowSQL lists an issue in implementing of a run with no plan rows or of a plan of one
-// task once, with no task and no branch, at the commit of the implementer's row now
-// (phaseRowNowOrder): it waits for no pull request of the issue to be open or merged.
-const handedOffNowSQL = "select now_row.handoff_commit, '', '' from (select f.handoff_commit from phases f" +
-	" where f.issue = issues.key and f.role = '" + string(claim.RoleImplementer) + "' order by " + phaseRowNowOrder + " limit 1) now_row" +
-	" where issues.phase = '" + string(phase.Implementing) + "' and " + handedOffTaskCount + " <= 1"
-
-// handedOffTasksSQL lists each task of a plan of several tasks that runs, unheld and waiting for no
-// agent, at its implementer's step while its issue stands at a step (issueStandsAtStepSQL), at the
-// commit of that step's row, with the task's branch: it waits for no pull request on that branch to
-// be open or merged, and for none of the issue for a task with no branch of its own. The row is
-// StepRowOf's, whose rule its lateral read states in SQL: the row of the task's step, else the
-// implementer's row of no step, which its `order by` puts after it, on whether the row names no
-// step. A change of that rule changes StepRowOf and this statement together.
-var handedOffTasksSQL = builtSQL("select own.handoff_commit, t.task, t.branch from plan_tasks t" +
-	" join plan_steps s on s.issue = t.issue and s.generation = t.generation and s.task = t.task and s.position = t.position" +
-	" and s.role = '" + string(claim.RoleImplementer) + "'" +
-	" join lateral (select f.handoff_commit from phases f where f.issue = issues.key and f.role = '" + string(claim.RoleImplementer) + "'" +
-	" and (f.step_task = t.task and f.step_place = t.position or f.step_task = '' and f.step_place = 0)" +
-	" order by f.step_task = '' limit 1) own on true" +
-	" where t.issue = issues.key and t.generation = issues.generation and t.state = '" + string(TaskRunning) + "'" +
-	" and t.running_kind = '" + PlaceStep + "' and t.step_wait = '" + string(StepWaitNone) + "' and " + handedOffTaskCount + " > 1" +
-	" and " + string(issueStandsAtStepSQL))
-
-// issueStandsAtStepSQL is the issue of the outer row standing at a step of its task, as RunningOf
-// reads it (standsAtStep, on PlacedAt: the phase its hold is from while it is held, else
-// its phase), with each of stepPhases written in as an SQL literal: an issue at no step, as one in
-// awaiting_children is, has no running step, so the per-issue read tells none of its tasks'
-// missing pull requests (internal/daemon's tellMissing) and the start lists none of them.
-var issueStandsAtStepSQL = builtSQL(func() string {
-	phases := make([]string, len(stepPhases))
-	for i, p := range stepPhases {
-		phases[i] = sqlText(string(p))
-	}
-	return "coalesce(issues.held_from, issues.phase) in (" + strings.Join(phases, ", ") + ")"
-}())
-
-// handedOffRow is one row of handedOffSQL: the issue handed off, and the branch whose pull requests
-// it waits for ("" for every pull request of the issue).
+// handedOffRow is one run handedOffSQL lists at implementing, with the pull request identity the
+// run stores. Either identity column missing means no pull request, as in scanRun.
 type handedOffRow struct {
 	HandedOff
-	branch string
+	prRepo   *string
+	prNumber *int
 }
 
-// HandedOffWithoutOpenOrMergedPullRequest is Store.HandedOffWithoutOpenOrMergedPullRequest
-// (handedOffSQL). The implementer's row now is the first of its rows in phaseRowNowOrder.
+// HandedOffWithoutOpenOrMergedPullRequest is Store.HandedOffWithoutOpenOrMergedPullRequest.
+// Its batched queries retain the stored task, run and pull request identities; standing comes from
+// StandingOfTask, never the copy of the issue's phase or hold.
 func (s *Postgres) HandedOffWithoutOpenOrMergedPullRequest(ctx context.Context, tx pgx.Tx, project string) ([]HandedOff, error) {
 	const what = "in implementing with a recorded handoff and no open or merged pull request"
-	rows, err := tx.Query(ctx, string(handedOffSQL), project)
+	rows, err := tx.Query(ctx, string(handedOffSQL), project, time.Time{})
 	if err != nil {
 		return nil, fmt.Errorf("list the issues of %s %s: %w", project, what, err)
 	}
-	listed, err := pgx.AppendRows([]handedOffRow(nil), rows, func(row pgx.CollectableRow) (handedOffRow, error) {
+	defer rows.Close()
+	var listed []handedOffRow
+	var handedOff []HandedOff
+	for rows.Next() {
+		var taskScan planTaskScan
+		var roles, keys []string
 		var one handedOffRow
-		issue, err := scanIssue(scanThen{row: row, after: []any{&one.Commit, &one.Task, &one.branch}})
+		after := append(taskScan.targets(), &one.Run.kind, &one.Run.place, &one.Run.starts,
+			&one.prRepo, &one.prNumber, &one.Commit, &roles, &keys)
+		issue, err := scanIssue(ctx, scanThen{row: rows, after: after})
 		if err != nil {
-			return handedOffRow{}, err
+			return nil, fmt.Errorf("list the issues of %s %s: %w", project, what, err)
 		}
-		one.Issue = *issue
-		return one, nil
-	})
-	if err != nil {
+		task, err := taskScan.task()
+		if err != nil {
+			return nil, fmt.Errorf("list the issues of %s %s: %w", project, what, err)
+		}
+		// Only step places reach this read, so the task's retro/merge policy cannot change its
+		// standing here. Use the same task-standing rule as the workflow and completion route.
+		steps := make([]plan.Step, len(roles))
+		for i, role := range roles {
+			steps[i] = plan.Step{Role: role, Key: keys[i]}
+		}
+		if at, _ := StandingOfTask(*issue, task, plan.Line(steps, false)); at != phase.Implementing {
+			continue
+		}
+		one.Issue, one.Run.task = *issue, task.ID
+		listed = append(listed, one)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("list the issues of %s %s: %w", project, what, err)
+	}
+	if len(listed) == 0 {
+		return nil, nil
 	}
 	keys := make([]string, len(listed))
-	for at, one := range listed {
-		keys[at] = one.Issue.Key
+	for at := range listed {
+		keys[at] = listed[at].Issue.Key
 	}
-	pulls, err := s.TaskPullRequestRowsOf(ctx, tx, slices.Compact(keys))
+	keys = slices.Compact(keys)
+	pulls, err := issueRows(ctx, tx, keys, issuesRead("read the pull request rows of", "read the pull request rows of", keys),
+		"HandedOffWithoutOpenOrMergedPullRequest")
 	if err != nil {
 		return nil, fmt.Errorf("list the issues of %s %s: %w", project, what, err)
 	}
-	var handedOff []HandedOff
-	for _, one := range listed {
-		if !slices.ContainsFunc(pulls[one.Issue.Key], func(pr PullRequest) bool {
-			return (one.branch == "" || pr.Branch == one.branch) && LetsImplementationMove(&pr)
-		}) {
+	for at := range listed {
+		one := &listed[at]
+		var pr *PullRequest
+		if one.prRepo != nil && one.prNumber != nil {
+			candidates := pulls[one.Issue.Key]
+			for i := range candidates {
+				row := &candidates[i]
+				if row.Number == *one.prNumber && strings.EqualFold(row.Repo, *one.prRepo) {
+					pr = &row.PullRequest
+					break
+				}
+			}
+		}
+		if !LetsImplementationMove(pr) {
 			handedOff = append(handedOff, one.HandedOff)
 		}
 	}
@@ -937,7 +1029,7 @@ func (s *Postgres) TreeLifecycles(ctx context.Context, tx pgx.Tx, project string
 	return treelifecycle.ReadMany(ctx, tx, project, trees)
 }
 
-func scanIssue(row scanner) (*Issue, error) {
+func scanIssue(ctx context.Context, row scanner) (*Issue, error) {
 	var issue Issue
 	var phaseValue string
 	var generation int64
@@ -954,8 +1046,9 @@ func scanIssue(row scanner) (*Issue, error) {
 	var repoBefore, repoChangePending, repoChangeReason string
 	var sinceSeq *int64
 	var since, declaredAt, repoCorrectedAt, treeStalledToldAt, releasedForWaitAt, childrenWaitSince, childrenWaitedAt, heldSince *time.Time
-	var childrenWaitStart, childrenWaitTask, childrenWaitReason *string
+	var childrenWaitStart, childrenWaitTask, childrenWaitReason, childrenWaitOwner *string
 	var childrenWaitChildren []string
+	var childrenWaitPull PullRequestSnapshot
 	var priority, resolvedPriority *int
 	var claimLeft, running []byte
 	var observedStepRole string
@@ -967,7 +1060,7 @@ func scanIssue(row scanner) (*Issue, error) {
 	var bindingPR *int
 	var bindingAt *time.Time
 	var bindingOwed *bool
-	if err := row.Scan(&issue.Key, &issue.Tree, &issue.Project, &issue.Title, &issue.Parent, &phaseValue, &generation, &issue.Status,
+	if err := row.Scan(&issue.Key, &issue.Tree, &issue.Project, &issue.Title, &issue.Parent, &phaseValue, &issue.OwnState, &generation, &issue.Status,
 		&issue.Rank, &issue.HandedOver, &issue.TakenBack, &issue.LingerUntil, &heldFrom, &issue.LastDispatchSeq, &holdReason, &issue.DispatchStatus,
 		&issue.Repo, &issue.DefaultBranch, &issue.GitHubRepo, &repoBefore, &repoCorrectedAt, &repoChangePending, &repoChangeReason,
 		&awaitingAsk, &awaitingGate, &awaitingArtifact, &answeredAt, &answeredBy, &answeredDetail,
@@ -979,7 +1072,8 @@ func scanIssue(row scanner) (*Issue, error) {
 		&issue.Merge.Number, &issue.Merge.Head, &issue.Merge.SHA, &issue.Merge.Base, &issue.Merge.Repo, &mergedAt,
 		&issue.CloseWaitSince, &closeWait, &issue.ClosedOnChecksAt, &nextChange, &issue.NextChangeFollows, &issue.NextChangeFollowsRepo,
 		&issue.NextChangeStart.Number, &issue.NextChangeStart.Base, &issue.NextChangeStart.Head, &branchStarted, &issue.NextChanges, &issue.MergerCompletionOwed, &issue.StandingToldAt,
-		&observedStepRole, &treeGeneration, &readmittedGeneration, &issue.ReadmittedSeq, &childrenWaitReadmission, &claimLeft,
+		&observedStepRole, &treeGeneration, &readmittedGeneration, &issue.ReadmittedSeq, &childrenWaitReadmission, &childrenWaitOwner, &claimLeft,
+		&childrenWaitPull.Known, &childrenWaitPull.Repo, &childrenWaitPull.Number,
 		&bindingTree, &bindingGeneration, &bindingTask, &bindingPR, &bindingEntry,
 		&bindingHead, &bindingAt, &bindingOwed, &heldSince, &running); err != nil {
 		return nil, err
@@ -1042,8 +1136,14 @@ func scanIssue(row scanner) (*Issue, error) {
 		return nil, fmt.Errorf("issue %s has negative generation %d: %w", issue.Key, generation, ErrIssueUnreadable)
 	}
 	issue.Phase = phase.Phase(phaseValue)
-	if heldFrom != nil {
-		issue.Hold = &Hold{From: phase.Phase(*heldFrom), Reason: HoldReason(holdReason)}
+	// A held issue has a hold whether or not the copy names the phase it came from: a null
+	// held_from in held is a hold whose origin the record does not know (Hold.From ""), with its
+	// reason, as the one writer wrote it (PutStanding), never no hold.
+	if heldFrom != nil || issue.Phase == phase.Held {
+		issue.Hold = &Hold{Reason: HoldReason(holdReason)}
+		if heldFrom != nil {
+			issue.Hold.From = phase.Phase(*heldFrom)
+		}
 		if heldSince != nil {
 			utc := heldSince.UTC()
 			issue.Hold.Since = &utc
@@ -1055,7 +1155,14 @@ func scanIssue(row scanner) (*Issue, error) {
 		issue.Awaiting.AnsweredDocument = new(answeredDocument)
 	}
 	if childrenWaitStart != nil {
-		wait := ChildrenWait{Start: phase.Phase(*childrenWaitStart), Children: childrenWaitChildren}
+		// The owner column keeps the task's name alone: the row's own key and generation, scanned
+		// above, make it the task's stored identity. The check issues_children_wait_shape holds the
+		// name beside every wait.
+		if childrenWaitOwner == nil {
+			return nil, fmt.Errorf("issue %s's wait on its children names no task whose start it holds: %w", issue.Key, ErrIssueUnreadable)
+		}
+		owner := TaskID{issue: issue.Key, generation: uint64(generation), id: *childrenWaitOwner}
+		wait := ChildrenWait{Owner: owner, Start: phase.Phase(*childrenWaitStart), Children: childrenWaitChildren, TaskPull: childrenWaitPull}
 		if childrenWaitTask != nil {
 			wait.Task = *childrenWaitTask
 		}
@@ -1070,8 +1177,10 @@ func scanIssue(row scanner) (*Issue, error) {
 			return nil, fmt.Errorf("issue %s's wait on its children: %w: %w", issue.Key, err, ErrIssueUnreadable)
 		}
 		wait.Readmission = readmission
-		issue.ChildrenWait = &wait
+		issue.SetChildrenWait(&wait)
 	}
+	// The mark the row holds is read after the wait, so it stands over any the write of the wait
+	// took (Issue.SetChildrenWait).
 	if childrenWaitedAt != nil {
 		utc := childrenWaitedAt.UTC()
 		issue.ChildrenWaitedAt = &utc
@@ -1086,14 +1195,13 @@ func scanIssue(row scanner) (*Issue, error) {
 	}
 	issue.Generation = uint64(generation)
 	issue.ObservedStepRole = claim.Role(observedStepRole)
-	// An issue that stands at no step has no running steps whatever its plan rows hold (RunningOf),
-	// so its column is not decoded.
+	// Decode running steps only where the stored standing names a step.
 	if standsAtStep(PlacedAt(issue)) {
-		rows, planned, err := pods.DecodeRunning(running)
+		rows, planned, err := pods.DecodeRunning(ctx, running)
 		if err != nil {
 			return nil, fmt.Errorf("issue %s: %w", issue.Key, err)
 		}
-		issue.Running = RunningOf(issue, planned, rows)
+		issue.Running = issue.besidesChildrenWait(RunningOf(PhaseCopy{Phase: issue.Phase, Hold: issue.Hold}, planned, rows))
 	}
 	return &issue, nil
 }
@@ -1106,16 +1214,20 @@ var (
 )
 
 // RunningSteps is the running steps of issue as a fresh read of it would answer them
-// (Issue.Running), read in tx at issue.Key and issue.Generation from the plan rows alone and with
-// issue's own phase and hold (RunningOf): the read of an issue whose task the caller has just
-// changed (workflow's moveTask), or whose hold for children it has just set or cleared in hand
-// (workflow's readRunning), before its write of the issue.
-func (s *Postgres) RunningSteps(ctx context.Context, tx pgx.Tx, issue Issue) ([]RunningStep, error) {
+// (Issue.Running), read in tx at issue.Key and issue.Generation from the plan rows alone, with the
+// issue standing where stands says (RunningOf), never at issue's copy of its phase and hold, and
+// with no step of the task issue's wait on its children holds (besidesChildrenWait, on the wait
+// issue carries in hand): the read of an issue whose task the caller has just changed (workflow's
+// moveTask), or whose hold for children it has just set or cleared in hand (workflow's
+// readRunning), before its write of the issue, each at the standing that move leaves (workflow's
+// runningAt), and a backstop's read at the phase the store read (internal/daemon's
+// outbox.getsBackstop).
+func (s *Postgres) RunningSteps(ctx context.Context, tx pgx.Tx, issue Issue, stands PhaseCopy) ([]RunningStep, error) {
 	rows, planned, err := readStepRows(ctx, tx, runningStepsSQL, "the running steps", issue)
 	if err != nil {
 		return nil, err
 	}
-	return RunningOf(issue, planned, rows), nil
+	return issue.besidesChildrenWait(RunningOf(stands, planned, rows)), nil
 }
 
 // readStepRows is the read query makes of issue's plan rows at issue.Key and issue.Generation
@@ -1126,26 +1238,32 @@ func readStepRows(ctx context.Context, tx pgx.Tx, query builtSQL, what string, i
 	if err := tx.QueryRow(ctx, string(query), issue.Key, int64(issue.Generation)).Scan(&raw); err != nil {
 		return nil, false, fmt.Errorf("read %s of %s at generation %d: %w", what, issue.Key, issue.Generation, err)
 	}
-	rows, planned, err := pods.DecodeRunning(raw)
+	rows, planned, err := pods.DecodeRunning(ctx, raw)
 	if err != nil {
 		return nil, false, fmt.Errorf("read %s of %s at generation %d: %w", what, issue.Key, issue.Generation, err)
 	}
 	return rows, planned, nil
 }
 
-// StoppedStep is the step that the stop of issue's task ended while a task-stopped hold holds the
-// issue (HoldTaskStopped), read in tx from the plan rows of its generation as a running step is
-// read (pods.StoppedColumn, stepOfRow): the step of its first stopped task, in task id order, whose
-// phase is the one the hold is from, and of a copy read for one task (Issue.ViewTask) that task's
-// own step there, so a copy of one stopped task reads no other stopped task's step. A
-// run with no plan rows walks the one task default on today's line, as its running steps are read
-// (RunningOf), so the step its stop ended is that task's step at the phase the hold is from, with
-// the role of that phase. A stopped task's step is no running step (Issue.Running), and its role
-// still answers for the step the stop ended: the role a stop stopped and that starts again only
-// with its task, and the role a late report, a failed claim and an operator's retry of that step
-// each meet the stop with. ok is false for any other issue, and for a stop at no act.
-func (s *Postgres) StoppedStep(ctx context.Context, tx pgx.Tx, issue Issue) (step RunningStep, ok bool, err error) {
-	if !HeldFor(issue, HoldTaskStopped) {
+// StoppedStep is the step that the stop of task, a task of issue's run, ended, read in tx from the
+// plan rows of its generation as a running step is read (pods.StoppedColumn, stepOfRow): the step
+// task stands stopped at, since a stopped task keeps its place, whatever the issue's other tasks
+// do. For task "", the read of a reader that holds the issue and names no task of it (a start that
+// names no plan task, admission's stalled-tree notice, the stranded claims), it is the step of the
+// first stopped task, in task id order, whose phase is the one the issue's hold is from, while a
+// task-stopped hold holds the issue (HoldTaskStopped, on the copy of its standing issue was read
+// with, which the workflow's one function wrote: a stop holds the issue only while no task of it
+// runs). A run with no plan rows has no task row a stop holds, since a stop settles the plan of its
+// first step first (workflow's stopTask); for task "" such a run walks the one task default on
+// today's line, as its running steps are read (RunningOf), so the step its stop ended is that
+// task's step at the phase the hold is from. A stopped task's step is no running step
+// (Issue.Running), and its role still answers for the step the stop ended: the role a stop stopped
+// and that starts again only with its task, and the role a late report, a failed claim and an
+// operator's retry of that step each meet the stop with. ok is false for a task that is not
+// stopped, for a stop at no act, for task "" where no stop holds the issue, and for a named task of
+// a run with no plan rows.
+func (s *Postgres) StoppedStep(ctx context.Context, tx pgx.Tx, issue Issue, task string) (step RunningStep, ok bool, err error) {
+	if task == "" && !HeldFor(issue, HoldTaskStopped) {
 		return RunningStep{}, false, nil
 	}
 	rows, planned, err := readStepRows(ctx, tx, stoppedStepSQL, "the stopped step", issue)
@@ -1153,32 +1271,67 @@ func (s *Postgres) StoppedStep(ctx context.Context, tx pgx.Tx, issue Issue) (ste
 		return RunningStep{}, false, err
 	}
 	if !planned {
-		standing := RunningOf(Issue{Key: issue.Key, Phase: issue.Hold.From}, false, nil)
+		if task != "" {
+			return RunningStep{}, false, nil
+		}
+		standing := RunningOf(PhaseCopy{Phase: issue.Hold.From}, false, nil)
 		if len(standing) == 0 {
 			return RunningStep{}, false, nil
 		}
 		return standing[0], true, nil
 	}
 	for _, row := range rows {
-		if step := stepOfRow(row); step.Phase == issue.Hold.From && (issue.ViewTask == "" || step.Task == issue.ViewTask) {
+		step := stepOfRow(row)
+		if task == "" && step.Phase == issue.Hold.From || task != "" && step.Task == task {
 			return step, true, nil
 		}
 	}
 	return RunningStep{}, false, nil
 }
 
-// WorkingRoles is the role of each step that works issue at p: each running step there, held or
-// not (Issue.RolesAt), and, where issue is held at p for its stopped task, the step the stop
-// ended (Store.StoppedStep, read in tx on s; the architect at accepting among them). A stopped
-// task's step is no running step, and its role still answers for the step the stop ended: a late
-// report of it, its claim's failure, an operator's retry of it and a CI settlement each meet that
-// stop rather than a phase another role works.
+// TaskActsOf reads the current task places in one statement.
+func (s *Postgres) TaskActsOf(ctx context.Context, tx pgx.Tx, project string) (map[string]map[string]RunningStep, error) {
+	rows, err := tx.Query(ctx, `select i.key, `+pods.ActsColumn("i.key", "i.generation")+`
+		from issues i where i.project = $1 and exists (
+			select 1 from plan_tasks t where t.issue = i.key and t.generation = i.generation and t.running_kind <> ''
+		)`, project)
+	if err != nil {
+		return nil, fmt.Errorf("list the task acts of %s: %w", project, err)
+	}
+	defer rows.Close()
+	acts := make(map[string]map[string]RunningStep)
+	for rows.Next() {
+		var key string
+		var raw []byte
+		if err := rows.Scan(&key, &raw); err != nil {
+			return nil, fmt.Errorf("read the task acts of %s: %w", project, err)
+		}
+		steps, _, err := pods.DecodeRunning(ctx, raw)
+		if err != nil {
+			return nil, fmt.Errorf("decode the task acts of %s: %w", key, err)
+		}
+		if len(steps) == 0 {
+			continue
+		}
+		byTask := make(map[string]RunningStep, len(steps))
+		for _, row := range steps {
+			byTask[row.Task] = stepOfRow(row)
+		}
+		acts[key] = byTask
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list the task acts of %s: %w", project, err)
+	}
+	return acts, nil
+}
+
+// WorkingRoles reads the roles of the issue's running steps and any step its stop ended.
 func WorkingRoles(ctx context.Context, s Store, tx pgx.Tx, issue Issue, p phase.Phase) ([]claim.Role, error) {
 	roles := issue.RolesAt(p)
 	if StandsAt(issue) != p {
 		return roles, nil
 	}
-	stopped, ok, err := s.StoppedStep(ctx, tx, issue)
+	stopped, ok, err := s.StoppedStep(ctx, tx, issue, "")
 	if err != nil || !ok {
 		return roles, err
 	}
@@ -1200,7 +1353,9 @@ func WorksAt(ctx context.Context, s Store, tx pgx.Tx, issue Issue, p phase.Phase
 // the current generation's pull requests have such a row. The issue's own merge, whose report may
 // name no merged_at, is written so at its report, and the merge of the issue's set that its checks
 // read, a linked pull request's included, at the move of the issue's merge into verifying
-// (workflow's keepMergeOfRun, dispatch://INFRA-5910 D6). A clear can delete several merged rows of
+// (workflow's keepMergeOfRun, dispatch://INFRA-5910 D6). Of a planned run's task pull requests,
+// callers give only the merge task's merge (StoredPlan.MergingTask); a sibling task's externally
+// merged pull request is no merge of the issue. A clear can delete several merged rows of
 // an issue at once, each standing until the delete, so it saves the merge of one alone, by a rule
 // that no read order changes (clearPullRequests), and its save is held to one more term
 // (putMergeSnapshot): it replaces a snapshot of another pull request only where the stored
@@ -1421,17 +1576,31 @@ func (s *Postgres) ConsumeNeverMergedConfirmation(ctx context.Context, tx pgx.Tx
 var ErrIssueUnreadable = errors.New("the stored issue record is unreadable")
 
 // phaseColumns is the columns of a phases row as scanPhase reads them, in its order.
-const phaseColumns = `issue, role, claim, handoff_commit, pass, handoff_record, handoff_version, rounds, conflict_rounds, backward_moves, cap_told, verdict, summary, last_handoff, decision, completed_at, entry, entry_task, entry_awaiting, entry_raised_at, entry_moved_back, coalesce(entry_from, ''), entry_given_task, entry_given_entry, entry_given_generation, reviewed_head, step_task, step_place`
+const phaseColumns = `issue, role, claim, handoff_commit, pass, handoff_record, handoff_version, rounds, conflict_rounds, backward_moves, cap_told, verdict, summary, last_handoff, decision, completed_at, entry, entry_task, entry_awaiting, entry_raised_at, reviewed_head, step_task, step_place`
 
-// phaseRowNowOrder is the order that puts first a role's row now among its phases rows, as
-// PhaseRowOf picks it (rowAbove): the highest entry, then the later step, by task and then place.
-// The statements that pick that row among many issues' rows order each issue's rows of a role by
-// it, and so does the fold of a new generation (clearGeneration), which keeps that row of each
-// role. The task is compared in the "C" collation, which is Go's byte order, the order rowAbove
-// compares two tasks in: the database's own collation (en_US.utf8 in CI) passes over a hyphen at
-// its first level, so it would put `a-c` above `ab` where Go puts it below, and the statements and
-// PhaseRowOf would pick different rows.
-const phaseRowNowOrder = `entry desc, step_task collate "C" desc, step_place desc`
+// rowRunEntry is the highest entry the runs of the step of the phases row alias names raised:
+// the runs its role works (pods.RunRoleSQL, Run.Role) at its task and place, the retro of the
+// implementer's row of place 0 and the merge of the merger's, and 0 where none raised one or the
+// row is of no step, whose task no run is of.
+func rowRunEntry(alias string) string {
+	return `coalesce((select max(run.entry) from step_starts run where run.issue = ` + alias + `.issue and ` + pods.RunRoleSQL("run") + ` = ` + alias + `.role
+		and run.task = ` + alias + `.step_task and run.place = ` + alias + `.step_place
+		and run.kind = case when ` + alias + `.step_place > 0 then '` + PlaceStep + `' when ` + alias + `.role = '` + string(claim.RoleMerger) + `' then '` + PlaceMerge + `' else '` + PlaceRetro + `' end), 0)`
+}
+
+// rowNowOrder is the order that puts first a role's row now among its phases rows named alias, as
+// RoleRowNow picks it: the row of the step whose runs raised the role's highest entry
+// (rowRunEntry), or, where the role's runs raised none above it, the row whose own entry, which a
+// release before the runs held entries raised there, is highest (PhaseRowsEntry); of rows level on
+// that, the later step, by task and then place. The statements that pick that row among many
+// issues' rows order each issue's rows of a role by it, and so does the fold of a new generation
+// (runStatements), which keeps that row of each role. The task is compared in the "C" collation,
+// which is Go's byte order, the order RoleRowNow compares two tasks in: the database's own
+// collation (en_US.utf8 in CI) passes over a hyphen at its first level, so it would put `a-c`
+// above `ab` where Go puts it below, and the statements and RoleRowNow would pick different rows.
+func rowNowOrder(alias string) string {
+	return `greatest(` + alias + `.entry, ` + rowRunEntry(alias) + `) desc, ` + alias + `.step_task collate "C" desc, ` + alias + `.step_place desc`
+}
 
 // Phases is every phases row of issue: one row for each step a role ran of the issue's plan and
 // the implementer's retro row beside them, and for an issue with no plan rows one row for each
@@ -1459,17 +1628,17 @@ func (s *Postgres) Phases(ctx context.Context, tx pgx.Tx, issue string) ([]Phase
 
 // listedPhaseColumns is the columns of a phases row that AllPhases reads, in scanListedPhase's
 // order: the columns the state route reads of a row (projection.Project, projection.Observe),
-// with the step the row runs, its task and its place, which with the entry pick a role's row now
-// among its rows (PhaseRowOf), and with the claim name the worker on the role's step (WorkerClaim).
+// with the step the row runs, its task and its place, which with the role's runs pick a role's row
+// now among its rows (RoleRowNow), and the row's own entry, which the architect's row holds and a
+// worker's row holds where a release before this one raised it.
 const listedPhaseColumns = `issue, role, claim, handoff_commit, pass, handoff_record, handoff_version, rounds, backward_moves, decision, entry, step_task, step_place`
 
 // AllPhases is the phases rows of project's issues, by issue, in one statement. Each issue's rows
 // are the rows Phases answers for that issue, in the same order (by role, task and place), with
 // the columns the state route reads (listedPhaseColumns): the issue, the role, the claim, the
 // handoff commit, the pass, the handoff record and its version, the rounds, the counts of the
-// moves back, the review decision, the entry and the step the row runs, its task and its place,
-// which with the claim name the worker on the role's step (WorkerClaim), whose given entry and
-// handshake an issue's view shows. Every other field of a row is zero. An issue with no row has no
+// moves back, the review decision, the entry and the step the row runs, its task and its place.
+// Every other field of a row is zero. An issue with no row has no
 // entry, which reads as the empty list Phases answers for it. The state route reads it in place of
 // one statement for each issue it lists.
 //
@@ -1498,49 +1667,62 @@ func (s *Postgres) AllPhases(ctx context.Context, tx pgx.Tx, project string) (ma
 	return phases, nil
 }
 
-// PhaseEntries reads the entry of each role's phases row now of issues, the moment it was raised,
-// whether a resume raised it (entry_awaiting holds a wait), and the claim and step the row names,
-// in one statement, keyed by issue and role: the row PhaseRowOf picks from the issue's rows
-// (phaseRowNowOrder), so the two readings take one row. The rows of an issue the record holds none
-// of are simply absent, which every reader takes as the zero entry. entry_raised_at is null on a
-// row no entry has been raised on (PutPhase), and reads back as the zero moment.
-func (s *Postgres) PhaseEntries(ctx context.Context, tx pgx.Tx, issues []string) (map[PhaseRole]PhaseEntry, error) {
-	entries := make(map[PhaseRole]PhaseEntry, len(issues))
+// ArchitectEntries reads the entry of the architect's phases row of each of issues, the moment it
+// was raised, and whether a resume raised it (entry_awaiting holds a wait), in one statement,
+// keyed by issue: the architect runs no step, so its one row is of no step (ArchitectRow). An
+// issue whose architect has no row is simply absent, which every reader takes as the zero entry.
+// entry_raised_at is null on a row no entry has been raised on (PutPhase), and reads back as the
+// zero moment.
+func (s *Postgres) ArchitectEntries(ctx context.Context, tx pgx.Tx, issues []string) (map[string]PhaseEntry, error) {
+	entries := make(map[string]PhaseEntry, len(issues))
 	if len(issues) == 0 {
 		return entries, nil
 	}
-	rows, err := tx.Query(ctx, `select distinct on (issue, role) issue, role, entry, entry_raised_at, entry_awaiting is not null, claim, step_task from phases
-		where issue = any($1) order by issue, role, `+phaseRowNowOrder, issues)
+	rows, err := tx.Query(ctx, `select issue, entry, entry_raised_at, entry_awaiting is not null from phases
+		where issue = any($1) and role = $2 and step_task = '' and step_place = 0`, issues, string(claim.RoleArchitect))
 	if err != nil {
-		return nil, fmt.Errorf("list the phase entries of %d issues: %w", len(issues), err)
+		return nil, fmt.Errorf("list the architect entries of %d issues: %w", len(issues), err)
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var key PhaseRole
-		var role, token string
+		var issue string
 		var entry PhaseEntry
 		var raisedAt *time.Time
-		if err := rows.Scan(&key.Issue, &role, &entry.Entry, &raisedAt, &entry.Resumed, &token, &entry.StepTask); err != nil {
-			return nil, fmt.Errorf("read a phase entry: %w", err)
+		if err := rows.Scan(&issue, &entry.Entry, &raisedAt, &entry.Resumed); err != nil {
+			return nil, fmt.Errorf("read an architect entry: %w", err)
 		}
 		if raisedAt != nil {
 			entry.RaisedAt = raisedAt.UTC()
 		}
-		key.Role, entry.Claim = claim.Role(role), claim.Token(token)
-		entries[key] = entry
+		entries[issue] = entry
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("list the phase entries of %d issues: %w", len(issues), err)
+		return nil, fmt.Errorf("list the architect entries of %d issues: %w", len(issues), err)
 	}
 	return entries, nil
 }
 
+const putWorkerPhaseSQL = `insert into phases (issue, role, claim, handoff_commit, pass, handoff_record, handoff_version, rounds, conflict_rounds, backward_moves, cap_told, verdict, summary, last_handoff,
+		decision, completed_at, entry, entry_task, entry_awaiting, entry_raised_at, entry_moved_back, entry_from, reviewed_head, step_task, step_place)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, false, null, $21, $22, $23)
+		on conflict (issue, role, step_task, step_place) do update set claim = excluded.claim,
+		handoff_commit = excluded.handoff_commit, pass = excluded.pass,
+		handoff_record = excluded.handoff_record, handoff_version = excluded.handoff_version,
+		rounds = excluded.rounds, conflict_rounds = excluded.conflict_rounds, backward_moves = excluded.backward_moves,
+		cap_told = excluded.cap_told, verdict = excluded.verdict,
+		summary = excluded.summary, last_handoff = excluded.last_handoff, decision = excluded.decision,
+		completed_at = excluded.completed_at, reviewed_head = excluded.reviewed_head`
+
+const putArchitectPhaseSQL = putWorkerPhaseSQL + `, entry = excluded.entry, entry_task = excluded.entry_task, entry_awaiting = excluded.entry_awaiting,
+		entry_raised_at = excluded.entry_raised_at, entry_moved_back = false, entry_from = null`
+
 // PhasesOf is every phases row of each of issues, by issue, in one statement whatever the number
 // of issues: each issue's rows are the rows Phases answers for it, in the same order (by role, task
 // and place), every column among them, for a caller that must read the rows of many issues and may
-// make no read for each (admit's phaseWorkers and readSlotHolders). An issue with no row has no
-// entry, which reads as the empty list Phases answers for it, and no issues reads nothing: the
-// query is not made. An error names how many issues the read was of and the first of them.
+// make no read for each (admit's readSteps, the promotion's read of its members' steps). An issue
+// with no row has no entry, which reads as the empty list Phases answers for it, and no issues
+// reads nothing: the query is not made. An error names how many issues the read was of and the
+// first of them.
 func (s *Postgres) PhasesOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string][]PhaseRow, error) {
 	phases := make(map[string][]PhaseRow, len(issues))
 	if len(issues) == 0 {
@@ -1571,10 +1753,14 @@ func (s *Postgres) PhasesOf(ctx context.Context, tx pgx.Tx, issues []string) (ma
 
 // PutPhase writes phase as the row of its issue, its role and its step (StepTask, StepPlace), the
 // key of a phases row, so the run of each step a role runs keeps a row of its own.
+//
+// The entry facts it writes on the architect's row alone, which runs no step and keeps its entry
+// there (workflow's EnterArchitect): the number, its task, the wait a resume raised it on and the
+// moment, and no move back and no phase moved from, since no move raises the architect's entry. A
+// phase worker's entry is its run's (RunEntry, workflow's enter), so a worker's row keeps the
+// entry columns as they stand, which only a release before this one wrote (PhaseRowsEntry), and a
+// worker's row it inserts holds none.
 func (s *Postgres) PutPhase(ctx context.Context, tx pgx.Tx, phase PhaseRow) error {
-	if phase.Given.Generation > maxInt64 {
-		return fmt.Errorf("put %s phase on %s: the generation %d of its given task does not fit a bigint", phase.Role, phase.Issue, phase.Given.Generation)
-	}
 	var decision []byte
 	if phase.Decision != nil {
 		var err error
@@ -1592,41 +1778,34 @@ func (s *Postgres) PutPhase(ctx context.Context, tx pgx.Tx, phase PhaseRow) erro
 			return fmt.Errorf("put %s phase on %s: encode the backward move counts: %w", phase.Role, phase.Issue, err)
 		}
 	}
-	// entry_raised_at and entry_from are null on a row no entry has been raised on: such a row has
-	// no moment to record, and the zero time would read as one; an entry no move raised has no
-	// phase it moved from. entry_awaiting is null on every entry no resume raised.
-	var raisedAt, from any
-	if !phase.EntryRaisedAt.IsZero() {
-		raisedAt = phase.EntryRaisedAt
-	}
-	if phase.EntryFrom != "" {
-		from = string(phase.EntryFrom)
-	}
+	// entry_raised_at is null on a row no entry has been raised on: such a row has no moment to
+	// record, and the zero time would read as one. entry_awaiting is null on every entry no resume
+	// raised. A worker's row is written none of them.
+	architect := phase.Role == claim.RoleArchitect
+	var entry int64
+	var entryTask string
+	var raisedAt any
 	var awaiting []byte
-	if phase.EntryAwaiting != nil {
-		var err error
-		if awaiting, err = json.Marshal(phase.EntryAwaiting); err != nil {
-			return fmt.Errorf("put %s phase on %s: encode the wait the entry's resume answers: %w", phase.Role, phase.Issue, err)
+	if architect {
+		entry, entryTask = phase.Entry, phase.EntryTask
+		if !phase.EntryRaisedAt.IsZero() {
+			raisedAt = phase.EntryRaisedAt
+		}
+		if phase.EntryAwaiting != nil {
+			var err error
+			if awaiting, err = json.Marshal(phase.EntryAwaiting); err != nil {
+				return fmt.Errorf("put %s phase on %s: encode the wait the entry's resume answers: %w", phase.Role, phase.Issue, err)
+			}
 		}
 	}
-	tag, err := tx.Exec(ctx, `insert into phases (issue, role, claim, handoff_commit, pass, handoff_record, handoff_version, rounds, conflict_rounds, backward_moves, cap_told, verdict, summary, last_handoff,
-		decision, completed_at, entry, entry_task, entry_awaiting, entry_raised_at, entry_moved_back, entry_from, entry_given_task, entry_given_entry, entry_given_generation, reviewed_head, step_task, step_place)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28)
-		on conflict (issue, role, step_task, step_place) do update set claim = excluded.claim,
-		handoff_commit = excluded.handoff_commit, pass = excluded.pass,
-		handoff_record = excluded.handoff_record, handoff_version = excluded.handoff_version,
-		rounds = excluded.rounds, conflict_rounds = excluded.conflict_rounds, backward_moves = excluded.backward_moves,
-		cap_told = excluded.cap_told, verdict = excluded.verdict,
-		summary = excluded.summary, last_handoff = excluded.last_handoff, decision = excluded.decision,
-		completed_at = excluded.completed_at,
-		entry = excluded.entry, entry_task = excluded.entry_task, entry_awaiting = excluded.entry_awaiting,
-		entry_raised_at = excluded.entry_raised_at, entry_moved_back = excluded.entry_moved_back, entry_from = excluded.entry_from,
-		entry_given_task = excluded.entry_given_task, entry_given_entry = excluded.entry_given_entry, entry_given_generation = excluded.entry_given_generation,
-		reviewed_head = excluded.reviewed_head`,
+	statement := putWorkerPhaseSQL
+	if architect {
+		statement = putArchitectPhaseSQL
+	}
+	tag, err := tx.Exec(ctx, statement,
 		phase.Issue, string(phase.Role), string(phase.Claim), phase.HandoffCommit, phase.Pass, phase.HandoffRecord, phase.HandoffVersion, phase.Rounds, phase.ConflictRounds,
 		backwardMoves, phase.CapTold, phase.Verdict, phase.Summary, phase.LastHandoff, decision, phase.CompletedAt,
-		phase.Entry, phase.EntryTask, awaiting, raisedAt, phase.EntryMovedBack, from, phase.Given.Task, phase.Given.Entry, int64(phase.Given.Generation),
-		phase.ReviewedHead, phase.StepTask, phase.StepPlace,
+		entry, entryTask, awaiting, raisedAt, phase.ReviewedHead, phase.StepTask, phase.StepPlace,
 	)
 	if err != nil {
 		return fmt.Errorf("put %s phase on %s: %w", phase.Role, phase.Issue, err)
@@ -1655,14 +1834,11 @@ func scanPhase(row scanner) (PhaseRow, error) {
 	var role, token string
 	var decision, backwardMoves, awaiting []byte
 	var raisedAt *time.Time
-	var givenGeneration int64
 	if err := row.Scan(&phase.Issue, &role, &token, &phase.HandoffCommit, &phase.Pass, &phase.HandoffRecord, &phase.HandoffVersion, &phase.Rounds, &phase.ConflictRounds,
 		&backwardMoves, &phase.CapTold, &phase.Verdict, &phase.Summary, &phase.LastHandoff, &decision, &phase.CompletedAt,
-		&phase.Entry, &phase.EntryTask, &awaiting, &raisedAt, &phase.EntryMovedBack, &phase.EntryFrom, &phase.Given.Task, &phase.Given.Entry,
-		&givenGeneration, &phase.ReviewedHead, &phase.StepTask, &phase.StepPlace); err != nil {
+		&phase.Entry, &phase.EntryTask, &awaiting, &raisedAt, &phase.ReviewedHead, &phase.StepTask, &phase.StepPlace); err != nil {
 		return PhaseRow{}, err
 	}
-	phase.Given.Generation = uint64(givenGeneration)
 	if raisedAt != nil {
 		phase.EntryRaisedAt = raisedAt.UTC()
 	}
@@ -1970,12 +2146,12 @@ func ownOfTask(ctx context.Context, tx pgx.Tx, issue, task, readBy string) (*Pul
 
 // ownOnBranch reads the own pull request of issue on branch, chosen by the ownPullRequest ranking
 // among its rows in the issue's own repository (ownRepo), marked with readBy ("" loads settled
-// heads). Where that repository has none on branch, anyRepository chooses among the rows of every
-// repository, as the issue's reads of its own branch (PullRequest, PullRequestRow) do; the reads of
-// a branch by its name (PullRequestOnBranch, PullRequestRowOnBranch) answer nil there: a row of
-// another repository, linked or not, is no task's (ofTask), and a reader waiting for the issue's own
-// pull request on that branch (workflow's pullRequestMissing) must not take it for one.
-func ownOnBranch(ctx context.Context, tx pgx.Tx, issue, branch, describe, readBy string, anyRepository bool) (*PullRequest, error) {
+// heads), nil where that repository has none on branch: a row of another repository, linked or
+// not, is no task's (ofTask), and a reader waiting for the issue's own pull request on that branch
+// (workflow's pullRequestMissing) must not take it for one. The reads of a branch by its name
+// (PullRequestOnBranch, PullRequestRowOnBranch) read it, and so do the start of a run and a write
+// that names a run's pull request (insertRun, nameRunsPullRequest).
+func ownOnBranch(ctx context.Context, tx pgx.Tx, issue, branch, describe, readBy string) (*PullRequest, error) {
 	rows, err := tx.Query(ctx, "select "+pullRequestColumns+" from pull_requests where issue = $1 and branch = $2 order by number", issue, branch)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", describe, err)
@@ -1985,9 +2161,6 @@ func ownOnBranch(ctx context.Context, tx pgx.Tx, issue, branch, describe, readBy
 		return nil, err
 	}
 	at := pickOwnRow(scanned, func(row pullRequestRow) bool { return row.ownRepo })
-	if at < 0 && anyRepository {
-		at = pickOwnRow(scanned, func(pullRequestRow) bool { return true })
-	}
 	if at < 0 {
 		return nil, nil
 	}
@@ -2000,19 +2173,68 @@ func ownOnBranch(ctx context.Context, tx pgx.Tx, issue, branch, describe, readBy
 	return &pr, nil
 }
 
-// PullRequest reads the issue's own pull request on the issue's branch (claim.IssueBranch) whole,
-// with what it remembers of its settled heads (loadSettledHeads).
-func (s *Postgres) PullRequest(ctx context.Context, tx pgx.Tx, issue string) (*PullRequest, error) {
-	return ownOnBranch(ctx, tx, issue, claim.IssueBranch(issue), fmt.Sprintf("read pull request for %s", issue), "", true)
-}
-
 // PullRequestOnBranch reads the own pull request of issue on branch whole, nil for none.
 func (s *Postgres) PullRequestOnBranch(ctx context.Context, tx pgx.Tx, issue, branch string) (*PullRequest, error) {
-	return ownOnBranch(ctx, tx, issue, branch, fmt.Sprintf("read the pull request of %s on %s", issue, branch), "", false)
+	return ownOnBranch(ctx, tx, issue, branch, fmt.Sprintf("read the pull request of %s on %s", issue, branch), "")
 }
 
-func (s *Postgres) PullRequestOfTask(ctx context.Context, tx pgx.Tx, issue, task string) (*PullRequest, error) {
-	return ownOfTask(ctx, tx, issue, task, "")
+// pullRequestOfTask is task's own pull request (ownOfTask), whole where readBy is "" and its row
+// alone otherwise. A task of another generation than the issue's current one holds no pull
+// request of the issue: a row's task is the task of the issue's plan at the issue's generation
+// whose branch it is on (pullRequestPlan).
+func pullRequestOfTask(ctx context.Context, tx pgx.Tx, task TaskID, readBy string) (*PullRequest, error) {
+	var current int64
+	err := tx.QueryRow(ctx, `select generation from issues where key = $1`, task.issue).Scan(&current)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return nil, nil
+	case err != nil:
+		return nil, fmt.Errorf("read the pull request of task %q of %s at generation %d: %w", task.id, task.issue, task.generation, err)
+	case uint64(current) != task.generation:
+		return nil, nil
+	}
+	return ownOfTask(ctx, tx, task.issue, task.id, readBy)
+}
+
+// pullRequestOfRunSQL is the row of the pull request the run of the key (runKey) names by the
+// repository and the number it stores (step_starts.pr_repo, pr_number), the repository compared
+// without case, of the run's own issue: no row where the store holds no such run, the run names
+// none, or the record no longer holds that pull request.
+const pullRequestOfRunSQL = "select " + pullRequestColumns + ` from pull_requests where issue = $1
+	and (lower(repo), number) = (select lower(pr_repo), pr_number from step_starts where ` + runKey + `)`
+
+// pullRequestOfRun is the pull request the run ref names (Run.PullRequest): the own pull request of
+// its branch at its start and, while it is open, the one each write of a pull request of that
+// branch leaves there (insertRun, nameRunsPullRequest), under the name a rename or a move gave it
+// since (RenameIssueRepository, MovePullRequest). It reads nothing of the branch: an ended run never
+// takes a later pull request of its branch, and a late read of a run reads the pull request that
+// run worked on. Whole where readBy is "", its row alone otherwise; nil where the run names none
+// or the store holds no such run.
+func pullRequestOfRun(ctx context.Context, tx pgx.Tx, ref StepRef, describe, readBy string) (*PullRequest, error) {
+	pr, err := queryPullRequestRow(ctx, tx, readBy, pullRequestOfRunSQL, ref.keyArgs()...)
+	if err == nil && pr != nil && readBy == "" {
+		err = loadSettledHeads(ctx, tx, pr)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", describe, err)
+	}
+	return pr, nil
+}
+
+// PullRequestOfTask reads the stored task's own pull request whole, including its settled heads.
+func (s *Postgres) PullRequestOfTask(ctx context.Context, tx pgx.Tx, task TaskID) (*PullRequest, error) {
+	if task.zero() {
+		return nil, fmt.Errorf("read the pull request of task %q of %s: %w", task.id, task.issue, errNoTask)
+	}
+	return pullRequestOfTask(ctx, tx, task, "")
+}
+
+// PullRequestOfRun reads the pull request the run names (Run.PullRequest) whole.
+func (s *Postgres) PullRequestOfRun(ctx context.Context, tx pgx.Tx, ref StepRef) (*PullRequest, error) {
+	if ref.zero() {
+		return nil, fmt.Errorf("read the pull request of %s: %w", ref.describe(), errNoRun)
+	}
+	return pullRequestOfRun(ctx, tx, ref, fmt.Sprintf("read the pull request of %s", ref.describe()), "")
 }
 
 func (s *Postgres) MergePullRequest(ctx context.Context, tx pgx.Tx, issue string) (*PullRequest, error) {
@@ -2099,12 +2321,19 @@ func (s *Postgres) OpenPullRequestsOnBranch(ctx context.Context, tx pgx.Tx, repo
 	return prs, nil
 }
 
-func (s *Postgres) PullRequestRow(ctx context.Context, tx pgx.Tx, issue string) (*PullRequest, error) {
-	return ownOnBranch(ctx, tx, issue, claim.IssueBranch(issue), fmt.Sprintf("read the pull request of %s", issue), "PullRequestRow", true)
+func (s *Postgres) PullRequestRowOfTask(ctx context.Context, tx pgx.Tx, task TaskID) (*PullRequest, error) {
+	if task.zero() {
+		return nil, fmt.Errorf("read the pull request row of task %q of %s: %w", task.id, task.issue, errNoTask)
+	}
+	return pullRequestOfTask(ctx, tx, task, "PullRequestRowOfTask")
 }
 
-func (s *Postgres) PullRequestRowOfTask(ctx context.Context, tx pgx.Tx, issue, task string) (*PullRequest, error) {
-	return ownOfTask(ctx, tx, issue, task, "PullRequestRowOfTask")
+// PullRequestRowOfRun reads only the row of the pull request the run names (Run.PullRequest).
+func (s *Postgres) PullRequestRowOfRun(ctx context.Context, tx pgx.Tx, ref StepRef) (*PullRequest, error) {
+	if ref.zero() {
+		return nil, fmt.Errorf("read the pull request row of %s: %w", ref.describe(), errNoRun)
+	}
+	return pullRequestOfRun(ctx, tx, ref, fmt.Sprintf("read the pull request row of %s", ref.describe()), "PullRequestRowOfRun")
 }
 
 func (s *Postgres) MergePullRequestRow(ctx context.Context, tx pgx.Tx, issue string) (*PullRequest, error) {
@@ -2160,7 +2389,7 @@ func (s *Postgres) LeftPullRequests(ctx context.Context, tx pgx.Tx, issue string
 }
 
 func (s *Postgres) PullRequestRowOnBranch(ctx context.Context, tx pgx.Tx, issue, branch string) (*PullRequest, error) {
-	return ownOnBranch(ctx, tx, issue, branch, fmt.Sprintf("read the row of the pull request of %s on %s", issue, branch), "PullRequestRowOnBranch", false)
+	return ownOnBranch(ctx, tx, issue, branch, fmt.Sprintf("read the row of the pull request of %s on %s", issue, branch), "PullRequestRowOnBranch")
 }
 
 func (s *Postgres) PullRequestRowByNumber(ctx context.Context, tx pgx.Tx, repo string, number int) (*PullRequest, error) {
@@ -2219,7 +2448,7 @@ func (s *Postgres) openPullRequestsOnBranch(ctx context.Context, tx pgx.Tx, repo
 
 // queryPullRequestRow is the row query selects alone, with none of what it remembers of its
 // settled heads, nil for no row, marked with readBy, the read that made it (PullRequest.readBy):
-// "" for PullRequestByNumber, which loads that memory next.
+// "" for whole reads, which load that memory next.
 func queryPullRequestRow(ctx context.Context, tx pgx.Tx, readBy, query string, args ...any) (*PullRequest, error) {
 	row, err := scanPullRequest(tx.QueryRow(ctx, query, args...))
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -2341,20 +2570,6 @@ func (s *Postgres) PullRequestSetsOf(ctx context.Context, tx pgx.Tx, issues []st
 	return setsOf(byIssue), nil
 }
 
-// PullRequestSetsAndMergesOf is PullRequestSetsOf and PullRequestsOf from one read. The state
-// projects all issues; a record projects one.
-func (s *Postgres) PullRequestSetsAndMergesOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string][]PullRequest, map[string]PullRequest, error) {
-	if len(issues) == 0 {
-		return nil, nil, nil
-	}
-	describe := issuesRead("read the set and the merge of pull requests of", "read the sets and the merges of pull requests of", issues)
-	byIssue, err := issueRows(ctx, tx, issues, describe, "PullRequestSetsAndMergesOf")
-	if err != nil {
-		return nil, nil, err
-	}
-	return setsOf(byIssue), mergesOf(byIssue), nil
-}
-
 // issuesRead names a read of issues in its failure: one names its one issue after one, and more
 // name their count and the first of them after many, not every key.
 func issuesRead(one, many string, issues []string) string {
@@ -2402,12 +2617,249 @@ func setsOf(byIssue map[string][]pullRequestRow) map[string][]PullRequest {
 	return sets
 }
 
+// ProjectedPullRequests is what the state's projection reads of one issue's pull requests: the
+// pull request of its merge (Merge), the pull requests of its set (Set) and each task's own pull
+// request, by task (Tasks).
+type ProjectedPullRequests struct {
+	Merge *PullRequest
+	Set   []PullRequest
+	Tasks map[string]*PullRequest
+}
+
+// ProjectionPullRequests reads every row of issues in one statement (issueRows) and keeps, of each
+// issue, the pull request of its merge (mergesOf, as PullRequestsOf answers it), the pull requests
+// of its set (setsOf, as PullRequestSetsOf answers it) and each task's own pull request, by task:
+// the one the latest run of the task's place names (taskRunPullRequests, as PullRequestRowOfRun
+// answers it), an ended run's too, and where that place has no run of the issue's generation, the
+// one the ranking chooses (ownPullRequest, as PullRequestOfTask answers it). An issue with none of
+// the three has no entry, and no issues reads nothing.
+func (s *Postgres) ProjectionPullRequests(ctx context.Context, tx pgx.Tx, issues []string) (map[string]ProjectedPullRequests, error) {
+	if len(issues) == 0 {
+		return nil, nil
+	}
+	describe := issuesRead("read the pull requests for the projection of", "read the pull requests for the projection of", issues)
+	byIssue, err := issueRows(ctx, tx, issues, describe, "ProjectionPullRequests")
+	if err != nil {
+		return nil, err
+	}
+	merges, sets := mergesOf(byIssue), setsOf(byIssue)
+	runs, err := taskRunPullRequests(ctx, tx, issues, "", describe)
+	if err != nil {
+		return nil, err
+	}
+	requests := make(map[string]ProjectedPullRequests, len(byIssue))
+	for issue, rows := range byIssue {
+		projected := ProjectedPullRequests{Set: sets[issue]}
+		if merge, merged := merges[issue]; merged {
+			projected.Merge = &merge
+		}
+		read := make(map[string]bool)
+		for _, row := range rows {
+			if row.Task == "" || read[row.Task] {
+				continue
+			}
+			read[row.Task] = true
+			var at int
+			if run, ran := runs[issue][row.Task]; ran {
+				at = rowNamed(rows, run)
+			} else {
+				at = ownPullRequest(rows, row.Task)
+			}
+			if at < 0 {
+				continue
+			}
+			if projected.Tasks == nil {
+				projected.Tasks = make(map[string]*PullRequest)
+			}
+			own := rows[at].PullRequest
+			projected.Tasks[row.Task] = &own
+		}
+		if projected.Merge != nil || projected.Set != nil || projected.Tasks != nil {
+			requests[issue] = projected
+		}
+	}
+	return requests, nil
+}
+
+// taskRunPullRequests is, by issue and task, the pull request the latest run of the task's place
+// names (Run.PullRequest, the run PullRequestRowOfRun reads), of each task of the plan of each of
+// issues at the issue's generation, only that task where only is not "", whose place has a run of
+// that generation, in one statement whatever the number of issues or of tasks, as the read of the
+// handed-off runs finds each task's run (handedOffSQL). A task that has not started stands at no
+// place, and has no run there. A task whose place has no run has no entry, and an entry that is
+// nil is a run that names none.
+func taskRunPullRequests(ctx context.Context, tx pgx.Tx, issues []string, only, describe string) (map[string]map[string]*RunPullRequest, error) {
+	rows, err := tx.Query(ctx, `select plan_tasks.issue, plan_tasks.task, run.pr_repo, run.pr_number
+		from plan_tasks join issues on issues.key = plan_tasks.issue and issues.generation = plan_tasks.generation
+		join lateral (select r.pr_repo, r.pr_number from step_starts r
+			where r.issue = plan_tasks.issue and r.generation = plan_tasks.generation and r.task = plan_tasks.task
+				and r.kind = plan_tasks.running_kind and r.place = plan_tasks.position
+			order by r.starts desc limit 1) run on true
+		where plan_tasks.issue = any($1) and ($2::text = '' or plan_tasks.task = $2) and plan_tasks.running_kind <> ''`, issues, only)
+	if err != nil {
+		return nil, fmt.Errorf("%s: read the pull requests the runs of their tasks name: %w", describe, err)
+	}
+	defer rows.Close()
+	runs := make(map[string]map[string]*RunPullRequest)
+	for rows.Next() {
+		var issue, task string
+		var repo *string
+		var number *int
+		if err := rows.Scan(&issue, &task, &repo, &number); err != nil {
+			return nil, fmt.Errorf("%s: read the pull requests the runs of their tasks name: %w", describe, err)
+		}
+		if runs[issue] == nil {
+			runs[issue] = make(map[string]*RunPullRequest)
+		}
+		var named *RunPullRequest
+		if repo != nil && number != nil {
+			named = &RunPullRequest{Repo: *repo, Number: *number}
+		}
+		runs[issue][task] = named
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("%s: read the pull requests the runs of their tasks name: %w", describe, err)
+	}
+	return runs, nil
+}
+
+// rowNamed is the place among rows of the pull request named, a run's (RunPullRequest.Names), -1
+// where named is nil, a run that names none, or rows hold none of it.
+func rowNamed(rows []pullRequestRow, named *RunPullRequest) int {
+	if named == nil {
+		return -1
+	}
+	for at := range rows {
+		if named.Names(rows[at].Repo, rows[at].Number) {
+			return at
+		}
+	}
+	return -1
+}
+
+// MergeRunPullRequestRow reads the row alone of the own pull request of issue's merging task: the
+// one the latest run of that task's place names at the issue's generation, open or ended
+// (taskRunPullRequests), none where that run names none or the record no longer holds it; where
+// that place has no run of the generation, or the issue has no plan rows, the row
+// MergePullRequestRow ranks for the merge (ownPullRequest). It reads the issue's rows once
+// (issueRows), and the run of the merging task's place only where the plan names a merging task.
+func (s *Postgres) MergeRunPullRequestRow(ctx context.Context, tx pgx.Tx, issue string) (*PullRequest, error) {
+	describe := fmt.Sprintf("read the merge pull request row of %s by its merging task's run", issue)
+	byIssue, err := issueRows(ctx, tx, []string{issue}, describe, "MergeRunPullRequestRow")
+	if err != nil {
+		return nil, err
+	}
+	rows := byIssue[issue]
+	if len(rows) == 0 || !rows[0].hasMerge {
+		return nil, nil
+	}
+	task := rows[0].mergeTask
+	at, ran := -1, false
+	if !rows[0].noPlan {
+		runs, err := taskRunPullRequests(ctx, tx, []string{issue}, task, describe)
+		if err != nil {
+			return nil, err
+		}
+		var named *RunPullRequest
+		if named, ran = runs[issue][task]; ran {
+			at = rowNamed(rows, named)
+		}
+	}
+	if !ran {
+		at = ownPullRequest(rows, task)
+	}
+	if at < 0 {
+		return nil, nil
+	}
+	pr := rows[at].PullRequest
+	return &pr, nil
+}
+
+// PullRequestOfLatestRun reads whole, with what it remembers of its settled heads, the pull request
+// the latest run of task's place names at task's generation, open or ended, and whether that place
+// has a run there (pullRequestOfLatestRun).
+func (s *Postgres) PullRequestOfLatestRun(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace) (*PullRequest, bool, error) {
+	describe := fmt.Sprintf("read the pull request of the latest run of task %q of %s at %s %d", task.id, task.issue, place.Kind, place.Position)
+	if task.zero() {
+		return nil, false, fmt.Errorf("%s: %w", describe, errNoTask)
+	}
+	return pullRequestOfLatestRun(ctx, tx, task, place, describe, "")
+}
+
+// PullRequestRowOfLatestRun reads what PullRequestOfLatestRun reads, as its row alone.
+func (s *Postgres) PullRequestRowOfLatestRun(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace) (*PullRequest, bool, error) {
+	describe := fmt.Sprintf("read the pull request row of the latest run of task %q of %s at %s %d", task.id, task.issue, place.Kind, place.Position)
+	if task.zero() {
+		return nil, false, fmt.Errorf("%s: %w", describe, errNoTask)
+	}
+	return pullRequestOfLatestRun(ctx, tx, task, place, describe, "PullRequestRowOfLatestRun")
+}
+
+// LatestRunPullRequest reads only the stored pull request identity of the latest run of task's
+// place at task's generation (Run.PullRequest), open or ended, and whether that place has a run.
+// It decodes no run record and reads no pull request row, for a caller that already holds the
+// rows to select among (workflowRuntime's issueRecord).
+func (s *Postgres) LatestRunPullRequest(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace) (*RunPullRequest, bool, error) {
+	describe := fmt.Sprintf("read the pull request identity of the latest run of task %q of %s at %s %d", task.id, task.issue, place.Kind, place.Position)
+	if task.zero() {
+		return nil, false, fmt.Errorf("%s: %w", describe, errNoTask)
+	}
+	return latestRunPullRequest(ctx, tx, task, place, describe)
+}
+
+// pullRequestOfLatestRun is the pull request the latest run of task's place names at task's
+// generation, open or ended (Run.PullRequest, as pullRequestOfRunSQL reads it: of the run's own
+// issue, the repository compared without case), and true where that place has a run there: nil
+// and true where the run names none or the record no longer holds it, and nil and false where the
+// place has no run of the generation, or place is no place, a task that has not started, which
+// reads nothing. It reads the run's two columns alone, then the row they name. Whole where readBy
+// is "", its row alone otherwise.
+func pullRequestOfLatestRun(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace, describe, readBy string) (*PullRequest, bool, error) {
+	named, ran, err := latestRunPullRequest(ctx, tx, task, place, describe)
+	if err != nil || named == nil {
+		return nil, ran, err
+	}
+	pr, err := queryPullRequestRow(ctx, tx, readBy, "select "+pullRequestColumns+" from pull_requests where issue = $1 and lower(repo) = lower($2) and number = $3",
+		task.issue, named.Repo, named.Number)
+	if err == nil && pr != nil && readBy == "" {
+		err = loadSettledHeads(ctx, tx, pr)
+	}
+	if err != nil {
+		return nil, true, fmt.Errorf("%s: %w", describe, err)
+	}
+	return pr, true, nil
+}
+
+func latestRunPullRequest(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace, describe string) (*RunPullRequest, bool, error) {
+	if !place.Started() {
+		return nil, false, nil
+	}
+	var repo *string
+	var number *int
+	err := tx.QueryRow(ctx, `select pr_repo, pr_number from step_starts
+		where issue = $1 and generation = $2 and task = $3 and kind = $4 and place = $5 order by starts desc limit 1`,
+		task.issue, int64(task.generation), task.id, place.Kind, place.Position).Scan(&repo, &number)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return nil, false, nil
+	case err != nil:
+		return nil, false, fmt.Errorf("%s: %w", describe, err)
+	case repo == nil || number == nil:
+		return nil, true, nil
+	}
+	return &RunPullRequest{Repo: *repo, Number: *number}, true, nil
+}
+
 // PutPullRequest writes pr whole, what it remembers of its settled heads with it, as the row of
-// its repository and number (Store.PutPullRequest).
+// its repository and number (Store.PutPullRequest). The same transaction names the own pull request
+// of pr.Branch, by its repository and its number, on each open run of the issue's generation on
+// that branch (nameRunsPullRequest, Run.PullRequest), so a run names the own pull request of its
+// branch from the first write of it, and a write of a linked pull request, of one onto another base
+// or of one of another repository never takes that place.
 func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest) error {
 	if pr.readBy != "" {
 		return fmt.Errorf("put pull request %s#%d of %s: the record was read by %s, which loads none of what the pull request remembers of its settled heads; "+
-			"only PullRequest, PullRequestOfTask, MergePullRequest, TaskPullRequests, PullRequestOnBranch, PullRequestByNumber and OpenPullRequestsOnBranch load the fence memory a write keeps",
+			"only PullRequestOfTask, PullRequestOfRun, PullRequestOfLatestRun, MergePullRequest, TaskPullRequests, PullRequestOnBranch, PullRequestByNumber and OpenPullRequestsOnBranch load the fence memory a write keeps",
 			pr.Repo, pr.Number, pr.Issue, pr.readBy)
 	}
 	describe := fmt.Sprintf("put pull request %s#%d of %s", pr.Repo, pr.Number, pr.Issue)
@@ -2524,6 +2976,24 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 	if err := putSettledHeads(ctx, tx, pr); err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
 	}
+	return nameRunsPullRequest(ctx, tx, issue, pr.Branch, describe)
+}
+
+// nameRunsPullRequest names on each open run of issue's generation on branch the own pull request
+// of issue on that branch (ownOnBranch), by its repository and its number (Run.PullRequest), where
+// the run names another or none, and nothing where the branch holds no own pull request. An ended
+// run keeps the pull request it named, which is the history of its run; so does a run of an
+// earlier generation.
+func nameRunsPullRequest(ctx context.Context, tx pgx.Tx, issue, branch, describe string) error {
+	own, err := ownOnBranch(ctx, tx, issue, branch, describe, "nameRunsPullRequest")
+	if err != nil || own == nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `update step_starts s set pr_repo = $3, pr_number = $4 from issues i
+		where i.key = $1 and s.issue = $1 and s.branch = $2 and s.run = 'open' and s.generation = i.generation
+			and (s.pr_repo, s.pr_number) is distinct from ($3::text, $4::integer)`, issue, branch, own.Repo, own.Number); err != nil {
+		return fmt.Errorf("%s: name %s#%d on the open runs of %s: %w", describe, own.Repo, own.Number, branch, err)
+	}
 	return nil
 }
 
@@ -2576,11 +3046,16 @@ func (s *Postgres) SetPullRequestBaseMoved(ctx context.Context, tx pgx.Tx, repo 
 }
 
 // MovePullRequest writes to as the repository of the pull request number of repo, repo compared
-// without case. It names the pull request's issue among the writes of ctx only where a row matched
-// (fact_writes.go): a pull request the record holds no row of moves nothing, and keeps no mark.
+// without case, and as the repository each run of its issue names it by (Run.PullRequest), in the
+// same statement, so a run names the pull request it named under its new name. It names the pull
+// request's issue among the writes of ctx only where a row matched (fact_writes.go): a pull request
+// the record holds no row of moves nothing, and keeps no mark.
 func (s *Postgres) MovePullRequest(ctx context.Context, tx pgx.Tx, repo string, number int, to string) error {
 	return writePullRequestOf(ctx, tx, fmt.Sprintf("move pull request %s#%d to %s", repo, number, to),
-		`update pull_requests set repo = $3 where lower(repo) = lower($1) and number = $2 returning issue`, repo, number, to)
+		`with moved as (update pull_requests set repo = $3 where lower(repo) = lower($1) and number = $2 returning issue),
+		named as (update step_starts s set pr_repo = $3 from moved
+			where s.issue = moved.issue and lower(s.pr_repo) = lower($1) and s.pr_number = $2)
+		select issue from moved`, repo, number, to)
 }
 
 // DeletePullRequest deletes the pull request number of repo, repo compared without case. It names
@@ -2604,6 +3079,17 @@ func writePullRequestOf(ctx context.Context, tx pgx.Tx, describe, statement stri
 	}
 	noteIssueWrite(ctx, issue)
 	return nil
+}
+
+// DeleteBranchPullRequests deletes every row of issue's pull requests on branch, whatever its
+// state and repository, through the one writer of a clear's clocks (clearPullRequests): the merge
+// task's merged row is saved as the issue's snapshot first (clearedMerge), and every deleted row's
+// clock is kept, so a late opened of one of its pull requests brings no row back. It is the
+// removal of the pull requests of a task a later version of the plan removed (workflow's
+// closeRemovedPullRequests), where DeletePullRequest deletes one pull request and keeps no clock.
+func (s *Postgres) DeleteBranchPullRequests(ctx context.Context, tx pgx.Tx, issue, branch string) error {
+	noteIssueWrite(ctx, issue)
+	return s.clearPullRequests(ctx, tx, "issue = $1 and branch = $2", fmt.Sprintf("delete the pull requests of %s on %s", issue, branch), "", 0, issue, branch)
 }
 
 // SessionClaimsTree reads the claims that record session, through claims_session (the digest
@@ -2751,10 +3237,14 @@ func (s *Postgres) ProjectClaims(ctx context.Context, tx pgx.Tx, project string,
 // death's take-back clears the confirmation (supervise's takeBackInterrupted), so a task whose
 // turn died is read again (HolderClaim.QueuedAt).
 //
-// A start is a supervise row of op `start` keyed by the issue that names the claim it starts
-// (payload->>'claim', the role's own token where it names none), read whatever
-// its lease, its due time or the pause that holds it, since each is on its way
-// (HolderClaim.StartQueuedAt). A row is the project's where its key's project is
+// A start is a supervise row of op `start` keyed by the issue, read for the claim it stands for:
+// the claim the row names (payload->>'claim'), which a writer names wherever it is not the role's
+// own, else its role's own claim, whose token names the role's own agent (SuperviseRequest.ClaimOf,
+// claim.NewToken), whatever role that claim is on now. So a start of another agent's claim of a
+// role is on the way of that claim alone, and never of the role's own claim beside it; the starts
+// of one claim are read as one, the oldest, whatever role each names, so no claim is read twice. A
+// start is read whatever its lease, its due time or the pause that holds it, since each is on its
+// way (HolderClaim.StartQueuedAt). A row is the project's where its key's project is
 // (claim.KeyOfProject), which project, a project token, spells lowercased. The wake is the claim's
 // one open resume (pod_resumes_one_open_per_claim: no first turn and no close) that no stuck pass
 // has marked (HolderClaim.WakeAt).
@@ -2796,11 +3286,12 @@ func holderClaimsStatement(startsOf, heldOf string) string {
 	return `with starts as (
 			select o.issue,
 				coalesce(o.payload->>'claim', 'legion-' || lower(split_part(o.issue, '-', 1)) || '-' || lower(o.issue) || '-' || coalesce(o.payload->>'role', '')) as token,
-				coalesce(o.payload->>'role', '') as role, min(o.created_at) as queued_at
+				(array_agg(coalesce(o.payload->>'role', '') order by o.created_at, o.id))[1] as role,
+				min(o.created_at) as queued_at
 			from outbox o
 			where o.kind = $2 and o.payload->>'op' = 'start' and lower(split_part(o.issue, '-', 1)) = $1
 				and ` + startsOf + `
-			group by 1, 2, 3),
+			group by 1, 2),
 		held as materialized (
 			select c.token, c.issue, c.role, c.tree, c.state, c.suspended_by, c.last_turn_start, c.last_turn_end,
 				c.starting_since,
@@ -3338,15 +3829,15 @@ func (s *Postgres) ForgetKeptDecisions(ctx context.Context, tx pgx.Tx, tree stri
 	return nil
 }
 
-func (s *Postgres) ClaimSession(ctx context.Context, tx pgx.Tx, token claim.Token) (string, error) {
-	var session string
-	if err := tx.QueryRow(ctx, "select session from claims where token = $1", string(token)).Scan(&session); err != nil {
+func (s *Postgres) ClaimSession(ctx context.Context, tx pgx.Tx, token claim.Token) (string, plan.AgentID, error) {
+	var session, agent string
+	if err := tx.QueryRow(ctx, "select session, session_agent from claims where token = $1", string(token)).Scan(&session, &agent); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return "", nil
+			return "", "", nil
 		}
-		return "", fmt.Errorf("read the session of claim %s: %w", token, err)
+		return "", "", fmt.Errorf("read the session of claim %s: %w", token, err)
 	}
-	return session, nil
+	return session, plan.AgentID(agent), nil
 }
 
 // IssueClaim is one stored claim of an issue: its token, which names its agent, and its stored
@@ -3358,9 +3849,8 @@ type IssueClaim struct {
 }
 
 // IssueClaims is every stored claim of issue in project, the claims' project token as
-// claims.project holds it, in any state, with its stored role and the agent of its session. Two
-// claims of one issue can hold one role (WorkerClaim), so a walk over every claim of an issue reads
-// them here rather than one claim for each role.
+// claims.project holds it, in any state, with its stored role and session agent, ordered by token.
+// Several claims may work steps of the same role. Each is identified by its stored run's claim.
 func (s *Postgres) IssueClaims(ctx context.Context, tx pgx.Tx, project, issue string) ([]IssueClaim, error) {
 	rows, err := tx.Query(ctx, `select token, role, session_agent from claims where project = $1 and issue = $2 order by token`, project, issue)
 	if err != nil {
@@ -3413,7 +3903,22 @@ func (s *Postgres) ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree stri
 		return nil, fmt.Errorf("%s: raise its tree generation: %w", describe, err)
 	}
 	noteRowsWritten(ctx, tag)
-	return s.clearGeneration(ctx, tx, clearedTree, tree, generation, describe)
+	emptied, err := s.clearGeneration(ctx, tx, clearedTree, tree, generation, describe)
+	if err != nil {
+		return nil, err
+	}
+	// Converted generations marked as phases-owned keep their reset rule on every tree return.
+	// Native tasks, the root and earlier generations keep their counts.
+	tag, err = tx.Exec(ctx, `update plan_tasks task set rounds = 0, conflict_rounds = 0,
+		backward_moves = '{}'::jsonb, cap_told = 0 from issues member
+		where task.legacy_phase_counts and member.tree = $1 and member.key <> $1
+		and task.issue = member.key and task.generation = member.generation
+		and (task.rounds <> 0 or task.conflict_rounds <> 0 or task.backward_moves <> '{}'::jsonb or task.cap_told <> 0)`, tree)
+	if err != nil {
+		return nil, fmt.Errorf("%s: reset its converted members' counts: %w", describe, err)
+	}
+	noteRowsWritten(ctx, tag)
+	return emptied, nil
 }
 
 // clearIssueBy is the column a clear matches against $1: the issue's key or its tree.
@@ -3426,11 +3931,13 @@ const (
 
 // relatedRows selects rows by their issue column. A clear by key reaches its rows even if the
 // issue itself is absent; a clear by tree finds the keys through the issues that belong to it.
+// The tree's text names clearedTree, the one value left past the key's branch, so a reader that
+// does not follow the branch reads the two texts the clears send and no third.
 func (by clearIssueBy) relatedRows() string {
 	if by == clearedIssue {
 		return "issue = $1"
 	}
-	return "issue in (select key from issues where " + string(by) + " = $1)"
+	return "issue in (select key from issues where " + string(clearedTree) + " = $1)"
 }
 
 // forgetKept runs forget in tx over what the clear owes it, before the clear deletes the gates
@@ -3569,9 +4076,9 @@ func queuedChanges(ctx context.Context, tx pgx.Tx, by clearIssueBy, key string) 
 // transaction (clearPullRequests): GitHub can deliver an opened or a reopen of it after the clear,
 // late or replayed from a message the intake gave up on, however late, and the workflow records
 // such an event only when it is newer than that clock (workflow's pullRequestOpened,
-// ClearedPullRequestClock). The merge of one merged row of each issue is saved as its snapshot
-// before the rows go, so the merge outlives them (clearPullRequests, which chooses that row in the
-// generation the clear leaves: generation for issue key, the current one for every other issue).
+// ClearedPullRequestClock). The merge task's merged row, where present, is saved as the issue's
+// snapshot before the rows go, so the merge outlives them (clearPullRequests, which chooses that
+// row in generation for issue key, the current generation for every other issue).
 // The clock's row is never deleted: a pull request recorded again is fenced by its own row from
 // then on. The one-time rename pass moves it to a configured rename's new name with the issue's
 // other rows, and where it merges the moved row into one the new name already holds, that row
@@ -3649,12 +4156,15 @@ func runClearStatements(ctx context.Context, tx pgx.Tx, statements []string, key
 }
 
 // runStatements are the statements that empty the facts one run owns: the last run's reading of a
-// pull request still open, over the issues where selects, and the handoffs, rounds and counts of
-// the phases rows phases selects, and the step each ran, with the rows of one role among them
-// folded first into its row now, each run with the key as $1. The two predicates are the same for
+// pull request still open and the task of each run's entry, over the issues where selects, and the
+// handoffs, rounds and counts of the phases rows phases selects, and the step each ran, with the
+// rows of one role among them folded first into its row now (rowNowOrder), each run with the key
+// as $1. The two predicates are the same for
 // a whole generation's clear and differ for the clear a next change makes, which keeps a tree
-// root's architect rows, every one of them, as they stand (ClearChangeGeneration). A pull request
-// that is not open is the clear's to delete first (clearPullRequests).
+// root's architect rows, every one of them, as they stand (ClearChangeGeneration). Native task
+// counts belong to their plan generation and stay there. ClearTreeGeneration resets only the
+// converted members whose counts followed the phases-owned rule. A pull request that is not open
+// is cleared first.
 func runStatements(where, phases string) []string {
 	return []string{
 		// An open pull request is kept across a new generation, but the last one's reading of it is
@@ -3689,35 +4199,41 @@ func runStatements(where, phases string) []string {
 		// request and not of the run.
 		"update pull_request_links set told_at = null, cleared_read = false where (told_at is not null or cleared_read) and " + where,
 		// The step goes from each row below, and a role keeps a row for each step it ran, the
-		// implementer one for its retro beside them, so the rows of one role fold first into the one
-		// PhaseRowOf picks, the first in phaseRowNowOrder: the highest entry, the number the role's
-		// next entry rises above, which is never reset. The other rows are the last generation's
-		// steps, whose reports go with the generation. The fold reads the rows the update below
-		// clears (phases), so a row the clear keeps whole, a tree root's architect's on a next change,
-		// keeps every row of its role.
+		// implementer one for its retro beside them, so the rows of one role fold first into its
+		// row now, the first in rowNowOrder: the row of the step whose runs raised the role's
+		// highest entry, the number the role's next entry rises above, which is never reset, or,
+		// where its runs raised none above the entry a row holds, a release before's, that row. The
+		// other rows are the last generation's steps, whose reports go with the generation. The
+		// fold reads the rows the update below clears (phases), so a row the clear keeps whole, a
+		// tree root's architect's on a next change, keeps every row of its role.
 		"delete from phases where " + phases + " and (issue, role, step_task, step_place) not in " +
 			"(select distinct on (issue, role) issue, role, step_task, step_place from phases where " + phases +
-			" order by issue, role, " + phaseRowNowOrder + ")",
+			" order by issue, role, " + rowNowOrder("phases") + ")",
 		// The entry's task goes with the run, and the entry itself stays where it stands: the
-		// number is never reset, so a worker still holding the old entry's task is behind the row
+		// number is never reset, so a worker still holding the old entry's task is behind the role
 		// rather than level with it, and the first run of the re-admitted tree — its promotion, or
 		// the admission pass that finds it running first — raises the entry again and writes the
-		// task of that entry beside it (admit's startMidPhaseMembers). The task the role was last
-		// given for an entry goes with it, with the entry and the generation it was given for
-		// (PhaseRow.Given, GivenTask): it was the old run's. The generation alone would not retire
-		// it on a member of a re-admitted tree, which keeps its own generation while its root takes
-		// a new one. That the number is never reset is also what keeps a review of the old entry
-		// from moving the reviewer's commit after that run begins: its footer names a number the
-		// row has left (PhaseRow.ReviewedHead), and until then the row holds no entry's task. The
-		// wait a resume kept on the entry goes with the task it was about, and so does the step the
-		// row ran (step_task, step_place), a step of the last generation's plan, whose task ids the
-		// new generation's plan need not share. The time the entry was raised stays with the number
-		// it belongs to, and so does the move that raised it (entry_moved_back), which that same
-		// promotion writes again. The counts go with the rounds: the new generation counts its
-		// moves back from nothing, and the cap mark goes with them, so the architect is told again
-		// at the new generation's own first crossing of the cap. The commit the daemon recorded for
-		// the reviewer's own review goes with the decision: the new generation's first review reads
-		// the whole change.
+		// task of that entry on its own run (admit's startMidPhaseMembers). A phase worker's entry is
+		// its run's (RunEntry), so the task of each run's entry goes from the run, with the task its
+		// role was given for it (RunEntry.Given): they were the old run's. The generation alone would
+		// not retire them on a member of a re-admitted tree, which keeps its own generation while its
+		// root takes a new one. That the number is never reset is also what keeps a review of the
+		// old entry from moving the reviewer's commit after that run begins: its footer names a
+		// number the reviewer's run has left (PhaseRow.ReviewedHead), and until then the run holds
+		// no entry's task. The number the run's start raised stays, and so do the moment, the move
+		// that raised it (entry_moved_back) and the phase it moved from, which the promotion writes
+		// again on the run it starts.
+		"update step_starts set entry_task = '', given_task = '', given_pull_known = false, given_pull_repo = '', given_pull_number = 0 where " +
+			where + " and (entry_task <> '' or given_task <> '')",
+		// The architect's row keeps its own entry the same way: its task goes, and so does the wait
+		// a resume kept on the entry, with the task it was about, and the step each row ran
+		// (step_task, step_place), a step of the last generation's plan, whose task ids the new
+		// generation's plan need not share. The counts go with the rounds: the new generation counts
+		// its moves back from nothing, and the cap mark goes with them, so the architect is told
+		// again at the new generation's own first crossing of the cap. The commit the daemon
+		// recorded for the reviewer's own review goes with the decision: the new generation's first
+		// review reads the whole change. The columns of a worker's entry a release before this one
+		// wrote on the row are cleared as that release cleared them.
 		"update phases set handoff_commit = '', handoff_record = '', handoff_version = 0, rounds = 0, conflict_rounds = 0, " +
 			"backward_moves = '{}'::jsonb, cap_told = 0, verdict = '', summary = '', decision = null, reviewed_head = '', " +
 			"entry_task = '', entry_awaiting = null, entry_given_task = '', entry_given_entry = 0, entry_given_generation = 0, step_task = '', step_place = 0 where " + phases,
@@ -3773,7 +4289,10 @@ func notOpen(where string) string {
 // open ones and those the clear keeps included, by that plan (ownPullRequest), which, of an issue
 // with no plan rows, can stand on another branch of its repository; and a row the issue links on no
 // task's branch. A row of another task of the plan, or one neither held nor linked, is no merge of
-// the set and is saved only where the clear deletes no merge of the set. At one moment the task's
+// the set. Of a generation with plan rows it is never saved, so a sibling task's externally merged
+// pull request is no merge of the issue, and a clear that deletes no merge of the set saves no
+// snapshot; of a generation with no plan rows it is saved only where the clear deletes no merge of
+// the set. At one moment the task's
 // own row is the newer, then the higher number, then the repository's name: that row alone where
 // it merged as its task's own, and every row on the branch of the task that merges where none did.
 // That generation is generation for issue key and the current one for every other issue: a
@@ -3829,8 +4348,8 @@ func (s *Postgres) clearPullRequests(ctx context.Context, tx pgx.Tx, selects, de
 		return fmt.Errorf("%s: read the pull requests to delete: %w", describe, err)
 	}
 	for _, issueRows := range merged {
-		kept, err := s.clearedMerge(ctx, tx, issueRows)
-		if err == nil {
+		kept, found, err := s.clearedMerge(ctx, tx, issueRows)
+		if err == nil && found {
 			_, err = s.putMergeSnapshot(ctx, tx, kept.pr.Issue, kept.merge(), MergeMadeAt(&kept.pr))
 		}
 		if err != nil {
@@ -3867,15 +4386,17 @@ func (row clearedRow) merge() Merge {
 }
 
 // clearedMerge is the row whose merge a clear saves of rows, the merged rows of one issue it
-// deletes, by the rule clearPullRequests states, whatever their order.
-func (s *Postgres) clearedMerge(ctx context.Context, tx pgx.Tx, rows []clearedRow) (clearedRow, error) {
-	if len(rows) == 1 {
-		return rows[0], nil
-	}
+// deletes, by the rule clearPullRequests states, whatever their order, and true; false where the
+// generation the clear leaves has plan rows and none of rows is a merge of the issue's set, which
+// saves no snapshot.
+func (s *Postgres) clearedMerge(ctx context.Context, tx pgx.Tx, rows []clearedRow) (clearedRow, bool, error) {
 	issue := Issue{Key: rows[0].pr.Issue, Repo: rows[0].issueRepo, GitHubRepo: rows[0].issueGitHubRepo, DefaultBranch: rows[0].issueDefaultBranch}
 	plan, err := s.Plan(ctx, tx, issue.Key, rows[0].generation)
 	if err != nil {
-		return clearedRow{}, err
+		return clearedRow{}, false, err
+	}
+	if plan == nil && len(rows) == 1 {
+		return rows[0], true, nil
 	}
 	var merging string
 	var merges bool
@@ -3909,7 +4430,7 @@ func (s *Postgres) clearedMerge(ctx context.Context, tx pgx.Tx, rows []clearedRo
 	if plan == nil || merges {
 		byIssue, err := issueRows(ctx, tx, []string{issue.Key}, fmt.Sprintf("read the pull requests of %s to find its own", issue.Key), "clearedMerge")
 		if err != nil {
-			return clearedRow{}, err
+			return clearedRow{}, false, err
 		}
 		every := byIssue[issue.Key]
 		for at := range every {
@@ -3929,10 +4450,19 @@ func (s *Postgres) clearedMerge(ctx context.Context, tx pgx.Tx, rows []clearedRo
 		_, held := taskOf(row)
 		return onMergingBranch(row) || own(row) || !held && row.pr.Linked
 	}
-	return slices.MaxFunc(rows, func(a, b clearedRow) int {
+	// Of a generation with plan rows, only a merge of the set is the issue's: a sibling task's
+	// merged pull request is none, and saves nothing even where the clear deletes no other.
+	candidates := rows
+	if plan != nil {
+		candidates = slices.DeleteFunc(slices.Clone(rows), func(row clearedRow) bool { return !ofSet(row) })
+		if len(candidates) == 0 {
+			return clearedRow{}, false, nil
+		}
+	}
+	return slices.MaxFunc(candidates, func(a, b clearedRow) int {
 		return cmp.Or(compareTrue(ofSet(a), ofSet(b)), CompareMergeTimes(&a.pr, &b.pr), compareTrue(own(a), own(b)),
 			cmp.Compare(a.pr.Number, b.pr.Number), strings.Compare(strings.ToLower(a.pr.Repo), strings.ToLower(b.pr.Repo)))
-	}), nil
+	}), true, nil
 }
 
 // compareTrue orders false before true, as cmp.Compare orders two numbers.
@@ -5528,8 +6058,7 @@ func roleHoldingPairs() (states, sources []string) {
 type RoleHolder struct {
 	Role    claim.Role
 	Session string
-	// Claim is the token of the claim that holds the role, and WorksStep whether that claim works
-	// the role's step as the record gives it (WorkerClaim).
+	// WorksStep comes from the open run that names this claim.
 	Claim     claim.Token
 	WorksStep bool
 }
@@ -5602,9 +6131,9 @@ func (s *Postgres) RoleHolders(ctx context.Context, tx pgx.Tx, issue string) ([]
 			return nil, fmt.Errorf("read the holds of %s's role holders: %w", issue, err)
 		}
 	}
-	phases, err := s.Phases(ctx, tx, issue)
+	runs, err := s.OpenRuns(ctx, tx, []string{issue})
 	if err != nil {
-		return nil, fmt.Errorf("read the phases rows of %s's live role holders: %w", issue, err)
+		return nil, fmt.Errorf("read the open runs of %s's live role holders: %w", issue, err)
 	}
 	var holders []RoleHolder
 	for _, c := range candidates {
@@ -5620,11 +6149,35 @@ func (s *Postgres) RoleHolders(ctx context.Context, tx pgx.Tx, issue string) ([]
 			continue
 		}
 		c.holder.Claim = claim.Token(c.token)
-		worker, err := WorkerClaim(c.project, issue, c.holder.Role, phases)
-		c.holder.WorksStep = err == nil && worker == claim.Token(c.token)
+		c.holder.WorksStep = worksStep(runs, issue, c.project, c.holder.Role, c.holder.Claim)
 		holders = append(holders, c.holder)
 	}
 	return holders, nil
+}
+
+// worksStep is whether token, a claim of role on issue in project, works role's step as runs, the
+// issue's open runs, give it: the claim of an open run the role works (Run.Role) that names a claim
+// of project (Run.ClaimOf), and, where no such run is open, the role's own claim (claim.NewToken),
+// the claim a start of the role runs under. So a second agent of the role works the step its own
+// open run is of, and the role's own claim works none while only that agent's run is open.
+func worksStep(runs []Run, issue, project string, role claim.Role, token claim.Token) bool {
+	ran := false
+	for _, run := range runs {
+		if run.Ref.Issue() != issue || run.Role != role {
+			continue
+		}
+		if worker, ofProject := run.ClaimOf(project); ofProject {
+			if worker == token {
+				return true
+			}
+			ran = true
+		}
+	}
+	if ran {
+		return false
+	}
+	own, err := claim.NewToken(project, issue, role)
+	return err == nil && own == token
 }
 
 // SessionHeld reports whether claim_sessions holds, for token in project, every name its record
@@ -5699,14 +6252,14 @@ func (s *Postgres) QueuedMergeForwardAsk(ctx context.Context, tx pgx.Tx, issue s
 }
 
 // PutConflictNotice is Store.PutConflictNotice.
-func (s *Postgres) PutConflictNotice(ctx context.Context, tx pgx.Tx, issue string, number int, notice ConflictNoticeState) error {
-	tag, err := tx.Exec(ctx, `update pull_requests set conflict_notice = $2 where issue = $1 and number = $3 and head_sha = $4`,
-		issue, notice, number, notice.Head)
+func (s *Postgres) PutConflictNotice(ctx context.Context, tx pgx.Tx, issue, repo string, number int, notice ConflictNoticeState) error {
+	tag, err := tx.Exec(ctx, `update pull_requests set conflict_notice = $2 where issue = $1 and repo = $3 and number = $4 and head_sha = $5`,
+		issue, notice, repo, number, notice.Head)
 	if err != nil {
-		return fmt.Errorf("put the conflict notice of %s's pull request #%d: %w", issue, number, err)
+		return fmt.Errorf("put the conflict notice of %s's pull request %s#%d: %w", issue, repo, number, err)
 	}
 	if tag.RowsAffected() == 0 {
-		return fmt.Errorf("put the conflict notice of %s's pull request #%d: head %s is no longer recorded", issue, number, notice.Head)
+		return fmt.Errorf("put the conflict notice of %s's pull request %s#%d: head %s is no longer recorded", issue, repo, number, notice.Head)
 	}
 	return nil
 }
@@ -5964,13 +6517,10 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 // The lapse is judged against the database's own clock, the one moment a read with no caller's
 // now can ask for. The lane that wrote the lease and the rows' other readers compare against the
 // daemon's clock, which the deployment keeps on the same time.
+// Claim and Stands project the queued payload's actual claim and shared task/run fence without
+// filtering stale rows out: admission still needs each stale row's own lease token to finish it.
 func (s *Postgres) OwedStarts(ctx context.Context, tx pgx.Tx, project string) ([]OwedStart, error) {
-	rows, err := tx.Query(ctx, `select issue, created_at, id, write_mark, coalesce(payload->>'role', ''),
-			coalesce(payload->>'phase', ''), coalesce((payload->>'generation')::bigint, 0), lease_token
-		from outbox where kind = $1 and split_part(issue, '-', 1) = $2
-			and payload->>'op' = 'start' and payload->>'needsSlot' = 'true'
-			and (lease_until is null or lease_until <= now())
-		order by created_at, id`, string(OutboxKindSupervise), project)
+	rows, err := tx.Query(ctx, string(owedStartsSQL), string(OutboxKindSupervise), project)
 	if err != nil {
 		return nil, fmt.Errorf("list the starts %s owes its workers: %w", project, err)
 	}
@@ -5979,7 +6529,7 @@ func (s *Postgres) OwedStarts(ctx context.Context, tx pgx.Tx, project string) ([
 	for rows.Next() {
 		var start OwedStart
 		if err := rows.Scan(&start.Issue, &start.CreatedAt, &start.ID, &start.WriteMark, &start.Role, &start.Phase,
-			&start.Generation, &start.LeaseToken); err != nil {
+			&start.Generation, &start.LeaseToken, &start.Claim, &start.Stands); err != nil {
 			return nil, fmt.Errorf("list the starts %s owes its workers: %w", project, err)
 		}
 		owed = append(owed, start)
@@ -5989,6 +6539,14 @@ func (s *Postgres) OwedStarts(ctx context.Context, tx pgx.Tx, project string) ([
 	}
 	return owed, nil
 }
+
+var owedStartsSQL = builtSQL(`select issue, created_at, id, write_mark, coalesce(payload->>'role', ''),
+		coalesce(payload->>'phase', ''), coalesce((payload->>'generation')::bigint, 0), lease_token,
+		` + pods.QueuedStartClaimSQL("outbox") + `, ` + pods.QueuedStartStandsSQL("outbox") + `
+	from outbox where kind = $1 and split_part(issue, '-', 1) = $2
+		and payload->>'op' = 'start' and payload->>'needsSlot' = 'true'
+		and (lease_until is null or lease_until <= now())
+	order by created_at, id`)
 
 // The outbox's runnable predicates are one SQL text, so the lanes' list of due rows (DueRows), their
 // claim (ClaimRow), the state report's held rows (HeldRows, PauseHeldRows) and the resume's mark of
@@ -6411,6 +6969,37 @@ func (s *Postgres) OutboxQueued(ctx context.Context, tx pgx.Tx, issue string, ki
 	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where issue = $1 and kind = $2)`,
 		issue, string(kind)).Scan(&queued); err != nil {
 		return false, fmt.Errorf("read whether a %s row of %s is still queued: %w", kind, issue, err)
+	}
+	return queued, nil
+}
+
+// TaskBranchQueued says whether the outbox still holds a task_branch row (TaskBranch) of task of
+// issue at generation that serves the join of attempt — due, running or backing off — so that join
+// has not ended: a row finishes when its join ends, or when it serves a generation the issue has
+// left or a join that is not the task's current one, which it then joins nothing of.
+func (s *Postgres) TaskBranchQueued(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, attempt int) (bool, error) {
+	var queued bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where issue = $1 and kind = $2
+		and (payload->>'generation')::bigint = $3 and payload->>'task' = $4 and coalesce((payload->>'attempt')::int, 0) = $5)`,
+		issue, string(OutboxKindTaskBranch), int64(generation), task, attempt).Scan(&queued); err != nil {
+		return false, fmt.Errorf("read whether the branch row of task %s of %s at generation %d, attempt %d, is still queued: %w", task, issue, generation, attempt, err)
+	}
+	return queued, nil
+}
+
+// StepStopQueued says whether the outbox still holds a supervise row of issue whose op is
+// step_stop (workflow's stopTask), queued before the row before — due, running or backing off — so
+// the process of the step a stopped task ran may not be stopped yet. A row of the lifecycle lane
+// runs once its own turn comes, and a row that backs off holds none of its issue's later rows back
+// (outboxInOrder), so this is the read for a row that must run after such a stop: the removal of a
+// removed task's working copy (TaskCopyRemove), which the process of the task's step may still be
+// working in. A stop queued after before holds it back from nothing.
+func (s *Postgres) StepStopQueued(ctx context.Context, tx pgx.Tx, issue string, before int64) (bool, error) {
+	var queued bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where issue = $1 and kind = $2
+		and payload->>'op' = 'step_stop' and id < $3)`,
+		issue, string(OutboxKindSupervise), before).Scan(&queued); err != nil {
+		return false, fmt.Errorf("read whether a step stop of %s queued before row %d is still in the outbox: %w", issue, before, err)
 	}
 	return queued, nil
 }
@@ -6876,7 +7465,7 @@ func (s *Postgres) TreeIssues(ctx context.Context, tx pgx.Tx, tree string) ([]Is
 	defer rows.Close()
 	issues := []Issue{}
 	for rows.Next() {
-		issue, err := scanIssue(rows)
+		issue, err := scanIssue(ctx, rows)
 		if err != nil {
 			return nil, fmt.Errorf("list the issues of %s: %w", tree, err)
 		}
@@ -7107,7 +7696,11 @@ type roleRunIdentity struct {
 // the project of every row a daemon runs (claim.KeyOfProject, dueRowsSQL), and the spelling
 // internal/store takes for a row's own claim (heldMessageForNoClaimThisPodAnswers in
 // store/idle.go, QueuedUpdateAsks in store/update_asks.go). Only matching rows are decoded, so a
-// row that does not decode fails only a read of its own run.
+// row that does not decode fails only a read of its own run. A token read under two roles, the
+// claim of an agent whose key names steps of two roles that run at one time, has one run holding
+// the queued rows of each of its keys, and a rule over one role's entry reads that role's rows of
+// it alone (workflow.OwedEntry): each key's rows are matched, where reading the token's first key
+// alone left the other role's rows unread.
 //
 // The rows are read first and the claims second, and that order is what makes the two answers
 // safe to judge together under a READ COMMITTED transaction, which every fact handler's is
@@ -7135,11 +7728,6 @@ func (s *Postgres) RoleRuns(ctx context.Context, tx pgx.Tx, keys []RoleRunKey) (
 	seenIssues := make(map[string]struct{}, len(keys))
 	candidates := make(map[roleRunIdentity]claim.Token, 2*len(keys))
 	for _, key := range keys {
-		if _, exists := runs[key.token]; exists {
-			continue
-		}
-		runs[key.token] = RoleRun{}
-		tokens = append(tokens, string(key.token))
 		project, err := claim.ProjectToken(keyProject(key.issue))
 		if err != nil {
 			return nil, fmt.Errorf("read the run of %s's %s claim %s: %w", key.issue, key.role, key.token, err)
@@ -7154,6 +7742,11 @@ func (s *Postgres) RoleRuns(ctx context.Context, tx pgx.Tx, keys []RoleRunKey) (
 			seenIssues[key.issue] = struct{}{}
 			issues = append(issues, key.issue)
 		}
+		if _, exists := runs[key.token]; exists {
+			continue
+		}
+		runs[key.token] = RoleRun{}
+		tokens = append(tokens, string(key.token))
 	}
 
 	rows, err := tx.Query(ctx, `select `+outboxColumns+`, coalesce(payload->>'role', ''), coalesce(payload->>'generation', ''),
@@ -7307,14 +7900,15 @@ func (s *Postgres) QueuedLookStarts(ctx context.Context, tx pgx.Tx, issue string
 // which the admission pass reads of every root it weighs (admit's architectStalls).
 func readRoleClaims(ctx context.Context, tx pgx.Tx, tokens []string, found func(claim.Token, *RoleClaim)) error {
 	rows, err := tx.Query(ctx, `select c.token, c.state, c.generation,
-		c.tree, c.suspended_by, c.last_start_row, c.retired_at_write_mark, c.given_entry,
+		c.tree, c.suspended_by, c.last_start_row, c.retired_at_write_mark, c.role, c.given_entry, c.role_entries,
 		c.last_ready, c.handshake_entry, c.handshake_generation, c.handshake_queued_at, c.handshake_confirmed_at,
 		c.update_round, c.step_at, c.turn_started_at,
 		c.activity_at, c.activity_background, c.activity_next_reminder_at,
 		c.serving_retro_run, c.serving_check_look, c.serving_check_opened_at,
 		c.session, c.completed_phase_session, c.completed_phase_generation, c.completed_phase_name, c.completed_phase_task, c.completed_phase_entry,
 		c.work_revision, c.completed_phase_revision,
-		d.claim_token is not null, coalesce(d.delivery_id, ''), coalesce(d.generation, 0), coalesce(d.phase, ''), coalesce(d.entry, 0), d.queued_at, d.confirmed_at,
+		d.claim_token is not null, coalesce(d.delivery_id, ''), coalesce(d.generation, 0), coalesce(d.phase, ''), coalesce(d.entry, 0),
+		coalesce(d.role, ''), d.queued_at, d.confirmed_at,
 		coalesce(d.interrupted, false), coalesce(d.news_only, false), coalesce(d.check_look, 0), d.check_opened_at, coalesce(d.look_id, ''),
 		coalesce(d.retro_run, 0)
 		from claims c left join pending_task_deliveries d on d.claim_token = c.token where c.token = any($1)`, tokens)
@@ -7324,6 +7918,7 @@ func readRoleClaims(ctx context.Context, tx pgx.Tx, tokens []string, found func(
 	defer rows.Close()
 	for rows.Next() {
 		var token string
+		var roleEntries []byte
 		var held RoleClaim
 		var pending bool
 		var task supervise.Delivery
@@ -7349,15 +7944,20 @@ func readRoleClaims(ctx context.Context, tx pgx.Tx, tokens []string, found func(
 		var servingOpened *time.Time
 		var servingRetro, taskRetro uint64
 		if err := rows.Scan(&token, &held.State, &held.Launch, &held.Tree, &held.SuspendedBy, &held.LastStartRow, &held.RetiredAtWriteMark,
-			&held.GivenEntry, &ready, &held.Handshake.Entry, &held.Handshake.Generation, &handshakeQueued, &handshakeConfirmed,
+			&held.Role, &held.GivenEntry, &roleEntries, &ready, &held.Handshake.Entry, &held.Handshake.Generation, &handshakeQueued, &handshakeConfirmed,
 			&held.UpdateRound, &stepped, &turnStarted, &reported, &held.ActivityBackground, &reminder,
 			&servingRetro, &held.ServingCheckLook.Look, &servingOpened,
 			&held.Session, &held.CompletedPhase.Session, &held.CompletedPhase.Generation, &held.CompletedPhase.Phase, &held.CompletedPhase.PlanTask, &held.CompletedPhase.Entry,
 			&held.WorkRevision, &held.CompletedPhase.Revision,
-			&pending, &task.ID, &task.Generation, &task.Phase, &task.Entry, &queued, &confirmed, &task.Interrupted, &task.NewsOnly,
+			&pending, &task.ID, &task.Generation, &task.Phase, &task.Entry, &task.Role, &queued, &confirmed, &task.Interrupted, &task.NewsOnly,
 			&task.CheckLook.Look, &lookOpened, &task.LookID, &taskRetro); err != nil {
 			return fmt.Errorf("read the claims of %d role runs: %w", len(tokens), err)
 		}
+		roles, err := supervise.DecodeRoleEntries(roleEntries)
+		if err != nil {
+			return fmt.Errorf("read the claim %s of a role run: %w", token, err)
+		}
+		held.RoleEntries = roles
 		if ready != nil {
 			held.LastReady = ready.UTC()
 		}

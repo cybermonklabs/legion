@@ -590,7 +590,9 @@ func answerOfAct(ask record.RootAsk, seq int64, otherwise record.Answer) record.
 func (e *Engine) enterAwaiting(ctx context.Context, tx pgx.Tx, root record.Issue, waiting record.Awaiting, reason string) error {
 	// The root's task keeps its place (moveTask): the wait comes before its first step, so the task
 	// has not started, and awaiting_person, like admitted, is a phase of the architect before it.
-	root.Phase, root.Awaiting = phase.AwaitingPerson, &waiting
+	// The wait is the root's own state (record.Issue.Awaiting), which the one function reads over
+	// that admitted (derivedStanding), so the write gives no phase.
+	root.Awaiting = &waiting
 	if err := e.WriteIssue(ctx, tx, root); err != nil {
 		return err
 	}

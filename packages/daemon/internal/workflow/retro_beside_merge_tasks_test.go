@@ -38,7 +38,7 @@ func heldParentOfTwoTasks(t *testing.T) (*pgxpool.Pool, *Engine, int64) {
 			return err
 		}
 		for _, task := range []string{"b", "a"} {
-			branch, err := st.AssignTaskBranch(t.Context(), tx, root.Key, root.Generation, task)
+			branch, err := st.AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, st, root.Key, root.Generation, task))
 			if err != nil {
 				return err
 			}
@@ -99,9 +99,9 @@ func laterTaskText(t *testing.T, pool *pgxpool.Pool, key string, generation uint
 // move into merging finds made (record.MergedInMerging, mergeClosesAtMove) is b's, which is open,
 // so the merger starts and nothing closes.
 //
-// The fault it catches is the release reading the issue's own pull request
-// (record.Store.PullRequestRow), which on a plan of several tasks is another task's (its control:
-// a's merged #42 starts no merger, and the release closes the issue on a's merge).
+// The fault it catches is the release reading the pull request on the issue's own branch, which on
+// a plan of several tasks is another task's (its control: a's merged #42 starts no merger, and the
+// release closes the issue on a's merge).
 func TestTheReleaseOfAHeldParentOfTwoTasksNamesTheMergingTasksPullRequest(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"

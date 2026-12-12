@@ -316,6 +316,38 @@ func TestOwedNewsOwesEachAgentWhatItHasNotTaken(t *testing.T) {
 	}
 }
 
+// The plan's name does not replace the claim an existing run recorded. Each worker's news is
+// weighed on that claim's own record, as its holder lookup and every later send weigh it.
+func TestOwedNewsUsesTheRecordOfEachStepsStoredClaim(t *testing.T) {
+	t.Parallel()
+	tx := runFixtureTx(t)
+	member := newsMember(newsRoot, phase.Step)
+	member.Running = []RunningStep{
+		{Task: "a", Place: TaskPlace{Kind: PlaceStep, Position: 1}, Role: "checker", Phase: phase.Step, Agent: "p", RunsAsAgent: "p"},
+		{Task: "b", Place: TaskPlace{Kind: PlaceStep, Position: 1}, Role: "critic", Phase: phase.Step, Agent: "q", RunsAsAgent: "q"},
+	}
+	took := func(agent claim.Agent, version int) DesignTold {
+		told := holderTook(newsRoot, map[DesignStep]int{DesignStepSpec: version})
+		told.Agent = agent
+		return told
+	}
+	checker, err := claim.AgentToken("legion", newsRoot, "checker")
+	must(t, err)
+	critic, err := claim.AgentToken("legion", newsRoot, "critic")
+	must(t, err)
+	facts := NewsFacts{Steps: []DesignStep{DesignStepSpec}, Gates: newsRows(newsGate(DesignStepSpec, 5, 5)), Members: []Issue{member},
+		Told: []DesignTold{architectTook(map[DesignStep]int{DesignStepSpec: 5}), took("", 5), took("p", 5), took("q", 4),
+			took("checker", 4), took("critic", 5)},
+		Runs: []Run{
+			storedReaderRun(t, tx, newsRoot, StepPlace{Task: "a", Kind: PlaceStep, Place: 1}, "checker", checker, 1),
+			storedReaderRun(t, tx, newsRoot, StepPlace{Task: "b", Kind: PlaceStep, Place: 1}, "critic", critic, 2),
+		}}
+	want := TreeNews{Members: []MemberNews{{Issue: newsRoot, Agent: "checker", Phase: phase.Step, Items: []NewsItem{specNews(new(4), 5)}}}}
+	if got := OwedNews(facts); !reflect.DeepEqual(got, want) {
+		t.Fatalf("OwedNews = %+v, want %+v: each stored claim keeps its own record despite the plan's names", got, want)
+	}
+}
+
 // A member that runs no step is weighed on every record of its agents, folded into one: each
 // step's highest version any of them took, and the opening of the record whose opening was written
 // last (DesignTold.OpeningMark). A merged child whose accepting start wrote the issue's own record

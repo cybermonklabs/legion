@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"maps"
 	"strings"
 	"testing"
 
@@ -12,8 +13,7 @@ import (
 // The returns of a task are counted on that task (record.Store.ReturnCounts), so what the counts
 // tell names the task: the architect's notice at review_round_cap and each prompt a work-back hook
 // sends start `task <id>: `, since a run with plan rows can hold more than one task and the owner
-// must know which one went round. A run with no plan rows has no task to name, and its notice and
-// prompts name none (the twin below).
+// must know which one went round.
 //
 // The fault this holds: a notice or a prompt that names no task, which with two tasks at one time
 // cannot say whose review went round. Its control is taskLabel answering "" for every run, under
@@ -54,62 +54,88 @@ func TestTheCapNoticeAndTheHookPromptNameTheTask(t *testing.T) {
 	}
 }
 
-// The twin: an issue with no plan rows names no task in its notice, its prompts or its messages on
-// the issue.
-func TestAnIssueWithNoPlanRowsNamesNoTaskInItsCapNoticeOrHookPrompt(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	engine := workBackEngine(3, Hook{Name: "work-back", On: HookEventWorkBack, Every: 1,
-		Roles: []claim.Role{claim.RoleImplementer}, Prompt: saySoFar})
-	seedWorkBackIssue(t, pool, headOne)
-	for _, round := range []string{"1", "2", "3"} {
-		reviewerRequestsChanges(t, pool, engine, round, headOne)
-	}
-
-	// The cap posts one message, which its notice carries, and names no task in either: on a run
-	// with no plan rows the cap's sentence names none, as the message's task sentence names none
-	// (capPrompted, taskSentence).
-	counts := capCounts(3, 3, 0)
-	messages, _ := capPosts(t, pool)
-	if len(messages) != 1 || !strings.HasPrefix(messages[0], counts) {
-		t.Fatalf("the cap's messages = %q, want the one message, opening with %q", messages, counts)
-	}
-	blocked := noticesOf(t, pool, "LEGION-208", "pr-blocked")
-	if len(blocked) != 1 || blocked[0].Reason != messages[0]+" "+stalledWorkWords {
-		t.Fatalf("the pr-blocked notices = %+v, want one carrying the cap's message %q and then %q", blocked, messages[0], stalledWorkWords)
-	}
-	for _, text := range append(messages, blocked[0].Reason) {
-		if strings.Contains(text, "task") {
-			t.Fatalf("the cap's text %q names a task, want none: the issue has no plan rows", text)
-		}
-	}
-	prompts := hookPrompts(t, pool)
-	if len(prompts) != 3 {
-		t.Fatalf("the hook sent %d prompts over three returns, want one at each", len(prompts))
-	}
-	for _, prompt := range prompts {
-		if prompt.Prompt != saySoFar {
-			t.Fatalf("the %s's prompt reads %q, want the hook's own text %q", prompt.Role, prompt.Prompt, saySoFar)
-		}
-	}
-	fired := []string{
-		"Legion hook work-back fired at 1 moves back: reviewing to implementing. Prompted: implementer.",
-		"Legion hook work-back fired at 2 moves back: reviewing to implementing. Prompted: implementer.",
-		"Legion hook work-back fired at 3 moves back: reviewing to implementing. Prompted: implementer.",
-	}
-	if posted := firingMessages(t, pool); !sameStrings(posted, fired) {
-		t.Fatalf("the hook's messages = %q, want %q", posted, fired)
+// twoTasksAtReview is the plan of tasks a and b, each `implementer reviewer` with agents of its own,
+// named on its plan steps (seedTasks; a: implementer-2 and reviewer-2, b: implementer-3 and
+// reviewer-3), both running at their review, and c, needing both, waiting. Each step of a and b is
+// of its agent's own role, so it starts on the claim of its own agent's name (record.StepRunClaim),
+// and neither task's start waits for the other's agent.
+func twoTasksAtReview() []planTask {
+	return []planTask{
+		{id: "a", steps: []string{"implementer:a", "reviewer:ar"}, agents: []claim.Agent{"implementer-2", "reviewer-2"}, state: record.TaskRunning, place: stepPlace(2)},
+		{id: "b", steps: []string{"implementer:b", "reviewer:br"}, agents: []claim.Agent{"implementer-3", "reviewer-3"}, state: record.TaskRunning, place: stepPlace(2)},
+		{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"impl-c"}, needs: []string{"a", "b"}, state: record.TaskWaiting},
 	}
 }
 
-// twoTasksAtReview is the plan of tasks a and b, each `implementer reviewer` with agents of its own,
-// named on its plan steps (seedTasks; a: impl-a and rev-x, b: impl-b and reviewer-2), both running
-// at their review, and c, needing both, waiting.
-func twoTasksAtReview() []planTask {
-	return []planTask{
-		{id: "a", steps: []string{"implementer:a", "reviewer:ar"}, agents: []claim.Agent{"impl-a", "rev-x"}, state: record.TaskRunning, place: stepPlace(2)},
-		{id: "b", steps: []string{"implementer:b", "reviewer:br"}, agents: []claim.Agent{"impl-b", "reviewer-2"}, state: record.TaskRunning, place: stepPlace(2)},
-		{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"impl-c"}, needs: []string{"a", "b"}, state: record.TaskWaiting},
+// Two tasks of one issue keep their own return counts and hook recipients. Task b returns once
+// and task a returns three times before a reaches the review-round cap. Before a's fifth return,
+// b starts the role's newest reviewer run: that run must not receive a's hook prompt.
+func TestTwoTasksOfOneIssueKeepTheirOwnCounts(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Reviewing)
+	seedTasks(t, pool, root.Key, root.Generation, twoTasksAtReview()...)
+	seedTaskPRs(t, pool, root.Key, "a")
+
+	taskMoves(t, pool, engine, root.Key, "b", TriggerReviewRejected, changesBody)
+	taskMoves(t, pool, engine, root.Key, "a", TriggerReviewRejected, changesBody)
+	for range 2 {
+		taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
+		taskMoves(t, pool, engine, root.Key, "a", TriggerReviewRejected, changesBody)
+	}
+
+	tasks := tasksOf(t, pool, engine, root.Key)
+	if a := tasks["a"].Counts; a.Rounds != 3 || a.Pass != 3 {
+		t.Fatalf("task a counts %d rounds and %d passes, want 3 and 3: its own three returns", a.Rounds, a.Pass)
+	}
+	if b := tasks["b"].Counts; b.Rounds != 1 || b.Pass != 1 {
+		t.Fatalf("task b counts %d rounds and %d passes, want 1 and 1: its own one return", b.Rounds, b.Pass)
+	}
+	if notices := noticesOf(t, pool, root.Key, "pr-blocked"); len(notices) != 1 ||
+		!strings.HasPrefix(notices[0].Reason, "task a: ") ||
+		!strings.Contains(notices[0].Reason, "review_round_cap=3:") ||
+		!strings.Contains(notices[0].Reason, " 3 rounds counted,") {
+		t.Fatalf("the pr-blocked notices of %s = %+v, want one cap=3 notice naming task a and its 3 counted rounds, and no notice for b", root.Key, notices)
+	}
+
+	// A role-wide lookup would select b's reviewer, whose start raised the highest entry.
+	taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
+	taskMoves(t, pool, engine, root.Key, "a", TriggerReviewRejected, changesBody)
+	taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
+	taskMoves(t, pool, engine, root.Key, "b", TriggerImplementationReady, "")
+	if run := entryOf(t, pool, root.Key, claim.RoleReviewer); run.Ref.Place().Task != "b" {
+		t.Fatalf("the reviewer's newest run is of task %q before a's fifth return, want b's: the case's premise", run.Ref.Place().Task)
+	}
+	taskMoves(t, pool, engine, root.Key, "a", TriggerReviewRejected, changesBody)
+
+	prompted := map[claim.Role]claim.Token{}
+	for _, prompt := range hookPrompts(t, pool) {
+		if !strings.HasPrefix(prompt.Prompt, "task a: ") {
+			t.Fatalf("the hook prompt %+v names no task a: want each prompt of a's fifth return to name task a", prompt)
+		}
+		if _, twice := prompted[prompt.Role]; twice {
+			t.Fatalf("the hook prompted the %s twice: %+v", prompt.Role, hookPrompts(t, pool))
+		}
+		prompted[prompt.Role] = prompt.Claim
+	}
+	want := map[claim.Role]claim.Token{
+		claim.RoleImplementer: agentClaim(t, root.Key, "implementer-2"),
+		claim.RoleReviewer:    agentClaim(t, root.Key, "reviewer-2"),
+	}
+	if !maps.Equal(prompted, want) {
+		t.Fatalf("the hook prompted %v at a's fifth return, want a's implementer and a's reviewer alone: %v", prompted, want)
+	}
+	notices := noticesOf(t, pool, root.Key, "pr-blocked")
+	rounds := []int{3, 4, 5}
+	if len(notices) != len(rounds) {
+		t.Fatalf("the pr-blocked notices of %s = %+v, want one for each of task a's counted rounds %v and none for b", root.Key, notices, rounds)
+	}
+	for i, counted := range rounds {
+		opens := "task a: " + capCounts(3, counted, 0)
+		if notices[i].Role != claim.RoleArchitect || !strings.HasPrefix(notices[i].Reason, opens) {
+			t.Fatalf("the pr-blocked notice %d of %s = %+v, want the architect's notice opening with %q", i+1, root.Key, notices[i], opens)
+		}
 	}
 }
 
@@ -118,8 +144,7 @@ func twoTasksAtReview() []planTask {
 // changes once and a's five times, so a reaches review_round_cap at its third round, and its fifth
 // return fires the hook a deployment runs that names none (config.DefaultHooks). The cap's message
 // and the firing's message keep the fixed start a reader of a fleet greps them out by, and each
-// ends `Task: a.`: a's counts, said as a's and not b's. An issue with no plan rows posts both
-// lines with no task sentence (TestAnIssueWithNoPlanRowsNamesNoTaskInItsCapNoticeOrHookPrompt).
+// ends `Task: a.`: a's counts, said as a's and not b's.
 //
 // The fault it catches is a message that tells the count of one task of several as the issue's,
 // so its reader cannot say whose rounds or returns they were (its control: the task's sentence
@@ -138,9 +163,13 @@ func TestTheIssuesMessagesOfATasksCountsNameTheTask(t *testing.T) {
 		taskMoves(t, pool, engine, root.Key, "a", TriggerReviewRejected, changesBody)
 	}
 
-	// The cap's message ends naming the task (taskSentence).
-	if messages, _ := capPosts(t, pool); len(messages) != 1 || !strings.HasPrefix(messages[0], capCounts(3, 3, 0)) || !strings.HasSuffix(messages[0], " Task: a.") {
-		t.Fatalf("the cap's messages on %s = %q, want the one message, opening with %q and naming task a", root.Key, messages, capCounts(3, 3, 0))
+	// The cap's message names a's own agents by their stored claims and ends naming task a.
+	capStart := capCounts(3, 3, 0)
+	if messages, _ := capPosts(t, pool); len(messages) != 1 || !strings.HasPrefix(messages[0], capStart) ||
+		!strings.Contains(messages[0], " prompted the implementer-2 and the reviewer-2 of task a ") ||
+		!strings.HasSuffix(messages[0], " Task: a.") {
+		t.Fatalf("the cap's messages on %s = %q, want one message that starts %q, names a's implementer-2 and reviewer-2 as prompted and ends %q",
+			root.Key, messages, capStart, " Task: a.")
 	}
 	fired := "Legion hook work-back fired at 5 moves back: reviewing to implementing. Prompted: implementer, reviewer. Task: a."
 	if posted := firingMessages(t, pool); !sameStrings(posted, []string{fired}) {

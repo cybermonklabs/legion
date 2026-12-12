@@ -45,7 +45,7 @@ func TestTheBackfillKeepsTheSpellingOfAnExistingClone(t *testing.T) {
 			pool := isolatedOutboxPool(t)
 			records := record.NewStore()
 			if _, err := pool.Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
-				values ('LEGION-301', 'LEGION-301', 'LEGION', 'existing', 'implementing', 1, 'in_progress', 'A', 1)`); err != nil {
+				values ('LEGION-301', 'LEGION-301', 'LEGION', 'existing', 'admitted', 1, 'in_progress', 'A', 1)`); err != nil {
 				t.Fatal(err)
 			}
 			state := t.TempDir()
@@ -117,7 +117,7 @@ func TestTheBackfillLeavesARecordTwoClonesOfOneRepositorySpell(t *testing.T) {
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	if _, err := pool.Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
-		values ('LEGION-301', 'LEGION-301', 'LEGION', 'existing', 'implementing', 1, 'in_progress', 'A', 1)`); err != nil {
+		values ('LEGION-301', 'LEGION-301', 'LEGION', 'existing', 'admitted', 1, 'in_progress', 'A', 1)`); err != nil {
 		t.Fatal(err)
 	}
 	state := t.TempDir()
@@ -163,7 +163,7 @@ func TestTheBackfillLeavesARecordWhosePullRequestIsOnAnotherRepository(t *testin
 		t.Run(tc.name, func(t *testing.T) {
 			pool := isolatedOutboxPool(t)
 			if _, err := pool.Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, repo, default_branch)
-				values ('LEGION-1', 'LEGION-1', 'LEGION', 'root', 'implementing', 1, 'in_progress', 'A', 1, '', '')`); err != nil {
+				values ('LEGION-1', 'LEGION-1', 'LEGION', 'root', 'admitted', 1, 'in_progress', 'A', 1, '', '')`); err != nil {
 				t.Fatal(err)
 			}
 			records := record.NewStore()
@@ -218,7 +218,7 @@ func TestTheBackfillLeavesARecordWhoseWorkspaceIsInAnotherRepository(t *testing.
 				t.Run(tc.name, func(t *testing.T) {
 					pool := isolatedOutboxPool(t)
 					if _, err := pool.Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, repo, default_branch)
-				values ('LEGION-1', 'LEGION-1', 'LEGION', 'root', 'implementing', 1, 'in_progress', 'A', 1, '', '')`); err != nil {
+				values ('LEGION-1', 'LEGION-1', 'LEGION', 'root', 'admitted', 1, 'in_progress', 'A', 1, '', '')`); err != nil {
 						t.Fatal(err)
 					}
 					parent := t.TempDir()
@@ -296,7 +296,7 @@ func TestTheBackfillOfARepositoryGitHubRenamedNamesTheFix(t *testing.T) {
 		t.Helper()
 		pool := isolatedOutboxPool(t)
 		if _, err := pool.Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, repo, default_branch)
-			values ('LEGION-1', 'LEGION-1', 'LEGION', 'root', 'implementing', 1, 'in_progress', 'A', 1, $1, $2)`, repo, branch); err != nil {
+			values ('LEGION-1', 'LEGION-1', 'LEGION', 'root', 'admitted', 1, 'in_progress', 'A', 1, $1, $2)`, repo, branch); err != nil {
 			t.Fatal(err)
 		}
 		return &workflowRuntime{pool: pool, records: record.NewStore(), log: quietLogger(),
@@ -390,7 +390,7 @@ func TestTheBackfillOfAConfiguredRenameFillsTheRecordsOwnName(t *testing.T) {
 		t.Helper()
 		pool := isolatedOutboxPool(t)
 		if _, err := pool.Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, repo, default_branch)
-			values ('LEGION-1', 'LEGION-1', 'LEGION', 'root', 'implementing', 1, 'in_progress', 'A', 1, $1, $2)`, repo, branch); err != nil {
+			values ('LEGION-1', 'LEGION-1', 'LEGION', 'root', 'admitted', 1, 'in_progress', 'A', 1, $1, $2)`, repo, branch); err != nil {
 			t.Fatal(err)
 		}
 		// Both role Apps answered installed on the name the repository moved to, which is what

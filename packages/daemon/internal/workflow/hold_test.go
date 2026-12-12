@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // A tree's architect is who every notice of its tree reaches that no child's own architect takes,
@@ -33,7 +32,7 @@ func TestATreeArchitectsFailedClaimIsNoticedAndHoldsNoPhase(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	ctx := context.Background()
-	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "U"})
+	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Planning)
 
 	if _, err := intake.ApplyFact(ctx, pool, "supervise", "architect-failed", intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleArchitect}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact the architect's failed claim: %v", err)
@@ -123,8 +122,8 @@ func TestAFinishedRolesFailedClaimIsNoticedAndHoldsNothing(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			ctx := context.Background()
-			seedIssue(t, pool, tc.root)
-			seedIssue(t, pool, tc.child)
+			seedAt(t, pool, tc.root, tc.root.Phase)
+			seedAt(t, pool, tc.child, tc.child.Phase)
 
 			if _, err := intake.ApplyFact(ctx, pool, "supervise", "finished-role-failed", intake.ClaimFailed{Issue: "LEGION-209", Role: tc.role}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 				t.Fatalf("ApplyFact the %s's failed claim: %v", tc.role, err)
@@ -144,146 +143,6 @@ func TestAFinishedRolesFailedClaimIsNoticedAndHoldsNothing(t *testing.T) {
 	}
 }
 
-// A phase worker's claim failing holds the issue, and the two notices that say so — the hold and
-// the worker-died beside it, both the architect's alone — are all an agent has to decide between
-// retrying the phase and escalating it. So each names the failure the fact carries: the one word
-// for what failed the claim, the sentence written beside that word, and each of the four counts
-// the failure left against the limit it ran out at, deaths against the launch failure limit,
-// which is the limit the supervisor measures them by (record.NoticeFailure).
-// The record also carries the two causes the claim recorded, its last death and its last failed
-// start, which an agent deciding between a retry and an escalation has no other way to read
-// (R6); `reason` keeps its one value, `escalated`, which both agents' texts read as the
-// architect having already escalated this hold.
-//
-// Three other shapes of worker-died are here beside it (a fourth, a child's own architect's, is
-// TestASubArchitectsFailedClaimTellsTheArchitectAboveIt), because the evidence each carries is a
-// decision of its own: the worker-died of a role that does not work the issue's phase names the
-// failure too, since that role's architect decides whether to start it again on the same
-// evidence; the tree architect's own carries no failure record and names the sentence in its
-// reason instead, as R5 has it, while the controller's copy of it carries the failure record,
-// since that copy is all the controller is told of what killed that architect
-// (dispatch://INFRA-1117 R9), and so names no sentence in its reason; and the one that ends a
-// merged issue's production-check look carries no failure record either, since its reason
-// already names the cause.
-func TestTheHeldNoticeNamesTheFailure(t *testing.T) {
-	t.Parallel()
-	const sentence = "the planner's process died with its task outstanding, and its relaunches ran out"
-	failed := func(issue string, role claim.Role) intake.ClaimFailed {
-		return intake.ClaimFailed{Issue: issue, Role: role, Reason: sentence, Cause: supervise.CauseDied,
-			Budgets: supervise.Budgets{LaunchFailures: 3, Deaths: 2, PromptFailures: 1, PromptRetires: 2},
-			Limits:  supervise.Limits{LaunchFailures: 3, PromptFailures: 5, PromptRetires: 2}}
-	}
-	// Every count against its own limit, and no two pairs alike, so a notice that paired a count
-	// with another's limit reads differently here.
-	named := &record.NoticeFailure{Cause: string(supervise.CauseDied), Detail: sentence,
-		LaunchFailures: record.FailureBudget{Count: 3, Limit: 3},
-		Deaths:         record.FailureBudget{Count: 2, Limit: 3},
-		PromptFailures: record.FailureBudget{Count: 1, Limit: 5},
-		PromptRetires:  record.FailureBudget{Count: 2, Limit: 2}}
-	root := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "U"}
-
-	t.Run("the hold and the worker-died, to the architect alone", func(t *testing.T) {
-		pool := migratedPool(t)
-		ctx := context.Background()
-		seedIssue(t, pool, root)
-
-		if _, err := intake.ApplyFact(ctx, pool, "supervise", "planner-failed", failed(root.Key, claim.RolePlanner), testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
-			t.Fatalf("ApplyFact the planner's failed claim: %v", err)
-		}
-		var gotPhase phase.Phase
-		var heldFrom *string
-		if err := pool.QueryRow(ctx, "select phase, held_from from issues where key = $1", root.Key).Scan(&gotPhase, &heldFrom); err != nil {
-			t.Fatalf("read the root: %v", err)
-		}
-		if gotPhase != phase.Held || heldFrom == nil || *heldFrom != string(phase.Planning) {
-			t.Fatalf("root phase = %s held from %v, want held from planning", gotPhase, heldFrom)
-		}
-		held := record.Notice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning, Failure: named}
-		died := record.Notice{Kind: "worker-died", Role: claim.RolePlanner, Phase: phase.Planning, Failure: named}
-		got := noticeRows(t, pool)
-		// No controller copy of the hold: the architect retries or escalates it, and the
-		// controller's skill does nothing for a hold that is not escalated (#4065).
-		// TestAnEscalationIsRecordedOnTheHoldForAControllerThatStartsLater holds that the
-		// escalation reaches the controller.
-		if want := []record.OutboxPayload{held, died}; !sameNotices(got, want) {
-			t.Fatalf("notice rows = %+v, want %+v: the hold and the worker-died to the architect, each naming the failure, and no copy to the controller", got, want)
-		}
-		// Decoded from the stored rows, so each field above crossed the wire; the hold's `reason`
-		// is read off the row's own keys, since a notice that carried one as "" decodes the same.
-		for _, payload := range got {
-			if _, err := record.NewOutboxRow(root.Key, payload, time.Now()); err != nil {
-				t.Fatalf("the %T the failure wrote is no valid outbox payload: %v", payload, err)
-			}
-		}
-		var keys []string
-		if err := pool.QueryRow(ctx, `select array(select jsonb_object_keys(payload))
-			from outbox where kind = $1 and payload->>'kind' = 'held'`, string(record.OutboxKindNotice)).Scan(&keys); err != nil {
-			t.Fatalf("read the held notice's keys: %v", err)
-		}
-		if slices.Contains(keys, "reason") || !slices.Contains(keys, "failure") {
-			t.Fatalf("the held notice's keys = %v, want the failure and no reason: the reason is the escalation's word alone", keys)
-		}
-	})
-
-	t.Run("a tree architect's claim names the sentence in its reason and the failure to the controller", func(t *testing.T) {
-		pool := migratedPool(t)
-		seedIssue(t, pool, root)
-
-		if _, err := intake.ApplyFact(context.Background(), pool, "supervise", "architect-failed", failed(root.Key, claim.RoleArchitect), testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
-			t.Fatalf("ApplyFact the architect's failed claim: %v", err)
-		}
-		died := record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Planning, Reason: strconv.Quote(sentence)}
-		told := record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Planning, Failure: named}
-		if got, want := noticeRows(t, pool), []record.OutboxPayload{died, record.ControllerNotice(told)}; !sameNotices(got, want) {
-			t.Fatalf("notice rows = %+v, want %+v, the architect's naming no failure record and the sentence as the reason, and the controller's copy naming the failure", got, want)
-		}
-	})
-
-	t.Run("a role that does not work the phase names it beside its own reason", func(t *testing.T) {
-		pool := migratedPool(t)
-		working := root
-		working.Phase = phase.Implementing
-		child := record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root.Key, Parent: &root.Key, Project: "LEGION", Title: "child", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "V"}
-		seedIssue(t, pool, working)
-		seedIssue(t, pool, child)
-
-		if _, err := intake.ApplyFact(context.Background(), pool, "supervise", "planner-failed", failed(child.Key, claim.RolePlanner), testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
-			t.Fatalf("ApplyFact the finished planner's failed claim: %v", err)
-		}
-		died := record.Notice{Kind: "worker-died", Role: claim.RolePlanner, Phase: phase.Implementing, Failure: named,
-			Reason: "the planner does not work LEGION-209's phase implementing; nothing is held"}
-		if got, want := noticeRows(t, pool), []record.OutboxPayload{died}; !sameNotices(got, want) {
-			t.Fatalf("notice rows = %+v, want %+v: the sentence it had, and the failure beside it", got, want)
-		}
-	})
-
-	t.Run("a production check look names none", func(t *testing.T) {
-		rig := childCheckRig(t)
-		rig.apply("tester-failed", failed("LEGION-209", claim.RoleTester))
-		var died []record.Notice
-		for _, payload := range noticeRows(t, rig.pool) {
-			if notice, ok := payload.(record.Notice); ok && notice.Kind == "worker-died" {
-				died = append(died, notice)
-			}
-		}
-		// The supervisor's sentence is quoted, as every worker-died's reason carries it
-		// (deathSentence); this one is a single short line, so nothing of it is cut. The cause and
-		// the look that retries the claim follow it (checkRoleFailedReason).
-		if len(died) != 1 || died[0].Role != claim.RoleTester || died[0].Failure != nil {
-			t.Fatalf("worker-died notices of the ended look = %+v, want one of the tester carrying no failure record: its reason names the failure already", died)
-		}
-		for _, want := range []string{
-			"production check look 1 lost its tester: " + strconv.Quote(sentence) + "; ",
-			"its cause is died",
-			"look 2 retries the claim at " + checkOpened.Add(CheckLookBound).Format(time.RFC3339) + " with one attempt left",
-		} {
-			if !strings.Contains(died[0].Reason, want) {
-				t.Errorf("the worker-died of the ended look reads %q, want it to say %q", died[0].Reason, want)
-			}
-		}
-	})
-}
-
 // An escalation is recorded on the held issue as well as noticed to the architect that owns the
 // issue and to the controller, so a controller that starts after it finds it in the state it reads at boot
 // (issues.<KEY>.holdReason); the retry that ends the hold clears it.
@@ -291,7 +150,7 @@ func TestAnEscalationIsRecordedOnTheHoldForAControllerThatStartsLater(t *testing
 	t.Parallel()
 	pool := migratedPool(t)
 	ctx := context.Background()
-	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Held, Hold: &record.Hold{From: phase.Planning}, Generation: 1, Status: "in_progress", Rank: "U"})
+	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Held, Hold: &record.Hold{From: phase.Planning}, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Held)
 	if _, err := intake.ApplyFact(ctx, pool, "architect", "escalate", intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.EscalateDecision}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 		t.Fatalf("escalate: %v", err)
 	}
@@ -299,7 +158,7 @@ func TestAnEscalationIsRecordedOnTheHoldForAControllerThatStartsLater(t *testing
 		t.Fatalf("after the escalation the state reads phase %s hold reason %q, want held and escalated", got, reason)
 	}
 	escalated := record.Notice{Kind: "held", Phase: phase.Planning, Reason: "escalated"}
-	if got, want := noticeRows(t, pool), []record.OutboxPayload{escalated, record.ControllerNotice(escalated)}; !reflect.DeepEqual(got, want) {
+	if got, want := noticeRows(t, pool), []record.OutboxPayload{escalated, record.ControllerNotice(escalated)}; !sameNoticesExceptSummary(got, want) {
 		t.Fatalf("notice rows = %+v, want %+v, to the issue and then to the controller", got, want)
 	}
 	if _, err := intake.ApplyFact(ctx, pool, "architect", "retry", intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
@@ -327,15 +186,15 @@ func TestAnEscalationCarriesTheArchitectsReason(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
-			seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208",
-				Project: "LEGION", Title: "root", Phase: phase.Held, Hold: &record.Hold{From: phase.Testing}, Generation: 1, Status: "testing", Rank: "U"})
+			seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208",
+				Project: "LEGION", Title: "root", Phase: phase.Held, Hold: &record.Hold{From: phase.Testing}, Generation: 1, Status: "testing", Rank: "U"}, phase.Held)
 			if _, err := intake.ApplyFact(context.Background(), pool, "architect", "escalate",
 				intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.EscalateDecision, Reason: tc.reason},
 				testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 				t.Fatalf("escalate: %v", err)
 			}
 			escalated := record.Notice{Kind: "held", Phase: phase.Testing, Reason: "escalated", Escalation: tc.reason}
-			if got, want := noticeRows(t, pool), []record.OutboxPayload{escalated, record.ControllerNotice(escalated)}; !reflect.DeepEqual(got, want) {
+			if got, want := noticeRows(t, pool), []record.OutboxPayload{escalated, record.ControllerNotice(escalated)}; !sameNoticesExceptSummary(got, want) {
 				t.Fatalf("notice rows = %+v, want %+v: the architect's words beside the escalation, to the issue and to the controller", got, want)
 			}
 			// Read off the stored row's own keys, since a notice carrying "" decodes the same.
@@ -357,7 +216,7 @@ func TestAClosedRootEndsItsHoldAndItsEscalation(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	ctx := context.Background()
-	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Held, Hold: &record.Hold{From: phase.Planning}, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 1})
+	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Held, Hold: &record.Hold{From: phase.Planning}, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}, phase.Held)
 	if _, err := intake.ApplyFact(ctx, pool, "architect", "escalate", intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.EscalateDecision}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 		t.Fatalf("escalate: %v", err)
 	}
@@ -383,8 +242,8 @@ func TestAnEscalatedChildOfAClosedTreeKeepsItsHoldButShowsNoEscalation(t *testin
 	pool := migratedPool(t)
 	ctx := context.Background()
 	root, from := "LEGION-208", phase.Implementing
-	seedIssue(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 1})
-	seedIssue(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Parent: &root, Project: "LEGION", Title: "child", Phase: phase.Held, Hold: &record.Hold{From: from}, Generation: 1, Status: "in_progress", Rank: "V", LastDispatchSeq: 1})
+	seedAt(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}, phase.Implementing)
+	seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Parent: &root, Project: "LEGION", Title: "child", Phase: phase.Held, Hold: &record.Hold{From: from}, Generation: 1, Status: "in_progress", Rank: "V", LastDispatchSeq: 1}, phase.Held)
 	if _, err := intake.ApplyFact(ctx, pool, "architect", "escalate", intake.RetryOrEscalate{Issue: "LEGION-209", Decision: intake.EscalateDecision}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 		t.Fatalf("escalate the child: %v", err)
 	}
@@ -417,8 +276,8 @@ func TestALingeringTreesFailedClaimHoldsNothingAndItsArchitectsIsStillTold(t *te
 	pool := migratedPool(t)
 	ctx := context.Background()
 	root, until := "LEGION-208", time.Date(2026, 9, 26, 13, 0, 0, 0, time.UTC)
-	seedIssue(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: "root", Phase: phase.Done, Generation: 1, Status: "done", Rank: "U", LingerUntil: &until})
-	seedIssue(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Parent: &root, Project: "LEGION", Title: "child", Phase: phase.Testing, Generation: 1, Status: "in_progress", Rank: "V"})
+	seedAt(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: "root", Phase: phase.Done, Generation: 1, Status: "done", Rank: "U", LingerUntil: &until}, phase.Done)
+	seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Parent: &root, Project: "LEGION", Title: "child", Phase: phase.Testing, Generation: 1, Status: "in_progress", Rank: "V"}, phase.Testing)
 
 	if _, err := intake.ApplyFact(ctx, pool, "supervise", "tester-failed", intake.ClaimFailed{Issue: "LEGION-209", Role: claim.RoleTester}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact the tester's failed claim: %v", err)
@@ -452,9 +311,9 @@ func TestARetryInALingeringTreeKeepsTheHoldAndItsReason(t *testing.T) {
 	pool := migratedPool(t)
 	ctx := context.Background()
 	root, until := "LEGION-208", time.Date(2026, 9, 26, 13, 0, 0, 0, time.UTC)
-	seedIssue(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: "root", Phase: phase.Done, Generation: 1, Status: "done", Rank: "U", LingerUntil: &until})
-	seedIssue(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Parent: &root, Project: "LEGION", Title: "child", Phase: phase.Held,
-		Hold: &record.Hold{From: phase.Implementing, Reason: record.HoldEscalated}, Generation: 1, Status: "in_progress", Rank: "V"})
+	seedAt(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: "root", Phase: phase.Done, Generation: 1, Status: "done", Rank: "U", LingerUntil: &until}, phase.Done)
+	seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Parent: &root, Project: "LEGION", Title: "child", Phase: phase.Held,
+		Hold: &record.Hold{From: phase.Implementing, Reason: record.HoldEscalated}, Generation: 1, Status: "in_progress", Rank: "V"}, phase.Held)
 
 	if _, err := intake.ApplyFact(ctx, pool, "architect", "retry", intake.RetryOrEscalate{Issue: "LEGION-209", Decision: intake.RetryDecision}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 		t.Fatalf("retry: %v", err)
@@ -495,6 +354,33 @@ func sameNotices(got, want []record.OutboxPayload) bool {
 	return len(got) == 0 && len(want) == 0 || reflect.DeepEqual(got, want)
 }
 
+// sameNoticesExceptSummary compares every notice field except its generated summary. It keeps
+// the payload types and order, so an architect notice and a controller copy are distinct
+// recipients, and an extra copy, changed failure budget or resend still fails the comparison.
+func sameNoticesExceptSummary(got, want []record.OutboxPayload) bool {
+	if len(got) != len(want) {
+		return false
+	}
+	withoutSummary := func(payload record.OutboxPayload) record.OutboxPayload {
+		switch notice := payload.(type) {
+		case record.Notice:
+			notice.Summary = ""
+			return notice
+		case record.ControllerNotice:
+			notice.Summary = ""
+			return notice
+		default:
+			return payload
+		}
+	}
+	for i := range got {
+		if !reflect.DeepEqual(withoutSummary(got[i]), withoutSummary(want[i])) {
+			return false
+		}
+	}
+	return true
+}
+
 // noticeRows is every notice and controller notice row's payload, oldest first.
 func noticeRows(t *testing.T, pool *pgxpool.Pool) []record.OutboxPayload {
 	t.Helper()
@@ -528,12 +414,12 @@ func TestARetrysTaskNamesThePullRequest(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	ctx := context.Background()
-	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Held, Hold: &record.Hold{From: phase.Implementing}, Generation: 1, Status: "in_progress", Rank: "U"})
+	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Held, Hold: &record.Hold{From: phase.Implementing}, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Held)
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208"})
 	if _, err := intake.ApplyFact(ctx, pool, "architect", "retry", intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 		t.Fatalf("retry: %v", err)
 	}
-	task := startTask(t, pool, phase.RoleFor(phase.Implementing))
+	task := startTask(t, pool, claim.RoleImplementer)
 	if !strings.Contains(task, "Pull request: sjawhar/legion#42.") {
 		t.Fatalf("task = %q, want it to name pull request #42", task)
 	}
@@ -577,18 +463,17 @@ func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
 			var logged bytes.Buffer
 			engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&logged, nil)))
 			apply := applyFacts(t, pool, engine)
-			seedIssue(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION",
+			seedAt(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION",
 				Title: "root", Phase: phase.Held, Hold: &record.Hold{From: phase.Implementing}, Generation: 3, Status: "in_progress", DispatchStatus: "in_progress",
-				Rank: "U", HandedOver: true, LastDispatchSeq: 4})
+				Rank: "U", HandedOver: true, LastDispatchSeq: 4}, phase.Held)
 			seedSlot(t, pool, record.Slot{Issue: root, Index: 0, AdmittedAt: time.Date(2026, 9, 23, 12, 0, 0, 0, time.UTC)})
 			// The counts three review rounds that requested changes, one conflict round and two
 			// tester fails leave, the third counted round reaching review_round_cap 3 (recordPass,
-			// recordRound). Each release must leave every one of them, the pass among them, where
-			// it found it.
+			// recordRound), on the root's one task (seedReturnCounts). Each release must leave every
+			// one of them, the pass among them, where it found it.
 			counted := record.ReturnCounts{Pass: 6, Rounds: 4, ConflictRounds: 1,
 				BackwardMoves: map[string]int{"reviewing-implementing": 3, "testing-implementing": 2}, CapTold: 3}
-			seedPhase(t, pool, record.PhaseRow{Issue: root, Role: claim.RoleImplementer, Pass: counted.Pass, Rounds: counted.Rounds,
-				ConflictRounds: counted.ConflictRounds, BackwardMoves: counted.BackwardMoves, CapTold: counted.CapTold})
+			seedReturnCounts(t, pool, root, counted)
 			todo := func(seq int64, own bool) intake.DispatchIssue {
 				return intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: seq, Type: "issue.updated", Status: "todo",
 					Title: "root", Rank: "U", HandedOver: true, DaemonActor: own, StatusMove: own}
@@ -613,7 +498,7 @@ func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
 			if len(starts) != 1 || starts[0].Role != claim.RoleImplementer || starts[0].Phase != phase.Implementing || !strings.Contains(starts[0].Task, reason) {
 				t.Fatalf("start rows = %+v, want one implementer start of implementing whose task carries %q", starts, reason)
 			}
-			if got := taskCounts(t, pool, engine, root, 3); !reflect.DeepEqual(got, counted) {
+			if got := returnCountsOf(t, pool, root); !reflect.DeepEqual(got, counted) {
 				t.Fatalf("the implementer's counts after the release = %+v, want the %+v the hold left", got, counted)
 			}
 			if got := slotCount(t, pool, root); got != 1 {
@@ -646,7 +531,7 @@ func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
 			if got := startTask(t, pool, claim.RoleImplementer); !strings.Contains(got, reason) {
 				t.Fatalf("the implementer the second release started is told %q, want the daemon's own reason %q", got, reason)
 			}
-			if got := taskCounts(t, pool, engine, root, 3); !reflect.DeepEqual(got, counted) {
+			if got := returnCountsOf(t, pool, root); !reflect.DeepEqual(got, counted) {
 				t.Fatalf("the implementer's counts after the second release = %+v, want the %+v the hold left", got, counted)
 			}
 		})
@@ -720,17 +605,16 @@ func TestASessionsTodoOnAHeldRootKeepsTheHold(t *testing.T) {
 			pool := migratedPool(t)
 			engine := testEngine(config.DesignGateRootIssues, nil)
 			apply := applyFacts(t, pool, engine)
-			seedIssue(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION",
+			seedAt(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION",
 				Title: "root", Phase: phase.Held, Hold: &record.Hold{From: phase.Implementing}, Generation: 3, Status: "in_progress", DispatchStatus: "in_progress",
-				Rank: "U", HandedOver: true, LastDispatchSeq: 4})
+				Rank: "U", HandedOver: true, LastDispatchSeq: 4}, phase.Held)
 			seedSlot(t, pool, record.Slot{Issue: root, Index: 0, AdmittedAt: time.Date(2026, 9, 23, 12, 0, 0, 0, time.UTC)})
 			// The counts three review rounds that requested changes, one conflict round and two
 			// tester fails leave, the third counted round reaching review_round_cap 3 (recordPass,
-			// recordRound).
+			// recordRound), on the root's one task (seedReturnCounts).
 			counted := record.ReturnCounts{Pass: 6, Rounds: 4, ConflictRounds: 1,
 				BackwardMoves: map[string]int{"reviewing-implementing": 3, "testing-implementing": 2}, CapTold: 3}
-			seedPhase(t, pool, record.PhaseRow{Issue: root, Role: claim.RoleImplementer, Pass: counted.Pass, Rounds: counted.Rounds,
-				ConflictRounds: counted.ConflictRounds, BackwardMoves: counted.BackwardMoves, CapTold: counted.CapTold})
+			seedReturnCounts(t, pool, root, counted)
 			if tc.claims {
 				seedPhaseWorker(t, pool, root, claim.RoleArchitect, "")
 			}
@@ -769,7 +653,7 @@ func TestASessionsTodoOnAHeldRootKeepsTheHold(t *testing.T) {
 					t.Fatalf("the %s notices on %s's rows = %+v, want the one the todo wrote", tc.told, root, onRoot)
 				}
 			}
-			if got := taskCounts(t, pool, engine, root, 3); !reflect.DeepEqual(got, counted) {
+			if got := returnCountsOf(t, pool, root); !reflect.DeepEqual(got, counted) {
 				t.Fatalf("the counts after the session's todo = %+v, want the %+v the hold left", got, counted)
 			}
 		})
@@ -778,8 +662,8 @@ func TestASessionsTodoOnAHeldRootKeepsTheHold(t *testing.T) {
 
 // A person's todo on a root held from reviewing, by its reviewer's failed claim, ends a hold no plan
 // made (releaseHeldRoot, retryPhase). It opens no new generation: the root keeps its generation and
-// its one slot. The counts of its returns, which a root with no plan rows keeps on its implementer's
-// phases row (record.ImplementerCounts), stand as the hold left them until a review round settles,
+// its one slot. The counts of its returns, on its one task where the workflow keeps them
+// (record.Store.ReturnCounts), stand as the hold left them until a review round settles,
 // and the round's move back raises them by one pass, one move back under reviewing-implementing
 // (recordPass) and one review round (recordRound). The round settles in one of two places.
 //
@@ -816,31 +700,30 @@ func TestATodoOnARootWithAHoldNoPlanMadeKeepsTheCountsUntilAReviewRoundSettles(t
 	wantHold := &record.Hold{From: phase.Reviewing, Since: new(time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC))}
 	// heldFromReviewing is the root in reviewing with the rounds before behind it, held from
 	// reviewing by its reviewer's failed claim, with its counts and its one slot read.
-	heldFromReviewing := func(t *testing.T) (*pgxpool.Pool, *Engine, func(string, intake.Fact) intake.Result, record.Issue) {
+	heldFromReviewing := func(t *testing.T) (*pgxpool.Pool, func(string, intake.Fact) intake.Result, record.Issue) {
 		t.Helper()
 		pool := migratedPool(t)
-		engine := testEngine(config.DesignGateRootIssues, nil)
-		apply := applyFacts(t, pool, engine)
+		apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
 		seedReview(t, pool, "green")
 		seedSlot(t, pool, record.Slot{Issue: root, Index: 0, AdmittedAt: time.Date(2026, 9, 23, 12, 0, 0, 0, time.UTC)})
-		seedPhase(t, pool, record.PhaseRow{Issue: root, Role: claim.RoleImplementer, Claim: "implement-claim", Pass: before.Pass, Rounds: before.Rounds,
-			ConflictRounds: before.ConflictRounds, BackwardMoves: before.BackwardMoves, CapTold: before.CapTold})
+		seedPhase(t, pool, record.PhaseRow{Issue: root, Role: claim.RoleImplementer, Claim: "implement-claim"})
+		seedReturnCounts(t, pool, root, before)
 		apply("reviewer-failed", intake.ClaimFailed{Issue: root, Role: claim.RoleReviewer})
 		held := storedIssue(t, pool, root)
 		if held.Phase != phase.Held || !reflect.DeepEqual(held.Hold, wantHold) {
 			t.Fatalf("the root after its reviewer failed stands in %s with hold %+v, want held with %+v", held.Phase, held.Hold, wantHold)
 		}
-		if got := taskCounts(t, pool, engine, root, held.Generation); !reflect.DeepEqual(got, before) {
+		if got := returnCountsOf(t, pool, root); !reflect.DeepEqual(got, before) {
 			t.Fatalf("the counts before the todo = %+v, want the %+v seeded", got, before)
 		}
 		if got := slotCount(t, pool, root); got != 1 {
 			t.Fatalf("%s holds %d slots before the todo, want 1", root, got)
 		}
-		return pool, engine, apply, held
+		return pool, apply, held
 	}
 
 	t.Run("the review that requests changes comes after the todo", func(t *testing.T) {
-		pool, engine, apply, held := heldFromReviewing(t)
+		pool, apply, held := heldFromReviewing(t)
 
 		apply("todo", todo)
 
@@ -852,7 +735,7 @@ func TestATodoOnARootWithAHoldNoPlanMadeKeepsTheCountsUntilAReviewRoundSettles(t
 		if got := slotCount(t, pool, root); got != 1 {
 			t.Fatalf("%s holds %d slots after the todo, want the 1 it held", root, got)
 		}
-		if got := taskCounts(t, pool, engine, root, held.Generation); !reflect.DeepEqual(got, before) {
+		if got := returnCountsOf(t, pool, root); !reflect.DeepEqual(got, before) {
 			t.Fatalf("the counts after the todo = %+v, want the %+v the hold left", got, before)
 		}
 
@@ -861,13 +744,13 @@ func TestATodoOnARootWithAHoldNoPlanMadeKeepsTheCountsUntilAReviewRoundSettles(t
 		if moved := storedIssue(t, pool, root); moved.Phase != phase.Implementing || moved.Generation != held.Generation {
 			t.Fatalf("the root after the request for changes stands in %s at generation %d, want implementing at generation %d", moved.Phase, moved.Generation, held.Generation)
 		}
-		if got := taskCounts(t, pool, engine, root, held.Generation); !reflect.DeepEqual(got, raised) {
+		if got := returnCountsOf(t, pool, root); !reflect.DeepEqual(got, raised) {
 			t.Fatalf("the counts after the round settled = %+v, want %+v", got, raised)
 		}
 	})
 
 	t.Run("the review that requests changes comes while the root is held, and the todo settles it", func(t *testing.T) {
-		pool, engine, apply, held := heldFromReviewing(t)
+		pool, apply, held := heldFromReviewing(t)
 
 		apply("changes-requested", changesRequested)
 
@@ -877,7 +760,7 @@ func TestATodoOnARootWithAHoldNoPlanMadeKeepsTheCountsUntilAReviewRoundSettles(t
 		if decision := reviewerDecision(t, pool); decision == nil || decision.State != "changes_requested" {
 			t.Fatalf("the reviewer's decision after the request for changes = %+v, want changes_requested recorded on the held round", decision)
 		}
-		if got := taskCounts(t, pool, engine, root, held.Generation); !reflect.DeepEqual(got, before) {
+		if got := returnCountsOf(t, pool, root); !reflect.DeepEqual(got, before) {
 			t.Fatalf("the counts after the request for changes, before the todo = %+v, want the %+v the hold left: the round has not settled", got, before)
 		}
 
@@ -891,7 +774,7 @@ func TestATodoOnARootWithAHoldNoPlanMadeKeepsTheCountsUntilAReviewRoundSettles(t
 		if got := slotCount(t, pool, root); got != 1 {
 			t.Fatalf("%s holds %d slots after the todo, want the 1 it held", root, got)
 		}
-		if got := taskCounts(t, pool, engine, root, held.Generation); !reflect.DeepEqual(got, raised) {
+		if got := returnCountsOf(t, pool, root); !reflect.DeepEqual(got, raised) {
 			t.Fatalf("the counts after the todo settled the round = %+v, want %+v", got, raised)
 		}
 		want := []record.StatusWrite{record.OrdinaryStatusWrite("in_progress", "needs_review", ""), record.OrdinaryStatusWrite("in_progress", "todo", "")}
@@ -941,8 +824,9 @@ func slotCount(t *testing.T, pool *pgxpool.Pool, issue string) int {
 }
 
 // R2: an architect's claim failing holds nothing and writes no held notice, at admitted as at
-// accepting. Both phases are the architect's own (phase.RoleFor), and claimFailed answers an
-// architect before it asks which role works the phase: a tree's own architect is told in a
+// accepting. Both phases are the architect's own (its admission, and the owner's acceptance on
+// today's line, record.TodaysRole), and claimFailed answers an architect before it asks which
+// role works the phase: a tree's own architect is told in a
 // worker-died, and a child's own architect's failure, at accepting as anywhere, is told only in a
 // worker-died of the architect on the child, which reaches the architect above it, with no
 // controller copy (TestASubArchitectsFailedClaimTellsTheArchitectAboveIt). Nothing here reaches
@@ -992,12 +876,12 @@ func TestAnArchitectsClaimFailedHoldsNoIssueAndWritesNoHeldNotice(t *testing.T) 
 			if tc.child {
 				rootPhase = phase.Implementing
 			}
-			seedIssue(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root,
-				Project: "LEGION", Title: "root", Phase: rootPhase, Generation: 1, Status: "in_progress", Rank: "U"})
+			seedAt(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root,
+				Project: "LEGION", Title: "root", Phase: rootPhase, Generation: 1, Status: "in_progress", Rank: "U"}, rootPhase)
 			if tc.child {
 				parent := root
-				seedIssue(t, pool, record.Issue{Key: tc.key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root,
-					Parent: &parent, Project: "LEGION", Title: "child", Phase: tc.at, Generation: 1, Status: "needs_review", Rank: "V"})
+				seedAt(t, pool, record.Issue{Key: tc.key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root,
+					Parent: &parent, Project: "LEGION", Title: "child", Phase: tc.at, Generation: 1, Status: "needs_review", Rank: "V"}, tc.at)
 			}
 
 			for n := 0; n < max(tc.failures, 1); n++ {

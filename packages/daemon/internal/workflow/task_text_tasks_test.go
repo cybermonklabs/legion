@@ -79,25 +79,25 @@ func holdsText(t *testing.T, who, task, want, other string) {
 }
 
 // heldTaskOf is the task role's agent was given at the start of its step of task, of key's plan,
-// and holds until its send: the stored start task (record.PhaseRow.EntryTask) of role's phases row
-// where task stands, read on task's own scope (onTask, Engine.phaseRowOn). Each step a role runs
-// keeps a row of its own, and the task that stands where the issue stands, whose scope
+// and holds until its send: the stored start task (record.RunEntry.Task) of the run of role's
+// step where task stands, read on task's own scope (onTask, Engine.entryRunOn). Each step a role
+// runs keeps a run of its own, and the task that stands where the issue stands, whose scope
 // Engine.phaseRow reads, need not be task: while a and b run (twoRunning), the issue stands in b's
-// planning, so the implementer's row read there is the row of b's second step, which no start has
+// planning, so the implementer's run read there is the run of b's second step, which no start has
 // raised. A send passes the held task through the send-time read of a held task (SentTask) as
 // every held task does.
 func heldTaskOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task string, role claim.Role) string {
 	t.Helper()
-	var row record.PhaseRow
+	var run record.Run
 	onTask(t, pool, engine, key, task, func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
 		var err error
-		row, err = engine.phaseRowOn(ctx, tx, s.issue, s.walk, role)
+		run, err = engine.entryRunOn(ctx, tx, s.issue, s.walk, role)
 		return err
 	})
-	if row.EntryTask == "" {
-		t.Fatalf("the %s's phases row of task %s of %s holds no start task", role, task, key)
+	if run.Entry.Task == "" {
+		t.Fatalf("the %s's run of task %s of %s holds no start task", role, task, key)
 	}
-	return row.EntryTask
+	return run.Entry.Task
 }
 
 // sentAt is held, the task role's agent was given at its step's start, as its send gives it on the
@@ -211,6 +211,39 @@ func TestTheNewTextOfOneOfTwoTasksReachesItsNextStep(t *testing.T) {
 
 	assertTask(t, tasksOf(t, pool, engine, root.Key), "a", record.TaskRunning, stepPlace(2))
 	holdsText(t, "reviewer of a", lastStart(t, pool, root.Key, claim.RoleReviewer), aNow, aWas)
+}
+
+// The new text of one of two running tasks reaches the retry of that task's failed claim: while a
+// and b run (twoRunning), a version changes only a's text; the claim of a's implementer then fails,
+// which holds a at its step and leaves b running, and the operator's retry of that claim releases a
+// and starts its implementer again, told the new text and not the old.
+//
+// The fault it catches is a later start that reads the text of the version its task started with
+// (its control: the version keeping the stored text of a running task whose text alone it changes,
+// under which the retry is told "Do a.").
+func TestTheNewTextOfOneOfTwoTasksReachesTheRetryOfItsFailedClaim(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Admitted)
+	twoRunning(t, pool, engine, root)
+	retextA(t, pool, engine, root, 2)
+	apply := applyFacts(t, pool, engine)
+	mustTake(t, "the failure of a's implementer", apply("implementer-failed", failedClaimOf(t, root.Key, claim.RoleImplementer, "implementer")))
+	tasks := tasksOf(t, pool, engine, root.Key)
+	assertHeld(t, tasks, "a", stepPlace(1), "")
+	assertRuns(t, tasks, "b", stepPlace(1))
+
+	mustTake(t, "the operator's retry of a's implementer", apply("retry-implementer",
+		intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision, Claim: agentClaim(t, root.Key, "implementer"), Reason: "try a again"}))
+
+	assertRuns(t, tasksOf(t, pool, engine, root.Key), "a", stepPlace(1))
+	starts := startsIn(t, pool, root.Key, claim.RoleImplementer, phase.Implementing)
+	at := slices.IndexFunc(starts, func(start record.SuperviseRequest) bool { return start.ResendEntry })
+	if at < 0 {
+		t.Fatalf("the implementer's starts of %s in implementing = %+v, want the retry's", root.Key, starts)
+	}
+	holdsText(t, "retried implementer of a", starts[at].Task, aNow, aWas)
 }
 
 // The new text of one of two running tasks reaches a resume of that task's claim: while a and b run

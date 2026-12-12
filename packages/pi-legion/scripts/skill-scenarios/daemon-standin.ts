@@ -26,9 +26,9 @@
  * `HANDOFF_RECORD_MISMATCH`; both as the real daemon refuses them (`L/api/handoff.go`). Any other
  * completion, and every sign-off, move back, task stop, release and gate registration, answers `{}`:
  * the stand-in moves no phase, so an issue's record keeps the phase it started in. The stand-in
- * reads no handoff record from Dispatch: the `legion` tool found the newest record of the phase on
- * Dispatch before posting, and the rig's scorer reads that record back from Dispatch and holds it
- * to the run's session (score.ts testerProof).
+ * reads no handoff record from Dispatch: the `legion` tool found the newest record of the phase its
+ * own session wrote on Dispatch before posting, and the rig's scorer reads that record back from
+ * Dispatch and holds it to the run's session (score.ts testerProof).
  *
  * `register_plan` is answered by the label's own route: the stand-in reads the plan's document from
  * the run's Dispatch (`--dispatch`), its latest version and the blocks of the version given, as the
@@ -376,7 +376,7 @@ const TREE_ISSUES: ReadonlySet<string> = new Set([
 
 /** `GET /legion/v1/state`: the issues the daemon records, each admitted in its phase, in its tree,
  * on the repository and default branch the command line names; the claim's in PHASE (the phase
- * its role works, `workflow.RoleFor` through daemon-pane.go, or the ninth argument's).
+ * its role works, `rolePhases` through runDaemonPane, or the ninth argument's).
  * `capabilities` is the deployment's capability report, `strandedClaims` the claims nothing will
  * wake, `heldOutboxRows` the lifecycle rows held behind their issues' running ones, `consumers`
  * the lag of the daemon's durable consumers and `repositories` the repositories the live records
@@ -434,8 +434,8 @@ const STATE = stateParse.data;
  * (below), where the tool's `read_build` reads it. */
 const HEALTH = LegionHealthResponse.parse({ status: "ok", project });
 
-/** The role that works each phase a phase worker is owed in, the daemon's `phase.RoleFor` for
- * those phases; a phase no phase worker works is in no row. */
+/** The local phase-to-role table for phases in which a phase worker is owed work.
+ * A phase no phase worker works is in no row. */
 const ROLE_FOR_PHASE: Readonly<Record<string, string>> = {
   planning: "planner",
   implementing: "implementer",
@@ -907,6 +907,15 @@ async function handleTreePost(route: string, body: unknown): Promise<Answer> {
       if ("refusal" in parsed) return { response: parsed.refusal };
       const refused = resolveGrant(parsed.data.grantId);
       if (refused) return { response: refused };
+      if (parsed.data.failedTasks !== undefined && PHASE !== "testing" && PHASE !== "reviewing") {
+        return {
+          response: failure(
+            409,
+            "FAILED_TASKS_UNEXPECTED",
+            "this step attests no implementation inputs; nothing was recorded"
+          ),
+        };
+      }
       const { handoffId, handoffVersion } = parsed.data;
       if (HANDOFF_WORD !== "" && (handoffId === undefined || handoffVersion === undefined)) {
         const write = `\`dispatch handoff-write --issue ${issue} --phase ${HANDOFF_WORD} --body-file <file>\``;
@@ -973,8 +982,18 @@ function recordKey(segments: readonly string[]): string | undefined {
 }
 
 /** The answer to one request: net/http's 400 for a path it cannot unescape, then the POST routes
- * `handle` serves, then the three GET routes, then the 404 every other request gets. */
-async function answer(method: string, route: string, body: unknown): Promise<Answer> {
+ * `handle` serves, then the three GET routes and the 404 for other requests. `claim` is the claim
+ * token the request's query names (`?claim=`), null for none: the record of the claim's own issue
+ * read for the claim's own token carries the completion metadata the daemon serves it,
+ * `completionPhase` (PHASE, the phase the claim's role works there, or, for the architect, the
+ * phase its issue stands in) and `completionRetroReport` false, since the stand-in runs no retro of
+ * no phase. Any other read carries neither, as the daemon's does. */
+async function answer(
+  method: string,
+  route: string,
+  body: unknown,
+  claim: string | null
+): Promise<Answer> {
   const segments = goPathSegments(route);
   if (segments === undefined) return { response: badRequestPath() };
   if (method === "POST") return handle(route, body);
@@ -990,6 +1009,10 @@ async function answer(method: string, route: string, body: unknown): Promise<Ans
     const key = recordKey(segments);
     if (!controller && key !== undefined) {
       const held = Object.hasOwn(STATE.issues, key) ? STATE.issues[key] : undefined;
+      const completion =
+        key === issue && claim === ROLE_TOKEN && PHASE !== ""
+          ? { completionPhase: PHASE, completionRetroReport: false }
+          : {};
       return {
         response:
           held === undefined
@@ -997,7 +1020,7 @@ async function answer(method: string, route: string, body: unknown): Promise<Ans
                 code: "RECORD_NOT_FOUND",
                 error: `The daemon has no record for ${key}`,
               })
-            : json(200, held),
+            : json(200, { ...held, ...completion }),
       };
     }
   }
@@ -1011,7 +1034,8 @@ const server = Bun.serve({
   // default of ten idle seconds.
   idleTimeout: 0,
   async fetch(request) {
-    const route = new URL(request.url).pathname;
+    const url = new URL(request.url);
+    const route = url.pathname;
     let body: unknown;
     if (request.method === "POST") {
       try {
@@ -1020,7 +1044,12 @@ const server = Bun.serve({
         body = undefined;
       }
     }
-    const { response, mintedGrantId, logged } = await answer(request.method, route, body);
+    const { response, mintedGrantId, logged } = await answer(
+      request.method,
+      route,
+      body,
+      url.searchParams.get("claim")
+    );
     const grantId = stringField(body, "grantId");
     const sessionId = stringField(body, "sessionId");
     const handoffId = stringField(body, "handoffId");

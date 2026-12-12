@@ -41,9 +41,9 @@ type DesignTold struct {
 	Issue    string
 	Audience DesignAudience
 	// Agent is the agent whose record a holder row is: the agent of a step of the issue in the
-	// issue's generation, by RunningStep.RunsAsAgent. It is "" for the architect's row, and for the
-	// issue's own holder record: the record of a step of the key owner, whose agent has no name on
-	// the issue, and the record store migration 20261201070351_design_news_agents keeps for an issue
+	// issue's generation, as newsAgent reads its stored run. It is "" for the architect's row and
+	// the issue's own holder record: the record of a step of the key owner, whose agent has no name
+	// on the issue, and the record store migration 20261201070351_design_news_agents keeps for an issue
 	// whose phase no agent holds. A holder agent with no row of its own reads and writes the issue's
 	// record (ToldRow; the SQL function design_news_recipient) until its entry writes it one.
 	Agent claim.Agent
@@ -230,15 +230,17 @@ type BlockChange struct {
 
 // NewsFacts is what one tree's owed news is read from (OwedNews): the deployment's steps (Steps,
 // as `gates.design` names them), the tree root's gate rows by step (Gates), every member of the
-// tree with the root among them (Members), the tree's told rows (Told), and the members whose
-// pull request has merged (Merged), which the caller reads from each pull request's own state
-// (PullRequestMerged) whatever phase the member stands in.
+// tree with the root among them (Members), the tree's told rows (Told), the members whose pull
+// request has merged (Merged), which the caller reads from each pull request's own state
+// (PullRequestMerged) whatever phase the member stands in, and the open runs of the members
+// (Runs, Store.OpenRuns), which say whether a worker works a member's phase (Issue.RunWorkerAt).
 type NewsFacts struct {
 	Steps   []DesignStep
 	Gates   map[DesignStep]DesignGate
 	Members []Issue
 	Told    []DesignTold
 	Merged  map[string]bool
+	Runs    []Run
 }
 
 // TreeNews is what one tree owes of its approved design: one entry for each agent of a member owed
@@ -327,8 +329,8 @@ const (
 	UntoldHeldBack UntoldReason = "held-back"
 )
 
-// MemberNews is what one agent of a step of a member is owed (Agent, as RunningStep.RunsAsAgent
-// names it, "" for the issue's own record): the items its record has not taken, none where its
+// MemberNews is what one agent of a step of a member is owed (Agent, as newsAgent reads its run,
+// "" for the issue's own record): the items its record has not taken, none where its
 // record owes the opening alone (OwedNews).
 type MemberNews struct {
 	Issue string
@@ -390,12 +392,12 @@ func stepConcerns(step DesignStep, issue, tree string) bool {
 //     tree root alone, since its checks are the root's to prove;
 //   - the member is in the workflow (InWorkflow), its tree does not linger (Issue.Lingers on the
 //     tree's root, as TreeLingers reads it), and its phase has a holder, a phase whose work a role
-//     is named for: the role phase.RoleFor names, or at step a running step there (Issue.WorkerAt:
-//     the role the plan names): not awaiting_person, verifying, done, held or awaiting_children,
-//     which a restart or the return from the children moves back into its phase, and not
-//     admitted, which RoleFor names the tree's architect for and which comes before any working
-//     phase of the member, so its first phase's holder takes its baseline at that phase's start
-//     (workflow's Engine.enter);
+//     is named for: the role of Legion's own step there (TodaysRole), or at step the role of the
+//     open run of a running step there (Issue.RunWorkerAt: the role the plan names): not
+//     awaiting_person, verifying, done, held or awaiting_children, which a restart or the return
+//     from the children moves back into its phase, and not admitted, the tree's architect's, which
+//     comes before any working phase of the member, so its first phase's holder takes its baseline
+//     at that phase's start (workflow's Engine.enter);
 //   - its pull request has not merged, in whatever phase it stands: merging is the usual case,
 //     but a pull request can merge while its issue still stands in reviewing, and merged work
 //     never moves back.
@@ -447,7 +449,7 @@ func OwedNews(facts NewsFacts) TreeNews {
 	for _, member := range facts.Members {
 		var reason UntoldReason
 		owed := false
-		for _, weighed := range newsRecords(facts.Told, member) {
+		for _, weighed := range newsRecords(facts.Told, member, facts.Runs) {
 			told := weighed.told
 			untaken := owedItems(steps, facts.Gates, told)
 			// DeleteFunc rewrites untaken's elements in place, so how many there were is read first.
@@ -457,7 +459,7 @@ func OwedNews(facts NewsFacts) TreeNews {
 			})
 			other := len(items) < owedAll
 			owes := len(items) > 0 || (!heldBack && told.OpeningOwed)
-			if why := untold(member, facts.Merged[member.Key], heldBack, owes, other); why != "" {
+			if why := untold(member, facts.Runs, facts.Merged[member.Key], heldBack, owes, other); why != "" {
 				if reason == "" {
 					reason = why
 				}
@@ -489,18 +491,20 @@ type newsRecord struct {
 }
 
 // newsRecords is each record OwedNews weighs member on: the own record (ToldRow) of the agent of
-// each of member's running steps (Issue.Running, by RunningStep.RunsAsAgent), each agent once, in
+// each of member's running steps (Issue.Running, by newsAgent), each agent once, in
 // task id order, a held step's and an architect's step's among them, so a member held or in
 // accepting is named by the record of the agent of the step it holds; and, for a member that runs
 // no step, every holder record of the issue folded into one (foldedTold), under the issue's own
 // record's agent (""), which says why it is owed nothing (untold): each credit raised the record of
 // the agent it went to, and each write of the opening reached the record of the agent it was
 // written for, so no one of them holds what the issue took.
-func newsRecords(told []DesignTold, member Issue) []newsRecord {
+func newsRecords(told []DesignTold, member Issue, runs []Run) []newsRecord {
 	var records []newsRecord
 	for _, step := range member.Running {
-		if !slices.ContainsFunc(records, func(weighed newsRecord) bool { return weighed.agent == step.RunsAsAgent }) {
-			records = append(records, newsRecord{agent: step.RunsAsAgent, told: ToldRow(told, member.Key, AudienceHolder, step.RunsAsAgent)})
+		run, open := RunOfStep(runs, member.Key, step)
+		agent := newsAgent(step, run, open)
+		if !slices.ContainsFunc(records, func(weighed newsRecord) bool { return weighed.agent == agent }) {
+			records = append(records, newsRecord{agent: agent, told: ToldRow(told, member.Key, AudienceHolder, agent)})
 		}
 	}
 	if len(records) == 0 {
@@ -545,9 +549,10 @@ func foldedTold(told []DesignTold, issue string) DesignTold {
 // concerns it, or its row owes the opening while the gate stands open, and other that it has not
 // taken one that does not concern it. Every phase no holder works is named before the last case
 // (done, admitted, awaiting_person, held, awaiting_children; admitted is the tree architect's,
-// which holds no member's phase), so the role check there only keeps a phase the record never
-// holds from being owed.
-func untold(member Issue, merged, heldBack, owes, other bool) UntoldReason {
+// which holds no member's phase), so the role check there, of the role that works the member's
+// phase (Issue.RunWorkerAt: the role of its open run there, else of the step its plan names), only
+// keeps a phase the record never holds, and a step no role works, from being owed.
+func untold(member Issue, runs []Run, merged, heldBack, owes, other bool) UntoldReason {
 	switch {
 	case !owes && other:
 		return UntoldNotConcerned
@@ -567,7 +572,7 @@ func untold(member Issue, merged, heldBack, owes, other bool) UntoldReason {
 		return UntoldHeld
 	case member.Phase == phase.AwaitingChildren:
 		return UntoldAwaitingChildren
-	case heldBack || member.WorkerAt(member.Phase) == "":
+	case heldBack || member.RunWorkerAt(runs, "", member.Phase) == "":
 		return UntoldHeldBack
 	}
 	return ""

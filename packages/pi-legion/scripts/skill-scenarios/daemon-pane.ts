@@ -2,9 +2,10 @@
  * The rig's reading of the Legion daemon: `daemon-pane.go`, run with `go run -overlay` as a main
  * inside a checkout's daemon module, which is how it reaches the daemon's internal packages. The
  * rig asks it rather than restating the daemon: a change to the daemon reaches the rig by
- * construction. The exceptions are `daemon-pane.go`'s own copies of the daemon's table of the
- * handoff words, its resolution of the real gh, its join and write of a system prompt, and its rule
- * of an owner's launch and its read and copy of a plan guidance, which the program carries because
+ * construction. The exceptions are `daemon-pane.go`'s own copies of the daemon's tables of the
+ * handoff words and role phases (`handoffWords`, `rolePhases`), its resolution of the real gh,
+ * its join and write of a system prompt, its rule of an owner's launch and its read and copy
+ * of a plan guidance, which the program carries because
  * one program runs against each label's checkout of the daemon module, and an older one names them
  * otherwise or lacks them; each one's comment says so. `daemon-pane_test.go` holds four of them to
  * the daemon's at this checkout, the owner rule, the read, the copy and the join of a prompt

@@ -96,17 +96,16 @@ func assertCapPrompts(t *testing.T, pool *pgxpool.Pool, key string, want []recor
 	}
 }
 
-// writers is the transactions that wrote the rows query reads, each named once: a row's xmin, which
-// the insert of the row gives it, and each later update anew.
-func writers(t *testing.T, pool *pgxpool.Pool, query string, args ...any) []string {
+// textRows is each row query answers on pool, with args, as text, in the query's order.
+func textRows(t *testing.T, pool *pgxpool.Pool, query string, args ...any) []string {
 	t.Helper()
 	rows, err := pool.Query(t.Context(), query, args...)
 	if err != nil {
-		t.Fatalf("read the writers of %q: %v", query, err)
+		t.Fatalf("%s: %v", query, err)
 	}
 	named, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
-		t.Fatalf("scan the writers of %q: %v", query, err)
+		t.Fatalf("%s: %v", query, err)
 	}
 	return named
 }
@@ -135,7 +134,7 @@ func assertCapNotice(t *testing.T, pool *pgxpool.Pool, key, label, counts string
 // no step is held. The outbox holds no cap prompt but the four, and no role message, so none goes
 // to the architect, whose word is the pr-blocked notice. The fourth request for changes prompts
 // nobody and posts no message: it sends the architect a second pr-blocked notice, one for each
-// counted round at or above the cap, whose reason is the counts and the stalled-work skill alone.
+// counted round at or above the cap, whose reason has the task label, counts and stalled-work words.
 //
 // A round with an open merge request at the head is a conflict round, and prompts nobody, though
 // the rounds behind it are one short of the cap; the counted round after it reaches the cap and
@@ -169,9 +168,9 @@ func TestTheReviewRoundCapPromptsTheAgentsOfTheTask(t *testing.T) {
 			t.Fatalf("the outbox holds %d cap prompts and %d role messages, want the %d prompts and no other message to a role: the architect's word is the pr-blocked notice",
 				all, messages, len(prompts))
 		}
-		prompted := writers(t, pool, "select distinct xmin::text from outbox where issue = $1 and kind = $2", "LEGION-208", string(record.OutboxKindCapPrompt))
-		told := writers(t, pool, "select distinct xmin::text from outbox where issue = $1 and kind = 'notice' and payload->>'kind' = 'pr-blocked'", "LEGION-208")
-		moved := writers(t, pool, "select xmin::text from issues where key = $1", "LEGION-208")
+		prompted := textRows(t, pool, "select distinct xmin::text from outbox where issue = $1 and kind = $2", "LEGION-208", string(record.OutboxKindCapPrompt))
+		told := textRows(t, pool, "select distinct xmin::text from outbox where issue = $1 and kind = 'notice' and payload->>'kind' = 'pr-blocked'", "LEGION-208")
+		moved := textRows(t, pool, "select xmin::text from issues where key = $1", "LEGION-208")
 		if len(prompted) != 1 || len(told) != 1 || len(moved) != 1 || prompted[0] != moved[0] || told[0] != moved[0] {
 			t.Fatalf("the prompts were written by transactions %v, the pr-blocked notice by %v and the move into implementing by %v, want one transaction for all three: the prompt goes in the move's own transaction",
 				prompted, told, moved)
@@ -182,7 +181,8 @@ func TestTheReviewRoundCapPromptsTheAgentsOfTheTask(t *testing.T) {
 		if len(posted) != 1 || !strings.HasPrefix(posted[0], counts) || blocked != 1 {
 			t.Fatalf("the cap posted %q and %d pr-blocked notices, want one message opening with %q and one notice", posted, blocked, counts)
 		}
-		if notices := noticesOf(t, pool, "LEGION-208", "pr-blocked"); len(notices) != 1 || notices[0].Role != claim.RoleArchitect || notices[0].Reason != posted[0]+" "+stalledWorkWords {
+		if notices := noticesOf(t, pool, "LEGION-208", "pr-blocked"); len(notices) != 1 || notices[0].Role != claim.RoleArchitect ||
+			notices[0].Reason != "task default: "+strings.TrimSuffix(posted[0], " Task: default.")+" "+stalledWorkWords {
 			t.Fatalf("the pr-blocked notices = %+v, want the architect's one, carrying the cap's message %q and then %q", notices, posted[0], stalledWorkWords)
 		}
 		issue := storedIssue(t, pool, "LEGION-208")
@@ -202,7 +202,7 @@ func TestTheReviewRoundCapPromptsTheAgentsOfTheTask(t *testing.T) {
 			t.Fatalf("after the fourth request for changes the cap posted %q and %d pr-blocked notices, want still the one message %q and a second notice: the cap prompts and posts once for each value it holds, and tells the architect at each counted round at or above it",
 				after, blocked, posted)
 		}
-		fourth := capCounts(3, 4, 0) + " " + stalledWorkWords
+		fourth := "task default: " + capCounts(3, 4, 0) + " " + stalledWorkWords
 		if notices := noticesOf(t, pool, "LEGION-208", "pr-blocked"); len(notices) != 2 || notices[1].Role != claim.RoleArchitect || notices[1].Reason != fourth {
 			t.Fatalf("the pr-blocked notices = %+v, want the fourth round's second one to the architect, carrying %q and naming no prompt, since the round prompted nobody", notices, fourth)
 		}
@@ -216,7 +216,7 @@ func TestTheReviewRoundCapPromptsTheAgentsOfTheTask(t *testing.T) {
 		engine := workBackEngine(3)
 		seedWorkBackIssue(t, pool, conflictedHead)
 		// Two counted rounds stand behind the issue, so one more counted round reaches the cap.
-		seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim", Rounds: 2})
+		seedReturnCounts(t, pool, "LEGION-208", record.ReturnCounts{Rounds: 2})
 
 		marksConflicting(t, pool, engine, conflictedHead)
 		asksMergeAfterTechnicalReview(t, pool, engine, "1", conflictedHead)

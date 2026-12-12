@@ -540,7 +540,7 @@ func (e *Engine) ownOfRow(ctx context.Context, tx pgx.Tx, issue record.Issue, pr
 	if err != nil || !s.walk.Merges {
 		return false, err
 	}
-	return e.ownOfTask(ctx, tx, s.issue, s.pullRequestTask(), pr)
+	return e.ownOfTask(ctx, tx, s, pr)
 }
 
 // linkReadOf applies fact, the read of a linked pull request the record holds as recorded, as the

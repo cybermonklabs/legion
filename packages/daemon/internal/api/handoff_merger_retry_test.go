@@ -124,13 +124,13 @@ func unreadMergeTaskHeld(t *testing.T, h *harness, handlers []intake.Handler, ge
 
 // unreadMergeTaskHeldAtTheMerge stands statusRoot at its merge (standAtTheMerge) on the status
 // harness h, and returns the merger's claim, which has served no run and holds the merging task of
-// generation and of entry 1, the entry the merger's row stands on, undelivered and unconfirmed
-// (holdingTask). The supervisor drops a task of a phase the issue has left, as the daemon wires it
-// (holdPhases), from before the claim is made, so the claim's machine carries that rule. The claim
+// generation and of entry 1, the entry the merger's run stands on, undelivered and unconfirmed
+// (holdingTask). The supervisor drops a task whose step no longer stands, as the daemon wires it
+// (wireStepStands), from before the claim is made, so the claim's machine carries that rule. The claim
 // has no connection yet, so the task waits unsent and is not put to the rule.
 func unreadMergeTaskHeldAtTheMerge(t *testing.T, h *harness, generation uint64) liveClaim {
 	t.Helper()
-	holdPhases(h)
+	wireStepStands(h)
 	merger := untaskedClaim(t, h, statusRoot, claim.RoleMerger)
 	standAtTheMerge(t, h, merger.token)
 	holdingTask(t, h, merger, supervise.RequestDeliver{
@@ -162,7 +162,7 @@ func dropTheMergeTaskAtTheNextSend(t *testing.T, h *harness, merger liveClaim) {
 	if run := held.ServingRun(); run != 0 {
 		t.Fatalf("the merger's claim serves run %d after the drop, want none: no turn confirmed a task of it", run)
 	}
-	if run, entry := held.ServingAt(1, phase.Merging); run != 0 || entry != 0 {
+	if run, entry := held.ServingAt(1, phase.Merging, claim.RoleMerger); run != 0 || entry != 0 {
 		t.Fatalf("the merger's claim serves run %d and entry %d of generation 1's merging after the drop, want none: it holds no task to back them", run, entry)
 	}
 	if prompts := conn.Prompts(); len(prompts) != 0 {

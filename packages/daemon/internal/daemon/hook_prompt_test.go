@@ -418,7 +418,15 @@ func hookRunner(t *testing.T, publisher outboxNotices) (*outbox, *supervisor, *s
 func runnerIn(t *testing.T, at phase.Phase, status string, publisher outboxNotices, log *slog.Logger) (*outbox, *supervisor, *store.Pool) {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
+	runner, sup := runnerOn(t, pool, record.NewStore(), at, status, publisher, log)
+	return runner, sup, pool
+}
+
+// runnerOn is runnerIn over pool and records, for a caller that writes LEGION-208's plan at
+// generation 1 first: an issue at a step of a role the deployment defines stands there only on a
+// plan that names that step (seedCheckerStep), which the seed of the issue then places.
+func runnerOn(t *testing.T, pool *store.Pool, records record.Store, at phase.Phase, status string, publisher outboxNotices, log *slog.Logger) (*outbox, *supervisor) {
+	t.Helper()
 	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 		Tree: "LEGION-208", Title: "Workflow", Phase: at, Generation: 1, Status: status, Rank: "U", LastDispatchSeq: 5}
 	putOutboxIssue(t, pool, records, issue)
@@ -428,7 +436,7 @@ func runnerIn(t *testing.T, at phase.Phase, status string, publisher outboxNotic
 		tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), notices: publisher,
 		now: time.Now, log: log,
 	}
-	return runner, sup, pool
+	return runner, sup
 }
 
 // releasedClaim creates role's claim on LEGION-208 as an idle release left it: suspended with the

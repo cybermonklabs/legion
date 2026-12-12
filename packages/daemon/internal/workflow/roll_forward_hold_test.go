@@ -15,22 +15,30 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// dropPlanRows deletes every plan row of key, as the way back of the release whose owner's plan
-// picks the steps drops the three tables.
-func dropPlanRows(t *testing.T, pool *pgxpool.Pool, key string) {
+// rollForwardWithoutPlan runs the step-record ways back, then models the issue-plan way back's
+// loss of key's plan and its step-row stamps at that historical schema boundary. That way back
+// also clears task-stopped and children reasons and removes the outbox rows the older release
+// cannot read. The real roll forward then supplies the default plan before the next boot.
+func rollForwardWithoutPlan(t *testing.T, pool *pgxpool.Pool, key string) {
 	t.Helper()
+	rollBackStepRecords(t, pool)
 	for _, table := range []string{"plan_steps", "plan_tasks", "issue_plans"} {
-		if _, err := pool.Exec(t.Context(), "delete from "+table+" where issue = $1", key); err != nil {
-			t.Fatal(err)
-		}
+		execSQL(t, pool, "delete from "+table+" where issue = $1", key)
 	}
+	execSQL(t, pool, `update phases set step_task = '', step_place = 0 where issue = $1`, key)
+	execSQL(t, pool, `update issues set hold_reason = null where key = $1 and hold_reason in ('task-stopped', 'children')`, key)
+	execSQL(t, pool, `delete from outbox where issue = $1 and
+		(kind in ('notice', 'controller_notice') and payload->>'kind' in ('task-stopped', 'retro-held', 'plan-not-taken')
+			or kind = 'supervise' and payload->>'op' = 'step_stop')`, key)
+	rollForwardStepRecords(t, pool)
 }
 
-// stepRunsOf is each row of starts of key, `<task> <kind> <place> <starts> <run>`, in the store's order.
+// stepRunsOf is each run of key in step_starts, `<task> <kind> <place> <starts> <run>`, by its place
+// and its count.
 func stepRunsOf(t *testing.T, pool *pgxpool.Pool, key string) []string {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select task || ' ' || kind || ' ' || place || ' ' || starts || ' ' || run
-		from step_starts where issue = $1 order by task, kind, place`, key)
+		from step_starts where issue = $1 order by task, kind, place, starts`, key)
 	if err != nil {
 		t.Fatalf("read the runs of %s: %v", key, err)
 	}
@@ -80,9 +88,7 @@ func TestARunOnNoStepOfItsWalkEndsAtTheNextSettle(t *testing.T) {
 			seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester")
 			move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 			if dropped {
-				dropPlanRows(t, pool, root.Key)
-				// The roll forward's boot over the store the way back left.
-				rebooted(t, pool)
+				rollForwardWithoutPlan(t, pool, root.Key)
 			}
 			move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 
@@ -118,12 +124,11 @@ func TestARunOnNoStepOfItsWalkEndsAtTheNextSettle(t *testing.T) {
 	}
 }
 
-// After a roll forward, an issue still held task-stopped or children whose plan rows the way back
-// dropped — one a way back run without its update left — is a plain hold: no plan holds a run
-// that has no plan rows (planHold). The retry releases a stopped root into the phase it is held
-// from, a person's todo on it starts that phase's role, and the last child's leave of a parent held
-// for its children applies and starts no retro. Each control is the same issue with its rows
-// kept, which its plan holds.
+// After the issue-plan way back clears task-stopped or children and drops the plan, a roll
+// forward gives the held issue the default plan with a plain hold. The retry releases a stopped
+// root into the phase it is held from, a person's todo on it starts that phase's role, and the
+// last child's leave of a parent held for its children applies and starts no retro. Each control
+// keeps its plan rows and the reason of the hold, which its plan holds.
 func TestAHoldWhosePlanRowsTheWayBackDroppedIsAPlainHold(t *testing.T) {
 	t.Parallel()
 	for _, dropped := range []bool{false, true} {
@@ -136,7 +141,7 @@ func TestAHoldWhosePlanRowsTheWayBackDroppedIsAPlainHold(t *testing.T) {
 			engine := returnEngine()
 			root := stoppedAtTesting(t, pool, engine)
 			if dropped {
-				dropPlanRows(t, pool, root.Key)
+				rollForwardWithoutPlan(t, pool, root.Key)
 			}
 			result := applyFacts(t, pool, engine)("retry", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision, Reason: "go on"})
 			got := issueOf(t, pool, engine, root.Key)
@@ -156,7 +161,7 @@ func TestAHoldWhosePlanRowsTheWayBackDroppedIsAPlainHold(t *testing.T) {
 			engine := returnEngine()
 			root := stoppedAtTesting(t, pool, engine)
 			if dropped {
-				dropPlanRows(t, pool, root.Key)
+				rollForwardWithoutPlan(t, pool, root.Key)
 			}
 			statuses := len(issueOutboxOf(t, pool, root.Key, string(record.OutboxKindDispatchStatus)))
 			if result := applyFacts(t, pool, engine)("todo", personsTodo(root.Key)); result.Refusal != nil {
@@ -191,7 +196,7 @@ func TestAHoldWhosePlanRowsTheWayBackDroppedIsAPlainHold(t *testing.T) {
 				t.Fatalf("premise: %s stands in %s hold %+v, want held for children", root.Key, held.Phase, held.Hold)
 			}
 			if dropped {
-				dropPlanRows(t, pool, root.Key)
+				rollForwardWithoutPlan(t, pool, root.Key)
 			}
 			done := intake.DispatchIssue{Key: heldParentChild, ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated", Status: "done",
 				Title: heldParentChild, Parent: "LEGION-208", Rank: "V"}

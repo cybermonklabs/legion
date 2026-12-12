@@ -803,6 +803,40 @@ test("posts every Stage 3 workflow request through its matching route", async ()
   }
 });
 
+// The contract entry 20261204223640 (several-tasks): register_plan's answer names each task's
+// `needs` and the tasks its version `added`, and the client keeps both whole, so the `legion` tool
+// hands them to its agent. A reader that dropped either key would answer the plan without them.
+test("register_plan's answer keeps each task's needs and the tasks its version added", async () => {
+  const taken = {
+    plan: {
+      version: 2,
+      added: ["b"],
+      tasks: [
+        { id: "a", steps: ["implementer", "reviewer"], needs: [] },
+        {
+          id: "b",
+          steps: ["implementer", "reviewer"],
+          needs: ["a"],
+          running: [{ kind: "step", place: 1, role: "implementer" }],
+        },
+      ],
+    },
+  };
+  const client = createLegionDaemonClient("http://daemon.test", {
+    pluginContract: CONTRACT,
+    fetch: daemon(() => Response.json(taken)).fetch,
+  });
+
+  await expect(
+    client.planRegister({
+      grantId: "grant-208",
+      issue: "LEGION-209",
+      artifactId: "8f14e45f-ceea-467f-a0e6-1d8b2f8c9d11",
+      version: 2,
+    })
+  ).resolves.toEqual(taken);
+});
+
 test("a workflow refusal surfaces its stable code and message", async () => {
   const client = createLegionDaemonClient("http://daemon.test", {
     pluginContract: CONTRACT,
@@ -1753,6 +1787,27 @@ test("every request states this build's contract, a GET included", async () => {
     { method: "GET", contract: String(CONTRACT) },
     { method: "GET", contract: String(CONTRACT) },
     { method: "POST", contract: String(CONTRACT) },
+  ]);
+});
+
+test("a record read encodes the claim query and omits it when no claim is given", async () => {
+  const requests: string[] = [];
+  const recording = (async (input) => {
+    requests.push(input.toString());
+    return Response.json({ phase: "implementing" });
+  }) as typeof fetch;
+  const client = createLegionDaemonClient("http://daemon.test", {
+    pluginContract: CONTRACT,
+    fetch: recording,
+  });
+  const claim = "claim/208 +?&=";
+
+  await client.record("LEGION/208", { claim });
+  await client.record("LEGION/208");
+
+  expect(requests).toEqual([
+    `http://daemon.test/legion/v1/issues/LEGION%2F208/record?claim=${encodeURIComponent(claim)}`,
+    "http://daemon.test/legion/v1/issues/LEGION%2F208/record",
   ]);
 });
 

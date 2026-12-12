@@ -284,9 +284,9 @@ func (r *stepRecordsRig) launchCallOf(token claim.Token, generation uint64) fake
 func (r *stepRecordsRig) wantResumedOn(c *stepClaimant) uint64 {
 	r.t.Helper()
 	spec := lastLaunch(r.t, r.rt, c.token)
-	if call := r.launchCallOf(c.token, spec.Generation); call.Method != "Resume" || spec.ResumeSessionFile != c.sessionFile() || spec.RoleProfile() != "rebuilt" {
+	if call := r.launchCallOf(c.token, spec.Generation); call.Method != "Resume" || spec.ResumeSessionFile != sessionFile(c.session) || spec.RoleProfile() != "rebuilt" {
 		r.t.Fatalf("the relaunch of %s was a %s of file %q on %q; want a rebuilt Resume of %s",
-			c.token, call.Method, spec.ResumeSessionFile, spec.RoleProfile(), c.sessionFile())
+			c.token, call.Method, spec.ResumeSessionFile, spec.RoleProfile(), sessionFile(c.session))
 	}
 	return spec.Generation
 }

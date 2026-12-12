@@ -196,10 +196,11 @@ type Pool struct {
 	maxConns int
 	// factTurn holds the one turn this pool gives at a time to a fact (FactTurn).
 	factTurn chan struct{}
-	// log is where the pool's refusals (logRefusal) and Transact's lines about a commit over the
-	// pool (logOf) are written, and nil writes them to the process's default logger, as the
-	// daemon's are. A test that reads those lines gives its own pool a logger of its own, so it
-	// reads its own lines beside tests running in parallel.
+	// log is where the pool's refusals (logRefusal), Transact's lines about a commit over the
+	// pool (logOf) and the due read's line about a backstop it does not fire (DuePodBackstops) are
+	// written, and nil writes them to the process's default logger, as the daemon's are. A test
+	// that reads those lines gives its own pool a logger of its own, so it reads its own lines
+	// beside tests running in parallel.
 	log *slog.Logger
 	// refused is the calling stacks that logged a refusal on this pool (logRefusal).
 	refused refusalSites

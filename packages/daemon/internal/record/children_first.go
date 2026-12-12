@@ -53,9 +53,10 @@ func ChildrenFirstCandidates(issues []Issue, gates map[string]TreeGate) []string
 // StartedParents is every issue of issues whose phases have started and whose next phase start an
 // open Dispatch child of it holds (dispatch://INFRA-3320 R9): it is in the workflow (InWorkflow)
 // and stands in a phase whose start an open child holds (OpenChildHolds) or is held from one
-// (StandsAt), owes its worker a start (owed, LineFacts.Owed), or already waits in
-// awaiting_children. Those are the only started parents whose Dispatch children are read
-// (readChildWaits). The keys come out sorted, as ChildrenFirstCandidates' do.
+// (StandsAt), owes its worker a start (owed, LineFacts.Owed), or already waits on its children
+// (WaitsOnChildren), wherever another task's work puts it beside that wait. Those are the only
+// started parents whose Dispatch children are read (readChildWaits). The keys come out sorted, as
+// ChildrenFirstCandidates' do.
 //
 // It is a judgement of its own beside ChildrenFirstCandidates rather than a widening of it, and it
 // reads no design gate: the children-first rule waits for an open gate because before it a root's
@@ -71,7 +72,7 @@ func StartedParents(issues []Issue, owed map[string]OwedStart) []string {
 			continue
 		}
 		_, owes := owed[issue.Key]
-		if at := StandsAt(issue); !OpenChildHolds(at) && at != phase.AwaitingChildren && !owes {
+		if at := StandsAt(issue); !OpenChildHolds(at) && at != phase.AwaitingChildren && !owes && !issue.WaitsOnChildren() {
 			continue
 		}
 		keys = append(keys, issue.Key)

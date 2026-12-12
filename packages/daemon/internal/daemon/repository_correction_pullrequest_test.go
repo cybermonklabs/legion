@@ -68,8 +68,12 @@ type leftPullRequestRig struct {
 	token   claim.Token
 }
 
-func newLeftPullRequestRig(t *testing.T) *leftPullRequestRig {
+func newLeftPullRequestRig(t *testing.T, at ...phase.Phase) *leftPullRequestRig {
 	t.Helper()
+	from := phase.Implementing
+	if len(at) > 0 {
+		from = at[0]
+	}
 	composer, err := prompts.New(t.TempDir())
 	if err != nil {
 		t.Fatalf("compose the shipped prompts: %v", err)
@@ -88,7 +92,7 @@ func newLeftPullRequestRig(t *testing.T) *leftPullRequestRig {
 		appOwners:  func(claim.Role) []string { return []string{"acme", "zeta"} },
 	}
 	putOutboxIssue(t, r.pool, r.records, record.Issue{Key: leftPullRequestKey, Tree: leftPullRequestKey, Project: "LEGION", Title: "the issue that moved",
-		Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "A", HandedOver: true,
+		Phase: from, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "A", HandedOver: true,
 		LastDispatchSeq: 1, Repo: leftRepo, DefaultBranch: "main", GitHubRepo: leftRepo})
 	return r
 }
@@ -122,6 +126,56 @@ func (r *leftPullRequestRig) task() string {
 		r.t.Fatalf("the launch of %s: %v", r.token, err)
 	}
 	return spec.Prompt.Addressing
+}
+
+func TestARepositoryCorrectionMovesEachTasksPullRequest(t *testing.T) {
+	t.Parallel()
+	r := newLeftPullRequestRig(t, phase.Admitted)
+	ctx := t.Context()
+	const key = leftPullRequestKey
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		version := record.PlanVersion{Issue: key, Generation: 1, Version: 1,
+			ArtifactID: "tasks", Source: record.PlanSourceOwner, GivenBy: r.token, GivenAt: leftPullRequestMoment}
+		tasks := []record.PlanTask{
+			{Issue: key, Generation: 1, PlanVersion: 1, Task: "a", BlockText: "Build.", State: record.TaskWaiting},
+			{Issue: key, Generation: 1, PlanVersion: 1, Task: "b", BlockText: "Test.", Needs: []string{"a"}, Merges: true, State: record.TaskWaiting},
+		}
+		if err := r.records.PutPlan(ctx, tx, version, tasks, nil); err != nil {
+			return err
+		}
+		for _, task := range tasks {
+			if _, err := r.records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, r.records, key, 1, task.Task)); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r.opens(leftRepo, leftPullRequestNumber, record.PullRequestOpen)
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return r.records.PutPullRequest(ctx, tx, record.PullRequest{
+			Issue: leftPullRequestKey, Repo: leftRepo, Number: leftPullRequestNumber + 1,
+			Branch: "legion/" + leftPullRequestKey + ".b", HeadSHA: "c4a7f0c", State: record.PullRequestOpen,
+		})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r.corrects(workedRepo, "release/v7.1")
+	w := launchReadRuntime(r.pool, r.records, quietLogger(), leftRepo, workedRepo)
+	launch, err := w.issueLaunchRepository(ctx, leftPullRequestKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if launch.Repo.String() != workedRepo || launch.Corrected == nil {
+		t.Fatalf("launch after correction = %+v, want the correction to %s", launch, workedRepo)
+	}
+	got := launch.Corrected.PullRequests
+	if len(got) != 2 ||
+		got[0] != (LeftPullRequest{Repo: leftRepo, Number: leftPullRequestNumber}) ||
+		got[1] != (LeftPullRequest{Repo: leftRepo, Number: leftPullRequestNumber + 1}) {
+		t.Fatalf("correction left open %+v; want both pull requests on %s", got, leftRepo)
+	}
 }
 
 // A correction that left an open pull request on the repository the issue has left names it in

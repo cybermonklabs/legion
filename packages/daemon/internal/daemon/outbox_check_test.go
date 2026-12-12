@@ -1203,7 +1203,7 @@ func newLookRetirement(t *testing.T) *lookRetirement {
 	putProductionCheck(t, pool, records, check)
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	answers := &workflowRuntime{pool: pool, records: records}
-	sup.deps.LookHolds, sup.deps.PhaseHolds = answers.lookHolds, answers.phaseHolds
+	sup.deps.LookHolds, sup.deps.StepStands = answers.lookHolds, answers.stepStands
 	logged := &testlog.Buffer{}
 	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion",
 		stateDir: t.TempDir(), log: slog.New(slog.NewTextHandler(logged, nil)), now: time.Now}

@@ -274,7 +274,7 @@ func TestARepositoryRenameDropsOnlyTheCollidingBranchsRow(t *testing.T) {
 				Merges: true, State: TaskWaiting},
 		}, nil)
 		for _, task := range []string{"a", "b"} {
-			if _, err := records.AssignTaskBranch(ctx, tx, planIssue, generation, task); err != nil {
+			if _, err := records.AssignTaskBranch(ctx, tx, taskOf(t, tx, planIssue, generation, task).ID); err != nil {
 				t.Fatalf("give task %s its branch: %v", task, err)
 			}
 		}

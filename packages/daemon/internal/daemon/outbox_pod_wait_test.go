@@ -420,8 +420,36 @@ func TestAWaitUnderADeploymentWithNoIdleReleaseIsToldOnce(t *testing.T) {
 			var lastError string
 			if err := store.Transact(ctx, runner.pool, func(ctx context.Context, tx pgx.Tx) error {
 				if enqueue {
-					start := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: role, Phase: issue.Phase,
-						Task: "Run the " + string(role) + ".", Generation: issue.Generation}, clock)
+					// Replace the task's step before its next start, as the workflow does. Each
+					// deployment role must own the open run the shared start fence reads.
+					open, err := runner.records.OpenRuns(ctx, tx, []string{issue.Key})
+					if err != nil {
+						return err
+					}
+					for _, run := range open {
+						if _, _, err := runner.records.EndRun(ctx, tx, run.Ref, ""); err != nil {
+							return err
+						}
+					}
+					if err := runner.records.DeletePlan(ctx, tx, issue.Key, issue.Generation); err != nil {
+						return err
+					}
+					version := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1,
+						ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+						GivenBy: mustClaimToken(t, issue.Key, claim.RoleArchitect), GivenAt: clock}
+					task := record.PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: "a", PlanVersion: 1,
+						BlockText: "Check the widget.", State: record.TaskWaiting}
+					steps := record.NameAgents(nil, nil, nil, []record.PlanStep{
+						{Issue: issue.Key, Generation: issue.Generation, Task: "a", Position: 1, Role: string(role), Type: "testing"},
+					})
+					if err := runner.records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps); err != nil {
+						return err
+					}
+					if _, err := seedIssueAt(ctx, tx, runner.records, issue, phase.Step); err != nil {
+						return err
+					}
+					start := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: role, Phase: phase.Step,
+						PlanTask: "a", Task: "Run the " + string(role) + ".", Generation: issue.Generation}, clock)
 					if err := runner.records.EnqueueStart(ctx, tx, start); err != nil {
 						return err
 					}
@@ -692,9 +720,12 @@ func TestAStartWhoseNoticeTheStoreRefusedStaysAWaitAndIsToldOnceTheStoreTakesIt(
 // until a claim of the issue starts or runs a turn after it, a stopped or a retired claim's turn
 // included, whatever read failed after it and however long ago; a read that failed holds the pod
 // for an hour where the Sandbox keeps no volume, and not at all where it keeps one, which the
-// release keeps, so it deletes no disk. Each notice says what holds the pod. The control is the
-// fence reading the decline as standing (pods.IdleDecline.Stands), which told the turn of a stopped
-// claim after the read that found work.
+// release keeps, so it deletes no disk. Each notice says what holds the pod. Each subtest reads the
+// clock once it starts, after its t.Parallel, and dates every read, turn, volume and row from it,
+// because the fence ages a decline by the daemon's own clock and a parallel subtest can start an
+// hour after its parent's body, behind the package's long tests. The control is the fence reading
+// the decline as standing (pods.IdleDecline.Stands), which told the turn of a stopped claim after
+// the read that found work.
 func TestAStartsFenceTellsADeclineOnlyWhereItHoldsThePodAgainstTheRelease(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -706,77 +737,93 @@ func TestAStartsFenceTellsADeclineOnlyWhereItHoldsThePodAgainstTheRelease(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	now := time.Now().UTC()
 	work := runtime.WorkspaceWork{Head: "4c1b8e2a6f9d3047b5e1c8a2f6d940b3e7c5a128", Commits: []string{"4c1b8e2a6f9d3047b5e1c8a2f6d940b3e7c5a128"}, Count: 1}
 	unread := errors.New("the launcher could not read the workspace")
-	found := func(at time.Time) store.IdleReleaseDecline {
-		return declineOf(claim.RoleImplementer, "pod-1", at, work, nil)
-	}
-	failed := func(at time.Time) store.IdleReleaseDecline {
-		return declineOf(claim.RoleImplementer, "pod-1", at, runtime.WorkspaceWork{}, unread)
-	}
-	noReader := func(at time.Time) store.IdleReleaseDecline {
-		decline, err := noReaderDecline("LEGION-208", claim.RoleArchitect, store.PodReleaseUpdateRound, at, noReaderRead("LEGION-208", "pod-1"), store.DeclinedWork{})
-		if err != nil {
-			t.Fatal(err)
+	// A read is a decline recorded of the pod, dated ago before the clock its subtest reads; a read
+	// that cannot be made fails that subtest (t).
+	type read func(t *testing.T, now time.Time) store.IdleReleaseDecline
+	found := func(ago time.Duration) read {
+		return func(_ *testing.T, now time.Time) store.IdleReleaseDecline {
+			return declineOf(claim.RoleImplementer, "pod-1", now.Add(-ago), work, nil)
 		}
-		return decline
+	}
+	failed := func(ago time.Duration) read {
+		return func(_ *testing.T, now time.Time) store.IdleReleaseDecline {
+			return declineOf(claim.RoleImplementer, "pod-1", now.Add(-ago), runtime.WorkspaceWork{}, unread)
+		}
+	}
+	noReader := func(ago time.Duration) read {
+		return func(t *testing.T, now time.Time) store.IdleReleaseDecline {
+			t.Helper()
+			decline, err := noReaderDecline("LEGION-208", claim.RoleArchitect, store.PodReleaseUpdateRound, now.Add(-ago),
+				noReaderRead("LEGION-208", "pod-1"), store.DeclinedWork{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return decline
+		}
 	}
 	for _, tc := range []struct {
 		name string
 		// declines are the reads recorded of the pod, oldest first.
-		declines []store.IdleReleaseDecline
-		// turned is when the stopped implementer's last turn started, and retired when a retired
-		// tester's did; zero is no turn, and no retired claim.
-		turned, retired time.Time
+		declines []read
+		// turned is how long before the subtest's clock the stopped implementer's last turn
+		// started, and retired how long before it a retired tester's did; zero is no turn, and no
+		// retired claim.
+		turned, retired time.Duration
 		keptVolume      bool
 		// says are what the notice says, and none where nothing is told; never are what it does
 		// not: what does not end this hold.
 		says  []string
 		never []string
 	}{
-		{name: "a read that found work, then a stopped claim's turn", declines: []store.IdleReleaseDecline{found(now.Add(-2 * time.Hour))},
-			turned: now.Add(-time.Hour)},
-		{name: "a read that found work, then a retired claim's turn", declines: []store.IdleReleaseDecline{found(now.Add(-2 * time.Hour))},
-			retired: now.Add(-time.Hour)},
+		{name: "a read that found work, then a stopped claim's turn", declines: []read{found(2 * time.Hour)},
+			turned: time.Hour},
+		{name: "a read that found work, then a retired claim's turn", declines: []read{found(2 * time.Hour)},
+			retired: time.Hour},
 		{name: "a read that found work, then a read that failed over an hour ago",
-			declines: []store.IdleReleaseDecline{found(now.Add(-3 * time.Hour)), failed(now.Add(-2 * time.Hour))},
+			declines: []read{found(3 * time.Hour), failed(2 * time.Hour)},
 			says:     []string{"found work that no branch or tag on origin holds", "starts or runs a turn"}, never: []string{"one hour after that read"}},
-		{name: "a read that failed inside the hour, no kept volume", declines: []store.IdleReleaseDecline{failed(now.Add(-10 * time.Minute))},
+		{name: "a read that failed inside the hour, no kept volume", declines: []read{failed(10 * time.Minute)},
 			says: []string{"The last read of its workspace failed.", "one hour after that read"}},
-		{name: "a read that failed inside the hour, a kept volume", declines: []store.IdleReleaseDecline{failed(now.Add(-10 * time.Minute))},
+		{name: "a read that failed inside the hour, a kept volume", declines: []read{failed(10 * time.Minute)},
 			keptVolume: true},
 		// A pod no path can read is held whatever time passed. The notice names the pod, the
 		// waiting role and the workspace-no-reader notice whose steps the controller follows.
-		{name: "a read that found no path of the pod over an hour ago", declines: []store.IdleReleaseDecline{noReader(now.Add(-2 * time.Hour))},
+		{name: "a read that found no path of the pod over an hour ago", declines: []read{noReader(2 * time.Hour)},
 			says: []string{"checker of LEGION-208 cannot start", "pod pod-1", "No role runs in the pod",
 				"No path in the pod can read its workspace", "workspace-no-reader"},
 			never: []string{"found work that no branch or tag on origin holds", "confirms that the workspace"}},
 		// The work a read found survives a later read of the same pod that found no reader: the
 		// pod is held for that work, and no confirmation ends the wait.
 		{name: "a read that found work, then a read that found no path of the same pod",
-			declines: []store.IdleReleaseDecline{found(now.Add(-3 * time.Hour)), noReader(now.Add(-2 * time.Hour))},
+			declines: []read{found(3 * time.Hour), noReader(2 * time.Hour)},
 			says:     []string{"found work that no branch or tag on origin holds", "starts or runs a turn"}, never: []string{"confirms that the workspace"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			now := time.Now().UTC()
 			runner, sup, rt, issue := podWaitRunner(t, map[claim.Role]string{"checker": "pod-1"})
 			runner.idleReleases = true
 			if tc.keptVolume {
 				rt.ScriptKeptVolume(issue.Key, now.Add(-24*time.Hour))
 			}
+			var turned time.Time
+			if tc.turned != 0 {
+				turned = now.Add(-tc.turned)
+			}
 			if err := sup.store.PutClaim(ctx, supervise.Claim{Token: implementer, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer,
-				TreeEpoch: 1, Generation: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByOperator, LastTurnStart: tc.turned}); err != nil {
+				TreeEpoch: 1, Generation: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByOperator, LastTurnStart: turned}); err != nil {
 				t.Fatal(err)
 			}
-			if !tc.retired.IsZero() {
+			if tc.retired != 0 {
 				if err := sup.store.PutClaim(ctx, supervise.Claim{Token: tester, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleTester,
-					TreeEpoch: 1, Generation: 1, State: supervise.StateRetired, LastTurnStart: tc.retired}); err != nil {
+					TreeEpoch: 1, Generation: 1, State: supervise.StateRetired, LastTurnStart: now.Add(-tc.retired)}); err != nil {
 					t.Fatal(err)
 				}
 			}
 			for _, decline := range tc.declines {
-				if _, err := sup.store.DeclinePodReplacement(ctx, "legion", issue.Key, decline); err != nil {
+				if _, err := sup.store.DeclinePodReplacement(ctx, "legion", issue.Key, decline(t, now)); err != nil {
 					t.Fatal(err)
 				}
 			}

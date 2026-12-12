@@ -61,7 +61,7 @@ func TestAStoppedTasksOldEntryIsNotDeliveredAfterAReplacementPlan(t *testing.T) 
 
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	sender := &workflowRuntime{pool: pool, records: records}
-	sup.deps.Store, sup.deps.PhaseHolds, sup.deps.TaskText = trees, sender.phaseHolds, sender.taskText
+	sup.deps.Store, sup.deps.StepStands, sup.deps.TaskText = trees, sender.stepStands, sender.taskText
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup,
 		trees: trees, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), now: time.Now,
 		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
@@ -107,6 +107,7 @@ func TestAStoppedTasksOldEntryIsNotDeliveredAfterAReplacementPlan(t *testing.T) 
 	applyFact(t, pool, "api", "plan-v2", intake.PlanGiven{Issue: issue.Key, Generation: issue.Generation, GivenBy: owner,
 		Plan: planmodel.Plan{ArtifactID: document, Version: 2, Tasks: []planmodel.Task{{ID: "a", Text: newText,
 			Steps: []planmodel.Step{{Role: "implementer"}, {Role: "reviewer"}, {Role: "acceptance", Key: "owner"}}}}},
+		Held: intake.HeldPlan{ArtifactID: document, Version: 1},
 	}, engine)
 	var stored *record.StoredPlan
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -127,11 +128,13 @@ func TestAStoppedTasksOldEntryIsNotDeliveredAfterAReplacementPlan(t *testing.T) 
 		replaced.Generation != issue.Generation || replaced.Hold != nil {
 		t.Fatalf("issue after plan v2 = %+v, want implementing in the same run with no hold", replaced)
 	}
+	// A phase worker's entry is its run's: its phases row holds none (record.Store.PutPhase).
 	role := rolePhaseRow(t, pool, issue.Key, claim.RoleImplementer)
+	raised := roleEntryRun(t, pool, issue.Key, claim.RoleImplementer)
 	starts = roleStartRows(t, pool, issue.Key, claim.RoleImplementer)
-	if role.Entry != entry+1 || role.StepTask != "a" || role.StepPlace != 1 || len(starts) != 1 ||
+	if raised.Entry.Entry != entry+1 || role.StepTask != "a" || role.StepPlace != 1 || len(starts) != 1 ||
 		starts[0].request.Entry != entry+1 || starts[0].request.PlanTask != "a" || starts[0].row.ID <= stop.ID || stop.ID <= first.row.ID {
-		t.Fatalf("replacement phase row = %+v, starts %+v, stop row %d; want entry %d after the old start and stop", role, starts, stop.ID, entry+1)
+		t.Fatalf("replacement phase row = %+v, entry run %+v, starts %+v, stop row %d; want entry %d after the old start and stop", role, raised, starts, stop.ID, entry+1)
 	}
 	replacement := starts[0]
 	if held := machine.Claim(); held.Generation != oldLaunch || held.LastStartRow != first.row.ID || held.Pending == nil ||

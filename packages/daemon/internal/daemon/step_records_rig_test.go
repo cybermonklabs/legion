@@ -568,13 +568,15 @@ func (r *stepRecordsRig) implement() {
 	r.work(claim.RoleImplementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Testing)
 }
 
-// testCompletion is the tester's completion of a round it passes.
-var testCompletion = api.HandoffCompleteRequest{Summary: "every criterion holds", Verdict: "pass"}
+// testCompletion is the tester's passing completion at the implementation head it read.
+func testCompletion(head string) api.HandoffCompleteRequest {
+	return api.HandoffCompleteRequest{Summary: "every criterion holds", Verdict: "pass", Commit: head}
+}
 
 // test is one round of the tester, which passes.
 func (r *stepRecordsRig) test() {
 	r.t.Helper()
-	r.work(claim.RoleTester, "test", testCompletion, phase.Reviewing)
+	r.work(claim.RoleTester, "test", testCompletion(stepRecordsHead), phase.Reviewing)
 }
 
 // retro is the implementer's retro rating the plan 4 (rate, stepRecordsRating).
@@ -1341,6 +1343,21 @@ type stepClaimant struct {
 	// cut is the last connection the test closed itself (closeConn). A write that fails on it
 	// fails no test.
 	cut atomic.Pointer[shim]
+	// walksSteps, while true, has an architect's pane hand the walk each task it is given that
+	// tells a step of a task of a plan (taskStepOf), as the retro of a task with no implementation
+	// step, the owner's (tasksRig), rather than work it in a turn of its own (workAlone).
+	walksSteps atomic.Bool
+	// turnsAtArrival, while true, has the pane begin the turn of each prompt it is given while it
+	// is in no turn as the prompt arrives (beginAtArrival), as Oh My Pi starts a turn on a prompt at
+	// once, for a walk that takes a prompt later than the daemon waits for its turn to start
+	// (supervise's Timeouts.RPC), past which the daemon takes the task back and sends it again under
+	// a new delivery, so a later start of the first one's turn is stale (tasksRig, whose walk holds
+	// one agent's prompt while it works another's step).
+	turnsAtArrival atomic.Bool
+	// begun is, by prompt id, each prompt whose turn the pane began as it arrived, with the count of
+	// facts that its agent took the prompt's delivery the daemon had applied before (awaitTurn).
+	// mu guards it.
+	begun map[string]int
 	// exited is whether the pane's process has exited (exit) with no launch's pane come up since
 	// (attach), which a restart reconnects nothing of (reboot).
 	exited atomic.Bool
@@ -1405,7 +1422,7 @@ func (c *stepClaimant) reconnect() {
 func (c *stepClaimant) attach(launch runtime.SpawnSpec) {
 	t := c.r.t
 	t.Helper()
-	if launch.ResumeSessionFile != c.sessionFile() {
+	if launch.ResumeSessionFile != sessionFile(c.session) {
 		c.session = "ses_" + string(c.role) + "_" + randomSuffix(t)[:6]
 	}
 	c.r.built.mu.Lock()
@@ -1498,7 +1515,18 @@ func (c *stepClaimant) serve(sh *shim, d *daemon) {
 			}
 			c.mu.Lock()
 			c.open = append(c.open, f.ID)
+			begin := c.turnsAtArrival.Load() && !c.inTurn && f.DeliveryID != ""
+			if begin {
+				if c.begun == nil {
+					c.begun = map[string]int{}
+				}
+				c.begun[f.ID], _ = c.r.confirmations.read(c.token, f.DeliveryID)
+				c.inTurn = true
+			}
 			c.mu.Unlock()
+			if begin {
+				go c.beginAtArrival(f)
+			}
 			select {
 			case c.prompts <- f:
 			case <-sh.stopping:
@@ -1511,10 +1539,12 @@ func (c *stepClaimant) serve(sh *shim, d *daemon) {
 // workAlone is the architect's pane taking prompt to work in a turn of its own that ends, as Oh My
 // Pi runs a task the daemon sends a session in no turn (turnAlone). It answers false and does
 // nothing for every other role, whose task the walk takes (take) and whose turn the walk ends
-// (finish), and for a prompt that arrives while a turn the walk began on the architect's session
-// is open (inTurn), which joins that turn as the pane would run it.
+// (finish), for a prompt that arrives while a turn the walk began on the architect's session
+// is open (inTurn), which joins that turn as the pane would run it, and, where the pane walks steps
+// (walksSteps), for a task that tells a step of a task of a plan (taskStepOf), which the walk takes
+// as it takes a role's.
 //
-// The walk takes no task of the architect's: its steps are turns the walk begins itself (ownTurn).
+// The walk takes no other task of the architect's: its steps are turns the walk begins itself (ownTurn).
 // The architect's send in flight holds adoption of the issue's shared working copy
 // (supervise's IssueInTurn), but its live turn does not. These automatic architect turns still
 // run and settle their reports, without the walk taking their tasks. The model answers nothing
@@ -1528,6 +1558,9 @@ func (c *stepClaimant) serve(sh *shim, d *daemon) {
 // agent_end, so the walk's turn never begins or ends inside one of these.
 func (c *stepClaimant) workAlone(sh *shim, d *daemon, reply func(shimwire.Frame), prompt shimwire.Prompt) bool {
 	if c.role != claim.RoleArchitect {
+		return false
+	}
+	if _, step := taskStepOf(prompt); step && c.walksSteps.Load() {
 		return false
 	}
 	c.mu.Lock()
@@ -1683,14 +1716,21 @@ func (c *stepClaimant) takeQuietly() shimwire.Prompt {
 }
 
 // startTurn starts the turn that works prompt's delivery. It returns once the daemon holds the
-// claim working and has applied the fact that the agent took that delivery. The claim shows
-// working before that fact applies, on a goroutine of its own (workflowRuntime.taskConfirmed).
-// The fact first reads the calls of its issue's agents. So a read a test holds after take is the
-// read of a later fact, never of this one.
+// claim working and has applied the fact that the agent took that delivery (awaitTurn).
 func (c *stepClaimant) startTurn(prompt shimwire.Prompt) {
 	c.r.t.Helper()
 	before, _ := c.r.confirmations.read(c.token, prompt.DeliveryID)
 	c.send(shimwire.AgentStart{DeliveryID: prompt.DeliveryID})
+	c.awaitTurn(prompt, before)
+}
+
+// awaitTurn returns once the daemon holds the claim working and has applied more facts that the
+// agent took prompt's delivery than before, the count read before the turn's start. The claim
+// shows working before that fact applies, on a goroutine of its own
+// (workflowRuntime.taskConfirmed). The fact first reads the calls of its issue's agents. So a read
+// a test holds after take is the read of a later fact, never of this one.
+func (c *stepClaimant) awaitTurn(prompt shimwire.Prompt, before int) {
+	c.r.t.Helper()
 	c.waitState(supervise.StateWorking)
 	var applied int
 	var err error
@@ -1703,6 +1743,24 @@ func (c *stepClaimant) startTurn(prompt shimwire.Prompt) {
 	if err != nil {
 		c.r.t.Fatalf("the fact that %s took delivery %s failed: %v", c.token, prompt.DeliveryID, err)
 	}
+}
+
+// beginAtArrival begins the turn of prompt, which arrived while the pane was in no turn
+// (turnsAtArrival, whose hold of inTurn serve took): the agent's model answers and the turn starts
+// on the prompt's delivery, as take does, on a goroutine of its own, since serve goes on reading
+// the daemon's frames meanwhile.
+func (c *stepClaimant) beginAtArrival(prompt shimwire.Prompt) {
+	c.answer()
+	c.send(shimwire.AgentStart{DeliveryID: prompt.DeliveryID})
+}
+
+// begunAt says whether the pane began prompt's turn as it arrived (beginAtArrival), with the count
+// of facts that its agent took the prompt's delivery the daemon had applied before (awaitTurn).
+func (c *stepClaimant) begunAt(prompt shimwire.Prompt) (int, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	before, begun := c.begun[prompt.ID]
+	return before, begun
 }
 
 // receive waits for the daemon's next task of this claim, the prompt the pane has acknowledged
@@ -1837,13 +1895,13 @@ func (c *stepClaimant) grant() string {
 	return granted.GrantID
 }
 
-// register registers the claimant's session with the launch of bootToken, as its plugin does, and
-// answers the secret the daemon gave it.
+// register registers the claimant's session with the launch of bootToken, as its plugin does, its
+// file sessionFile's, and answers the secret the daemon gave it.
 func (c *stepClaimant) register(bootToken string) string {
 	t := c.r.t
 	t.Helper()
 	status, body := c.r.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
-		BootToken: bootToken, SessionID: c.session, OmpSessionFile: c.sessionFile(),
+		BootToken: bootToken, SessionID: c.session, OmpSessionFile: sessionFile(c.session),
 		AgentID: c.session, PluginContract: api.DaemonAPIVersion(),
 	}, false)
 	if status != http.StatusOK {
@@ -1856,8 +1914,8 @@ func (c *stepClaimant) register(bootToken string) string {
 	return registered.Secret
 }
 
-// sessionFile is the session file of c's session, which its agent registers.
-func (c *stepClaimant) sessionFile() string { return "/sessions/" + c.session + ".jsonl" }
+// sessionFile is the file the agent registers for its Oh My Pi session.
+func sessionFile(session string) string { return "/sessions/" + session + ".jsonl" }
 
 // ready is the claimant's agent saying it is ready at generation, its launch's.
 func (c *stepClaimant) ready(generation uint64) {
@@ -2088,6 +2146,16 @@ func newStepRecordsGitHub(t *testing.T) *stepRecordsGitHub {
 			_, _ = io.WriteString(w, `{"full_name":"`+parts[0]+"/"+parts[1]+`","default_branch":"main"}`)
 		case r.Method == http.MethodGet && isRepository && rest == "/git/ref/heads/main":
 			_, _ = io.WriteString(w, `{"ref":"refs/heads/main","object":{"sha":"base-main"}}`)
+		case r.Method == http.MethodGet && isRepository && strings.HasPrefix(rest, "/git/ref/heads/"):
+			branch := strings.TrimPrefix(rest, "/git/ref/heads/")
+			g.mu.Lock()
+			opened := slices.ContainsFunc(g.pulls, func(pull stepRecordsPull) bool { return pull.branch == branch })
+			g.mu.Unlock()
+			if !opened {
+				http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"ref": "refs/heads/" + branch, "object": map[string]string{"sha": stepRecordsHead, "type": "commit"}})
 		case r.Method == http.MethodPost && isRepository && rest == "/git/refs":
 			w.WriteHeader(http.StatusCreated)
 			_, _ = io.WriteString(w, `{}`)
@@ -2097,6 +2165,10 @@ func newStepRecordsGitHub(t *testing.T) *stepRecordsGitHub {
 			_, _ = io.WriteString(w, answer)
 		case r.Method == http.MethodGet && isRepository && known && reviews:
 			_, _ = io.WriteString(w, `[]`)
+		case r.Method == http.MethodGet && isRepository && rest == "/compare/"+stepRecordsHead+"..."+stepCommitsTested:
+			// The step-commits fixture reports stepCommitsTested after stepRecordsHead; every
+			// other compare pair still falls through to 404.
+			_, _ = io.WriteString(w, `{"status":"ahead","ahead_by":1,"behind_by":0}`)
 		case r.Method == http.MethodGet && isRepository && rest == "/collaborators/"+stepRecordsPerson+"/permission":
 			_, _ = io.WriteString(w, `{"permission":"write","user":{"login":"`+stepRecordsPerson+`"}}`)
 		default:

@@ -27,8 +27,8 @@ func TestConflictDoesNotInterruptActiveRound(t *testing.T) {
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					pool := seedConflictIssue(t, at, PhaseStatus(at), record.PullRequest{})
-					worker := RoleFor(at)
-					entry := entryRow(t, pool, worker)
+					worker := record.TodaysRole(at)
+					entry, run := entryRow(t, pool, worker), entryRunOf(t, pool, worker)
 					var reads []string
 					applyRefusingNothing(t, pool, readingEngine(&reads), basePushOntoMain)
 					if !reflect.DeepEqual(reads, []string{"sjawhar/legion#42"}) {
@@ -43,6 +43,7 @@ func TestConflictDoesNotInterruptActiveRound(t *testing.T) {
 					if got := entryRow(t, pool, worker); !reflect.DeepEqual(got, entry) {
 						t.Errorf("worker entry changed from %+v to %+v", entry, got)
 					}
+					entryStands(t, pool, worker, run, "the conflict")
 				})
 			}
 		})
@@ -54,12 +55,12 @@ func TestReviewStartsWithARecordedConflict(t *testing.T) {
 	pr := record.PullRequest{ConflictingHead: conflictHead, Mergeability: record.MergeabilityConflicting, MergeState: record.MergeStateDirty}
 	pool := plannedConflictIssue(t, phase.Testing, pr, "implementer", "tester", "reviewer")
 	applyRefusingNothing(t, pool, readsAfter(time.Minute), intake.HandoffComplete{Generation: 1, Issue: "LEGION-208",
-		Role: claim.RoleTester, Claim: "tester-claim", Summary: "tested", Verdict: "pass", Commit: conflictHead,
+		Role: claim.RoleTester, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleTester), Summary: "tested", Verdict: "pass", Commit: conflictHead,
 		HandoffRecord: "test-1", HandoffVersion: 1})
 	if got := issuePhase(t, pool); got != phase.Reviewing {
 		t.Fatalf("phase after the tester passes = %s, want reviewing", got)
 	}
-	entry := entryRow(t, pool, claim.RoleReviewer)
+	entry, run := entryRow(t, pool, claim.RoleReviewer), entryRunOf(t, pool, claim.RoleReviewer)
 	applyRefusingNothing(t, pool, readsAfter(2*time.Minute), conflictingRead(&record.BaseRules{Required: []string{"ci"}}))
 	if got := mergeForwardMessages(t, pool); len(got) != 0 {
 		t.Errorf("conflict read after entry into reviewing sent %+v, want no merge request or reviewer hold", got)
@@ -67,6 +68,7 @@ func TestReviewStartsWithARecordedConflict(t *testing.T) {
 	if got := entryRow(t, pool, claim.RoleReviewer); !reflect.DeepEqual(got, entry) {
 		t.Errorf("reviewer entry changed from %+v to %+v", entry, got)
 	}
+	entryStands(t, pool, claim.RoleReviewer, run, "the conflict read after the entry into reviewing")
 }
 
 func TestReviewFinishesBeforeAConflictBlocksApproval(t *testing.T) {
@@ -82,7 +84,7 @@ func TestReviewFinishesBeforeAConflictBlocksApproval(t *testing.T) {
 	engine := readsAfter(2 * time.Minute)
 	engine.cfg.ReadMergeState = func(pr PullRequestKey) { reads = append(reads, pr) }
 	applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Generation: 1, Issue: "LEGION-208",
-		Role: claim.RoleReviewer, Claim: "reviewer-claim", Summary: "technical review finished, required CI cannot run",
+		Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "technical review finished, required CI cannot run",
 		Commit: conflictHead, HandoffRecord: "review-1", HandoffVersion: 1})
 	if !reflect.DeepEqual(reads, []PullRequestKey{{Repo: "sjawhar/legion", Number: 42}}) {
 		t.Errorf("recording the technical review asked for reads of %v, want one read of sjawhar/legion#42", reads)
@@ -177,7 +179,7 @@ func TestDeferredTechnicalReviewWithNoMergeTellsTheArchitect(t *testing.T) {
 			var reads []PullRequestKey
 			engine.cfg.ReadMergeState = func(pr PullRequestKey) { reads = append(reads, pr) }
 			applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Generation: 1, Issue: key, Role: claim.RoleReviewer,
-				Claim: "reviewer-claim", Summary: "technical review finished", Commit: conflictHead,
+				Claim: wakeTokenOf(t, key, claim.RoleReviewer), Summary: "technical review finished", Commit: conflictHead,
 				HandoffRecord: "review-1", HandoffVersion: 1})
 			if !slices.Equal(reads, []PullRequestKey{{Repo: "sjawhar/legion", Number: 42}}) || capNotices(t, pool, "review-stuck") != 0 {
 				t.Fatalf("the technical handoff must ask for one read before telling the architect; reads = %v", reads)
@@ -230,7 +232,7 @@ func TestDeferredTechnicalReviewWaitExpiresWithoutGitHub(t *testing.T) {
 	engine := readsAfter(time.Minute)
 	engine.cfg.ReadMergeState = func(PullRequestKey) {}
 	applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Generation: 1, Issue: key, Role: claim.RoleReviewer,
-		Claim: "reviewer-claim", Summary: "technical review finished", Commit: conflictHead,
+		Claim: wakeTokenOf(t, key, claim.RoleReviewer), Summary: "technical review finished", Commit: conflictHead,
 		HandoffRecord: "review-1", HandoffVersion: 1})
 	bound := time.Minute + classify.NullMergeableTellAfter
 	applyRefusingNothing(t, pool, readsAfter(bound-time.Second), intake.EntrySweep{})

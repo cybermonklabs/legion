@@ -93,7 +93,7 @@ func (g *githubFake) read() {
 func waitsOnGitHub(t *testing.T, pool *pgxpool.Pool) bool {
 	t.Helper()
 	pr := recordedPR(t, pool, "LEGION-208")
-	return classify.RoundWaitsOnMergeState(*issueRecord(t, pool, "LEGION-208"), reviewerRow(t, pool), &pr)
+	return classify.RoundWaitsOnMergeState(issueRecord(t, pool, "LEGION-208").Phase, reviewerRow(t, pool), &pr)
 }
 
 // standsUntold fails the test unless LEGION-208 stands in want and no review-stuck notice has gone

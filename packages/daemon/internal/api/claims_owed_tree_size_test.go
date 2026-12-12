@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -87,17 +88,16 @@ type owedChain struct {
 func seedOwedChain(t *testing.T, h *harness, first, size int) owedChain {
 	t.Helper()
 	root, bottom := fmt.Sprintf("LEGION-%d", first), fmt.Sprintf("LEGION-%d", first+size-1)
-	records := record.NewStore()
 	err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		var parent *string
 		for n := first; n < first+size; n++ {
 			key := fmt.Sprintf("LEGION-%d", n)
 			// Generation 1, the run admission starts an issue on: a claim serves a run of its
 			// issue, and one of generation 0, which no run has, owes nothing (record.PhaseOwed).
-			if err := records.PutIssue(ctx, tx, record.Issue{
+			if _, err := recordtest.SeedAt(ctx, tx, record.NewStore(), record.Issue{
 				Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject, Title: key, Parent: parent,
-				Phase: phase.Planning, Status: "in_progress", Generation: 1,
-			}); err != nil {
+				Status: "in_progress", Generation: 1,
+			}, phase.Planning); err != nil {
 				return err
 			}
 			if parent != nil {

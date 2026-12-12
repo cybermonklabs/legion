@@ -272,10 +272,13 @@ func (r *Runtime) issueSlots(ctx context.Context, l *launch) {
 }
 
 // agentSlots are the agents of the plan in force that get a slot of an issue pod beyond roles: each
-// name that no role of roles has, in the order of names, whose first step's role names an App
-// (namesApp over Store.PlanAgents). An agent whose first step's role names no App gets no slot: no
-// App is there to write into it before a claim of the agent runs (gitHubBundles), and a build that
-// asked for one would fail the whole launch. A plan whose agents are all roles has none.
+// name that no role of roles has, in the order of names, whose own role names an App (namesApp over
+// Store.PlanAgents): the role its stored claim records, or, only before that claim exists, the
+// role of its first step in the current plan. An agent whose own role names no App gets no slot:
+// no App is there to write into it before a claim of the agent runs (gitHubBundles), and a build
+// that asked for one would fail the whole launch. A name that is a role of roles is that role's own
+// slot, never an agent's, so a retained role name keeps that role's App. A plan whose agents are
+// all roles has none.
 func (r *Runtime) agentSlots(roles []claim.Role, agents map[claim.Agent]claim.Role) []claim.Agent {
 	var slots []claim.Agent
 	for _, agent := range slices.Sorted(maps.Keys(agents)) {

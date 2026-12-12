@@ -42,7 +42,7 @@ func TestTheMigrationLeavesAGateThatNeverOpenedUnopened(t *testing.T) {
 		if err := records.PutIssue(ctx, tx, bootIssue(root, root, "in_progress", phase.Admitted)); err != nil {
 			return err
 		}
-		if err := records.PutIssue(ctx, tx, bootIssue(parked, root, "backlog", phase.Done)); err != nil {
+		if _, err := seedIssueAt(ctx, tx, records, bootIssue(parked, root, "backlog", phase.Done), phase.Done); err != nil {
 			return err
 		}
 		// The gate as the architect registered it: a document and a version, with no approval.

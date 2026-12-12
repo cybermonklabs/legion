@@ -175,8 +175,9 @@ func TestEachReadByBranchTakesEveryOpenPullRequestOnIt(t *testing.T) {
 		assertOpenOnItsBase(t, pool, "the read of the branch", 87, secondBase, "handoff")
 		var own *record.PullRequest
 		if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+			records := record.NewStore()
 			var err error
-			own, err = record.NewStore().PullRequestOfTask(ctx, tx, "CAPTURE-1", "")
+			own, err = records.PullRequestOfTask(ctx, tx, storedTaskID(t, tx, records, "CAPTURE-1", 1, "default"))
 			return err
 		}); err != nil {
 			t.Fatalf("read the pull request of CAPTURE-1's work: %v", err)

@@ -19,17 +19,29 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// phaseRow is role's phases row of issue, and the zero row where the record holds none.
+// phaseRow is role's phases row now of issue (record.RoleRowNow): the row of the step of the run
+// whose start raised role's highest entry, the architect's own row for the architect, and the zero
+// row stamped with role where the record holds none.
 func phaseRow(t *testing.T, pool *pgxpool.Pool, issue string, role claim.Role) record.PhaseRow {
 	t.Helper()
-	var rows []record.PhaseRow
+	var row record.PhaseRow
 	inTx(t, pool, func(tx pgx.Tx) {
-		var err error
-		if rows, err = record.NewStore().Phases(context.Background(), tx, issue); err != nil {
+		records := record.NewStore()
+		rows, err := records.Phases(context.Background(), tx, issue)
+		if err != nil {
 			t.Fatalf("read the phase rows of %s: %v", issue, err)
 		}
+		if role == claim.RoleArchitect {
+			row = record.ArchitectRow(rows)
+			return
+		}
+		runs, err := records.EntryRuns(context.Background(), tx, []string{issue})
+		if err != nil {
+			t.Fatalf("read the entry runs of %s: %v", issue, err)
+		}
+		row = record.RoleRowNow(rows, runs, issue, role)
 	})
-	return record.PhaseRowOf(rows, role)
+	return row
 }
 
 // architectRow is root's architect phases row (phaseRow).

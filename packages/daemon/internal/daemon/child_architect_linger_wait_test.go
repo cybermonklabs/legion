@@ -1,16 +1,20 @@
 package daemon
 
 import (
+	"context"
 	"log/slog"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -54,7 +58,11 @@ func TestAChildsArchitectFirstStartWaitsForItsTreeToRunAgain(t *testing.T) {
 		}
 		expired := time.Now().Add(-time.Minute)
 		root.LingerUntil = &expired
-		rig.put(*root)
+		if err := store.Transact(rig.ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+			return rig.records.PutIssue(ctx, tx, *root)
+		}); err != nil {
+			t.Fatalf("expire the root's linger without moving its tasks: %v", err)
+		}
 		rig.drain()
 		if attempts := architectStartAttempts(rig); attempts == 0 {
 			t.Fatal("the outbox never tried the start of the child's architect after the linger ran out")

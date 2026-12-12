@@ -102,7 +102,7 @@ func newChildArchitectRig(t *testing.T) *childArchitectRig {
 	answers := &workflowRuntime{pool: pool, records: records, handlers: handlers, log: quietLogger()}
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.Store = st
-	sup.deps.PhaseHolds = answers.phaseHolds
+	sup.deps.StepStands = answers.stepStands
 	sup.deps.RootHears = answers.rootHears
 	sup.deps.RootTask = answers.rootTask
 	sup.OnDurableState(answers.terminal)

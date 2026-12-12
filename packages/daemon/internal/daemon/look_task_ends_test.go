@@ -96,7 +96,7 @@ func newLookEndsRig(t *testing.T, base time.Time) *lookEndsRig {
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	conns := sup.deps.Conns.(*fake.Conns)
 	sup.deps.Store = st
-	sup.deps.PhaseHolds = r.answers.phaseHolds
+	sup.deps.StepStands = r.answers.stepStands
 	sup.deps.LookHolds = r.answers.lookHolds
 	sup.deps.RootHears = r.answers.rootHears
 	sup.deps.RootTask = r.answers.rootTask

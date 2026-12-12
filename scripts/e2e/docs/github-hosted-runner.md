@@ -4,6 +4,7 @@
 Every script the `hosted` list of `.github/e2e-scripts.json` names runs there, and the `daemon-go` job of `ci.yaml` also runs `stage1-skeleton.sh`.
 A proof whose row sets `omp` gets the Oh My Pi `.omp-pin` names, installed by `.github/actions/install-omp` and named to the script as `LEGION_OMP_PATH`:
 `role-prompt-rule.sh`, `late-completion.sh`, `claim-compaction.sh`, `provider-error-retry.sh`, `live-rig-smoke.sh` and `message-refused-rig.sh` run their panes on it, each pane answered by a model stand-in of its driver's own, so they need no model route.
+`shared-review-kind.sh` also uses that pinned build for its reviewer sessions.
 None of them needs a secret, and none there may:
 No API key goes into this repository, and a smoke test which calls a model runs in the deployment repository on workload identity federation.
 The workflow refuses every other script by name with that row's `needs` text.
@@ -31,9 +32,13 @@ gh run download <run id>    # every evidence directory the run uploaded
 Each job writes its evidence to one directory and uploads it as `e2e-<script>-<run id>-<run attempt>`, on a pass and on a failure.
 The job sets the evidence variable of the script it runs, as `.github/e2e-scripts.json` names each, so that script writes its transcript and its logs there:
 
+- `AUTOMATIC_UPGRADE_KIND_EVIDENCE_DIR`
+
 - `BEHIND_ENTRY_FENCE_EVIDENCE_DIR`
 
 - `BROKER_BOOT_RECOVERY_EVIDENCE_DIR`
+
+- `CACHE_REMAKE_EVIDENCE_DIR`
 
 - `CHILD_ADOPTION_EVIDENCE_DIR`
 
@@ -47,7 +52,11 @@ The job sets the evidence variable of the script it runs, as `.github/e2e-script
 
 - `CONFLICT_RETRO_EVIDENCE_DIR`
 
+- `DELIVERY_RANK_EVIDENCE_DIR`
+
 - `EXPERIMENT_EVIDENCE_DIR`
+
+- `FORWARD_COUNT_CONTROL_EVIDENCE_DIR`
 
 - `HANDOFF_RECORDS_EVIDENCE_DIR`
 
@@ -91,6 +100,8 @@ The job sets the evidence variable of the script it runs, as `.github/e2e-script
 
 - `RETRO_AFTER_CLOSE_EVIDENCE_DIR`
 
+- `REVIEW_HEAD_RELAUNCH_EVIDENCE_DIR`
+
 - `REVIEW_RANGE_EVIDENCE_DIR`
 
 - `ROLE_PROFILE_KIND_EVIDENCE_DIR`
@@ -106,6 +117,10 @@ The job sets the evidence variable of the script it runs, as `.github/e2e-script
 - `SUB_ARCHITECT_EVIDENCE_DIR`
 
 - `TAR_PIN_EVIDENCE_DIR`
+
+- `TASKS_EVIDENCE_DIR`
+
+- `TASK_COPIES_EVIDENCE_DIR`
 
 - `TYPED_BLOCK_PARITY_EVIDENCE_DIR`
 

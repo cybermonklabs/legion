@@ -858,9 +858,9 @@ func (r *upgradeRun) nameSecondImplementer(s *upgradeStep) claim.Agent {
 		if stored == nil {
 			return fmt.Errorf("the task has no plan at generation %d", r.generation)
 		}
-		task, err := stored.Task()
-		if err != nil {
-			return err
+		task, ok := stored.TaskOf("a")
+		if !ok {
+			return fmt.Errorf("the plan of %s at generation %d holds no task a", r.issue, r.generation)
 		}
 		steps := slices.Clone(stored.Steps[task.Task])
 		at := slices.IndexFunc(steps, func(step record.PlanStep) bool { return step.Role == string(claim.RoleImplementer) })
