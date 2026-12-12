@@ -65,7 +65,6 @@ Commented       | Merged             | TestCloseAttemptAnswers: commented / merg
 Commented       | Locked or archived | TestCloseAttemptAnswers: commented / locked or archived
 Commented       | Grant missing      | TestCloseAttemptAnswers: commented / grant missing
 Commented       | App close, then reopen | TestCloseAttemptAnswers: commented / App close, then reopen
-Commented       | Commits unanswered | a commit read GitHub fails to answer after the comment: the attempt waits, and a later pass closes
 Commented       | Commits refused    | TestCloseAttemptAnswers: commented / commits refused
 Refused         | 200                | close refused after the comment: the next pass posts no second comment and closes
 Refused         | 4xx                | TestCloseAttemptAnswers: refused / 4xx
@@ -76,6 +75,7 @@ Refused         | Merged             | TestCloseAttemptAnswers: refused / merged
 Refused         | Locked or archived | TestCloseAttemptAnswers: refused / locked or archived
 Refused         | Grant missing      | a sent close is repaired without the installation grant
 Refused         | App close, then reopen | the App closes and a person reopens
+Refused         | Commits unanswered | a commit read GitHub fails to answer after the comment: the attempt waits, and a later pass closes
 Refused         | Commits refused    | more pull requests whose commit list GitHub refuses than the read bound do not stop an older close
 Dropped         | All answers above  | A dropped entry is never a candidate, so Dispatch does not ask GitHub again for it.
 Closed          | All answers above  | A recorded close is never a candidate, so Dispatch does not ask GitHub again for it.

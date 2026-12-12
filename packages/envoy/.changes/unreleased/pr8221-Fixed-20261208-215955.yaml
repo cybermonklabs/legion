@@ -12,8 +12,6 @@ body: |-
   The close step waits for the next pass on a head whose commit list GitHub fails to return, and
   defers one whose commit list GitHub refuses for good behind new work rather than letting it
   take the pass's reads.
-  Browser fixture resets also clear agent-stream history, replay, responder and interrupt answers,
-  so a row cannot inherit another row's conversation or answering session.
 time: 2026-12-08T21:59:55Z
 custom:
     Issue: pr8221
