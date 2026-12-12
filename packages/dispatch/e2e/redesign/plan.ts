@@ -1,7 +1,11 @@
 import type { components } from "@legion/contracts/dispatch-api";
 import { expect, type Locator, type Page, type Route } from "@playwright/test";
+import { outlineKind } from "../../web/src/features/issue-page/outline/node-kind-tables";
+import { CONTROL_LABELS } from "../../web/src/features/issue-page/page-words";
 import { createIssueArtifact, dashboardOrigin, putStep } from "../api";
+import { TASK_COUNT } from "../fixtures/redesign/task-graph";
 import { settledValue } from "../settled";
+import { loadOutlinePages } from "./outline-reads";
 import {
   assertUniqueRendererIds,
   holdRequest,
@@ -9,6 +13,7 @@ import {
   nodeRow,
   openView,
   press,
+  readOutlineWindows,
   recordInput,
   rendererNodeId,
   requireCapability,
@@ -775,37 +780,348 @@ export const pl10: Scenario = async (page, source) => {
   });
 };
 
+const PL11_WIDTHS = [390, 760, 761, 900, 1440] as const;
+
+async function pl11StepState(target: Locator) {
+  return settledValue("Plan step fold state", () =>
+    target.evaluate((element) => {
+      const control = element.querySelector("button[data-node-bullet]");
+      return {
+        id: element.getAttribute("data-node-id"),
+        expanded: element.getAttribute("aria-expanded"),
+        control: {
+          name: control?.getAttribute("aria-label"),
+          expanded: control?.getAttribute("aria-expanded"),
+        },
+        details: [...element.querySelectorAll("[data-plan-step-detail]")].map(
+          (detail) => detail.textContent
+        ),
+      };
+    })
+  );
+}
+
+/** Both renderers move row focus synchronously on keydown. Observe each real press at keyup,
+ * without refocusing its destination or adding a wait to every step of the complete walk. */
+async function pl11KeyboardOrder(page: Page, width: number) {
+  const surface = root(page).locator(
+    legacyBaseRenderer ? "[data-plan-chart]" : '[data-plan-view][role="tree"]'
+  );
+  const selector = legacyBaseRenderer
+    ? "[data-plan-bar-row], [data-plan-cycle-row]"
+    : "[data-node-row]";
+  await expect(surface, "Plan has one keyboard surface").toHaveCount(1);
+  const layout = await settledValue(`Plan row positions at ${width}px`, () =>
+    surface.evaluate((element, rowSelector) => {
+      const origin = element.getBoundingClientRect();
+      const body = element.closest("[data-plan-body]");
+      const frame = element.closest("[data-body-frame]");
+      return {
+        viewport: { width: innerWidth, height: innerHeight },
+        allocatedFrameWidth: frame?.getBoundingClientRect().width ?? null,
+        planContainerWidth: body?.parentElement?.getBoundingClientRect().width ?? null,
+        rows: [...element.querySelectorAll<HTMLElement>(rowSelector)].map((row) => {
+          const rect = row.getBoundingClientRect();
+          const cycle = row.getAttribute("data-plan-cycle-row");
+          return {
+            id: row.getAttribute("data-node-id"),
+            role: row.getAttribute("role"),
+            tabIndex: row.tabIndex,
+            tabIndexAttribute: row.getAttribute("tabindex"),
+            cycle: cycle === null ? null : cycle.split(/\s+/).filter(Boolean),
+            layout: row.getAttribute("data-node-layout"),
+            // Relative positions retain the complete order even when focus scrolls an ancestor.
+            top: rect.top - origin.top,
+            left: rect.left - origin.left,
+            width: rect.width,
+            height: rect.height,
+          };
+        }),
+      };
+    }, selector)
+  );
+  const visual = [...layout.rows].sort(
+    (left, right) => left.top - right.top || left.left - right.left
+  );
+  expect(visual.length, "Plan renders more than one navigable row").toBeGreaterThan(1);
+  const invalidRows = visual.filter(
+    (item) =>
+      item.id === null ||
+      !/\S/.test(item.id) ||
+      item.role !== "treeitem" ||
+      (item.tabIndexAttribute !== "-1" && item.tabIndexAttribute !== "0") ||
+      item.width <= 0 ||
+      item.height <= 0
+  );
+  expect(
+    invalidRows,
+    "every navigable Plan row has a real identity, row focus and a drawn box"
+  ).toEqual([]);
+  const visualIds = visual.map((item) => {
+    if (item.id === null) throw new Error("a navigable Plan row has no identity");
+    return item.id;
+  });
+  expect(new Set(visualIds).size, "incidental duplicate rows cannot supply the walk").toBe(
+    visualIds.length
+  );
+  expect(
+    new Set(visual.map(({ top, left }) => `${top},${left}`)).size,
+    "visual order has distinct measured row positions"
+  ).toBe(visual.length);
+  const firstId = visualIds[0];
+  if (firstId === undefined) throw new Error("Plan has no first visual row");
+  const first = row(page, firstId).and(surface.locator(selector));
+  // One initial row focus is setup. Every subsequent move below is a real keyboard press.
+  await first.focus();
+  await expect(first).toBeFocused();
+  const recorder = await surface.evaluateHandle((element, rowSelector) => {
+    type RowFocus = {
+      id: string | null;
+      rowFocused: boolean;
+      viewportTop: number | null;
+      viewportBottom: number | null;
+      surfaceTop: number | null;
+      windowScrollY: number;
+    };
+    const focus = (): RowFocus => {
+      const active = document.activeElement;
+      const rowFocused =
+        active instanceof HTMLElement && element.contains(active) && active.matches(rowSelector);
+      const rect = rowFocused ? active.getBoundingClientRect() : null;
+      return {
+        id: rowFocused ? active.getAttribute("data-node-id") : null,
+        rowFocused,
+        viewportTop: rect?.top ?? null,
+        viewportBottom: rect?.bottom ?? null,
+        surfaceTop: rect === null ? null : rect.top - element.getBoundingClientRect().top,
+        windowScrollY: scrollY,
+      };
+    };
+    const keys: Readonly<Record<string, true>> = {
+      ArrowDown: true,
+      ArrowUp: true,
+      Home: true,
+      End: true,
+    };
+    const initialFocus = focus();
+    let before: { key: string; trusted: boolean; focus: RowFocus } | undefined;
+    const steps: {
+      key: string;
+      trusted: boolean;
+      from: RowFocus | null;
+      to: RowFocus;
+    }[] = [];
+    const down = (event: KeyboardEvent) => {
+      if (keys[event.key] === true) {
+        before = { key: event.key, trusted: event.isTrusted, focus: focus() };
+      }
+    };
+    const up = (event: KeyboardEvent) => {
+      if (keys[event.key] !== true) return;
+      steps.push({
+        key: event.key,
+        trusted: before?.key === event.key && before.trusted && event.isTrusted,
+        from: before?.focus ?? null,
+        to: focus(),
+      });
+      before = undefined;
+    };
+    window.addEventListener("keydown", down, true);
+    window.addEventListener("keyup", up, true);
+    return {
+      read: () => ({ initialFocus, steps }),
+      stop: () => {
+        window.removeEventListener("keydown", down, true);
+        window.removeEventListener("keyup", up, true);
+      },
+    };
+  }, selector);
+  try {
+    for (let index = 1; index < visualIds.length; index += 1) {
+      await page.keyboard.press("ArrowDown");
+    }
+    for (const key of ["ArrowDown", "Home", "ArrowUp", "End"]) {
+      await page.keyboard.press(key);
+    }
+    const trace = await recorder.evaluate((recording) => recording.read());
+    return { configuredViewport: page.viewportSize(), ...layout, visualIds, ...trace };
+  } finally {
+    await recorder.evaluate((recording) => recording.stop());
+    await recorder.dispose();
+  }
+}
+
 export const pl11: Scenario = async (page, source) => {
   const fixture = await source.load("plan");
   const plan = planData(fixture);
-  assertUniqueRendererIds(plan.tasks);
+  expect(plan.tasks, "the original fixture supplies every owner task").toHaveLength(TASK_COUNT - 1);
+  const tasks = legacyBaseRenderer ? [...plan.tasks] : [...plan.tasks, plan.descendant];
+  assertUniqueRendererIds(tasks);
+  const expectedIds = tasks.map((task) => rendererNodeId(task));
+  expect(new Set(expectedIds).size, "fixture task identities are distinct").toBe(tasks.length);
   const first = plan.tasks[0];
   if (first === undefined) throw new Error("plan fixture has no first step");
   await requirePlanView(page, source, fixture);
+  const walk = legacyBaseRenderer
+    ? undefined
+    : await readOutlineWindows(source, fixture.key, "plan");
+  if (walk !== undefined) {
+    const servedIds = new Set(
+      walk.flatMap((answer) =>
+        answer.nodes.filter((node) => outlineKind(node) === "plan_task").map((node) => node.id)
+      )
+    );
+    expect([...servedIds].sort(), "the served Plan contains the complete fixture task set").toEqual(
+      [...expectedIds].sort()
+    );
+  }
+  await source.record("pl-11-task-identities", {
+    tasks: tasks.map((task) => ({
+      canonicalId: task.id,
+      rendererId: rendererNodeId(task),
+      block: task.block,
+      issue: task.issue,
+    })),
+    servedPages: walk ?? null,
+  });
   await openView(page, fixture, "plan");
   await recordInput(page, source);
-  const trigger = nodeRow(page, first).or(stepRow(page, first)).first();
-  await expect(trigger).toBeVisible();
-  await press(source, trigger);
-  await expect(
-    trigger.locator("[data-node-words], [data-plan-step-detail]").first(),
-    "one press opens the step without an extra unfold tap"
-  ).toBeVisible();
-
-  const visual = await root(page)
-    .locator("[data-plan-step], [data-node-row][data-node-type='plan_task'], [data-plan-bar-row]")
-    .evaluateAll((elements) =>
-      elements.slice(0, 12).map((element) => ({
-        id: element.getAttribute("data-node-id") ?? element.getAttribute("data-task-id") ?? "",
-        top: element.getBoundingClientRect().top,
+  if (walk !== undefined) {
+    await source.record(
+      "pl-11-loaded-pages",
+      await loadOutlinePages(page, source, fixture.key, "plan", walk)
+    );
+  }
+  const originalViewport = { width: source.surface.width, height: source.surface.height };
+  let cycleIds: string[] = [];
+  if (legacyBaseRenderer) {
+    const taskFor = planTaskLookup(plan.tasks);
+    cycleIds = plan.cycle.map((id) => rendererNodeId(taskFor(id))).sort();
+  }
+  try {
+    await page.setViewportSize({ width: 390, height: originalViewport.height });
+    if (legacyBaseRenderer) {
+      await source.record("pl-11-opening", {
+        comparison: "no-base-comparison-surface",
+        frontend: "33c09deb8c61b701d1a26b5cb90338e34dd2e05b",
+        source: "web/src/features/issue-page/plan-filter/PlanFilterBody.tsx",
+        reason: "PlanChart has no Fold/Unfold control or closed-step detail surface.",
+        executed: false,
+      });
+    } else {
+      const target = nodeRow(page, first);
+      const control = target.locator("button[data-node-bullet]");
+      const detail = target.locator("[data-plan-step-detail]");
+      await expect(target, "the opening witness is one real fixture step").toHaveCount(1);
+      await expect(control, "the step has one own fold control").toHaveCount(1);
+      await expect(control).toHaveAccessibleName(CONTROL_LABELS.fold);
+      await expect(control).toHaveAttribute("aria-expanded", "true");
+      await expect(detail).toHaveCount(1);
+      await expect(detail).toBeVisible();
+      await press(source, control);
+      await expect(target).toHaveAttribute("aria-expanded", "false");
+      await expect(control).toHaveAccessibleName(CONTROL_LABELS.unfold);
+      await expect(control).toHaveAttribute("aria-expanded", "false");
+      await expect(
+        detail,
+        "folding removes the step's detail before its one Unfold press"
+      ).toHaveCount(0);
+      await source.record("pl-11-opening-closed", {
+        viewport: page.viewportSize(),
+        input: source.surface.hasTouch ? "touch" : "mouse",
+        state: await pl11StepState(target),
+      });
+      await press(source, control);
+      await expect(
+        detail,
+        "one Unfold press draws the step's own detail without a second press"
+      ).toHaveCount(1);
+      await expect(detail).toBeVisible();
+      await expect(detail.getByRole("link")).toHaveCount(1);
+      await expect(detail.getByRole("link")).toHaveText(first.id);
+      await expect(target).toHaveAttribute("aria-expanded", "true");
+      await expect(control).toHaveAccessibleName(CONTROL_LABELS.fold);
+      await expect(control).toHaveAttribute("aria-expanded", "true");
+      await source.record("pl-11-opening", {
+        viewport: page.viewportSize(),
+        input: source.surface.hasTouch ? "touch" : "mouse",
+        state: await pl11StepState(target),
+      });
+    }
+    await expect(nodeRow(page, first), "Plan has drawn its real first fixture task").toBeVisible();
+    for (const width of PL11_WIDTHS) {
+      await page.setViewportSize({ width, height: originalViewport.height });
+      const measurement = await pl11KeyboardOrder(page, width);
+      await source.record(`pl-11-keyboard-${width}`, measurement);
+      const { rows, visualIds, initialFocus, steps } = measurement;
+      expect(measurement.viewport).toEqual({ width, height: originalViewport.height });
+      expect(measurement.planContainerWidth, "Plan has a measured allocation").toBeGreaterThan(0);
+      if (!legacyBaseRenderer) expect(measurement.allocatedFrameWidth).toBeGreaterThan(0);
+      const firstId = visualIds[0];
+      const lastId = visualIds.at(-1);
+      if (firstId === undefined || lastId === undefined) {
+        throw new Error("Plan keyboard measurement has no visual boundaries");
+      }
+      expect(initialFocus).toMatchObject({ id: firstId, rowFocused: true });
+      const expectedSteps = visualIds.slice(1).map((id, at) => ({
+        key: "ArrowDown",
+        from: visualIds[at],
+        to: id,
+      }));
+      expectedSteps.push(
+        { key: "ArrowDown", from: lastId, to: lastId },
+        { key: "Home", from: lastId, to: firstId },
+        { key: "ArrowUp", from: firstId, to: firstId },
+        { key: "End", from: firstId, to: lastId }
+      );
+      expect(
+        steps.map((step) => ({
+          key: step.key,
+          from: step.from?.id,
+          to: step.to.id,
+        })),
+        `actual keyboard focus follows every visual row and both boundaries at ${width}px`
+      ).toEqual(expectedSteps);
+      expect(
+        steps.map((step) => ({
+          trusted: step.trusted,
+          fromRow: step.from?.rowFocused,
+          toRow: step.to.rowFocused,
+        })),
+        `every transition at ${width}px is a trusted key press between actual row elements`
+      ).toEqual(expectedSteps.map(() => ({ trusted: true, fromRow: true, toRow: true })));
+      const represented = rows.flatMap((item) => (item.cycle === null ? [item.id] : item.cycle));
+      expect(represented.sort(), `the complete task set is drawn at ${width}px`).toEqual(
+        [...expectedIds].sort()
+      );
+      const cycleRows = rows.filter((item) => item.cycle !== null);
+      if (legacyBaseRenderer) {
+        expect(cycleRows, "the base's focusable cycle row is part of the visual walk").toHaveLength(
+          1
+        );
+        const cycle = cycleRows[0];
+        expect(cycle?.cycle?.slice().sort()).toEqual(cycleIds);
+        expect(cycleIds).toContain(cycle?.id);
+      } else {
+        expect(cycleRows, "current Plan draws cycle members as their own rows").toHaveLength(0);
+      }
+    }
+  } finally {
+    await page.setViewportSize(originalViewport);
+    const restored = await settledValue("Plan restored viewport and allocation", () =>
+      root(page).evaluate((element) => ({
+        viewport: { width: innerWidth, height: innerHeight },
+        allocatedFrameWidth:
+          element.querySelector("[data-body-frame]")?.getBoundingClientRect().width ?? null,
       }))
     );
-  expect(visual.length, "Plan renders navigable steps").toBeGreaterThan(1);
-  const byVisual = [...visual].sort((left, right) => left.top - right.top).map((item) => item.id);
-  expect(
-    visual.map((item) => item.id),
-    "DOM/keyboard focus order matches top-to-bottom visual order"
-  ).toEqual(byVisual);
+    await source.record("pl-11-restored-viewport", {
+      configuredViewport: page.viewportSize(),
+      ...restored,
+      hasTouch: source.surface.hasTouch,
+    });
+    expect(restored.viewport).toEqual(originalViewport);
+  }
 };
 
 export const pl12: Scenario = async (page, source) => {
@@ -1074,7 +1390,11 @@ export const planCases: readonly ScenarioCase[] = [
   },
   { id: "PL-09", run: pl09, base: "pending capability row 8" },
   { id: "PL-10", run: pl10, base: "pending capability row 8" },
-  { id: "PL-11", run: pl11, base: "fails on one-press step open and visual/keyboard order" },
+  {
+    id: "PL-11",
+    run: pl11,
+    base: "no base opening surface; chart keyboard skips a visually focusable cycle row",
+  },
   { id: "PL-12", run: pl12, base: "fails on Plan loading, failed Retry and empty states" },
   { id: "PL-13", run: pl13, base: "pending capability rows 8 and 9" },
   { id: "PL-14", run: pl14, base: "pending capability rows 1 and 9" },

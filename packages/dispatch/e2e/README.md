@@ -671,6 +671,44 @@ Plan's planned-bar locators use `plannedBar` (`e2e/redesign/plan.ts`), which loo
 On the pinned base it matches every `[data-plan-bar]` there: the base draws one bar at the task's planned position in each step's chart row, marked with the task's id, and draws no actual bar.
 On the current frontend it matches only `[data-plan-bar="planned"]` or `[data-gantt-bar="planned"]`, so the actual bar stays a check of its own (`actualBar`).
 
+`PL-11` tests literal unfolding, not navigation to Details or Documents.
+At 390px it uses one fixture step's own `button[data-node-bullet]`: require Fold and one visible `[data-plan-step-detail]`, press Fold, then require Unfold, `aria-expanded="false"` on the row and its control, and no detail.
+It presses Unfold exactly once, then requires one visible detail with one link naming that step's canonical id, and Fold with `aria-expanded="true"` on both elements.
+The step's always-visible words cannot satisfy this assertion.
+The mouse and touch contexts use genuine clicks and taps, respectively.
+`pl-11-opening-closed` records the observed state before the one Unfold press; `pl-11-opening` records the observed opened state.
+For a reproducible extra-Unfold control, change the step's own fold callback in `PlanViewBody.tsx` so its first Unfold returns without toggling while the initial Fold still toggles.
+That control must fail `one Unfold press draws the step's own detail without a second press`, not a fixture or capability guard.
+
+The exact frozen base has no Fold/Unfold or closed-step detail surface in `PlanFilterBody.tsx`'s Chart.
+Its `pl-11-opening` record is `no-base-comparison-surface` with `executed: false`, not an opening pass or capability refusal.
+The base still runs the keyboard/visual comparison over both bar rows and its visually focusable cycle row.
+Skipping that cycle row with the actual arrow keys remains an order assertion failure, not an unsupported surface.
+
+Both contexts sweep viewport widths 390, 760, 761, 900 and 1440, retaining each context's configured height and touch configuration.
+These are the established finite widths from `outline/plan-view.test.tsx`, not a claim about every possible width.
+The current frontend requires all 141 fixture tasks, including the descendant, in the complete independent Plan walk, then loads the browser's pages with `loadOutlinePages`.
+The base compares all 140 owner tasks, with its three cycle members represented by their one real cycle row.
+All identities come from the fixture's stored document/block reads; only the exact frozen frontend uses `rendererNodeId` mapping and its collision checks.
+An empty, truncated or duplicate row set cannot pass.
+
+Each width measures every navigable row, including rows outside the viewport, and sorts their measured top/left positions.
+Surface-relative coordinates remain comparable when focusing a row scrolls an ancestor.
+After one initial row focus, real ArrowDown presses walk the full list; ArrowDown at the end, Home, ArrowUp at the beginning and End check its boundaries.
+A temporary keydown/keyup observer records trusted input and the actual focused row element before and after every press; it never moves focus.
+The source-backed keydown handlers move focus synchronously, so keyup observes each transition without a per-row sleep.
+Every recorded transition must equal its measured visual neighbor or boundary, and focus on a row's link cannot count as row focus.
+`pl-11-keyboard-<width>` records the configured and actual viewport, allocated BodyFrame width, Plan container width, all row rectangles and identities with raw `tabindex` attributes, sorted visual ids, and the actual focus trace with viewport/scroll positions.
+Each width's comparisons run immediately after its record is written.
+The first failing comparison throws after that record, leaving later widths unobserved.
+A passing run walks and compares every row and boundary key at all five widths.
+The base has no BodyFrame allocation to report: that field is null, while its actual Plan container is still measured.
+Listeners are removed after each walk, and a `finally` restores and settles the context's configured viewport before capture; `pl-11-restored-viewport` records that restoration.
+`pl-11-task-identities` records canonical/renderer identities and the current frontend's independent served pages; `pl-11-loaded-pages` records its browser paging.
+The row uses the suite's 60000 ms `testTimeout` and sets no timeout of its own.
+The independent `requirePlanView` probe holds it pending only for HTTP 400 with top-level `code` `INVALID_QUERY`, the exact top-level `error` `view takes conversation, graph, spec, verification, decisions; "plan" is none of them` and a valid serving-head receipt.
+Every other answer reaches the actual data, opening and keyboard assertions.
+
 `DI-04` alone also maps the answered ask's packet within its exact UUID row on that pinned base.
 It requires one `[data-node-content]` packet and reads the stored answer from `[data-node-answer] [data-answer-text]`.
 It requires a nonempty stored answer, counts its visible occurrences after settlement and checks the drawn packet for visible high, medium or low level words.
