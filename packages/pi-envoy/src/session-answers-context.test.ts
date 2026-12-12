@@ -14,6 +14,7 @@ import {
   sessionAnswersWindow,
   sessionAnswersWords,
 } from "@legion/envoy-client/session-answers";
+import { messageKey } from "@legion/pi-shared/context-request";
 import { HANDLED_ATTEMPT_ENTRY } from "@legion/pi-shared/dispatch-user-turn";
 import type { HostEntry } from "@legion/pi-shared/pi-types";
 import { fullAnswer, resumedAcross, storedState } from "@legion/pi-shared/test/session-reducers";
@@ -35,7 +36,6 @@ import {
   requestOf,
   skill,
 } from "../test/session-answers-requests";
-import { messageKey } from "./context-message";
 import {
   ANSWERS_SENT_ENTRY,
   answersReducer,

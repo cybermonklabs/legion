@@ -1,27 +1,11 @@
 # Pi Shared
 
 `@legion/pi-shared` is a private workspace package, never published, that both Oh My Pi plugins compile in: `@sjawhar/pi-envoy` and `@sjawhar/pi-legion`.
-
-## Components
-
-- `src/interface.ts`: the in-process interface between the two plugins.
-
-- The Legion modules that pi-legion and claude-envoy's MCP server both run:
-  the daemon client, the claim boot, the `legion` tool's phase ops and the phase reminder.
-
-- `test/`: the harness for each plugin's real Oh My Pi tests, the mock host's agent registry, and the skills guard.
+`ARCHITECTURE.md` holds its components, the dependency rules between the two plugins and the interface between them.
 
 ## Rules
 
-- Code both plugins need goes here.
-  Neither plugin's shipped code imports the other's (`test/cross-imports.ts` is the check).
-
-- The Legion modules here read no host type, so each harness stays a thin adapter over them.
-
 - Resolve the interface with `envoyPluginInterface()` at each use, and never cache it at module scope: each plugin bundles its own copy of this module.
-
-- Store only process-wide state on the interface, never a function bound to one extension instance:
-  Oh My Pi re-binds every extension factory for each in-process `task` subagent.
 
 - Session reducer declarations live in the interface's `sessionReducers` map.
   The first copy registers each id with the host; later factories and same-interface bundles register it no more and read through that exact object.

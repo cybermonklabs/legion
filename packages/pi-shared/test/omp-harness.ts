@@ -7,12 +7,11 @@
 // test links into a pane's `bin` are `@legion/test-fixtures/version-control-tools`'s. The profile
 // format, the flags and the RPC stream are the Oh My Pi pin's (the repository's .omp-pin), so a pin
 // bump that changes one is fixed here once.
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { closeSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs";
 import { cp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import { deliverSubject, type RelayReply } from "@legion/envoy-client/consumer-delivery";
-import type { InboundSubscription } from "@legion/envoy-client/inbound-connection";
 import { RelayHeader } from "@legion/envoy-client/relay-frame";
 import { keyedLayer } from "@legion/envoy-client/test/keyed-layer";
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer";
@@ -288,7 +287,7 @@ function isRequestTimeout(error: unknown): boolean {
 
 /** The header set one send of `frame` carries: the stored subject, sequence, stream, delivery and
  *  time (`decodeRelayFrame`). */
-function relayFrameHeaders(frame: Omit<RelayFrame, "connection">): RelayFrameHeaders {
+function relayFrameHeaders(frame: RelayFrame): RelayFrameHeaders {
   const headers = frame.newHeaders();
   headers.set(RelayHeader.subject, frame.subject);
   headers.set(RelayHeader.streamSeq, String(frame.seq));
@@ -300,7 +299,7 @@ function relayFrameHeaders(frame: Omit<RelayFrame, "connection">): RelayFrameHea
 
 /** `answered`, the session's first word to `frame`, as the take it is; a word that takes no frame
  *  throws, naming what it means (`relayFirstAnswers`). */
-function relayTake(frame: Pick<RelayFrame, "sessionID" | "subject">, answered: string): RelayTake {
+function relayTake(frame: RelayFrame, answered: string): RelayTake {
   if (relayTakes(answered)) return answered;
   const means = relayAnswerMeaning(answered)?.means ?? "a word the relay protocol does not hold";
   throw new Error(
@@ -428,87 +427,6 @@ async function sendRelayFrameWithin(frame: RelayFrame, within: number): Promise<
       continue;
     }
     return relayTake(frame, answered);
-  }
-}
-
-/** Terminal relay words that end a held frame's life on the session consumer. */
-export type RelayTerminalAnswer = "done" | "nak";
-
-/**
- * The full answer sequence a session sent for one relayed frame: its first take word (`received`),
- * its terminal settlement word (`done` or `nak`), and every word received on the frame's reply
- * subject in order (including any intermediate `progress`).
- */
-export interface RelaySettlement {
-  readonly first: RelayTake;
-  readonly final: RelayTerminalAnswer;
-  readonly answers: readonly string[];
-}
-
-/** What observing a relay frame's full reply stream needs of a NATS connection; `nats`'s
- *  `NatsConnection` is one. */
-export interface RelaySettlementConnection {
-  subscribe(subject: string): InboundSubscription;
-  publish(
-    subject: string,
-    payload: Uint8Array,
-    options?: { readonly reply?: string; readonly headers?: RelayFrameHeaders }
-  ): void;
-  flush(): Promise<void>;
-}
-
-/** One frame of the stand-in stream whose terminal settlement `sendRelayFrameSettled` observes. */
-export interface RelaySettlementFrame extends Omit<RelayFrame, "connection" | "withinMs"> {
-  readonly connection: RelaySettlementConnection;
-}
-
-/**
- * Relays one frame to an already-subscribed session, observing both its initial `received` and its
- * final `done` or `nak`. Unlike `sendRelayFrame`'s single-reply request, this keeps the reply inbox
- * open through intermediate `progress` replies. The caller waits for the session's registration
- * before sending; this observer never resends a frame.
- */
-export async function sendRelayFrameSettled(frame: RelaySettlementFrame): Promise<RelaySettlement> {
-  const inbox = `_INBOX.relay-settled.${randomUUID()}`;
-  const sub = frame.connection.subscribe(inbox);
-  const answers: string[] = [];
-  let subError: unknown;
-  const decoder = new TextDecoder();
-  const reading = (async () => {
-    try {
-      for await (const message of sub) answers.push(decoder.decode(message.data));
-    } catch (error: unknown) {
-      subError = error;
-    }
-  })();
-  try {
-    await frame.connection.flush();
-    frame.connection.publish(deliverSubject(frame.sessionID), frame.payload, {
-      reply: inbox,
-      headers: relayFrameHeaders(frame),
-    });
-    const first = relayTake(
-      frame,
-      await until(`${frame.sessionID} to answer a relay frame on ${frame.subject}`, () => {
-        if (frame.stopped?.error !== undefined) throw frame.stopped.error;
-        if (subError !== undefined) throw subError;
-        return answers[0];
-      })
-    );
-    const final = await until(
-      `${frame.sessionID} to settle a relay frame on ${frame.subject}`,
-      () => {
-        if (frame.stopped?.error !== undefined) throw frame.stopped.error;
-        if (subError !== undefined) throw subError;
-        return answers.find(
-          (word): word is RelayTerminalAnswer => word === "done" || word === "nak"
-        );
-      }
-    );
-    return { first, final, answers: [...answers] };
-  } finally {
-    sub.unsubscribe();
-    await reading;
   }
 }
 
@@ -1558,6 +1476,14 @@ export interface LegionPaneOptions {
   readonly dispatch?: boolean;
   /** Static extras spread into the pane's environment, last. */
   readonly env?: Readonly<Record<string, string>>;
+  /** Words on omp's command line in the pane's first life, after the harness's own flags; a
+   * resume passes none of them. A case names the daemon's settings overlay (`--config <file>`),
+   * as a launch does, or a `--model <selector>` that names a selection the profile's model roles
+   * do not, such as an aggregator's `@upstream` pin. A configured role resolves within
+   * `enabledModels`, is held to that scope by its provider and id, and starts on the role's own
+   * model, its `@upstream` pin included (`main.ts:1830-1851` of Oh My Pi at the pinned tag).
+   * The build `18.18.6-sami.20261204-164134` starts such a role on the scoped model without the pin. */
+  readonly args?: readonly string[];
   /** Extensions the pane loads before the Envoy and Legion entries: the tests' timer record
    *  (`@legion/test-fixtures/timer-record-preload`), first so it holds every timer they arm. */
   readonly extensions?: readonly string[];
@@ -1576,13 +1502,6 @@ export interface LegionPaneOptions {
   /** The providers and models the pane's profile offers (`writeStandinProfile`); the single
    * `standin/standin-model` by default. */
   readonly providers?: readonly StandinProvider[];
-  /** Words on omp's command line in the pane's first life, after the harness's own flags: a
-   * `--model <selector>` that names a selection the profile's model roles do not, such as an
-   * aggregator's `@upstream` pin. A configured role resolves within `enabledModels`, is held to
-   * that scope by its provider and id, and starts the session on the role's own model, its
-   * `@upstream` pin included (`main.ts:1830-1851` of Oh My Pi at the pinned tag); the build
-   * `18.18.6-sami.20261204-164134` starts such a role on the scoped model, without the pin. */
-  readonly args?: readonly string[];
   /** Tried first for every request the stand-in serves; `undefined` falls through to the runner's
    * own routes (the gateway, the daemon's claim and grant routes, the Envoy listener). An answer
    * may be a promise, which the stand-in awaits before it replies. */
@@ -1617,6 +1536,12 @@ export interface LegionPaneOptions {
   };
   /** The one word the gateway answers the run-end self-check with; `PROCEEDING` by default. */
   readonly selfCheck?: string;
+  /**
+   * Lets the pane's omp discover skills, which `--no-skills` otherwise turns off for every test
+   * here: a case about what the role's own plugin gives its session needs the real discovery
+   * (`pi-legion/extensions/legion-role-skills-omp.test.ts`).
+   */
+  readonly skills?: boolean;
   /** Gets each RPC frame omp prints, in order, in every life of the pane, for a case that waits on
    * a frame of its own (a model change, a run's end that the host marks as not terminal). */
   readonly onFrame?: (frame: object) => void;
@@ -1901,11 +1826,13 @@ export async function runLegionPane(
         extensions: [
           ...(options.extensions ?? []),
           // The Envoy entry is the sibling plugin's: a Legion pane loads both, and the Legion
-          // entry refuses to run without it.
+          // entry refuses to run without it. The default Legion plugin is its package root, as a
+          // pod passes it (bootgate.go, pluginRoot): Oh My Pi reads the root's manifest for its
+          // extension and the root's agents/ for the task catalog, which the bare extension file
+          // gives no session. Explicit entries let real-copy cases select their own pair.
           options.entries?.envoy ??
             path.resolve(import.meta.dir, "../../pi-envoy/extensions/envoy.ts"),
-          options.entries?.legion ??
-            path.resolve(import.meta.dir, "../../pi-legion/extensions/legion.ts"),
+          options.entries?.legion ?? path.resolve(import.meta.dir, "../../pi-legion"),
           ...(options.extensionsAfter ?? []),
         ],
         home,
@@ -1913,6 +1840,7 @@ export async function runLegionPane(
         sessions,
         bin,
         args,
+        ...(options.skills === undefined ? {} : { skills: options.skills }),
         env: {
           ENVOY_URL: base,
           ENVOY_NATS_URL: options.nats,

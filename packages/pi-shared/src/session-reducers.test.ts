@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import {
   ENVOY_PLUGIN_INTERFACE_KEY,
-  ENVOY_PLUGIN_INTERFACE_VERSION,
   envoyPluginInterface,
   resetEnvoyPluginInterfaceForTests,
 } from "./interface";
@@ -102,8 +101,8 @@ test("reads resolve the current interface and pass history fences through unchan
   expect(readReducer(manager, fenced, 1)).toBe(8);
 });
 
-test("a foreign interface with no reducer field is left untouched and registers nothing", () => {
-  const foreign = { version: ENVOY_PLUGIN_INTERFACE_VERSION - 1, publishers: ["older"] };
+test("a deployed v10 interface with no reducer field is left untouched and registers nothing", () => {
+  const foreign = { version: 10, publishers: ["older"] };
   (globalThis as Record<symbol, unknown>)[ENVOY_PLUGIN_INTERFACE_KEY] = foreign;
   const registered: AnySessionReducer[] = [];
   const carried: string[] = [];

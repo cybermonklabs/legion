@@ -7,19 +7,19 @@ import {
 import type { SessionReducer } from "@legion/pi-shared/pi-types";
 import { STALL_RESTART_MESSAGE } from "./stall-abort";
 import { STALL_WATCH_ENTRY } from "./stall-evidence";
-import { WATCHED_WORKFLOWS_NOTICE } from "./watched-workflows";
 import {
   branchHoldsWorkspaceRecreatedNotice,
   WORKSPACE_RECREATED_MESSAGE,
 } from "./workspace-recreated";
 
-/** Every custom type this extension writes; readers consume reducer state, not copied entries. */
+/** Current and historical custom types excluded from records; readers use reducer state. */
 export const LEGION_UNCARRIED = [
   PHASE_STALL_ENTRY,
   PHASE_REMINDER_MESSAGE,
   STALL_WATCH_ENTRY,
   STALL_RESTART_MESSAGE,
-  WATCHED_WORKFLOWS_NOTICE,
+  // Older controllers wrote these notices; no subscription runtime or reader remains.
+  "legion-watched-workflows",
   WORKSPACE_RECREATED_MESSAGE,
 ] as const;
 

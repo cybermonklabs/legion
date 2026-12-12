@@ -1,4 +1,4 @@
-import { customEntryData } from "./custom-entries";
+import { customEntryData } from "@legion/pi-shared/custom-entry";
 
 /** A private transcript entry for Dispatch inputs removed by a successful Stop abort call. */
 export const STOP_WITHDRAWN_ENTRY = "envoy-stop-withdrawn";

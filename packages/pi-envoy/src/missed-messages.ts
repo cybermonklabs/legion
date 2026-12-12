@@ -11,9 +11,9 @@ import {
   type LedgerState,
   LedgerStateSchema,
 } from "@legion/envoy-client/delivery-ledger";
+import { customEntries, customEntryData } from "@legion/pi-shared/custom-entry";
 import { ENVOY_MESSAGE } from "@legion/pi-shared/envoy-notice";
 import type { HistoryFence, SessionReducer } from "@legion/pi-shared/pi-types";
-import { customEntries, customEntryData } from "./custom-entries";
 import { DROPPED_KEYS_FORMAT, isDroppedKeys, mayHaveDropped, withDropped } from "./dropped-keys";
 import { entryTime } from "./session-records";
 

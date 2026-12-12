@@ -1,5 +1,6 @@
 import { inboundTimestamp } from "@legion/envoy-client/delivery";
 import { DELIVERY_LEDGER_TTL_MS } from "@legion/envoy-client/delivery-ledger";
+import { customEntries, customEntryData } from "@legion/pi-shared/custom-entry";
 import type {
   HistoryFence,
   HostEntry,
@@ -7,7 +8,6 @@ import type {
   SessionReducer,
 } from "@legion/pi-shared/pi-types";
 import { encode } from "@toon-format/toon";
-import { customEntries, customEntryData } from "./custom-entries";
 import { DROPPED_KEYS_FORMAT, isDroppedKeys, mayHaveDropped, withDropped } from "./dropped-keys";
 import { findRow, pushRow, rowAt } from "./keyed-rows";
 import { branchRecordTime, REPLAY_DELIVERED_ENTRY, writtenCardIdentity } from "./missed-messages";

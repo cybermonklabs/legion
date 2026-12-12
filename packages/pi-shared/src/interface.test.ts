@@ -6,8 +6,6 @@ import {
   ENVOY_PLUGIN_INTERFACE_VERSION,
   type EnvoyPluginInterface,
   envoyPluginInterface,
-  LEGACY_LEGION_LOADED_KEY,
-  LEGION_PLUGIN_LOADED_KEY,
   publishEnvoyPluginInterface,
   readEnvoyPluginInterface,
   resetEnvoyPluginInterfaceForTests,
@@ -43,7 +41,8 @@ function foreignInterface(version: number, from: string): EnvoyPluginInterface {
       managedSessions: new Set(),
       regained: undefined,
       slackRoleOwned: false,
-      watchedWorkflowsRoleOwned: false,
+      controllerProcess: false,
+      readControllerNotice: undefined,
     },
     injectedUserTurns: new Map(),
     bootstrappedSession: { file: undefined },
@@ -156,14 +155,6 @@ describe("the Envoy plugin interface", () => {
     expect(readEnvoyPluginInterface()).toEqual({ kind: "present", iface: published });
   });
 
-  test("names the symbols the daemon's probe reads from globalThis, the old package's marker among them", () => {
-    expect(Symbol.keyFor(ENVOY_PLUGIN_INTERFACE_KEY)).toBe(
-      "legion.pi-shared.envoy-plugin-interface"
-    );
-    expect(Symbol.keyFor(LEGION_PLUGIN_LOADED_KEY)).toBe("legion.pi-legion.loaded");
-    expect(Symbol.keyFor(LEGACY_LEGION_LOADED_KEY)).toBe("legion.pi-envoy.legion-loaded");
-  });
-
   // Version 5: the mark carries a start that is due and not sent yet (`sentAt` undefined), which
   // the operator's controller sets at `session_start` and its start command's send overwrites.
   test("carries the startup-turn mark unsent, then sent, cleared only by the session it names and only at this build's version", () => {
@@ -200,13 +191,23 @@ describe("the Envoy plugin interface", () => {
     expect(foreign.startupTurn).toEqual({ session: "ses_controller", sentAt: undefined });
   });
 
-  // Version 10: the canonical reducer declarations that same-interface copies join. Version 9
-  // removed the claims' task values and the task-turn mark, so a version 9 copy has neither field.
-  test("is version 10, carrying the shared reducer declarations", () => {
-    expect(ENVOY_PLUGIN_INTERFACE_VERSION).toBe(10);
-    const published = publishEnvoyPluginInterface("file:///plugins/pi-envoy/dist/envoy.js");
-    const iface = envoyPluginInterface();
-    expect(published).toBe(iface);
-    expect(iface.sessionReducers).toEqual(new Map());
+  test("refuses a deployed v10 publisher without reducer declarations without changing its object", () => {
+    const from = "file:///plugins/pi-envoy-v10/dist/envoy.js";
+    const foreign = { ...foreignInterface(10, from) };
+    Reflect.deleteProperty(foreign, "sessionReducers");
+    store[ENVOY_PLUGIN_INTERFACE_KEY] = foreign;
+
+    expect(readEnvoyPluginInterface()).toEqual({
+      kind: "mismatch",
+      found: 10,
+      expected: ENVOY_PLUGIN_INTERFACE_VERSION,
+      from,
+    });
+    expect(publishEnvoyPluginInterface("file:///plugins/pi-envoy/dist/envoy.js")).toBeUndefined();
+    expect(publishEnvoyPluginInterface("file:///plugins/pi-envoy/dist/envoy.js")).toBeUndefined();
+    expect(warnings).toHaveLength(1);
+    expect(foreign.publishers).toEqual([from]);
+    expect(Object.hasOwn(foreign, "sessionReducers")).toBe(false);
+    expect(store[ENVOY_PLUGIN_INTERFACE_KEY]).toBe(foreign);
   });
 });
