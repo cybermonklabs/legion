@@ -22,7 +22,14 @@ shift
 say() { printf 'test-postgres: %s\n' "$*" >&2; }
 die() {
   say "$*"
-  exit 1
+  leave 1
+}
+# leave <status>: exits. HUP, INT and TERM are ignored first, as every main trap does: once cleanup
+# is the EXIT trap, a main trap that ran before cleanup sets its own traps would exit again from
+# inside the EXIT trap, and cleanup would not run.
+leave() {
+  trap '' HUP INT TERM
+  exit "$1"
 }
 
 for tool in docker python3 setsid timeout; do
@@ -213,32 +220,38 @@ readonly cleanup_int='interrupts=$((interrupts + 1))
   else
     abandon_cleanup
   fi'
-# start_job <input> <output> <errors> <command>...: starts <command> in the background with those
-# files as its standard input, output and error output, and sets job_pid to its PID. INT is
-# ignored while Bash forks it, so that an interrupt in that instant cannot kill the job before it
-# ignores INT, as a background job does.
+# start_job <variable> <input> <output> <errors> <command>...: starts <command> in the background
+# with those files as its standard input, output and error output, and sets <variable> to its PID.
+# INT is ignored while Bash forks it, so that an interrupt in that instant cannot kill the job
+# before it ignores INT, as a background job does, and until <variable> is set, so that an
+# interrupt that stops cleanup finds the PID.
 # shellcheck disable=SC2329 # cleanup, run by the EXIT trap, calls it
 start_job() {
+  local variable=$1
+  shift
   trap '' INT
   {
     exec <"$1" >"$2" 2>"$3"
     shift 3
     exec "$@"
   } &
-  job_pid=$!
+  printf -v "$variable" '%s' "$!"
   # shellcheck disable=SC2064 # cleanup_int holds the trap's text
   trap "$cleanup_int" INT
 }
 # cleanup_wait <pid>: the status of background job <pid>. An interrupt ends a wait early with
-# status 130 while the job still runs, and the wait goes on; a job that has ended gives its own
-# status, 130 included.
+# status 130, and the wait goes on while the job still runs; a job that has ended, also one that
+# ended while the interrupt's trap ran, gives its own status, 130 included.
 # shellcheck disable=SC2329 # cleanup, run by the EXIT trap, calls it
 cleanup_wait() {
   local status
   while :; do
     status=0
     wait "$1" || status=$?
-    if [ "$status" -ne 130 ] || ! kill -0 "$1" 2>/dev/null; then
+    [ "$status" -eq 130 ] || return "$status"
+    if ! kill -0 "$1" 2>/dev/null; then
+      status=0
+      wait "$1" || status=$?
       return "$status"
     fi
   done
@@ -249,7 +262,7 @@ cleanup_wait() {
 # shellcheck disable=SC2329 # cleanup, run by the EXIT trap, calls it
 docker_bounded() {
   local status=0 job_pid
-  start_job /dev/null "$scratch/out" "$scratch/err" setsid -w timeout -k 2 "$docker_call_seconds" docker "$@"
+  start_job job_pid /dev/null "$scratch/out" "$scratch/err" setsid -w timeout -k 2 "$docker_call_seconds" docker "$@"
   cleanup_wait "$job_pid" || status=$?
   case $status in
     124 | 137) printf 'docker %s gave no answer within %s seconds\n' "$1" "$docker_call_seconds" >"$scratch/err" ;;
@@ -281,7 +294,7 @@ remove_owned() {
     fi
     if ! docker_bounded rm -f -v "${ids[@]}"; then
       docker_detail
-      start_job /dev/null /dev/null /dev/null sleep 0.5
+      start_job job_pid /dev/null /dev/null /dev/null sleep 0.5
       cleanup_wait "$job_pid" || true
     fi
     [ -n "$deadline" ] || deadline=$((SECONDS + relist_seconds))
@@ -306,17 +319,19 @@ abandon_cleanup() {
 }
 # shellcheck disable=SC2329 # cleanup runs through the EXIT trap below
 cleanup() {
-  local result=$? reaped=no problem="" unconfirmed="" detail="" job_pid
-  # Neither a signal nor an error output nobody reads can stop the cleanup below.
+  local result=$? reaped=no problem="" unconfirmed="" detail=""
+  # HUP, TERM and an error output nobody reads cannot stop the cleanup below; an interrupt can,
+  # through cleanup_int.
   trap '' HUP INT TERM PIPE
   # shellcheck disable=SC2064 # cleanup_int holds the trap's text
   trap "$cleanup_int" INT
   if [ -n "${reaper_in:-}" ]; then
     local report=()
     exec {reaper_in}>&-
-    start_job "/dev/fd/$reaper_out" "$scratch/report" /dev/null cat
-    drain=$job_pid
+    start_job drain "/dev/fd/$reaper_out" "$scratch/report" /dev/null cat
     cleanup_wait "$drain" || true
+    # Once waited for, the drain's PID can belong to another process, which the abandon would kill.
+    drain=""
     mapfile -t report <"$scratch/report" || true
     [ "${report[*]: -1}" != "reaped 0" ] || reaped=yes
     remove_owned
@@ -338,15 +353,17 @@ cleanup() {
 scratch="$(mktemp -d)"
 readonly scratch
 trap cleanup EXIT
-# Each trap ignores further interrupts until cleanup sets its own INT trap.
-trap 'trap "" INT PIPE; exit 129' HUP
-trap 'trap "" INT PIPE; say "interrupted; waiting for Docker startup and cleanup" || true; exit 130' INT
-trap 'trap "" INT PIPE; exit 143' TERM
+# Each trap ignores HUP, INT and TERM until cleanup sets its own traps, as leave does; so does an
+# exit under set -e, through the ERR trap.
+trap 'trap "" HUP INT TERM PIPE; exit 129' HUP
+trap 'trap "" HUP INT TERM PIPE; say "interrupted; waiting for Docker startup and cleanup" || true; exit 130' INT
+trap 'trap "" HUP INT TERM PIPE; exit 143' TERM
+trap 'trap "" HUP INT TERM' ERR
 
 not_started() {
   say "$name did not come up: $1; its last log lines:"
   docker logs --tail 40 "$name" >&2 2>&1 || true
-  exit 1
+  leave 1
 }
 
 say "starting $name: $image, the postgres service of $workflow (job $job), with $line"
@@ -418,7 +435,7 @@ reaper_in=${REAPER[1]}
 disown "$reaper_pid"
 IFS= read -r -u "$reaper_out" run_status || die "the Docker reaper ended before reporting the start"
 [[ $run_status =~ ^[0-9]+$ ]] || die "the Docker reaper returned invalid status: $run_status"
-[ "$run_status" -eq 0 ] || exit "$run_status"
+[ "$run_status" -eq 0 ] || leave "$run_status"
 
 deadline=$((SECONDS + health_seconds))
 while :; do
@@ -457,4 +474,4 @@ export DISPATCH_TEST_DATABASE_URL BROKER_TEST_DATABASE_URL
 say "$name serves 127.0.0.1:$port; DISPATCH_TEST_DATABASE_URL and BROKER_TEST_DATABASE_URL name it for: $*"
 status=0
 env -- "$@" || status=$?
-exit "$status"
+leave "$status"

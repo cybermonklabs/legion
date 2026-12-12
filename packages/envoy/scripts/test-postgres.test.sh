@@ -483,7 +483,7 @@ fi
 # Lifecycle cases that kill the reaper or the launcher, close the launcher's error output, or hold
 # a Docker call and signal the launcher meanwhile, each in its own directory under $temporary_dir.
 cat >"${temporary_dir}/lifecycle.py" <<'PY'
-import argparse, os, pathlib, select, signal, subprocess, time
+import argparse, fcntl, os, pathlib, select, signal, subprocess, time
 
 parser = argparse.ArgumentParser()
 parser.add_argument("script")
@@ -853,6 +853,38 @@ try:
         ps_gate.touch()
         until("the reaper's own removal", lambda: not (state / "exists").exists(), None)
         foreign_kept()
+    elif args.case == "interrupt-while-stderr-blocks":
+        # Nobody reads the launcher's error output for a while, as when Ctrl-S pauses a terminal.
+        # One interrupt's message then blocks while the confirming lookup is held, and the lookup
+        # answers and is reaped before the message is written: the lookup's own status counts,
+        # not the interrupt's 130.
+        ps_gate, (reader, writer) = where / "ps-gate", os.pipe()
+        proc = start(gated_command, stderr=writer, FAKE_PS_GATE=str(ps_gate), FAKE_PS_GATE_FOR="launcher")
+        stderr = b""
+
+        def drained(ready):
+            global stderr
+            while select.select([reader], [], [], 0)[0] and (chunk := os.read(reader, 65536)):
+                stderr += chunk
+            return ready()
+
+        until("the command", lambda: drained((where / "command-started").exists), proc)
+        command_gate.touch()
+        until("the held lookup", lambda: drained(ps_gate.with_suffix(".ready").exists), proc)
+        # A second opening of the pipe, without blocking, fills it whatever it still holds.
+        filler = os.open(f"/proc/self/fd/{writer}", os.O_WRONLY | os.O_NONBLOCK)
+        os.write(filler, b"\0" * fcntl.fcntl(filler, getattr(fcntl, "F_GETPIPE_SZ", 1032)))
+        os.close(filler)
+        os.close(writer)
+        os.kill(proc.pid, signal.SIGINT)
+        until("the blocked message", lambda: "pipe_write" in pathlib.Path(f"/proc/{proc.pid}/wchan").read_text(), proc)
+        ps_gate.touch()
+        children = pathlib.Path(f"/proc/{proc.pid}/task/{proc.pid}/children")
+        until("the lookup's end", lambda: not children.read_text().strip(), proc)
+        while chunk := os.read(reader, 65536):
+            stderr += chunk
+        (where / "stderr").write_bytes(stderr.replace(b"\0", b""))
+        require(finish(proc, 0), "cleanup is waiting for Docker", absent=["the lookup that confirms it failed"])
     else:
         raise RuntimeError("unknown case " + args.case)
 finally:
@@ -901,6 +933,7 @@ interrupt-to-cleanup-docker --to timeout
 interrupt-burst --runs 10
 lookup-output-unreadable
 second-interrupt-abandons-cleanup
+interrupt-while-stderr-blocks
 CASES
 
 
