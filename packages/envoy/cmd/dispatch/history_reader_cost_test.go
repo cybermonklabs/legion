@@ -54,7 +54,6 @@ const (
 // the run prints whether it fails the same rule, and a base arm that passes it means the run proves
 // nothing of this build's change.
 func TestTheBacklinksReadAnswersTheHistoryReader(t *testing.T) {
-	t.Log(costGVisorNote)
 	listener := costEnvoy(t)
 	listener.Accept(true)
 	head, base := startCostArms(t, listener.URL)

@@ -36,7 +36,7 @@ import (
 // exactly as each read sends them (ClosureTag and linksOutQuery and linksInQuery of refs, and
 // readEdgeRows' statement for each form mergeBaseEdgeForm names, of each kind refs resolves), and
 // replace every one below.
-const mergeBaseCommit = "398b70c60159342a5175dc81bf6a27d3dfde8aac"
+const mergeBaseCommit = "b60d365b8652033883baf645c427175e14133e91"
 
 // baseShimMode is which read a baseStatements stands under.
 type baseShimMode int

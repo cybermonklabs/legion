@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // TestReferencesStatementsAtProductionSize is Phase M of dispatch://INFRA-7284: it measures every
@@ -75,7 +76,7 @@ func TestReferencesStatementsAtProductionSize(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect to the measurement database: %v", err)
 	}
-	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	testcleanup.Add(t, func() { _ = conn.Close(context.Background()) })
 
 	started := time.Now().UTC()
 	run := &referencesSizeRun{t: t, ctx: ctx, conn: conn, settings: settings, measured: map[string][]referencesSizeReading{}}
