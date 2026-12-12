@@ -14,7 +14,6 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/poolguard"
 	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
@@ -151,7 +150,9 @@ func writeCases(marker string) []writeCase {
 
 func TestAReadOnlyTransactionRefusesAWriteStatementBeforeItIsSent(t *testing.T) {
 	t.Parallel()
-	ctx := poolguard.WithTransactionTracking(context.Background())
+	// The transactions count in facts, so the fact lock among the statements a read-only transaction
+	// admits may be sent (errFactLockClass).
+	ctx := Track(context.Background(), ClassFacts)
 	pool, sent := tracedPool(t, "legion_pg_statement")
 
 	refusedIn := func(t *testing.T, how string, tx Tx, ctx context.Context) {
@@ -233,7 +234,8 @@ func TestAReadOnlyTransactionRefusesAWriteStatementBeforeItIsSent(t *testing.T) 
 
 func TestALockStatementTakesOnlyARegistryKey(t *testing.T) {
 	t.Parallel()
-	ctx := poolguard.WithTransactionTracking(context.Background())
+	// The transaction counts in facts, so the control's fact lock may be sent (errFactLockClass).
+	ctx := Track(context.Background(), ClassFacts)
 	pool, sent := tracedPool(t, "legion_pg_lock_statement")
 
 	forged := Key{&keyData{id: 99, name: "forged", label: "forged", form: oneFixed, namespace: "1208099",
@@ -352,6 +354,66 @@ func TestALockStatementTakesOnlyARegistryKey(t *testing.T) {
 			}
 		}
 	})
+}
+
+// The fact lock (KeyApplyFact) is the one registry key whose connection class matters: TakeLock
+// refuses it on a connection that does not count in facts, and a typed transaction refuses its Lock
+// statement the same way, alone, in a batch and in a savepoint, before it sends anything.
+func TestATypedFactLockIsSentOnlyOnAConnectionCountedInFacts(t *testing.T) {
+	t.Parallel()
+	pool, sent := tracedPool(t, "legion_pg_typed_fact_lock")
+	sends := map[string]func(ctx context.Context, tx Tx) error{
+		"Exec": func(ctx context.Context, tx Tx) error {
+			_, err := tx.Exec(ctx, Lock(KeyApplyFact))
+			return err
+		},
+		"a batch": func(ctx context.Context, tx Tx) error {
+			var b Batch
+			b.Queue(Read("select 1 /* fact batch */"))
+			b.Queue(Lock(KeyApplyFact))
+			results := tx.SendBatch(ctx, &b)
+			_, err := results.Exec()
+			if _, second := results.Exec(); err == nil {
+				err = second
+			}
+			return errors.Join(err, results.Close())
+		},
+		"Exec in a savepoint": func(ctx context.Context, tx Tx) error {
+			return tx.Savepoint(ctx, func(ctx context.Context, tx Tx) error {
+				_, err := tx.Exec(ctx, Lock(KeyApplyFact))
+				return err
+			})
+		},
+	}
+	for _, class := range []Class{ClassAPI, ClassUnmarked} {
+		for name, send := range sends {
+			err := pool.Write(Track(context.Background(), class), func(ctx context.Context, tx Tx) error {
+				return send(ctx, tx)
+			})
+			if !errors.Is(err, errFactLockClass) {
+				t.Errorf("%s in a transaction counted in %s = %v, want errFactLockClass", name, class, err)
+			}
+		}
+	}
+	if got := sent.with("apply_fact"); len(got) != 0 {
+		t.Fatalf("the fact lock was sent on a connection not counted in facts: %q", got)
+	}
+	if got := sent.with("fact batch"); len(got) != 0 {
+		t.Fatalf("a refused batch sent its statements: %q", got)
+	}
+
+	// Control: on a connection counted in facts, each path sends the registry's fact lock.
+	for name, send := range sends {
+		err := pool.Write(Track(context.Background(), ClassFacts), func(ctx context.Context, tx Tx) error {
+			return send(ctx, tx)
+		})
+		if err != nil {
+			t.Errorf("%s in a transaction counted in facts = %v, want it sent", name, err)
+		}
+	}
+	if got := sent.with("apply_fact"); len(got) != len(sends) || got[0] != takeApplyFact {
+		t.Fatalf("fact locks sent in facts = %q, want the registry's text once for each of %d paths", got, len(sends))
+	}
 }
 
 // statementBuilders is, for each function or method of dir's non-test files that writes a

@@ -128,7 +128,8 @@ type typedTx struct {
 }
 
 // admit refuses s before it is sent: a statement of no class, a refusal its constructor found
-// (Lock), and in a read-only transaction a Write.
+// (Lock), the fact lock on a connection that does not count in facts, and in a read-only
+// transaction a Write.
 func (t *typedTx) admit(s Statement) error {
 	switch {
 	case t.unrecognized:
@@ -137,6 +138,8 @@ func (t *typedTx) admit(s Statement) error {
 		return errNoClass
 	case s.err != nil:
 		return s.err
+	case s.fact && !factCounted(t.raw):
+		return errFactLockClass
 	case t.readOnly && s.kind == KindWrite:
 		return fmt.Errorf("%w: %s", ErrStatementClass, s.kind)
 	default:
@@ -173,6 +176,8 @@ func (t *typedTx) SendBatch(ctx context.Context, b *Batch) BatchResults {
 		return errBatch{err: ErrUnrecognizedRawTx}
 	case b.err != nil:
 		return errBatch{err: b.err}
+	case b.fact && !factCounted(t.raw):
+		return errBatch{err: errFactLockClass}
 	case t.readOnly && b.write:
 		return errBatch{err: fmt.Errorf("%w: a %s that holds a %s", ErrStatementClass, KindBatch, KindWrite)}
 	}
