@@ -50,15 +50,23 @@ func NewArchive(gcs *GCS) *Archive {
 }
 
 // inlineRowBytes is the most bytes a row can have and keep an inline record: the 8-MiB record
-// budget, MaxObjectSize, less the record's envelope and newline. It is the stage's size.
+// budget, MaxObjectSize, less the record's envelope and newline. It is the stage's length, which
+// a row's classification fills.
 const inlineRowBytes = MaxObjectSize - inlineOverhead
+
+// FillFragments is the most consecutive audit.ProjectionFragmentBytes fragments one later
+// fragment fill of an oversized row stages in its one selection: the stage's capacity is
+// FillFragments fragments, 16 MiB, at least inlineRowBytes. It is bounded so that the reader's
+// 64-MiB RSS-delta proof holds with them staged.
+const FillFragments = 4
 
 // Batch builds one batch index in a reusable MaxObjectSize body, which also reads back a stored
 // index after a collision, and fills each row it is offered once into a second reusable buffer,
 // its stage, of inlineRowBytes: the row's whole projection when it has an inline record, else the
-// prefix an oversized row's first fragments are cut from. A row whose complete record only
-// exceeds the body's remaining space stays staged for the next batch. A Batch is not safe for
-// concurrent use.
+// prefix an oversized row's first fragments are cut from. The stage's capacity beyond that,
+// FillFragments fragments in all, is touched only by an oversized row's later fills. A row whose
+// complete record only exceeds the body's remaining space stays staged for the next batch. A
+// Batch is not safe for concurrent use.
 type Batch struct {
 	archive    *Archive
 	version    uint32
@@ -83,7 +91,7 @@ func (a *Archive) NewBatch(version uint32, start audit.Cursor) (*Batch, error) {
 	if version != audit.ProjectionVersion1 {
 		return nil, fmt.Errorf("audit archive batch: version %d: %w", version, ErrUnsupportedVersion)
 	}
-	b := &Batch{archive: a, version: version, body: make([]byte, 0, MaxObjectSize), stage: make([]byte, inlineRowBytes), sum: sha256.New()}
+	b := &Batch{archive: a, version: version, body: make([]byte, 0, MaxObjectSize), stage: make([]byte, inlineRowBytes, FillFragments*audit.ProjectionFragmentBytes), sum: sha256.New()}
 	if err := b.Reset(start); err != nil {
 		return nil, err
 	}
@@ -199,9 +207,11 @@ func (b *Batch) pack(c audit.Cursor, row []byte, sum *[32]byte) {
 }
 
 // fragment writes an oversized row whose first n bytes are staged and whose projection continues
-// in window: fragments of audit.ProjectionFragmentBytes cut from the stage, which each later fill
-// of at most one fragment refills, then its manifest, and appends its manifest record. Each fill
-// returns before the fragments it completes are uploaded.
+// in window: fragments of audit.ProjectionFragmentBytes cut from the stage, then its manifest,
+// and appends its manifest record. Each later fill is one Window call into the stage at its full
+// capacity, after the part of a fragment the stage holds still, so it stages at most
+// FillFragments fragments. Each fill returns before the fragments it completes are uploaded, in
+// order; the rest of the stage, less than a fragment, then moves to its front.
 func (b *Batch) fragment(ctx context.Context, c audit.Cursor, window Window, n int) error {
 	a := b.archive
 	select {
@@ -211,27 +221,30 @@ func (b *Batch) fragment(ctx context.Context, c audit.Cursor, window Window, n i
 	}
 	defer func() { <-a.oversized }()
 	const fragmentBytes = audit.ProjectionFragmentBytes
-	buf := b.stage
+	buf := b.stage[:FillFragments*fragmentBytes]
 	fill := n
 	total := int64(fill)
 	var part int64
 	done := false
 	for {
-		for fill >= fragmentBytes {
-			if err := a.createExact(ctx, fragmentKey(c, b.version, part), fragmentContentType, partMetadata(c, b.version, part), buf[:fragmentBytes]); err != nil {
+		cut := 0
+		for ; fill-cut >= fragmentBytes; cut += fragmentBytes {
+			if err := a.createExact(ctx, fragmentKey(c, b.version, part), fragmentContentType, partMetadata(c, b.version, part), buf[cut:cut+fragmentBytes]); err != nil {
 				return err
 			}
 			part++
-			fill = copy(buf, buf[fragmentBytes:fill])
+		}
+		if cut > 0 {
+			fill = copy(buf, buf[cut:fill])
 		}
 		if done {
 			break
 		}
-		k, last, err := window.Window(ctx, buf[fill:fragmentBytes])
+		k, last, err := window.Window(ctx, buf[fill:])
 		if err != nil {
 			return fmt.Errorf("audit archive row %s: %w", c.Position(), err)
 		}
-		if !validFill(k, fragmentBytes-fill, last) {
+		if !validFill(k, len(buf)-fill, last) {
 			return fmt.Errorf("audit archive row %s: projection window made no valid progress", c.Position())
 		}
 		b.sum.Write(buf[fill : fill+k])
