@@ -783,6 +783,19 @@ describe("a person's typed dispatch line", () => {
     }
   });
 
+  test("runs dispatch function declarations unchanged without marking their calls", async () => {
+    for (const shell of shells.filter((path) => !path.endsWith("/fish"))) {
+      for (const declaration of ["dispatch()", "dispatch ()"]) {
+        expect(
+          await typed(
+            shell,
+            `${declaration} { printf 'function:%s\\n' "\${DISPATCH_PERSON_TYPED-unset}"; }; dispatch; claude -p hi`
+          )
+        ).toBe("function:unset\nclaude:unset");
+      }
+    }
+  });
+
   test("reaches no command after ; or |", async () => {
     for (const shell of shells) {
       const listed = await typed(shell, "dispatch --help; env");

@@ -43,6 +43,7 @@ func (c Classifier) Classify(ctx context.Context, input string) (Verdict, error)
 	}
 	result, err := agentloop.Run(ctx, agentloop.Request{
 		Model:   c.Model,
+		Clock:   c.Clock,
 		System:  SelectPrompt,
 		Input:   []agentloop.Message{{Role: agentloop.User, Blocks: []agentloop.Block{{Kind: agentloop.TextBlock, Text: input}}}},
 		NoCache: true,

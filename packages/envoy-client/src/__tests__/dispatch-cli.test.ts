@@ -3936,6 +3936,14 @@ describe("the dispatch entry as its own process", () => {
     const typed = await spawnDispatch(comment, entry, { DISPATCH_PERSON_TYPED: "1" });
     expect(typed.code, typed.stdout).toBe(0);
     expect(written()?.typed).toBe("1");
+    const listed = await spawnDispatch(["projects"], entry, { DISPATCH_PERSON_TYPED: "1" });
+    expect(listed.code, listed.stdout).toBe(0);
+    expect(listed.stdout).toContain("CORE");
+    expect(personTypedMarks).toContainEqual({
+      method: "GET",
+      path: "/api/v1/projects",
+      typed: null,
+    });
     const reads = personTypedMarks.filter(
       (mark) => mark.method === "GET" || mark.method === "HEAD"
     );

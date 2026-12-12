@@ -115,11 +115,11 @@ const recordShellCommand = jsonLineRecord<ShellCommandRecord>(process.env, SHELL
  *  write as the person's (exempt_person_typed) and marks its events `person_typed`. */
 const PERSON_TYPED_ASSIGNMENT = "DISPATCH_PERSON_TYPED=1";
 
-/** A line whose first word is `dispatch`, and no longer word that starts with it. */
-const DISPATCH_FIRST_WORD = /^dispatch(?=$|[\s;&|<>()])/;
+/** A first simple `dispatch` command, not a longer word or a function declaration. */
+const DISPATCH_FIRST_WORD = /^dispatch(?!\s*\()(?=$|[\s;&|<>()])/;
 
 /** The command a person's typed line runs as: the line itself, with `PERSON_TYPED_ASSIGNMENT`
- *  before it when its first word is `dispatch`, and unchanged for every other line. The variable
+ *  before its first simple `dispatch` invocation, and unchanged for every other line. The variable
  *  is set as an assignment before the line's first simple command, never in the shell's
  *  environment, `childEnv` or the session's, so in sh, bash, zsh and fish 3.1 and later it reaches
  *  that one `dispatch` and no command after `;`, `&&`, `||` or `|`, and an agent a person starts

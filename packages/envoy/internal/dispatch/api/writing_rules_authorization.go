@@ -244,6 +244,12 @@ func (s *server) writingRulesAuthorization(r *http.Request, route apiRoute, acto
 		return refuseSpecWriterOfDocument(ctx, pool, s.specWriterOf(r, actor), artifact)
 	}
 	if route.Writing.Reader == readerIssue && strings.HasSuffix(route.Pattern, "/artifacts") {
+		if err := s.refuseOwnerBeforeResolving(ctx, issueOwner(r.PathValue("key")), refusedWhenClosed); err != nil {
+			if route.Version == apiV2 && errors.Is(err, pgx.ErrNoRows) {
+				return errorf(apicode.IssueNotFound, "no issue %s", r.PathValue("key"))
+			}
+			return err
+		}
 		var input struct {
 			Name string `json:"name"`
 		}
@@ -269,6 +275,96 @@ func (s *server) writingRulesAuthorization(r *http.Request, route apiRoute, acto
 			return err
 		}
 		return refuseSpecWriterOfDocument(ctx, pool, s.specWriterOf(r, actor), artifact)
+	}
+	return nil
+}
+
+// writingRulesIssueCreate keeps the create's access checks ahead of external resolution. An
+// already-imported issue creates nothing, so only a new issue needs P0 and spec-writer authority.
+func (s *server) writingRulesIssueCreate(r *http.Request, actor model.Actor, input createIssueInput) error {
+	writer, err := s.requestWriter(r, input.Actor)
+	if err != nil {
+		return err
+	}
+	if err := refuseIssueCreateWithoutScope(s.deps.IssueCreateScope, writer); err != nil {
+		return err
+	}
+	blockers, err := normalizeIssueBlockers(input.BlockedBy)
+	if err != nil {
+		return err
+	}
+	if _, err := normalizeIssueAdvances(input.Advances); err != nil {
+		return err
+	}
+	if input.Unassigned {
+		assignee, _, err := s.parseIssueAssignee(r.Context(), input.Assignee)
+		if err != nil {
+			return err
+		}
+		if assignee != nil {
+			return errorf(apicode.InvalidIssue, "unassigned cannot be combined with a non-null assignee")
+		}
+	}
+	project := strings.TrimSpace(input.Project)
+	parent := ""
+	if input.Parent != nil {
+		parent = strings.TrimSpace(*input.Parent)
+	}
+	if input.External != "" {
+		if project == "" {
+			return errorf(apicode.InvalidIssue, "project is required when external is set")
+		}
+		if _, _, err := externalRef(input.External); err != nil {
+			return err
+		}
+	}
+	ctx, pool := r.Context(), s.deps.Store.Pool
+	if writer.callerProject != "" {
+		if err := checkIssueCreateAccess(ctx, pool, writer.callerProject, project, parent, blockers); err != nil {
+			return err
+		}
+	}
+	if input.External != "" {
+		existingKey, err := s.resolveIssueRef(ctx, input.External)
+		if err == nil {
+			var existingProject string
+			if err := pool.QueryRow(ctx, `select project_key from issues where key = $1`, existingKey).Scan(&existingProject); err != nil {
+				return err
+			}
+			if existingProject != project {
+				return errorf(apicode.ExternalProjectMismatch,
+					"%s is already linked to %s of project %s, so it cannot be imported into project %s",
+					input.External, existingKey, existingProject, project)
+			}
+			return nil
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+	}
+	priority, _, err := parseIssuePriority(input.Priority)
+	if err != nil {
+		return err
+	}
+	if _, err := refuseP0WithoutScope(ctx, pool, writer, project, priority, nil); err != nil {
+		return err
+	}
+	if parent != "" && priority == nil {
+		if _, err := refuseNewChildP0WithoutScope(ctx, pool, writer, project, parent); err != nil {
+			return err
+		}
+	}
+	if parent != "" {
+		if _, _, err := readCreateParent(ctx, pool, writer.callerProject, parent); err != nil {
+			return err
+		}
+		labels, err := normalizeIssueLabels(input.Labels)
+		if err != nil {
+			return err
+		}
+		return refuseSpecWriter(ctx, pool, s.specWriterOf(r, actor), specWrite{
+			act: specWriteCreate, under: parent, labels: labels, project: project,
+		})
 	}
 	return nil
 }

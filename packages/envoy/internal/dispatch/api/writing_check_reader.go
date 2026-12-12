@@ -108,7 +108,10 @@ const (
 // so call it before any transaction. A record the write names that does not exist answers "": the
 // write itself refuses it.
 func (s *server) writingCheckReader(ctx context.Context, r *http.Request, rule readerRule, actor model.Actor, input any) (string, error) {
-	q := s.deps.Store.Pool
+	q, err := s.readyPool()
+	if err != nil {
+		return "", err
+	}
 	switch rule {
 	case readerNewIssue:
 		create, _ := input.(createIssueInput)
@@ -245,8 +248,8 @@ func conversationReader(ctx context.Context, q queryer, session string) (string,
 }
 
 // newIssueReader is readerNewIssue: the person createIssueFrom gives the new issue, read before
-// the create runs, by the create's own rule. A named assignee the create will refuse names nobody
-// here, and the create refuses it.
+// the create runs, by the create's own rule. A named assignee returns its canonical login here;
+// the create remains responsible for validating it.
 func newIssueReader(ctx context.Context, q queryer, actor model.Actor, input createIssueInput) (string, error) {
 	project := strings.TrimSpace(input.Project)
 	var named string

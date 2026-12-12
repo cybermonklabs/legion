@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -754,5 +755,153 @@ func TestTheWritingRulesNormalizeUploadNamesBeforeCheckingTheSpecWriter(t *testi
 				requireRulesRefusalLikeTarget(t, "the worker's padded "+name, specWriterRefusalCode, target, rules)
 			})
 		}
+	}
+}
+
+func TestTheWritingRulesResolveImportedIssuesBeforeCreationOnlyAuthority(t *testing.T) {
+	t.Parallel()
+	rig := newBrokerTokenRigOn(t, testServerOptions{issueCreateScope: true})
+	for _, project := range []string{brokerTestProject, "OTHER"} {
+		if response := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{
+			"key": project, "name": project,
+		}); response.Code != http.StatusCreated {
+			t.Fatalf("create project: %d %s", response.Code, response.Body.String())
+		}
+	}
+	const ref = "example/repo#37"
+	imported := rig.asPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": brokerTestProject, "external": ref, "priority": 2,
+	})
+	if imported.Code != http.StatusCreated {
+		t.Fatalf("import: %d %s", imported.Code, imported.Body.String())
+	}
+	key := decodeBody[model.Issue](t, imported).Key
+	parent := rig.asPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": brokerTestProject, "title": "The P0 parent run by Legion",
+		"priority": 0, "labels": []string{"legion"}, "force": true,
+	})
+	if parent.Code != http.StatusCreated {
+		t.Fatalf("create parent: %d %s", parent.Code, parent.Body.String())
+	}
+	parentKey := decodeBody[model.Issue](t, parent).Key
+	// The credential may create issues, but holds neither P0 nor person authority.
+	token := personalTokenHolding(t, rig.database, model.ScopeIssueCreate)
+	snapshot := func() map[string]int64 {
+		awaitBackgroundWrites(t, rig.served)
+		counts := issueCreateRowCounts(t, rig.database)
+		var related int64
+		if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from related_checks`).Scan(&related); err != nil {
+			t.Fatal(err)
+		}
+		counts["related_checks"] = related
+		return counts
+	}
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		for _, row := range []struct {
+			name, project, external, parent string
+			priority                        any
+			code                            string
+		}{
+			{"imported explicit P0 under Legion", brokerTestProject, ref, parentKey, 0, ""},
+			{"imported inherited P0 under Legion", brokerTestProject, ref, parentKey, nil, ""},
+			{"imported under Legion without P0", brokerTestProject, ref, parentKey, 2, ""},
+			{"imported with a missing parent", brokerTestProject, ref, brokerTestProject + "-99999", 0, ""},
+			{"imported into another project", "OTHER", ref, "", 0, "EXTERNAL_PROJECT_MISMATCH"},
+			{"new native P0", brokerTestProject, "", "", 0, "OAUTH_SCOPE_REQUIRED"},
+			{"new native P0 before a missing parent", brokerTestProject, "", brokerTestProject + "-99999", 0, "OAUTH_SCOPE_REQUIRED"},
+			{"new external P0", brokerTestProject, "example/repo#38", "", 0, "OAUTH_SCOPE_REQUIRED"},
+		} {
+			t.Run(version+"/"+row.name, func(t *testing.T) {
+				body := map[string]any{
+					"project": row.project, "title": "A genuinely new priority-zero issue",
+					"external": row.external, "force": true,
+					"actor": map[string]any{"kind": "session", "id": "rules-importer"},
+				}
+				if row.parent != "" {
+					body["parent"] = row.parent
+				}
+				if row.priority != nil {
+					body["priority"] = row.priority
+				}
+				before := snapshot()
+				rules := agentRequest(t, rig.handler, http.MethodPost, version+"/writing-rules", map[string]any{
+					"route": "POST " + version + "/issues", "body": body,
+				}, token)
+				if after := snapshot(); !maps.Equal(after, before) {
+					t.Fatalf("rules changed stored rows from %v to %v", before, after)
+				}
+				target := agentRequest(t, rig.handler, http.MethodPost, version+"/issues", body, token)
+				switch row.code {
+				case "":
+					requireRulesAllowed(t, row.name, rules)
+					if target.Code != http.StatusOK {
+						t.Fatalf("existing import: %d %s", target.Code, target.Body.String())
+					}
+					if got := decodeBody[model.Issue](t, target).Key; got != key {
+						t.Fatalf("existing import returned %s, want %s", got, key)
+					}
+				case "OAUTH_SCOPE_REQUIRED":
+					requireP0Refusal(t, target)
+					requireRulesRefusalLikeTarget(t, row.name, row.code, target, rules)
+					if rules.Header().Get("WWW-Authenticate") != target.Header().Get("WWW-Authenticate") {
+						t.Fatalf("rules changed the target's P0 challenge")
+					}
+				default:
+					requireRefused(t, target, http.StatusBadRequest, row.code)
+					requireRefused(t, rules, target.Code, row.code)
+					if rules.Body.String() != target.Body.String() {
+						t.Fatalf("rules returned %s; target returned %s", rules.Body.String(), target.Body.String())
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestTheWritingRulesKeepUploadOwnerRefusalsAtBothVersions(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	open := createTestIssue(t, handler, "RUP", "An open upload owner")
+	closed := createTestIssue(t, handler, "RUC", "A closed upload owner")
+	closeIssue(t, handler, closed)
+	awaitBackgroundWrites(t, served)
+	before := issueCreateRowCounts(t, database)
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		for _, row := range []struct {
+			key    string
+			status int
+			code   string
+		}{
+			{open, http.StatusOK, ""},
+			{closed, http.StatusConflict, "ISSUE_CLOSED"},
+			{"RUP-99999", http.StatusNotFound, "NOT_FOUND"},
+		} {
+			path := version + "/issues/" + row.key + "/artifacts"
+			body := map[string]any{"name": "notes.md", "content": "The deployment checks passed."}
+			rules := dispatchRequest(t, handler, http.MethodPost, version+"/writing-rules", map[string]any{
+				"route": "POST " + path, "body": body,
+			}, "alice")
+			if row.code == "" {
+				requireRulesAllowed(t, path, rules)
+				if got := decodeBody[writingRulesResponse](t, rules).Reader; got != "alice" {
+					t.Fatalf("open upload reader = %q, want alice", got)
+				}
+				continue
+			}
+			code := row.code
+			if version == "/api/v2" && row.status == http.StatusNotFound {
+				code = "ISSUE_NOT_FOUND"
+			}
+			target := dispatchRequest(t, handler, http.MethodPost, path, body, "alice")
+			requireRefused(t, target, row.status, code)
+			requireRefused(t, rules, row.status, code)
+			if rules.Body.String() != target.Body.String() {
+				t.Fatalf("%s: rules returned %s; target returned %s", path, rules.Body.String(), target.Body.String())
+			}
+		}
+	}
+	awaitBackgroundWrites(t, served)
+	if after := issueCreateRowCounts(t, database); !maps.Equal(after, before) {
+		t.Fatalf("upload rules or refused uploads changed stored rows from %v to %v", before, after)
 	}
 }

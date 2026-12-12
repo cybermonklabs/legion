@@ -67,8 +67,9 @@ func personTypedWrite(r *http.Request) bool {
 	return r.Method != http.MethodGet && r.Header.Get(contracts.PersonTypedHeader) == "1"
 }
 
-// markPersonTyped gives a write a person typed in a session the context that marks its events
-// (store.WithPersonTyped), so each event the write's batches append carries person_typed: true.
+// markPersonTyped gives a write a person typed in a session the context mark
+// (store.WithPersonTyped) that the broker copies to supported text-event payloads.
+// Other event payloads remain unchanged.
 func markPersonTyped(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if personTypedWrite(r) {

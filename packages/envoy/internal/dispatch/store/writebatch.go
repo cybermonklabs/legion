@@ -62,7 +62,8 @@ type personTypedContextKey struct{}
 
 // WithPersonTyped is ctx carrying the mark that a person typed the write made on it in a session
 // (the request carried contracts.PersonTypedHeader): a batch built for it carries the mark
-// (NewWriteBatch), and each event that batch appends records person_typed (events.Broker).
+// (NewWriteBatch). The broker records person_typed on supported comment, message, ask, issue and
+// review payloads, and on artifact.created and artifact.version maps, not on other events.
 func WithPersonTyped(ctx context.Context) context.Context {
 	return context.WithValue(ctx, personTypedContextKey{}, true)
 }

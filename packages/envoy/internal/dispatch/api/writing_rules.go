@@ -108,52 +108,7 @@ func (s *server) postWritingRules(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if create, ok := fields.(createIssueInput); ok {
-			writer, err := s.requestWriter(pending, create.Actor)
-			if err != nil {
-				s.writeAuthenticationError(w, pending, err)
-				return
-			}
-			if err := refuseIssueCreateWithoutScope(s.deps.IssueCreateScope, writer); err != nil {
-				s.writeHandlerError(w, pending, err)
-				return
-			}
-			blockers, err := normalizeIssueBlockers(create.BlockedBy)
-			if err != nil {
-				s.writeHandlerError(w, pending, err)
-				return
-			}
-			project := strings.TrimSpace(create.Project)
-			parent := ""
-			if create.Parent != nil {
-				parent = strings.TrimSpace(*create.Parent)
-			}
-			if err := checkIssueCreateAccess(pending.Context(), s.deps.Store.Pool, writer.callerProject, project, parent, blockers); err != nil {
-				s.writeHandlerError(w, pending, err)
-				return
-			}
-			if parent != "" {
-				if _, _, err := readCreateParent(pending.Context(), s.deps.Store.Pool, writer.callerProject, parent); err != nil {
-					s.writeHandlerError(w, pending, err)
-					return
-				}
-			}
-			priority, _, err := parseIssuePriority(create.Priority)
-			if err == nil {
-				_, err = refuseP0WithoutScope(pending.Context(), s.deps.Store.Pool, writer, project, priority, nil)
-			}
-			if err == nil && parent != "" && priority == nil {
-				_, err = refuseNewChildP0WithoutScope(pending.Context(), s.deps.Store.Pool, writer, project, parent)
-			}
-			if err == nil && parent != "" {
-				var labels []string
-				labels, err = normalizeIssueLabels(create.Labels)
-				if err == nil {
-					err = refuseSpecWriter(pending.Context(), s.deps.Store.Pool, s.specWriterOf(pending, actor), specWrite{
-						act: specWriteCreate, under: parent, labels: labels, project: project,
-					})
-				}
-			}
-			if err != nil {
+			if err := s.writingRulesIssueCreate(pending, actor, create); err != nil {
 				s.writeHandlerError(w, pending, err)
 				return
 			}

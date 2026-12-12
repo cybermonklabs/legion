@@ -80,7 +80,7 @@ func (startup *startupState) openLeasePool() {
 	//     lease: each batch takes the transaction-scoped advisory lock the search items fill's
 	//     batches take too, so the workers and the fill write search_items one batch at a time.
 	//     The daily writing-check retention sweep (api.RunWritingCheckEventSweep) is also unleased:
-	//     its bounded deletes are idempotent and need no reserved connection.
+	//     its deletes are idempotent and need no reserved connection.
 	//
 	// The shared listener is one pglisten.Hub per process, on one held connection of the store's
 	// listener pool, carrying every woken loop's channel and the document rooms' room-sync

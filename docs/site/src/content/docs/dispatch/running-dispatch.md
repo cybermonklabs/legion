@@ -493,8 +493,9 @@ The full list of settings is in [Configuration](/legion/dispatch/reference/confi
 
 The records job classifies committed person-written text without delaying its HTTP write (`internal/dispatch/wordrecords`).
 It distinguishes word-meaning questions, unclear-text complaints and jargon complaints from other text.
-Only the person's lines outside Markdown quotes supply their question.
-Quoted lines can identify the words they ask about, but a question inside a quote is not their question.
+Lines beginning with `>` after at most three spaces are treated as quoted text.
+Only the person's other lines supply their question.
+Quoted lines can identify the words they ask about, but a question on a quoted line is not their question.
 Typed-session text belongs to the actor's person or session owner, never to its reader.
 Unknown person ownership remains `""` in counts.
 Existing Define uses also contribute to a reader's recorded words.
@@ -1138,8 +1139,8 @@ out, where the server would run. On the Kubernetes component
 app's account, with the app's Cloud SQL Auth Proxy sidecar and its `DATABASE_URL`; the README
 gives the commands.
 
-Reset a disposable test, development or preview database if it ran the excluded `infra-3231-harness-and-reviewer` tag migrations.
-Those migrations already added `doc_ask_block_authors.person_typed`, which this build adds with a plain `ADD COLUMN`.
+Reset a disposable test, development or preview database if it already has `doc_ask_block_authors.person_typed` but has not recorded the migration that adds that column.
+That migration uses a plain `ADD COLUMN`, so it cannot run on a database in that state.
 Drop only that disposable database.
 Create it empty.
 Start Dispatch to apply its migrations from the first file.

@@ -91,7 +91,7 @@ describe("the written-rules state table", () => {
   });
 
   for (const age of [599_999, 600_000, 600_001]) {
-    test(`rows 6-7: a cached off answer ${age} milliseconds old decides only below ten minutes`, async () => {
+    test(`a cached off answer ${age} milliseconds old decides only below ten minutes`, async () => {
       const { dir, dispatch, run } = scenario();
       const now = Date.now();
       setSystemTime(new Date(now));

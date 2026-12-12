@@ -327,7 +327,12 @@ type createHandoffV2Input struct {
 func (s *server) requireHeldV2(w http.ResponseWriter, r *http.Request, id, what, exists string, missing error, more ...any) bool {
 	held := false
 	if _, err := uuid.Parse(id); err == nil {
-		if err := s.deps.Store.Pool.QueryRow(r.Context(), exists, append([]any{id}, more...)...).Scan(&held); err != nil {
+		pool, err := s.readyPool()
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return false
+		}
+		if err := pool.QueryRow(r.Context(), exists, append([]any{id}, more...)...).Scan(&held); err != nil {
 			s.writeHandlerError(w, r, fmt.Errorf("read whether the %s exists: %w", what, err))
 			return false
 		}

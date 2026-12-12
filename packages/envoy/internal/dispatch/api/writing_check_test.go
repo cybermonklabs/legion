@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/writingcheck"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // --- the registry ----------------------------------------------------------------------------
@@ -163,6 +164,32 @@ func TestTheWritingCheckReadsTheBlocksANewVersionAdds(t *testing.T) {
 }
 
 // --- the write path --------------------------------------------------------------------------
+
+func TestTheWritingCheckLeavesUnavailableDatabaseRefusalsToTheHandler(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		database *store.Store
+	}{
+		{"no store", nil},
+		{"no pool", &store.Store{}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			mux := http.NewServeMux()
+			testcleanup.Add(t, Register(mux, t.Context(), Deps{
+				Store: row.database, AgentTokens: sharedAgentTokens(t, "agent-token"),
+			}).Wait)
+			for _, version := range []string{"/api/v1", "/api/v2"} {
+				path := version + "/artifacts/" + uuid.NewString() + "/approval-requests"
+				answer := agentRequest(t, mux, http.MethodPost, path, map[string]any{
+					"summary": "The deployment checks passed.",
+					"actor":   map[string]any{"kind": "session", "id": "approval-writer"},
+				}, "agent-token")
+				requireRefused(t, answer, http.StatusServiceUnavailable, "DATABASE_UNAVAILABLE")
+			}
+		})
+	}
+}
 
 // The text every case writes: badProse breaks the phrasal-verb rule (badRule), one of the rules
 // the bundle enables, and cleanProse breaks none of them.

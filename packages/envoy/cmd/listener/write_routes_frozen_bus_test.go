@@ -345,12 +345,14 @@ func TestAClaimWhoseRoleStoreStopsAnsweringIsAnsweredInsideTheBudget(t *testing.
 			request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(freeze.body))
 			if !freeze.callerEndsWrite {
 				refusal := answerFrozenRouteAtBudget(t, fake, rig.relay, rig.mux.ServeHTTP, request, sendRequestBudget)
-				// A JetStream timeout lacks the store's diagnostic for abandoning the claim read.
+				// The outer claim-read bound or the inner leader read can end first.
 				if freeze.trigger == "role-store-read" {
 					claim := "read role " + freeze.trigger + "'s claim: "
 					leader := "read key " + freeze.trigger + " of KV bucket " + bus.RoleClaimBucket + " from its stream's leader: "
-					if !strings.Contains(refusal, claim) || !strings.Contains(refusal, leader) {
-						t.Fatalf("%s refusal = %q, want the role's claim read (%s) and its key/bucket/leader diagnostic (%s)", route, refusal, claim, leader)
+					direct := claim + context.DeadlineExceeded.Error()
+					fromLeader := claim + leader + context.DeadlineExceeded.Error()
+					if !strings.HasSuffix(refusal, direct) && !strings.HasSuffix(refusal, fromLeader) {
+						t.Fatalf("%s refusal = %q, want the claim read abandoned at the route's deadline (%s or %s)", route, refusal, direct, fromLeader)
 					}
 				} else {
 					want := "read role " + freeze.trigger + "'s claim: " + context.DeadlineExceeded.Error()

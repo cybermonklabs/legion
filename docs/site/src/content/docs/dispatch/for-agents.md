@@ -332,7 +332,8 @@ A server without the writing check ignores the header everywhere.
 
 `Dispatch-Person-Typed: 1` identifies a person's own command.
 The CLI sends it on writes, never reads, and both API versions honor it on every write route.
-The server marks the write's appended events with `person_typed: true`.
+The server marks supported comment, message, ask, issue and review event payloads, and `artifact.created` and `artifact.version` maps, with `person_typed: true`.
+Other appended events remain unmarked.
 In Oh My Pi, a person's direct `!dispatch ...` line sets `DISPATCH_PERSON_TYPED=1` for that first command alone.
 The CLI consumes the flag, marks its writes and removes the flag before starting a child process.
 Later shell commands and child agents do not inherit the mark.
