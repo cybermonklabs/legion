@@ -90,7 +90,7 @@ func TestARequestRefusedBeforeItsSendWaitsForTheConnectionAndSendsOnce(t *testin
 						t.Fatalf("flush the direct responder on %s: %v", subject, err)
 					}
 
-					ctx, cancel := context.WithCancel(testwait.Context(t))
+					ctx, cancel := context.WithCancel(flushCtx)
 					t.Cleanup(cancel)
 
 					var (
