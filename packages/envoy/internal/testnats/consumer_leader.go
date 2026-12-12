@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -61,9 +60,15 @@ func (c *Cluster) StepDownConsumer(t testing.TB, conn *nats.Conn, stream, consum
 		}
 		return false
 	})
-	body, err := json.Marshal(natsserver.JSApiLeaderStepdownRequest{
-		Placement: &natsserver.Placement{Preferred: replacement},
-	})
+	// The JSON of the server's JSApiLeaderStepdownRequest, written here because the oldest server
+	// this package builds against (the forced-order run of 2.10.29) has no Placement.Preferred.
+	var request struct {
+		Placement struct {
+			Preferred string `json:"preferred"`
+		} `json:"placement"`
+	}
+	request.Placement.Preferred = replacement
+	body, err := json.Marshal(request)
 	if err != nil {
 		t.Fatalf("encode consumer leader placement: %v", err)
 	}
