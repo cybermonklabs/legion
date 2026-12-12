@@ -1,6 +1,6 @@
 import { ApiError } from "../../api/client";
 import { postDeletion } from "../refs/post-marks";
-import { ownWords } from "../threads/quote-reply";
+import { ownWords } from "../threads/own-words";
 import { SendStoppedError } from "../writes/keyed-write";
 import type { ComposerKind, ReplyListing, ReplyParent, ReplyTarget } from "./composer-model";
 import { COMPOSER_WORDS, type ComposerWords, DISCARD_DRAFT_LABEL } from "./composer-words";

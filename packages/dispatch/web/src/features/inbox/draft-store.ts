@@ -1,7 +1,7 @@
 import { type Dispatch, type SetStateAction, useCallback, useSyncExternalStore } from "react";
 
 import { keyedListeners } from "../../lib/keyed-listeners";
-import { ownWords } from "../threads/quote-reply";
+import { ownWords } from "../threads/own-words";
 import {
   entryNames,
   pageStorage,

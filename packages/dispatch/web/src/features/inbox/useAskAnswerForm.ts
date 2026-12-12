@@ -50,7 +50,7 @@ import {
 import { isViewer } from "../refs/actor";
 import { useLoadedMarkdownEngine } from "../refs/engine-state";
 import { ReferenceReadsHeld } from "../refs/reference-reads-held";
-import { ownWords } from "../threads/quote-reply";
+import { ownWords } from "../threads/own-words";
 import { answerAskInput, keptAnswerPick, keptAnswerText } from "./answer-ask";
 import {
   type AnswerPick,

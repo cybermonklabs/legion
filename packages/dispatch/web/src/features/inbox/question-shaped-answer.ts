@@ -1,4 +1,4 @@
-import { ownWords } from "../threads/quote-reply";
+import { ownWords } from "../threads/own-words";
 
 const questionStart = /^(?:who|what|why|how|when|where|which|can|could|should|is|are|do|does)\b/iu;
 

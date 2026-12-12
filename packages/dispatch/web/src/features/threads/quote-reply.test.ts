@@ -4,14 +4,8 @@ import { hashKey } from "@tanstack/react-query";
 
 import { loadedEngine } from "../refs/engine-state";
 import { type MarkdownEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
-import {
-  ownWords,
-  quoteInto,
-  quoteMarkdown,
-  quoteWaiting,
-  takeQuote,
-  withQuote,
-} from "./quote-reply";
+import { ownWords } from "./own-words";
+import { quoteInto, quoteMarkdown, quoteWaiting, takeQuote, withQuote } from "./quote-reply";
 
 // The quote is the one serializer's writing of the selection's tree, and its reading is the one
 // parser's, so the rows load the engine before their first.

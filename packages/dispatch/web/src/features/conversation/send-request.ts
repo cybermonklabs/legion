@@ -22,7 +22,7 @@ import { newSendKey } from "../../lib/send-key";
 import { loadedEngine } from "../refs/engine-state";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { draftParties } from "../refs/party-references";
-import { ownWords } from "../threads/quote-reply";
+import { ownWords } from "../threads/own-words";
 import {
   keyExpired,
   retriesUnderItsKey,

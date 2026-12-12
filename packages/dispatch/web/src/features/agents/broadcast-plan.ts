@@ -7,7 +7,7 @@ import { AGENT_LIST_REFILLING } from "../../api/client";
 import type { Agent, MessageDeliveryMode } from "../../api/types";
 import { MODE_LABELS } from "../conversation/delivery";
 import type { AgentPart } from "../refs/AgentName";
-import { ownWords } from "../threads/quote-reply";
+import { ownWords } from "../threads/own-words";
 
 /** A session a broadcast would leave out, with its composer-facing reason named through
  *  `MODE_LABELS`. The server's stored diagnostic keeps the wire name. */
