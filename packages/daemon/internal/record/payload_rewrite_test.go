@@ -18,9 +18,7 @@ func TestEveryPayloadRewriteKeepsCritAndUnknownFields(t *testing.T) {
 	var ran []string
 	rewrite := func(site, name string, test func(t *testing.T)) {
 		t.Helper()
-		if t.Run(name, test) {
-			ran = append(ran, site)
-		}
+		testoutbox.RunRewrite(t, &ran, site, name, test)
 	}
 	ctx := context.Background()
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)

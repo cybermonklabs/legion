@@ -1521,11 +1521,10 @@ type SuperviseRequest struct {
 	// at send (workflow.ResumeAwaitedRootTask, through the daemon's rootTask), because the gate
 	// may move between the moment the row is written and the moment the task is sent, and the
 	// delivery carries the wait on to every send of it (supervise.Delivery.Resume), since the
-	// issue's record clears its wait when the root resumes. The field is decoded strictly, as
-	// every field is (DecodeOutboxPayload), so a daemon of an earlier release refuses a row this
-	// one wrote and retries it on its backoff until this release runs again; a row an earlier
-	// release wrote has no Awaiting and carries its Task, which this release delivers as it was
-	// written.
+	// issue's record clears its wait when the root resumes. A daemon of a release that decoded
+	// unknown fields strictly refuses a row with Awaiting and retries it on its backoff until a
+	// release that reads it runs again. A row an earlier release wrote has no Awaiting and carries
+	// its Task, which this release delivers as it was written.
 	Awaiting *Awaiting `json:"awaiting,omitempty"`
 	// Generation is the generation of the issue the request serves (Issue.GenerationOf): the
 	// architect's run for a start of the architect, which is the tree's run on a tree root, and the
