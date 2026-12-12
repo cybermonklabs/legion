@@ -371,7 +371,7 @@ func TestAStaleWriteCannotAssertAParentANewerEditReplaced(t *testing.T) {
 		t.Fatalf("open the stale pass's connection: %v", err)
 	}
 	defer staleConn.Close(ctx)
-	staleTx, err := staleConn.Begin(ctx)
+	staleTx, err := store.BeginOn(ctx, staleConn, pgx.TxOptions{})
 	if err != nil {
 		t.Fatalf("begin the stale pass: %v", err)
 	}
@@ -530,7 +530,7 @@ func TestAHigherRulesMarkWrittenDuringALowerRulesPassSurvivesItsStand(t *testing
 			t.Fatalf("open the pass's connection: %v", err)
 		}
 		defer passConn.Close(ctx)
-		pass, err := passConn.Begin(ctx)
+		pass, err := store.BeginOn(ctx, passConn, pgx.TxOptions{})
 		if err != nil {
 			t.Fatalf("begin the pass: %v", err)
 		}
@@ -773,7 +773,7 @@ func requireTheWriteIsFenced(t *testing.T, database *store.Store, service *Servi
 		// write timer already active"). Deferring the rollback inside the inner function is
 		// what orders the two.
 		answered <- func() written {
-			tx, err := writeConn.Begin(ctx)
+			tx, err := store.BeginOn(ctx, writeConn, pgx.TxOptions{})
 			if err != nil {
 				return written{err: err}
 			}

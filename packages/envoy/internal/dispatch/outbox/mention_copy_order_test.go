@@ -440,12 +440,13 @@ func TestHeldFallbackCopiesReadTheRuleAtMostOncePerPendingDelay(t *testing.T) {
 	holder := holding(t, deps).instance
 	// passStatements is every statement a fallback pass sends, byte for byte: its claim, its read
 	// of the rows' own events, its two reads of each row's mentions, the rule's own statement, its
-	// read of whether a comment whose copy it would publish is deleted, and its record, and the
-	// pool's check of a connection that sat idle (PoolPing).
+	// read of whether a comment whose copy it would publish is deleted, its record and that
+	// record's pgx transaction controls, and the pool's check of an idle connection (PoolPing).
 	passStatements := map[string]bool{
 		fallbackClaimQuery: true, fallbackEventsQuery: true, mentionDeliveryQuery: true,
 		mentionFallbackHoldsQuery: true, model.MentionCopyRuleSQL: true, fallbackWithdrawnQuery: true,
 		fallbackRecordQuery: true, storetest.PoolPing: true,
+		"begin": true, "commit": true,
 	}
 	// due is each row's next_attempt_at as last written, nil for due at once, as a fresh row is.
 	due := map[string]*time.Time{}
