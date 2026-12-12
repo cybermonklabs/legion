@@ -487,6 +487,23 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 		tree = left
 		return nil
 	})
+	if batch != nil && mutateErr != nil && write.tree == nil && write.pointRendering == nil {
+		// A failed sparse batch may not have returned its input tree. With no
+		// trusted rendering, classify the restored input rather than a nil tree.
+		// A known rendering already proves the input was readable.
+		if _, _, err := s.speculateOperation(write, op.doc, func(txn *crdt.Transaction) error {
+			done := wholeRenderAt("ReadInTransaction", wholeCauseNoRendering)
+			before, startErr = s.readOperationTree(txn)
+			done()
+			return nil
+		}); err != nil {
+			return err
+		}
+		if startErr != nil {
+			// An edit batch cannot repair content the input reader refuses.
+			return startErr
+		}
+	}
 	// A batch records these checks before its tail, in operation order. Even if that tail
 	// failed, the earlier database refusal must win, as it did before the checks left the
 	// speculation. No update has been appended or published at this point.
@@ -2428,7 +2445,7 @@ func (s *Service) prevalidateLiveOperations(ctx context.Context, artifactID stri
 	checks := &tableAnchorChecks{}
 	var batchErr error
 	if _, _, err := s.speculateOperation(write, doc, func(txn *crdt.Transaction) error {
-		sparse, err := s.newSparseBatch(txn, txn.GetXmlFragment(fragmentName), heldLayout(write))
+		sparse, err := s.newSparseBatch(txn, txn.GetXmlFragment(fragmentName), heldLayout(write), false)
 		if err != nil {
 			return err
 		}
@@ -2663,7 +2680,7 @@ func (s *Service) runEditBatch(ctx context.Context, artifactID string, txn *crdt
 	// The clock the write has reached, read inside the speculation before it writes: the line
 	// between the text this batch inserts and everything the write wrote before it.
 	since := txn.StateVector()[authoredClient(ctx, artifactID)]
-	sparse, err := s.newSparseBatch(txn, fragment, heldLayout(joinedLiveWrite(ctx, artifactID)))
+	sparse, err := s.newSparseBatch(txn, fragment, heldLayout(joinedLiveWrite(ctx, artifactID)), precondition != nil)
 	if err != nil {
 		return none, none, anchorWatch{}, operationTouch{}, err
 	}
@@ -2789,7 +2806,13 @@ func (s *Service) finishBatch(ctx context.Context, artifactID string, sparse *sp
 	}
 	runs, _ := sparse.runs(next)
 	touched := sparse.touchedBlocks(next, runs)
-	if err := recordInsertedText(ctx, artifactID, "", sparse.fragment, since, touched.ids, batch.writes, func() error {
+	only := touched.ids
+	if sparse.layout.TransactionReaderRefused() {
+		// The whole updater can rewrite text in blocks the sparse operations kept. Its loss
+		// record must include those actual insertions, not only the operations' targets.
+		only = nil
+	}
+	if err := recordInsertedText(ctx, artifactID, "", sparse.fragment, since, only, batch.writes, func() error {
 		var err error
 		if sparse.layout.TransactionReaderRefused() {
 			err = pmdoc.UpdateDocument(sparse.txn, sparse.fragment, valid)
@@ -2911,8 +2934,29 @@ func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string, 
 	}
 	var outcome EditOutcome
 	refusal := &batchWrite{ops: ops}
+	var snapshots []tableAnchorSnapshot
+	var validate operationValidator = refusal.collectTableAnchor
+	if hasTableAnchorMutation(ops) {
+		if _, err := s.joinLiveWrite(ctx, ledgerFrom(ctx), artifactID); err != nil {
+			return EditOutcome{}, err
+		}
+		var err error
+		snapshots, err = s.prevalidateLiveOperations(ctx, artifactID, ops)
+		if err != nil {
+			err = invalidBlockPointerOp(err)
+			if isEditRefusal(err) {
+				return EditOutcome{}, err
+			}
+			return EditOutcome{}, fmt.Errorf("apply live document operations: %w", err)
+		}
+		tx, _ := txFromContext(ctx)
+		if err := checkTableAnchorRows(ctx, tx, artifactID, snapshots); err != nil {
+			return EditOutcome{}, err
+		}
+		validate = nil
+	}
 	err := s.applyLiveOperation(ctx, artifactID, actor, liveWriteOptions{refuse: refusal}, nil, func(txn *crdt.Transaction) (pmdoc.ValidDocument, pmdoc.ValidDocument, anchorWatch, operationTouch, error) {
-		return s.runEditBatch(ctx, artifactID, txn, ops, nil, nil, refusal.collectTableAnchor, &outcome, dropperOf(ctx, actor), refusal)
+		return s.runEditBatch(ctx, artifactID, txn, ops, nil, snapshots, validate, &outcome, dropperOf(ctx, actor), refusal)
 	})
 	if err != nil {
 		if errors.Is(err, websocket.ErrNoChanges) {
@@ -3490,6 +3534,14 @@ func (s *Service) captureWrite(ctx context.Context, tx pgx.Tx, room string, writ
 	if err := s.openWrite(ctx, write); err != nil {
 		return renderedTree{}, authorCapture{}, err
 	}
+	// A version takes the same read-point seams as an operation, without constructing an
+	// operation document that a reusable rendering would immediately replace.
+	if s.afterForkRead != nil {
+		s.afterForkRead(write.artifactID)
+	}
+	if s.checkRendering != nil {
+		s.checkRendering("fork", write)
+	}
 	if err := ledgerFrom(ctx).flushThrough(ctx, tx, room, write.point); err != nil {
 		return renderedTree{}, authorCapture{}, fmt.Errorf("store the room's updates ahead of a version: %w", err)
 	}
@@ -3792,10 +3844,6 @@ func (s *Service) writeVersionTx(ctx context.Context, tx pgx.Tx, artifactID stri
 	if err != nil {
 		return versionWriteResult{}, err
 	}
-	// The markdown this row holds is a stored text, so its display tree is stored once the
-	// transaction commits (collectVersionText): every version write passes here, and the routes
-	// above hold the version's number rather than its text.
-	collectVersionText(ctx, artifactID, markdown)
 	// The version's tree is the one the issue's task counts are read from, so they are written
 	// with it (LEGION-542). A rendering that carries the layout of the render that wrote it
 	// answers those counts from the layout's per-block records, which the render and every

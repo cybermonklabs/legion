@@ -713,3 +713,77 @@ func textblockRangesIn(doc *Node, r Range, limit int) []Range {
 	}
 	return ranges
 }
+
+func TestASparseFragmentKeepsOnlyTheStagedElementsItsCurrentDocumentHolds(t *testing.T) {
+	restore, err := UseStagedBlockForTest("future", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(restore)
+	whole, err := Parse("Before.\n\n:::future{#held}\nAlready here.\n:::\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, layout, err := RenderWithLayout(whole)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		name string
+		edit func(*Node)
+		want bool
+	}{
+		{"untouched", func(*Node) {}, true},
+		{"moved", func(doc *Node) { doc.Children[0], doc.Children[1] = doc.Children[1], doc.Children[0] }, true},
+		{"removed", func(doc *Node) { doc.Children = doc.Children[:1] }, false},
+		{"replaced", func(doc *Node) { doc.Children[1] = paragraphOf(textOf("No staged element.")) }, false},
+		{"filled", func(doc *Node) {
+			if err := doc.Children[1].Fill(cloneNode(whole.Children[1])); err != nil {
+				t.Fatal(err)
+			}
+		}, true},
+		{"written by an earlier operation", func(doc *Node) {
+			doc.Children = []*Node{doc.Children[0], cloneNode(whole.Children[1])}
+		}, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			live := sparseOf(whole)
+			row.edit(live)
+			unread := 0
+			for _, block := range live.Children {
+				if block.Unfilled() {
+					unread++
+				}
+			}
+			fragment, err := layout.ParseSparseFragment(":::future{#new}\nAdded beside it.\n:::\n", false, "", NewWriteBudget(), live)
+			if (err == nil) != row.want {
+				t.Fatalf("sparse fragment = %v, want accepted=%t", err, row.want)
+			}
+			if !row.want && !errors.Is(err, ErrSchema) {
+				t.Fatalf("sparse fragment = %v, want the staged-element schema refusal", err)
+			}
+			if row.want {
+				valid, err := layout.ValidateSparseDocument(live, "the sparse fragment's insert")
+				if err != nil {
+					t.Fatal(err)
+				}
+				end := Size(live)
+				if _, err := valid.Splice(Range{From: end, To: end}, fragment); err != nil {
+					t.Fatalf("insert the parsed staged fragment: %v", err)
+				}
+			}
+			after := 0
+			for _, block := range live.Children {
+				if block.Unfilled() {
+					after++
+				}
+			}
+			if after != unread {
+				t.Errorf("the fragment read %d untouched block(s)", unread-after)
+			}
+		})
+	}
+	if _, err := (*Layout)(nil).ParseSparseFragment(":::future{#new}\nAdded.\n:::\n", false, "", NewWriteBudget(), sparseOf(whole)); !errors.Is(err, ErrStandIn) {
+		t.Errorf("a staged fragment with no layout = %v, want ErrStandIn rather than an empty-document verdict", err)
+	}
+}

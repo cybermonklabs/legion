@@ -26,12 +26,6 @@ type readingRefusal struct {
 	is          func(error) bool
 }
 
-// readingRefusalFixture is the paragraph that writes markdown as its own block after a blank
-// line: the inline html value is written as it stands, so the block's rendering holds it whole.
-func readingRefusalFixture(markdown string) *Node {
-	return paragraphOf(textOf("A paragraph whose html writes the fixture."), narrowedHTML("\n\n"+markdown))
-}
-
 // readingRefusals is the reachable rows of the table, each with its fixture.
 func readingRefusals() []readingRefusal {
 	nesting := func(err error) bool {

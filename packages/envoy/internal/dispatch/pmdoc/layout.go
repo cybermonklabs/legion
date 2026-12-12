@@ -2,6 +2,7 @@ package pmdoc
 
 import (
 	"crypto/sha256"
+	"errors"
 	"math"
 	"slices"
 	"unsafe"
@@ -113,6 +114,9 @@ type Layout struct {
 	// readerRefused holds the top-level indexes whose live text the transaction reader refuses.
 	// It is sparse: documents written by this editor hold none.
 	readerRefused []int
+	// readerErrors parallels readerRefused, retaining the strict reader's refusal
+	// captured when that live block was last read or flagged.
+	readerErrors []error
 	// measuredBlocks reports whether blocks holds a measure of each block's bytes that the
 	// whole document's parse makes of them: a render of a document holding a block flagged
 	// blockVerbatimText, or whose first block opens front matter its own bytes leave open,
@@ -293,19 +297,36 @@ func (l *Layout) Since(doc *Node) int {
 }
 
 // WithTransactionReaderRefusals attaches the live reader's flags to an immutable layout.
-// refused is owned by the caller and is not modified after this call.
-func (l *Layout) WithTransactionReaderRefusals(refused []int) *Layout {
-	if l == nil || slices.Equal(l.readerRefused, refused) {
+// Both slices are owned by the caller and are not modified after this call.
+func (l *Layout) WithTransactionReaderRefusals(refused []int, failures []error) *Layout {
+	if l == nil || slices.Equal(l.readerRefused, refused) && slices.EqualFunc(l.readerErrors, failures, func(a, b error) bool {
+		return errors.Is(a, b) && errors.Is(b, a)
+	}) {
 		return l
 	}
 	next := *l
 	next.readerRefused = refused
+	next.readerErrors = failures
 	return &next
 }
 
 // TransactionReaderRefused says this layout holds a block the transaction reader refuses.
 func (l *Layout) TransactionReaderRefused() bool {
 	return l != nil && len(l.readerRefused) > 0
+}
+
+// TransactionReaderError is the first strict-reader refusal in document order.
+// The errors belong to the same immutable block content as the recorded flags;
+// choosing one reads no live block.
+func (l *Layout) TransactionReaderError() error {
+	if l != nil {
+		for _, err := range l.readerErrors {
+			if err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func markerClass(block *Node) blockFlags {

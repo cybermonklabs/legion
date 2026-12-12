@@ -837,13 +837,15 @@ func (s *Service) loadRendering(write *liveWrite) *layoutRendering {
 		return nil
 	}
 	var refused []int
+	var failures []error
 	write.private.GetXmlFragment(fragmentName).EachChild(func(index int, child crdt.XMLNode) bool {
-		if transactionRefused(child) {
+		if refusal := transactionRefused(child); refusal != nil {
 			refused = append(refused, index)
+			failures = append(failures, refusal.err)
 		}
 		return true
 	})
-	rendering.layout = rendering.layout.WithTransactionReaderRefusals(refused)
+	rendering.layout = rendering.layout.WithTransactionReaderRefusals(refused, failures)
 	return rendering
 }
 

@@ -230,3 +230,35 @@ func TestADerivedIndexPlacesBlocksFromOneScan(t *testing.T) {
 	}
 	d.requireParentsProjected(t, "after the one-scan move")
 }
+
+func TestADerivedIndexComparesParentsItsProjectionCannotProve(t *testing.T) {
+	t.Parallel()
+	storeVersion, latest := 1, 2
+	for _, row := range []struct {
+		name    string
+		stand   blockStand
+		asks    map[string]string
+		changed []string
+		want    bool
+	}{
+		{"unchanged current projection", blockStand{}, nil, nil, false},
+		{"backfill mark", blockStand{owed: true}, nil, nil, true},
+		{"another release indexed the document", blockStand{storeVersion: &storeVersion, latestIndexed: &latest}, nil, nil, true},
+		// An edit elsewhere costs no comparison of an answered ask's untouched reading.
+		{"reading in an unchanged answered ask", blockStand{}, map[string]string{"reading": "ask-id"}, []string{"elsewhere"}, false},
+		{"reading in an answered ask the version changed", blockStand{}, map[string]string{"reading": "ask-id"}, []string{"ask-block"}, true},
+		{"changed block that holds no reading of an answered ask", blockStand{}, nil, []string{"ask-block"}, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			derived := &derivation{blocks: map[string]struct{}{}}
+			for _, id := range row.changed {
+				derived.blocks[id] = struct{}{}
+			}
+			index := BlockIndex{stand: row.stand, derived: derived}
+			plan := BlockIndexing{refKey: "CORE-1/spec"}
+			if got := plan.placements(index, row.asks).places("reading", "ask-block"); got != row.want {
+				t.Errorf("compare unchanged parent = %t, want %t", got, row.want)
+			}
+		})
+	}
+}

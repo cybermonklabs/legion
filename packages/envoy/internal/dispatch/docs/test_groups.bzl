@@ -468,7 +468,7 @@ GROUPS = [
         "TestXidAssigningSQLKnowsWhatTakesATransactionId",
     ],
     [
-        "TestABatchAnswersForTheBlocksItsUpdateRewroteInPassing",
+        "TestABatchKeepsShiftedItemsWhileAConcurrentDeletionLandsBesideIt",
         "TestABrowserAppendFromARoomBehindTheHeadIsStoredAndTheRoomNeverFails",
         "TestABrowserAppendLandsWhileACompactionIsInsideItsFold",
         "TestABrowserAppendQueuedBehindThisProcessesWriteIsNotRefused",

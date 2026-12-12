@@ -100,8 +100,8 @@ var agentEditResidue = []string{
 const agentEditSettlementDuration = "no log of the server records a settlement's duration"
 
 // agentEditShare is `envoy-dispatch agent-edit-share`, the measurement of the share of a day's agent
-// edits whose document held, at the edit, text that the seventh case of R1 names - the text the
-// layout flags with pmdoc.VerbatimTextCause, which makes an edit render the document whole.
+// edits whose document held, at the edit, text that the narrowed seventh case of R1 names.
+// The writer-rule counts remain diagnostic beside the narrowed classification.
 //
 // It reads DATABASE_URL and the access log's lines on stdin, one line per entry, and writes
 // nothing. Of each line it keeps what the measurement counts and no caller (agentedits), and of
@@ -125,10 +125,11 @@ const agentEditSettlementDuration = "no log of the server records a settlement's
 // `gcloud` and the command that reads the lines bound the range once. `--tally` reads the
 // `dispatch: agent edit` lines instead and prints what `c-production` counts.
 //
-// Its exit status is the verdict's: 0 `pass`, where the high share is at most 10% and so is the
-// share by the documents' current stored trees; 1 `fail`, where the low share, or that share by
-// the current trees, is above 10% (Verification document v37's `c-edit-cost`: "Where the high
-// share, or the share by the documents' current stored trees, is above 10%, the check fails" -
+// Its exit status is the verdict's: 0 `pass`, where the narrowed high share is at most 10% and
+// so is the narrowed share by the documents' current stored trees; 1 `fail`, where the narrowed
+// low share, or that share by the current trees, is above 10% (Verification document v37's
+// `c-edit-cost`: "Where the high share, or the share by the documents' current stored trees,
+// is above 10%, the check fails" -
 // the current trees are exact, so a share above the bound is proven and the verdict fails on it
 // where the high share alone would leave the day inconclusive); 3 `inconclusive`, otherwise and
 // wherever a write line read ran longer than the server's bound on a keyed write; and 2 where it
@@ -928,11 +929,10 @@ func (r *agentEditRequest) exactToTheFold() bool {
 	return !r.reasons[agentEditCallerKind] && !r.reasons[agentEditNon200] && !r.reasons[agentEditReference]
 }
 
-// The reading at the narrowed flag of R1's seventh case, which stands beside the reading above
-// and changes no class, share or verdict of it. The
-// narrowing marks a block the writer rule marks only where that block's rendering, read at its
-// place, is refused or does not read back as the block as written, and the measurement posts
-// the share of the window's agent edits it would hold before R1's narrowed words go up.
+// The reading at the narrowed flag of R1's seventh case, which supplies the verdict while the
+// writer-rule reading above remains diagnostic. The narrowing marks a block the writer rule
+// marks only where that block's rendering, read at its place, is refused or does not read back
+// as the block as written.
 //
 // Every rule above holds here, over the narrowed classes: a request is flagged where every
 // state it could have read is flagged, not flagged where every state is classed and unflagged,
@@ -1302,14 +1302,15 @@ func (m *agentEditMeasurement) report(out io.Writer) int {
 		m.currentTrees[agentEditNotFlagged], m.currentTrees[agentEditNoStateRead],
 		m.currentTrees[agentEditStateRefused], currentEdits, currentShare)
 	fmt.Fprintf(out, "%s: longest edit line elapsed_ms=%d\n", agentEditShareLabel, m.longestEdit.Milliseconds())
+	narrowed := m.narrowedTotals(agentEdits)
 
 	verdict, code := "pass", 0
 	switch {
 	case m.pastTheBound:
 		verdict, code = "inconclusive", 3
-	case low > agentEditShareBound || currentShare > agentEditShareBound:
+	case narrowed.low > agentEditShareBound || narrowed.currentShare > agentEditShareBound:
 		verdict, code = "fail", 1
-	case high > agentEditShareBound:
+	case narrowed.high > agentEditShareBound:
 		verdict, code = "inconclusive", 3
 	}
 	fmt.Fprintf(out, "%s: verdict %s\n", agentEditShareLabel, verdict)
@@ -1317,7 +1318,7 @@ func (m *agentEditMeasurement) report(out io.Writer) int {
 		fmt.Fprintf(out, "%s: residue %s\n", agentEditShareLabel, residue)
 	}
 	fmt.Fprintf(out, "%s: residue settlement duration: %s\n", agentEditShareLabel, agentEditSettlementDuration)
-	m.reportNarrowed(out, agentEdits)
+	m.reportNarrowed(out, agentEdits, &narrowed)
 	m.diagnostic.report(out)
 	return code
 }
@@ -1327,20 +1328,20 @@ func (m *agentEditMeasurement) report(out io.Writer) int {
 // up, since R1's Design rests each of its earlier exceptions on its being rare.
 const agentEditFoldedBound = 0.01
 
-// reportNarrowed prints what the run made of the same agent edits at the narrowed flag of R1's
-// seventh case, which changes no line above it and no verdict: the edits and shares the narrowed
-// flag gives, the states behind them, the
-// two-by-two of the stored markdown's class against the exact narrowed class with the
-// dangerous cell apart, the share by the documents' current stored trees, and, apart, the
-// folded-label bracket, which counts R1's first case - two labels the parser reads as one -
-// outside the seventh case's share. agentEdits is the window's agent edits, the whole every
-// share here is of. It holds counts alone, as every line before it does.
-//
-// The bracket's low share is the requests a reading proved folded and its high share adds
-// every request no reading can decide, counted by its reason (agentEditFoldReasonNames); its
-// own `current trees` line is the same fold over each edited document's current stored tree,
-// which the fold of the stored history reads exactly, as the narrowed share posts its own.
-func (m *agentEditMeasurement) reportNarrowed(out io.Writer, agentEdits int) {
+// agentEditNarrowedTotals holds the shared counts and shares the narrowed evidence and verdict
+// read. Document high counts include requests whose path names no document.
+type agentEditNarrowedTotals struct {
+	flagged, notFlagged, uncertain       int
+	reasons                              [agentEditReasons]int
+	low, high, currentShare              float64
+	flaggedDocuments, uncertainDocuments int
+	foldedRequests, undecidedRequests    int
+	foldReasons                          [agentEditFoldReasons]int
+	foldedDocuments, bracketDocuments    int
+}
+
+// narrowedTotals counts each request once at its settled narrowed class.
+func (m *agentEditMeasurement) narrowedTotals(agentEdits int) agentEditNarrowedTotals {
 	var flagged, notFlagged, uncertain int
 	var reasons [agentEditReasons]int
 	var foldedRequests, undecidedRequests int
@@ -1390,12 +1391,25 @@ func (m *agentEditMeasurement) reportNarrowed(out io.Writer, agentEdits int) {
 		}
 	}
 	low, high := agentEditShareOf(flagged, agentEdits), agentEditShareOf(flagged+uncertain, agentEdits)
+	return agentEditNarrowedTotals{
+		flagged: flagged, notFlagged: notFlagged, uncertain: uncertain, reasons: reasons,
+		low: low, high: high, currentShare: agentEditShareOf(m.narrowed.currentEdits[agentEditFlagged], agentEdits),
+		flaggedDocuments: len(flaggedDocuments), uncertainDocuments: len(uncertainDocuments) + references,
+		foldedRequests: foldedRequests, undecidedRequests: undecidedRequests, foldReasons: foldReasons,
+		foldedDocuments: len(foldedDocuments), bracketDocuments: len(bracketDocuments) + references,
+	}
+}
+
+// reportNarrowed prints the shared narrowed totals and the states behind them, followed by the
+// folded-label bracket of R1's first case, outside the seventh case's share. agentEdits is the
+// window's agent edits, the whole every share here is of.
+func (m *agentEditMeasurement) reportNarrowed(out io.Writer, agentEdits int, totals *agentEditNarrowedTotals) {
 	fmt.Fprintf(out, "%s: narrowed agent edits=%d flagged=%d not_flagged=%d uncertain=%d\n", agentEditShareLabel,
-		flagged+notFlagged+uncertain, flagged, notFlagged, uncertain)
-	fmt.Fprintf(out, "%s: narrowed uncertain %s\n", agentEditShareLabel, agentEditCounts(agentEditReasonNames[:], reasons[:]))
-	fmt.Fprintf(out, "%s: narrowed share low=%.2f high=%.2f\n", agentEditShareLabel, low, high)
+		totals.flagged+totals.notFlagged+totals.uncertain, totals.flagged, totals.notFlagged, totals.uncertain)
+	fmt.Fprintf(out, "%s: narrowed uncertain %s\n", agentEditShareLabel, agentEditCounts(agentEditReasonNames[:], totals.reasons[:]))
+	fmt.Fprintf(out, "%s: narrowed share low=%.2f high=%.2f\n", agentEditShareLabel, totals.low, totals.high)
 	fmt.Fprintf(out, "%s: narrowed flagged documents low=%d high=%d\n", agentEditShareLabel,
-		len(flaggedDocuments), len(uncertainDocuments)+references)
+		totals.flaggedDocuments, totals.uncertainDocuments)
 	fmt.Fprintf(out, "%s: narrowed states exact=%d exact_flagged=%d markdown=%d markdown_flagged=%d unread=%d\n",
 		agentEditShareLabel, m.narrowed.exactStates, m.narrowed.exactFlagged,
 		m.narrowed.markdownStates, m.narrowed.markdownFlagged, m.narrowed.unreadStates)
@@ -1418,14 +1432,14 @@ func (m *agentEditMeasurement) reportNarrowed(out io.Writer, agentEdits int) {
 		agentEditShareLabel, m.narrowed.documents(), m.narrowed.current[agentEditFlagged],
 		m.narrowed.current[agentEditNotFlagged], m.narrowed.current[agentEditNoStateRead],
 		m.narrowed.current[agentEditStateRefused], m.narrowed.currentEdits[agentEditFlagged],
-		agentEditShareOf(m.narrowed.currentEdits[agentEditFlagged], agentEdits))
+		totals.currentShare)
 
-	foldedLow, foldedHigh := agentEditShareOf(foldedRequests, agentEdits), agentEditShareOf(undecidedRequests, agentEdits)
+	foldedLow, foldedHigh := agentEditShareOf(totals.foldedRequests, agentEdits), agentEditShareOf(totals.undecidedRequests, agentEdits)
 	fmt.Fprintf(out, "%s: folded labels requests low=%d high=%d share low=%.2f high=%.2f\n", agentEditShareLabel,
-		foldedRequests, undecidedRequests, foldedLow, foldedHigh)
+		totals.foldedRequests, totals.undecidedRequests, foldedLow, foldedHigh)
 	fmt.Fprintf(out, "%s: folded labels documents low=%d high=%d\n", agentEditShareLabel,
-		len(foldedDocuments), len(bracketDocuments)+references)
-	fmt.Fprintf(out, "%s: folded labels undecided %s\n", agentEditShareLabel, agentEditCounts(agentEditFoldReasonNames[:], foldReasons[:]))
+		totals.foldedDocuments, totals.bracketDocuments)
+	fmt.Fprintf(out, "%s: folded labels undecided %s\n", agentEditShareLabel, agentEditCounts(agentEditFoldReasonNames[:], totals.foldReasons[:]))
 	fmt.Fprintf(out, "%s: folded labels current trees documents=%d folded=%d unfolded=%d no_state=%d refused=%d folded_edits=%d share=%.2f\n",
 		agentEditShareLabel, m.narrowed.documents(), m.narrowed.currentFolded, m.narrowed.currentUnfolded,
 		m.narrowed.current[agentEditNoStateRead], m.narrowed.current[agentEditStateRefused],

@@ -376,7 +376,7 @@ type roomBlock struct {
 	node               crdt.SharedType
 	id                 string
 	asks               []string
-	refusesTransaction bool
+	refusesTransaction *transactionReaderRefusal
 }
 
 // takenRendering is a write's fork read (forkReadMark) and the commit position of the last commit
@@ -884,11 +884,20 @@ func appendChildBlocks(dst []roomBlock, view *crdt.ApplyView, fragment *crdt.YXm
 	return dst
 }
 
-// transactionRefused reports whether node, a top-level child of the document's fragment, is an
-// element the transaction reader refuses (pmdoc.TransactionReaderRefuses); no other node is.
-func transactionRefused(node any) bool {
+// transactionReaderRefusal retains the strict reader's error beside a block's
+// flag. Ordinary blocks retain neither a record nor an error.
+type transactionReaderRefusal struct {
+	err error
+}
+
+// transactionRefused flags a top-level block while its content is already being
+// read or classified at load or commit, retaining the exact strict-reader error.
+func transactionRefused(node any) *transactionReaderRefusal {
 	element, ok := node.(*crdt.YXmlElement)
-	return ok && pmdoc.TransactionReaderRefuses(element)
+	if !ok || !pmdoc.TransactionReaderRefuses(element) {
+		return nil
+	}
+	return &transactionReaderRefusal{err: pmdoc.TransactionReaderError(element)}
 }
 
 // childBlocks is the fragment's children as blocks, with their ids and no ask ids, in the
@@ -1178,12 +1187,14 @@ func renderingWithReaderFlags(rendering *layoutRendering, blocks []roomBlock) *l
 		return rendering
 	}
 	var refused []int
+	var failures []error
 	for index, block := range blocks {
-		if block.refusesTransaction {
+		if block.refusesTransaction != nil {
 			refused = append(refused, index)
+			failures = append(failures, block.refusesTransaction.err)
 		}
 	}
-	layout := rendering.layout.WithTransactionReaderRefusals(refused)
+	layout := rendering.layout.WithTransactionReaderRefusals(refused, failures)
 	if layout == rendering.layout {
 		return rendering
 	}

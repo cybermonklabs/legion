@@ -110,7 +110,7 @@ func SetBlockAttributes(doc *Node, blockID string, attributes map[string]any) (*
 	out := cloneNode(doc)
 	target := nodeAtPath(out, targetPath)
 	patchBlockValues(target, attributes)
-	if err := validateTransformed(out, doc); err != nil {
+	if err := validateTransformed(out, doc, nil); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -151,7 +151,7 @@ func SetBlockBody(doc *Node, blockID string, children []*Node, attributes map[st
 		target.Children = append(target.Children, cloneNode(child))
 	}
 	patchBlockValues(target, attributes)
-	if err := validateTransformed(out, doc); err != nil {
+	if err := validateTransformed(out, doc, nil); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -174,9 +174,9 @@ func patchBlockValues(target *Node, attributes map[string]any) {
 	}
 }
 
-func validateTransformed(out, doc *Node) error {
+func validateTransformed(out, doc *Node, layout *Layout) error {
 	if err := out.Validate(); err != nil {
 		return err
 	}
-	return refuseUncreatable(out.Children, func() *Node { return doc })
+	return refuseUncreatableInLayout(out.Children, func() *Node { return doc }, layout)
 }

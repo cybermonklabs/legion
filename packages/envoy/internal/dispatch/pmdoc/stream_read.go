@@ -135,3 +135,41 @@ func TransactionReaderRefuses(e *crdt.YXmlElement) bool {
 	fragment(&e.YXmlFragment, 1)
 	return refused
 }
+
+// TransactionReaderError records the strict transaction reader's first content
+// refusal while a block is already being read or flagged. It walks content kinds
+// only, without decoding text or retaining any of the live block's content.
+func TransactionReaderError(element *crdt.YXmlElement) error {
+	var visit func(*crdt.YXmlFragment, int) error
+	visit = func(fragment *crdt.YXmlFragment, depth int) error {
+		var err error
+		fragment.EachChild(func(_ int, child crdt.XMLNode) bool {
+			switch node := child.(type) {
+			case *crdt.YXmlElement:
+				err = treeDepthError(depth)
+				if err == nil {
+					err = visit(&node.YXmlFragment, depth+1)
+				}
+			case *crdt.YXmlText:
+				for item := yTextStart(node); item != nil; item = item.Right {
+					if item.Deleted {
+						continue
+					}
+					switch content := item.Content.(type) {
+					case *crdt.ContentString, *crdt.ContentFormat:
+					case *crdt.ContentEmbed:
+						err = fmt.Errorf("%w: unsupported Yjs text embed %T", ErrSchema, content.Val)
+					default:
+						err = fmt.Errorf("%w: unsupported Yjs text content %T", ErrSchema, item.Content)
+					}
+					if err != nil {
+						break
+					}
+				}
+			}
+			return err == nil
+		})
+		return err
+	}
+	return visit(&element.YXmlFragment, 2)
+}

@@ -1352,10 +1352,8 @@ func (s *server) getArtifactText(w http.ResponseWriter, r *http.Request) {
 	// clients read this route for its markdown, and a tree they discard would cost them the
 	// read and evict from the cache what a browser is reading.
 	//
-	// Where this markdown is a document version's own text (unsettled false), the ledger stored
-	// its tree behind the commit that wrote it (docs.Ledger.storeVersionTrees), so a browser
-	// opening a document this process has not served since it started copies those bytes. An
-	// unsettled text is no version's stored markdown, so no commit stored its tree.
+	// A missing tree is built from the markdown this read answered, whether it is a stored
+	// version's text or unsettled text. The shared reader keeps it for later display reads.
 	if wantsDisplayTrees(r) {
 		reader := s.readDisplayTrees(r.Context(), true)
 		reader.text(&answer.MarkdownTree, answer.Markdown)

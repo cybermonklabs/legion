@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 // The helpers the edit-cost tests of this package share: the marker a
@@ -265,7 +266,9 @@ func indexSeededVersion(t *testing.T, service *Service, artifactID string) {
 		if err != nil {
 			return err
 		}
-		ledger.WroteVersion(artifactID, version, markdown)
+		if err := editCostWroteVersion(ledger, artifactID, version, markdown); err != nil {
+			return err
+		}
 		if err := RecordWrittenTaskProgress(ctx, tx, artifactID, ledger.ReadBackOf(artifactID, markdown), markdown); err != nil {
 			return err
 		}
@@ -282,4 +285,62 @@ func indexSeededVersion(t *testing.T, service *Service, artifactID string) {
 			break
 		}
 	}
+}
+
+// editCostWroteVersion tells ledger that its transaction wrote version of artifactID, through
+// whichever Ledger.WroteVersion the tree holds: this tree's takes the document and the version,
+// and the base's also takes the version's markdown. The Job copies this file onto the base tree,
+// so the call is made through whichever of the two forms the tree has, and the file compiles and
+// runs in both trees.
+func editCostWroteVersion(ledger *Ledger, artifactID string, version model.Version, markdown string) error {
+	switch wrote := any(ledger.WroteVersion).(type) {
+	case func(string, model.Version):
+		wrote(artifactID, version)
+	case func(string, model.Version, string):
+		wrote(artifactID, version, markdown)
+	default:
+		return fmt.Errorf("the tree's Ledger.WroteVersion is a %T, which editCostWroteVersion does not know", wrote)
+	}
+	return nil
+}
+
+// requireIndexedEditSeed checks the setup of an edit-cost row, before its measured
+// edit: the seed has a current-renderer version and its block index has caught up.
+func requireIndexedEditSeed(t *testing.T, service *Service, artifactID string) {
+	t.Helper()
+	var version int
+	var renderer *int
+	var indexed bool
+	if err := service.store.Pool.QueryRow(context.Background(), `
+		select v.number, v.renderer_version, exists (
+			select 1 from document_indexed_versions i
+			where i.artifact_id = v.artifact_id and i.version = v.number
+		)
+		from artifact_versions v where v.artifact_id = $1
+		order by v.number desc limit 1
+	`, artifactID).Scan(&version, &renderer, &indexed); err != nil {
+		t.Fatalf("read the indexed seed's version: %v", err)
+	}
+	if renderer == nil || *renderer != pmdoc.RendererVersion || !indexed {
+		t.Fatalf("seed version %d has renderer %v and indexed=%t, want renderer %d and its index complete",
+			version, renderer, indexed, pmdoc.RendererVersion)
+	}
+	t.Logf("seed version=%d renderer=%d indexed=%t resident=%t",
+		version, *renderer, indexed, service.srv.GetDoc(artifactID) != nil)
+}
+
+// editCostCreatedRoom makes the measured document through the production create,
+// including version 1 and its index, with no placeholder version in its history.
+// Reconciliation belongs to that create's setup, not to the edit being measured.
+func editCostCreatedRoom(t *testing.T, markdown string) (*Service, string) {
+	t.Helper()
+	fixture := newCreatedDocuments(t)
+	fixture.service.settle = stagedAhead
+	artifact, _ := fixture.create(t, "DOC-1", "edit-cost", markdown)
+	for range 4 {
+		if tick := reconcileBlockIndex(t, fixture.service, ""); tick.Documents == 0 {
+			break
+		}
+	}
+	return fixture.service, artifact.ID
 }

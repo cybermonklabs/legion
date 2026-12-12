@@ -19,6 +19,11 @@ body: |-
   attributes, the open anchors are refreshed from one streamed pass, and a version compared
   against the latest or the approved version renders that version at most once per room.
 
+  Document writes no longer parse and encode a display-tree cache entry before returning. A
+  display read builds a missing tree from the markdown it answers and keeps it for later reads.
+  Current text, explicit versions and historical cuts retain their display modes and provenance;
+  comments and other stored-text writers still store their trees after their own commits.
+
   Markdown the renderer writes as it stands - front matter, inline HTML, a verbatim attribute,
   or a code span across lines - renders the whole document only when it cannot be proved
   contained at its place. The check reads the block at its position together with its next

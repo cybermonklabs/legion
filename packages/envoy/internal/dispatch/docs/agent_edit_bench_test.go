@@ -103,9 +103,9 @@ type agentEditRow struct {
 // edit on a room one stored row behind the head, after the catch-up that brings it to the head.
 // settle is the settlement each of those edits arms, run to its end.
 //
-// Every row reports the fixture's markdown length beside B/op, and how many display trees
-// Ledger.storeVersionTrees stored in the measured iterations (the rows of text_trees, the seam
-// the base has for it).
+// Every row reports the fixture's markdown length beside B/op and the rise in text_trees rows
+// across the measured iterations. Document writes rely on display reads to fill missing trees,
+// so these edits and loads store none.
 func BenchmarkAgentEdit(b *testing.B) {
 	for _, size := range []struct {
 		name  string
@@ -643,14 +643,9 @@ func (f *agentEditFixture) storedRendering(b *testing.B, artifactID string) stri
 	return markdown
 }
 
-// storedTreeRows is how many display trees the database holds. Ledger.storeVersionTrees stores
-// one row per version markdown a committed transaction wrote (texttrees.StoreFor), so the rise
-// across a measured iteration is what it stored there, and whether it ran at all: each row's
-// replacement names its own document, so no version of one iteration writes the markdown of
-// another, which the store would keep one row for (`on conflict do nothing`). The one write that
-// can still store nothing having run is a settlement versioning the text the edit that armed it
-// already versioned, which is the same markdown; a settle row reads 0 there as it does for a
-// settlement that wrote no version at all.
+// storedTreeRows is how many display trees the database holds. The rise across a measured
+// iteration reports any display-tree cache writes that iteration made. Each replacement names
+// its own document, so a cache store cannot hide behind another iteration's identical markdown.
 func (f *agentEditFixture) storedTreeRows(b *testing.B) int64 {
 	b.Helper()
 	var rows int64

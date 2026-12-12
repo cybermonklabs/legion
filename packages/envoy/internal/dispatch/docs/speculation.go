@@ -630,18 +630,16 @@ func (s *Service) readWriteState(ctx context.Context, write *liveWrite) (pmdoc.V
 }
 
 // treeInTransaction is the document's whole tree as the transaction has left it, validated once
-// (pmdoc.ValidDocument) so the renders and reads that follow do not validate it again. A tree
-// outside the Proof schema is the document's own refusal, as treeOf makes it.
+// (pmdoc.ValidDocument) so the renders and reads that follow do not validate it again. ReadUnshared
+// is lock-free under the transaction's lock and keeps the document reader's own treatment of
+// embeds and its refusals, rather than the updater's stricter text-delta reader.
 func treeInTransaction(txn *crdt.Transaction) (pmdoc.ValidDocument, error) {
-	tree, err := treeOfTransaction(txn, txn.GetXmlFragment(fragmentName))
-	if err != nil {
-		return pmdoc.ValidDocument{}, err
+	fragment := txn.GetXmlFragment(fragmentName)
+	if fragment == nil {
+		return pmdoc.ValidDocument{}, errDocUnloaded
 	}
-	valid, err := pmdoc.ValidateDocument(tree, "ReadInTransaction")
-	if err != nil {
-		return pmdoc.ValidDocument{}, documentSchemaError(err)
-	}
-	return valid, nil
+	valid, err := pmdoc.ReadUnshared(fragment)
+	return valid, documentSchemaError(err)
 }
 
 // SetAfterSpeculativeMutationForTest makes every live operation of this service from now on call

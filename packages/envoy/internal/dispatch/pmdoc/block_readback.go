@@ -96,9 +96,11 @@ func (l *Layout) touchedBlocks(runs []BlockRun) ([]int, bool) {
 	return touched, true
 }
 
-// keptPadding is the cells the renderings of the blocks l records that runs keeps pad together,
-// spanless and as written, and false where a block of them does not render alone, so no sum of
-// theirs stands (blockPaddingCounts).
+// keptPadding bounds the cells the kept blocks' renderings pad, spanless and as written, and
+// is false where a block does not render alone. The parse's recorded padding also counts tables
+// emitted by literal HTML, which the node-level tablePads walk cannot see. Taking the larger
+// count preserves the budget guard without reading any kept block; the whole check supplies the
+// exact refusal where the bound is exceeded.
 func (l *Layout) keptPadding(runs []BlockRun) (spanless, written int, ok bool) {
 	old := 0
 	for _, run := range runs {
@@ -114,8 +116,8 @@ func (l *Layout) keptPadding(runs []BlockRun) (spanless, written int, ok bool) {
 			if record.spanless < 0 || record.written < 0 {
 				return 0, 0, false
 			}
-			spanless += int(record.spanless)
-			written += int(record.written)
+			spanless += int(max(record.spanless, record.padding))
+			written += int(max(record.written, record.padding))
 		}
 		old += run.Blocks
 	}
@@ -200,13 +202,14 @@ func (l *Layout) WriteReadsBackFromBlocks(before, after *Node, runs []BlockRun) 
 		return false
 	}
 	// The before document's own read-back is refused where its blocks pad more cells than one
-	// read-back may, and that refusal is the verdict, so the whole check answers it.
+	// read-back may, and that refusal is the verdict, so the whole check answers it. Include the
+	// parse's recorded padding: literal HTML can emit a table absent from the node-level count.
 	padding := 0
 	for _, record := range l.blocks {
 		if record.spanless < 0 {
 			return false
 		}
-		padding += int(record.spanless)
+		padding += int(max(record.spanless, record.padding))
 	}
 	if padding > maxSpanCells {
 		return false

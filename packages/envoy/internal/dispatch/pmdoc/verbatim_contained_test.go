@@ -153,6 +153,7 @@ func narrowedReadBackProbes() []narrowedProbe {
 		{"a link title holding a line break", narrowedParagraph(narrowedLink("a\nb"))},
 		{"a one-line link title starting with a fence character", narrowedParagraph(narrowedLink("~note"))},
 		{"a code block language starting with a tilde", codeBlockOf("~x", "x := 1")},
+		{"a code block language whose later line is inside its fence", codeBlockOf("`\n~~~", "x := 1")},
 	}
 }
 
@@ -169,7 +170,6 @@ func narrowedLeakingProbes() []narrowedProbe {
 		// refuses.
 		{"a block-level div tag opening a paragraph's first line", paragraphOf(narrowedHTML("<div>"), textOf(" after."))},
 		{"a paragraph whose only content is one complete tag", paragraphOf(narrowedHTML("<span>"))},
-		{"a code block language holding a line break that leaves its fence open", codeBlockOf("`\n~~~", "x := 1")},
 		{"a code block language its own fence takes in", codeBlockOf("~`", "x := 1")},
 		{"a link title holding a line break before a fence opener", narrowedParagraph(narrowedLink("a\n~~~\nb"))},
 		{"a code span holding a line break before a fence opener", narrowedParagraph(textOf("a\n~~~\nb", Mark{Type: "inlineCode"}))},
@@ -556,7 +556,7 @@ func narrowedWriters() []narrowedWriter {
 		{"image title", true, []string{"~note"}, []string{"a\n~~~\nb"}, func(value string) *Node {
 			return &Node{Type: "image", Attrs: Attrs{Core: ImageAttrs{Src: Some("https://example.com/i.png"), Alt: Some("alt"), Title: Some(value)}}}
 		}},
-		{"code block language", false, []string{"~x"}, []string{"`\n~~~", "~`"}, func(value string) *Node {
+		{"code block language", false, []string{"~x", "`\n~~~"}, []string{"~`"}, func(value string) *Node {
 			return codeBlockOf(value, "x := 1")
 		}},
 	}

@@ -117,6 +117,16 @@ type inventoryListing struct {
 // each row names every operation with the expression it names its document by, and a row with two
 // documents in it says so in those expressions.
 var twoOperationRoutes = []inventoryListing{
+	// A rewrite reaches the ask writer through its decision-block and ordinary-ask
+	// branches (api/ask_rewrite.go, applyAskRewrite). The source census lists both.
+	{
+		handler: "server.applyAskRewrite",
+		operations: []string{
+			"SetAskBlockText on blockArtifact",
+			"SetAskBlockText on blockArtifact",
+		},
+		guarded: []bool{true},
+	},
 	// POST /api/v1/comments/{id}/resolve, /accept and /reject, and PUT
 	// /api/v2/comments/{id}/state: the accept or the reject writes the document's text, and the
 	// comment's margin record follows it (api/comment_actions.go:442-446, :549-552, :635-645).

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -443,47 +444,87 @@ func TestAnEditAfterItsForkIsRebuiltIsRefusedWhenItsTextIsLost(t *testing.T) {
 	edit := startEditInFlight(t, service, artifactID, model.EditOp{
 		Op: "replace", Find: "Alpha paragraph.", With: "Alpha paragraph edited.",
 	})
-	// A mark whose author carries more text than a document's anchor marks may hold: the growth
-	// weigh refuses it once it has moved the fork, so the operation abandons the fork and leaves
-	// the transaction the update its first edit appended.
-	heavy := model.Actor{Kind: "session", ID: "s" + strings.Repeat("a", maxAnchorBytes)}
-	if _, err := service.MarkQuote(edit.ctx, artifactID, MarkSpec{Kind: MarkComment, ID: "c-heavy", By: heavy}, "Bravo", nil); !errors.Is(err, ErrDocumentTooLarge) {
-		t.Fatalf("the heavy mark answered %v, want the growth refusal that abandons the fork", err)
-	}
 	write := joinedLiveWrite(edit.ctx, artifactID)
-	if write == nil || write.tree != nil || len(write.updates) == 0 {
-		t.Fatal("the refused mark left the transaction a rendering, or no update of its own, so nothing here is rebuilt")
+	if write == nil || len(write.updates) == 0 {
+		t.Fatal("the first edit recorded no update to retain through the rebuild")
 	}
+	priorUpdates := append([][]byte(nil), write.updates...)
+	// A panic after a real speculative mark takes the production abandon path. It retains
+	// the earlier update and forces the next operation to rebuild the write's stored state.
+	const marker = "abandon the speculative mark after its mutation"
+	mutated := false
+	service.SetAfterSpeculativeMutationForTest(func() {
+		mutated = true
+		panic(marker)
+	})
+	_, panicErr := service.MarkQuote(edit.ctx, artifactID, MarkSpec{Kind: MarkComment, ID: "c-abandoned", By: lostEditAgent}, "Bravo", nil)
+	service.SetAfterSpeculativeMutationForTest(nil)
+	if !mutated || panicErr == nil || !strings.Contains(panicErr.Error(), marker) {
+		t.Fatalf("the speculative mark answered %v after mutation=%t, want its post-mutation panic", panicErr, mutated)
+	}
+	if write.replayed != len(priorUpdates) || !reflect.DeepEqual(write.updates, priorUpdates) {
+		t.Fatal("the abandon did not retain the prior updates at its replay boundary")
+	}
+	rebuilt, err := service.writeDocument(edit.ctx, write)
+	if err != nil {
+		t.Fatalf("rebuild the abandoned write: %v", err)
+	}
+	if rebuilt != write.storedState || write.storedStateCause != storedStateAbandoned {
+		t.Fatal("the next operation did not take the production abandoned-state rebuild path")
+	}
+	prior, err := treeOfUnshared(rebuilt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	markdown, err := documentMarkdownValid(prior)
+	if err != nil || !strings.Contains(markdown, "Alpha paragraph edited.") {
+		t.Fatalf("the rebuild lost the prior edit: markdown=%q error=%v", markdown, err)
+	}
+	if _, _, found := pmdoc.FindMark(prior.Node(), string(MarkComment), "c-abandoned"); found {
+		t.Fatal("the rebuild kept the abandoned mark")
+	}
+	client := write.clientID
+	since := rebuilt.StateVector()[client]
 	if _, err := service.ApplyOps(edit.ctx, artifactID, []model.EditOp{{
 		Op: "replace", Find: "Bravo paragraph.", With: "Bravo paragraph edited.",
 	}}, lostEditAgent, nil); err != nil {
 		t.Fatalf("the edit after the rebuild: %v", err)
 	}
-	if write.tree == nil {
-		t.Fatal("the edit after the abandon left the write no rendering of the state it made")
+	if write.loss == nil || write.loss.client != client || write.loss.since != since {
+		t.Fatal("the later edit's loss record does not use the rebuilt write's client and clock")
+	}
+	var authored pmdoc.AuthoredText
+	if _, _, err := service.speculateOperation(write, rebuilt, func(txn *crdt.Transaction) error {
+		var err error
+		authored, err = pmdoc.AuthoredTextRuns(txn.GetXmlFragment(fragmentName), client, since, nil)
+		return err
+	}); err != nil {
+		t.Fatalf("read the later edit's authored text: %v", err)
+	}
+	if len(authored) == 0 || !reflect.DeepEqual(authored, write.loss.inserted) {
+		t.Fatalf("the loss record holds %v, want the rebuilt client's actual authored text %v", write.loss.inserted, authored)
 	}
 	// The browser removes, in the room, the paragraph the edit after the rebuild rewrote.
 	edit.browserWrites(t, withoutTopLevelBlock("Bravo paragraph."))
 
-	_, err := service.SnapshotVersion(edit.ctx, artifactID, lostEditAgent)
+	_, err = service.SnapshotVersion(edit.ctx, artifactID, lostEditAgent)
 	var lost *ErrEditLost
 	if !errors.As(err, &lost) {
 		t.Fatalf("snapshot = %v, want the edit made after the rebuild refused as lost", err)
 	}
 }
 
-// pmdoc.Update rewrites a block it passes over in place when an operation inserts or removes a
-// block above it, so a batch's own update re-inserts the text of paragraphs no operation names -
-// and a concurrent deletion takes that text exactly as it takes an operation's own. The batch
-// wrote it, so the batch answers for it: such a block belongs to every operation of the batch,
-// and the paragraph never vanishes while the edit reports success.
-func TestABatchAnswersForTheBlocksItsUpdateRewroteInPassing(t *testing.T) {
+// Inserting or deleting above a kept paragraph preserves its Yjs items. A concurrent browser
+// deletion can then land beside the batch without removing text the batch authored: both
+// operations succeed, one version is written, and the kept paragraph retains its characters.
+func TestABatchKeepsShiftedItemsWhileAConcurrentDeletionLandsBesideIt(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
 		name    string
 		ops     []model.EditOp
 		deletes string
-		gone    string
+		kept    string
+		stored  string
 	}{
 		{
 			name: "an insert above the edited paragraph",
@@ -492,7 +533,8 @@ func TestABatchAnswersForTheBlocksItsUpdateRewroteInPassing(t *testing.T) {
 				{Op: "replace", Find: "Charlie paragraph.", With: "Charlie paragraph edited."},
 			},
 			deletes: "Bravo paragraph.",
-			gone:    "Alpha paragraph.",
+			kept:    "Alpha paragraph.",
+			stored:  "Zero paragraph.\n\nAlpha paragraph.\n\nCharlie paragraph edited.\n",
 		},
 		{
 			name: "a delete above the edited paragraph",
@@ -501,41 +543,60 @@ func TestABatchAnswersForTheBlocksItsUpdateRewroteInPassing(t *testing.T) {
 				{Op: "replace", Find: "Charlie paragraph.", With: "Charlie paragraph edited."},
 			},
 			deletes: "Alpha paragraph.",
-			gone:    "Bravo paragraph.",
+			kept:    "Bravo paragraph.",
+			stored:  "Bravo paragraph.\n\nCharlie paragraph edited.\n",
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			service, artifactID := newTestService(t)
 			service.settle = time.Hour
 			seedServiceText(t, service, artifactID, "Alpha paragraph.\n\nBravo paragraph.\n\nCharlie paragraph.\n")
-			// The browser has the document open, so its room is loaded.
 			if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
 				t.Fatalf("load the document's room: %v", err)
 			}
+			if versions := specVersions(t, service.store, artifactID); versions != 1 {
+				t.Fatalf("the fixture has %d versions, want only its seeded version", versions)
+			}
+			kept := ""
+			for _, block := range liveTree(t, service, artifactID).Children {
+				if blockOwnText(block) == test.kept {
+					kept = block.ID()
+					break
+				}
+			}
+			if kept == "" {
+				t.Fatalf("the fixture has no kept paragraph %q", test.kept)
+			}
+			items := lossTextItems(t, service.srv.GetDoc(artifactID), kept)
+			if len(items) == 0 {
+				t.Fatal("the kept paragraph has no character identities to preserve")
+			}
 			edit := startEditInFlight(t, service, artifactID, test.ops...)
 			edit.browserWrites(t, withoutTopLevelBlock(test.deletes))
-
-			_, err := service.SnapshotVersion(edit.ctx, artifactID, lostEditAgent)
-			var lost *ErrEditLost
-			if !errors.As(err, &lost) {
-				t.Fatalf("snapshot = %v, want the batch refused: its own update rewrote %q, and the browser's deletion took it", err, test.gone)
+			version, err := service.SnapshotVersion(edit.ctx, artifactID, lostEditAgent)
+			if err != nil || !version.Wrote {
+				t.Fatalf("snapshot = %+v, error %v; want the batch to write one version", version, err)
 			}
-			if len(lost.Ops) == 0 {
-				t.Fatalf("refusal names no operation: %v", lost)
+			if err := edit.ledger.Commit(context.Background()); err != nil {
+				t.Fatalf("commit the batch: %v", err)
 			}
-
-			// Nothing of the refused batch survives, and the paragraph the rewrite would have
-			// taken is still in the document.
-			edit.ledger.Discard()
-			if err := edit.tx.Rollback(context.Background()); err != nil {
-				t.Fatalf("roll back: %v", err)
+			waitForLandedAppends(t, service, artifactID)
+			if lost, known := edit.ledger.LostOps(artifactID); !known || len(lost) != 0 {
+				t.Fatalf("lost operations = %v, known=%t; want an empty loss verdict", lost, known)
 			}
-			live, err := service.Text(context.Background(), artifactID)
+			if versions := specVersions(t, service.store, artifactID); versions != 2 {
+				t.Fatalf("the batch left %d versions, want exactly one new version after the seeded one", versions)
+			}
+			stored, err := service.storedTree(context.Background(), artifactID)
 			if err != nil {
-				t.Fatalf("read live document: %v", err)
+				t.Fatalf("read the stored document: %v", err)
 			}
-			if !strings.Contains(live, test.gone) {
-				t.Fatalf("live document = %q, want %q still in it", live, test.gone)
+			markdown, err := documentMarkdown(stored)
+			if err != nil || markdown != test.stored {
+				t.Fatalf("stored document = %q, error %v; want %q", markdown, err, test.stored)
+			}
+			if after := lossTextItems(t, service.srv.GetDoc(artifactID), kept); !reflect.DeepEqual(after, items) {
+				t.Fatalf("the batch changed kept character identities: before %v, after %v", items, after)
 			}
 		})
 	}
@@ -571,5 +632,154 @@ func TestAnEditThatInsertsNothingStillReachesAVerdict(t *testing.T) {
 				t.Fatalf("verdict = %v, want nothing lost", lost)
 			}
 		})
+	}
+}
+
+// lossTextItems records the live character identities of one block, from an atomic copy of the
+// document. Equal words reinserted under new clocks do not satisfy this assertion.
+func lossTextItems(t *testing.T, doc *crdt.Doc, blockID string) map[crdt.ClientID][]pmdoc.ClockRun {
+	t.Helper()
+	copy := newDocumentCopy()
+	defer copy.Destroy()
+	if err := crdt.ApplyUpdateV1(copy, crdt.EncodeStateAsUpdateV1(doc, nil), nil); err != nil {
+		t.Fatal(err)
+	}
+	items := map[crdt.ClientID][]pmdoc.ClockRun{}
+	for client := range copy.StateVector() {
+		runs, err := pmdoc.AuthoredTextRuns(copy.GetXmlFragment(fragmentName), client, 0, map[string]struct{}{blockID: {}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(runs[blockID]) > 0 {
+			items[client] = runs[blockID]
+		}
+	}
+	return items
+}
+
+// Both update paths answer for text they actually author. The incremental path loses its
+// replacement; the whole-update fallback can also lose text it rewrote in passing. Refusal keeps
+// the protected paragraph's original Yjs characters and writes no version.
+func TestABatchAnswersForTheTextItsIncrementalAndWholeUpdatesActuallyWrite(t *testing.T) {
+	t.Parallel()
+	for _, path := range []string{"incremental", "whole update"} {
+		for _, test := range []struct {
+			name      string
+			ops       []model.EditOp
+			protected string
+		}{
+			{
+				name: "an insert above the edited paragraph",
+				ops: []model.EditOp{
+					{Op: "insert", Before: "start", Markdown: "Zero paragraph.\n"},
+					{Op: "replace", Find: "Charlie paragraph.", With: "Charlie paragraph edited."},
+				},
+				protected: "Alpha paragraph.",
+			},
+			{
+				name: "a delete above the edited paragraph",
+				ops: []model.EditOp{
+					{Op: "delete", Find: "Alpha paragraph."},
+					{Op: "replace", Find: "Charlie paragraph.", With: "Charlie paragraph edited."},
+				},
+				protected: "Bravo paragraph.",
+			},
+		} {
+			t.Run(path+"/"+test.name, func(t *testing.T) {
+				service, artifactID := newTestService(t)
+				service.settle = time.Hour
+				whole := path == "whole update"
+				markdown := "Alpha paragraph.\n\nBravo paragraph.\n\nCharlie paragraph.\n"
+				if whole {
+					markdown += "\n```\nDiscard this block.\n```\n"
+				}
+				seedServiceText(t, service, artifactID, markdown)
+				if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
+					t.Fatal(err)
+				}
+				ops := append([]model.EditOp(nil), test.ops...)
+				if whole {
+					tail := liveTree(t, service, artifactID).Children[3].ID()
+					if err := service.srv.Apply(context.Background(), artifactID, func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
+						element := doc.GetXmlFragment(fragmentName).Children()[3].(*crdt.YXmlElement)
+						text := element.Children()[0].(*crdt.YXmlText)
+						transact(func(txn *crdt.Transaction) { text.InsertEmbed(txn, 0, "embedded ", nil) })
+					}); err != nil {
+						t.Fatal(err)
+					}
+					// Removing the flagged code block lets the fallback write a readable tree.
+					ops = append([]model.EditOp{{Op: "delete", Block: tail}}, ops...)
+				}
+				var protected, collateral string
+				for _, block := range liveTree(t, service, artifactID).Children {
+					if blockOwnText(block) == test.protected {
+						protected = block.ID()
+					}
+					if blockOwnText(block) == "Bravo paragraph." {
+						collateral = block.ID()
+					}
+				}
+				if protected == "" || collateral == "" {
+					t.Fatal("the fixture did not identify its protected and collateral paragraphs")
+				}
+				live := service.srv.GetDoc(artifactID)
+				items := lossTextItems(t, live, protected)
+				versions := specVersions(t, service.store, artifactID)
+				edit := startEditInFlight(t, service, artifactID, ops...)
+				write := joinedLiveWrite(edit.ctx, artifactID)
+				if whole && (write.loss == nil || len(write.loss.inserted[collateral]) == 0) {
+					t.Fatal("the whole-update fallback did not record the text it authored in passing")
+				}
+				if !whole {
+					copy := newDocumentCopy()
+					defer copy.Destroy()
+					if err := crdt.ApplyUpdateV1(copy, crdt.EncodeStateAsUpdateV1(live, nil), nil); err != nil {
+						t.Fatal(err)
+					}
+					for _, update := range write.updates {
+						if err := crdt.ApplyUpdateV1(copy, update, nil); err != nil {
+							t.Fatal(err)
+						}
+					}
+					if after := lossTextItems(t, copy, protected); !reflect.DeepEqual(after, items) {
+						t.Fatalf("the incremental update rewrote untouched characters: before %v, after %v", items, after)
+					}
+				}
+				if whole {
+					// The browser deletes its original element directly, without asking the
+					// stricter transaction tree reader to read the flagged code block.
+					index := 2
+					if test.protected == "Bravo paragraph." {
+						index = 0
+					}
+					fragment := live.GetXmlFragment(fragmentName)
+					live.Transact(func(txn *crdt.Transaction) { fragment.Delete(txn, index, 1) })
+				} else {
+					edit.browserWrites(t, withoutTopLevelBlock("Charlie paragraph."))
+				}
+				_, err := service.SnapshotVersion(edit.ctx, artifactID, lostEditAgent)
+				var lost *ErrEditLost
+				if !errors.As(err, &lost) {
+					t.Fatalf("snapshot = %v, want the batch's authored text refused as lost", err)
+				}
+				if len(lost.Ops) == 0 {
+					t.Fatalf("refusal names no operation: %v", lost)
+				}
+				edit.ledger.Discard()
+				if err := edit.tx.Rollback(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+				if after := specVersions(t, service.store, artifactID); after != versions {
+					t.Fatalf("the refused batch left %d versions, want %d", after, versions)
+				}
+				text, err := service.Text(context.Background(), artifactID)
+				if err != nil || !strings.Contains(text, test.protected) {
+					t.Fatalf("live document = %q, error %v; want %q still in it", text, err, test.protected)
+				}
+				if after := lossTextItems(t, live, protected); !reflect.DeepEqual(after, items) {
+					t.Fatalf("the refused batch changed protected characters: before %v, after %v", items, after)
+				}
+			})
+		}
 	}
 }

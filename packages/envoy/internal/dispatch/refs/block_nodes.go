@@ -431,7 +431,7 @@ func (b *BlockIndexing) planBlockParents(
 	if len(nodes.blocks) == 0 {
 		return nil, placement, nil
 	}
-	places := b.placements(index)
+	places := b.placements(index, askParents)
 	placed, parents := placeBlocks(nodes, places)
 	if only != nil {
 		kept := 0
@@ -524,6 +524,11 @@ func (b *BlockIndexing) planBlockParents(
 // pass (DeriveBlockIndex) the blocks whose place in the document that read found moved since the
 // index was written -
 //
+//   - every block while this build drains its mark or replaces another release's index: those
+//     rows do not prove that the store states their parents;
+//   - readings in answered asks whose ask block the version changed: their store parent is the
+//     ask the block shows, which only the block's own text (its state, its copy source) moves,
+//     and parent_block_id names the block either way, so the derived read cannot see the change;
 //   - the blocks the version changed, which the pass writes rows for anyway, a block whose row
 //     names no node among them (its row learns the address of its node in the projection);
 //   - the blocks the version holds in another block than the index does, which the derived read
@@ -543,6 +548,7 @@ type blockPlacements struct {
 	refKey  string
 	derived map[string]struct{}
 	moved   map[string]struct{}
+	asks    map[string]string
 	placed  map[string]blockFarEnd
 }
 
@@ -551,6 +557,11 @@ type blockPlacements struct {
 func (p blockPlacements) places(id, parent string) bool {
 	if p.all {
 		return true
+	}
+	if _, reading := p.asks[id]; reading && parent != "" {
+		if _, askChanged := p.derived[parent]; askChanged {
+			return true
+		}
 	}
 	if _, changed := p.derived[id]; changed {
 		return true
@@ -562,18 +573,17 @@ func (p blockPlacements) places(id, parent string) bool {
 	return moved
 }
 
-// placements is the blocks this pass places (blockPlacements): every node for a pass over a
-// whole read of the index, and otherwise the blocks the version changed and the blocks its
-// derived read found moved, with the placements an earlier indexing of this transaction left,
-// which stand for the stored rows that read compared (BlockIndex.placed). It reads nothing of
-// the database: the one scan the derived read makes of the document's rows answers what the
-// version moved as well as what it changed (derivedBlocksQuery).
-func (b *BlockIndexing) placements(index BlockIndex) blockPlacements {
+// placements is the blocks this pass places (blockPlacements): every node for a whole read, a
+// drain of this build's mark (which the forms drain sets before it indexes, oweDocumentIndex) or
+// a pass replacing another release's index. Otherwise the derived read names the blocks the
+// version changed or moved, and the readings in answered asks whose ask block it changed: a
+// pass costs the blocks it changed, never every answered reading of the document.
+func (b *BlockIndexing) placements(index BlockIndex, askParents map[string]string) blockPlacements {
 	derived, held := index.derivedIDs()
-	if !held {
+	if !held || index.stand.owed || index.stand.stale() {
 		return blockPlacements{all: true}
 	}
-	return blockPlacements{refKey: b.refKey, derived: derived, moved: index.movedBlocks(), placed: index.placed}
+	return blockPlacements{refKey: b.refKey, derived: derived, moved: index.movedBlocks(), placed: index.placed, asks: askParents}
 }
 
 // queueBlockParents queues the projection of every placed block's parent into document_blocks.

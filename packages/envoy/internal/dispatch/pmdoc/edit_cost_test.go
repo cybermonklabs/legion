@@ -88,6 +88,14 @@ func paragraphOf(inline ...*Node) *Node {
 	return &Node{Type: "paragraph", Children: inline}
 }
 
+// readingRefusalFixture is the paragraph that writes markdown as its own block after a blank
+// line: the inline html value is written as it stands, so the block's rendering holds it whole.
+// It stands in this file, which the Job copies onto the base tree, because misreadVerdictRows,
+// which the base runs too, takes it beside reading_refusals_test.go's head-only table.
+func readingRefusalFixture(markdown string) *Node {
+	return paragraphOf(textOf("A paragraph whose html writes the fixture."), narrowedHTML("\n\n"+markdown))
+}
+
 // headingOf is a heading of level holding text.
 func headingOf(level int, text string) *Node {
 	return &Node{Type: "heading", Attrs: Attrs{Core: HeadingAttrs{Level: Some(float64(level))}}, Children: []*Node{textOf(text)}}
@@ -1960,7 +1968,6 @@ func verbatimShapes(t testing.TB) []verbatimShape {
 		{"a front-matter node defining [x] before a paragraph holding [x]", document(paragraphOf(textOf("Intro.")), frontmatterOf("[x]: https://example.com"), paragraphOf(textOf("See [x] here."))), 2, false},
 		{"a front-matter node holding - one before a bullet list", document(paragraphOf(textOf("Intro.")), frontmatterOf("- one"), bulletList(false, listItem(false, paragraph("two")))), 2, false},
 		{"a front-matter node holding [^n]: note before a paragraph holding [^n]", document(paragraphOf(textOf("Intro.")), frontmatterOf("[^n]: note"), paragraphOf(textOf("See [^n] here."))), 2, false},
-		{"a code block whose language is `\\n~~~", document(codeBlockOf("`\n~~~", "x := 1"), after()), 1, false},
 		{"a code block whose language is ~`", document(codeBlockOf("~`", "x := 1"), after()), 1, false},
 		{"a link whose title is a\\n~~~\\nb", document(link("a\n~~~\nb"), after()), 1, false},
 		{"a paragraph holding a code span a\\n~~~\\nb", document(paragraphOf(textOf("a\n~~~\nb", Mark{Type: "inlineCode"})), after()), 1, false},
@@ -2132,6 +2139,8 @@ func spliceDecisionRows(t testing.TB) []spliceDecisionRow {
 	add("a-list-marker-class-changed", lists, newBlockChanger(lists, "changed", "the first list ordered").replace(ordered).keep(4).done(), true).rendered = []int{1, 2}
 	code := document(codeBlockOf(nil, "a\n~~~\n```\nb"), paragraph("After the code."))
 	add("after-a-code-block-holding-fences", code, editedAt(t, code, 1), true)
+	language := document(codeBlockOf("`\n~~~", "x := 1"), paragraph("The paragraph after."))
+	add("after-a-normalized-code-language", language, editedAt(t, language, 1), true)
 	front := parsedTree(t, "---\ntitle: x\n---\n\nAfter the front matter.\n")
 	if front.Children[0].Type != "frontmatter" {
 		t.Fatalf("the closed front matter reads as %s", front.Children[0].Type)
@@ -2627,6 +2636,38 @@ func misreadVerdictRows(t testing.TB) []misreadRow {
 	}
 	deepBesidePadding := identified(document(deep, shortRowTable(101, 1000), shortRowTable(2, 1), paragraphOf(textOf("After."))))
 	add("a 101-deep quote beside untouched short rows one cell past 100,000, with a third block edited", deepBesidePadding, editedAt(t, deepBesidePadding, 3), "", -1, -1)
+	// A literal HTML value can emit tables the node-level table walk cannot see. The
+	// layout's parse still records their padding; the verdict must apply the document's
+	// read-back budget to those records, including an untouched follower's share.
+	literalTable := func(width, rows int) string {
+		return "|" + strings.Repeat(" h |", width) + "\n|" + strings.Repeat(" - |", width) + "\n" + strings.TrimSuffix(strings.Repeat("| b |\n", rows), "\n")
+	}
+	belowLiteral := literalTable(1000, 100) + "\n\n" + literalTable(100, 1)
+	exactLiteral := belowLiteral + "\n\n" + literalTable(2, 1)
+	overLiteral := exactLiteral + "\n\n" + literalTable(2, 1)
+	for _, place := range narrowedPlaces() {
+		if place.last || !place.admits(narrowedWriter{inline: false}) {
+			continue
+		}
+		for _, bound := range []struct {
+			name, markdown, refusal string
+			checks, renders         int
+		}{
+			{"99,999 cells", belowLiteral, "", 0, 0},
+			{"100,000 cells", exactLiteral, "", 0, 0},
+			{"100,001 cells", overLiteral, "limit 100000", 1, 2},
+		} {
+			doc := document()
+			if !place.first {
+				doc.Children = append(doc.Children, paragraph("An intro paragraph."))
+			}
+			doc.Children = append(doc.Children, place.hold(paragraph("An ordinary paragraph.")), readingRefusalFixture(bound.markdown))
+			identified(doc)
+			add("literal table padding "+bound.name+" after "+place.name, doc, editedAt(t, doc, 0), bound.refusal, bound.checks, bound.renders)
+		}
+	}
+	isolated := identified(document(paragraph("An ordinary paragraph."), readingRefusalFixture(literalTable(1001, 101))))
+	add("an ordinary paragraph beside the literal 101,000-cell refusal", isolated, editedAt(t, isolated, 0), "limit 100000", 1, 2)
 	return rows
 }
 
@@ -2640,8 +2681,8 @@ func TestTouchedBlockReadBackVerdictEqualsTheWholeVerdict(t *testing.T) {
 		t.Helper()
 		r := renderingOf(t, before)
 		want := RefuseMisreadWrite(before, change.next)
-		if got := verdict(before, r.layout, change.next, change.runs); !sameRefusal(got, want) {
-			t.Errorf("%s: the touched blocks' verdict is %v; the whole one %v", name, got, want)
+		if got := verdict(before, r.layout, change.next, change.runs); !sameRefusal(got, want) || reflect.TypeOf(got) != reflect.TypeOf(want) {
+			t.Errorf("%s: the touched blocks' verdict is %T %v; the whole one %T %v", name, got, got, want, want)
 		}
 		return want
 	}
@@ -3795,7 +3836,7 @@ func buildVerbatimInventory() map[verbatimField]verbatimRow {
 		fields("callout", BlockIDAttr, "kind", "title"),
 		fields("ask", BlockIDAttr, "answer", "answered_at", "answered_by", "copied_from", "copied_from_document", "invalid", "multiple", "selected", "shaped", "state", "urgency"),
 		fields("requirement", BlockIDAttr),
-		fields("plan_task", BlockIDAttr, "merges", "needs", "owner", "parent", "serves", "steps"),
+		fields("plan_task", BlockIDAttr, "docs", "merges", "needs", "owner", "parent", "serves", "size", "skills", "steps"),
 		fields("check", BlockIDAttr, "ci_check", "ci_repo", "negative_control", "program", "run", "serves", "subject", "surface", "when"),
 		fields("decision", BlockIDAttr, "decided_by", "from_ask", "kept_by", "kept_text_sum", "replaced", "shaped", "uncertainty", "uncertainty_reason"),
 		fields("reading", BlockIDAttr),

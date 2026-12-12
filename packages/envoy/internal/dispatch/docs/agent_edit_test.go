@@ -393,24 +393,26 @@ func editCostGuardedRows() []editCostGuardedRow {
 			ops:  replaceAlpha,
 		})
 	}
-	// These shapes do not read back even before the edit. Remove the offending block by id:
-	// a clean repair exercises the original layout's guard, whereas an unrelated text edit
-	// must refuse the unchanged link-reference definition or broken code language.
+	// Delete the browser-written block by id. A reference definition still needs a whole repair;
+	// a code language's later line is written inside its fence, so removing that block splices.
+	// The same rows hold both the service's result and the work recorder to those decisions.
 	for _, guarded := range []struct {
-		name   string
-		blocks []*pmdoc.Node
-		repair int
+		name    string
+		blocks  []*pmdoc.Node
+		repair  int
+		splices bool
 	}{
 		{"a link definition in a front-matter node, with a call after it", []*pmdoc.Node{
 			opening("Opening paragraph."), front("---\n[x]: https://example.com\n---"), opening("A paragraph calls [x]."), alpha(), bravo(),
-		}, 1},
-		{"a code block whose language closes its own fence", []*pmdoc.Node{code("`\n~~~", "code"), alpha(), bravo()}, 0},
+		}, 1, false},
+		{"a code block whose later language line is fenced", []*pmdoc.Node{code("`\n~~~", "code"), alpha(), bravo()}, 0, true},
 	} {
 		guarded.blocks[guarded.repair].Attrs.BlockID = pmdoc.Some("verbatim-block")
 		rows = append(rows, editCostGuardedRow{
-			name: guarded.name,
-			tree: &pmdoc.Node{Type: "doc", Children: guarded.blocks},
-			ops:  []model.EditOp{{Op: "delete", Block: "verbatim-block"}},
+			name:    guarded.name,
+			tree:    &pmdoc.Node{Type: "doc", Children: guarded.blocks},
+			ops:     []model.EditOp{{Op: "delete", Block: "verbatim-block"}},
+			splices: guarded.splices,
 		})
 	}
 	// The narrowed verbatim-text rule: text written as it stands that reads
@@ -438,6 +440,7 @@ func editCostGuardedRows() []editCostGuardedRow {
 		{"a link whose title opens with a fence character", linked("~note")},
 		{"an image whose title opens with a fence character", midLine(image)},
 		{"a code block whose language opens with a tilde", code("~x", "code")},
+		{"a code block whose later language line is fenced", code("`\n~~~", "code")},
 	} {
 		rows = append(rows, editCostGuardedRow{
 			name:    "narrowed: " + readsBack.name,
@@ -458,6 +461,17 @@ func editCostGuardedRows() []editCostGuardedRow {
 			cause: "verbatim text",
 		})
 	}
+	// A block replacement reaches the write's read-back verdict before the growth weigh.
+	// Literal HTML can emit padding the table-node walk misses; its refusal remains classified.
+	// The cause is the head's wholeCauseBlocksUndecided (edits.go), written out as the row above
+	// writes its own: the Job copies this file onto the base tree, which holds no such constant.
+	literalPadding := "|" + strings.Repeat(" h |", 1001) + "\n|" + strings.Repeat(" - |", 1001) + "\n" + strings.Repeat("| b |\n", 101)
+	rows = append(rows, editCostGuardedRow{
+		name:  "literal HTML tables past the read-back padding budget",
+		tree:  &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{alpha(), midLine(html("\n\n" + literalPadding)), bravo()}},
+		ops:   []model.EditOp{{Op: "replace", Find: "Alpha paragraph holds the words the edit rewrites.", With: "- First item.\n- Second item."}},
+		cause: "the blocks do not decide the read-back",
+	})
 	// The table cases: a render that spends exactly the span budget writes every cell, one that
 	// spends a cell more and one whose gap fill the budget stops each leave cells out, and the
 	// edit beside them answers and stores what this tree's own operations do. Each row's document
@@ -2343,7 +2357,7 @@ func TestARepeatedPhraseReadsOnlyTheChosenOccurrence(t *testing.T) {
 	})
 	t.Run("a match spanning two blocks", func(t *testing.T) {
 		t.Parallel()
-		service, artifactID := editCostRoom(t, "A"+strings.Repeat(" ", 10)+"\n\nB\n\nA  B\n")
+		service, artifactID := editCostRoom(t, "A"+strings.Repeat(" ", 10)+"\n\nB\n")
 		before := documentText(t, service, artifactID)
 		spanning := []model.EditOp{{Op: "replace", Find: "A B", With: "C", Occurrence: occurrence(0)}}
 		_, wantErr := editCostAnswer(t, before, spanning...)
@@ -2398,4 +2412,64 @@ func TestARepeatedPhraseReadsOnlyTheChosenOccurrence(t *testing.T) {
 		}
 		editCostStoredTextIs(t, service, artifactID, want)
 	})
+}
+
+// Conditional ID repair takes an already recorded strict-reader refusal rather
+// than reading an untouched block again. A normal one-block edit remains sparse,
+// and removing the refused content clears its cached error with its block flag.
+func TestAConditionalRepairUsesCachedReaderRefusalsWithoutAWholeRead(t *testing.T) {
+	t.Parallel()
+	for _, refused := range []bool{false, true} {
+		t.Run(fmt.Sprintf("refused=%t", refused), func(t *testing.T) {
+			service, artifactID := editCostCreatedRoom(t, proseFixture1MiB(t))
+			if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
+				t.Fatal(err)
+			}
+			var lastID string
+			if refused {
+				editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
+					last := tree.Children[len(tree.Children)-1]
+					lastID = last.ID()
+					last.Attrs.BlockID = pmdoc.Attr[string]{}
+					return tree
+				})
+				if err := editCostBrowserWrite(service, artifactID, "Paragraph 0 holds", func(txn *crdt.Transaction, text *crdt.YXmlText) {
+					text.InsertEmbed(txn, 0, "an embedded string", nil)
+				}); err != nil {
+					t.Fatal(err)
+				}
+				waitForLandedAppends(t, service, artifactID)
+			}
+			ops := []model.EditOp{{Op: "replace", Find: "Paragraph 4 holds", With: "Paragraph 4 firmly holds"}}
+			_, err := editCostApply(service, artifactID, ops, replayValidToken(t, service, artifactID))
+			if refused && !errors.Is(err, ErrDocSchema) || !refused && err != nil {
+				t.Fatalf("the conditional edit answered %v, refused=%t", err, refused)
+			}
+			requireSparse := func(label string) {
+				t.Helper()
+				work, held := readBlockWork(t, service)
+				if !held || len(work.Whole) != 0 || len(work.Loaded) != 0 {
+					t.Fatalf("%s: held=%t whole=%+v loaded=%+v, want no whole read or load", label, held, work.Whole, work.Loaded)
+				}
+				t.Logf("%s: whole=%+v loaded=%+v read=%+v", label, work.Whole, work.Loaded, work.Read)
+			}
+			requireSparse("one-block conditional edit of 1 MiB")
+			if refused {
+				if err := editCostBrowserWrite(service, artifactID, "", func(txn *crdt.Transaction, text *crdt.YXmlText) {
+					text.Delete(txn, 0, 1)
+				}); err != nil {
+					t.Fatal(err)
+				}
+				editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
+					tree.Children[len(tree.Children)-1].Attrs.BlockID = pmdoc.Some(lastID)
+					return tree
+				})
+				waitForLandedAppends(t, service, artifactID)
+				if _, err := editCostApply(service, artifactID, ops, replayValidToken(t, service, artifactID)); err != nil {
+					t.Fatalf("the edit after removing the refused content: %v", err)
+				}
+				requireSparse("the cleared block's next conditional edit")
+			}
+		})
+	}
 }

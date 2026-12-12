@@ -26,6 +26,10 @@
 //     128-bit shape and spread fingerprints to reproduce whole-document alignment and the exact
 //     ordered stale-difference verdict without parsing untouched blocks. Refusal candidates and
 //     guarded documents still use RefuseMisreadStored with whole trees and the stored bytes.
+//   - Layout.RefuseMisreadWrite checks touched blocks against the read-back budget using the
+//     kept blocks' recorded padding, including tables emitted by literal HTML. A possible budget
+//     overflow takes the whole verdict so its refusal text and schema classification stay exact;
+//     a write within the bound reads and renders no additional untouched block.
 //
 // Core node and mark attributes have typed fields. Each field distinguishes a
 // missing value from an explicit null so a document can be sent back as read.

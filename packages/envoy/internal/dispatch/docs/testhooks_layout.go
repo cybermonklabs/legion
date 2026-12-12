@@ -30,7 +30,7 @@ func (s *Service) LayoutFlagsForTest(artifactID string) []byte {
 			// A schema-refused document may have no rendering. Its live-reader flags still
 			// stand on the room's block records, from the same load or commit.
 			for _, block := range room.blocks {
-				if block.refusesTransaction {
+				if block.refusesTransaction != nil {
 					flags[block.id] = true
 				}
 			}

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 )
 
 // The sparse document: an agent edit reads only the top-level
@@ -236,4 +237,47 @@ func SparseRuns(doc *Node, liveBlocks int) (runs []BlockRun, blocks []*Node) {
 	}
 	gap(liveBlocks)
 	return runs, blocks
+}
+
+// ValidateSparseDocument validates doc with the layout of its unread stand-ins, so transforms
+// make the same staged-element check as a fragment parsed beside that sparse document.
+func (l *Layout) ValidateSparseDocument(doc *Node, operation string) (ValidDocument, error) {
+	valid, err := ValidateDocument(doc, operation)
+	if err != nil {
+		return ValidDocument{}, err
+	}
+	valid.layout = l
+	return valid, nil
+}
+
+// ParseSparseFragment parses markdown written into a sparse live document, as
+// ParseFragmentHolding does for a whole tree, or as ParseFragmentInto does where parent names a
+// typed block. The layout supplies the staged elements of untouched stand-ins without reading
+// their blocks. Changed, removed and filled blocks take their elements from live itself.
+func (l *Layout) ParseSparseFragment(markdown string, opensDocument bool, parent string, budget *WriteBudget, live *Node) (*Node, error) {
+	return parseForWriteHolding(markdown, nil, live, opensDocument && parent == "", parent, budget, l)
+}
+
+// heldUncreatable adds the staged elements of doc's unfilled stand-ins to present. The layout
+// describes their original live indexes, which stand-ins keep when an operation moves them;
+// a replacement has no live index and a deletion leaves no stand-in to consult.
+func (l *Layout) heldUncreatable(doc *Node, present map[Element]bool) error {
+	for _, block := range doc.Children {
+		if !block.Unfilled() {
+			continue
+		}
+		if l == nil {
+			return fmt.Errorf("%w: the staged elements of an unread block need its layout", ErrStandIn)
+		}
+		index, _ := block.LiveIndex()
+		at, found := slices.BinarySearchFunc(l.uncreatable, int32(index), func(record blockElements, index int32) int {
+			return int(record.block - index)
+		})
+		if found {
+			for _, element := range l.uncreatable[at].elements {
+				present[element] = true
+			}
+		}
+	}
+	return nil
 }

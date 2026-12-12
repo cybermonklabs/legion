@@ -65,9 +65,9 @@ import (
 // comment.
 //
 // The same fixture holds the `narrowed` and `folded labels` lines, which the command posts
-// before the diagnostic's own and which change none of them and no verdict
-// (the lines themselves are listed in agent_edit_share_test.go): the same reading at the
-// narrowed flag of R1's seventh case, where
+// before the diagnostic's own. The narrowed shares supply the verdict; the writer-rule
+// diagnostic is unchanged (the lines themselves are listed in agent_edit_share_test.go). At the
+// narrowed flag of R1's seventh case,
 // a block holding text the renderer writes as it stands is marked only where the block's own
 // rendering, read at its place, is refused or does not read back as the block as written. Each
 // branch of the rule below has its narrowed row beside it, since the narrowed table reads the
@@ -93,18 +93,17 @@ func TestAgentEditShareDiagnosticCountsTheUnknownStates(t *testing.T) {
 	to := from.Add(hours * time.Hour)
 
 	// The shapes the fixture's documents are built from, each with the block a later change
-	// rewrites last. `flagged` holds a code block whose language the renderer writes right
-	// after the fence it chose, which the parse of that render reads back as the same
-	// language: the live tree and the markdown both flagged. `added` holds the language
-	// " ~note", whose leading space the parse trims, so the markdown is flagged where the live
-	// tree is not. `front` holds a front-matter node that is not first and `firstFront` a first
-	// one the parser does not read whole, neither of which parses back as front matter: the
-	// live tree is flagged and the markdown is not. `refused` holds an inline `<!--`, whose
+	// rewrites last. `flagged` holds a code block whose language "~`" does not read back:
+	// the live tree and its markdown are both flagged at the narrowed flag. `added` holds
+	// the language " ~note", whose leading space the parse trims, so the markdown is flagged
+	// where the live tree is not. `front` holds a front-matter node that is not first and
+	// `firstFront` a first one the parser does not read whole. Neither parses back as front
+	// matter: the live tree is flagged and the markdown is not. `refused` holds an inline `<!--`, whose
 	// render pmdoc refuses to parse at all, and `spanHTML` a code span across lines beside an
 	// inline html node that is one complete tag, whose render the parse reads back flagged by
 	// neither writer.
 	flagged := func(block *pmdoc.Node) *pmdoc.Node {
-		return editCostDoc(editCostCodeBlock("~note", "x := 1"), block)
+		return editCostDoc(editCostCodeBlock("~`", "x := 1"), block)
 	}
 	plain := func(block *pmdoc.Node) *pmdoc.Node {
 		return editCostDoc(editCostParagraph(editCostText("A document of plain text.")), block)
@@ -271,6 +270,9 @@ func TestAgentEditShareDiagnosticCountsTheUnknownStates(t *testing.T) {
 		return editCostDoc(editCostParagraph(editCostHTML("<pre>")),
 			editCostParagraph(editCostText("A paragraph the block of HTML would take.")), block)
 	})
+	seed("code-language-reads-back", false, func(block *pmdoc.Node) *pmdoc.Node {
+		return editCostDoc(editCostCodeBlock("~note", "x := 1"), block)
+	})
 	for _, slug := range []string{"folded-markdown", "markdown-only-added", "markdown-only-span-html"} {
 		storeUpdatesBeyondTheMargin(t, ctx, database, documents[slug].id, beyondTheMargin())
 	}
@@ -334,53 +336,33 @@ func TestAgentEditShareDiagnosticCountsTheUnknownStates(t *testing.T) {
 	requireOutputLine(t, out,
 		"agent-edit-share: current trees documents=17 flagged=9 not_flagged=6 no_state=0 refused=2 flagged_edits=9 share=0.53")
 
-	// The same seventeen edits at the narrowed flag of R1's seventh case, which the command
-	// posts before the diagnostic's own lines and which changes none of them and no verdict.
-	// Of the fixture's shapes, `flagged`'s code block, whose language is `~note`, reads back under the backtick fence the renderer
-	// chooses, and `added`'s, whose language is " ~note", the writer rule never marked; so of
-	// the eight documents the fold classes exactly, only `front`, `firstFront`, `refused` and
-	// `spanHTML` are flagged here - a later front-matter node, a first one the parser does not
-	// read whole, an inline `<!--` whose block the parse refuses, and a code span across lines
-	// beside a complete tag alone in its paragraph, which the parse reads as a block of HTML.
-	// The nine requests the fold leaves unknown are uncertain, since the run's own narrowed
-	// table holds six states an exact narrowed class flags that their markdown calls not
-	// flagged.
+	// The same seventeen edits at the narrowed flag. The "~`" code language, front matter,
+	// refused comment and code span beside standalone HTML stay flagged; " ~note" stays
+	// unmarked on the live tree. The five flagged markdown states now agree with the exact
+	// class. The dangerous cell still leaves the four clean markdown requests uncertain,
+	// and the unreadable-in-range request stays uncertain.
 	//
-	// The states behind them: 26 the fold read as trees, ten of them flagged; eight read only
-	// as a version's stored markdown, none of which the round-trip class flags and none of
-	// which the render of its own parse changes at all, since rendering each markdown's parse
-	// gives that markdown again; and two no reading classed, the refused markdown of
-	// `refused-markdown` and the fold `unreadable-in-range` refuses. Every state of the eight
-	// exactly classed requests stands in the table: the six flagged states whose markdown is
-	// not flagged, the two of `added`, whose markdown the round trip flags where the live
-	// tree is not marked at all, five that agree unflagged, the one state no version stands
-	// at, and the two whose markdown the parse refuses. Five of the seventeen documents'
-	// current stored trees are flagged at the narrowed flag and two are refused, one agent
-	// edit each.
-	//
-	// The folded-label bracket decides every state it reads: no tree, and no markdown that
-	// the render of its parse gives back, spells two labels the parser reads as one, so its
-	// low share is zero and the two requests it cannot decide are the ones holding a state a
-	// reading refused.
+	// The folded-label bracket cannot decide a flagged markdown state from its misread
+	// parse: those five requests and the refused-markdown request enter its high share.
 	for _, want := range []string{
-		"agent-edit-share: narrowed agent edits=17 flagged=4 not_flagged=4 uncertain=9",
-		"agent-edit-share: narrowed uncertain states_differ=0 unknown_state=9 no_state=0 caller_kind=0 non_200=0 reference=0",
-		"agent-edit-share: narrowed share low=0.24 high=0.76",
-		"agent-edit-share: narrowed flagged documents low=4 high=13",
-		"agent-edit-share: narrowed states exact=26 exact_flagged=10 markdown=8 markdown_flagged=0 unread=2",
-		"agent-edit-share: narrowed states other_renderer flagged=0",
+		"agent-edit-share: narrowed agent edits=17 flagged=9 not_flagged=3 uncertain=5",
+		"agent-edit-share: narrowed uncertain states_differ=0 unknown_state=5 no_state=0 caller_kind=0 non_200=0 reference=0",
+		"agent-edit-share: narrowed share low=0.53 high=0.82",
+		"agent-edit-share: narrowed flagged documents low=9 high=14",
+		"agent-edit-share: narrowed states exact=26 exact_flagged=17 markdown=8 markdown_flagged=5 unread=2",
+		"agent-edit-share: narrowed states other_renderer flagged=5",
 		"agent-edit-share: narrowed states markdown unmarked_change=0",
 		// The two documents of the `refused` shape hold an inline html `<!--`, a block of
 		// HTML of kind 2 that no blank line ends, and each has two flagged exact states.
 		"agent-edit-share: narrowed states flagged inline_html block_start kind_1=0 kind_2=4 kind_3=0 kind_5=0 sum=4 kind_4=0",
-		"agent-edit-share: narrowed exact_class flagged_markdown_flagged=0 flagged_markdown_not_flagged=6 not_flagged_markdown_flagged=2 not_flagged_markdown_not_flagged=5",
+		"agent-edit-share: narrowed exact_class flagged_markdown_flagged=2 flagged_markdown_not_flagged=6 not_flagged_markdown_flagged=2 not_flagged_markdown_not_flagged=3",
 		"agent-edit-share: narrowed exact_class no_markdown=1 refused=2 dangerous=6",
-		"agent-edit-share: narrowed current trees documents=17 flagged=5 not_flagged=10 no_state=0 refused=2 flagged_edits=5 share=0.29",
-		"agent-edit-share: folded labels requests low=0 high=2 share low=0.00 high=0.12",
-		"agent-edit-share: folded labels documents low=0 high=2",
-		"agent-edit-share: folded labels undecided markdown_changed=0 no_state=0 refused=2",
+		"agent-edit-share: narrowed current trees documents=17 flagged=9 not_flagged=6 no_state=0 refused=2 flagged_edits=9 share=0.53",
+		"agent-edit-share: folded labels requests low=0 high=6 share low=0.00 high=0.35",
+		"agent-edit-share: folded labels documents low=0 high=6",
+		"agent-edit-share: folded labels undecided markdown_changed=5 no_state=0 refused=1",
 		"agent-edit-share: folded labels current trees documents=17 folded=0 unfolded=15 no_state=0 refused=2 folded_edits=0 share=0.00",
-		"agent-edit-share: folded labels above the bound high=0.12: the counts go to the architect before R1's narrowed words go up",
+		"agent-edit-share: folded labels above the bound high=0.35: the counts go to the architect before R1's narrowed words go up",
 	} {
 		requireOutputLine(t, out, want)
 	}
@@ -469,11 +451,10 @@ func TestAgentEditShareDiagnosticCountsTheUnknownStates(t *testing.T) {
 		"agent-edit-share: uncertain states_differ=0 unknown_state=0 no_state=0 caller_kind=0 non_200=0 reference=0",
 		"agent-edit-share: share low=0.09 high=0.09",
 		"agent-edit-share: diagnostic exact_class flagged_markdown_flagged=2 flagged_markdown_not_flagged=0 not_flagged_markdown_flagged=0 not_flagged_markdown_not_flagged=18",
-		// At the narrowed flag the `flagged` document's code block reads back, so no state of
-		// this day is flagged and no cell of the narrowed table disagrees either: the
-		// compacted plain document's markdown stands for it, and no request is uncertain.
-		"agent-edit-share: narrowed agent edits=11 flagged=0 not_flagged=11 uncertain=0",
-		"agent-edit-share: narrowed share low=0.00 high=0.00",
+		// The code language does not read back, so its request stays flagged at the narrowed
+		// flag and the clean markdown request stays not flagged.
+		"agent-edit-share: narrowed agent edits=11 flagged=1 not_flagged=10 uncertain=0",
+		"agent-edit-share: narrowed share low=0.09 high=0.09",
 		"agent-edit-share: narrowed exact_class no_markdown=0 refused=0 dangerous=0",
 		"agent-edit-share: verdict pass")
 
@@ -506,8 +487,8 @@ func TestAgentEditShareDiagnosticCountsTheUnknownStates(t *testing.T) {
 		// The other direction at the narrowed flag, where the round-trip class flags the
 		// markdown of the code block whose language the parse trims and the live tree holds no
 		// marked block at all: it is posted and moves no class.
-		"agent-edit-share: narrowed agent edits=12 flagged=0 not_flagged=12 uncertain=0",
-		"agent-edit-share: narrowed exact_class flagged_markdown_flagged=0 flagged_markdown_not_flagged=0 not_flagged_markdown_flagged=2 not_flagged_markdown_not_flagged=20",
+		"agent-edit-share: narrowed agent edits=12 flagged=1 not_flagged=11 uncertain=0",
+		"agent-edit-share: narrowed exact_class flagged_markdown_flagged=2 flagged_markdown_not_flagged=0 not_flagged_markdown_flagged=2 not_flagged_markdown_not_flagged=18",
 		"agent-edit-share: narrowed exact_class no_markdown=0 refused=0 dangerous=0",
 		"agent-edit-share: verdict pass")
 
@@ -522,10 +503,19 @@ func TestAgentEditShareDiagnosticCountsTheUnknownStates(t *testing.T) {
 		"agent-edit-share: diagnostic exact_class flagged_markdown_flagged=2 flagged_markdown_not_flagged=0 not_flagged_markdown_flagged=0 not_flagged_markdown_not_flagged=18",
 		// The narrowed flag answers it the same way: the state no reading classes leaves the
 		// request uncertain on a day whose narrowed table holds no disagreeing cell.
-		"agent-edit-share: narrowed agent edits=11 flagged=0 not_flagged=10 uncertain=1",
-		"agent-edit-share: narrowed share low=0.00 high=0.09",
+		"agent-edit-share: narrowed agent edits=11 flagged=1 not_flagged=9 uncertain=1",
+		"agent-edit-share: narrowed share low=0.09 high=0.18",
 		"agent-edit-share: narrowed exact_class no_markdown=0 refused=0 dangerous=0",
 		"agent-edit-share: verdict inconclusive")
+
+	// A writer-rule flag alone must not fail the real command entrypoint.
+	run("a code language whose rendering reads back",
+		[]string{line("code-language-reads-back")}, 0,
+		"agent-edit-share: agent edits=1 flagged=1 not_flagged=0 uncertain=0",
+		"agent-edit-share: share low=1.00 high=1.00",
+		"agent-edit-share: narrowed agent edits=1 flagged=0 not_flagged=1 uncertain=0",
+		"agent-edit-share: narrowed share low=0.00 high=0.00",
+		"agent-edit-share: verdict pass")
 
 	// The folded-label bracket's own rows, each a day of nine edits of a document whose every
 	// state the fold reads and whose labels hold no fold, beside the one document the row is
@@ -592,6 +582,8 @@ func TestAgentEditShareDiagnosticCountsTheUnknownStates(t *testing.T) {
 		"agent-edit-share: agent edits=9 flagged=0 not_flagged=9 uncertain=0",
 		"agent-edit-share: share low=0.00 high=0.00",
 		"agent-edit-share: current trees documents=2 flagged=1 not_flagged=1 no_state=0 refused=0 flagged_edits=1 share=0.11",
+		"agent-edit-share: narrowed share low=0.00 high=0.00",
+		"agent-edit-share: narrowed current trees documents=2 flagged=1 not_flagged=1 no_state=0 refused=0 flagged_edits=1 share=0.11",
 		"agent-edit-share: verdict fail")
 
 	// A flagged state holding a block of HTML that outlives a blank line: the `<pre>` tag the

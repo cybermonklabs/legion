@@ -2212,7 +2212,11 @@ func sparseBatchTree(sparse *sparseBatch) *batchTree {
 func (t *batchTree) validated(operation string) (pmdoc.ValidDocument, error) {
 	if !t.done {
 		t.done = true
-		t.valid, t.err = pmdoc.ValidateDocument(t.node, operation)
+		if t.sparse != nil {
+			t.valid, t.err = t.sparse.layout.ValidateSparseDocument(t.node, operation)
+		} else {
+			t.valid, t.err = pmdoc.ValidateDocument(t.node, operation)
+		}
 	}
 	return t.valid, t.err
 }
@@ -2285,6 +2289,33 @@ func (t *batchTree) needBlock(blockID string, last bool) error {
 	return t.sparse.fillBlock(t.node, blockID, last)
 }
 
+// sameMoveContent compares a move's reordered blocks without treating an unread
+// stand-in as different content. A move preserves the root's attributes and marks.
+// Only differing pairs need their content, and the first unequal pair ends the read.
+func (t *batchTree) sameMoveContent(next *pmdoc.Node) (bool, error) {
+	if len(next.Children) != len(t.node.Children) {
+		return false, nil
+	}
+	for index, after := range next.Children {
+		before := t.node.Children[index]
+		if before == after {
+			continue
+		}
+		for _, block := range []*pmdoc.Node{before, after} {
+			if block.Unfilled() {
+				live, _ := block.LiveIndex()
+				if err := t.sparse.fill(live); err != nil {
+					return false, err
+				}
+			}
+		}
+		if !before.Equal(after) {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
 // tableIndexOf is the row or column index op names on the block blockID, with that block read
 // into the tree first: the table's own index, as tableIndex reads it.
 func (t *batchTree) tableIndexOf(blockID, axis string, raw json.RawMessage) (int, error) {
@@ -2327,6 +2358,26 @@ func (t *batchTree) wholeNode() (*pmdoc.Node, error) {
 		}
 	}
 	return t.node, nil
+}
+
+// parseFragment reads an operation's markdown against the elements the current document holds,
+// including staged elements in untouched blocks. The sparse layout records those elements, so
+// the parser need not read their blocks. Without a layout the whole tree supplies that context.
+func (t *batchTree) parseFragment(markdown string, opensDocument bool, parent string, budget *pmdoc.WriteBudget) (*pmdoc.Node, error) {
+	live := t.node
+	if t.sparse != nil {
+		if t.sparse.layout != nil {
+			return t.sparse.layout.ParseSparseFragment(markdown, opensDocument, parent, budget, live)
+		}
+		var err error
+		if live, err = t.wholeNode(); err != nil {
+			return nil, err
+		}
+	}
+	if parent != "" {
+		return pmdoc.ParseFragmentInto(markdown, parent, budget, live)
+	}
+	return pmdoc.ParseFragmentHolding(markdown, opensDocument, budget, live)
 }
 
 // repeatedBlockID is the refusal of an operation that would leave one block id on two blocks:
@@ -2450,7 +2501,7 @@ func runBatch(start *batchTree, ops []model.EditOp, validate operationValidator,
 	// uncontended path, and a one-operation batch needs none of it (editBatch.writes).
 	tellOperationsApart := len(ops) > 1
 	var blockText map[string]string
-	if tellOperationsApart {
+	if tellOperationsApart && tree.sparse == nil {
 		blockText = pmdoc.BlockText(tree.node)
 	}
 	for index, op := range ops {
@@ -2469,11 +2520,6 @@ func runBatch(start *batchTree, ops []model.EditOp, validate operationValidator,
 		var deleted deleteTarget
 		var next *pmdoc.Node
 		var err error
-		if op.Block != "" {
-			if err = tree.needBlock(op.Block, false); err != nil {
-				return editBatch{}, stampOperation(index, err)
-			}
-		}
 		if op.Op == "delete" {
 			deleted, next, err = deleteOperation(tree, op)
 		} else {
@@ -2482,11 +2528,24 @@ func runBatch(start *batchTree, ops []model.EditOp, validate operationValidator,
 		if err != nil {
 			return editBatch{}, stampOperation(index, err)
 		}
-		if next.Equal(tree.node) {
+		equal := next.Equal(tree.node)
+		if !equal && op.Op == "move" && tree.sparse != nil {
+			equal, err = tree.sameMoveContent(next)
+			if err != nil {
+				return editBatch{}, stampOperation(index, err)
+			}
+		}
+		if equal {
 			unchanged = append(unchanged, index)
 		}
 		var wrote []string
 		if tellOperationsApart {
+			// A sparse lookup may have filled an existing block while resolving this
+			// operation. Include those newly read ids in the input, or a later delete
+			// mistakes the original container for an inserted block and drops its inserts.
+			if tree.sparse != nil {
+				blockText = pmdoc.BlockText(tree.node)
+			}
 			prior := blockText
 			written[index].ids, blockText = pmdoc.BlocksGainingText(blockText, next)
 			// The blocks an insert or a move wrote, which a later delete of a block holding them
@@ -2894,9 +2953,9 @@ func applyOperation(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget,
 		// so only markdown read at the document's level reads it.
 		var with *pmdoc.Node
 		if boundary.Holder != nil && pmdoc.IsTypedBlock(boundary.Holder.Type) {
-			with, err = uploadedInput(pmdoc.ParseFragmentInto(op.Markdown, boundary.Holder.Type, budget, tree.node))
+			with, err = uploadedInput(tree.parseFragment(op.Markdown, false, boundary.Holder.Type, budget))
 		} else {
-			with, err = parseFragmentInput(op.Markdown, opensDocument(tree.node, at.From), budget, tree.node)
+			with, err = uploadedInput(tree.parseFragment(op.Markdown, opensDocument(tree.node, at.From), "", budget))
 		}
 		if err != nil {
 			return nil, invalidMarkdownOp("markdown", err)
@@ -2931,7 +2990,8 @@ func applyOperation(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget,
 			if err != nil {
 				return nil, err
 			}
-			out = pmdoc.AgreeWithReadBack(tree.node, out, index, index, false)
+			found := matchBlocks{first: index, last: index, blocks: len(tree.node.Children)}
+			out = tree.agreeWithReadBack(valid, out, found, "")
 		}
 		if err := tree.repeatedBlockID(out, with); err != nil {
 			return nil, &ErrInvalidOp{Field: "markdown", Reason: err.Error()}
@@ -3144,6 +3204,9 @@ func heldDelete(tree *batchTree, op model.EditOp, field, blockID string) (delete
 	if err != nil {
 		return deleteTarget{}, invalidSchemaOp(field, err)
 	}
+	if err := tree.needBlock(blockID, false); err != nil {
+		return deleteTarget{}, blockNotFound(tree, op, field, blockID, err)
+	}
 	ids, err := valid.BlockDescendantIDs(blockID)
 	if err != nil {
 		return deleteTarget{}, invalidSchemaOp(field, blockNotFound(tree, op, field, blockID, err))
@@ -3292,8 +3355,11 @@ func insertInto(tree *batchTree, op model.EditOp, blockID string, budget *pmdoc.
 	if err != nil {
 		return nil, invalidSchemaOp("markdown", err)
 	}
+	if err := tree.needBlock(blockID, false); err != nil {
+		return nil, blockNotFound(tree, op, "into", blockID, err)
+	}
 	out, with, err := valid.InsertInto(blockID, func(parent string) (*pmdoc.Node, error) {
-		fragment, err := uploadedInput(pmdoc.ParseFragmentInto(op.Markdown, parent, budget, tree.node))
+		fragment, err := uploadedInput(tree.parseFragment(op.Markdown, false, parent, budget))
 		return fragment, invalidMarkdownOp("markdown", err)
 	})
 	if errors.Is(err, pmdoc.ErrHoldsNoBlocks) {
@@ -3302,7 +3368,7 @@ func insertInto(tree *batchTree, op model.EditOp, blockID string, budget *pmdoc.
 	if err != nil {
 		return nil, invalidSchemaOp("markdown", blockNotFound(tree, op, "into", blockID, err))
 	}
-	if err := pmdoc.RepeatedBlockID(tree.node, out, with); err != nil {
+	if err := tree.repeatedBlockID(out, with); err != nil {
 		return nil, &ErrInvalidOp{Field: "markdown", Reason: err.Error()}
 	}
 	// What is stored is the document's rendering, as for every insert, and a run that judges
@@ -3310,7 +3376,7 @@ func insertInto(tree *batchTree, op model.EditOp, blockID string, budget *pmdoc.
 	if backs == nil {
 		return out, nil
 	}
-	if err := pmdoc.RefuseMisreadWrite(tree.node, out); err != nil {
+	if err := tree.refuseMisreadWrite(out); err != nil {
 		return nil, invalidSchemaOp("markdown", err)
 	}
 	return out, nil
@@ -4162,7 +4228,7 @@ func applyReplace(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget, b
 				return nil, err
 			}
 			// The blocks the document keeps are the second parse's, the one the batch pays for.
-			if with, err = parseFragmentInput(read.markdown, opensDocument(tree.node, r.From), budget, tree.node); err != nil {
+			if with, err = uploadedInput(tree.parseFragment(read.markdown, opensDocument(tree.node, r.From), "", budget)); err != nil {
 				return nil, invalidMarkdownOp("with", err)
 			}
 		} else if with, err = inlineReplacement(read.markdown, edgesOf(at, r), budget); err != nil {
@@ -4348,7 +4414,7 @@ func readReplacementWith(tree *batchTree, at pmdoc.TextblockAt, r pmdoc.Range, o
 	// elements are counted across every parse of its markdown (pmdoc's elementCount), so charging
 	// this parse as well would halve the `with` one operation may send. The cost is one uncharged
 	// parse an operation, bounded by a budget of its own as every other parse is.
-	parsed, err := pmdoc.ParseFragmentHolding(replacement, opensDocument(tree.node, r.From), pmdoc.NewWriteBudget(), tree.node)
+	parsed, err := tree.parseFragment(replacement, opensDocument(tree.node, r.From), "", pmdoc.NewWriteBudget())
 	switch {
 	case err == nil:
 		// Which way the `with` goes is its blocks' types and nothing else.

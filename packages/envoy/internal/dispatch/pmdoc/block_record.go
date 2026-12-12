@@ -419,9 +419,9 @@ func (l *Layout) TasksRecorded() (TaskProgress, bool) {
 // Measure is what the blocks of markdown, the rendering l was recorded with, weigh and count: the
 // summed element weight, the summed nodes the parser's guard reads, the summed cells its parses
 // pad their tables' short rows with, and the DocumentSize those give, which is
-// MeasureDocument(markdown). No block is parsed here: each block's counts are the ones the render
-// that wrote it recorded. A layout whose blocks were not measured (measuredBlocks) measures the
-// markdown whole.
+// MeasureDocument(markdown). Each block's counts are the ones the render that wrote it recorded.
+// A layout whose blocks were not measured, or whose schema read refused a block before it could
+// record its complete syntax weight, measures the markdown whole.
 func (l *Layout) Measure(markdown string) (weight, nodes, padding int, size DocumentSize) {
 	if l == nil || !l.measuredBlocks || len(l.blocks) != len(l.ends) {
 		return measureMarkdown(markdown)
@@ -433,8 +433,11 @@ func (l *Layout) Measure(markdown string) (weight, nodes, padding int, size Docu
 		padding += int(record.padding)
 		counted = counted && record.flags&blockCounted != 0
 	}
+	if !counted {
+		return measureMarkdown(markdown)
+	}
 	size = DocumentSize{Bytes: len(markdown)}
-	if counted && nodes <= nodeGuard*MaxDocumentElements && padding <= maxTablePaddingCells {
+	if nodes <= nodeGuard*MaxDocumentElements && padding <= maxTablePaddingCells {
 		size.Elements, size.Counted = weight, true
 	}
 	return weight, nodes, padding, size

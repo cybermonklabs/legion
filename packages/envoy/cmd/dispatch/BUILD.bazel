@@ -182,6 +182,7 @@ go_test(
     srcs = [
         "acknowledged_edits_multiprocess_test.go",
         "agent_edit_share_diagnostic_test.go",
+        "agent_edit_share_narrowed_test.go",
         "agent_edit_share_test.go",
         "agent_edit_tally_test.go",
         "answerer_azure_test.go",

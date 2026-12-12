@@ -11,6 +11,7 @@ package docs
 // symbol.
 
 import (
+	"context"
 	"strings"
 	"testing"
 
@@ -51,11 +52,14 @@ type replayWorkRow struct {
 // one load a cold write makes.
 func (row replayWorkRow) run(t *testing.T, cold bool) {
 	t.Helper()
-	service, artifactID := editCostRoom(t, row.markdown)
+	service, artifactID := editCostCreatedRoom(t, row.markdown)
 	ops := row.ops(t, service, artifactID)
 	if cold {
 		closeDocumentRoom(t, service, artifactID)
+	} else if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
+		t.Fatalf("load the warm document: %v", err)
 	}
+	requireIndexedEditSeed(t, service, artifactID)
 	if _, err := editCostApply(service, artifactID, ops, nil); err != nil {
 		t.Fatalf("the block replacement of %s: %v", row.name, err)
 	}
@@ -63,13 +67,26 @@ func (row replayWorkRow) run(t *testing.T, cold bool) {
 	if !held {
 		t.Fatalf("this tree's document service records no block work: the recorder is the head's, and this test runs there")
 	}
+	t.Logf("the block replacement of %s: whole=%+v loaded=%+v", row.name, work.Whole, work.Loaded)
+	wantWhole := 0
+	if cold {
+		wantWhole = 1
+	}
+	if len(work.Whole) != wantWhole {
+		t.Errorf("the block replacement of %s recorded %d whole entries (%+v), want %d",
+			row.name, len(work.Whole), work.Whole, wantWhole)
+	}
 	for _, whole := range work.Whole {
-		t.Errorf("the block replacement of %s read or rendered the document whole at %s (cause %q), want neither", row.name, whole.Site, whole.Cause)
+		if !cold || whole.Site != "cold load" || whole.Cause != "load" {
+			t.Errorf("the block replacement of %s read or rendered the document whole at %s (cause %q), want only the cold load on a cold edit", row.name, whole.Site, whole.Cause)
+		}
 	}
 	loads := len(work.Loaded)
 	switch {
 	case cold && loads != 1:
 		t.Errorf("the cold block replacement of %s decoded %d stored histories (%v), want the cold load alone", row.name, loads, work.Loaded)
+	case cold && loads == 1 && work.Loaded[0].Tag != "cold load":
+		t.Errorf("the cold block replacement of %s loaded %+v, want the cold load alone", row.name, work.Loaded)
 	case !cold && loads != 0:
 		t.Errorf("the warm block replacement of %s decoded %d stored histories (%v), want none", row.name, loads, work.Loaded)
 	}

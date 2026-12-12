@@ -205,3 +205,24 @@ func TestTheReplayRenameIsABijectionOverMintedIds(t *testing.T) {
 		}
 	})
 }
+
+func TestTheReplayRenameScopesMintedIdsToTheirShape(t *testing.T) {
+	t.Parallel()
+	base := replayRows("edmint-00000001", "edmint-00000002", seededCallout)
+	head := replayRows("edmint-00000007", "edmint-00000008", seededCallout)
+	secondBase := replayRows("edmint-00000007", "edmint-00000008", seededCallout)
+	secondHead := replayRows("edmint-00000008", "edmint-00000007", seededCallout)
+	for index := range secondBase {
+		secondBase[index].Shape = "another.md"
+		secondHead[index].Shape = "another.md"
+	}
+	base = append(base, secondBase...)
+	head = append(head, secondHead...)
+	if err := replayCompare(io.Discard, replayFile(t, "base.jsonl", base...), replayFile(t, "head.jsonl", head...)); err != nil {
+		t.Fatalf("independent shapes reusing numeric ids contaminated each other: %v", err)
+	}
+	head[3].ReadBack = json.RawMessage(`{"blocks":[{"id":"edmint-00000007"},{"id":"edmint-00000007"}]}`)
+	if err := replayCompare(io.Discard, replayFile(t, "base.jsonl", base...), replayFile(t, "head.jsonl", head...)); err == nil {
+		t.Fatal("a broken relationship within the second shape was found equal")
+	}
+}

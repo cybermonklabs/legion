@@ -3,6 +3,7 @@ package pmdoc
 import (
 	"bytes"
 	"fmt"
+	"reflect"
 	"runtime"
 	"strconv"
 	"sync"
@@ -634,6 +635,15 @@ func (l *Layout) AddedBytesForTest() (int, map[string]int) {
 	parts["since"] = sliceBytesForTest(l.since)
 	parts["span charges"] = sliceBytesForTest(l.charges)
 	parts["transaction reader"] = sliceBytesForTest(l.readerRefused)
+	parts["transaction reader"] += sliceBytesForTest(l.readerErrors)
+	for _, err := range l.readerErrors {
+		if err != nil {
+			parts["transaction reader"] += len(err.Error())
+			if typ := reflect.TypeOf(err); typ.Kind() == reflect.Pointer {
+				parts["transaction reader"] += int(typ.Elem().Size())
+			}
+		}
+	}
 	parts["uncreatable elements"] = sliceBytesForTest(l.uncreatable)
 	for _, block := range l.uncreatable {
 		parts["uncreatable elements"] += sliceBytesForTest(block.elements)

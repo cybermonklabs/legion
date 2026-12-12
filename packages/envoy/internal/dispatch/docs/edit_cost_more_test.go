@@ -103,6 +103,22 @@ func replayMoreShapes() []replayShape {
 			},
 		},
 		replayShape{
+			// The repair is in a later untouched block, not the edited neighbour.
+			// The strict reader still reports the earlier untouched embed first.
+			name:  "crafted/earlier-untouched-embed-before-a-later-id-repair",
+			craft: stringEmbed,
+			tree: func() *pmdoc.Node {
+				tree := editCostMoreTwoParagraphs(true)
+				tree.Children = append(tree.Children, &pmdoc.Node{
+					Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "Charlie paragraph lacks its id."}},
+				})
+				return tree
+			},
+			edits: func(*pmdoc.Node) []replayEdit {
+				return []replayEdit{{name: "conditional", ops: editBravo, precondition: replayValidToken}}
+			},
+		},
+		replayShape{
 			// The same with the non-embed contents of pmdoc/read_unshared_test.go:357, a format
 			// that is not an object, in an untouched paragraph.
 			name:  "crafted/format-not-an-object-conditional",

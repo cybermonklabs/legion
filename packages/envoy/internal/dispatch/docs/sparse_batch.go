@@ -65,7 +65,7 @@ type sparseBatch struct {
 //
 // The read of the batch's blocks is counted once on the write's fork reads, whatever it fills
 // afterwards (countSparseBatchRead): one agent edit reads its state once.
-func (s *Service) newSparseBatch(txn *crdt.Transaction, fragment *crdt.YXmlFragment, layout *pmdoc.Layout) (*sparseBatch, error) {
+func (s *Service) newSparseBatch(txn *crdt.Transaction, fragment *crdt.YXmlFragment, layout *pmdoc.Layout, strictRepair bool) (*sparseBatch, error) {
 	if fragment == nil {
 		return nil, errDocUnloaded
 	}
@@ -73,6 +73,14 @@ func (s *Service) newSparseBatch(txn *crdt.Transaction, fragment *crdt.YXmlFragm
 	census, err := finder.BlockIDCensus()
 	if err != nil {
 		return nil, documentSchemaError(err)
+	}
+	// A conditional ID repair uses the strict transaction reader's verdict,
+	// unlike an ordinary edit. The layout already holds the exact refusal of
+	// each flagged block; no block is read again to decide this guarded path.
+	if strictRepair && len(census.RepairBlocks()) > 0 {
+		if err := layout.TransactionReaderError(); err != nil {
+			return nil, documentSchemaError(err)
+		}
 	}
 	currentBlockWork().streamedPass("BlockIDCensus")
 	batch := &sparseBatch{

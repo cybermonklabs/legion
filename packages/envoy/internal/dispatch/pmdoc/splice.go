@@ -63,7 +63,7 @@ func (d ValidDocument) SpliceCut(r Range, with *Node) (*Node, CutRows, error) {
 	if err := standInWithin(doc, r); err != nil {
 		return nil, cut, err
 	}
-	if err := validateTransformed(with, doc); err != nil {
+	if err := validateTransformed(with, doc, d.layout); err != nil {
 		return nil, cut, err
 	}
 	if r.From == r.To {

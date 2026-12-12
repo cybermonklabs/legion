@@ -653,6 +653,13 @@ func unknownBeside(doc *Node, err error) error {
 // called only when nodes hold such an element. A test process told to (CreateStagedForTest)
 // refuses none.
 func refuseUncreatable(nodes []*Node, held func() *Node) error {
+	return refuseUncreatableInLayout(nodes, held, nil)
+}
+
+// refuseUncreatableInLayout also reads the elements of unfilled top-level stand-ins from their
+// rendering's layout. Filled and changed blocks are read from the current tree, so an element
+// removed by an earlier operation is not kept alive by the old layout.
+func refuseUncreatableInLayout(nodes []*Node, held func() *Node, layout *Layout) error {
 	manifest := active.Load()
 	if len(manifest.uncreatable) == 0 || createStaged.Load() {
 		return nil
@@ -678,6 +685,11 @@ func refuseUncreatable(nodes []*Node, held func() *Node) error {
 				}
 				return true
 			})
+			if len(present) < len(made) {
+				if err := layout.heldUncreatable(source, present); err != nil {
+					return err
+				}
+			}
 		}
 	}
 	for _, element := range made {

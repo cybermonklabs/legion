@@ -19,7 +19,7 @@ import (
 //
 // An agent edit's version is written from a rendering - its markdown, its block offsets and its
 // layout, which the write's splice left (spliceWritten) - and its tree holds a stand-in for every
-// top-level block the edit never read. Nothing here walks that tree. The offsets record each
+// top-level block the edit never read. Nothing here walks those unread blocks. The offsets record each
 // typed block's id and the attributes its opening line wrote (pmdoc.BlockOffset), which are
 // exactly the inputs the strip's choice turns on, so the choice costs the document's ask blocks
 // and nothing more: no block is read, no tree is walked and no document is rendered where no ask
@@ -125,6 +125,29 @@ type askBlockRead struct {
 // block the edit never read (pmdoc.StandIn) is read from the write's own state, inside one
 // speculation that restores the document, one block at a time and no more.
 func (s *Service) askBlockNodes(ctx context.Context, rendered renderedTree, write *liveWrite, wanted []renderedAskBlock) (map[string]askBlockRead, error) {
+	// A whole tree can hold empty paragraphs that render no offset. Place its asks
+	// by their actual top-level holder rather than counting only written blocks.
+	if rendered.tree != nil && !holdsUnreadBlock(rendered.tree) {
+		nodes := make(map[string]askBlockRead, len(wanted))
+		wantedIDs := make(map[string]struct{}, len(wanted))
+		for _, block := range wanted {
+			wantedIDs[block.id] = struct{}{}
+		}
+		for top, holder := range rendered.tree.Children {
+			pmdoc.Walk(holder, func(node *pmdoc.Node) bool {
+				if node.Type == askBlockType {
+					if _, wanted := wantedIDs[node.ID()]; wanted {
+						nodes[node.ID()] = askBlockRead{holder: holder, node: node, top: top}
+					}
+				}
+				return true
+			})
+		}
+		if len(nodes) != len(wanted) {
+			return nil, fmt.Errorf("the version's ask strip found %d of %d ask blocks in its tree", len(nodes), len(wanted))
+		}
+		return nodes, nil
+	}
 	placed, tops := topLevelBlocksOf(rendered.offsets, wanted)
 	if rendered.tree == nil {
 		return nil, fmt.Errorf("the version's ask strip holds no tree of the rendering its %d ask blocks stand in", len(wanted))

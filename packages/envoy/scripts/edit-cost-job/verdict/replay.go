@@ -126,18 +126,24 @@ func checkDigests(path string, rows []replayRow) error {
 	return nil
 }
 
-// mintedNames names each minted id of a tree's file, by the order the ids first appear in it: one
-// name for each distinct id, across the whole file, so the rename is a bijection within the tree.
-func mintedNames(raw []string) map[string]string {
-	names := map[string]string{}
-	for _, line := range raw {
+// mintedNames names each minted id in order of first appearance within its shape.
+// The generator resets its counter for each shape, so equal numeric ids in two shapes
+// have no relationship. Within one shape the rename remains a bijection across all rows.
+func mintedNames(rows []replayRow, raw []string) map[string]map[string]string {
+	shapes := map[string]map[string]string{}
+	for at, line := range raw {
+		names := shapes[rows[at].Shape]
+		if names == nil {
+			names = map[string]string{}
+			shapes[rows[at].Shape] = names
+		}
 		for _, id := range mintedID.FindAllString(line, -1) {
 			if _, named := names[id]; !named {
 				names[id] = fmt.Sprintf("edmint-#%d", len(names)+1)
 			}
 		}
 	}
-	return names
+	return shapes
 }
 
 // rename writes each minted id of text as its name. A text holding no minted id comes back as it
@@ -220,10 +226,10 @@ func replayCompare(w io.Writer, basePath, headPath string) error {
 	if len(base) == 0 || len(head) == 0 {
 		return fmt.Errorf("the replay wrote %d rows at the base and %d at the head, and an empty file is no evidence", len(base), len(head))
 	}
-	baseNames, headNames := mintedNames(baseRaw), mintedNames(headRaw)
+	baseNames, headNames := mintedNames(base, baseRaw), mintedNames(head, headRaw)
 	for at := range min(len(base), len(head)) {
-		baseRow := columnsOf(base[at], baseNames)
-		headRow := columnsOf(head[at], headNames)
+		baseRow := columnsOf(base[at], baseNames[base[at].Shape])
+		headRow := columnsOf(head[at], headNames[head[at].Shape])
 		for column := range baseRow {
 			if baseRow[column].Value == headRow[column].Value {
 				continue
@@ -238,8 +244,15 @@ func replayCompare(w io.Writer, basePath, headPath string) error {
 	if len(base) != len(head) {
 		return fmt.Errorf("the replay wrote %d rows at the base and %d at the head, equal as far as the shorter runs", len(base), len(head))
 	}
-	fmt.Fprintf(w, "replay-compare: %d rows, equal column by column after the rename of %d minted ids at the base and %d at the head; %d seeded ids kept their bytes\n",
-		len(base), len(baseNames), len(headNames), len(seededNames(baseRaw)))
+	countNames := func(shapes map[string]map[string]string) int {
+		count := 0
+		for _, names := range shapes {
+			count += len(names)
+		}
+		return count
+	}
+	fmt.Fprintf(w, "replay-compare: %d rows, equal column by column after the rename of %d shape-scoped minted ids at the base and %d at the head; %d seeded ids kept their bytes\n",
+		len(base), countNames(baseNames), countNames(headNames), len(seededNames(baseRaw)))
 	return nil
 }
 

@@ -408,10 +408,11 @@ func TestAnEditsPointerCheckAllocatesInProportion(t *testing.T) {
 // is a document whose encode would pass that cap, refused with this tree's own words.
 func TestADecodableStatePastTheClockThresholdIsNotCopied(t *testing.T) {
 	// Not parallel: measures allocation.
-	service, artifactID := editCostRoom(t, proseFixture100KiB(t))
+	service, artifactID := editCostCreatedRoom(t, proseFixture100KiB(t))
 	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
 		t.Fatalf("load the document's room: %v", err)
 	}
+	requireIndexedEditSeed(t, service, artifactID)
 	// A browser's typing past the threshold: text inserted and taken out again in one
 	// transaction, which advances the document's clocks and leaves its rendering as it was.
 	editCostAdvanceClocks(t, service, artifactID, 1_100_000)
@@ -571,7 +572,8 @@ func TestARepeatedPhraseAllocatesNothingPerUnselectedMatch(t *testing.T) {
 	// Not parallel: measures allocation.
 	const phrase = "the shared phrase"
 	const selected = "Alpha paragraph holds " + phrase + " the edit rewrites.\n"
-	ops := []model.EditOp{{Op: "replace", Find: "Alpha paragraph holds", With: "Alpha paragraph now holds"}}
+	first := 0
+	ops := []model.EditOp{{Op: "replace", Find: phrase, With: "another phrase", Occurrence: &first}}
 	// Two documents of the same markdown length: one whose untouched paragraph holds the phrase
 	// ten times and is padded with words that match nothing of it, one whose paragraph holds it
 	// 10,000 times.
@@ -592,10 +594,11 @@ func TestARepeatedPhraseAllocatesNothingPerUnselectedMatch(t *testing.T) {
 	}
 	measure := func(untouched string) uint64 {
 		t.Helper()
-		service, artifactID := editCostRoom(t, selected+"\n"+untouched+"\n")
+		service, artifactID := editCostCreatedRoom(t, selected+"\n"+untouched+"\n")
 		if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
 			t.Fatalf("load the document's room: %v", err)
 		}
+		requireIndexedEditSeed(t, service, artifactID)
 		var err error
 		allocated := editCostAllocated(1, func() { _, err = editCostApply(service, artifactID, ops, nil) })
 		if err != nil {
