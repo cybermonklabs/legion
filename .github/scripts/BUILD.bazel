@@ -23,15 +23,17 @@ _WORKFLOW_CHECK_MODULES = [
     "bun_test_steps.py",
     "ci-ok-classes.jq",
     "ci_ok_classes.py",
-    "ci_router_outputs.py",
+    "workflow_conditions.py",
+    "workflow_expressions.py",
     "ci_workflow_rules.py",
     "postgres-service-settings.sh",
     "postgres_service_steps.py",
     "workflow_paths.py",
     "//:github_workflows",
     "//bazel:cache-fill.sh",
-    "//bazel:bazel-select.sh",
     "//bazel:bazel_patterns.py",
+    "//:.github/ci/configurations.json",
+    "//:.github/ci/pull-request-held-back.json",
 ]
 
 # Job test: the wait for a spent API budget and the retry ladder (a stand-in GitHub). It judges
@@ -616,9 +618,7 @@ harness_test(
     ],
 )
 
-# Job test: ci-ok's verdict. A case reads every workflow of this repository, and the cases
-# of the jobs split into legs read ci-ok's classes off ci.yaml through ci-ok-classes.sh; one case
-# evaluates the verdict step's EVENT with ci_router_outputs.py --verdict-event.
+# Job test: ci-ok's verdict and measured producer/receipt placement.
 harness_test(
     name = "ci_ok_test",
     src = "ci-ok.test.sh",
@@ -628,7 +628,12 @@ harness_test(
         "ci-ok-classes.jq",
         "ci-ok-classes.sh",
         "ci_ok_classes.py",
-        "ci_router_outputs.py",
+        "workflow_conditions.py",
+        "workflow_expressions.py",
+        "ci_unit_results.py",
+        "//:.github/ci/configurations.json",
+        "//:.github/ci/pull-request-held-back.json",
+        "//bazel:bazel_patterns.py",
         "gh-read.sh",
         "runner-shutdown.sh",
         "test-lib.sh",
@@ -671,22 +676,6 @@ harness_test(
     ],
 )
 
-# Job test: the large pull request's label and its approval-time ci-ok (a stand-in gh).
-harness_test(
-    name = "large_pr_lanes_test",
-    src = "large-pr-lanes.test.sh",
-    data = [
-        "gh-read.sh",
-        "large-pr-lanes.sh",
-        "test-lib.sh",
-        "workflow-run-pages.jq",
-        "testdata/gh-read/api-404.stderr",
-        "testdata/gh-read/label-post.stderr",
-        "testdata/gh-read/label-delete.stderr",
-        "//:.github/workflows/large-pr-label.yaml",
-        "//:.github/workflows/large-pr-lanes.yaml",
-    ],
-)
 
 # Job test: the pull request payload both pr-title checks read (a stand-in gh), and
 # merge-group-entries.sh, the reader of a merge group's range that find-pr-payload.sh runs, on its
@@ -1009,7 +998,8 @@ harness_test(
 )
 
 # Job test: cache-superseded.sh's commit-batch mode over shared per-platform repository caches and
-# per-job disk caches, using a stand-in gh on PATH.
+# per-job disk caches, and its build mode over the Dispatch builds' keys, using a stand-in gh on
+# PATH.
 harness_test(
     name = "cache_superseded_test",
     src = "cache-superseded.test.sh",
@@ -1077,34 +1067,23 @@ harness_test(
     tags = ["no-sandbox"],
 )
 
-# Job test: the router outputs' label terms. It evaluates ci.yaml's outputs, running the
-# changes job's event step (bazel-select.sh event-fields), the steps of the workflows whose steps
-# a gate of changes holds (lint's notices and pull-request steps, the two-build Go step,
-# worker-image's report and image-target steps and dispatch-browser's reference rows) and ci.yaml's
-# own jobs, over the select step's answer with ci_router_outputs.py, and runs lane-verdicts.py and
-# ci-ok-classes.sh beside them, on copies of those files where a case changes one. One case reads
-# every workflow ci.yaml calls, for any gate that reads the event's pull request. The worker-image
-# cases run ci-ok.sh over each run as ci.yaml's verdict step runs it, with a stand-in gh.
-# The interpolation case also reads bazel-test's real Go-event step environment.
+# Retained expression/matrix reader regressions and real ci.yaml concurrency, scope, and
+# comparison/MIGRATION_BASE handoff checks (running edited-migrations-base.sh over a fixture git remote),
+# and the step gates and fail-open sub-jobs of the called workflows it reads.
 harness_test(
-    name = "ci_router_outputs_test",
-    timeout = "long",
-    src = "ci-router-outputs.test.sh",
+    name = "workflow_expressions_test",
+    src = "workflow-expressions.test.sh",
     data = [
-        "ci-ok.jq",
-        "ci-ok.sh",
-        "ci-ok-classes.jq",
-        "ci-ok-classes.sh",
-        "ci_ok_classes.py",
-        "ci_router_outputs.py",
-        "ci_router_outputs_test_lib.py",
-        "gh-read.sh",
-        "lane-verdicts.py",
-        "runner-shutdown.sh",
-        "test-lib.sh",
+        "edited-migrations-base.sh",
+        "fetch-depth-if-shallow.sh",
+        "workflow_expressions.py",
+        "//:.github/workflows/ci.yaml",
+        "//:.github/workflows/ci-job-daemon-go.yaml",
+        "//:.github/workflows/ci-job-dispatch-two-builds.yaml",
+        "//:.github/workflows/ci-job-lint.yaml",
+        "//:.github/workflows/ci-job-text-checks.yaml",
+        "//:.github/workflows/dispatch-browser.yaml",
         "//.github/actions/bazel-test:all_files",
-        "//:github_workflows",
-        "//bazel:bazel-select.sh",
     ],
 )
 
@@ -1286,7 +1265,8 @@ exports_files(
         "ci-tools.sh",
         "ci_images.py",
         "ci_ok_classes.py",
-        "ci_router_outputs.py",
+        "workflow_conditions.py",
+        "workflow_expressions.py",
         "ci_unit_results.py",
         "disk_watch.py",
         "dispatch-browser-alone-record.sh",
@@ -1332,6 +1312,7 @@ exports_files(
         "release-build-legion.sh",
         "release-push.sh",
         "repo-paths.sh",
+        "require-go-test-pass.sh",
         "runner-shutdown.sh",
         "testcontainers_links.py",
         "tool-fallback-final-state.sh",

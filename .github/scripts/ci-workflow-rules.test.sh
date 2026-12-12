@@ -787,54 +787,6 @@ check "fails" "$(is "$status" 1)"
 check "names the family nothing restores" \
   "$(contains "$out" 'job fill saves cache family go-app, which no actions/cache/restore of .github/workflows/ci.yaml or of a workflow it calls reads')"
 
-# changes_cache_workflow <root>: cache_workflow's shape with the second fill workflow,
-# ci-caches-changes.yaml, which alone saves the family go-changes, under the key ci.yaml's second
-# restore names followed by the commit, as that workflow saves changes-git. Rule 14 reads every
-# fill workflow's saves (CACHE_WORKFLOWS), so a drift of this one is refused naming its file.
-changes_cache_workflow() {
-  cache_workflow "$1"
-  cat > "$1/.github/workflows/ci-caches-changes.yaml" <<'YAML'
-name: CI caches (changes job)
-on:
-  push:
-    branches: [main]
-jobs:
-  fill:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .git
-          key: go-changes-${{ runner.os }}-${{ github.sha }}
-YAML
-  replace "$1/.github/workflows/ci.yaml" "      - name: Test the app" \
-    $'      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0\n        with:\n          path: .git\n          key: go-changes-${{ runner.os }}\n      - name: Test the app'
-}
-
-echo "case: a family only ci-caches-changes.yaml saves, under the key and path ci.yaml restores"
-root=$(fixture cache-changes-round-trip)
-changes_cache_workflow "$root"
-run_check "$root"
-check "exits 0" "$(is "$status" 0)"
-
-echo "case: a save of ci-caches-changes.yaml whose key drifted from the key ci.yaml restores"
-root=$(fixture cache-changes-key-drift)
-changes_cache_workflow "$root"
-replace "$root/.github/workflows/ci-caches-changes.yaml" 'key: go-changes-${{ runner.os }}-${{ github.sha }}' \
-  'key: go-changes-${{ runner.arch }}-${{ github.sha }}'
-run_check "$root"
-check "fails" "$(is "$status" 1)"
-check "names the file, the family and both keys" \
-  "$(contains "$out" '::error file=.github/workflows/ci-caches-changes.yaml::job fill saves family go-changes under key .*runner.arch.*, but job app of .github/workflows/ci.yaml restores it under ')"
-
-echo "case: a save of ci-caches-changes.yaml whose path drifted from the path ci.yaml restores"
-root=$(fixture cache-changes-path-drift)
-changes_cache_workflow "$root"
-replace "$root/.github/workflows/ci-caches-changes.yaml" '          path: .git' '          path: .git2'
-run_check "$root"
-check "fails" "$(is "$status" 1)"
-check "names the file, the family and both paths" \
-  "$(contains "$out" '::error file=.github/workflows/ci-caches-changes.yaml::job fill saves family go-changes from .git2, but job app of .github/workflows/ci.yaml restores it into .git:')"
 
 # A restore of a family no workflow saves misses on every run and fails nothing. A misspelled
 # family name (go-envoy-tests- for go-envoy-test) is such a family: the paired-key rules above
@@ -1099,31 +1051,6 @@ check "fails" "$(is "$status" 1)"
 check "names the family, the file of each save and what the bare entry does" \
   "$(contains "$out" "family go-app is saved both under \`-\\\${{ github.sha }}\` (in .github/workflows/ci-caches.yaml) and without it (in .github/workflows/ci-caches.yaml): the entry under the restores' own key wins every restore")"
 
-# The same hazard with the two saves in two fill workflows: rule 14 reads the saves of every one
-# (CACHE_WORKFLOWS), and the bare entry wins every restore whichever file saved it.
-echo "case: a family ci-caches.yaml saves without the commit and ci-caches-changes.yaml saves under it"
-root=$(fixture cache-both-across-files)
-cache_workflow "$root"
-cat > "$root/.github/workflows/ci-caches-changes.yaml" <<'YAML'
-name: CI caches (changes job)
-on:
-  push:
-    branches: [main]
-jobs:
-  fill:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-app-${{ runner.os }}-${{ github.sha }}
-YAML
-run_check "$root"
-check "fails" "$(is "$status" 1)"
-check "names the family and both files" \
-  "$(contains "$out" "::error file=.github/workflows/ci-caches.yaml::family go-app is saved both under \`-\\\${{ github.sha }}\` (in .github/workflows/ci-caches-changes.yaml) and without it (in .github/workflows/ci-caches.yaml)")"
 
 echo "case: a save of ci-caches.yaml under the key ci.yaml restores and another suffix"
 root=$(fixture cache-refill-other-suffix)
@@ -1413,18 +1340,24 @@ run_check "$root"
 check "exits 0" "$(is "$status" 0)"
 check "names no problem of bazel-disk" "$(is "$(contains "$out" '::error.*bazel-disk')" false)"
 
-# dynamic_action_fill <root>: both jobs' disk caches are filled from the same matrix producer
-# ci-caches.yaml runs, over the fixture's real workflow units. Neither producer verb runs Bazel.
+# The live cache matrix consumes the same configured catalog as CI. No selector compatibility
+# executable is present in this fixture.
 dynamic_action_fill() {
   second_action_call "$1"
-  mkdir -p "$1/bazel"
-  for file in cache-fill.sh bazel-select.sh bazel_patterns.py; do
+  mkdir -p "$1/bazel" "$1/.github/ci"
+  for file in cache-fill.sh bazel_patterns.py; do
     ln -s "$script_dir/../../bazel/$file" "$1/bazel/$file"
   done
   for job in app image; do
     replace "$1/.github/workflows/ci.yaml" $'\n  '"$job:"$'\n' \
-      $'\n  '"$job:"$'\n    env:\n      BAZEL_UNIT: '"$job/test"$'\n      BAZEL_TARGETS: //mod:app_test\n'
+      $'\n  '"$job:"$'\n    env:\n      CONFIGURED_GROUP: '"$job/test"$'\n'
   done
+  cat > "$1/.github/ci/configurations.json" <<'JSON'
+{"configurations":[
+ {"name":"app","architecture":"x86-64","execution":"native","command":"test","flags":[],"executor":{"workflow":".github/workflows/ci.yaml","job":"app","matrix":[{}],"runner":"ubuntu-24.04","deadline_minutes":10},"pattern_sets":[{"from":"app/test","patterns":["//mod:app_test"]}]},
+ {"name":"image","architecture":"x86-64","execution":"native","command":"test","flags":[],"executor":{"workflow":".github/workflows/ci.yaml","job":"image","matrix":[{}],"runner":"ubuntu-24.04","deadline_minutes":10},"pattern_sets":[{"from":"image/test","patterns":["//mod:app_test"]}]}
+]}
+JSON
   replace "$1/.github/workflows/ci-caches.yaml" $'  bazel:\n    runs-on: ubuntu-24.04' \
     $'  bazel:\n    needs: bazel-units\n    strategy:\n      matrix:\n        include: ${{ fromJSON(needs.bazel-units.outputs.matrix) }}\n    runs-on: ubuntu-24.04'
   replace "$1/.github/workflows/ci-caches.yaml" \
@@ -1454,21 +1387,26 @@ check "names no cache-key problem" "$(is "$(contains "$out" '::error.*bazel-disk
 echo "case: a job absent from the producer's matrix has no matching fill"
 root=$(fixture cache-action-dynamic-missing)
 dynamic_action_fill "$root"
-replace "$root/.github/workflows/ci.yaml" $'    env:\n      BAZEL_UNIT: image/test\n      BAZEL_TARGETS: //mod:app_test\n' ''
+python3 - "$root/.github/ci/configurations.json" <<'PY'
+import json, sys
+path = sys.argv[1]
+document = json.load(open(path))
+document["configurations"] = [row for row in document["configurations"] if row["name"] != "image"]
+open(path, "w").write(json.dumps(document))
+PY
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names the unserved job's own key" \
   "$(contains "$out" 'job image restores cache family bazel-disk.*\[image].*but no save of a fill workflow')"
 
-echo "case: a failed unit producer is a refused cache-matrix read, never an empty passing matrix"
+echo "case: a malformed catalog refuses the cache-matrix read, never an empty passing matrix"
 root=$(fixture cache-action-dynamic-refused)
 dynamic_action_fill "$root"
-replace "$root/.github/workflows/ci.yaml" $'  image:\n    env:\n      BAZEL_UNIT: image/test\n      BAZEL_TARGETS: //mod:app_test' \
-  $'  image:\n    env:\n      BAZEL_UNIT: not-a-unit\n      BAZEL_TARGETS: //mod:app_test'
+printf '{"configurations":[' > "$root/.github/ci/configurations.json"
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names the existing producer and its failed read" \
-  "$(contains "$out" 'file=bazel/bazel-select\.sh::cannot read repository input: units: .*the units cannot be read')"
+  "$(contains "$out" 'file=.github/ci/configurations.json::cannot read repository input: configurations:')"
 
 echo "case: native matrix axes, excludes and includes keep each input's own key"
 root=$(fixture cache-action-native-matrix)
