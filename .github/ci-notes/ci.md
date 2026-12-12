@@ -143,12 +143,14 @@ Standalone jobs whose membership is fixed keep their display names.
 `envoy-go / envoy-go (leg N)` (N=1–5), `envoy-go-race-docs / envoy-go-race-docs (leg N)` (N=1–3), `test / test` and `dispatch-browser-pr / ask-card` keep their names as complete native fallbacks at the switch.
 
 
-## The Claude Envoy job's 12-minute limit
+## The Claude Envoy job's 25-minute limit
 
 The job has no Bun install step: Bazel's own Bun installs the packages inside the Bazel step (`.github/actions/bazel-test`).
-Two runs of the job that restored neither Bazel cache (the repository cache and the disk cache both missed) fetched and built all its targets need.
-They took 363 s and 373 s: the Bazel step 318 s and 348 s of that, nearly all of it the `bun_test` target's 301 s and 322 s, and every other step 19 s or less.
-The 12-minute limit, 720 s, rests on those two runs alone: it holds the slower of them nearly twice over.
+The limit holds the job's slowest run, one that restored the least Bazel cache, about twice over.
+#8492 (`4d8ffda1`) added the real-answers rows to `//packages/claude-envoy:bun_test`, about 180 s of it: on `main` the target took 416.1 s, 415.7 s and 422.3 s at `4bbe69c2`, `30c6dd0a` and `69dae624`, and 601.9 s to 650.0 s at the five heads from `401c644a` to `097cd435`.
+No run on `main` since then missed both caches: each restored the repository cache, and the remote cache answered its build actions.
+The two that missed the disk cache are the slowest: at `a4abda8c` (job 150464797697) the job took 715 s, `bun_test` 643.3 s of it, and at `097cd435` (job 150470504263) `bun_test` took 650.0 s, which with the 72 s the rest of the job took at `a4abda8c` comes to about 722 s.
+The 25-minute limit, 1500 s, holds that run about twice over.
 
 The sections from here on are `.github/workflows/ci.yaml`'s own, the router's, in the order
 their comment blocks stood in it.

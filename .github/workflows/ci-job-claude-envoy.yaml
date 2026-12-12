@@ -36,10 +36,10 @@ jobs:
   claude-envoy:
     name: claude-envoy-share
     runs-on: ubuntu-24.04-arm
-    # why: .github/ci-notes/ci.md#the-claude-envoy-jobs-12-minute-limit
-    timeout-minutes: 12 # 373 s, the slower of two runs that restored no Bazel cache, < 720 s
+    # why: .github/ci-notes/ci.md#the-claude-envoy-jobs-25-minute-limit
+    timeout-minutes: 25 # about 722 s, main's slowest run since #8492 (disk cache missed, none missed both), < 1500 s
     env:
-      JOB_TIMEOUT_MINUTES: 12 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 25 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       CONFIGURED_GROUP: claude-envoy/claude-envoy
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
