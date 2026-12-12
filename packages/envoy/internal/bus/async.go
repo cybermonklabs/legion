@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -153,10 +154,11 @@ type window struct {
 
 	// pinning guards conn, js and life, which the first send sets (pinFirst) and nothing changes
 	// after. It is held only to read and to set them: no wait for a connection and no read of
-	// nats.go's state is made under it.
+	// nats.go's state is made under it. js is the client's jetstream handle on conn
+	// (jetStreamHandle).
 	pinning sync.Mutex
 	conn    *nats.Conn
-	js      nats.JetStreamContext
+	js      jetstream.JetStream
 	// life is the life of conn the window pinned (connLife.current), closed once nats.go has
 	// reported that life over.
 	life <-chan struct{}
@@ -269,7 +271,7 @@ func (w *window) pinFirst(wait time.Duration) error {
 	defer cancel()
 	type connection struct {
 		conn *nats.Conn
-		js   nats.JetStreamContext
+		js   jetstream.JetStream
 		life <-chan struct{}
 	}
 	if entered := w.connectionWaitEntered.Load(); entered != nil {
@@ -280,9 +282,8 @@ func (w *window) pinFirst(wait time.Duration) error {
 			if err := w.client.ensureConnWithContext(ctx); err != nil {
 				return connection{}, err
 			}
-			w.client.mu.Lock()
-			pinned := connection{conn: w.client.Conn, js: w.client.js}
-			w.client.mu.Unlock()
+			var pinned connection
+			pinned.conn, pinned.js = w.client.jetStreamHandle()
 			life := lifeOf(pinned.conn)
 			ch := life.current()
 			if !pinned.conn.IsConnected() {
@@ -394,11 +395,13 @@ func (w *window) lifeEnded() <-chan struct{} {
 // of this send alone by (acknowledged). A failure is ErrUnavailable once the window's connection
 // is no longer current or nats.go reports the disconnect, and ErrNotAcknowledged when the
 // acknowledgement ran out of time or the server answered with no responders on a connection that
-// stayed current.
+// stayed current. It sends once (jetstream.WithRetryAttempts(0)), as the legacy context's
+// asynchronous publish did: the jetstream package sends again after a no-responders status by
+// default.
 func (w *window) sendJetStream(subject, msgID string, data []byte) (func() error, error) {
-	var options []nats.PubOpt
+	options := []jetstream.PublishOpt{jetstream.WithRetryAttempts(0)}
 	if msgID != "" {
-		options = append(options, nats.MsgId(msgID))
+		options = append(options, jetstream.WithMsgID(msgID))
 	}
 	// The refusal signal is taken before the message goes out, so a violation of this send closes
 	// it whenever it is recorded (acknowledged).
@@ -409,7 +412,7 @@ func (w *window) sendJetStream(subject, msgID string, data []byte) (func() error
 	msg := &nats.Msg{Subject: subject, Data: data}
 	future, err := w.js.PublishMsgAsync(msg, options...)
 	if err != nil {
-		return nil, w.unsent(err, msg)
+		return nil, w.unsent(windowSendAnswer(err), msg)
 	}
 	return func() error { return w.acknowledged(future, subject, sentAt, signal) }, nil
 }
@@ -786,7 +789,8 @@ func (w *window) probeFlush(timeout time.Duration) error {
 // a publish the server refused under the connection's own publish permissions, ErrUnavailable when
 // the connection failed or nats.go reported the disconnect, ErrNotAcknowledged when the
 // acknowledgement ran out of time or the server answered with no responders on a connection that
-// stayed current, or the server's refusal, a full stream's as ErrStreamFull.
+// stayed current, or the server's refusal, a full stream's as ErrStreamFull. The future's failure
+// is read as the legacy context's asynchronous publish gave it (windowSendAnswer).
 //
 // A denied publish is acknowledged by nothing, so the violation the connection reported
 // (deniedPublish) is the only evidence of it, read under this send's own subject and its own send
@@ -795,7 +799,7 @@ func (w *window) probeFlush(timeout time.Duration) error {
 // message on the wire (refusalSignal), so any violation recorded since closes it, and the record is
 // read only then and on the error arm. A publish the stream acknowledges reads no record, as at
 // main.
-func (w *window) acknowledged(future nats.PubAckFuture, topic string, sentAt time.Time, signal <-chan struct{}) error {
+func (w *window) acknowledged(future jetstream.PubAckFuture, topic string, sentAt time.Time, signal <-chan struct{}) error {
 	var expired <-chan struct{}
 	if w.client.customAcknowledgementClock() {
 		ctx, cancel := w.client.publishAcknowledgementClock.WithTimeout(context.Background(), publishAcknowledgementTimeout)
@@ -803,7 +807,8 @@ func (w *window) acknowledged(future nats.PubAckFuture, topic string, sentAt tim
 		expired = ctx.Done()
 	}
 	ok, failed := future.Ok(), future.Err()
-	failure := func(err error) error {
+	failure := func(answer error) error {
+		err := windowSendAnswer(answer)
 		// The subject's record can name a denial even when another send overwrote
 		// the connection's last error.
 		if denied := w.client.deniedPublish(topic, sentAt); denied != nil {
