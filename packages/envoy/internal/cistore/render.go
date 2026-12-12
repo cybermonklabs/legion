@@ -3,6 +3,8 @@ package cistore
 import (
 	"slices"
 	"sort"
+
+	"github.com/sjawhar/envoy/cievidence"
 )
 
 // category buckets a check into one of the rollup groups.
@@ -19,23 +21,25 @@ const (
 
 // classify maps a check's (status, conclusion) to a group.
 //
-// A completed check is judged by its conclusion; an incomplete check by its
-// status. All documented GitHub conclusions are handled explicitly; an unknown
-// (future/undocumented) completed conclusion is surfaced as failed rather than
-// silently passed, so a failure-like new state is not hidden. Unknown statuses
-// default to queued.
+// A completed check is judged by its conclusion's class, the CI evidence contract's one table
+// (cievidence.Conclusion.Class): a pass is passed, a fail failed, no result (neutral or skipped)
+// skipped and cancelled cancelled. A conclusion GitHub does not document is a fail there, so a
+// failure-like new state is not hidden. A completed check whose conclusion has not completed (none,
+// pending or waiting) has not finished: it is running, so it holds its head (terminal) and the head
+// waits on its end (waitsOnAnEnd), whose read gives GitHub's conclusion. An incomplete check is
+// judged by its status; unknown statuses default to queued.
 func classify(c Check) category {
 	if c.Status == "completed" {
-		switch c.Conclusion {
-		case "failure", "timed_out", "action_required", "startup_failure", "stale":
-			return catFailed
-		case "cancelled":
-			return catCancelled
-		case "skipped":
-			return catSkipped
-		case "neutral", "success", "":
+		switch cievidence.Conclusion(c.Conclusion).Class() {
+		case cievidence.ClassPass:
 			return catPassed
-		default:
+		case cievidence.ClassNoResult:
+			return catSkipped
+		case cievidence.ClassCancelled:
+			return catCancelled
+		case cievidence.ClassNotCompleted:
+			return catRunning
+		default: // cievidence.ClassFail
 			return catFailed
 		}
 	}

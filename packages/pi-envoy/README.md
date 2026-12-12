@@ -204,26 +204,14 @@ messages to a role it holds, and every followed topic, in stream order.
 No session receives from any other NATS subscription.
 The session answers each frame `received` as it decodes.
 It answers `done` after writing the card or turn to the session file (`message_end`).
-It also answers `done` when it deliberately skips or suppresses the frame.
+It also answers `done` when it deliberately skips the frame.
 It answers `nak` when the host leaves the frame unwritten and unsettled.
 After a stop or disconnect, frames without `done` return for up to 72 hours.
 A frame published while the session is stopped or disconnected also waits for replay.
-Each frame is shown once unless the session skips or suppresses it.
+Each frame is shown once unless the session skips it.
 A `notifications.team.<name>` topic is stored and delivered like any other followed topic.
 `packages/envoy/docs/architecture.md`, "Runtime shape", states the listener's side for every host
 (its "Session consumers" item).
-
-A Legion controller's role-owned watched default-branch workflow topics receive completed runs
-of the configured events.
-Before claiming a delivery or sending a card, the extension acknowledges an explicit
-`conclusion: "success"` in a GitHub envelope's JSON object payload with `done` and persists the
-consumer's resume point.
-That run creates no inbox entry, card, model turn or deferred wake.
-Only a completed default-branch workflow subject bound to the controller's role qualifies;
-ordinary subscriptions, including a controller's non-role-bound subscriptions, still deliver
-successful runs.
-Every other conclusion and every missing, unreadable or non-object payload keeps ordinary
-delivery, even when its summary says "success".
 
 A message published while the session's NATS connection was down, or while the session was not
 running, waits in that consumer: nothing has to be fetched back. It is shown once when the
@@ -439,9 +427,9 @@ with no sentence. The session file records each answers message a request sends,
 text, structured items, the kind/id identities actually printed and the message it followed.
 Every later request of the session, in the same process or in one that resumed the session,
 carries each of them again right after that
-message, with the same bytes unless Stop withdrew an item it contains. Stop filters message
-items by Dispatch id, not by matching words in the rendered prompt. A request otherwise changes
-no byte that an earlier request sent, with two exceptions: a request made while a compaction
+message, with the same bytes unless Stop withdrew an item it contains or the targeted-message
+take rule below removes one. Both rules match Dispatch ids, not words in the rendered prompt.
+A request otherwise changes no byte that an earlier request sent, with two exceptions: a request made while a compaction
 runs (below), and a message the session file did not record, because the host moved to another
 session while the read waited or the write failed. The session's next request does not carry such
 a message again, and adds the list anew after its own
@@ -460,6 +448,28 @@ An affected legacy list without structured items uses the current fresh or cache
 An explicit omission at a cut is no such source.
 If neither source exists, the request omits only that unsafe list and still carries the current list, the omission notice or the failure line.
 The plugin logs this exceptional legacy path once per session and never refuses the model request for it.
+
+A person's targeted Dispatch message is in a request's lists only once the session's file proves the session took it.
+Dispatch marks such a message `targeted` in the list: a direct message, a Send, an Aside, a BTW, a person's command, a message on an issue aimed at the session or at a role it holds, and a broadcast delivered to it.
+The rule goes by the message's Dispatch id, never by its words, and reads only the session's own file; outside mixed-version recovery below it adds no wait or network call.
+The proof is a message the host wrote: a typed turn whose tag names the message, or a card whose details name it.
+A local shell-report card can be written while its final reply POST is pending, so its details identify new input but prove no take.
+The plugin writes a take entry (`envoy-dispatch-message-taken`) for a `pi.sendUserMessage` turn, a BTW whose answer Dispatch took, a command whose final reply Dispatch took without an outcome, and a `/` command the host ran that printed nothing, which posts no reply: the host's answer that it handled the command is the command's end.
+The entry holds the session's id and the Dispatch message's id; a text turn's entry also holds its message key so new input is recognized after resume.
+A command whose outcome reads `ran`, `refused` or `not_sent` is taken whatever the file holds; `not_known` is also what a command still running reads, so it needs the entry.
+A handled attempt, a claim or a frame received proves nothing: a message the host still holds, one whose frame has not reached the plugin, as at a start or a resume, and one an older release took on a path that left no proof, are all left out until the session takes them or they leave the 72 hours.
+A request also leaves out every targeted message it carries as its new input, after its last reply, so the first request after the session's reply to it adds a list that holds it.
+A `task` subagent reads its parent's file, and carries none of its parent's conversation.
+Each list rendered again for this keeps its header, its window and its cut: the items it still prints keep their bytes, and its left-out line counts the same items, so no item the character cap left out takes a removed item's place.
+An answers message sent before that prints such a message, as an older release could send, is rebuilt the same way, by the target the current read names where its own items name none; an affected legacy list without structured items follows the legacy path above.
+An item Dispatch marks no target for, every item of an older Dispatch among them, stays as read.
+When the session's file cannot be read, targeted messages need a posted final command outcome; every other item stays and the log says why once.
+With differently released extension copies loaded together, this copy recovers a trailing legacy list from the same session and Dispatch URL's raw memory or disk cache only if its complete re-render matches.
+A matching cache without targeted metadata keeps the legacy bytes.
+If no cache matches, this copy uses its ordinary ordered read under the read's deadline, then applies the take rule.
+That mixed-version recovery is the only extra network-read path; the log says whether cache recovery or the ordered read ran.
+Already interleaved host lists are identified at their recorded anchors and rebuilt once from their structured records; ordinary quoted lists remain conversation.
+Take-aware extension copies share a separate decision marker and publish safe decisions to older copies too, so neither handler order can restore an unfiltered list.
 
 A request adds an answers message after its last message when its read gives a list or the
 failure line and the request holds no answers message. Otherwise it adds one only when the read
@@ -630,25 +640,28 @@ pane that still loads the pre-split package beside the new ones.
 
 The tarball is self-contained: it ships `dist/envoy.js` — bundling every dependency except the OMP
 host packages (`@legion/pi-shared`, `@legion/contracts` and `@legion/envoy-client` are inlined) —
-`dist/THIRD_PARTY_NOTICES`, and the eleven skills it ships: the eight every session with Dispatch
-reads, `agent-secrets`, `asd-ste100`, `dispatch`, `dispatch-first`, `dispatch-writing-specs`,
-`envoy`, `outside-message` and `plain-words`; `approval-review`, which only a session judging an
-approval request reads; and the reviewer's pair, `thermonuclear-code-quality` and
-`thermonuclear-deep-review`, which ships here so one copy of each rubric reaches both harnesses.
-All eleven are staged from the repository's `skills/` at `dist/skills`. The manifest declares
-`omp.skills: ["dist/skills"]` alongside `omp.extensions`:
+`dist/THIRD_PARTY_NOTICES`, and ten skills staged from the repository's `skills/` at `dist/skills`.
+`using-dispatch` explains the work record, `asking-well` covers questions for a person, and
+`dispatch-writing-specs` covers specs and plans.
+The injected `dispatch-first` routes sessions to those skills.
+`envoy`, `agent-secrets`, `asd-ste100` and `plain-words` cover messaging, credentials and writing.
+The reviewer's pair, `thermonuclear-code-quality` and `thermonuclear-deep-review`, ships here so
+one copy of each rubric reaches both harnesses.
+The manifest declares `omp.skills: ["dist/skills"]` alongside `omp.extensions`:
 OMP's own plugin discovery only reads `skill://`-resolvable skills from `<plugin root>/skills` or
 from directories a manifest's `omp.skills` array names, and this package ships skills at
 `dist/skills` (not the plugin root itself), so the field is required for every session to see them
 at all. `extensions/envoy.ts` reads `dist/skills/dispatch-first/SKILL.md` at load (in a repository
 checkout, the same file under `skills/`) for the `dispatch-first` context it injects, so a package
 without it fails to load naming the file. The Legion skills and the task agents Legion's prompts
-dispatch ship in `@sjawhar/pi-legion`; a link from one of its skills into `dispatch` is written
-`skill://dispatch/...`, which resolves by name once both are installed.
+dispatch ship in `@sjawhar/pi-legion`.
+Links between plugins use names such as `skill://using-dispatch`, which resolve once both are installed.
 
-`scripts/pi-plugin-prepack.sh` at the repository root is both plugins' `prepack` and the one place
-that says which skills each ships: it builds this package's one entry, writes the notices,
-stages this package's partition into `dist/skills`, and takes group and other write from every
+`scripts/pi-plugin-prepack.sh` at the repository root is both plugins' `prepack` and says which
+skills each ships: a new skill of this package joins its list there, and a Legion skill joins a
+row of `packages/pi-shared/src/role-skills.json`. It builds this
+package's one entry, writes the notices, stages this package's partition into `dist/skills`,
+and takes group and other write from every
 path the pack ships (each `files` entry, the manifest and the root's README and licence files),
 so the tarball's modes do not depend on the packer's umask. The published manifest exposes
 `dist/envoy.js` for `omp.extensions` (only `omp.skills` ships as committed, since `dist/skills` is
@@ -666,7 +679,7 @@ point OMP at an extension file it does not contain.
 
 The extension registers no Dispatch tool. Agents reach Dispatch through the `dispatch` command in
 their shell: `dispatch --help` lists its commands, `dispatch <command> --help` each one's flags and
-an example, and the `dispatch` skill teaches when to use each. The package ships `bin/dispatch`, a
+an example, and the `using-dispatch` skill teaches when to use each. The package ships `bin/dispatch`, a
 shim that runs the bundled `dist/dispatch.js` (built from `@legion/envoy-client`'s
 `bin/dispatch.ts`) with `bun`. The manifest's `omp.bin` names that `bin/`, so an Oh My Pi that
 supports the field puts it on `PATH` under the plugin's installed path, which keeps working when a
@@ -829,9 +842,10 @@ An upload that names no token is taken for now, unchecked, since older `dispatch
 A first upload of a name replaces no version, so it names no token.
 
 `dispatch handoff-write --issue <KEY> --phase <phase> --body-file <path>` records a Legion phase
-handoff on its issue as this session: the file's text, one JSON object, is stored exactly as
-written, and each write is the phase's next version. Keep the file outside the workspace (such as
-`$TMPDIR/<KEY>-<phase>.json`), since jj snapshots every file in it.
+handoff on its issue as this session: the file's text, one JSON object, is stored as written,
+with each CR LF and lone CR of its whitespace written as a line feed, which leaves its JSON value
+unchanged, and each write is the phase's next version. Keep the file outside the workspace (such
+as `$TMPDIR/<KEY>-<phase>.json`), since jj snapshots every file in it.
 `dispatch handoff-read --issue <KEY> --phase <phase>` prints one line naming the record's version,
 id, session and time, then the body exactly as stored; `--version <n>` reads an earlier version.
 
