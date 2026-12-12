@@ -530,10 +530,10 @@ const (
 // endedWithACancelledContext names which of the call r is ended it, where err is that end rather
 // than a fault of the server's, and answers callLive otherwise: err carries a context's end
 // (context.Canceled or context.DeadlineExceeded) and one of the call's own contexts has ended.
-// Those are the server's lifetime, which ends at a shutdown; the context the call runs on, r's,
-// which inside a keyed run is the run's own, bounded by keyedRunLimit (the keyed layer hands its
-// handler the request on that context), and otherwise the request's, which its client or
-// net/http ends; and the call's write-request bound from its request's start, which ends the owner
+// Those are the server's lifetime, which ends at a shutdown; the call's own context, the one the
+// route or the keyed layer marked (withCallContext), which inside a keyed run is the run's own,
+// bounded by keyedRunLimit, and otherwise the request's, which its client or net/http ends; and
+// the call's write-request bound from its request's start, which ends the owner
 // locks and the project documents' lock its write waits for and its document operations
 // (docs.WriteRequestBoundPassed). Each says
 // the same thing to the caller - the server could not serve this call in time, and the call may
@@ -615,7 +615,8 @@ func withCallContext(ctx context.Context) context.Context {
 }
 
 // callContext is the context withCallContext marked on call, or call itself where nothing marked
-// one, as for a socket's call or a test that hands writeHandlerError a request of its own.
+// one, as for a test that hands writeHandlerError a request of its own: markCaller marks every
+// route's call (routeContext) and every socket's (trackTransactions).
 func callContext(call context.Context) context.Context {
 	if own, ok := call.Value(callContextKey{}).(context.Context); ok {
 		return own
