@@ -809,7 +809,7 @@ func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha str
 		var waiting bool
 		wait, waiting = z.waitOf(key)
 		if !waiting || wait.requested != requested || wait.generation != generation || wait.hash != snapshot || wait.claimID != claimID ||
-			wait.claimedAt != claimedAt {
+			false {
 			return publishRefused
 		}
 	}
