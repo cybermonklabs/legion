@@ -27,10 +27,11 @@ func importMarker(name string) string {
 // its module code at import, as a tmux pane's agent always has, and the Envoy and Legion plugins
 // load beside them as the two explicit extensions: exactly the five markers, so a plugin root the
 // argv dropped, or a fixture Oh My Pi never looked at, shows as a missing one.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (testbin.OMPDir points TMPDIR at its directory).
 func TestTheAgentArgvImportsTheRepositorysExtensionsHooksAndCommands(t *testing.T) {
-	t.Parallel()
 	omp := testbin.OMP(t)
-	dir := t.TempDir()
+	dir := testbin.OMPDir(t)
 	envoy, plugin, repo, home := filepath.Join(dir, "envoy"), filepath.Join(dir, "plugin"), filepath.Join(dir, "repo"), filepath.Join(dir, "home")
 	for path, content := range map[string]string{
 		filepath.Join(envoy, "package.json"):                              `{"name":"envoy-test-plugin","version":"0.0.1","omp":{"extensions":["extension.js"]}}`,

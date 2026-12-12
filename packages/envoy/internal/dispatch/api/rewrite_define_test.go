@@ -237,13 +237,14 @@ func keptRewrite(t *testing.T) string {
 // stand-in's rules before its defaults, and the model the provider says served each reply (""
 // is the deployment the request names, as the stand-in answers; else servedAs).
 type rewriteRigOptions struct {
-	clock      clock.Clock
-	settle     time.Duration
-	deployment string
-	pace       *modelpace.Caller
-	timeout    time.Duration
-	rules      []modeltest.Rule
-	served     string
+	clock       clock.Clock
+	settle      time.Duration
+	deployment  string
+	pace        *modelpace.Caller
+	timeout     time.Duration
+	rules       []modeltest.Rule
+	served      string
+	defineBound time.Duration
 }
 
 // newRewriteRig builds the rig: the writer session advertises capabilities, and the stand-in
@@ -275,6 +276,7 @@ func newRewriteRigWith(t *testing.T, capabilities []string, options rewriteRigOp
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
 		rewriteDefine: NewRewriteDefine(RewriteDefineConfig{Model: group, Rules: reviewer.DefaultRules}),
 		envoyURL:      listenerURL, envoyTimeout: 2 * time.Second, clock: options.clock, settle: options.settle,
+		defineBound: options.defineBound,
 	})
 	rig := &rewriteRig{t: t, handler: handler, database: database, served: served, stand: stand, listener: listener}
 	rig.issue = createInteractionIssue(t, handler, "RWD", "Rewrite issue", "The store holds the held texts.\n").Key
@@ -1593,83 +1595,96 @@ func TestAKeyedDefineThatFailsAfterItsModelCallKeepsItsFailure(t *testing.T) {
 	}
 }
 
-// A Define whose write the database holds past defineBound ends at that bound on the server's
+// A Define whose write the database holds past its bound ends at that bound on the server's
 // clock, while the database still holds the write: the keyed request answers 500 once the clock
 // reaches the bound, far short of the keyed layer's own (contracts.IdempotencyRunLimit, ten
 // minutes), and the definition and its Define use never commit, once the hold has ended too. The
-// server runs on a fake clock the test moves to the bound. A trigger on definitions makes each
-// insert wait for an advisory lock the test holds and nothing else takes, so the backend that
-// waits behind the test's lock is the Define's insert, and the test lets it go only after the
-// answer.
+// bound is DefineBound, or the shorter one a test process sets (Deps.DefineBound,
+// DISPATCH_TEST_DEFINE_BOUND), and the Define is armed at the one in force. The server runs on a
+// fake clock the test moves to the bound. A trigger on definitions makes each insert wait for an
+// advisory lock the test holds and nothing else takes, so the backend that waits behind the
+// test's lock is the Define's insert, and the test lets it go only after the answer.
 func TestADefinitionHandlerBoundsDatabaseWait(t *testing.T) {
 	t.Parallel()
-	fake := clocktest.New(fakeClockEpoch)
-	rig := newRewriteRigWith(t, nil, rewriteRigOptions{clock: fake})
-	askID := rig.ask(rewriteQuestion + " The store holds it.")
-	ctx := context.Background()
-	if _, err := rig.database.Pool.Exec(ctx, `
-		create function hold_definition() returns trigger language plpgsql as $$
-		begin perform pg_advisory_xact_lock_shared(hashtext('a held definition')); return new; end $$;
-		create trigger hold_definition before insert on definitions
-			for each row execute function hold_definition()`); err != nil {
-		t.Fatalf("hold each definition's insert: %v", err)
-	}
-	holder, err := rig.database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = holder.Rollback(ctx) }()
-	if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock(hashtext('a held definition'))`); err != nil {
-		t.Fatalf("take the lock each definition's insert waits for: %v", err)
-	}
-	request := newDispatchRequest(t, http.MethodPost, "/api/v1/definitions", map[string]any{"ask_id": askID, "words": []string{"store"}}, "alice")
-	request.Header.Set(contracts.IdempotencyKeyHeader, "define-held")
-	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		response := httptest.NewRecorder()
-		rig.handler.ServeHTTP(response, request)
-		answered <- response
-	}()
-	// waiter is the backend that waits behind the held lock: only the trigger takes it, so it is
-	// the Define's insert.
-	var waiter int32
-	var early *httptest.ResponseRecorder
-	testwait.Until(t, "the Define's insert to wait for the held lock, or the Define to answer", func() (string, bool) {
-		select {
-		case early = <-answered:
-			return "the Define answered", true
-		default:
-		}
-		if err := holder.QueryRow(ctx, `
-			select coalesce(min(pid), 0) from pg_locks
-			where not granted and pg_backend_pid() = any(pg_blocking_pids(pid))
-			  and database = (select oid from pg_database where datname = current_database())`).Scan(&waiter); err != nil {
-			t.Fatalf("read the backends behind the held lock: %v", err)
-		}
-		return fmt.Sprintf("backend %d waits behind the held lock (0 for none)", waiter), waiter != 0
-	})
-	if early != nil {
-		t.Fatalf("the Define answered %d %s before its insert waited for the held lock", early.Code, early.Body.String())
-	}
-	bound := fakeClockEpoch.Add(defineBound)
-	fake.AwaitArmedAt(t, "the Define's own bound", bound)
-	fake.Set(bound)
-	response := testwait.Receive(t, "the held Define's answer at its bound", answered)
-	if response.Code != http.StatusInternalServerError {
-		t.Fatalf("the held Define answered %d %s at its bound, want 500", response.Code, response.Body.String())
-	}
-	if err := holder.Rollback(ctx); err != nil {
-		t.Fatalf("let the held insert go: %v", err)
-	}
-	testwait.Until(t, "the session of the insert let go to end", func() (int64, bool) {
-		running := countRows(t, rig.database, `
-			select count(*) from pg_stat_activity where datname = current_database() and pid = $1`, waiter)
-		return running, running == 0
-	})
-	definitions := countRows(t, rig.database, `select count(*) from definitions`)
-	uses := countRows(t, rig.database, `select count(*) from word_questions where source = 'define'`)
-	if definitions != 0 || uses != 0 {
-		t.Fatalf("the Define its bound ended left %d definitions and %d uses, want none", definitions, uses)
+	for _, limit := range []struct {
+		name string
+		set  time.Duration
+		want time.Duration
+	}{
+		{name: "its own bound", want: DefineBound},
+		{name: "a test process's shorter bound", set: 10 * time.Second, want: 10 * time.Second},
+	} {
+		t.Run(limit.name, func(t *testing.T) {
+			t.Parallel()
+			fake := clocktest.New(fakeClockEpoch)
+			rig := newRewriteRigWith(t, nil, rewriteRigOptions{clock: fake, defineBound: limit.set})
+			askID := rig.ask(rewriteQuestion + " The store holds it.")
+			ctx := context.Background()
+			if _, err := rig.database.Pool.Exec(ctx, `
+				create function hold_definition() returns trigger language plpgsql as $$
+				begin perform pg_advisory_xact_lock_shared(hashtext('a held definition')); return new; end $$;
+				create trigger hold_definition before insert on definitions
+					for each row execute function hold_definition()`); err != nil {
+				t.Fatalf("hold each definition's insert: %v", err)
+			}
+			holder, err := rig.database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = holder.Rollback(ctx) }()
+			if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock(hashtext('a held definition'))`); err != nil {
+				t.Fatalf("take the lock each definition's insert waits for: %v", err)
+			}
+			request := newDispatchRequest(t, http.MethodPost, "/api/v1/definitions", map[string]any{"ask_id": askID, "words": []string{"store"}}, "alice")
+			request.Header.Set(contracts.IdempotencyKeyHeader, "define-held")
+			answered := make(chan *httptest.ResponseRecorder, 1)
+			go func() {
+				response := httptest.NewRecorder()
+				rig.handler.ServeHTTP(response, request)
+				answered <- response
+			}()
+			// waiter is the backend that waits behind the held lock: only the trigger takes it, so
+			// it is the Define's insert.
+			var waiter int32
+			var early *httptest.ResponseRecorder
+			testwait.Until(t, "the Define's insert to wait for the held lock, or the Define to answer", func() (string, bool) {
+				select {
+				case early = <-answered:
+					return "the Define answered", true
+				default:
+				}
+				if err := holder.QueryRow(ctx, `
+					select coalesce(min(pid), 0) from pg_locks
+					where not granted and pg_backend_pid() = any(pg_blocking_pids(pid))
+					  and database = (select oid from pg_database where datname = current_database())`).Scan(&waiter); err != nil {
+					t.Fatalf("read the backends behind the held lock: %v", err)
+				}
+				return fmt.Sprintf("backend %d waits behind the held lock (0 for none)", waiter), waiter != 0
+			})
+			if early != nil {
+				t.Fatalf("the Define answered %d %s before its insert waited for the held lock", early.Code, early.Body.String())
+			}
+			bound := fakeClockEpoch.Add(limit.want)
+			fake.AwaitArmedAt(t, "the Define's bound", bound)
+			fake.Set(bound)
+			response := testwait.Receive(t, "the held Define's answer at its bound", answered)
+			if response.Code != http.StatusInternalServerError {
+				t.Fatalf("the held Define answered %d %s at its bound, want 500", response.Code, response.Body.String())
+			}
+			if err := holder.Rollback(ctx); err != nil {
+				t.Fatalf("let the held insert go: %v", err)
+			}
+			testwait.Until(t, "the session of the insert let go to end", func() (int64, bool) {
+				running := countRows(t, rig.database, `
+					select count(*) from pg_stat_activity where datname = current_database() and pid = $1`, waiter)
+				return running, running == 0
+			})
+			definitions := countRows(t, rig.database, `select count(*) from definitions`)
+			uses := countRows(t, rig.database, `select count(*) from word_questions where source = 'define'`)
+			if definitions != 0 || uses != 0 {
+				t.Fatalf("the Define its bound ended left %d definitions and %d uses, want none", definitions, uses)
+			}
+		})
 	}
 }
 

@@ -15,7 +15,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/testbin"
+	"github.com/sjawhar/legion/daemon/internal/testtmp"
 
 	"github.com/sjawhar/envoy/testcheckout"
 )
@@ -27,9 +29,14 @@ import (
 // settings included, since a session drops a skill they disable or ignore. The profile's one model
 // is an operator's provider nothing listens on, so no credential the machine carries decides the
 // run (no probe here makes a model call). The Envoy plugin is the test fixture's, publishing the
-// interface as the real one does; the real one loads in TestTheRealPluginsOnTheRealOhMyPi.
+// interface as the real one does; the real one loads in TestTheRealPluginsOnTheRealOhMyPi. Every
+// path the test hands Oh My Pi sits under testbin.OMPDir rather than the caller's TMPDIR: Bun,
+// which Oh My Pi runs on, loads no module from a path holding a '?', so under such a TMPDIR the
+// pinned Oh My Pi loads neither its natives nor a plugin. A plugin under such a path still cannot
+// load, and its error then names Bun's limit.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (testbin.OMPDir points TMPDIR at its directory).
 func TestThePromptReferenceProbeOnTheRealOhMyPi(t *testing.T) {
-	t.Parallel()
 	omp := testbin.OMP(t)
 	noAgent := "finds no task agent thermonuclear-deep-review (dispatched by dist/skills/legion-worker/SKILL.md)"
 	noRubric := "finds no skill thermonuclear-deep-review (loaded by agents/thermonuclear-deep-review.md)"
@@ -52,7 +59,7 @@ func TestThePromptReferenceProbeOnTheRealOhMyPi(t *testing.T) {
 			settings: "skills:\n  ignoredSkills:\n    - thermonuclear-deep-review\n", refusal: noRubric},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
-			dir := t.TempDir()
+			dir := testbin.OMPDir(t)
 			home := filepath.Join(dir, "home")
 			testbin.OMPHome(t, omp, home)
 			root, envoyRoot := referencePlugin(t, dir, testCase.agent, testCase.rubric), testEnvoyPlugin(t, dir, nil)
@@ -88,12 +95,12 @@ func TestThePromptReferenceProbeOnTheRealOhMyPi(t *testing.T) {
 			log := slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil))
 			var err error
 			if testCase.onPod {
-				err = ProbeImage(context.Background(), ImageProbe{Omp: omp, Contract: 3, Env: env, WorkDir: dir, PluginRoot: root, EnvoyPluginRoot: envoyRoot, RoleReferences: promptrefs.New(), Log: log})
+				err = ProbeImage(context.Background(), ImageProbe{Omp: shellprefix.Word(omp), Contract: 3, Env: env, WorkDir: dir, PluginRoot: root, EnvoyPluginRoot: envoyRoot, RoleReferences: promptrefs.New(), Log: log})
 			} else {
 				installPlugins(t, omp, environ, envoyRoot, root)
 				// A pane loads the plugins through discovery, as the daemon's boot gate on tmux
 				// probes it.
-				err = pluginGate{env: env, workDir: dir, invocation: omp, timeout: defaultProbeTimeout, retry: bootprobe.Image,
+				err = pluginGate{env: env, workDir: dir, invocation: shellprefix.Word(omp), timeout: defaultProbeTimeout, retry: bootprobe.Image,
 					contract: 3, log: log}.verify(context.Background())
 			}
 
@@ -131,8 +138,9 @@ func installPlugins(t *testing.T, omp string, environ []string, roots ...string)
 // speaking the interface version pi-envoy publishes, and the gate passes on the skills and agents
 // the two packages ship between them. Only the real bundles show that the symbol strings the probe
 // reads are the ones the entries write.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (testbin.OMPDir points TMPDIR at its directory).
 func TestTheRealPluginsOnTheRealOhMyPi(t *testing.T) {
-	t.Parallel()
 	omp := testbin.OMP(t)
 	envoy, legion := packedPlugin(t, "pi-envoy"), packedPlugin(t, "pi-legion")
 	for _, testCase := range []struct {
@@ -147,7 +155,7 @@ func TestTheRealPluginsOnTheRealOhMyPi(t *testing.T) {
 		{"both", []string{envoy, legion}, []string{"LEGION_PLUGIN_LOADED=yes\n", "LEGION_PLUGIN_ENVOY_INTERFACE=10\n", "LEGION_ENVOY_INTERFACE=10\n"}, ""},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
-			dir := t.TempDir()
+			dir := testbin.OMPDir(t)
 			home := filepath.Join(dir, "home")
 			testbin.OMPHome(t, omp, home)
 			agentDir := filepath.Join(home, ".omp", "profiles", "legion", "agent")
@@ -186,7 +194,7 @@ func TestTheRealPluginsOnTheRealOhMyPi(t *testing.T) {
 			// The gate, in a pane's lane, against the contract the packed pi-legion declares: this
 			// daemon's. The image build's probe skips the agents' models, and so does this, since
 			// the profile configures none of the roles the shipped agents name.
-			gate := pluginGate{env: env, workDir: dir, invocation: omp, timeout: defaultProbeTimeout, retry: bootprobe.Image,
+			gate := pluginGate{env: env, workDir: dir, invocation: shellprefix.Word(omp), timeout: defaultProbeTimeout, retry: bootprobe.Image,
 				contract: api.DaemonAPIVersion(), skipAgentModels: true, log: slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil))}
 			err := gate.verify(context.Background())
 			switch {
@@ -202,14 +210,69 @@ func TestTheRealPluginsOnTheRealOhMyPi(t *testing.T) {
 	}
 }
 
+// outsideCheckout answers why dir will not do for a module that must resolve nothing from
+// checkout's node_modules: it is the checkout or below it, or one of the two has no real absolute
+// path to compare by, which refuses it as well. Each is resolved as the kernel resolves it, its
+// symlinks first and then what is left of a relative path against the real working directory, so
+// a relative TMPDIR passed as dir, a symlink into the checkout, or a checkout reached through one,
+// counts.
+func outsideCheckout(checkout, dir string) error {
+	wd, err := os.Getwd()
+	if err == nil {
+		wd, err = filepath.EvalSymlinks(wd)
+	}
+	if err != nil {
+		return fmt.Errorf("the working directory, which a relative path is resolved against, has no real path: %w", err)
+	}
+	// The symlinks resolve before the working directory joins: filepath.Join cancels a ".." after
+	// a symlink against the link's own name, where the kernel climbs from the link's target. What
+	// EvalSymlinks leaves of a relative path holds no symlink and no ".." but its leading ones, so
+	// it joins the real working directory by text.
+	realPath := func(path string) (string, error) {
+		resolved, err := filepath.EvalSymlinks(path)
+		if err != nil || filepath.IsAbs(resolved) {
+			return resolved, err
+		}
+		return filepath.Join(wd, resolved), nil
+	}
+	root, err := realPath(checkout)
+	if err != nil {
+		return fmt.Errorf("the checkout %s has no real path: %w", checkout, err)
+	}
+	candidate, err := realPath(dir)
+	if err != nil {
+		return fmt.Errorf("%s has no real path: %w", dir, err)
+	}
+	rel, err := filepath.Rel(root, candidate)
+	if err != nil {
+		return fmt.Errorf("%s cannot be compared with the checkout %s: %w", candidate, root, err)
+	}
+	if filepath.IsLocal(rel) {
+		return fmt.Errorf("it is inside the checkout %s, whose node_modules would resolve what the plugins must carry", root)
+	}
+	return nil
+}
+
+// pluginDir is a fresh directory of the test's own for a packed plugin, removed when the test
+// ends: testtmp.WithoutAccepting's, off a path that holds a '?' or a '\' and outside the checkout
+// (outsideCheckout).
+func pluginDir(t *testing.T) string {
+	t.Helper()
+	checkout := testcheckout.In(t, filepath.Join("..", "..", "..", ".."))
+	return testtmp.WithoutAccepting(t, "", "?\\", func(dir string) error { return outsideCheckout(checkout, dir) })
+}
+
 // packedPlugin is the plugin under packages/<name>, packed as the release packs it
 // (packedRelease) and unpacked into a directory of the test's own, which it answers. Every caller
 // gets its own unpack, so a test may take a file out of the release it was handed and reach no
-// other test's copy of it.
+// other test's copy of it. The unpack (pluginDir) sits outside the checkout as well as off a path
+// that holds a '?' or a '\' (Bun loads no module from the one and reads the other as a separator,
+// testbin.OMPDir), so Oh My Pi resolves none of the plugin's imports from the repository's
+// node_modules: a bundle missing a dependency fails here as it would where it is installed.
 func packedPlugin(t *testing.T, name string) string {
 	t.Helper()
 	tarball := packedRelease(t, name)
-	unpacked := filepath.Join(t.TempDir(), name)
+	unpacked := filepath.Join(pluginDir(t), name)
 	mkdir(t, unpacked)
 	if output, err := exec.Command("tar", "xzf", tarball, "-C", unpacked, "--strip-components=1").CombinedOutput(); err != nil {
 		t.Fatalf("unpack %s: %v\n%s", tarball, err, output)
@@ -226,23 +289,32 @@ func packedPlugin(t *testing.T, name string) string {
 // checkout, so parallel pack calls never modify the source manifest.
 //
 // A pack is shared while at least one test holds it, since packing builds Bun bundles and
-// tarballs. The last holder removes the pack's directory, which lies outside every test's own
-// and would otherwise outlive the run.
+// tarballs. It is packed into a directory of the test that made it (pluginDir), which testtmp
+// removes when that test ends, so no holder may outlive that test. None of its callers does: each
+// of them, or a subtest of it, calls testbin.OMPDir, which sets TMPDIR for the whole process
+// (t.Setenv), so they run serially and a parent test outlives its subtests. The last holder
+// removes the pack's directory as well.
 func packedRelease(t *testing.T, name string) string {
 	t.Helper()
 	repository := testcheckout.In(t, filepath.Join("..", "..", "..", ".."))
-	packs.Lock()
-	held := packs.byName[name]
-	if held == nil {
-		held = &packedTarball{done: make(chan struct{})}
-		packs.byName[name] = held
-		go func() {
-			held.dir, held.tarball, held.err = packRelease(name, repository)
-			close(held.done)
-		}()
-	}
-	held.holders++
-	packs.Unlock()
+	// packs is unlocked by a defer, which runs even when pluginDir ends the test with t.Fatal.
+	held := func() *packedTarball {
+		t.Helper()
+		packs.Lock()
+		defer packs.Unlock()
+		held := packs.byName[name]
+		if held == nil {
+			dir := pluginDir(t)
+			held = &packedTarball{dir: dir, done: make(chan struct{})}
+			packs.byName[name] = held
+			go func() {
+				held.tarball, held.err = packRelease(name, repository, dir)
+				close(held.done)
+			}()
+		}
+		held.holders++
+		return held
+	}()
 	t.Cleanup(func() {
 		packs.Lock()
 		defer packs.Unlock()
@@ -251,9 +323,6 @@ func packedRelease(t *testing.T, name string) string {
 		}
 		delete(packs.byName, name)
 		<-held.done
-		if held.dir == "" {
-			return
-		}
 		if err := os.RemoveAll(held.dir); err != nil {
 			t.Errorf("remove the pack of %s: %v", name, err)
 		}
@@ -281,27 +350,27 @@ type packedTarball struct {
 	holders      int
 }
 
-// packRelease packs packages/<name> into a directory of its own below the system's temporary
-// directory, which is where the script requires it: a tarball inside the checkout is one jj would
-// snapshot. It answers that directory and the tarball in it. It takes no *testing.T, since it
-// runs on a goroutine of its own, where a t.Fatal would end a test that is not waiting on it.
-func packRelease(name, repository string) (dir, tarball string, err error) {
-	dir, err = os.MkdirTemp("", "legion-pack-"+name+"-")
-	if err != nil {
-		return "", "", err
-	}
+// packRelease packs packages/<name> into dir, which lies outside the checkout, as the script
+// requires: a tarball inside the checkout is one jj would snapshot. It answers the tarball in dir.
+// It takes no *testing.T, since it runs on a goroutine of its own, where a t.Fatal would end a
+// test that is not waiting on it.
+func packRelease(name, repository, dir string) (tarball string, err error) {
 	pack := exec.Command("bash", filepath.Join(repository, "scripts", "e2e", "lib", "pack-plugin.sh"), name, dir)
+	// The script stages its copy of the package under ${TMPDIR:-/tmp} and runs Bun's build in that
+	// copy, which fails under a TMPDIR holding a '\' (Bun reads it as a path separator) or a '?'
+	// (Bun loads no module from such a path). dir holds neither.
+	pack.Env = append(os.Environ(), "TMPDIR="+dir)
 	var stderr bytes.Buffer
 	pack.Stderr = &stderr
 	// The script's one line of standard output is the tarball's path; every step's own output is
 	// on its standard error, which a failed pack is reported with.
 	out, err := pack.Output()
 	if err != nil {
-		return dir, "", fmt.Errorf("%s: %w\n%s", strings.Join(pack.Args, " "), err, stderr.String())
+		return "", fmt.Errorf("%s: %w\n%s", strings.Join(pack.Args, " "), err, stderr.String())
 	}
 	tarball = strings.TrimSpace(string(out))
 	if _, err := os.Stat(tarball); err != nil {
-		return dir, "", fmt.Errorf("%s answered %q, which is no tarball: %w", strings.Join(pack.Args, " "), tarball, err)
+		return "", fmt.Errorf("%s answered %q, which is no tarball: %w", strings.Join(pack.Args, " "), tarball, err)
 	}
-	return dir, tarball, nil
+	return tarball, nil
 }

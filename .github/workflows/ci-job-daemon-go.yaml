@@ -13,20 +13,21 @@ name: CI job daemon-go
 #
 # What runs here is the Go daemon's own tests — the plain step over every package of
 # packages/daemon but the five concurrent ones and the text checks, less the two pure table
-# pins of internal/supervise, which the text-check job runs by name and this step skips by name,
-# internal/ompsessions' left-setting test, which a step of its own runs by name with -v,
-# the shape gate of internal/api a second time, stamped with HEAD's merge order, the race steps
-# over those five packages and the Stage 1 live proof, which builds ./cmd/legion
-# and boots it against this job's Postgres. The shell-script harnesses and the Bun suites of
+# pins of internal/supervise and the two admission operation race tests, which have separate
+# targets, and internal/ompsessions' left-setting test, which a step of its own runs by name
+# with -v. The shape gate of internal/api runs a second time, stamped with HEAD's merge order.
+# The race steps cover the five concurrent packages and the admission operation tests.
+# The Stage 1 live proof builds ./cmd/legion and boots it against this job's Postgres.
+# The shell-script harnesses and the Bun suites of
 # scripts/ are `.github/workflows/ci.yaml#test` job's, on Bazel units of its own.
 #
 # The jobs run at the same time, two of them in legs: daemon-go-legs runs the plain tests, the
 # race-impossible ones, the session client's left-setting test and Stage 1;
-# daemon-go-race-legs internal/daemon's race tests; and daemon-go-race-rest, one runner,
-# the race tests of the other four packages and the stamped shape gate. Each leg runs its share
-# of its configured group's targets, which bazel-shards splits across the legs in contiguous
-# runs with no target dropped, so every leg of a kind runs under one Bazel configuration, and a
-# test lands in some target with no edit (each package's last group). No two of the job's four
+# daemon-go-race-legs runs internal/daemon's race tests; and daemon-go-race-rest runs
+# the race tests of the other four packages and the admission operation tests, plus the stamped
+# shape gate. Each leg runs its share of its configured group's targets, which bazel-shards splits
+# across the legs in contiguous runs with no target dropped, so every leg uses one Bazel configuration.
+# A new test lands in its package's last group without an edit. No two of the job's four
 # units share a target, so nothing orders the jobs. ci-ok reads them through the caller's result,
 # which GitHub makes out of every job of this file: a leg that failed or was cancelled fails it,
 # so no job here waits for the legs only to pass their result on.
@@ -437,9 +438,9 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
 
-  # The other four race-tested packages (intake, launcher, sessionproxy, shimwire) — with
-  # PostgreSQL 18 + pgvector for launcher's TestPGDisk — followed by internal/api's stamped
-  # merge-order shape gate (daemon-go/merge-order, CONFIGURED_GROUP_2).
+  # The other four race-tested packages (intake, launcher, sessionproxy, shimwire), the admission
+  # operation race tests, and internal/api's stamped merge-order shape gate.
+  # PostgreSQL 18 and pgvector serve the launcher's TestPGDisk tests.
   # Its limit, as daemon-go-race-legs' adds a step's measured duration to its own timeout: the
   # setup, 100 s cold (no Bazel cache), with the PostgreSQL 18 install at its own 5 minutes in
   # place of its 9 s; the race step's 470 s there and its --test_timeout of 15 minutes, 4.6 times
@@ -570,7 +571,7 @@ jobs:
           # shellcheck disable=SC2016 # $1 and $2 are the inner bash's arguments, expanded there
           nohup bash -c 'while :; do docker exec "$1" psql -U postgres -Atc "select count(*) from pg_stat_activity where backend_type = '"'"'client backend'"'"'" >> "$2" 2>/dev/null; sleep 2; done' _ "${{ job.services.postgres.id }}" "$RUNNER_TEMP/pg-connections.txt" >/dev/null 2>&1 &
       - *setup_bazel
-      - name: Test intake, launcher, sessionproxy and shimwire under the race detector
+      - name: Test intake, launcher, sessionproxy, shimwire and admission's operation tests under the race detector
         if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['race'] != null
         uses: ./.github/actions/bazel-test
         with:
