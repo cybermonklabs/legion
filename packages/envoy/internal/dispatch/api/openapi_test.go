@@ -792,7 +792,11 @@ func TestTheV2DocumentRequiresWhatTheStructsTag(t *testing.T) {
 			t.Errorf("%s answers an object and the document declares no schema %s for it", openAPIGoTypeName(goType), name)
 			continue
 		}
-		holdV2SchemaToFields(t, name, goType, schemaOf(name))
+		schema := schemaOf(name)
+		if emitter.writeAnswers[name] {
+			holdWriteRecipientsMember(t, name, schema)
+		}
+		holdV2SchemaToFields(t, name, goType, schema)
 		held++
 	}
 	if held < 100 {
@@ -862,6 +866,23 @@ func embedsAsk(goType reflect.Type) bool {
 		}
 	}
 	return false
+}
+
+// holdWriteRecipientsMember holds the write_recipients member that a write's answer declares in
+// place on a shared component (recipientAnswer) to its shape: optional, and the WriteRecipients
+// schema. No field of the component's Go type writes it, since the write's handler adds it to the
+// encoded answer (writeRecipientWriter), so it is taken out of schema before the walk of the type's
+// fields, which would otherwise count it a member the type does not declare.
+func holdWriteRecipientsMember(t *testing.T, name string, schema map[string]any) {
+	t.Helper()
+	properties, _ := schema["properties"].(map[string]any)
+	property, holds := properties["write_recipients"].(map[string]any)
+	required, _ := schema["required"].([]any)
+	if !holds || property["$ref"] != openAPISchemaPrefix+"WriteRecipients" || slices.Contains(required, any("write_recipients")) {
+		t.Errorf("%s answers a write, and its write_recipients is %v, required %t: want an optional reference to WriteRecipients",
+			name, properties["write_recipients"], slices.Contains(required, any("write_recipients")))
+	}
+	delete(properties, "write_recipients")
 }
 
 // holdV2SchemaToFields holds one answer schema of the /api/v2 document to its Go type's fields as
@@ -1268,6 +1289,43 @@ func TestARawFieldRowIsToldToTheStructThatDeclaresItsField(t *testing.T) {
 	if err != nil || named || key != (rawFieldKeyOf{}) {
 		t.Errorf("rawFieldShadowG's n with no row answered (%v, %v, %v), want no row and no error", key, named, err)
 	}
+}
+
+func TestWriteRecipientObjectSchemasKeepTheirNames(t *testing.T) {
+	t.Parallel()
+	eachOpenAPIVersion(t, func(t *testing.T, version apiVersion) {
+		emitter, _ := newOpenAPIEmitter(version, nil)
+		original, err := emitter.schema(model.Project{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		name := strings.TrimPrefix(original["$ref"].(string), openAPISchemaPrefix)
+		components := emitter.reflector.SpecEns().ComponentsEns()
+		want := maps.Clone(components.Schemas[name])
+		properties := maps.Clone(want["properties"].(map[string]any))
+		properties["write_recipients"] = map[string]any{"$ref": openAPISchemaPrefix + "WriteRecipients"}
+		want["properties"] = properties
+		for attempt := range 3 {
+			answer, err := emitter.recipientAnswer(original)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(answer, original) {
+				t.Fatalf("attempt %d renamed the answer %v to %v", attempt, original, answer)
+			}
+			if !reflect.DeepEqual(components.Schemas[name], want) {
+				t.Fatalf("attempt %d changed %s beyond its optional write_recipients member: got %v, want %v",
+					attempt, name, components.Schemas[name], want)
+			}
+			// A different root reflects Project again and must keep the added property.
+			if _, err := emitter.schema([]model.Project{}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if !reflect.DeepEqual(components.Schemas[name], want) {
+			t.Fatalf("reflecting another root lost %s's optional write_recipients member", name)
+		}
+	})
 }
 
 func TestTheAnswersReadKeepsTheFrozenV2SchemaNames(t *testing.T) {
