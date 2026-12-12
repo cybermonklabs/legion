@@ -7,5 +7,11 @@ var observeAPI = func(*JetStreamAPIBank, string, uint8, uint8, JetStreamCaller, 
 var observeAPIPage = func(string, int, error) {}
 var observeAPIPeriodic = func(*Client) {}
 var observeAPIOperation = func(*JetStreamAPIBank, operationKey) {}
+
+// observeAPIOperationBeforeAccounting and observeAPICutBeforeCopy run before an operation's outcome
+// takes the bank's mutex and before a cut's copy takes it. The observation build orders each count
+// against each cut with them; every other build does nothing there.
+var observeAPIOperationBeforeAccounting = func(*JetStreamAPIBank) {}
+var observeAPICutBeforeCopy = func(*JetStreamAPIBank) {}
 var observeSDKRequestBeforeAccounting = func(*JetStreamAPIBank, string, []byte) uint64 { return 0 }
 var observeSDKRequestHookReturned = func(*JetStreamAPIBank, string, []byte, uint64) {}
