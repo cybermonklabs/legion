@@ -791,6 +791,7 @@ go_test(
         "review_round_news_test.go",
         "reviewer_head_test.go",
         "reviewer_pod_test.go",
+        "rig_cleanup_live_test.go",
         "rig_daemon_case_repository_test.go",
         "rig_daemon_live_test.go",
         "rig_daemon_moments_test.go",
