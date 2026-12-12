@@ -12,6 +12,7 @@ import (
 
 	"authelia.com/provider/oauth2"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -537,6 +538,49 @@ from generate_series(1, $1::int) n`
 func TestTheRefreshSweepReadsNoMoreBlocksForAFamilyOf10000RowsAmongManyFamiliesOfOneRow(t *testing.T) {
 	ctx := context.Background()
 	_, pool := newStore(t)
+	seedRefreshSweepFamilies(t, ctx, pool, 50000)
+	if _, err := pool.Exec(ctx, `analyze oauth_refresh_tokens`); err != nil {
+		t.Fatalf("analyze: %v", err)
+	}
+	requireTheFamilyCheckBounded(t, ctx, pool, "among 50,000 families of one row")
+}
+
+// TestTheRefreshSweepReadsNoMoreBlocksForAFamilyOf10000RowsBeforeItsIndexIsAnalyzed holds the
+// refresh sweep's delete to the bound of
+// TestTheRefreshSweepReadsNoMoreBlocksForAFamilyOf10000RowsThanForOneOf100, on its families, in the
+// state a broker's table is in once migration 0061 commits: analyzed before
+// oauth_refresh_tokens_redeemable existed, so the planner holds none of the statistics of that
+// index's expression and prices its range by a default. The test reads the index's definition,
+// drops it, seeds and analyzes the table, and builds the index again from that definition; it holds
+// the fixture to the index having no statistics of its own.
+func TestTheRefreshSweepReadsNoMoreBlocksForAFamilyOf10000RowsBeforeItsIndexIsAnalyzed(t *testing.T) {
+	ctx := context.Background()
+	_, pool := newStore(t)
+	var definition string
+	if err := pool.QueryRow(ctx, `select pg_get_indexdef('oauth_refresh_tokens_redeemable'::regclass)`).Scan(&definition); err != nil {
+		t.Fatalf("read oauth_refresh_tokens_redeemable's definition: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `drop index oauth_refresh_tokens_redeemable`); err != nil {
+		t.Fatalf("drop the index: %v", err)
+	}
+	seedRefreshSweepFamilies(t, ctx, pool, 0)
+	for _, statement := range []string{`analyze oauth_refresh_tokens`, definition} {
+		if _, err := pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	var statistics int
+	if err := pool.QueryRow(ctx, `select count(*) from pg_stats where schemaname = current_schema() and tablename = 'oauth_refresh_tokens_redeemable'`).Scan(&statistics); err != nil || statistics != 0 {
+		t.Fatalf("oauth_refresh_tokens_redeemable has %d rows of statistics (%v), want none: the fixture does not hold the state it names", statistics, err)
+	}
+	requireTheFamilyCheckBounded(t, ctx, pool, "before anything analyzed the index")
+}
+
+// seedRefreshSweepFamilies writes TestTheRefreshSweepReadsNoMoreBlocksForAFamilyOf10000RowsThanForOneOf100's
+// families and singles more families of one row, in a table whose autovacuum is off, so no vacuum
+// or analyze changes what the test measures.
+func seedRefreshSweepFamilies(t *testing.T, ctx context.Context, pool *pgxpool.Pool, singles int) {
+	t.Helper()
 	if _, err := pool.Exec(ctx, `alter table oauth_refresh_tokens set (autovacuum_enabled = false)`); err != nil {
 		t.Fatalf("turn off the table's autovacuum: %v", err)
 	}
@@ -549,13 +593,19 @@ func TestTheRefreshSweepReadsNoMoreBlocksForAFamilyOf10000RowsAmongManyFamiliesO
 			t.Fatalf("seed: %v", err)
 		}
 	}
-	if _, err := pool.Exec(ctx, refreshSweepSingleFamiliesSeed, 50000); err != nil {
+	if _, err := pool.Exec(ctx, refreshSweepSingleFamiliesSeed, singles); err != nil {
 		t.Fatalf("seed the families of one row: %v", err)
 	}
-	if _, err := pool.Exec(ctx, `analyze oauth_refresh_tokens`); err != nil {
-		t.Fatalf("analyze: %v", err)
-	}
+}
 
+// requireTheFamilyCheckBounded measures the refresh sweep's delete over the 1,000 candidates of the
+// 100-row families and of the 10,000-row family that seedRefreshSweepFamilies writes, under each
+// plan-cache mode, and fails t where a plan reads oauth_refresh_tokens with no index condition, or
+// where the call over the 10,000-row family reads more shared blocks than the one over the 100-row
+// families. The rule's own delete is the control, held to failing that comparison under each mode.
+// situation names the table's state in each message.
+func requireTheFamilyCheckBounded(t *testing.T, ctx context.Context, pool *pgxpool.Pool, situation string) {
+	t.Helper()
 	type call struct {
 		statement, mode string
 		size            int
@@ -575,7 +625,7 @@ func TestTheRefreshSweepReadsNoMoreBlocksForAFamilyOf10000RowsAmongManyFamiliesO
 			for statement, sql := range map[string]string{"sweepRefreshDelete": oauthstore.SweepRefreshDelete, "refreshDeleteByTheRule": refreshDeleteByTheRule} {
 				c := call{statement, mode, size}
 				plan := json.RawMessage(explaintest.ExplainBuffered(t, ctx, pool, explaintest.Statement{SQL: sql, Args: []any{signatures}}, mode, "json"))
-				label := fmt.Sprintf("%s over families of %d rows among many families of one row under %s", statement, size, mode)
+				label := fmt.Sprintf("%s over families of %d rows %s under %s", statement, size, situation, mode)
 				if statement == "sweepRefreshDelete" {
 					if unkeyed := explaintest.ScansWithoutIndexCondOf(t, plan, "oauth_refresh_tokens"); len(unkeyed) > 0 {
 						t.Errorf("%s reads oauth_refresh_tokens with no index condition %v:\n%s", label, unkeyed, explaintest.Outline(t, plan))
@@ -597,8 +647,8 @@ func TestTheRefreshSweepReadsNoMoreBlocksForAFamilyOf10000RowsAmongManyFamiliesO
 		tb.Helper()
 		small, large := call{statement, mode, 100}, call{statement, mode, 10000}
 		if blocks[large] > blocks[small] {
-			tb.Errorf("%s's %s plan read %.0f shared blocks for 1,000 candidates of the 10,000-row family and %.0f for 1,000 of the 100-row families, among 50,000 families of one row; want no more for the larger family\n10,000-row family:\n%s",
-				statement, mode, blocks[large], blocks[small], explaintest.Outline(tb, plans[large]))
+			tb.Errorf("%s's %s plan read %.0f shared blocks for 1,000 candidates of the 10,000-row family and %.0f for 1,000 of the 100-row families, %s; want no more for the larger family\n10,000-row family:\n%s",
+				statement, mode, blocks[large], blocks[small], situation, explaintest.Outline(tb, plans[large]))
 		}
 	}
 	for _, mode := range explaintest.PlanCacheModes {
@@ -607,5 +657,91 @@ func TestTheRefreshSweepReadsNoMoreBlocksForAFamilyOf10000RowsAmongManyFamiliesO
 			"a family check that reads a family's redeemable rows from one that reads every active row of the family",
 			plans[call{"refreshDeleteByTheRule", mode, 10000}],
 			func(tb testing.TB) { requireNoMoreBlocks(tb, "refreshDeleteByTheRule", mode) })
+	}
+}
+
+// TestTheRefreshFamilyReadersReadTheTableThroughAnIndex holds the statements that read a refresh
+// token family by its request_id outside the sweep to reading oauth_refresh_tokens through an index
+// condition, on each of the three tables the sweep's block tests measure, under the custom and the
+// generic plan. Migration 0061 drops oauth_refresh_tokens_request, so oauth_refresh_tokens_redeemable
+// serves them, and it serves RevokeRefreshToken's read of a family's credentials only because it
+// holds every row: that read takes inactive rows too. Each statement is given a family of 100 rows,
+// since a family that holds most of a table is read fastest whole under any schema. The control is
+// the drop with oauth_refresh_tokens_redeemable made partial on active, under which the credentials
+// read has no index to use.
+func TestTheRefreshFamilyReadersReadTheTableThroughAnIndex(t *testing.T) {
+	ctx := context.Background()
+	requireIndexed := func(tb testing.TB, label string, plan json.RawMessage) {
+		tb.Helper()
+		if unkeyed := explaintest.ScansWithoutIndexCondOf(tb, plan, "oauth_refresh_tokens"); len(unkeyed) > 0 {
+			tb.Errorf("%s reads oauth_refresh_tokens with no index condition %v:\n%s", label, unkeyed, explaintest.Outline(tb, plan))
+		}
+	}
+	for _, table := range []struct {
+		name              string
+		retried           bool
+		singles           int
+		family, signature string
+	}{
+		{name: "ordinary rotation", family: "f100-01", signature: "c-0001-100"},
+		{name: "rotation with a retry at every tenth rotation", retried: true, family: "b100-01", signature: "b-0001-100"},
+		{name: "ordinary rotation among 50,000 families of one row", singles: 50000, family: "f100-01", signature: "c-0001-100"},
+	} {
+		_, pool := newStore(t)
+		seeds := []string{refreshSweepBranchedCandidatesSeed, refreshSweepBranchedRestSeed, refreshSweepLiveFamiliesSeed}
+		if !table.retried {
+			seedRefreshSweepFamilies(t, ctx, pool, table.singles)
+			seeds = nil
+		}
+		for _, seed := range seeds {
+			if _, err := pool.Exec(ctx, seed); err != nil {
+				t.Fatalf("seed: %v", err)
+			}
+		}
+		if _, err := pool.Exec(ctx, `analyze oauth_refresh_tokens`); err != nil {
+			t.Fatalf("analyze: %v", err)
+		}
+		credentials := explaintest.Statement{SQL: oauthstore.RefreshFamilyCredentials, Args: []any{table.family}}
+		for _, statement := range []struct {
+			name string
+			explaintest.Statement
+		}{
+			{"RotateRefreshToken's end of the earlier branch", explaintest.Statement{SQL: oauthstore.RefreshFamilyEndOtherBranches, Args: []any{table.family, table.signature}}},
+			{"RevokeRefreshToken's read of the family's credentials", credentials},
+			{"RevokeRefreshToken's end of the family", explaintest.Statement{SQL: oauthstore.RefreshFamilyRevoke, Args: []any{table.family}}},
+		} {
+			for _, mode := range explaintest.PlanCacheModes {
+				label := fmt.Sprintf("%s on %s under %s", statement.name, table.name, mode)
+				plan := json.RawMessage(explaintest.ExplainBuffered(t, ctx, pool, statement.Statement, mode, "json"))
+				requireIndexed(t, label, plan)
+				t.Logf("%s: index scans %v", label, explaintest.IndexScans(t, plan))
+			}
+		}
+		if table.name != "ordinary rotation" {
+			continue
+		}
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin the control's transaction: %v", err)
+		}
+		var partial string
+		if err := tx.QueryRow(ctx, `select pg_get_indexdef('oauth_refresh_tokens_redeemable'::regclass) || ' where active'`).Scan(&partial); err != nil {
+			t.Fatalf("read oauth_refresh_tokens_redeemable's definition: %v", err)
+		}
+		for _, statement := range []string{`drop index oauth_refresh_tokens_redeemable`, partial, `analyze oauth_refresh_tokens`} {
+			if _, err := tx.Exec(ctx, statement); err != nil {
+				t.Fatalf("%s: %v", statement, err)
+			}
+		}
+		for _, mode := range explaintest.PlanCacheModes {
+			label := fmt.Sprintf("RevokeRefreshToken's read of the family's credentials under %s, with the index partial on active", mode)
+			plan := json.RawMessage(explaintest.ExplainBuffered(t, ctx, tx, credentials, mode, "json"))
+			explaintest.RequireControlFails(t, label, "the control",
+				"a schema whose index serves the read of a family's inactive rows from one that leaves it a scan of the table",
+				plan, func(tb testing.TB) { requireIndexed(tb, label, plan) })
+		}
+		if err := tx.Rollback(ctx); err != nil {
+			t.Fatalf("roll back the control: %v", err)
+		}
 	}
 }

@@ -52,3 +52,11 @@ const (
 	SweepRefreshCandidates = sweepRefreshCandidates
 	SweepRefreshDelete     = sweepRefreshDelete
 )
+
+// RefreshFamilyEndOtherBranches, RefreshFamilyCredentials and RefreshFamilyRevoke are the statements
+// that read a refresh token family by its request_id outside the sweep.
+const (
+	RefreshFamilyEndOtherBranches = refreshFamilyEndOtherBranches
+	RefreshFamilyCredentials      = refreshFamilyCredentials
+	RefreshFamilyRevoke           = refreshFamilyRevoke
+)
