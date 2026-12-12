@@ -43,9 +43,11 @@ func observeRun(r *gh.Run) runObservation {
 }
 
 func observeJob(j *gh.Job) jobObservation {
-	return jobObservation{j.ID, j.RunID, j.RunAttempt, j.HeadSHA, j.Name, j.Status, j.Conclusion, j.StartedAt, j.CompletedAt}
+	return jobObservation{j.ID, j.RunID, j.RunAttempt, j.HeadSHA, j.Name, j.Status, j.Conclusion, j.StartedAt, j.CompletedAt, j.Steps}
 }
 
+// A job's steps are kept by name and conclusion: the Bun reader finds a job's wrapper artifact by
+// its step that uploads it. Step names are the public workflow files' own.
 type jobObservation struct {
 	ID          int64     `json:"id"`
 	RunID       int64     `json:"run_id"`
@@ -56,6 +58,7 @@ type jobObservation struct {
 	Conclusion  string    `json:"conclusion"`
 	StartedAt   time.Time `json:"started_at"`
 	CompletedAt time.Time `json:"completed_at"`
+	Steps       []gh.Step `json:"steps,omitempty"`
 }
 
 type sourceObservation struct {
@@ -76,6 +79,8 @@ type runKey struct {
 type sourceFiles struct {
 	paths map[inputRef]string
 	specs map[string]sourceInput
+	// archived names every entry of each artifact archive but its directories, declared or not.
+	archived map[string][]string
 	// runs and jobs are the live API's attempt and its job listing; a diagnostic has neither.
 	runs map[runKey]runObservation
 	jobs map[runKey][]jobObservation
@@ -121,7 +126,7 @@ func (r *invocation) inventory(kind, source, member, name string) error {
 
 // Live reads use the existing repository client. Diagnostics never construct a network client.
 func acquireSources(ctx context.Context, m *proofManifest, scratch string, captures map[string]string, record *invocation) (*sourceFiles, error) {
-	files := &sourceFiles{paths: make(map[inputRef]string), specs: make(map[string]sourceInput), runs: make(map[runKey]runObservation), jobs: make(map[runKey][]jobObservation)}
+	files := &sourceFiles{paths: make(map[inputRef]string), specs: make(map[string]sourceInput), archived: make(map[string][]string), runs: make(map[runKey]runObservation), jobs: make(map[runKey][]jobObservation)}
 	var client *gh.Client
 	if captures == nil {
 		client = gh.NewClient(gh.DefaultAPI(), m.Repository, os.Getenv("GITHUB_TOKEN"))
@@ -264,6 +269,9 @@ func extractMembers(z *zip.Reader, s sourceInput, index int, scratch string, fil
 			return fmt.Errorf("duplicate archive member %q", f.Name)
 		}
 		members[f.Name] = f
+		if !f.Mode().IsDir() {
+			files.archived[s.Key] = append(files.archived[s.Key], f.Name)
+		}
 	}
 	for i, expected := range s.Artifact.Members {
 		f := members[expected.Path]

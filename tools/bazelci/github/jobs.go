@@ -20,6 +20,13 @@ type Job struct {
 	Conclusion  string    `json:"conclusion"`
 	StartedAt   time.Time `json:"started_at"`
 	CompletedAt time.Time `json:"completed_at"`
+	Steps       []Step    `json:"steps"`
+}
+
+// Step is one step of a job, by the name and conclusion GitHub reports.
+type Step struct {
+	Name       string `json:"name"`
+	Conclusion string `json:"conclusion"`
 }
 
 // Jobs lists all jobs belonging to exactly one run attempt, not the latest jobs of the run.

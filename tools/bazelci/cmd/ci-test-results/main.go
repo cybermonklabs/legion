@@ -86,7 +86,8 @@ func command(ctx context.Context, args []string) (int, error) {
 			Supported []string             `json:"supported"`
 			Pins      map[string]readerPin `json:"pins"`
 			Race      []readerPin          `json:"race_pins"`
-		}{supportedProfiles, readerPins, racePins})
+			Bun       []readerPin          `json:"bun_pins"`
+		}{supportedProfiles, readerPins, racePins, bunPins})
 	}
 	if args[0] != "proof" && args[0] != "diagnose" {
 		return 2, fmt.Errorf("unknown command %q", args[0])
@@ -248,9 +249,12 @@ func execute(ctx context.Context, mode, manifestPath, capturesPath, sourceReposi
 	if err != nil {
 		return 1, err
 	}
-	reports, err := prepareReports(ctx, &m, files, src, scratch, r)
-	if err != nil {
-		return 1, err
+	var reports []preparedReport
+	// The Bun profile checks its own reports: a refused one is an UNSUPPORTED row of its result.
+	if m.Profile != "kept-bun-v1" {
+		if reports, err = prepareReports(ctx, &m, files, src, scratch, r); err != nil {
+			return 1, err
+		}
 	}
 	work := filepath.Join(scratch, "reader")
 	switch m.Profile {
@@ -284,6 +288,8 @@ func execute(ctx context.Context, mode, manifestPath, capturesPath, sourceReposi
 		status, err = runSameSuite(ctx, &m, files, reports, src, r.output, r)
 	case "runs-recorded-v1":
 		status, err = runRunsRecorded(ctx, &m, files, reports, src, mode == "proof", r.output, r)
+	case "kept-bun-v1":
+		status, err = runKeptBun(ctx, &m, files, src, work, r.output, r)
 	}
 	if status >= 0 {
 		r.ExitCode = &status
