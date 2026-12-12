@@ -16,9 +16,10 @@ body: |-
   names are written. A query of plain words matches an item holding any of them, and a word Postgres
   reads as a phrase of its parts alone (`search_items`, `well-known`, `INFRA-8556`) is a plain word.
   A query that writes a double quote, an exclusion or an `OR` matches what its own
-  `websearch_to_tsquery` matches, so its other words are then required too, and ranks by its own
-  words that tsquery's positive part holds: search reads operators as Postgres does and has no rule
-  of its own for them. A query of conditions alone lists the newest items of each kind that meet
+  `websearch_to_tsquery` matches, which offers what stands on either side of an `OR` as
+  alternatives and requires together the words and phrases written side by side without one, and
+  ranks by its own words that tsquery's positive part holds: search reads operators as Postgres
+  does and has no rule of its own for them. A query of conditions alone lists the newest items of each kind that meet
   them, read in that order through the btree index `search_items_kind_written_at` and stopped at
   each kind's 100, so on a copy of production's shape (701,617 items) `the -spec` read its
   candidates in 12 ms to 14 ms warm and 1.1 s from a cold cache; and one Postgres's parser cannot

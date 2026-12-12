@@ -291,11 +291,26 @@ func recallOldQuery(text string) string {
 	return strings.Join(terms, " OR ")
 }
 
-// recallOldSearch runs the old query as the check ran it then (runFusedSearch at 08c345f7):
-// nothing for a text with no word or a query of stopwords alone, else search's own keyword search
-// (runKeywordSearch) under the normal statement bound. It ranks by BM25 over search_items, which
-// the database measured must hold filled, not by the weighted statement runFusedSearch ran.
+// recallOldSearch runs the old query as the check ran it then (runFusedSearch at 08c345f7), after
+// the preparation runSearch makes (prepareSearchOfThePresent): no test server runs a search items
+// worker, so the issues loadRecallCorpus writes and the vectors recallStagePair empties reach
+// search_items only through that preparation's drain of search_items_queue. It answers nothing for
+// a text with no word (recallOldKeywordSearch).
 func recallOldSearch(ctx context.Context, srv *server, project, text string) ([]displaymodel.SearchResult, error) {
+	if recallOldQuery(text) == "" {
+		return nil, nil
+	}
+	if err := srv.prepareSearchOfThePresent(ctx); err != nil {
+		return nil, err
+	}
+	return recallOldKeywordSearch(ctx, srv, project, text)
+}
+
+// recallOldKeywordSearch is the old query's search with no preparation: nothing for a text with no
+// word or a query of stopwords alone, else search's own keyword search (runKeywordSearch) under
+// the normal statement bound. It ranks by BM25 over search_items, which the database measured must
+// hold filled, not by the weighted statement runFusedSearch ran.
+func recallOldKeywordSearch(ctx context.Context, srv *server, project, text string) ([]displaymodel.SearchResult, error) {
 	query := recallOldQuery(text)
 	if query == "" {
 		return nil, nil
@@ -309,6 +324,33 @@ func recallOldSearch(ctx context.Context, srv *server, project, text string) ([]
 	}
 	response, err := srv.runKeywordSearch(ctx, searchParameters{text: query, project: project, limit: suggestionSearchDepth, viewer: everyProjectViewer}, searchStatementBound)
 	return response.Results, err
+}
+
+// recallOldSearch finds an issue the route wrote just before it, first: the write only queues the
+// issue's row of search_items, and the old search reads it through the preparation it makes, as
+// the search route does. Control: the same keyword search with no preparation
+// (recallOldKeywordSearch) does not find the issue, so the row the old search reads is the drain's.
+func TestRecallOldSearchReadsWhatTheRouteWroteBeforeIt(t *testing.T) {
+	t.Parallel()
+	handler, _, deps := newTestServer(t, testServerOptions{})
+	const text = "Orrery calibration"
+	issue := createInteractionIssue(t, handler, "RRECALL", text, "")
+	srv := directServer(deps)
+	ctx := t.Context()
+	undrained, err := recallOldKeywordSearch(ctx, srv, "RRECALL", text)
+	if err != nil {
+		t.Fatalf("control: the keyword search with no preparation: %v", err)
+	}
+	if rank := recallRank(undrained, issue.Key); rank != 0 {
+		t.Fatalf("control: the keyword search with no preparation ranked %s at %d; want it absent, or the drain decides nothing here", issue.Key, rank)
+	}
+	results, err := recallOldSearch(ctx, srv, "RRECALL", text)
+	if err != nil {
+		t.Fatalf("the old search: %v", err)
+	}
+	if rank := recallRank(results, issue.Key); rank != 1 {
+		t.Fatalf("the old search ranked %s at %d of %d; want it first, the only item that holds the words", issue.Key, rank, len(results))
+	}
 }
 
 // recallPick is the check's term selection (runRelatedCheck's stage 1): the text's rarest words.
