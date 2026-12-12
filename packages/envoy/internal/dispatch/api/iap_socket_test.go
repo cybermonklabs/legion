@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -56,7 +57,7 @@ func newIAPSocketKeys(t *testing.T, database *store.Store, judged clock.Clock) i
 	return iapSocketKeys{keys: keys, signing: signing, clock: judged, identity: identity.IAPIdentity{
 		Verifier: oidc.NewIAPVerifierOn(iapSocketAudience, oidc.NewKeysAt(keys.URL()+"/keys"), judged),
 		Rule:     identity.DomainRule{Domain: "example.com"},
-		People:   store.NewPgPeopleStore(database.Pool, testSigningKey, nil),
+		People:   peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil),
 	}}
 }
 

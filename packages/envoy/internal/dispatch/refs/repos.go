@@ -37,7 +37,7 @@ import (
 // settings' repositories, an architecture source's repository and a result's linked repository
 // (api; check_results.commit_repo), and the issue URLs a pull request's body cites (delivery's
 // citedIssues). The rows stored before this rule are rewritten once, by the boot's pass
-// (store.RewriteRenamedRepositories).
+// (reporename.RewriteRenamedRepositories).
 //
 // One step is enough: the route that wrote the pairs refused a pair pointing at a repository
 // that is itself renamed, and refused renaming a repository another pair already points at, so

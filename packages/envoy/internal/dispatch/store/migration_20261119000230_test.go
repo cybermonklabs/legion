@@ -1,8 +1,11 @@
-package store
+package store_test
 
 import (
 	"context"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/reporename"
 )
 
 // projectsDefaultRepoVersion adds projects.default_repo and copies into it the repository of each
@@ -10,8 +13,8 @@ import (
 const projectsDefaultRepoVersion = 20261119000230
 
 // issueRepoTerms is the base's refs.IssueRepoTerms over every issue, held here letter for letter
-// with 32 for refs.IssueDepthCap. It is a copy and not the package's constants, which this package
-// cannot import and which would move with the rule they are to be compared with.
+// with 32 for refs.IssueDepthCap. It is a copy and not the package's constants, which would move
+// with the rule they are to be compared with.
 const issueRepoTerms = `
 	with recursive subjects as (select key from issues), repo_chain as (
 		select s.key as start, i.parent_key, i.repo, 0 as depth
@@ -58,8 +61,8 @@ const headIssueRepoRead = issueRepoTerms + `
 func TestTheDefaultRepositoryMigrationKeepsEveryResolvedRepositoryAndThePassWritesTheNewName(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	store := openMigratedTestStore(t, projectsDefaultRepoVersion-1)
-	if _, err := store.Pool.Exec(ctx, `
+	database := store.OpenMigratedTestStoreForTest(t, projectsDefaultRepoVersion-1)
+	if _, err := database.Pool.Exec(ctx, `
 		insert into projects (key, name, default_assignee) values
 			('INFRA', 'Infra', 'alice'), ('BETA', 'Beta', 'alice'), ('GAMMA', 'Gamma', 'alice');
 		insert into repo_projects (repo, project, created_by, is_default, renamed_to) values
@@ -97,44 +100,44 @@ func TestTheDefaultRepositoryMigrationKeepsEveryResolvedRepositoryAndThePassWrit
 
 	const wantResolved = "BETA-1=acme/widgets BETA-2=acme/widgets BETA-3=none GAMMA-1=none GAMMA-2=acme/elsewhere " +
 		"INFRA-1=sjawhar/legion INFRA-2=sjawhar/legion INFRA-3=cybermonklabs/legion INFRA-4=cybermonklabs/legion INFRA-5=sjawhar/dotfiles"
-	resolved := readText(t, store, baseIssueRepoRead)
+	resolved := store.ReadText(t, database, baseIssueRepoRead)
 	if resolved != wantResolved {
 		t.Fatalf("the resolved repositories at %d = %s, want %s", projectsDefaultRepoVersion-1, resolved, wantResolved)
 	}
 	const mappingRows = `select jsonb_agg(to_jsonb(r) order by r.repo)::text from repo_projects r`
 	const storedEvents = `select jsonb_agg(to_jsonb(e) order by e.id)::text from events e`
-	mapping := readText(t, store, mappingRows)
-	events := readText(t, store, storedEvents)
-	projects := readText(t, store, `select jsonb_agg(to_jsonb(p) order by p.key)::text from projects p`)
+	mapping := store.ReadText(t, database, mappingRows)
+	events := store.ReadText(t, database, storedEvents)
+	projects := store.ReadText(t, database, `select jsonb_agg(to_jsonb(p) order by p.key)::text from projects p`)
 
-	if err := store.migrate(ctx, migrationsThrough(t, projectsDefaultRepoVersion)); err != nil {
+	if err := database.MigrateSet(ctx, store.MigrationsThrough(t, projectsDefaultRepoVersion)); err != nil {
 		t.Fatalf("migrate to %d: %v", projectsDefaultRepoVersion, err)
 	}
 
-	if got := readText(t, store, `select string_agg(key || '=' || coalesce(default_repo, 'none'), ' ' order by key) from projects`); got != "BETA=none GAMMA=none INFRA=cybermonklabs/legion" {
+	if got := store.ReadText(t, database, `select string_agg(key || '=' || coalesce(default_repo, 'none'), ' ' order by key) from projects`); got != "BETA=none GAMMA=none INFRA=cybermonklabs/legion" {
 		t.Errorf("the defaults after %d = %s, want INFRA's on INFRA and none elsewhere", projectsDefaultRepoVersion, got)
 	}
-	if got := readText(t, store, headIssueRepoRead); got != resolved {
+	if got := store.ReadText(t, database, headIssueRepoRead); got != resolved {
 		t.Errorf("the resolved repositories after %d = %s, want the %s they were", projectsDefaultRepoVersion, got, resolved)
 	}
-	if got := readText(t, store, mappingRows); got != mapping {
+	if got := store.ReadText(t, database, mappingRows); got != mapping {
 		t.Errorf("repo_projects after %d:\n%s\nwant it as it was:\n%s", projectsDefaultRepoVersion, got, mapping)
 	}
-	if got := readText(t, store, `select jsonb_agg(to_jsonb(p) - 'default_repo' order by p.key)::text from projects p`); got != projects {
+	if got := store.ReadText(t, database, `select jsonb_agg(to_jsonb(p) - 'default_repo' order by p.key)::text from projects p`); got != projects {
 		t.Errorf("projects' columns but default_repo after %d:\n%s\nwant them as they were:\n%s", projectsDefaultRepoVersion, got, projects)
 	}
-	if got := readText(t, store, storedEvents); got != events {
+	if got := store.ReadText(t, database, storedEvents); got != events {
 		t.Errorf("the events after %d:\n%s\nwant them as they were:\n%s", projectsDefaultRepoVersion, got, events)
 	}
 
-	if err := store.Migrate(ctx); err != nil {
+	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("migrate to the head: %v", err)
 	}
-	pairs, err := ReadRepoRenames(ctx, store.Pool)
+	pairs, err := store.ReadRepoRenames(ctx, database.Pool)
 	if err != nil {
 		t.Fatalf("read the pairs: %v", err)
 	}
-	if pass := RewriteRenamedRepositories(ctx, store.Pool, pairs); pass.Pairs != 1 || pass.Failures != 0 || pass.Left != noneLeft {
+	if pass := reporename.RewriteRenamedRepositories(ctx, database.Pool, pairs); pass.Pairs != 1 || pass.Failures != 0 || pass.Left != (reporename.RepoRenamesLeft{Counted: true}) {
 		t.Fatalf("the pass = %+v, want one pair, no failure and nothing left", pass)
 	}
 	for query, want := range map[string]string{
@@ -149,7 +152,7 @@ func TestTheDefaultRepositoryMigrationKeepsEveryResolvedRepositoryAndThePassWrit
 		mappingRows:  mapping,
 		storedEvents: events,
 	} {
-		if got := readText(t, store, query); got != want {
+		if got := store.ReadText(t, database, query); got != want {
 			t.Errorf("after the pass, %s\n= %s\nwant %s", query, got, want)
 		}
 	}

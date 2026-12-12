@@ -23,10 +23,9 @@ type RepoRename struct {
 }
 
 // ReadRepoRenames reads the rename pairs. It reads nothing, and answers no pairs and no error,
-// when repo_projects does not exist: dispatch://INFRA-4411 drops the table, and a process of this
-// build must then boot and serve with no pairs. The table's presence is a statement of its own,
-// because Postgres resolves a table name when it parses a statement: a read that named a dropped
-// table would fail whatever guard it held.
+// when repo_projects does not exist: an older process must still boot and serve with no pairs.
+// The table's presence is a statement of its own, because Postgres resolves a table name when it
+// parses a statement: a read that named a dropped table would fail whatever guard it held.
 //
 // It lowercases both names of each row, as every comparison of a repository here is without
 // case, and drops a row whose two names are equal or empty, which renames nothing. Two rows can
@@ -107,6 +106,9 @@ func (r RepoURLRule) RewriteSQL(url string) string {
 	return `regexp_replace(` + url + `, ` + QuoteLiteral(r.pattern) + `, ` +
 		QuoteLiteral(`\1`+strings.ReplaceAll(r.to, `\`, `\\`)+`\2`) + `)`
 }
+
+// Pattern is the rule's regular expression, the one Rewrite and RewriteSQL match.
+func (r RepoURLRule) Pattern() string { return r.pattern }
 
 // QuoteLiteral is s as a SQL string literal: in single quotes, with each single quote in s
 // doubled. It is for text a statement is built from once, such as a rename pair, where a bound

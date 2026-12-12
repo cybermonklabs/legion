@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -305,7 +306,7 @@ const shotPerson = "alice@d.example"
 // a read's.
 func shotSignIn(t *testing.T, database, traced *store.Store) (identity.CookieIdentity, *http.Cookie) {
 	t.Helper()
-	generation, err := store.NewPgSessionStore(database.Pool).EnsureSession(context.Background(), shotPerson)
+	generation, err := peoplestore.NewPgSessionStore(database.Pool).EnsureSession(context.Background(), shotPerson)
 	if err != nil {
 		t.Fatalf("establish %s's session: %v", shotPerson, err)
 	}
@@ -314,7 +315,7 @@ func shotSignIn(t *testing.T, database, traced *store.Store) (identity.CookieIde
 	if err != nil {
 		t.Fatalf("parse the session cookie: %v", err)
 	}
-	return identity.CookieIdentity{SigningKey: testSigningKey, Sessions: store.NewPgSessionStore(traced.Pool)}, cookie
+	return identity.CookieIdentity{SigningKey: testSigningKey, Sessions: peoplestore.NewPgSessionStore(traced.Pool)}, cookie
 }
 
 // asShotPerson is handler for the corpus's own writes, which the package's helpers send as the

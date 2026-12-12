@@ -1,0 +1,40 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "peoplestore",
+    srcs = [
+        "people.go",
+        "refresh_token_seal.go",
+        "sessions.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/store/peoplestore",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/store",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "peoplestore_test",
+    srcs = [
+        "main_test.go",
+        "parallel_rule_test.go",
+        "people_name_test.go",
+        "people_test.go",
+        "refresh_token_seal_test.go",
+        "sessions_test.go",
+    ],
+    embed = [":peoplestore"],
+    deps = [
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/oidc",
+        "//packages/envoy/internal/oidc/oidctest",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/testparallel",
+    ],
+)

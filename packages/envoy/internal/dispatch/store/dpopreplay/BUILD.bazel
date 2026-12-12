@@ -1,0 +1,28 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "dpopreplay",
+    srcs = ["dpop_proofs.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/store",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "dpopreplay_test",
+    srcs = [
+        "dpop_proofs_test.go",
+        "main_test.go",
+        "parallel_rule_test.go",
+    ],
+    embed = [":dpopreplay"],
+    deps = [
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/testparallel",
+    ],
+)

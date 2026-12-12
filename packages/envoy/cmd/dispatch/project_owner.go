@@ -22,7 +22,7 @@ var projectOwnerActor = model.Actor{Kind: "system", ID: "envoy-dispatch project-
 // gives a project with no owner to DISPATCH_PROJECT_OWNER_FALLBACK's full member.
 var projectOwnerFallbackActor = model.Actor{Kind: "system", ID: "DISPATCH_PROJECT_OWNER_FALLBACK"}
 
-// giveOwnerlessProject is the boot's giver (store.EnsureProjectOwners): project key goes to owner when
+// giveOwnerlessProject is the boot's giver (projectowners.EnsureProjectOwners): project key goes to owner when
 // it still has no owner, with the project.access_changed event and project_access_changes record
 // `envoy-dispatch project-owner` writes, under projectOwnerFallbackActor (access.GiveOwnerless).
 func giveOwnerlessProject(ctx context.Context, tx pgx.Tx, key, owner string) error {
@@ -37,7 +37,7 @@ const projectOwnerUsage = "project-owner: give a project to another owner with `
 // member email names, at any time and whoever owned it before, in one transaction that appends
 // project.access_changed as projectOwnerActor when the owner changes (access.SetOwner); giving the
 // project to its current owner writes nothing. It is how an operator gives an owner to a project
-// the boot names as having none (store.EnsureProjectOwners), beside
+// the boot names as having none (projectowners.EnsureProjectOwners), beside
 // DISPATCH_PROJECT_OWNER_FALLBACK. It exits 0 once the change commits or when there is nothing to
 // change, 2 for wrong arguments, a key no project holds, or an email that is not a full member's,
 // writing nothing, and 1 when the database cannot be opened or written.

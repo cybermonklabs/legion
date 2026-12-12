@@ -14,7 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -60,7 +60,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		// with a new key put first, it still opens a refresh token sealed under the key before.
 		t.Run("people store", func(t *testing.T) {
 			database := storetest.Open(t)
-			if err := store.NewPgPeopleStore(database.Pool, auth.SingleSigningKey("table-key"), nil).SignIn(context.Background(), "alice@example.com", "refresh-sealed", ""); err != nil {
+			if err := peoplestore.NewPgPeopleStore(database.Pool, auth.SingleSigningKey("table-key"), nil).SignIn(context.Background(), "alice@example.com", "refresh-sealed", ""); err != nil {
 				t.Fatal(err)
 			}
 			people, key, err := openPeople(resolveWith(t, map[string]string{"DISPATCH_SIGNING_KEY": "new-key table-key"}), t.TempDir(), database.Pool, nil)
@@ -103,7 +103,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				handler.ServeHTTP(response, request)
 				return response
 			}
-			handler := signInRouter(t, boot, store.NewPgPeopleStore(database.Pool, testSigningKey, nil))
+			handler := signInRouter(t, boot, peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil))
 			member := poolSignIn(t, handler, pool, "dispatch-members")
 			if member.Code != http.StatusFound || !sessionCookieSet(member) {
 				t.Fatalf("sign-in: the callback answered %d %s, want a signed-in redirect", member.Code, member.Body.String())
@@ -120,7 +120,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				t.Errorf("past the hour: whoami answered %d %s after %d refreshes, want 200 after one refresh with the opened token", response.Code, response.Body.String(), pool.Refreshes())
 			}
 			// The refresh just confirmed the membership; the rotated store opens none of it all the same.
-			rotated := signInRouter(t, boot, store.NewPgPeopleStore(database.Pool, auth.SingleSigningKey("rotated-signing-key"), nil))
+			rotated := signInRouter(t, boot, peoplestore.NewPgPeopleStore(database.Pool, auth.SingleSigningKey("rotated-signing-key"), nil))
 			if response := whoami(rotated, member); response.Code != http.StatusUnauthorized || errorCode(response) != "NO_IDENTITY" || pool.Refreshes() != 1 {
 				t.Errorf("a refresh token sealed under another key: whoami answered %d %s after %d refreshes, want 401 NO_IDENTITY with the pool not asked", response.Code, response.Body.String(), pool.Refreshes())
 			}

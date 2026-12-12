@@ -1,4 +1,4 @@
-package store
+package peoplestore
 
 import (
 	"crypto/aes"

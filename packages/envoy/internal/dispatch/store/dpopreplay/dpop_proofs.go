@@ -1,4 +1,5 @@
-package store
+// Package dpopreplay holds DPoPProofs, Dispatch's record of the DPoP proofs a request has spent.
+package dpopreplay
 
 import (
 	"context"
@@ -7,6 +8,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // jtiRetentionMargin is how long past a DPoP proof's acceptance window its record is kept. The
@@ -21,7 +24,7 @@ const jtiRetentionMargin = time.Minute
 // (migration 0150). internal/ciphertoken hands it to the library's resource check, and nothing
 // else writes the table.
 type DPoPProofs struct {
-	pool *Pool
+	pool *store.Pool
 	// judgeAt is the instant CheckAndSetDPoPProofUsed and Sweep judge a record's end at. Nil, as
 	// NewDPoPProofs leaves it and every deployment runs, is the database's clock (now()); a test
 	// of this package names one to judge a record 1 s before and 1 s after its end, on no clock
@@ -30,7 +33,7 @@ type DPoPProofs struct {
 }
 
 // NewDPoPProofs is the replay store on pool.
-func NewDPoPProofs(pool *Pool) *DPoPProofs { return &DPoPProofs{pool: pool} }
+func NewDPoPProofs(pool *store.Pool) *DPoPProofs { return &DPoPProofs{pool: pool} }
 
 // CheckAndSetDPoPProofUsed records a proof as used until exp plus jtiRetentionMargin, keyed on its
 // jti and normalized target URI (htu), and reports whether it already was. The insert, or the

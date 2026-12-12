@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/reporename"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -507,7 +508,7 @@ func TestTheRenamePassAndARunsJobsWriteNeverDeadlock(t *testing.T) {
 	write := goTimed(func() error { return UpsertRunJobs(ctx, pool, repo, runID, jobs, true) })
 	storetest.WaitForLockWaiters(t, gate, 1)
 	pass := goTimed(func() error {
-		return store.RewriteRenamedRepositories(ctx, pool, []store.RepoRename{{From: repo, To: renamed}}).Err()
+		return reporename.RewriteRenamedRepositories(ctx, pool, []store.RepoRename{{From: repo, To: renamed}}).Err()
 	})
 	// The pass is now waiting on a row the paused jobs write holds, not just running beside it.
 	storetest.WaitForLockWaiters(t, gate, 2)
@@ -592,7 +593,7 @@ func TestTheRenamePassAndARunWriteUnderTheNewNameNeverDeadlock(t *testing.T) {
 			}
 			startPass := func() <-chan timedCall {
 				return goTimed(func() error {
-					return store.RewriteRenamedRepositories(ctx, pool, []store.RepoRename{
+					return reporename.RewriteRenamedRepositories(ctx, pool, []store.RepoRename{
 						{From: earlier, To: earlierRenamed}, {From: repo, To: renamed},
 					}).Err()
 				})
@@ -702,7 +703,7 @@ func TestTheRenamePassAndAPullRequestWriteUnderTheNewNameNeverDeadlock(t *testin
 			}
 			startPass := func() <-chan timedCall {
 				return goTimed(func() error {
-					return store.RewriteRenamedRepositories(ctx, pool, []store.RepoRename{
+					return reporename.RewriteRenamedRepositories(ctx, pool, []store.RepoRename{
 						{From: earlier, To: earlierRenamed}, {From: repo, To: renamed},
 					}).Err()
 				})
@@ -788,8 +789,8 @@ func TestARunStoredUnderTheOldNameAfterTheRunsLineLocksStaysForTheNextPass(t *te
 				t.Fatal(err)
 			}
 			pairs := []store.RepoRename{{From: repo, To: renamed}}
-			first := make(chan store.RepoRenamePass, 1)
-			go func() { first <- store.RewriteRenamedRepositories(ctx, pool, pairs) }()
+			first := make(chan reporename.RepoRenamePass, 1)
+			go func() { first <- reporename.RewriteRenamedRepositories(ctx, pool, pairs) }()
 			// The pass now holds at its copy of the run it locked, inside the statement whose
 			// triggers take the change log's lock at its end, so the late write can take that lock
 			// and commit.
@@ -827,7 +828,7 @@ func TestARunStoredUnderTheOldNameAfterTheRunsLineLocksStaysForTheNextPass(t *te
 			}
 
 			pass := testwait.Receive(t, "the rename pass to finish", first)
-			if want := (store.RepoRenamesLeft{Rows: int64(1 + len(jobs)), Counted: true}); pass.Failures != 0 || pass.Left != want {
+			if want := (reporename.RepoRenamesLeft{Rows: int64(1 + len(jobs)), Counted: true}); pass.Failures != 0 || pass.Left != want {
 				t.Errorf("the pass = %+v; want no failure and the late run and its %d jobs left: %+v", pass, len(jobs), want)
 			}
 			if tracked, stored := storedUnder(repo); !tracked || stored != len(jobs) {
@@ -837,7 +838,7 @@ func TestARunStoredUnderTheOldNameAfterTheRunsLineLocksStaysForTheNextPass(t *te
 				t.Errorf("run %d stored under %s after the pass = %v, %v; want true", lockedID, renamed, moved, err)
 			}
 
-			if again := store.RewriteRenamedRepositories(ctx, pool, pairs); again.Err() != nil {
+			if again := reporename.RewriteRenamedRepositories(ctx, pool, pairs); again.Err() != nil {
 				t.Errorf("the next pass = %+v: %v", again, again.Err())
 			}
 			if tracked, stored := storedUnder(renamed); !tracked || stored != len(jobs) {
@@ -886,8 +887,8 @@ func TestAPullRequestStoredUnderTheOldNameAfterThePullRequestsLineLocksStaysForT
 		t.Fatal(err)
 	}
 	pairs := []store.RepoRename{{From: repo, To: renamed}}
-	first := make(chan store.RepoRenamePass, 1)
-	go func() { first <- store.RewriteRenamedRepositories(ctx, pool, pairs) }()
+	first := make(chan reporename.RepoRenamePass, 1)
+	go func() { first <- reporename.RewriteRenamedRepositories(ctx, pool, pairs) }()
 	// The pass now holds at its copy of the pull request it locked, inside the statement whose
 	// triggers take the change log's lock at its end, so the late write can take that lock and
 	// commit.
@@ -909,14 +910,14 @@ func TestAPullRequestStoredUnderTheOldNameAfterThePullRequestsLineLocksStaysForT
 	}
 
 	pass := testwait.Receive(t, "the rename pass to finish", first)
-	if want := (store.RepoRenamesLeft{Rows: 1, Counted: true}); pass.Failures != 0 || pass.Left != want {
+	if want := (reporename.RepoRenamesLeft{Rows: 1, Counted: true}); pass.Failures != 0 || pass.Left != want {
 		t.Errorf("the pass = %+v; want no failure and the late pull request left: %+v", pass, want)
 	}
 	if got, want := stored(), "acme/renamed#823 https://github.com/acme/renamed/pull/823 | acme/widgets#824 https://github.com/acme/widgets/pull/824"; got != want {
 		t.Errorf("the pull requests after the pass = %s; want %s", got, want)
 	}
 
-	if again := store.RewriteRenamedRepositories(ctx, pool, pairs); again.Err() != nil {
+	if again := reporename.RewriteRenamedRepositories(ctx, pool, pairs); again.Err() != nil {
 		t.Errorf("the next pass = %+v: %v", again, again.Err())
 	}
 	if got, want := stored(), "acme/renamed#823 https://github.com/acme/renamed/pull/823 | acme/renamed#824 https://github.com/acme/renamed/pull/824"; got != want {
@@ -964,7 +965,7 @@ func TestAJobsWriteOfARunThatIsGoneAnswersAnError(t *testing.T) {
 		t.Fatal(err)
 	}
 	pass := goTimed(func() error {
-		return store.RewriteRenamedRepositories(ctx, pool, []store.RepoRename{{From: repo, To: renamed}}).Err()
+		return reporename.RewriteRenamedRepositories(ctx, pool, []store.RepoRename{{From: repo, To: renamed}}).Err()
 	})
 	storetest.WaitForLockWaiters(t, gate, 1)
 	write := goTimed(func() error { return UpsertRunJobs(ctx, pool, repo, runID, jobs, true) })

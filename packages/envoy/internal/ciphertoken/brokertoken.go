@@ -296,7 +296,7 @@ type Options struct {
 	// checked against the first, and so refused as a target that is not this request's.
 	Origins []string
 	// Replay is where a spent proof is recorded, so a captured one cannot be presented twice
-	// (store.DPoPProofs for Dispatch, the spent-proof KV bucket for a listener).
+	// (dpopreplay.DPoPProofs for Dispatch, the spent-proof KV bucket for a listener).
 	Replay rfc9449.DPoPReplayStorage
 	// Address is the source address one introspection bucket is keyed on (DefaultAddressLimit),
 	// read from the request as the deployment's own proxy-trust rule reads it — Dispatch passes

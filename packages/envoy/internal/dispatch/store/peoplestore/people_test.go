@@ -1,4 +1,4 @@
-package store
+package peoplestore
 
 import (
 	"context"
@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -24,8 +26,8 @@ import (
 func TestPgPeopleStoreKeepsEachPersonsMembership(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	database := openTestStore(t)
-	people := NewPgPeopleStore(database.Pool, testSigningKey, nil)
+	database := storetest.Open(t)
+	people := NewPgPeopleStore(database.Pool, testSigningKey(), nil)
 	email := "person-" + randomDatabaseSuffix(t) + "@d.example"
 
 	if _, found, err := people.Membership(ctx, email); err != nil || found {
@@ -92,8 +94,8 @@ func confirmedBetween(membership auth.PersonMembership, staged time.Duration, be
 func TestPeopleTableRefusesAnEmailThatIsNotLowercase(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	database := openTestStore(t)
-	people := NewPgPeopleStore(database.Pool, testSigningKey, nil)
+	database := storetest.Open(t)
+	people := NewPgPeopleStore(database.Pool, testSigningKey(), nil)
 	for _, email := range []string{"Sami@d.example", ""} {
 		if err := people.Record(ctx, email); err == nil {
 			t.Errorf("Record(%q) was accepted", email)
@@ -103,7 +105,7 @@ func TestPeopleTableRefusesAnEmailThatIsNotLowercase(t *testing.T) {
 
 // storedRefreshToken is people.refresh_token for email as the table holds it, as a backup copies
 // it; nil when the row holds none.
-func storedRefreshToken(t *testing.T, database *Store, email string) *string {
+func storedRefreshToken(t *testing.T, database *store.Store, email string) *string {
 	t.Helper()
 	var stored *string
 	if err := database.Pool.QueryRow(context.Background(), `select refresh_token from people where email = $1`, email).Scan(&stored); err != nil {
@@ -133,7 +135,7 @@ func revokingPool(t *testing.T) (*oidctest.Issuer, *oidc.CodeFlow) {
 // storePlainRefreshToken stores token for email in plain text with the statement the release
 // before sealing signs a person in with, as a task of that release still does during a roll or
 // after a rollback.
-func storePlainRefreshToken(t *testing.T, database *Store, email, token string) {
+func storePlainRefreshToken(t *testing.T, database *store.Store, email, token string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
 		insert into people (email, refresh_token, confirmed_at) values ($1, $2, $3)
@@ -154,8 +156,8 @@ func retireLines(logs *logtest.Buffer) int {
 func TestPgPeopleStoreSealsTheRefreshTokenAtRest(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	database := openTestStore(t)
-	people := NewPgPeopleStore(database.Pool, testSigningKey, nil)
+	database := storetest.Open(t)
+	people := NewPgPeopleStore(database.Pool, testSigningKey(), nil)
 	email := "sealed-" + randomDatabaseSuffix(t) + "@d.example"
 	for _, write := range []struct {
 		name  string
@@ -193,7 +195,7 @@ func TestPgPeopleStoreSealsTheRefreshTokenAtRest(t *testing.T) {
 func TestPgPeopleStoreReadsARefreshTokenThatDoesNotOpenAsNone(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureLogs, logtest.SetDefault) to read the line the people store logs for a token that does not open.
 	ctx := context.Background()
-	database := openTestStore(t)
+	database := storetest.Open(t)
 	for name, unopened := range map[string]struct {
 		store   func(t *testing.T, people *PgPeopleStore, email, token string)
 		revoked bool
@@ -218,7 +220,7 @@ func TestPgPeopleStoreReadsARefreshTokenThatDoesNotOpenAsNone(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			pool, flow := revokingPool(t)
-			people := NewPgPeopleStore(database.Pool, testSigningKey, flow)
+			people := NewPgPeopleStore(database.Pool, testSigningKey(), flow)
 			email := "unopened-" + randomDatabaseSuffix(t) + "@d.example"
 			token := "refresh-" + randomDatabaseSuffix(t)
 			unopened.store(t, people, email, token)
@@ -269,9 +271,9 @@ func TestPgPeopleStoreReadsARefreshTokenThatDoesNotOpenAsNone(t *testing.T) {
 func TestRetirePlainRefreshTokensRevokesEachThenForgetsIt(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureLogs, logtest.SetDefault) to read that the retirement logs no token.
 	ctx := context.Background()
-	database := openMigratedTestStore(t, latestVersion)
+	database := storetest.Open(t)
 	pool, flow := revokingPool(t)
-	people := NewPgPeopleStore(database.Pool, testSigningKey, flow)
+	people := NewPgPeopleStore(database.Pool, testSigningKey(), flow)
 	storePlainRefreshToken(t, database, "plain-1@d.example", "plain-token-1")
 	storePlainRefreshToken(t, database, "plain-2@d.example", "plain-token-2")
 	if err := people.SignIn(ctx, "sealed@d.example", "sealed-token", ""); err != nil {
@@ -320,9 +322,9 @@ func TestRetirePlainRefreshTokensRevokesEachThenForgetsIt(t *testing.T) {
 func TestRetirePlainRefreshTokensLeavesATokenThePoolDidNotRevoke(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureLogs, logtest.SetDefault) to read the ERROR the retirement logs.
 	ctx := context.Background()
-	database := openMigratedTestStore(t, latestVersion)
+	database := storetest.Open(t)
 	pool, flow := revokingPool(t)
-	people := NewPgPeopleStore(database.Pool, testSigningKey, flow)
+	people := NewPgPeopleStore(database.Pool, testSigningKey(), flow)
 	email := "plain@d.example"
 	storePlainRefreshToken(t, database, email, "plain-token")
 	pool.FailRevocation(http.StatusServiceUnavailable, "")
@@ -357,9 +359,9 @@ func TestRetirePlainRefreshTokensLeavesATokenThePoolDidNotRevoke(t *testing.T) {
 func TestRetirePlainRefreshTokensRetiresATokenStoredAfterTheLastBoot(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	database := openMigratedTestStore(t, latestVersion)
+	database := storetest.Open(t)
 	pool, flow := revokingPool(t)
-	people := NewPgPeopleStore(database.Pool, testSigningKey, flow)
+	people := NewPgPeopleStore(database.Pool, testSigningKey(), flow)
 	boot := func() (retired, failed int) {
 		t.Helper()
 		retired, failed, err := people.RetirePlainRefreshTokens(ctx)
@@ -392,10 +394,10 @@ func TestRetirePlainRefreshTokensRetiresATokenStoredAfterTheLastBoot(t *testing.
 func TestPgPeopleStoreSignInRetiresThePlainTokenItReplaces(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureLogs, logtest.SetDefault) to read the line a sign-in logs for a token the pool did not revoke.
 	ctx := context.Background()
-	database := openTestStore(t)
+	database := storetest.Open(t)
 	for _, status := range []int{0, http.StatusBadRequest} {
 		pool, flow := revokingPool(t)
-		people := NewPgPeopleStore(database.Pool, testSigningKey, flow)
+		people := NewPgPeopleStore(database.Pool, testSigningKey(), flow)
 		email := "replaced-" + randomDatabaseSuffix(t) + "@d.example"
 		plain := "plain-" + randomDatabaseSuffix(t)
 		storePlainRefreshToken(t, database, email, plain)
@@ -429,9 +431,9 @@ func TestPgPeopleStoreSignInRetiresThePlainTokenItReplaces(t *testing.T) {
 func TestRetireKeepsASignInRecordedSinceTheRead(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	database := openMigratedTestStore(t, latestVersion)
+	database := storetest.Open(t)
 	_, flow := revokingPool(t)
-	people := NewPgPeopleStore(database.Pool, testSigningKey, flow)
+	people := NewPgPeopleStore(database.Pool, testSigningKey(), flow)
 	email := "raced@d.example"
 	if err := people.SignIn(ctx, email, "refresh-new", ""); err != nil {
 		t.Fatal(err)
@@ -463,8 +465,8 @@ func sessionGeneration(t *testing.T, sessions *PgSessionStore, login string) (in
 func TestPgPeopleStoreEndsTheSessionsOfAnAddressAnotherGoogleAccountSignsInTo(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureLogs, logtest.SetDefault) to read the WARN a sign-in under another subject logs.
 	ctx := context.Background()
-	database := openMigratedTestStore(t, latestVersion)
-	people := NewPgPeopleStore(database.Pool, testSigningKey, nil)
+	database := storetest.Open(t)
+	people := NewPgPeopleStore(database.Pool, testSigningKey(), nil)
 	sessions := NewPgSessionStore(database.Pool)
 	const email = "a.person@example.com"
 	membership := func() auth.PersonMembership {
@@ -558,8 +560,8 @@ func TestPgPeopleStoreEndsTheSessionsOfAnAddressAnotherGoogleAccountSignsInTo(t 
 func TestPgPeopleStoreRecordsNoSubjectWhoseRevokeFailed(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	database := openMigratedTestStore(t, latestVersion)
-	people := NewPgPeopleStore(database.Pool, testSigningKey, nil)
+	database := storetest.Open(t)
+	people := NewPgPeopleStore(database.Pool, testSigningKey(), nil)
 	sessions := NewPgSessionStore(database.Pool)
 	const email = "a.person@example.com"
 	if err := people.SignInSubject(ctx, email, "subject-1", "refresh-1", ""); err != nil {
@@ -598,8 +600,8 @@ func TestPgPeopleStoreRecordsNoSubjectWhoseRevokeFailed(t *testing.T) {
 func TestPgPeopleStoreEndsTheSessionsOfAConcurrentFirstSignIn(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	database := openMigratedTestStore(t, latestVersion)
-	people := NewPgPeopleStore(database.Pool, testSigningKey, nil)
+	database := storetest.Open(t)
+	people := NewPgPeopleStore(database.Pool, testSigningKey(), nil)
 	sessions := NewPgSessionStore(database.Pool)
 	const email = "a.person@example.com"
 	first, err := database.Pool.Begin(ctx)
@@ -647,8 +649,8 @@ func TestPgPeopleStoreEndsTheSessionsOfAConcurrentFirstSignIn(t *testing.T) {
 func TestPgPeopleStoreConfirmKeepsTheRowOfAnotherGoogleAccount(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	database := openMigratedTestStore(t, latestVersion)
-	people := NewPgPeopleStore(database.Pool, testSigningKey, nil)
+	database := storetest.Open(t)
+	people := NewPgPeopleStore(database.Pool, testSigningKey(), nil)
 	const email = "a.person@example.com"
 	if err := people.SignInSubject(ctx, email, "subject-1", "refresh-1", ""); err != nil {
 		t.Fatal(err)
@@ -696,8 +698,8 @@ func TestPgPeopleStoreConfirmKeepsTheRowOfAnotherGoogleAccount(t *testing.T) {
 func TestPgPeopleStoreEndSubjectEndsOnlyTheAccountItNames(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	database := openMigratedTestStore(t, latestVersion)
-	people := NewPgPeopleStore(database.Pool, testSigningKey, nil)
+	database := storetest.Open(t)
+	people := NewPgPeopleStore(database.Pool, testSigningKey(), nil)
 	sessions := NewPgSessionStore(database.Pool)
 	const email = "a.person@example.com"
 	if err := people.SignInSubject(ctx, email, "subject-2", "refresh-2", ""); err != nil {

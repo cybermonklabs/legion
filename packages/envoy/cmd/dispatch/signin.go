@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/weborigin"
@@ -325,24 +326,24 @@ func signInFlowOn(boot bootConfig, c clock.Clock) *oidc.CodeFlow {
 // opens one sealed under any of them, and revokes a token stored in plain text at signIn's pool,
 // nil when boot configures none. A revocation the undiscovered issuer cannot take fails that one
 // token, which stays for the next boot.
-func openPeople(boot bootConfig, dataDir string, pool *store.Pool, signIn *oidc.CodeFlow) (*store.PgPeopleStore, auth.SigningKeys, error) {
+func openPeople(boot bootConfig, dataDir string, pool *store.Pool, signIn *oidc.CodeFlow) (*peoplestore.PgPeopleStore, auth.SigningKeys, error) {
 	signingKey, err := sessionSigningKey(boot, dataDir)
 	if err != nil {
 		return nil, auth.SigningKeys{}, err
 	}
-	var revoker store.RefreshTokenRevoker
+	var revoker peoplestore.RefreshTokenRevoker
 	if signIn != nil {
 		revoker = signIn
 	}
-	return store.NewPgPeopleStore(pool, signingKey, revoker), signingKey, nil
+	return peoplestore.NewPgPeopleStore(pool, signingKey, revoker), signingKey, nil
 }
 
 // retirePlainRefreshTokens is the boot's retirement of the refresh tokens people holds in plain
-// text (store.PgPeopleStore.RetirePlainRefreshTokens), bounded by timeout on clk (bootTask): a pool
+// text (peoplestore.PgPeopleStore.RetirePlainRefreshTokens), bounded by timeout on clk (bootTask): a pool
 // that does not answer, or has not been discovered, fails each token not yet revoked, and the start
 // goes on. It logs the counts, never a token; each token the pool did not revoke has its own ERROR
 // line, and stays for the next boot.
-func retirePlainRefreshTokens(ctx context.Context, people *store.PgPeopleStore, clk bootClock, timeout time.Duration) {
+func retirePlainRefreshTokens(ctx context.Context, people *peoplestore.PgPeopleStore, clk bootClock, timeout time.Duration) {
 	bootTask(ctx, clk, timeout, "dispatch: retire the refresh tokens stored in plain text", "dispatch: retired the refresh tokens stored in plain text",
 		func(ctx context.Context) ([]any, error) {
 			retired, failed, err := people.RetirePlainRefreshTokens(ctx)

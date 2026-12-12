@@ -300,7 +300,7 @@ func listenerSourceAddress(r *http.Request) string {
 // 'iat' plus ciphertoken.ProofLifespan plus that skew, so a proof recorded now can be presented
 // again for at most two skews and a lifespan from this moment, whatever its 'iat'. The extra
 // minute covers the skew between the listener that recorded it and the one that reads it, as the
-// margin on Dispatch's own record of the same thing does (store.jtiRetentionMargin).
+// margin on Dispatch's own record of the same thing does (dpopreplay.jtiRetentionMargin).
 //
 // It is the bucket's TTL rather than a per-key one because every key means the same thing and
 // lives the same span: nothing reads a record back, so a key whose window has passed says
