@@ -225,10 +225,11 @@ func TestTheIssueListAnswersWhatMainsStatementDid(t *testing.T) {
 
 // The four listing statements as main wrote them at 8d354c25, the commit the byte order of the
 // listing's component terms (issueComponentsTermsWith) is built on, with the due_date column
-// (to_char(i.due_date, 'YYYY-MM-DD'), over i.due_date in the unpaged forms' filtered rows) added:
+// (to_char(i.due_date, 'YYYY-MM-DD'), over i.due_date in the unpaged forms' filtered rows) and the
+// delivery-rank revision after last_seq (store.IssueRankRevisionOf("i.key")'s text) added:
 // the unpaged walking text (listingTextsV1.walk.unpaged), the paged one (.paged) and the pinned
 // forms of both (.pinned, .pinnedPaged), each frozen in testdata (sha256
-// debfd635…, c1f77132…, 662851a8… and a818bf46…) so no change to the package moves them. They take
+// 00b11757…, 1a1fdd01…, e6e61b1f… and 1f2381a8…) so no change to the package moves them. They take
 // the arguments today's texts take: $1 to $17, the pinned forms' login at $18, and the paged texts'
 // page after them.
 //
