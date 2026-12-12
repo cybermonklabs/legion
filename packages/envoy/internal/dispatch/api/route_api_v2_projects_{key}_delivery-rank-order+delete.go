@@ -4,7 +4,6 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -26,7 +25,5 @@ func (s *server) deleteDeliveryRankOrder(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
-	s.writeDeliveryRankOrder(w, r, actor, `insert into project_rank_orders as rank_setting (project_key) values ($1)
-		on conflict (project_key) do update set rank_order = default
-		returning `+deliveryrank.SettingColumn, r.PathValue("key"))
+	s.writeDeliveryRankOrder(w, r, actor, nil)
 }
