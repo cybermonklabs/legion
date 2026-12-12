@@ -23,7 +23,8 @@ import (
 //
 // Turning it on before the project's daemon writes with a credential that proves its session
 // stops every architect write and every role-holder publication on the shared token, and stores
-// every result recorded on the shared token with no role, until a person turns it off. That costs
+// every result recorded on the shared token with no role, until a credential holding the settings
+// scope, or the project's registered Legion controller, turns it off. That costs
 // time and loses no data.
 
 // putProjectProvenSessions answers PUT /api/v1/projects/{key}/proven-sessions: it turns the

@@ -1721,7 +1721,7 @@ func (s *server) credentialOf(r *http.Request) (credentialKind, string) {
 
 // The two credentials every request of their kind shares. Each is a fact of the deployment
 // rather than of one request — a browser's cookie holds every scope (model.Scopes: person,
-// approve, p0 and issue-create), and the shared token and a service-account token hold none.
+// approve, p0, settings and issue-create), and the shared token and a service-account token hold none.
 // The cookie's credential is on the dashboard's hottest path, so allocating either per request
 // would be waste. Nothing writes a Credential or appends to its Scopes: Holds reads, actScopes copies the slice header
 // onto the act it records, and tokenScopes builds a set of its own.
