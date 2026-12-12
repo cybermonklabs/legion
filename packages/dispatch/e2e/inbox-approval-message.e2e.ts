@@ -307,7 +307,7 @@ test("an approval whose document cannot be read falls back to the card, which dr
 
     // The card takes the document's place, and the block above it is not drawn: the card asks
     // the whole question itself, in its own frame, so the question is in the pane once - the
-    // request's question block is the card's (dispatch://INFRA-6758, c-fixes row 13).
+    // request's question block is the card's (c-fixes row 13).
     const card = pane.getByTestId(`ask-${seed.askId}`);
     await expect(card).toBeVisible();
     await expect(pane.getByTestId("pane-approval-question")).toHaveCount(1);
@@ -399,7 +399,7 @@ test("the reading-pane row for an approval request with replies on its ask: each
 
     // The version the request asks about is still drawn, and each reply stands under the
     // question, below that document: the card draws the question, the request's state, the
-    // document and then the thread (dispatch://INFRA-6758; the design's Part 2, 9.6 rows 3
+    // document and then the thread (the design's Part 2, 9.6 rows 3
     // and 4, "The document, inside the card, after the question and before the thread").
     const drawn = pane.getByRole("region", { name: "Document version 1" });
     await expect(drawn).toBeVisible();
@@ -414,8 +414,8 @@ test("the reading-pane row for an approval request with replies on its ask: each
     // One box, and it is the note every send of the request carries: the thread draws no reply
     // box of its own under an open request, where a second, empty box stood beside the note
     // (the accepted root R37, "one box"; step 9's review, fix 6). That one box still sends a
-    // plain reply, through its own quiet "Reply" beside Approve and Request changes
-    // (INFRA-6758's architect, 2026-12-03): the thread draws the reply, the box empties, and
+    // plain reply, through its own quiet "Reply" beside Approve and Request changes:
+    // the thread draws the reply, the box empties, and
     // the server holds it after the two that were there, as `main`'s row read them.
     await expect(thread.getByRole("textbox", { name: "Reply" })).toHaveCount(0);
     const box = pane.locator("[data-ask-answer]");
@@ -442,7 +442,7 @@ test("the reading-pane row for an approval request with replies on its ask: each
 
     // The answer controls and the version stand as they were. This part answers the request
     // under the thread, in the card's own answer line, and its pane head draws no Approve
-    // (dispatch://INFRA-6758; the design's Part 2, 9.6 row 4, "The discussion and the answer
+    // (the design's Part 2, 9.6 row 4, "The discussion and the answer
     // controls, after the document", and 9.4).
     for (const name of ["Approve", "Request changes"]) {
       await expect(
@@ -501,7 +501,7 @@ test("a note typed in the approval pane and not sent is the ask's own draft, and
 
     // The drawer draws the request as its card, over another page: the card reads the draft
     // and says nothing of a reply that was not sent. The card is read by what answers an
-    // approval, which is a button and no option row (dispatch://INFRA-6758; the design's Part
+    // approval, which is a button and no option row (the design's Part
     // 2, 9.2 row 10d, "An approval: 'Approve' (the one primary) and 'Request changes'"). The
     // drawer's rows are closed until one is pressed, and the open one is the card (the
     // design's Part 2, 9.1; `e2e/header-ask-card.e2e.ts` row 58).

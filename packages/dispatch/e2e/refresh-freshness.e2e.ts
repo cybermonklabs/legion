@@ -256,7 +256,8 @@ test("replies: an issue's new title shows in the open Reply's head within 2 s, i
     const page = await alice.newPage();
     // A successful dwell mark would refetch the rows independently of the title-change event.
     await holdReadMarks(page);
-    // The Replies page is the Inbox narrowed to its Reply rows now (`/replies` lands here).
+    // A saved address naming `type=reply` opens the Inbox narrowed to Comment and Message, where
+    // this comment thread's row is.
     await openLive(page, "/?type=reply");
     const rowId = replyRowId(root.id);
     const row = inboxRow(page, rowId);

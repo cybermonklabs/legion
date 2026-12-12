@@ -7,6 +7,7 @@ go_library(
         "horizon.go",
         "horizon_sharing.go",
         "identity.go",
+        "observer.go",
         "owner_rows.go",
         "reset.go",
         "stream.go",
@@ -34,11 +35,15 @@ go_test(
         "horizon_test.go",
         "horizon_wait_test.go",
         "issue_newest_event_test.go",
+        "observer_test.go",
         "parallel_rule_test.go",
         "reset_test.go",
         "stream_test.go",
     ],
     embed = [":events"],
+    # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
+    # input of the test's action holds that server's state, so no pass of it is reused.
+    tags = ["external"],  # keep
     deps = [
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/dispatch/model",

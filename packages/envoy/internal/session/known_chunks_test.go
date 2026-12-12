@@ -51,7 +51,7 @@ func heartbeatDay(t *testing.T, purge bool) (int, int) {
 	conn := testnats.Connect(t, uri)
 	t.Cleanup(conn.Close)
 	clock := &knownClock{at: time.Now()}
-	known := openKnownOn(t, conn, clock.Now, withKnownSessionTimers(clocktest.New(clock.Now())))
+	known := openKnownOn(t, conn, clock.Now, WithKnownSessionTimers(clocktest.New(clock.Now())))
 	topics := []string{"notifications.dispatch.issue.K-0.>"}
 	for i := range 300 {
 		topics = append(topics, fmt.Sprintf("notifications.dispatch.issue.K-0.t%04d-%s", i, strings.Repeat("x", 3900)))
@@ -183,7 +183,7 @@ func newMarkerRig(t *testing.T, deny ...string) markerRig {
 	timers := clocktest.New(clock.Now())
 	logs := &logtest.Buffer{}
 	known, err := OpenKnownSessions(t.Context(), conn, WithKnownSessionReplicas(1), WithKnownSessionClock(clock.Now),
-		withKnownSessionTimers(timers), WithKnownSessionLogger(slog.New(slog.NewTextHandler(logs, nil))))
+		WithKnownSessionTimers(timers), WithKnownSessionLogger(slog.New(slog.NewTextHandler(logs, nil))))
 	if err != nil {
 		t.Fatalf("open the known-session store: %v", err)
 	}
@@ -671,7 +671,7 @@ func TestAKnownSessionChunkCollectionBehindTheBucketSkipsAndWarns(t *testing.T) 
 	written, err := kvchunk.Write(ctx, kv, id, record, nil, kvchunk.Layout{}, func(head []byte) (uint64, error) {
 		manifest = head
 		return 0, nil
-	}, clock.Now, log, knownRecord)
+	}, clock.Now, log, knownRecord, nil)
 	if err != nil || !written.Layout.Chunked() {
 		t.Fatalf("stage a chunked record: %v, %v", written, err)
 	}

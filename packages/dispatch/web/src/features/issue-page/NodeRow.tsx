@@ -536,9 +536,13 @@ function stillInView(element: Element): boolean {
  * focus, so a row taller than the screen would be put at its top under the band and the
  * page would open scrolled past its header. Read when the row is placed rather than as a
  * cause of placing it, so the row turning back to placing itself moves nothing at that moment.
- * Nor while the row holds a focus given it unplaced (`focusIsUnplaced`), for the same reason: the
+ * Nor while the row holds a focus given it unplaced (`focusIsUnplaced`) and part of it still
+ * stands in the band the page places content in (`stillInView`), for the same reason: the
  * stage's focus of a view's tab-stop row as the view opens on no node (`slots/stage.tsx`), until
- * the reader's first act or the focus leaving the row. That is read as the row is placed too.
+ * the reader's first act or the focus leaving the row. A row that focus finds wholly off the
+ * screen - the page still scrolled where the previous address left it - is brought on it all
+ * the same: the hold keeps a row where the reader already sees it, and that row is not there.
+ * Both are read as the row is placed too.
  *
  * A growth under a row the reader can no longer see moves nothing: the row keeps a place only
  * while part of it stands in the band the page places content in (`overlaps`, the rule every
@@ -575,7 +579,7 @@ export function useRowOnScreen(
     const place = () => {
       if (!placing.current) return;
       if (pressed.current) return;
-      if (focusIsUnplaced(element)) return;
+      if (focusIsUnplaced(element) && stillInView(element)) return;
       bringOnScreen(element);
       belowWhatStays(element, below);
       placeAfter?.(element);
@@ -1045,6 +1049,8 @@ export function NodeOptions({
  * same node (part G's R6, root R19). It writes nothing, so it is drawn whether or not a writer
  * is, and it carries a mark of its own (`data-row-copy`) rather than `data-row-act`, which names
  * the writer's acts alone. Its answer, copied or failed, is said after it in the page's words.
+ * Where the ask's card on the row holds the copy handles in its own "⋯" (`copiesInCard`), the
+ * row draws no Copy reference.
  *
  * A press leaves the focus where it is until the action moves it to the line, as the row's other
  * controls do, so the press never lands on a row that moved under it. Each is out of the tab
@@ -1052,6 +1058,7 @@ export function NodeOptions({
  */
 export function RowActs({
   answersInCard = false,
+  copiesInCard = false,
   node,
   ownAnswer,
   tabStops = false,
@@ -1060,6 +1067,11 @@ export function RowActs({
   /** Whether the ask's own card stands on this row, which draws Answer and Change answer
    *  itself (`AskRowCard.tsx`), so the row draws neither a second time. */
   answersInCard?: boolean;
+  /** Whether the ask's own card stands on this row and is the one place its copy handles are
+   *  drawn, in the card's "⋯", so the row draws no Copy reference a second time. Unset, the row
+   *  draws Copy reference as it draws it on every other row: the outline's row (`NodeRow`)
+   *  leaves it unset and keeps its Copy reference under the card it opens to answer. */
+  copiesInCard?: boolean;
   node: TreeNode;
   ownAnswer: boolean;
   tabStops?: boolean;
@@ -1091,7 +1103,7 @@ export function RowActs({
       run: () => (item === undefined ? writer.writeOnIssue() : writer.replyTo(item)),
     });
   }
-  const reference = node.reference;
+  const reference = copiesInCard ? undefined : node.reference;
   if (acts.length === 0 && reference === undefined) return null;
   return (
     <p className={pageRowActs} data-row-acts="">
@@ -1149,14 +1161,14 @@ export function RowActs({
  */
 export function AskAnswer({
   answerer,
-  focused = false,
+  focused,
   node,
   own,
   tabStops = false,
 }: {
   answerer: string;
   /** Whether the row holds the focus (`RowText`'s `focused`). */
-  focused?: boolean;
+  focused: boolean;
   node: TreeNode;
   own: boolean;
   /** Whether a link in the answer keeps its place in the tab order (`NodeRow`'s `tabStops`). */

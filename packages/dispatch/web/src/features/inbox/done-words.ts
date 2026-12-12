@@ -1,6 +1,6 @@
 /**
  * Every visible word of Done, the Inbox's one view of what the reader handled (the panels
- * design, dispatch://INFRA-6758/artifact/panels-design-md, section 6), in one place.
+ * design, section 6), in one place.
  *
  * The view's name is the first of the design's five questions for the owner (its section 14):
  * `name` is the one word that sets it - the Done control, the phone sheet's row, the phone bar's

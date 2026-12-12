@@ -29,8 +29,7 @@ import {
 import { answeredQuestionPreview, answeredReplyPreview, RENDERED_BODY } from "./reference-surfaces";
 import { expect, type Locator, type Page, test } from "./test";
 
-/** The reading session as an author: it asks every question here and answers alice's thread,
- *  as an agent session writes. */
+/** The reading session as an author: it asks every question here, as an agent session writes. */
 const asReadingSession = {
   actor: { id: READING_SESSION_ID, kind: "session" as const },
   as: "agent" as const,
@@ -139,8 +138,3 @@ test("answers-reply: a reply in Done's record draws every form of a stored refer
   await expect(row).toContainText("You replied");
   await expectReadsReferences(answeredReplyPreview(row), world, "link");
 });
-
-// The Reply thread's subject line (`my-reply-subject`) is gone with the bold head that drew the
-// thread's first message a second time (c-fixes row 19), so this file holds no row for it: the
-// words of that root are read where the column draws them now, by
-// `reading-inbox-threads.e2e.ts`'s `inbox-thread-turn` row.

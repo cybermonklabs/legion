@@ -3,9 +3,11 @@ package api
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -245,6 +247,41 @@ func (p *syncedPeer) appendToFirstParagraph(t *testing.T, text string) {
 		runs[len(runs)-1].Text += text
 		return nil
 	})
+}
+
+// replaceTextAsABrowserDoes can leave a stale unreadable block, unlike doc-edit.
+// The connected peer stays open until the test ends.
+func replaceTextAsABrowserDoes(t *testing.T, documentService *docs.Service, artifactID, find, with string) {
+	t.Helper()
+	peer := connectBrowserPeer(t, documentService, artifactID)
+	testcleanup.Add(t, peer.close)
+	peer.edit(t, func(tree *pmdoc.Node) error {
+		if !replaceInTextRun(tree, find, with) {
+			return fmt.Errorf("no text run of the browser peer's document holds %q", find)
+		}
+		return nil
+	})
+	peer.barrier(t)
+}
+
+func replaceInTextRun(node *pmdoc.Node, find, with string) bool {
+	for index, child := range node.Children {
+		if child.Type != "text" {
+			if replaceInTextRun(child, find, with) {
+				return true
+			}
+			continue
+		}
+		before, after, found := strings.Cut(child.Text, find)
+		if !found {
+			continue
+		}
+		if child.Text = before + with + after; child.Text == "" {
+			node.Children = slices.Delete(node.Children, index, index+1)
+		}
+		return true
+	}
+	return false
 }
 
 // assertProjection checks the peer's copy of markID's margin projection against want.

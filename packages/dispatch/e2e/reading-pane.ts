@@ -17,3 +17,8 @@ export const PHONE_LAYOUT_WIDTH = SPLIT_WIDTH - 2;
 export function hasReadingPane(page: Page): boolean {
   return (page.viewportSize()?.width ?? 0) >= SPLIT_WIDTH;
 }
+
+/** Whether the Inbox draws its phone layout, below the split width. */
+export function isPhone(page: Page): boolean {
+  return (page.viewportSize()?.width ?? SPLIT_WIDTH) < SPLIT_WIDTH;
+}

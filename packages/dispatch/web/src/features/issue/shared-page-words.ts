@@ -104,7 +104,7 @@ export const SHARED_CONTROL_LABELS = Object.freeze({
   /** What the priorities' picker trigger draws in a row of Details while the issue advances
    *  none, and the words its name begins with, which `IssuePriorityLine.tsx`'s
    *  `addPriorityControlName` writes out with `CONTROL_LABELS.control_name_to` and the issue's
-   *  key ("Add a priority to CORE-1"). */
+   *  key ("Add a priority to" followed by that key). */
   add_priority: "Add a priority",
   /** Leaves an editor with the value the issue had, in every editor the page opens. */
   cancel: "Cancel",

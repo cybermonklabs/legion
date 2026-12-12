@@ -34,7 +34,7 @@ export const pictureClassName = `${PICTURE_SHAPE} h-auto ${borderDefault}`;
  *  the bytes' own cannot: the document is as tall at its first frame as it is once every
  *  picture has loaded. An approval's state chip, Approve and Request changes stand under the
  *  document, and a picture that took its height only on loading moved all three
- *  (dispatch://INFRA-6758/comment/b33d8bfe-1490-4b89-ae77-d958102e50c8, fault 3; c-fixes row
+ *  (fault 3; c-fixes row
  *  26). The bytes decide the width alone, which moves nothing below. */
 export const documentPictureClassName = `${PICTURE_SHAPE} h-64 ${borderDefault}`;
 

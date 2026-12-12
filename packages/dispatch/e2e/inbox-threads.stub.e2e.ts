@@ -83,19 +83,21 @@ repliesList(
   async ({ page, scene }) => {
     await page.goto("/replies");
 
-    // The address is the Inbox narrowed to its Reply rows, and the filter says so in a token.
-    // It is read parameter by parameter rather than whole: the reading pane writes its own
+    // The address is the Inbox narrowed to Comment and Message, and the filter says so in a token
+    // for each. It is read parameter by parameter rather than whole: the reading pane writes its own
     // selection into the same address the moment it picks a row (`?item=reply:<thread id>`, which
     // A7 requires it to hold), so an assertion anchored at the end of the query string is a race
     // between the redirect and the pane.
     await expect(page).toHaveURL(
-      (url) => url.pathname === "/" && url.searchParams.get("type") === "reply"
+      (url) => url.pathname === "/" && url.searchParams.get("type") === "comment,message"
     );
-    await expect(
-      control(page, CONTROL.chip).and(
-        page.getByRole("button", { name: "Remove Type: Reply filter" })
-      )
-    ).toHaveCount(1);
+    for (const type of ["Comment", "Message"]) {
+      await expect(
+        control(page, CONTROL.chip).and(
+          page.getByRole("button", { name: `Remove Type: ${type} filter` })
+        )
+      ).toHaveCount(1);
+    }
     const rows = page.locator("[data-inbox-row]");
     await expect(rows).toHaveCount(2);
     await expect(page.locator(`[data-inbox-row="${replyRowId(scene.comment)}"]`)).toBeVisible();
@@ -142,8 +144,9 @@ test("the Type filter counts and narrows the one list of asks, approvals, replie
   // The Send the session took as a turn of its live conversation is no row of the Inbox.
   await expect(page.locator(`[data-inbox-row="${agentRowId(scene.accepted)}"]`)).toHaveCount(0);
 
-  // The Type field counts every kind under the other four filters: the two question shapes
-  // add to the three asks, and the threads are counted as what they are.
+  // The Type field counts every type under the other four filters: the two question shapes add
+  // to the three asks and the answered question's thread, and the other threads are counted as
+  // the item each starts from.
   const options = await openField(page, "type");
   const counted = async (name: string): Promise<number> => {
     const label = await options
@@ -151,22 +154,25 @@ test("the Type filter counts and narrows the one list of asks, approvals, replie
       .getAttribute("aria-label");
     return Number((label ?? "").replace(`${name}, `, "").replace(" rows", ""));
   };
-  expect((await counted("Question")) + (await counted("Decision"))).toBe(3);
+  expect((await counted("Question")) + (await counted("Decision"))).toBe(4);
   expect(await counted("Approval")).toBe(2);
-  expect(await counted("Reply")).toBe(4);
+  expect(await counted("Comment")).toBe(2);
+  expect(await counted("Message")).toBe(1);
   expect(await counted("Agent message")).toBe(3);
 
-  // Type lists its five values whole, with no search line (the panels design, F9): each value
+  // Type lists its six values whole, with no search line (the panels design, F9): each value
   // stands in view in the open field.
   await expect(page.getByRole("combobox", { name: "Search type" })).toHaveCount(0);
-  await expect(options.getByRole("option")).toHaveCount(5);
-  // The five options were counted above, so the open field's list is settled here.
+  await expect(options.getByRole("option")).toHaveCount(6);
+  // The six options were counted above, so the open field's list is settled here.
   const labels = await options
     .getByRole("option")
     .evaluateAll((all) => all.map((option) => option.getAttribute("aria-label")));
   for (const [index, label] of labels.entries()) {
     await expect(options.getByRole("option").nth(index), `${label}`).toBeInViewport();
   }
+  // The Comment value names its two comment threads.
+  await expect(options.getByRole("option", { name: "Comment, 2 rows" })).toHaveCount(1);
 
   // Project keeps its search line, which narrows the values the field lists: CORE's nine rows,
   // and No project's three Agent rows.
@@ -185,7 +191,8 @@ test("the Type filter counts and narrows the one list of asks, approvals, replie
   // Each value alone lists only its own rows.
   for (const [value, name, count] of [
     ["approval", "Approval", 2],
-    ["reply", "Reply", 4],
+    ["comment", "Comment", 2],
+    ["message", "Message", 1],
     ["agent", "Agent message", 3],
   ] as const) {
     await options.getByRole("option", { name: new RegExp(`^${name}, `) }).click();
@@ -197,13 +204,13 @@ test("the Type filter counts and narrows the one list of asks, approvals, replie
 
   // Two values together are the union, and a reload keeps what the reader chose.
   await options.getByRole("option", { name: /^Approval, / }).click();
-  await options.getByRole("option", { name: /^Reply, / }).click();
-  await expect(rows).toHaveCount(6);
-  await expect(page).toHaveURL(/type=approval%2Creply/);
+  await options.getByRole("option", { name: /^Comment, / }).click();
+  await expect(rows).toHaveCount(4);
+  await expect(page).toHaveURL(/type=approval%2Ccomment/);
   await page.reload();
-  await expect(rows).toHaveCount(6);
+  await expect(rows).toHaveCount(4);
   await expect(page.getByRole("button", { name: "Remove Type: Approval filter" })).toHaveCount(1);
-  await expect(page.getByRole("button", { name: "Remove Type: Reply filter" })).toHaveCount(1);
+  await expect(page.getByRole("button", { name: "Remove Type: Comment filter" })).toHaveCount(1);
 });
 
 // ---------------------------------------------------------------------------

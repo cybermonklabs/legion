@@ -30,10 +30,11 @@ import type { ViewSlotProps } from "./stage";
  * handed the whole plan beside what the words filter left of it, for the order.
  */
 export function ViewPlanSlot({
+  acts,
   issue,
   onAddressDrawn,
   route,
-}: SlotProps & Partial<Pick<ViewSlotProps, "onAddressDrawn">>): ReactNode {
+}: SlotProps & Partial<Pick<ViewSlotProps, "acts" | "onAddressDrawn">>): ReactNode {
   const { hash, search } = useLocation();
   const spec = primarySpec(issue);
   const address = issueAddress(route, search, hash, spec?.slug);
@@ -153,6 +154,7 @@ export function ViewPlanSlot({
     <NoTooltips>
       <div className="flex w-full min-w-0 flex-col @max-[761px]/frame:mx-2.5 @max-[761px]/frame:w-auto">
         <PlanFilterBody
+          {...(acts === undefined ? {} : { addressActs: acts })}
           artifacts={artifacts}
           context={view.context}
           emptyLine={address.filter === "" ? EMPTY_STATE_LINES.plan : EMPTY_STATE_LINES.no_match}

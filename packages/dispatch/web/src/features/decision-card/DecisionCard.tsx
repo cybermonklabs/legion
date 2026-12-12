@@ -459,9 +459,6 @@ export function DecisionCard({
             className={`flex min-w-0 max-w-[75%] shrink-0 items-center justify-end gap-x-1.5 text-xs leading-6 whitespace-nowrap empty:hidden @max-[32rem]/decision-card:max-w-full @max-[32rem]/decision-card:basis-full @max-[32rem]/decision-card:flex-wrap @max-[32rem]/decision-card:justify-start ${tones.meta}`}
           >
             {author === undefined ? null : (
-              // In a narrow card the author's name wraps onto a second line before it is cut,
-              // as the ask body's asker does where it stands on a line of its own under the
-              // kind (`askerName` in `ask-body/AskBody.tsx`).
               <span
                 className="min-w-0 truncate @max-[32rem]/decision-card:line-clamp-2 @max-[32rem]/decision-card:whitespace-normal @max-[32rem]/decision-card:[overflow-wrap:anywhere]"
                 {...authorMark}

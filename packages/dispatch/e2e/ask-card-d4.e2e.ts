@@ -444,7 +444,7 @@ test("d4 CR-24 and CR-28: Referenced by stands under a settled ask's controls, a
 });
 
 // Two acts: "a settled card draws no priority chevron" (the chevron says the control
-// opens a list, from 768 px up), and "an option's description draws a `dispatch://` address as
+// opens a list, from 768 px up), and "an option's description draws an internal address as
 // its reference".
 // SLOW(>=2s): two questions seeded, one answered, then each record loaded.
 test("d4 CR-21: a settled card's priority draws no chevron, and an option's address draws as its reference @phone", async ({

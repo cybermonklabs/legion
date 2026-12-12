@@ -62,7 +62,8 @@ interface HostThread {
 /**
  * A comment thread on the host that the reader started and the reading session answered, which
  * makes it a Reply row of the reader's Inbox. It is the thread `e2e/inbox-threads.ts`'s
- * `seedCommentThread` writes, kept here for the reply's id as well, which the turn row reads.
+ * `seedCommentThread` writes, kept here for the reply's id as well: the turn row reads the root
+ * and the reply each by its own id.
  */
 async function seedHostThread(
   world: ReadingWorld,
@@ -106,18 +107,39 @@ test("ask-thread-reply: a reply under an ask draws every form of a stored refere
   await expectReadsReferences(reply, world, "link");
 });
 
-// SLOW(>=2s): a database reset, the reading world, a comment thread, and the Inbox opened on that
-// thread in the reading column; measured at 3.9 s on one run in an issue pod on one worker.
+// SLOW(>=2s): a database reset, the reading world, a comment thread whose root and reply each hold
+// the reading text, and the Inbox opened through `/replies` on that thread in the reading column.
 test("inbox-thread-turn: a thread turn's body in the reading column draws every form of a stored reference through the renderer", async ({
   page,
 }) => {
   const world = await seedReadingWorld();
-  const thread = await seedHostThread(world, "Where does the cache warm?", readingText(world));
+  // The column draws the thread's root as its first turn and the reply under it, each body whole
+  // and through the one renderer (`ThreadBody.tsx`'s `ThreadTurnView`), so the root and the reply
+  // each store the whole text: neither turn shows a first line the server cut.
+  const text = readingText(world);
+  const thread = await seedHostThread(world, text, text);
 
-  await page.goto("/");
+  // `/replies` lands on the Inbox's Comment and Message rows. The address is read parameter by
+  // parameter, since the reading column writes the row it selects into it the moment it opens
+  // (`?item=`).
+  await page.goto("/replies");
+  await expect(page).toHaveURL(
+    (url) => url.pathname === "/" && url.searchParams.get("type") === "comment,message"
+  );
   await selectRow(page, replyRowId(thread.root));
-  const turn = inboxPane(page).locator(`[data-inbox-thread-turn="${thread.reply}"]`);
-  await expectReadsReferences(turn, world, "link");
+  // Both turns hold the same text, so each is read by its own id inside the selected thread: the
+  // reply, and then the root, the thread's first turn.
+  const opened = inboxPane(page).locator(`[data-inbox-thread="${thread.root}"]`);
+  for (const [name, id] of [
+    ["reply", thread.reply],
+    ["root", thread.root],
+  ] as const) {
+    await test.step(`the thread's ${name}`, async () => {
+      const turn = opened.locator(`[data-inbox-thread-turn="${id}"]`);
+      await expect(turn, `the thread's ${name}`).toHaveCount(1);
+      await expectReadsReferences(turn, world, "link");
+    });
+  }
 });
 
 // SLOW(>=2s): a database reset, the reading world, a comment thread for each group of forms a

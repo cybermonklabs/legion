@@ -285,7 +285,7 @@ function IssueMarked({
 }
 
 /** A resolved reference name. Keep each separator with the words on both sides of it, and a run
- *  of them whole ("reviewer · CORE-1 · edited", an edited comment by a Legion session), so no
+ *  of them whole (a Legion session's edited comment: reviewer, issue key, edited mark), so no
  *  line starts or ends with one; the rest of a long title or author name may wrap. The card drew
  *  "KEY-455 ·" over "question". Keep the original spaces in the text so copying and
  *  accessible names do not change. A deleted post keeps its existing italic treatment. */

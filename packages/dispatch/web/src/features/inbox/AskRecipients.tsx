@@ -301,7 +301,7 @@ export function AskRecipients({
   const subscriberRows = subscribersQuery.data ?? EMPTY_SUBSCRIBERS;
   const text = useAgentText();
   // Inside `NoTooltips` the control draws in the page's quiet grey, as the rest of the card's
-  // line does (dispatch://INFRA-3940 R13; `AskBody`'s `ON_PAGE`).
+  // line does (`AskBody`'s `ON_PAGE`).
   const tooltips = useTooltips();
   const page = usePageWords();
   const { count, issueRows, routeSession, subscribers, unknownRoute } = reachRows({

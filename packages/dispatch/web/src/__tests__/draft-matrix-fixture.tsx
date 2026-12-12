@@ -243,7 +243,7 @@ export interface Lists {
   /** The issue's newest event, which a dwell on the newest card marks read through. */
   head?: DispatchEvent[];
   /** The issue the Conversation is of, which the tab reads for the priority its ask cards' heads
-   *  draw (`ConversationTab.tsx`'s `issueQuery`); the margin fixture's CORE-1 where a test poses
+   *  draw (`ConversationTab.tsx`'s `issueQuery`); the margin fixture's issue where a test poses
    *  no other. */
   issue?: IssueDetails;
   messages?: MessageRead[];

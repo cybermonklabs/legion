@@ -175,7 +175,7 @@ export function IssueTitleRow({
     setEditing(false);
   }, [drafts, editing, isClosed]);
 
-  // The design language's page title, 20 px on 28 px at every width (dispatch://INFRA-6758 R2).
+  // The design language's page title, 20 px on 28 px at every width.
   const type = "text-xl leading-7";
   // The box both views share, to the pixel: the font, the wrapping and the rule the editor
   // draws on focus, which the heading keeps transparent and Edit title, laid over the heading's

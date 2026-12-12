@@ -191,7 +191,7 @@ function HandOnControl({
   const handedOnAt = ask.asked_of_at ?? null;
   // On today's pages the person it waits on is a ghost control: words that fill with the
   // control-edge grey under the pointer, never the blue the design keeps for links, focus and
-  // the unread dot (dispatch://INFRA-6758; the design's Part 5, 21.2 rules 3 and 7). Inside
+  // the unread dot (the design's Part 5, 21.2 rules 3 and 7). Inside
   // `NoTooltips` each colour is one of the new issue page's: the line is its quiet words, and the
   // badge its label chip, or the quiet words on the same ground while `waitingOn` is empty (the
   // ask names no login), as the assignee's badge is drawn there.

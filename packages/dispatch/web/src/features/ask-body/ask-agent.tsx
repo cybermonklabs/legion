@@ -25,8 +25,7 @@ const UNNAMED_AGENT_GLYPH = "✦";
 
 /**
  * The avatar of a byline: the asker's over the question and a replier's over the reply (the
- * design's Part 2, 9.2 rows 4 and 8; CR-4 of
- * dispatch://INFRA-6758/comment/9d21f1bd-ca68-4678-895d-1819530de5be). The initials of the name
+ * design's Part 2, 9.2 rows 4 and 8). The initials of the name
  * as the Conversation's turns draw them (`useAgentText().initials`), in a 20 px tile - square
  * for a session, round for a person - at the content edge of the line; a session nothing names
  * draws the neutral agent glyph in place of the first letter of its address. A screen reader

@@ -1,5 +1,7 @@
+import { abortOnReaderAct } from "../../components/reader-acts";
 import { placeInView } from "../doc/readers-place";
 import { ISSUE_SIDEBAR_SELECTOR, sidebarRowSelector } from "../issue/IssueSidebar";
+import { watchFocusLeaving } from "../shell/roving";
 import { firstUsableControlIn } from "./usable-control";
 
 /** The control that opens the folded sidebar, where the page folds it to one line of its group
@@ -24,15 +26,25 @@ export function openSidebarFold(): void {
  * the fold opens first; the row is reached two frames on, after the groups have mounted.
  */
 export function openSidebarRow(label: string): void {
+  const source = document.activeElement;
+  const landing = abortOnReaderAct();
+  const stop = watchFocusLeaving(
+    (into) => into === source,
+    () => landing.abort()
+  );
+  landing.signal.addEventListener("abort", stop, { once: true });
   openSidebarFold();
-  requestAnimationFrame(() =>
+  requestAnimationFrame(() => {
+    if (landing.signal.aborted) return;
     requestAnimationFrame(() => {
+      if (landing.signal.aborted) return;
       const row = document.querySelector<HTMLElement>(
         `${ISSUE_SIDEBAR_SELECTOR} ${sidebarRowSelector(label)}`
       );
+      landing.abort();
       if (row === null) return;
       placeInView(row, { block: "nearest" });
       firstUsableControlIn(row)?.click();
-    })
-  );
+    });
+  });
 }

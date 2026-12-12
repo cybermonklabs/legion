@@ -66,7 +66,7 @@ function HeadAssign({
   ) : null;
 }
 
-/** What a host of the ask card gives its frame's head (dispatch://INFRA-6758, the design's
+/** What a host of the ask card gives its frame's head (the design's
  *  Part 2, 9.1 and 9.2 rows 1 and 2). */
 export interface AskCardHead {
   /** The issue's line: the Inbox's hosts draw it, the issue's own page leaves it out. */
@@ -134,8 +134,7 @@ export function KindMark({ kind }: { kind: AskKind }): ReactNode {
   );
 }
 
-/** The kind with its mark and its word, in 14 px weight 600: the head's first item, and on a
- *  phone the reading view's strip's, beside the item's title (`StripMark`). Inside
+/** The kind with its mark and its word, in 14 px weight 600: the head's first item. Inside
  *  `NoTooltips` the word is the page's own (R21), as every word the head draws is. */
 export function KindLabel({
   kind,
@@ -163,8 +162,7 @@ export function KindLabel({
 
 /** The state a settled ask's head names, or `undefined` while the ask is open: "Answered", or
  *  how it closed ("Declined", "Retracted", "Resolved", "Withdrawn"). An open ask's state is its
- *  turn line's ("Waiting on you"), which the body draws, so the head names none
- *  (dispatch://INFRA-6758/comment/9d21f1bd-ca68-4678-895d-1819530de5be, CR-1). */
+ *  turn line's ("Waiting on you"), which the body draws, so the head names none. */
 export function askStateWord(ask: Pick<Ask, "resolution" | "state">): string | undefined {
   if (ask.state === "open") return undefined;
   return ask.resolution === undefined
@@ -303,10 +301,9 @@ export function sessionHandles(
  *  title and tmux target. It is drawn closed as `hidden`, so the Inbox's `o` and `y` still find
  *  Open page and the copy control in it. Where several cards stand together it is named after
  *  the question it belongs to, as Snooze and every other control of a row is
- *  (`useControlName`): the phone's reading view draws its own More beside this one, and two
- *  controls called "More" would name the same thing twice. A host that draws one question
- *  alone, at that question's own address, draws the plain "More" (`AskCardHead.oneQuestion`):
- *  there is no second question for it to be told apart from.
+ *  (`useControlName`). A host that draws one question alone, at that question's own address,
+ *  draws the plain "More" (`AskCardHead.oneQuestion`): there is no second question for it to be
+ *  told apart from.
  *
  *  It is exported for the one host that draws the card with no frame head of its own: a
  *  question inside a document's decision block, whose header mounts this menu so that the
@@ -441,10 +438,10 @@ export function AskMoreMenu({
 }
 
 /**
- * The ask card's frame head (dispatch://INFRA-6758; the design's Part 2, 9.2 rows 1 and 2, with
- * the owner's requests of R2): one line of the design language's controls, 36 px and 28 px from
- * `layout-md` (the width of the frame the card stands in on the new issue page, and the
- * window's elsewhere), 8 px above and below. From the left: the kind with its mark, then the
+ * The ask card's frame head (the design's Part 2, 9.2 rows 1 and 2, with the owner's requests
+ * of R2): one line of the design language's controls, 36 px and 28 px from `layout-md` (the
+ * width of the frame the card stands in on the new issue page, and the window's elsewhere), 8 px
+ * above and below. From the left: the kind with its mark, then the
  * urgency word while the ask is open and the state word once it is settled ("Answered",
  * "Declined"), the issue's priority beside it (R2: "those should be in the same spot"), and
  * where the host draws it the issue as one unit, cut to the line's room so the head stays one
@@ -455,15 +452,14 @@ export function AskMoreMenu({
  *
  * The state stands here and nowhere else in the card, and the urgency and Snooze stand only
  * while the ask is open: a settled question is neither urgent nor deferrable, and its record
- * draws no badge beside this word (CR-1, CR-3 and CR-5 of
- * dispatch://INFRA-6758/comment/9d21f1bd-ca68-4678-895d-1819530de5be; c-fixes row 22).
+ * draws no badge beside this word (c-fixes row 22).
  *
  * In the Inbox drawer, whose head is narrower than 28 rem, the issue takes a line of its own
  * under that one, with Assign to me at its end. In the Inbox's phone reading view the head is
  * the one 36 px line and nothing else: the strip over the card carries the issue, and Assign to
  * me stands in the "⋯" menu, since the measured line holds 286 px of controls in 302 px and
  * Assign to me needs 44 px more (the owner's finding of 2026-11-30 16:03Z, c-fixes rows 1 and
- * 15; INFRA-6758's architect, Verification v25). Once snoozed, the snooze in words stands under
+ * 15; Verification v25). Once snoozed, the snooze in words stands under
  * the controls below `layout-md`, since Snooze shows its clock alone there (design 9.2 row 3). The
  * head is the card's actions line as well (`data-ask-card-actions`): one line holds them, so no
  * second line of actions stands under the question.
@@ -547,7 +543,7 @@ export function AskFrameHead({
   // head's one 36 px line has room for the kind, the urgency, the priority, Snooze and "⋯" and
   // no more, so the issue is left to the strip and Assign to me stands in the "⋯" menu (the
   // measured widths at 390 px: the line holds 286 px of controls in 302 px, and Assign to me
-  // needs 44 px more; INFRA-6758's architect, Verification v25).
+  // needs 44 px more; Verification v25).
   const inReadingView = useContext(ReadingViewSlotsContext) !== null;
   const row = ask as OwnedAsk & Partial<InboxRow>;
   const issueKey = ask.issue_key;

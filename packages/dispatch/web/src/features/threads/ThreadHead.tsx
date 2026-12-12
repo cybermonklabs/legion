@@ -8,7 +8,7 @@ import { THREAD_ORDER_LABELS, type ThreadOrder } from "./thread-order";
 
 /**
  * The head of a thread, wherever a thread is drawn: "N replies" and the control that turns the
- * reader's order over (dispatch://INFRA-6758; the design's Part 2, 9.2 row 8). A reply thread and
+ * reader's order over (the design's Part 2, 9.2 row 8). A reply thread and
  * an agent message thread in the Inbox's reading column draw this same head, "by the same order
  * and fold rule as an ask" (10.3 row 2), so every thread of the app reads one way.
  *

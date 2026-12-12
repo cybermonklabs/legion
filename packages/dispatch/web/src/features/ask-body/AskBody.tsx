@@ -38,17 +38,19 @@ import type { AgentNames } from "../conversation/CachedAuthor";
 import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
 import { type AskAnswerActions, AskAnswerArea } from "../inbox/AskAnswerArea";
 import { askDocumentProject, askUploadOwner, UnsentBox } from "../inbox/AskThread";
+import { clarificationFailure } from "../inbox/answer-failure";
 import type { OwnedAsk } from "../inbox/ask-name";
 import { originalOption } from "../inbox/ask-rewrite";
 import { askTurnHolder } from "../inbox/ask-turn";
 import { useBlockQuestion } from "../inbox/block-question";
-import { RewriteBadge } from "../inbox/RewriteBadge";
+import { RewriteBadge, RewriteBadgeSizes } from "../inbox/RewriteBadge";
 import { handOffFocus, useAnswerFormFocus } from "../inbox/useAnswerFormFocus";
-import { type AskAnswerForm, clarificationFailure } from "../inbox/useAskAnswerForm";
+import type { AskAnswerForm } from "../inbox/useAskAnswerForm";
 import { AgentName } from "../refs/AgentName";
 import { REF_PICKER_ASK_ANSWER_WORDS } from "../refs/ref-picker";
+import { relativeTimeLabel } from "../refs/relative-time";
 import type { DocumentOwner } from "../refs/routes";
-import { Timestamp } from "../refs/Timestamp";
+import { Timestamp, useRelativeTimeTick } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
 import type { DwellRef } from "../shell/useDwell";
 import type { QuoteRef } from "../threads/quote-reply";
@@ -72,6 +74,7 @@ import {
   ASK_SHARED_WORDS,
 } from "./ask-body-words";
 import { type AskPalette, type AskTextRenderer, ownPart, type TextMarks } from "./ask-text";
+import { useCardLineFit } from "./card-line-fit";
 import { EarlierApproval } from "./EarlierApproval";
 import { useAnswerQuote } from "./useAnswerQuote";
 import { useAskCardMenu } from "./useAskCardMenu";
@@ -110,7 +113,8 @@ type AnswerRefusalName = "answer" | "anyway" | "askBack";
  *  an answered one's while the reader changes the answer, while neither its answer nor its
  *  question back is out (`answerOut`, `questionBackOut`). A decision block's, like every other
  *  text inside a document, takes none. The body's own question and options quote into it, and so
- *  do the texts its caller draws around it, its thread's replies (`AskBodyProps.quote`). */
+ *  do the replies of the thread its caller hands it (`AskBodyProps.quote`, `AskBodyProps.thread`).
+ */
 export function answerTakesQuote(form: AskAnswerForm, frame: AskFrame): boolean {
   return (
     form.completed === null &&
@@ -120,6 +124,33 @@ export function answerTakesQuote(form: AskAnswerForm, frame: AskFrame): boolean 
     !form.questionBackOut
   );
 }
+
+/** The card alone shortens its age below 32rem; Timestamp's global API stays unchanged. */
+function BylineTime({ at, marks }: { at: string; marks?: TextMarks }): ReactNode {
+  const tooltips = useTooltips();
+  useRelativeTimeTick();
+  const date = new Date(at);
+  const now = Date.now();
+  const long = relativeTimeLabel(date, now) ?? at;
+  return (
+    <time dateTime={at} title={tooltips ? date.toLocaleString() : undefined} {...marks?.authorText}>
+      {tooltips ? (
+        <>
+          <span className="@max-[32rem]/ask-body:hidden" data-time-form="long">
+            {long}
+          </span>
+          <span className="@min-[32rem]/ask-body:hidden" data-time-form="short">
+            {relativeTimeLabel(date, now, "short") ?? at}
+          </span>
+        </>
+      ) : (
+        <span data-time-form="long">{long}</span>
+      )}
+    </time>
+  );
+}
+
+const BYLINE_BADGE_BOX = "ml-1 flex h-(--byline-box) shrink-0 items-center";
 
 export interface AskBodyProps {
   /** How the body names agents (`ask-agent.tsx`): `live` on today's surfaces and in the Inbox. */
@@ -174,12 +205,13 @@ export interface AskBodyProps {
    *  every element of the body in the page's colours (dispatch://INFRA-3940 R13). The other
    *  hosts hand none, so every other surface draws the elements it always drew. */
   palette?: AskPalette;
-  /** Where the caller's texts around the body quote to (`threads/quote-reply.ts`): `answer` names
-   *  the body's answer box, which takes a quote handed
-   *  under that name (`quoteInto`) - of a reply in the open ask's thread the caller draws - as it
-   *  takes one of its own question and options; `record` is the settled record as a text of Quote
-   *  reply, which the caller says a quote of goes into its thread's reply box. Without it the
-   *  question and options still quote into the answer box, and the record quotes nowhere. */
+  /** Where the caller's texts quote to (`threads/quote-reply.ts`): `answer` names the body's
+   *  answer box, which takes a quote handed
+   *  under that name (`quoteInto`) - of a reply in the open ask's thread the caller hands the body
+   *  (`thread`) - as it takes one of its own question and options; `record` is the settled record
+   *  as a text of Quote reply, which the caller says a quote of goes into its thread's reply box.
+   *  Without it the question and options still quote into the answer box, and the record quotes
+   *  nowhere. */
   quote?: { readonly answer: MutationKey; readonly record: QuoteRef };
   /** The caller's renderer of every text of the ask the body draws (R17, `AskText`): the
    *  question, the options' labels and descriptions, and in the record the answer, the earlier
@@ -208,12 +240,9 @@ export interface AskBodyProps {
    *  state, where a held document stands. With it the body draws neither its own Change answer
    *  nor its earlier answers' fold: the record holds both, so no control stands twice. */
   record?: ReactNode;
-  /** The card's thread, which the body draws under the question and its options, with the
-   *  answer box standing in it next to the newest reply and the controls that send it under the
-   *  whole thread: the card hands the thread, and the body hands it back the box to place and
-   *  those controls (dispatch://INFRA-6758, c-fixes row 12; the owner's finding of
-   *  2026-11-30 15:58Z). Without it the box and its controls stand in the body's own flow, as
-   *  every surface that draws no thread draws them. */
+  /** The card's thread, drawn under the question and its options. The body hands it the answer
+   *  box and its controls as one group: before the replies in Newest first, after them in
+   *  Oldest first. Without it the box and controls stay in the body's own flow. */
   threadWithBox?: (box: ReactNode, controls: ReactNode) => ReactNode;
   /** What the answer reaches, which stands at the left of the box's one line of controls
    *  (`answerControls`; CR-8): the card's "Reaches N" (`inbox/AskRecipients.tsx`), which only
@@ -268,13 +297,20 @@ function firstControlOf(form: HTMLFormElement): HTMLElement | undefined {
  * The reviewed card draws its question and options above its thread, with the answer box next
  * to the newest reply and its controls below the thread. Rewrite, Define and Quote reply act on
  * those same texts and that same box; moving them never changes which ask a press belongs to.
+ * The split button's action is Ask back on an ask that offers options while none is picked,
+ * else Answer, and the line's own Ask back stands beside it only while the action answers. Its
+ * menu offers Ask back where the action answers, Rewrite, Hand this question to…, Decline to
+ * answer and Define selected words, which the card's keys press too (`inbox/ask-card-keys.ts`,
+ * `ask-body/useAskCardMenu.tsx`).
  *
  * It sends no request of its own until the reader presses or reaches for a control (Rewrite,
  * Define, Show diff, Hand this question to…, the asker's popover), but the read of a decision
  * block's question where the body draws it outside its block (`useBlockQuestion`): it draws from
  * the ask its caller hands it and the form (`useAskAnswerForm`). The caller draws what its
- * surface alone draws - the card's frame and notch, the edit history, the references and the
- * thread - above the body or below it, never between its parts.
+ * surface alone draws - the card's frame and notch, the edit history and the references - above
+ * the body or below it, never between its parts. The one thing of the caller's the body draws
+ * among its own parts is the thread of an ask that takes an answer (`threadWithBox`): the
+ * question is that thread's root, and the answer box stands beside its newest reply.
  */
 export function AskBody({
   agentNames,
@@ -315,6 +351,7 @@ export function AskBody({
     answerText,
     answerWith,
     askChanged,
+    askedBack,
     canChangeAnswer,
     cancelChanging,
     changing,
@@ -322,7 +359,9 @@ export function AskBody({
     clarification,
     clarificationRefusal,
     clearSelection,
+    closedByReader,
     completed,
+    discardClarification,
     displayedAsk,
     edits,
     formRefusal,
@@ -347,6 +386,7 @@ export function AskBody({
     startChanging,
     submit,
     takeChangeFocus,
+    takeChoiceFocus,
     takeFormRefusalFocus,
     toggleOther,
     submitGuard,
@@ -367,6 +407,9 @@ export function AskBody({
   // element, so Enter in an option and timing capture both resolve to this ask's form alone.
   const answerFormId = `${answerFieldId}-form`;
   const answerPress = usePressCapture(true, answerFormId);
+  // `b` has no button to describe why Ask back refuses what the box holds, so it says it under the
+  // box through the area's own refusal press, which the area hands this body each render.
+  const askBackRefusedRef = useRef<(() => void) | undefined>(undefined);
   // Picking Request changes moves the person straight to the field the server insists on. The
   // form keeps whether the field stood for a reason at the last commit
   // (`reasonFieldShownBefore`), so the field takes the focus as it comes to, and a body drawn
@@ -385,8 +428,10 @@ export function AskBody({
   }, [reasonRequired, reasonFieldShownBefore]);
   // Where the focus goes as the form changes under it: off a vanishing form or a control that
   // disables itself under the reader's focus, and back to the pressed control after a refusal of
-  // the form (`useAnswerFormFocus`).
+  // the form (`useAnswerFormFocus`). A close of the reader's own keeps its landing
+  // (`closedByReader`); the module doc of `components/focus-place.ts` states the rule.
   const [formRef, trackForm] = useAnswerFormFocus({
+    closedByReader,
     formRefusal,
     onFormAttached,
     pending: refusing,
@@ -405,27 +450,38 @@ export function AskBody({
     }
   }, [changing, formRef, takeChangeFocus]);
   const tooltips = useTooltips();
-  // Ask back instead takes the focus as it is drawn, once: its callback is stable across renders,
-  // as the form's callback ref (`useAnswerFormFocus`) is, so a re-render cannot take the focus
-  // back from Answer with it anyway while its answer is out, or from another card of the same ask
-  // whose box edits the shared draft. The choice leaves the page, and the button with it, once the
-  // form stops refusing after the clarification lands; a focus the button still holds then goes
-  // where the form's own hand-off puts it, not to the body.
+  // Ask back instead takes the focus as it is drawn, once, for the reader's own submit that
+  // offered the choice (`takeChoiceFocus`): the choice the form keeps, drawn again later - the ask
+  // closed and reopened elsewhere, whether or not the reader acted meanwhile - takes none. React
+  // attaches this ref twice to the same button under StrictMode, the same draw, which takes no
+  // second landing (`focusedChoice`). Its callback is stable across renders, as the form's
+  // callback ref (`useAnswerFormFocus`) is, so a re-render cannot take the focus back from Answer
+  // with it anyway while its answer is out, or from another card of the same ask whose box edits
+  // the shared draft. The choice leaves the page, and the button with it, once the form stops
+  // refusing after the clarification lands; a focus the button still holds then goes where the
+  // form's own hand-off puts it (`handOffFocus`), with the landing of the reader's own act where
+  // their question back took the button away (`askedBack`); the module doc of
+  // `components/focus-place.ts` states the rule.
+  const focusedChoice = useRef<HTMLButtonElement | null>(null);
   const focusAskBackInstead = useCallback(
     (button: HTMLButtonElement | null) => {
       if (button === null) return undefined;
-      button.focus();
+      if (focusedChoice.current === button || takeChoiceFocus()) {
+        focusedChoice.current = button;
+        button.focus();
+      }
       return () => {
         const form = formRef.current;
-        if (form !== null && document.activeElement === button) handOffFocus(form);
+        if (form !== null && document.activeElement === button) {
+          handOffFocus(form, askedBack.current);
+        }
       };
     },
-    [formRef]
+    [askedBack, formRef, takeChoiceFocus]
   );
-  // The right end of the box's own line of controls, where the sends stand: the card stands
-  // that line under the whole thread, away from the box (`answerControls`, c-fixes row 12),
-  // and the sends are drawn inside the answer area, which holds the refusal each one says
-  // (`AskAnswerArea`), so the area draws them into this element.
+  // The sends occupy the right end of the box's controls line (`answerControls`). The card
+  // moves that line with the box. The answer area owns each send's refusal and draws the sends
+  // into this element, outside their form but still associated with it.
   const [sendsInto, setSendsInto] = useState<HTMLDivElement | null>(null);
   const urgencyText =
     kindWords && (displayedAsk.urgency === "blocking" || displayedAsk.urgency === "high")
@@ -446,7 +502,10 @@ export function AskBody({
   const { original } = rewriting;
   const blockQuestion = useBlockQuestion(inBlock ? {} : displayedAsk);
   const menu = useAskCardMenu({
-    answerFieldRef,
+    // The card answers an approval request with its own Approve, Request changes and Reply
+    // (`approvalActions`): its box is the note Approve sends, and no action of it asks back.
+    approvalControls: framed && isApproval,
+    askBackRefused: () => askBackRefusedRef.current?.(),
     assignee: ask.issue?.assignee ?? null,
     form,
     formRef,
@@ -457,6 +516,10 @@ export function AskBody({
     root,
     uploading,
   });
+  // Whether the action sends what the box holds as a question back, which names the box and
+  // routes its submit (`useAskCardMenu`'s `asksBack`).
+  const { asksBack } = menu;
+  // The question, options and replies all quote into this body's answer box.
   useAnswerQuote({
     actionsRef: menu.actionsRef,
     answerFieldRef,
@@ -466,7 +529,7 @@ export function AskBody({
     root,
     takesAnswer: answerTakesQuote(form, frame),
   });
-  const keyRoot = useAskCardScope(root, menu.actions);
+  const keyRoot = useAskCardScope(root, menu.actions, inInbox);
 
   const secondaryLook = tooltips
     ? `${borderDefault} ${textSecondaryOnSurface} ${cardHoverBorder}`
@@ -533,10 +596,10 @@ export function AskBody({
       </fieldset>
     ) : (
       <div className="flex items-center gap-2">
-        {/* While the box asks a question back the action is Ask back, so the line draws no second
-            one. The line's own Ask back sends beside Answer and keeps the box answering
-            (`useAskCardMenu`'s `sendAskBack`), so it stays drawn, with the focus its press gave
-            it, while its question back is out. */}
+        {/* While the action is Ask back (`asksBack`) the line draws no second one. The line's own
+            Ask back sends beside Answer and leaves the action as it was (`useAskCardMenu`'s
+            `sendAskBack`), so it stays drawn, with the focus its press gave it, while its
+            question back is out. */}
         {changing ? (
           <button
             aria-disabled={refusedWhileOut}
@@ -550,7 +613,7 @@ export function AskBody({
           >
             {ASK_FORM_WORDS.cancel}
           </button>
-        ) : menu.askingBack ? null : (
+        ) : asksBack ? null : (
           <RefusableButton
             busy={
               questionBackOut
@@ -593,8 +656,8 @@ export function AskBody({
           menu.splitButton({
             form: answerFormId,
             look: "card",
-            onRefusedPress: menu.askingBack ? refusedPress.askBack : refusedPress.answer,
-            reasonId: menu.askingBack ? reasonId.askBack : reasonId.answer,
+            onRefusedPress: asksBack ? refusedPress.askBack : refusedPress.answer,
+            reasonId: asksBack ? reasonId.askBack : reasonId.answer,
           })
         )}
       </div>
@@ -661,10 +724,9 @@ export function AskBody({
             control at its end: it posts what the box holds as a plain reply on the request and
             approves nothing, through the write a question back makes
             (`useAskAnswerForm`'s `clarification`, the same `askCommentRequest` the reply box under
-            a settled ask sends). The open request draws one box (the accepted root R37), and
-            before this send a reader with a question about the request could only approve or
-            ask for changes to say it (step 9's review, fix 6; INFRA-6758's architect,
-            2026-12-03). It refuses an empty box with its reason, as the sends beside it do. */}
+            a settled ask sends). The open request draws one box, and without this send a reader
+            with a question about the request could only approve or ask for changes to say it. It
+            refuses an empty box with its reason, as the sends beside it do. */}
         <RefusableButton
           busy={
             questionBackOut
@@ -729,73 +791,87 @@ export function AskBody({
       </div>
     );
 
-  // The ask card's source line, a byline (the design's Part 2, 9.2 row 4; CR-4): the asker's
-  // avatar at the card's content edge, their name with its live state, then "· asked ‹age›", on
-  // one line of the one control height above the question, the open question's and a settled
-  // record's alike. No other dot stands on it: the card's kind bullet is the head's work now
-  // (`framed` below). The name stands on one line of its own and is cut with an ellipsis where
-  // it does not fit, so it breaks neither inside a word nor inside the issue key a role's title
-  // carries, and the "·" after it stands in one unbreakable run with the words on both sides of
-  // it, so no line of it starts or ends with one (Part 5, 22.3). An ask with no author says
-  // "asked" alone, with no avatar beside it.
+  // Groups: avatar, asker/session, asked word, then time and rewrite badge. The frame head keeps
+  // kind and state; the same byline stands above the question, including in a hosted block.
+  // A live session keeps its name, attribution and state mark inline, so the first name line
+  // stays beside the avatar. The space before the mark collapses where the line wraps, so a
+  // wrapped mark starts at the 28 px text indent. Its link's touch target takes no room in the row.
+  const badge = isApproval ? null : <RewriteBadge {...rewriting.badge} />;
+  const bylineFit = useCardLineFit({ badged: !isApproval });
   const sourceLine = (
     <div
-      // The gap after the 20 px avatar is the named indent's 8 px, so the asker's name starts
-      // on the same column as the kind's word in the head above it and as each reply's words
-      // below it (the design's Part 5, 21.2 rule 1; the triage's item 33, which read the name
-      // 4 px left of the kind's word).
-      className={`flex min-h-7 min-w-0 items-center gap-2 text-xs ${tooltips ? textMutedOnSurface : ON_PAGE.quiet}`}
+      className={`@container/ask-body grid min-h-(--byline-box) min-w-0 items-start gap-x-[8px] text-xs [--byline-box:2.25rem] layout-md:[--byline-box:1.75rem] touch-floor:[--byline-box:44px] ${displayedAsk.author.id === "" ? "grid-cols-1" : "grid-cols-[20px_minmax(0,1fr)]"} ${tooltips ? textMutedOnSurface : ON_PAGE.quiet}`}
       data-ask-byline=""
       data-quote-skip=""
+      ref={bylineFit.ref}
     >
       {displayedAsk.author.id === "" ? null : (
-        <AskAvatar actor={displayedAsk.author} tone={tooltips ? "main" : "page"} />
-      )}
-      {/* The words of the byline stand in one run inside it, so the line a reader - and a row
-          that measures it - takes as the first line is the byline itself, which starts at the
-          card's content edge where the avatar does. The run keeps one line at every width (the
-          design's Part 2, 9.2 row 4: "one line above it for who asked, for whom and when"):
-          the name gives up width, on that line, cut with an ellipsis, and the time, which may
-          not shrink below its words (`min-w-fit`), stands beside it whole. A run that wrapped
-          put "·" at the start of a line, which no line of the card may start on (Part 5,
-          22.3), and broke the time into two lines ("just now" in the Dashboard's card at
-          390 px). An agent's name is a session title of about sixty characters holding an
-          issue key, and wrapped at its spaces it read as two names on a phone (c-fixes row 25,
-          INFRA-6757's acceptance). The whole name stays in the chip's text, which is what a
-          screen reader reads out. */}
-      {/* The run draws the spaces its own words hold: a flex item drops the white space at its
-          edges, which glued the line into "INFRA-1196· asked6 hours ago" (step 9's review,
-          fix 2). `whitespace-pre` keeps them, so each space is the one the words read with and
-          costs the line no more than it (a gap of its own cost the name its last letters in
-          the Dashboard's card at 390 px, `ask-body-today.e2e.ts`'s name row). */}
-      <span className="inline-flex min-w-0 items-baseline">
-        {displayedAsk.author.id === "" ? null : (
-          // `data-byline-name`: the asker's name is the link to its live view, which takes the
-          // 44 px press square under a finger (`styles.css`).
-          <span
-            className="min-w-0 truncate leading-6 font-medium"
-            data-byline-name=""
-            data-one-line-name=""
-          >
-            <AskAgent
-              actor={displayedAsk.author}
-              agentNames={agentNames}
-              inline
-              markAfterName
-              marks={marks}
-              oneLine
-              unnamedAs={ASK_CARD_WORDS.unnamed_agent}
-            />
-          </span>
-        )}
-        {/* The dot and "asked" are the page speaking, and the run holds nothing of an
-            author's, so the mark stands on the run itself (R21; `ask-text.tsx`'s `ownPart`
-            says why a dot takes no mark of its own). */}
-        <span className="whitespace-pre" {...marks?.pageChrome}>
-          {displayedAsk.author.id === "" ? null : " · "}
-          {`${ASK_LINE_WORDS.asked} `}
+        <span className="flex h-(--byline-box) items-center [&>[data-ask-avatar]]:size-[20px]">
+          <AskAvatar actor={displayedAsk.author} tone={tooltips ? "main" : "page"} />
         </span>
-        <Timestamp at={displayedAsk.created_at} className="min-w-fit" />
+      )}
+      <span
+        className="relative min-w-0 [clip-path:inset(-64px_-64px_-64px_0px)]"
+        data-byline-words=""
+        ref={bylineFit.parts.asked}
+      >
+        <span
+          className="flex min-w-0 flex-wrap items-start gap-x-2"
+          ref={bylineFit.parts.line}
+          data-byline-line=""
+        >
+          {displayedAsk.author.id === "" ? null : (
+            <span
+              className="min-h-(--byline-box) min-w-0 max-w-full font-medium leading-(--byline-box) [overflow-wrap:normal] [&_[data-agent-name]]:[overflow-wrap:normal] [&_[data-agent-name]_a]:py-0!"
+              data-ask-asker-name=""
+              data-byline-name=""
+              data-byline-asker=""
+            >
+              <AskAgent
+                actor={displayedAsk.author}
+                agentNames={agentNames}
+                inline
+                markAfterName
+                marks={marks}
+                unnamedAs={ASK_CARD_WORDS.unnamed_agent}
+              />
+            </span>
+          )}
+          <span
+            className="relative inline-flex min-h-(--byline-box) shrink-0 items-center whitespace-nowrap"
+            data-byline-asked=""
+            {...marks?.pageChrome}
+          >
+            {displayedAsk.author.id === "" ? null : (
+              <span aria-hidden="true" className="absolute -left-2 w-1 text-center">
+                ·
+              </span>
+            )}
+            {ASK_LINE_WORDS.asked}
+          </span>
+          <span
+            className={`flex min-h-(--byline-box) shrink-0 items-center ${bylineFit.split ? "basis-full" : ""}`}
+            data-byline-time-badge=""
+          >
+            <span className="shrink-0 whitespace-nowrap" data-byline-time="">
+              <BylineTime at={displayedAsk.created_at} marks={marks} />
+            </span>
+            {badge === null ? null : (
+              <span className="grid *:col-start-1 *:row-start-1" data-byline-badge-room="">
+                <RewriteBadgeSizes box={BYLINE_BADGE_BOX} ref={bylineFit.parts.sizes} />
+                <span className={`${BYLINE_BADGE_BOX} empty:hidden`}>{badge}</span>
+              </span>
+            )}
+          </span>
+        </span>
+        {badge === null ? null : (
+          <span
+            aria-hidden="true"
+            className="pointer-events-none invisible absolute inset-x-0 top-0 h-0 overflow-hidden"
+            inert
+            ref={bylineFit.parts.strip}
+          />
+        )}
       </span>
     </div>
   );
@@ -843,7 +919,7 @@ export function AskBody({
           ASK_FORM_WORDS.stopped.clarification,
           ASK_FORM_WORDS.stopped.clarification_done
         )}
-        onDiscard={clarification.kept.discard}
+        onDiscard={discardClarification}
         onRetry={clarification.kept.retry}
       />
     );
@@ -1002,10 +1078,9 @@ export function AskBody({
   // mark alone, so the four hold one line (critic v7's fault 2) - and what the box says of
   // itself stands under the whole line. In a body 80 rem wide or wider (2560 and 3840 px) the
   // whole line stands together at its right end, Answer still last: at the line's two ends
-  // "Reaches N" and Decline stood up to 1,806 px from Ask back and Answer. In the card the line
-  // stands under the whole thread, so nothing of the body's stands between the box and the
-  // newest reply the box is drawn next to in either thread order (c-fixes row 12); every other
-  // surface draws it under the box, in the form, as it always stood.
+  // "Reaches N" and Decline stood up to 1,806 px from Ask back and Answer. In the card this line
+  // follows the box in either thread order, and the whole group stays beside the newest reply.
+  // Every other surface draws the line under the box inside its form.
   const answerControls = (
     <>
       {/* 12 px between the lines, not 8: below 768 px a control is 36 px under a finger and its
@@ -1073,12 +1148,13 @@ export function AskBody({
    *  Enter puts the caret in the box by its `data-ask-answer` (`askAnswer`), as its 1 to 9 find
    *  an option by `data-ask-option` (`Inbox.tsx`). The box grows with its text up to half the
    *  window (`growingField`), so a reason that Dispatch wrote after a form refusal shows whole.
-   *  The sends stand at the right end of the box's own line of controls, which the card stands
-   *  under the whole thread (`answerControls`), so the area draws them into that line
-   *  (`sendsInto`), as the reply box stands its Reply there (`AskThread`'s `sendInto`). */
+   *  The sends stand at the right end of the box's controls line (`answerControls`), which
+   *  moves with the box. The area draws them into that line (`sendsInto`), as the reply box
+   *  draws its Reply there (`AskThread`'s `sendInto`). */
   const answerArea = (
     <AskAnswerArea<AnswerRefusalName, string>
       actions={(state) => {
+        askBackRefusedRef.current = state.refusedPress.askBack;
         const sends =
           framed && isApproval
             ? approvalAwaits
@@ -1092,35 +1168,31 @@ export function AskBody({
         <MentionField
           {...props}
           askAnswer={true}
-          askingBack={menu.askingBack}
           className={`font-normal ${growingField}`}
           fieldRef={answerFieldRef}
           issueKey={displayedAsk.issue_key ?? undefined}
+          // The box is named for what it holds now: a question back while the action asks one,
+          // a reason while Request changes asks for one, an approval's note by its placeholder,
+          // else the answer.
           label={
-            reasonRequired
-              ? ASK_FORM_WORDS.reason_required
-              : isApproval
-                ? ASK_FORM_WORDS.reason_label
-                : ASK_FORM_WORDS.your_answer
+            asksBack
+              ? ASK_FORM_WORDS.placeholder.ask_back
+              : reasonRequired
+                ? ASK_FORM_WORDS.reason_required
+                : isApproval
+                  ? answerPlaceholder
+                  : ASK_FORM_WORDS.your_answer
           }
-          labelHidden={!reasonRequired}
-          onKeyDown={(event) => {
-            // Escape takes a box asking back to answering again (the card's `stop-asking-back`).
-            if (event.key === "Escape" && menu.askingBack) {
-              event.preventDefault();
-              menu.stopAskingBack();
-              return;
-            }
-            props.onKeyDown(event);
-          }}
+          labelHidden={asksBack || !reasonRequired}
+          onKeyDown={props.onKeyDown}
           pickerWords={REF_PICKER_ASK_ANSWER_WORDS}
-          placeholder={menu.askingBack ? ASK_FORM_WORDS.placeholder.ask_back : answerPlaceholder}
+          placeholder={asksBack ? ASK_FORM_WORDS.placeholder.ask_back : answerPlaceholder}
           project={askDocumentProject(displayedAsk, askOwner)}
           writing={dispatchWritingBox("ask-answer", "ask-answer")}
         />
       )}
       // Ctrl/Cmd+Enter submits the form, which is Answer's (Save answer's) or Ask back's send.
-      keySends={choiceShown ? undefined : menu.askingBack ? "askBack" : "answer"}
+      keySends={choiceShown ? undefined : asksBack ? "askBack" : "answer"}
       onDraftChange={(text) => {
         setAnswerText(text);
         setQuestionChoice(false);
@@ -1130,28 +1202,28 @@ export function AskBody({
       // Every name the body's sends know, whichever pair is drawn: a reason that is null shows
       // no line, so the ones the other pair uses cost the body nothing. An approval in the card
       // sends the same write under its own word, "Reply" (`approvalActions`), so it draws that
-      // send's refusal of an empty box under the one name the body knows it by.
+      // send's refusal of an empty box under the one name the body knows it by. `b` and the
+      // menu's Ask back send a question back wherever the action reads Answer, so the box's Ask
+      // back reason stands either way.
       refusals={{
-        answer: choiceShown || menu.askingBack ? null : answerRefusal,
+        answer: choiceShown || asksBack ? null : answerRefusal,
         anyway: choiceShown ? answerRefusal : null,
         askBack: choiceShown || changing ? null : clarificationRefusal,
       }}
       // An approval's reason, which its pick asked for, stands under the box while it holds.
-      shownAtOnce={reasonRequired && !menu.askingBack ? ["answer"] : []}
+      shownAtOnce={reasonRequired && !asksBack ? ["answer"] : []}
       upload={upload}
       uploadDraft={ask.id}
       uploadOwner={uploadOwner}
     />
   );
-  // The box the reader answers in: in a thread it is the box alone, which the thread stands next
-  // to its newest reply (`threadWithBox`), and everywhere else the box with its controls under
-  // it. Each send names the form (`form={answerFormId}`), so a press sends it from either place.
+  // The answer form holds the box alone where the thread places it with its controls
+  // (`threadWithBox`), and holds both everywhere else. Each send names this form
+  // (`form={answerFormId}`), so a press submits it from either place.
   const answerBox = (
     <form
-      // In the thread the box stands next to the newest reply, with the thread's own step
-      // between them and no margin of its own (c-fixes row 12). The form carries the mark of a
-      // value, so it breaks anywhere and stays inside its line, as every value the page draws
-      // does (R21).
+      // The thread supplies spacing around the box and its controls as a group, so this form
+      // adds no outer margin there. Its value mark lets text break anywhere inside its line.
       className={`max-w-full [overflow-wrap:anywhere] ${threadWithBox === undefined ? "mt-3 space-y-3" : "space-y-3"}`}
       id={answerFormId}
       data-ask-answer-at={displayedAsk.answer?.at}
@@ -1160,12 +1232,13 @@ export function AskBody({
       // or Enter in an option, still reaches it then (`refusing`). Nor does one while a pasted
       // picture uploads: every send of this form waits for the upload, or the answer goes
       // without the picture, and Enter in an option asks for this submit itself
-      // (`AskOptionRow`), past the card key's own wait for it.
+      // (`AskOptionRow`), past the card key's own wait for it. While the action asks a question
+      // back (`asksBack`), the form's submit sends that question.
       onSubmit={(event) => {
         const press = answerPress.take(event);
         if (refusing || uploading) {
           event.preventDefault();
-        } else if (menu.askingBack) {
+        } else if (asksBack) {
           event.preventDefault();
           sendClarification();
         } else {
@@ -1180,13 +1253,12 @@ export function AskBody({
       {threadWithBox === undefined ? answerControls : null}
     </form>
   );
-  const badge = isApproval ? null : <RewriteBadge {...rewriting.badge} />;
   // Open and settled questions use the same reviewed text size.
   const questionClass = `text-sm leading-5 ${tooltips ? textPrimaryOnSurface : ON_PAGE.ink}`;
   const rest = (
     <>
       {firstLine}
-      {badge}
+      {framed ? null : badge}
       {inBlock && original === undefined ? null : (
         <div
           className={`min-w-0 ${questionClass} [overflow-wrap:anywhere]`}
@@ -1280,15 +1352,12 @@ export function AskBody({
           {ASK_FORM_WORDS.changed}
         </p>
       ) : null}
-      {/* The card's order, top to bottom: the question, its options, the document the card
-          holds where it holds one, then the thread with the answer box standing next to its
-          newest reply - under the replies in Oldest first, over them in Newest first - and the
-          controls that send it under the whole thread (c-fixes row 12, the owner's finding of
-          2026-11-30 15:58Z, which replaces rows 8 and 10 of the design's Part 4, 9.2). Whose
-          turn it is stands over the thread, so nothing of the body's stands between the box and
-          that reply. An approval in the card draws no option list: Approve and the request for
-          changes are its options, with its note box (`approvalActions`). Every other surface
-          draws the options at the head of the form, as it always did. */}
+      {/* The card's order, top to bottom: the question, its options, the document where it
+          holds one, then the thread. The answer box and its controls stay together: under the
+          replies in Oldest first, over them in Newest first, beside the newest reply. Whose
+          turn it is stays over the thread. An approval draws no option list: Approve and
+          Request changes are its options, with their note box (`approvalActions`). Every
+          other surface draws the options at the head of the form. */}
       {framed && !isApproval && optionList !== null ? (
         <div className="mt-3">{optionList}</div>
       ) : null}

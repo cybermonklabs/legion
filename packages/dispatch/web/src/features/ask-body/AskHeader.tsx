@@ -70,7 +70,7 @@ interface AskHeaderAsker {
 
 /**
  * A decision block's own portalled header (`features/doc/AskBlockCard.tsx`): its urgency, who
- * asked, when, the control that copies its `dispatch://` reference, and the label naming where
+ * asked, when, the control that copies its Dispatch reference, and the label naming where
  * the ask stands. The block stands in the document it quotes, so the header draws no anchor, and
  * the editor holds the question, so the header is all the block draws of its own. The parts that
  * are the block's alone - its `Decision`, "Answered by" and `Copied from` - come in through
@@ -346,8 +346,8 @@ function BlockAskHeader({
         {/* The "⋯" menu, which holds Copy reference and the asking session's copy handles, in
             the copy icon's own place: the design's Part 2, 9.4 takes away "the copy icon on a
             line of its own" and gives the menu the handles, so the header keeps one control and
-            the rows it had (`doc/AskBlockCard.tsx`'s `BlockAskMore`; INFRA-6758's architect,
-            2026-12-03). A header with no menu - a block drawn from a version or copied from
+            the rows it had (`doc/AskBlockCard.tsx`'s `BlockAskMore`). A header with no menu - a
+            block drawn from a version or copied from
             another document, which has no ask row - keeps the copy control itself. */}
         {more === undefined ? (
           copy

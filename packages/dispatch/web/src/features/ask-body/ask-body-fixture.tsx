@@ -26,6 +26,7 @@ export function Body({
   agentNames = "live",
   ask,
   frame = "card",
+  framed = false,
   kindWords = false,
   renderText = markdownText,
   rewrite = refuse,
@@ -33,6 +34,7 @@ export function Body({
   agentNames?: AgentNames;
   ask: Ask;
   frame?: "block" | "card";
+  framed?: boolean;
   kindWords?: boolean;
   renderText?: AskTextRenderer;
   rewrite?: Parameters<typeof AskBody>[0]["rewrite"];
@@ -49,6 +51,7 @@ export function Body({
       documentLink
       form={form}
       frame={frame}
+      framed={framed}
       kindWords={kindWords}
       renderText={renderText}
       rewrite={rewrite}

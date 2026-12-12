@@ -49,8 +49,7 @@ import {
  * body on the card's own ground, in the words' own colours: the question and the answer the
  * ink, a link the link colour, what qualifies them - who asked, when, who answered - the quiet
  * grey, and a quote whose words changed the page's waiting orange, as the open body's warning
- * is (CR-2 and CR-3 of
- * dispatch://INFRA-6758/comment/9d21f1bd-ca68-4678-895d-1819530de5be; c-fixes row 22). Each
+ * is (c-fixes row 22). Each
  * pair is one `theme/classes.ts` registers for the page.
  */
 const TONES = {

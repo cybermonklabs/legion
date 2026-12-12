@@ -1,10 +1,12 @@
 import { type FocusEvent, type ReactNode, useContext } from "react";
 
 import { focusVisibleRing, surfaceMutedBg } from "../../theme/shell-classes";
+import type { InboxGroupBy } from "../refs/routes";
 import { closestMatching } from "../shell/roving";
 import type { AskOrdinal } from "./ask-name";
 import { WindowSlotContext } from "./dismissed-window";
 import { type InboxListRow, rowId } from "./list-row";
+import { InboxGroupedByContext } from "./RowMarks";
 import type { InboxSection } from "./sections";
 
 /** Everything inside a short row that answers a click itself: its links, its checkbox, and
@@ -35,6 +37,12 @@ const ROW_TOGGLE_SELECTOR = "[data-ask-byline]";
 export interface InboxRowProps {
   /** The band this row is drawn under, for the fold and the held-row rule. */
   group: string;
+  /** What the heading over the row's band says of every row under it, for the marks the row then
+   *  leaves to that heading (`InboxGroupedByContext`): the list's grouping where its band draws
+   *  a heading that names the band's value of it, and `none` where nothing over the row says it -
+   *  under **Later**, whose heading names no value of any grouping, under the first band on a
+   *  phone and at the middle widths, which draws no heading, and in a list with no bands. */
+  groupedBy?: InboxGroupBy;
   /** Whether the reader has marked this row for a bulk action. */
   marked: boolean;
   /** Marks or unmarks this row, by its own `rowId`; `x` and the row's own checkbox are the two
@@ -61,12 +69,16 @@ export interface ShortRowProps {
   selected: boolean;
 }
 
-/** The `<li>` every row layout sits in: where the row is, what the reader's hand does to it, and
- *  the marks the selected row carries. Only a short row is selectable, so only it is ever drawn
- *  as the selected one. */
+/** The `<li>` every row layout sits in: where the row is, what the reader's hand does to it, the
+ *  marks the selected row carries, and what the heading over its band says of it (`groupedBy`),
+ *  which its marks read. The row hands that to its marks inside its own element, at every width
+ *  and in every band, so a row that moves to another band, or whose band's heading a width takes
+ *  away, keeps its element and all it holds. Only a short row is selectable, so only it is ever
+ *  drawn as the selected one. */
 export function InboxRowShell({
   children,
   group: groupKey,
+  groupedBy = "none",
   onRelease,
   onSelect,
   row,
@@ -75,6 +87,8 @@ export function InboxRowShell({
 }: {
   children: ReactNode;
   group: string;
+  /** What the heading over the row's band says of it (`InboxRowProps`). */
+  groupedBy?: InboxGroupBy;
   onRelease: (() => void) | undefined;
   /** Selects this row, which is what the reading column shows; a short row alone has one. */
   onSelect: ((id: string, event?: Event) => void) | undefined;
@@ -128,7 +142,7 @@ export function InboxRowShell({
       ref={slot?.measure}
       tabIndex={-1}
     >
-      {children}
+      <InboxGroupedByContext.Provider value={groupedBy}>{children}</InboxGroupedByContext.Provider>
     </li>
   );
 }

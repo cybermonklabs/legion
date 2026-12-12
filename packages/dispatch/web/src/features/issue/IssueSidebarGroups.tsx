@@ -1,5 +1,13 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, type RefObject, useEffect, useId, useRef, useState } from "react";
+import {
+  type ReactNode,
+  type RefObject,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { Link, useLocation } from "react-router-dom";
 
 import { apiErrorMessage } from "../../api/client";
@@ -30,6 +38,8 @@ import {
 } from "../issue-page/details-error";
 import { IssueCollaboratorList } from "../issue-page/IssueCollaboratorList";
 import { HEADER_SCROLLS_QUERY } from "../issue-page/identity-block";
+import { useSidebarFoldClose } from "../issue-page/reader-acts";
+import { useFollowing } from "../issue-page/slots/following";
 import { firstUsableControlIn, firstUsableIn } from "../issue-page/usable-control";
 import type { IssueHeaderWrites } from "../issue-page/useIssueHeaderWrites";
 import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
@@ -75,7 +85,7 @@ export const PARENT_ERROR_ID = "issue-parent-error";
  * reads nothing more on load; while that read is out it says so beside the control; then the
  * control is the count, and a press of it opens the list in the row ("Collaborators: a count,
  * and the list one press away"; 11.3 lists the collaborators under "their count"); and, where
- * the read failed, what failed with its Retry (dispatch://INFRA-6758).
+ * the read failed, what failed with its Retry.
  *
  * It is one control through all of those states, never a control replaced by another: the focus
  * a key or an address put on it stays there as the read lands and the list opens (`t o` and
@@ -83,8 +93,15 @@ export const PARENT_ERROR_ID = "issue-parent-error";
  * focus to the page's body.
  *
  * Where this row owns the issue's `/collaborators` address (`openAtAddress`), that address
- * reads the count and opens the list itself. The legacy page owns its list in a tab instead,
- * so its sidebar opens a list only when the reader presses the control.
+ * reads the count and owes the list an opening, which the row applies in the commit the count
+ * lands in. A reader or host close of this following's sidebar fold withdraws an opening still
+ * owed, whether it comes before the row mounts or while the read is out: the answer then leaves
+ * the list shut inside the closed fold, reopening the fold does not revive it, and one press of
+ * the control opens it. A press while the opening is owed withdraws it too, as a press of the
+ * list the address opened closes it. A close once the list has opened, or once the reader shut
+ * it, changes nothing, and a fresh following owes a fresh opening. An expired focus grant alone
+ * withdraws nothing, so the list still expands inside a closed fold. The legacy page owns its
+ * list in a tab instead, so its sidebar opens a list only when the reader presses the control.
  *
  * It lives here, and not in `IssueSidebar.tsx` beside the group and the row, because it draws
  * `IssueCollaboratorList` of the new page's own modules: a browser row that reads the sidebar's
@@ -100,18 +117,48 @@ export function CollaboratorsValue({
 }): ReactNode {
   const [asked, setAsked] = useState(false);
   const [open, setOpen] = useState(false);
+  // The address's opening while it waits for the count, which the answer applies.
+  const [owed, setOwed] = useState(false);
   const listId = useId();
   const countControl = useRef<HTMLButtonElement>(null);
   const { pathname } = useLocation();
-  const atTheAddress =
-    openAtAddress && pathname === buildIssuePath({ key: issueKey, kind: "collaborators" });
+  const following = useFollowing();
+  const foldClose = useSidebarFoldClose();
+  const addressedFollowing =
+    openAtAddress && pathname === buildIssuePath({ key: issueKey, kind: "collaborators" })
+      ? following
+      : undefined;
   useEffect(() => {
-    if (!atTheAddress) return;
+    if (addressedFollowing === undefined || foldClose()?.aborted === true) return;
     setAsked(true);
-    setOpen(true);
-  }, [atTheAddress]);
+    setOwed(true);
+  }, [addressedFollowing, foldClose]);
+  // A fold close withdraws the owed opening as it happens, so the answer cannot expand the list
+  // inside the closed fold, even after the reader has moved on to another address. The watch's
+  // own layout effect has set this following's signal before this one reads it.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `following` is the trigger, not a read: each following has a signal of its own, which `foldClose` reads as it stands
+  useLayoutEffect(() => {
+    const close = foldClose();
+    if (close === undefined) return;
+    if (close.aborted) {
+      setOwed(false);
+      return;
+    }
+    const watching = new AbortController();
+    close.addEventListener("abort", () => setOwed(false), {
+      once: true,
+      signal: watching.signal,
+    });
+    return () => watching.abort();
+  }, [following, foldClose]);
   const query = useQuery({ ...issueCollaboratorsQuery(issueKey), enabled: asked });
   const counted = asked && query.isSuccess;
+  // The owed opening applies in the commit the count lands in, so no frame paints the list shut.
+  useLayoutEffect(() => {
+    if (!owed || !counted) return;
+    setOwed(false);
+    setOpen(true);
+  }, [counted, owed]);
   const people = counted ? (query.data.people ?? []) : [];
   const count = counted ? people.length + (query.data.agents ?? []).length : undefined;
   return (
@@ -131,6 +178,13 @@ export function CollaboratorsValue({
         className={`ds-control -ml-2 inline-flex h-7 items-center rounded-md px-2 text-sm outline-none focus-visible:ring-2 max-md:h-9 ${counted ? `${linkText} ${linkHoverText}` : `${textSecondaryOnSurface} ${dsGhostHoverOnHead}`} ${focusVisibleRing}`}
         data-sidebar-collaborators=""
         onClick={() => {
+          // A press while the address's opening is owed withdraws it, as a press of the list the
+          // address opened closes it.
+          if (owed) {
+            setOwed(false);
+            setOpen(false);
+            return;
+          }
           if (!asked) {
             setAsked(true);
             setOpen(true);
@@ -317,17 +371,15 @@ function ProgressValue({
  *    opens, so root R43 holds it to 2.5 s of the navigation whatever the page is still reading.
  *    `FIRST_SCREEN_LIMIT_MS` is that 2.5 s less the frames it takes to draw the controls and
  *    read them, and it is counted from the navigation rather than from the group's own mount,
- *    which is where R43 counts from (Verification v58, the INFRA-6758 architect of 2026-12-02,
- *    dispatch://INFRA-6758/comment/1a1d5aa3-3bdd-451d-a5fa-31383406cdc6).
+ *    which is where R43 counts from (Verification v58).
  *  - At 760 px and below the sidebar stands after the body, thousands of pixels below the first
  *    screen on an issue of real length: nothing of the group is in front of the reader until
  *    they scroll to it, so a late drawing costs them nothing, while a drawing the filling body
  *    then carries away is the fault itself. There the group keeps the longer bound, which is
  *    what a Dashboard of real length needs to fill under a loaded machine. At `929e82fb` three
- *    seconds was not enough: on INFRA-481 at 390 px the column above the group grew from 844 to
+ *    seconds was not enough: at 390 px the column above the group grew from 844 to
  *    11,011 px as that list filled, and Approve, drawn at the first quiet moment of that
- *    filling, was carried from y 2,375 to 12,542
- *    (dispatch://INFRA-6758/comment/257ac11d-e0e7-474e-a032-1f22161d247e). The group says it is
+ *    filling, was carried from y 2,375 to 12,542. The group says it is
  *    loading until then (`REVIEW_LOADING`), and the request is answerable on the Dashboard's own
  *    list of what waits on the reader meanwhile (`dashboard/WaitingList.tsx`). */
 const SETTLED_QUIET_MS = 200;
@@ -416,7 +468,7 @@ function hasPendingLiveDocument(main: Element | null | undefined): boolean {
  *   the column of groups it stands in, which the groups above it grow, and the header that
  *   column hangs under. Those two boxes are watched and the page's reads are not: a read that
  *   fills the body beside the group would otherwise hold the controls back to the cap on every
- *   issue of real length (INFRA-6758's architect on the preview of `8642fe22`: the group drawn
+ *   issue of real length (on the preview of `8642fe22`: the group drawn
  *   at 2,257 to 2,651 ms, against 956 to 1,246 ms at `b959aba2`).
  * - At 760 px and below the sidebar stands after the body, so the whole body is above the
  *   group: there the body's box is watched, and the page's reads with it. The group also waits
@@ -426,7 +478,9 @@ function hasPendingLiveDocument(main: Element | null | undefined): boolean {
  *   `data-markdown-pending`). A stored tree can still be waiting for that engine without a
  *   pending mark (`renderWithEngine`). Active live documents wait until their editors finish
  *   drawing every block (`DOCUMENT_DRAWN_ATTRIBUTE`); hidden documents and final load errors do
- *   not hold the wait.
+ *   not hold the wait. Visible live and historical documents above Review also keep
+ *   `data-document-pending` until their editors finish their first draw. An empty mounting
+ *   article still holds the wait; a hidden, failed or admission-blocked editor does not.
  */
 function useSettledAboveIt(afterTheBody: boolean, box: RefObject<HTMLElement | null>): boolean {
   const reads = useQueryClient();
@@ -456,8 +510,9 @@ function useSettledAboveIt(afterTheBody: boolean, box: RefObject<HTMLElement | n
       watching.disconnect();
     };
     // A quiet box with no fetch can still be waiting for either page's Dashboard chunk, for the
-    // Markdown engine to paint its cards, or for a live document's editor to finish building.
-    // Those bodies carry pending or drawn marks; a quiet interval is no completion signal.
+    // Markdown engine to paint its cards, or for a document's editor to finish its first draw or
+    // to build every block. Their pending and drawn marks, not a quiet interval, say when those
+    // drawings have finished.
     const landed = () => {
       const dashboard = afterTheBody
         ? document.querySelector("#issue-dashboard-panel:not([hidden]), [data-dashboard]")
@@ -468,7 +523,21 @@ function useSettledAboveIt(afterTheBody: boolean, box: RefObject<HTMLElement | n
           reads.isFetching() > 0 ||
           dashboard?.childElementCount === 0 ||
           dashboard?.querySelector("[data-markdown-pending]") != null ||
-          hasPendingLiveDocument(box.current?.closest("main")))
+          hasPendingLiveDocument(box.current?.closest("main")) ||
+          [...document.querySelectorAll("[data-document-pending]")].some((editor) => {
+            if (editor.closest("[hidden]") !== null) return false;
+            // Read visibility, not dimensions: an empty mounting article has no height yet.
+            if (typeof editor.checkVisibility === "function") {
+              return editor.checkVisibility({ checkVisibilityCSS: true, visibilityProperty: true });
+            }
+            // Older browsers have no checkVisibility; read the same CSS hiding rules there.
+            const { visibility } = getComputedStyle(editor);
+            if (visibility === "hidden" || visibility === "collapse") return false;
+            for (let node: Element | null = editor; node !== null; node = node.parentElement) {
+              if (getComputedStyle(node).display === "none") return false;
+            }
+            return true;
+          }))
       ) {
         quiet = window.setTimeout(landed, SETTLED_QUIET_MS);
         return;
@@ -834,9 +903,7 @@ export function IssueSidebarGroups({
                   words wrap rather than being cut. */}
               <ClaimChip claim={issue.claim} inRow liveness={issue} />
               {/* The name says what the tooltip said, so the control says it where the page
-                  carries no tooltip: no element of the new issue page does (root R6; the
-                  INFRA-6758 architect, 2026-12-03,
-                  dispatch://INFRA-6758/comment/b2241d92-8d4a-4d19-aa96-4bb091dd9f03). Today's
+                  carries no tooltip: no element of the new issue page does (root R6). Today's
                   page keeps the tooltip, which R6 does not bind. The name begins with the word
                   on the button, so a voice reader who says what it reads presses it (WCAG
                   2.5.3). */}
@@ -923,9 +990,9 @@ export function IssueSidebarGroups({
             externalLinks={issue.external_links ?? []}
             // Inside `NoTooltips` the control the group draws while the issue has no label says
             // what it does, "Add a label", and its name ends with the issue's key, as the
-            // Advances row's "Add a priority to CORE-1" does, so a voice user saying what they
-            // read presses it (WCAG 2.5.3). The new page's key `l` finds it by that name
-            // (`slots/sidebar.tsx`).
+            // Advances row's "Add a priority to" followed by the key does, so a voice user
+            // saying what they read presses it (WCAG 2.5.3). The new page's key `l` finds it
+            // by that name (`slots/sidebar.tsx`).
             issueKey={issue.key}
             labels={issue.labels ?? []}
             max={listMax}
@@ -1051,8 +1118,7 @@ export function IssueSidebarGroups({
               Request changes are drawn in the place and at the width they will keep, and never
               in a place they leave (row 26). A reader who jumps to the group before then - by
               `#${REVIEW_GROUP_ID}` - finds that line in its place rather
-              than an empty box (INFRA-1196's architect, 2026-12-02,
-              dispatch://INFRA-6758/comment/6255de3e-7a3b-473e-908f-f54ee1fb7557), and the line
+              than an empty box, and the line
               stands one control tall, so what the sidebar draws below it does not move when the
               controls take its place. */}
           {!(settledAboveIt && typeLanded) ? (
@@ -1141,8 +1207,7 @@ export function IssueSidebarGroups({
               <AgentName actor={issue.created_by} inline />
             </span>
           ) : (
-            // Where the page carries no tooltip (root R6; the INFRA-6758 architect, 2026-12-03,
-            // dispatch://INFRA-6758/comment/b2241d92-8d4a-4d19-aa96-4bb091dd9f03), the row draws
+            // Where the page carries no tooltip (root R6), the row draws
             // in words what the tooltip said: the author's whole label, their name with the
             // owner it acts for. Today's page keeps the tooltip, which R6 does not bind.
             // Terminal icon-font characters have no glyph in the page's fonts. Keep the

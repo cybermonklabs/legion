@@ -1,5 +1,5 @@
 /**
- * What Done lists (the panels design, dispatch://INFRA-6758/artifact/panels-design-md, 6.3 and
+ * What Done lists (the panels design, 6.3 and
  * 6.7): the union of two reads, each thread once, newest handled first.
  *
  * 1. Every thread the reader dismissed: the Dismissed read (`GET /api/v1/me/replies?state=

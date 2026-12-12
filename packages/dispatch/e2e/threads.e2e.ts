@@ -482,8 +482,7 @@ test("a session retraction leaves its reason on the card and removes the human's
   await expect(margin.getByTestId(`ask-${ask.id}`)).toHaveCount(0);
   await margin.getByRole("button", { name: /^Resolved \(\d+\)$/ }).click();
   // The sentence names who retracted it and when, and the reason stands under it as text,
-  // with no dash between the two (CR-7 of
-  // dispatch://INFRA-6758/comment/9d21f1bd-ca68-4678-895d-1819530de5be). A session with no
+  // with no dash between the two. A session with no
   // title is named by the card's own word for one, as its byline names it, and never by its
   // short address, which names nobody (`ask-agent.tsx`'s `AskResolutionActor`; the design's
   // Part 2, 9.2 rows 4 and 12, root R22; step 9's review, fix 25).
@@ -512,8 +511,7 @@ test("a session retraction leaves its reason on the card and removes the human's
   await expect(conversation.getByTestId(`ask-${ask.id}`)).toHaveCount(0);
   await conversationFilter(issuePage, "Closed").click();
   // The state stands once, in the card's head, and the reason is text on its own line under
-  // the sentence that names who retracted it, with no dash (CR-1, CR-3 and CR-7 of
-  // dispatch://INFRA-6758/comment/9d21f1bd-ca68-4678-895d-1819530de5be).
+  // the sentence that names who retracted it, with no dash.
   await expect(conversation.locator(`[data-ask-card="${ask.id}"] [data-ask-state]`)).toHaveText(
     "Retracted"
   );

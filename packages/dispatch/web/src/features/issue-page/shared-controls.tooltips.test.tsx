@@ -1588,11 +1588,12 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
       // (`ask-body/DeclineControl.tsx`): below 768 px it is its mark alone, so its words are
       // its tooltip here.
       "Decline to answer",
-      // Ask back and Answer are `RefusableButton`s, which carry a refusal as their `title`
-      // outside `NoTooltips`. They stand at the right end of the box's one line of controls,
-      // which the card draws under the whole thread, after Decline to answer (CR-8).
+      // The split button's action - Ask back, as no option is picked - is a `RefusableButton`,
+      // which carries its refusal of the empty box as its `title` outside `NoTooltips`, and the
+      // line draws no second Ask back. It stands at the right end of the box's one line of
+      // controls, which the card draws under the whole thread, after Decline to answer (CR-8),
+      // followed by its chevron.
       "Write something first.",
-      "Pick an option or write an answer.",
       "More actions",
     ],
   ],
@@ -1607,10 +1608,9 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
       RUNNING_READING,
       localTime("2026-10-08T00:00:00Z"),
       // The card's box and its sends stand in place: Approve and Request changes answer the
-      // request, and the note they carry is the card's one box, with no reply box beside it
-      // (step 9's review, fix 6). The quiet "Reply" beside them sends that note as a plain
-      // reply, and refuses an empty box as every other send does, which is its
-      // `RefusableButton`'s title outside `NoTooltips` (INFRA-6758's architect, 2026-12-03).
+      // request, and the note they carry is the card's one box, with no reply box beside it. The
+      // quiet "Reply" beside them sends that note as a plain reply, and refuses an empty box as
+      // every other send does, which is its `RefusableButton`'s title outside `NoTooltips`.
       "Write something first.",
       "More actions",
     ],
@@ -1641,7 +1641,7 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
   [mountNamed("DefinePopover, a meaning with its links and the asking agent's answer"), []],
   [
     mountNamed("DefinePopover, words Dispatch gave no meaning for, and words it refused to define"),
-    [DEFINE_FAILURE, DEFINE_REFUSAL],
+    [],
   ],
   // The priorities' line draws each priority as its chip (`PriorityChip`), which carries the
   // whole title as its `title`, and says so of one inherited from an issue above; while the
@@ -2243,13 +2243,13 @@ const NOT_VALUES: readonly (readonly [what: string, selector: string])[] = [
 ];
 
 /**
- * The one chip a value is held to one line in on purpose, and the only place the rule below
- * passes over: an agent's name (`data-one-line-name`, `ask-body/AskBody.tsx`). Verification's
+ * The one chip a value is held to one line in on purpose, passed over by the ancestor walk:
+ * an agent's name (`data-one-line-name`, `ask-body/AskBody.tsx`). Verification's
  * row 25 holds it to one line, cut with an ellipsis, with the whole name in the chip's own text,
  * which is what a screen reader reads out and what the chip's accessible name carries: an
  * agent's name is a session title of about sixty characters holding an issue key, and wrapped at
- * its spaces it read as two names on a phone and broke inside the key (c-fixes row 25,
- * INFRA-6757's acceptance). Every other value wraps inside its row. The chip cuts the name inside
+ * its spaces it read as two names on a phone and broke inside the key (c-fixes row 25).
+ * Other names wrap inside their row. The chip cuts the name inside
  * the name's own run (`data-name-cut`, `refs/SessionName.tsx`), so the state mark after the name
  * stays whole beside the cut; that run is passed over inside the chip alone.
  */
@@ -2264,6 +2264,13 @@ const ONE_LINE_BY_ROW_25 = "[data-one-line-name], [data-one-line-name] [data-nam
  * readings below passes over it.
  */
 const WORD_BOUNDS_BY_FIX_28 = "[data-open-decision-link]";
+
+/**
+ * The byline's age stays whole with its rewrite badge, so only its `<time>` value skips this
+ * generic wrapping audit. `ask-header-sweep.e2e.ts` and `ask-card-badge*.e2e.ts` check its width,
+ * visibility and whole-run behavior instead. Other timestamps still take every reading below.
+ */
+const ATOMIC_BYLINE_AGE = "[data-ask-byline] [data-byline-time] time";
 
 /**
  * The runs that hold their line inside a value on purpose, because a key cut in two reads as
@@ -2345,8 +2352,10 @@ function described(element: Element): string {
  *  an element around it up to `root` holds its line or its width (`HOLDS_ITS_LINE`). A text box
  *  is exempt from the first alone: it draws its value on one line, which it scrolls inside its
  *  own width and no class breaks, so it narrows to its line instead, which the rest is read for.
- *  The one chip held to one line by a rule of its own is passed over (`ONE_LINE_BY_ROW_25`). */
+ *  The one chip held to one line by a rule of its own is passed over (`ONE_LINE_BY_ROW_25`).
+ *  Only the atomic byline age (`ATOMIC_BYLINE_AGE`) skips this audit entirely. */
 function wrapOffences(mountName: string, value: Element, root: Element): string[] {
+  if (value.matches(ATOMIC_BYLINE_AGE)) return [];
   const named = `${mountName}: ${described(value)}`;
   const offences: string[] = [];
   const own = classOf(value);
@@ -2803,7 +2812,7 @@ test("inside NoTooltips no shared control sets a title", async () => {
       mountNamed("AskCard, an open blocking question with its session's handles open"),
       (view) => [
         scope(view).getByRole("button", { expanded: true, name: /^More for/ }),
-        scope(view).getByRole("button", { name: "Answer" }),
+        scope(view).getByRole("button", { name: "Ask back" }),
       ],
     ],
     [
@@ -3092,8 +3101,10 @@ test("inside NoTooltips a fact that only a title held is drawn", async () => {
     }
   );
 
-  // Define, which `main` does not have, draws why Dispatch gave no meaning for the words, or
-  // refused to define them, under what it says of them, where a `title` holds it today.
+  // Inside `NoTooltips`, Define draws why Dispatch gave no meaning for the words, or refused to
+  // define them, as text under what it says of them. It carries no title outside `NoTooltips`
+  // either (`MAIN_TITLES` above), and `DefinePopover.test.tsx` reads the reason with tooltips on
+  // and off.
   await readDrawn(
     mountNamed("DefinePopover, words Dispatch gave no meaning for, and words it refused to define"),
     "inside",
@@ -3931,12 +3942,13 @@ test("inside NoTooltips RouteReach's markers draw in the page's colours", async 
   });
 });
 
-// Inside `NoTooltips` every value a shared control draws - a name, an id, a title, a
-// key, an instant - keeps its line's width and breaks anywhere, and nothing it is drawn in holds
-// its width or its line, so a long one wraps inside its row rather than run past it. Each mount
-// of `EVERY_MOUNT` is drawn with long values (`LONG_VALUES`, `withLongReads`). A value is an
-// element with the author-text mark, or one holding a value its mount names.
-test("inside NoTooltips every value a shared control draws can wrap", async () => {
+// Inside `NoTooltips` a shared control's values - names, ids, titles, keys and instants -
+// keep their line's width and wrap inside their row, subject to the named exceptions above.
+// Atomic byline ages (`ATOMIC_BYLINE_AGE`) stay whole with their badge and are checked by the
+// browser suites instead. Each mount of `EVERY_MOUNT` is drawn with long values (`LONG_VALUES`,
+// `withLongReads`). A value is an element with the author-text mark, or one holding a value its
+// mount names.
+test("inside NoTooltips shared-control values can wrap except atomic byline ages", async () => {
   const offences: string[] = [];
   const missing: string[] = [];
   let read = 0;

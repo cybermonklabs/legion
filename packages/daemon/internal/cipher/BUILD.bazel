@@ -33,6 +33,9 @@ go_test(
     # (keySetAnswersFile).
     data = ["//packages/envoy/internal/cipher/api:testdata/unreadable-key-set-answers.json"],  # keep
     embed = [":cipher"],
+    # Its tests use the Postgres server BROKER_TEST_DATABASE_URL names, which the job runs: no
+    # input of the test's action holds that server's state, so no pass of it is reused.
+    tags = ["external"],  # keep
     deps = [
         "//packages/daemon/internal/clock/clocktest",
         "//packages/daemon/internal/testlog",

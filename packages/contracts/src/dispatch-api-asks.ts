@@ -216,7 +216,7 @@ export const askFields = {
       title: issueFields.title,
       assignee: issueFields.assignee,
       /** The issue's status, on an Inbox row alone: its row and its ask card draw it as an
-       *  icon beside the key (INFRA-6758). */
+       *  icon beside the key. */
       status: issueFields.status.optional(),
     })
     .readonly()

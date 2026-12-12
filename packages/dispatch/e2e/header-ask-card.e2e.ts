@@ -1,5 +1,5 @@
 /**
- * The header and the ask card in the reviewed design (dispatch://INFRA-6758, c-fixes and
+ * The header and the ask card in the reviewed design (c-fixes and
  * c-quality): one row for each clause of R2 (rows 1 to 8, including the chosen priority/urgency
  * colour and status icon set), row 9 and row 10 on the Inbox's reading column, the row that the
  * audits open every surface of R1, the eight audits of the design's Part 5 (22.3) and the control
@@ -186,12 +186,11 @@ import { signIn } from "./users";
 test.beforeEach(() => forgetSeedProject());
 
 /** Row 1's constant (the plan's "Row 1's constants"), measured with a mouse at
- *  9b7295235366023c83ece606751a76d75612dd6c, INFRA-6757's merge commit on `main` (#6384), on
- *  the seed `seedOpenAsk({ replies: 0 })`; the record, with its spec and every line it printed,
- *  is dispatch://INFRA-6758/artifact/row1-constants-9b729523-md.
+ *  9b7295235366023c83ece606751a76d75612dd6c, the merge commit on `main` (#6384), on
+ *  the seed `seedOpenAsk({ replies: 0 })`.
  *  `head`: the space from the top of the Inbox item's surface (the reading view below the
  *  Inbox's split, else the pane) to the top of the ask body, 52 px at 390 px with touch too.
- *  The Inbox's Filter, View and search box are the control bar of dispatch://INFRA-6781, so the
+ *  The Inbox's Filter, View and search box belong to its separately scoped control bar, so the
  *  row reads neither them nor their heights on `main` (spec v8 R4). */
 const MAIN = {
   head: { 390: 52, 1024: 128, 1440: 100 },
@@ -206,9 +205,9 @@ const WIDTHS = [1440, 1024, 390] as const;
 
 /** The widths a row reads in the running project: the three with a mouse, and on the `iphone`
  *  project, which takes the rows tagged `@phone`, the phone's 390 px alone, with touch
- *  (dispatch://INFRA-6758 c-fixes: each row at 390 px is tagged `@phone`). No row of this file
+ *  (c-fixes: each row at 390 px is tagged `@phone`). No row of this file
  *  carries `@pr`: the pull-request lane is at its cap of real-stack rows
- *  (`e2e/__tests__/pull-request-lane.test.ts`; INFRA-6758's Verification v11). */
+ *  (`e2e/__tests__/pull-request-lane.test.ts`; Verification v11). */
 function widths(): readonly (typeof WIDTHS)[number][] {
   return inboxWidths(WIDTHS);
 }
@@ -348,8 +347,7 @@ async function headSpace(page: Page, askId: string): Promise<number> {
  *  holds Threads' record to ("within 1 px of the card's head in the Inbox at that width"): the
  *  Inbox's head draws the issue under that line (the design's 9.2 row 2) and the head in Threads
  *  draws none, since the page is that issue (9.1), so the whole heads differ by the issue's line
- *  and this is the line both hosts draw
- *  (dispatch://INFRA-6758/comment/626396e7-3106-499c-8ce4-3347092eea6c). */
+ *  and this is the line both hosts draw. */
 async function headFirstLine(page: Page, askId: string): Promise<number> {
   return page.evaluate((id) => {
     const head = document.querySelector(`[data-ask-card="${id}"] [data-ask-card-head]`);
@@ -392,7 +390,7 @@ async function headIssueLine(page: Page, askId: string): Promise<number> {
 
 /** The space the phone's reading view leaves above the card's body: its 44 px strip, the card's
  *  one 36 px head line and the 12 px between that head and the body (the design's Part 5, 21.2
- *  rule 2; INFRA-6758's architect, Verification v25). `main`'s 52 px at that width was measured
+ *  rule 2; Verification v25). `main`'s 52 px at that width was measured
  *  with no head over the card, which the owner's finding of 16:03Z puts there (row 15). */
 const PHONE_HEAD = 92;
 
@@ -401,8 +399,8 @@ const PHONE_HEAD = 92;
  *  shortest of their tops - rather than from a box, since a box may stand higher than the words
  *  in it, and a reader reads the words (Verification v65). The surface is the card's frame head
  *  (`[data-ask-card-head]`), never the phone's strip over it: the strip names the item, and the
- *  card's own head is what Verification v65 holds to 56 px (INFRA-6758's architect, the ruling
- *  of 2026-12-03). `null` where the page draws no such card.
+ *  card's own head is what Verification v65 holds to 56 px.
+ *  `null` where the page draws no such card.
  */
 async function headWordsAndBodyTop(
   page: Page,
@@ -462,9 +460,7 @@ test("row 1: the card's head is lower than on main @phone", async ({ page }) => 
     inboxCardHead[width] = await cardHeadSpace(page, seed.askId);
     inboxIssueLine[width] = await headIssueLine(page, seed.askId);
   }
-  // Threads, which the owner named the worst, at 1440 and 1024 px (ruling 3,
-  // dispatch://INFRA-6758/comment/626396e7-3106-499c-8ce4-3347092eea6c; Verification v32,
-  // dispatch://INFRA-6758/comment/7fbf3ab4-da3a-45bc-b89e-14d54aa169a8): build (b) draws a
+  // Threads at 1440 and 1024 px (ruling 3; Verification v32): build (b) draws a
   // question's record as the card, whose head - from the top of the record, which is the top of
   // the card, to the top of the card's ask body - is below main's Inbox head at the same width,
   // whose first line of controls is within 1 px of that line in the Inbox at that width
@@ -642,7 +638,7 @@ test("row 5: an approval in the Inbox shows its thread under the request @phone"
  *  step 1; the design's Part 5, 22.3): the whole header, the whole card, the sidebar and the
  *  Inbox rows; besides them the parts the audits read before (the card's head, its thread's
  *  head, the header's status) and every design control wherever it stands. The Inbox's bar and
- *  its phone bar are the control bar of dispatch://INFRA-6781, so the audits do not read them
+ *  its phone bar belong to the separately scoped control bar, so the audits do not read them
  *  (spec v8 R4, c-quality). */
 const ROOTS = [
   "[data-issue-header]",
@@ -685,7 +681,7 @@ const TYPED_PARTS = "[data-dashboard-heading], [data-dashboard-tile-count]";
  *  design's Part 5, 21.2 rule 3). It is named here as well as by its class, so a build that
  *  takes the design control off it is still read. Below 768 px it is the phone's 36 px with
  *  the 44 px press square `styles.css` gives a design control, which is the rule every other
- *  control is read by (INFRA-6758's architect, 2026-12-04). The composer's other controls are
+ *  control is read by. The composer's other controls are
  *  its own part's and are read nowhere here. */
 const COMPOSER_SEND = '[data-comment-composer] button[type="submit"]';
 
@@ -696,14 +692,14 @@ const AUDITED_CONTROLS = [
 ].join(", ");
 
 /** Every control the press-square audit reads: those above, the phone reading view's strip
- *  - Back, the item's steps and More where it draws one - and the asker's name in the card's
+ *  - Back and the item's steps - and the asker's name in the card's
  *  byline, the link to its live view that takes a press square of its own under a finger
  *  (`styles.css`'s `data-byline-name`). The strip is no part of the height audit's roots (it is
- *  dispatch://INFRA-6781's control bar), but its squares stand over the card's head below it, so
+ *  the separately scoped control bar), but its squares stand over the card's head below it, so
  *  a head control whose square reaches into one of theirs is named as an overlap here rather
- *  than only as a press that lands on the strip (INFRA-6758's architect's ruling of 2026-12-03).
+ *  than only as a press that lands on the strip.
  *  The name is a link and no control of the height audit, which holds a control to the design's
- *  heights; its square is read here like every other (INFRA-6758's implementer, 2026-12-05). */
+ *  heights; its square is read here like every other. */
 const PRESSED_CONTROLS = `${AUDITED_CONTROLS}, [data-inbox-reading-bar] :is(${CONTROLS}), [data-byline-name] a.dispatch-inline-link`;
 
 /** The design's one icon size (Part 5, 21.2 rule 3), which a checkbox or a radio is held to. */
@@ -904,8 +900,7 @@ async function hitTargetsOf(page: Page, selector: string): Promise<string[]> {
      *  scrolls and the page under it moves, so a control of the page and a control of a bar
      *  hold no one layout: what says whether each can be pressed where it is owed is whether
      *  the list can bring the page's control clear of the bar, which is read below
-     *  (INFRA-6758's architect, 2026-12-05, and M15e's reading of it: a sticky dock covers
-     *  the words under it exactly as a fixed one does). */
+     *  (M15e: a sticky dock covers the words under it exactly as a fixed one does). */
     const layerOf = (element: Element): Element | null => {
       for (let at: Element | null = element; at !== null; at = at.parentElement) {
         const position = getComputedStyle(at).position;
@@ -950,8 +945,7 @@ async function hitTargetsOf(page: Page, selector: string): Promise<string[]> {
     // Every other pair that shares its nearest scroller stands in one layout, and its squares
     // may not overlap at all: a press in the overlap goes to whichever of the two is drawn
     // over the other, and the one under it loses the part of its square a finger is owed
-    // (Part 5, 22.3; INFRA-6758's architect,
-    // dispatch://INFRA-6758/comment/d5408844-c2b5-4c5c-8b1a-de1db22242f5). A pair in two
+    // (Part 5, 22.3). A pair in two
     // scrollers moves with whichever the reader scrolls - a control scrolled under a strip is
     // covered by it, not clashing with it - and the presses below are what say whether each
     // control can still be pressed where it is owed. Two squares of one control - a field and
@@ -997,7 +991,7 @@ async function hitTargetsOf(page: Page, selector: string): Promise<string[]> {
         layer,
       }));
     // A control of the page that stands under a docked bar is read where the reader can press
-    // it (INFRA-6758's architect, the ruling of 2026-12-05): the list is scrolled until the
+    // it: the list is scrolled until the
     // control stands clear of the bar, and its press square is read there. It fails where the
     // list cannot bring it clear - where the list keeps no room at its end for the bar, the
     // control under it can never be pressed, and no scroll of the reader's gives it back.
@@ -1047,8 +1041,7 @@ async function hitTargetsOf(page: Page, selector: string): Promise<string[]> {
       // stands under it, which is the browser's own reading of the shape and not a fault of
       // the layout. Each corner is pressed on its own 45° line, just inside that arc: the arc
       // of a radius `r` stands `r × (1 − 1/√2)` in from each edge there, and the press stands
-      // one pixel further in. A corner with no radius keeps the one pixel (INFRA-6758's
-      // architect, dispatch://INFRA-6758/comment/d5408844-c2b5-4c5c-8b1a-de1db22242f5). The
+      // one pixel further in. A corner with no radius keeps the one pixel. The
       // radius is the square's own - the box's that carries it where the square is that box,
       // as an option's label is its radio's square, the `::after`'s where the square is the one
       // it draws - held to half the square, as a browser holds a radius that would run past the
@@ -1099,7 +1092,7 @@ async function hitTargetsOf(page: Page, selector: string): Promise<string[]> {
  *  rather than let the page scroll, so the page's scroll alone does not show it. A box cut
  *  inside one of these parts, by an ancestor of its own there that stands within the window (a
  *  truncated title, whose whole text is its tooltip), is a cut line, not an overflow. The
- *  Inbox's bar is dispatch://INFRA-6781's control bar, which these rules do not read (R4). */
+ *  Inbox's bar is the separately scoped control bar, which these rules do not read (R4). */
 async function assertFits(page: Page): Promise<void> {
   await assertPageFits(page);
   const past = await page.evaluate(() => {
@@ -1439,8 +1432,8 @@ test("row 8: the status icons are the set he chose @phone", async ({ page }) => 
 const THREE_SENTENCES =
   "The mirror has drifted from the ledger twice this month. A replay would cost the eastern region a whole day of its writes. Do we replay it now, or wait for the next freeze?";
 
-/** The Inbox widths rows 9 and 10 read (Verification v15, row 9; the INFRA-1196 architect's
- *  ruling of 2026-11-30): a phone's, the phone layout at its widest, the split width itself,
+/** The Inbox widths rows 9 and 10 read (Verification v15, row 9):
+ *  a phone's, the phone layout at its widest, the split width itself,
  *  and the four desktop widths up to 2560 px. */
 const ROW_9_WIDTHS = [390, PHONE_LAYOUT_WIDTH, SPLIT_WIDTH, 1146, 1440, 1920, 2560] as const;
 const ROW_10_WIDTHS = [390, SPLIT_WIDTH, 1146, 1440, 1920, 2560] as const;
@@ -1805,7 +1798,7 @@ test("row 11: every open question in the Inbox draws the new card @phone", async
       const urgency = head.locator("[data-ask-urgency]").first();
       // The issue stands once: at 390 px in the reading view's strip over the card, which
       // carries the item's issue in place of its title, and in the card's head at every other
-      // width (INFRA-6758's architect, Verification v25).
+      // width (Verification v25).
       const issue =
         width < 768
           ? page.locator("[data-inbox-reading-title]").first()
@@ -1851,9 +1844,9 @@ async function readInOrder(card: Locator, order: "newest" | "oldest", named: str
   );
 }
 
-/** How far the box may stand from the newest reply beside it: one spacing step of the design
- *  language (24 px, Part 3), which is the room the thread leaves between its own parts. Nothing
- *  of the card stands in it. */
+/** The maximum gap beside the newest reply is 24 px. In Newest first it starts at the whole
+ *  box-and-controls group's bottom; in Oldest first it ends at the writing field's top.
+ *  Nothing unrelated may stand in that gap. */
 const BESIDE = 24;
 
 /** The box the reader writes in, as it stands in the card: the answer box of an open question
@@ -1871,25 +1864,45 @@ function replyBoxOf(card: Locator, words: string): Locator {
   return card.locator("[data-reply]").filter({ hasText: words }).first();
 }
 
-/** Checks that the box `box` stands next to the newest reply `reply` in the thread order
- *  `order`, with nothing of the card's between them, and gives the box's own box. */
+/** Checks the box and its complete controls footer beside the newest reply. Geometry failures
+ *  are soft so a source reversion is read on every host; missing parts still stop the row. */
 async function expectBoxBesideNewest(
+  card: Locator,
   box: readonly [string, Locator],
   reply: Locator,
   order: "oldest" | "newest",
   named: string
 ) {
+  const foot = card.locator("[data-ask-composer-foot]");
+  await expect(foot, `${named}: the box's one controls footer`).toHaveCount(1);
   const boxBox = await boxOf(box[1], `${named}: ${box[0]}`);
+  const footBox = await boxOf(foot, `${named}: the box's complete controls footer`);
   const replyBox = await boxOf(reply, `${named}: the newest reply`);
+  expect
+    .soft(footBox.y, `${named}: the controls footer stands below the writing field`)
+    .toBeGreaterThanOrEqual(boxBox.y + boxBox.height);
   const gap =
     order === "oldest"
       ? boxBox.y - (replyBox.y + replyBox.height)
-      : replyBox.y - (boxBox.y + boxBox.height);
-  expect(
-    gap,
-    `${named}: ${box[0]} stands ${Math.round(gap)} px from the newest reply`
-  ).toBeLessThanOrEqual(BESIDE);
-  return boxBox;
+      : replyBox.y - (footBox.y + footBox.height);
+  const edge = order === "oldest" ? box[0] : "the box-and-controls group";
+  expect
+    .soft(gap, `${named}: ${edge} and the newest reply do not overlap or reverse order`)
+    .toBeGreaterThanOrEqual(0);
+  expect
+    .soft(gap, `${named}: ${edge} stands ${Math.round(gap)} px from the newest reply`)
+    .toBeLessThanOrEqual(BESIDE);
+  const bands: readonly (readonly [string, Locator])[] =
+    order === "oldest"
+      ? [["the newest reply", reply], box]
+      : [
+          ["the box's controls footer", foot],
+          ["the newest reply", reply],
+        ];
+  expect
+    .soft(await drawnBetween(card, bands), `${named}: nothing unrelated stands beside the group`)
+    .toEqual([]);
+  return { boxBox, replyBox };
 }
 
 /** What the card draws between each part of `parts` and the next, other than the parts
@@ -1966,6 +1979,15 @@ async function expectDisclosureBesideNewest(
   if (composerId === null) throw new Error(`${named}: Write a reply names no composer it opens`);
   const composer = card.locator(`[id="${composerId}"]`);
   await expect(composer, `${named}: the composer Write a reply opens`).toBeVisible();
+  const send = composer.getByRole("button", { exact: true, name: "Reply" });
+  await expect(send, `${named}: the disclosed composer's one Reply send`).toHaveCount(1);
+  await expectStacked(
+    [
+      ["the reply box", writingBoxOf(composer, true)],
+      ["Reply", send],
+    ],
+    named
+  );
   const region = card.getByRole("region", { exact: true, name: "Replies" });
   const thread = region.and(card.locator("[data-ask-thread]"));
   await expect(thread, `${named}: the Replies section`).toHaveCount(1);
@@ -2019,6 +2041,10 @@ async function expectDisclosureBesideNewest(
     const gap = disclosureBox.y - (replyBox.y + replyBox.height);
     expect(
       gap,
+      `${named}: the newest reply ends before the disclosure group starts`
+    ).toBeGreaterThanOrEqual(0);
+    expect(
+      gap,
       `${named}: the reply box, Write a reply and its composer, stands ${Math.round(gap)} px from the newest reply`
     ).toBeLessThanOrEqual(BESIDE);
     return;
@@ -2033,6 +2059,10 @@ async function expectDisclosureBesideNewest(
   );
   const threadBox = await boxOf(thread, `${named}: the Replies section`);
   const gap = threadBox.y - (composerBox.y + composerBox.height);
+  expect(
+    gap,
+    `${named}: the disclosure group ends before the Replies section starts`
+  ).toBeGreaterThanOrEqual(0);
   expect(
     gap,
     `${named}: the Replies section's top border stands ${Math.round(gap)} px under the composer`
@@ -2087,11 +2117,9 @@ test("row 12: the card draws the question, its options, the thread and then the 
         "its options",
         card.locator("[data-ask-options]").first(),
       ];
-      // Whose turn it is stands after the options and over the thread, in both orders, where
-      // the card draws a line for it (`AskTurnLine`, as the card accepted at `d49eae81` draws
-      // it; Verification v94's row 12): nothing of the card's own stands between the box and the
-      // reply beside it, so the turn is above the whole thread and not between them. The
-      // reader's own turn with no hand-on stored draws no line.
+      // Whose turn it is stays after the options and above the thread in both orders.
+      // It never separates the composer group from the newest reply. The reader's own turn
+      // with no stored hand-on draws no line.
       const line = turnLineOf(card, askId, turn);
       const turnParts: (readonly [string, Locator])[] =
         line === null ? [] : [["whose turn it is", line]];
@@ -2100,34 +2128,50 @@ test("row 12: the card draws the question, its options, the thread and then the 
         settledHere ? [first, ...thread] : [first, options, ...turnParts, ...thread],
         named
       );
-      // The box stands next to the newest reply, with nothing of the card's between them: the
-      // reply is read as the box it is drawn in (`replyBoxOf`), since its byline and its own
-      // padding belong to the reply.
+      // The writing field and its controls form one group beside the newest reply. The reply's
+      // byline and padding belong to the reply, so measure its whole box (`replyBoxOf`).
       if (settledHere && disclosure) {
         await expectDisclosureBesideNewest(card, newestReply, order, named);
         continue;
       }
-      const boxBox = await expectBoxBesideNewest(box, replyBoxOf(card, newestReply), order, named);
-      if (settledHere) continue;
-      // Answer, Ask back and Decline stand under the box, in the thread's slot with it.
-      for (const [what, control] of [
-        [
-          ASK_FORM_WORDS.answer,
-          card.getByRole("button", { exact: true, name: ASK_FORM_WORDS.answer }),
-        ],
-        [
-          ASK_FORM_WORDS.ask_back,
-          card.getByRole("button", { exact: true, name: ASK_FORM_WORDS.ask_back }),
-        ],
-        [
-          ASK_DECLINE_WORDS.decline,
-          card.getByRole("button", { exact: true, name: ASK_DECLINE_WORDS.decline }),
-        ],
-      ] as const) {
+      const { boxBox, replyBox } = await expectBoxBesideNewest(
+        card,
+        box,
+        replyBoxOf(card, newestReply),
+        order,
+        named
+      );
+      // Every send stays under its field, and in Newest first every control ends before replies.
+      const controls: readonly (readonly [string, Locator])[] = settledHere
+        ? [["Reply", card.getByRole("button", { exact: true, name: "Reply" })]]
+        : [
+            [
+              ASK_FORM_WORDS.answer,
+              card.getByRole("button", { exact: true, name: ASK_FORM_WORDS.answer }),
+            ],
+            [
+              ASK_FORM_WORDS.ask_back,
+              card.getByRole("button", { exact: true, name: ASK_FORM_WORDS.ask_back }),
+            ],
+            [
+              ASK_DECLINE_WORDS.decline,
+              card.getByRole("button", { exact: true, name: ASK_DECLINE_WORDS.decline }),
+            ],
+          ];
+      for (const [what, control] of controls) {
+        await expect(control, `${named}: one ${what} control`).toHaveCount(1);
         await expect(control.first(), `${named}: ${what} under the box`).toBeVisible();
         const own = await boxOf(control.first(), `${named}: ${what}`);
-        expect(own.y, `${named}: ${what} stands under the box`).toBeGreaterThanOrEqual(boxBox.y);
+        expect
+          .soft(own.y, `${named}: ${what} stands under the box`)
+          .toBeGreaterThanOrEqual(boxBox.y + boxBox.height);
+        if (order === "newest") {
+          expect
+            .soft(own.y + own.height, `${named}: ${what} ends before the newest reply`)
+            .toBeLessThanOrEqual(replyBox.y);
+        }
       }
+      if (settledHere) continue;
       // Decline stands in the answer line with Ask back and Answer, as the card accepted at
       // `d49eae81` draws it (`AskBody`'s `answerControls`, `[data-ask-box-controls]`). At 390 px
       // the line may wrap, with Ask back and Answer keeping its right end (Verification v85's
@@ -2229,6 +2273,7 @@ test("row 12: the card draws the question, its options, the thread and then the 
         `${named}: the Inbox-sent reply is newest`
       ).toContainText(sent);
       await expectBoxBesideNewest(
+        threadCard,
         ["the reply box", writingBoxOf(threadCard, true)],
         drawn,
         order,
@@ -2265,10 +2310,9 @@ test("row 12: the card draws the question, its options, the thread and then the 
     openInboxItem(page, seed.askId)
   );
   await readSettledInInbox("the Inbox's reading view at 390 px");
-  // The approval request, in the same places and orders: the request, then its document in the
-  // Inbox only, then under Oldest first the replies with Approve, the request for changes and
-  // the note box under them, and under Newest first those controls over the replies. At 390 px
-  // they stand in the item's own flow, not behind the reading view's More.
+  // The approval request is read in the same places and orders: request, then its document in
+  // the Inbox only, then the thread. The note box and its controls follow the replies in Oldest
+  // first and precede them in Newest first. At 390 px they stay in the item's flow.
   const approval = await seedApprovalWithReplies(3);
   // The words `seedApprovalWithReplies` writes under the request, which are not the question
   // thread's: a reply of this seed reads "Reply 3 on the request."
@@ -2307,19 +2351,29 @@ test("row 12: the card draws the question, its options, the thread and then the 
       // reader writes in, and a second, empty reply box stood beside it (the accepted root
       // R37; step 9's review, fix 6).
       await expect(card.locator("textarea"), `${named}: the card's one box`).toHaveCount(1);
-      const boxBox = await expectBoxBesideNewest(
+      const { boxBox, replyBox } = await expectBoxBesideNewest(
+        card,
         box,
         replyBoxOf(card, approvalReply),
         order,
         named
       );
       // Approve and the request for changes stand under the box, in the thread's slot with it,
-      // and nowhere else: neither in the pane's head nor behind the reading view's More.
+      // and nowhere else: not in the pane's head. The check below also names the reading view's
+      // More panel (`[data-inbox-more-menu]`), which the view no longer draws, so that half of
+      // it finds nothing.
       for (const name of ["Approve", "Request changes"]) {
         const control = card.getByRole("button", { exact: true, name }).first();
         await expect(control, `${named}: ${name} in the card`).toBeVisible();
         const own = await boxOf(control, `${named}: ${name}`);
-        expect(own.y, `${named}: ${name} stands under the box`).toBeGreaterThanOrEqual(boxBox.y);
+        expect
+          .soft(own.y, `${named}: ${name} stands under the box`)
+          .toBeGreaterThanOrEqual(boxBox.y + boxBox.height);
+        if (order === "newest") {
+          expect
+            .soft(own.y + own.height, `${named}: ${name} ends before the newest reply`)
+            .toBeLessThanOrEqual(replyBox.y);
+        }
         await expect(
           page.locator(
             `:is([data-testid="inbox-pane"] > header, [data-inbox-more-menu]) >> text="${name}"`
@@ -2523,9 +2577,7 @@ test("row 13: the card draws its kind once @phone", async ({ page }) => {
   // Today's Dashboard draws the approval request as the card with its head (plan step 7: "Today's
   // Dashboard draws the same card", root R39), so Verification's row 13 reads it as every other
   // surface that draws the head: the kind once, in the head, and the first line holds the asker
-  // and the time. "question" never stands beside the approval's own kind (the smoke fault,
-  // dispatch://INFRA-1196/artifact/smoke-dashboard-kind-twice-1440-png, where the line read
-  // "Approval requested · High · question").
+  // and the time. "question" never stands beside the approval's own kind.
   await page.goto(`/issues/${approval.issueKey}/dashboard`);
   await page.waitForLoadState("networkidle");
   const waiting = page.getByTestId(`dashboard-item-approval-${approval.askId}`);
@@ -2729,8 +2781,8 @@ test("row 15: on a phone Priority and Snooze stay in the card's head @phone", as
     );
     // At 390 px in the reading view the head is that one line and no more: the kind, the
     // urgency, the priority, Snooze and "⋯" stand on it, each at the phone's 36 px control
-    // height, and the issue stands over the card in the strip (INFRA-6758's architect,
-    // Verification v25). Assign to me stands in the card's own "⋯" where the line has no room
+    // height, and the issue stands over the card in the strip (Verification v25).
+    // Assign to me stands in the card's own "⋯" where the line has no room
     // for it, and never under the question.
     if (width === 390) {
       const onTheLine = [
@@ -2767,8 +2819,7 @@ test("row 15: on a phone Priority and Snooze stay in the card's head @phone", as
       ).toHaveCount(0);
       // The reader's eye reaches the item's first words at once: at 390 px the words of the
       // card's own head line start at most 56 px below the window's top, and the card's body
-      // at most 92 px below it (R8 of dispatch://INFRA-6781; the accepted root R42;
-      // Verification v65, which INFRA-6758's architect held as written on 2026-12-03). The
+      // at most 92 px below it (the accepted root R42; Verification v65). The
       // strip over the card is 44 px and its controls fill it; the head's own controls carry
       // press squares that start at the strip's foot rather than being centred on them
       // (`styles.css`), so the head's line stands under the strip with no two squares
@@ -2891,9 +2942,7 @@ test("row 16: the issue's title in the card's head never wraps into a column @ph
         drawn.height,
         `${named}: the title's box is ${Math.round(drawn.height)} px tall, more than its one line of ${Math.round(drawn.line)} px`
       ).toBeLessThanOrEqual(drawn.line + 2);
-      // The key is drawn whole at every width, and only the title is cut (c-fixes row 16;
-      // dispatch://INFRA-1196/artifact/smoke-inbox-card-key-cut-390-png, where the key reads
-      // "IN" at 390 px).
+      // The key is drawn whole at every width, and only the title is cut (c-fixes row 16).
       expect(drawn.key?.text, `${named}: the key, drawn whole`).toBe(seed.issueKey);
       expect(drawn.key?.cut, `${named}: the key is cut`).toBe(false);
       expect(drawn.tooltip, `${named}: the whole key and title as the link's tooltip`).toContain(
@@ -2919,15 +2968,15 @@ test("row 16: the issue's title in the card's head never wraps into a column @ph
 
 // Row 19 of Verification v29, "a thread's card and a message's card draw their kind, and their
 // head does not repeat the first message": PreviewSmoke read both cards with no kind at all and
-// a bold head over the thread holding the first message word for word
-// (dispatch://INFRA-1196/artifact/smoke-inbox-thread-card-no-kind-1440-png). The design's Part
+// a bold head over the thread holding the first message word for word. The design's Part
 // 2, 10.3, gives the two cards one frame: its head holds the kind, the issue line or the
 // session, and the controls (row 1), and the thread under it holds every message (row 2).
 
-/** The kind each thread card draws, as Part 4 names it ("↩ Reply", "✦ Agent message"): the
- *  Inbox's own words for a row's type (`inbox/grouping.ts`'s `TYPE_LABELS`). */
-const THREAD_KINDS = { agent: TYPE_LABELS.agent, reply: TYPE_LABELS.reply };
+/** The kind each thread card draws ("Comment", "Agent message"): the Inbox's own words for a
+ *  row's type (`inbox/grouping.ts`'s `TYPE_LABELS`). */
+const THREAD_KINDS = { agent: TYPE_LABELS.agent, reply: TYPE_LABELS.comment };
 
+// SLOW(>=2s): two threads seeded, then each opened in the Inbox and its reading view at two widths.
 test("row 19: a thread's card and a message's card draw their kind once @phone", async ({
   page,
 }) => {
@@ -2963,8 +3012,7 @@ test("row 19: a thread's card and a message's card draw their kind once @phone",
 });
 
 // Row 20 of Verification v29, "an answered question's record keeps each option's description
-// whole": PreviewSmoke read a record whose options lost their descriptions
-// (dispatch://INFRA-1196/artifact/smoke-answered-options-cut-1440-png), against R4, which drops
+// whole": the record keeps the option descriptions, as R4 drops
 // no field Parts 1 and 2 hold. The record draws each option with its whole description, and
 // marks the one the reader picked with "✓".
 test("row 20: an answered question's record keeps each option's description whole @phone", async ({
@@ -3039,7 +3087,7 @@ async function cutParts(card: Locator): Promise<string[]> {
 // Verification v29 row 17 (c-fixes row 17): on the new page both controls wrote nothing - they
 // set the page writer's answer and no control of the page sent it. Verification v38 adds the
 // pick made on the Conversation row itself, which N's tester's round 6 found was sent by no
-// control either (dispatch://INFRA-3940/comment/d7e30761-f173-4e69-b883-813962002485).
+// control either.
 test("row 17: Answer and Change answer on the new page send the answer @phone", async ({
   page,
 }) => {
@@ -3291,13 +3339,52 @@ test("row 21: the Decisions view draws each question as the card, whole @phone",
       [...new Set(cardWidths)],
       named(`the width of each card the view draws, ${cardWidths.join(", ")}`)
     ).toHaveLength(1);
+    // The row's own acts under each card, once its row holds the focus. The open question's card
+    // answers it and holds no Reply of its own, so the row draws its Reply under the card and
+    // nothing else: Answer, Change answer and the copy handles are the card's. The answered
+    // question's card holds its own Reply (`inbox/AskThread.tsx`'s `AskReplyComposer`), so the
+    // row draws no act under it and the reader meets one Reply, the card's. The row's Reply and
+    // the card's carry the one name, "Reply", so one count of the name reads both.
+    const openRow = await focusRow(page, seed.openAskId);
+    await expect(
+      rowAct(openRow, "reply"),
+      named("the open question's row: its Reply under the card")
+    ).toHaveCount(1);
+    await expect(
+      openRow.locator("[data-row-act]"),
+      named("the open question's row: Reply, and no other act")
+    ).toHaveCount(1);
+    await expect(
+      openRow.locator("[data-row-copy]"),
+      named("the open question's row: no Copy reference")
+    ).toHaveCount(0);
+    await expect(
+      open.getByRole("button", { exact: true, name: "Reply" }),
+      named("the open question's card: no Reply of its own")
+    ).toHaveCount(0);
+    const answeredRow = await focusRow(page, seed.answeredAskId);
+    await expect(
+      answered.getByRole("button", { exact: true, name: "Reply" }),
+      named("the answered question's card: its own Reply")
+    ).toHaveCount(1);
+    await expect(
+      answeredRow.getByRole("button", { exact: true, name: "Reply" }),
+      named("the answered question's row: one Reply in all, the card's")
+    ).toHaveCount(1);
+    await expect(
+      answeredRow.locator("[data-row-act]"),
+      named("the answered question's row: no act under the card")
+    ).toHaveCount(0);
+    await expect(
+      answeredRow.locator("[data-row-copy]"),
+      named("the answered question's row: no Copy reference")
+    ).toHaveCount(0);
   }
 });
 
 // ---------------------------------------------------------------------------
-// Rows 22 and 23 (the c-fixes of Verification v30): the requests INFRA-6935's architect sent
-// for the card, which INFRA-6758's architect took (CR-1 to CR-10 and critic v7's fault 2;
-// dispatch://INFRA-6758/comment/9d21f1bd-ca68-4678-895d-1819530de5be and its reply).
+// Rows 22 and 23 (the c-fixes of Verification v30): the accepted card requirements
+// CR-1 to CR-10 and critic v7's fault 2.
 // ---------------------------------------------------------------------------
 
 /** How a part of the card is drawn, as the browser computes it: what these rows hold one
@@ -3780,8 +3867,8 @@ test("row 23: the card's box and its bylines @phone", async ({ page }) => {
 // The owner's finding of 2026-11-30 01:39Z, item 4 (plan v10): on a phone the card's own actions
 // stand in the card. The reading view draws no More beside them: the column's own head holds
 // nothing now, since the card's frame head carries the issue, Open page and the copy handles
-// (the design's Part 2, 9.4; step 9's review, fix 5), and a control whose panel is empty is one
-// the reader presses for nothing (`inbox/PhoneReadingView.tsx`).
+// (the design's Part 2, 9.4; step 9's review, fix 5), so the view draws no More whose panel would
+// hold nothing for the reader to press.
 test("on a phone the card holds its own actions and the view draws no More @phone", async ({
   page,
 }) => {
@@ -4177,7 +4264,7 @@ function surfaces(page: Page, seeds: R1Seeds): Surface[] {
       },
     },
     {
-      // A Dashboard of real length, as INFRA-481's own is: more waits on the reader there than
+      // A Dashboard of real length: more waits on the reader there than
       // the list draws at once (`seedApprovalOnALongDashboard` hands its eight questions to
       // her), so it draws "Show the next five · N left" under the items. That control and the
       // approval link are the two places of these surfaces where the page's own words meet a
@@ -4594,8 +4681,8 @@ async function findings(
               const oneLine = shared > Math.min(first.height, before.rect.height) / 2;
               // A space the words hold at a join, drawn as none: a flex item drops the white
               // space at its own edges, and below 80 rem under a finger every link and button
-              // is one (`styles.css`). The card's byline read "INFRA-1196· asked6 hours ago"
-              // on every surface (step 9's review, fix 2), the approval link
+              // is one (`styles.css`). The card's byline lost the spaces between the key,
+              // "asked" and the time on every surface (step 9's review, fix 2), the approval link
               // "spec.md, version22" and the Dashboard's control "Show the next five· 29 left"
               // (the triage's item 24). The words say there is a space there, so one must be
               // drawn - by the space itself, or by the gap the line gives its parts. The same
@@ -4910,9 +4997,7 @@ async function findings(
  *  issue's key, and a finger has no hover, so the name's tooltip shows nothing there. The seed
  *  lists that agent under a title too long for the line (`seedThreadRows`), since the compact
  *  row leaves a short one whole. The name ends in an ellipsis where it is cut, and the row gives
- *  the whole name to assistive technology: its accessibility tree holds it (rule 4;
- *  INFRA-6758's architect's ruling,
- *  dispatch://INFRA-6758/comment/d705571e-f0d8-49c9-9475-a2f06f99b2f8). */
+ *  the whole name to assistive technology: its accessibility tree holds it (rule 4). */
 async function readCutAgentName(page: Page, reply: R1Seeds["reply"]): Promise<void> {
   const row = inboxRow(page, reply.rowId).filter({ visible: true }).first();
   await expect(row, "the phone Reply row is drawn").toBeVisible();
@@ -5177,10 +5262,12 @@ function cardHead(card: Locator, host: CardHost, width: number): Locator {
     .first();
 }
 
-/** Where a member that R2 puts in a phone's strip or its More is looked for: below 768 px in the
- *  Inbox, the reading view around the card, which holds the strip (the plan's R2 heights: the
- *  strip keeps the kind mark and the title, and More holds Open page and the copy handles); the
- *  card everywhere else. */
+/** Where a member that R2 put in a phone's strip or its More is looked for: below 768 px in the
+ *  Inbox, the reading view around the card, which holds the strip; the card everywhere else. The
+ *  plan's R2 heights kept the kind mark and the title in the strip, and Open page and the copy
+ *  handles in the view's More. The view draws no More now, and its strip no kind mark, so inside
+ *  the view the kind mark, Open page and the copy handles are found in the card's own frame head
+ *  and its "⋯". */
 function stripScope(page: Page, card: Locator, host: CardHost, width: number): Locator {
   return host === "inbox" && width < 768 ? readingView(page) : card;
 }
@@ -5270,7 +5357,7 @@ interface FieldContext {
   readonly host: CardHost;
   readonly named: string;
   readonly page: Page;
-  /** Where the field is looked for: the card, or `stripScope` for a member R2 puts in a phone's
+  /** Where the field is looked for: the card, or `stripScope` for a member R2 put in a phone's
    *  strip or its More (`CardField.strip`). */
   readonly scope: Locator;
   readonly seed: OpenAskSeed;
@@ -5302,7 +5389,8 @@ interface CardField {
   readonly shapes: readonly CardShape[];
   /** The hosts that draw it; both where it names none. */
   readonly hosts?: readonly CardHost[];
-  /** A member R2 puts in a phone's strip or its More, outside the card (`stripScope`). */
+  /** A member R2 put in a phone's strip or its More, outside the card (`stripScope`, which says
+   *  where each stands now). */
   readonly strip?: boolean;
   readonly check: (context: FieldContext) => Promise<void>;
 }
@@ -5879,8 +5967,7 @@ const CARD_STATE_CASES: Record<CardCase, StateCase> = {
   // A version written since a request moves the open request to that version (the server's
   // `docs.MoveApprovalAsk`), and the card draws it as the request it now is: its documents name
   // that version, and Approve answers it. The design's Part 2, 9.6 row 5 draws it as a request
-  // back with its agent instead, with no Approve; INFRA-6758's architect kept the behaviour of
-  // `main` (dispatch://INFRA-6758/comment/26478a1e-24e1-437d-9b83-57521708c052), so neither
+  // back with its agent instead, with no Approve; the card keeps the server's behaviour, so neither
   // "Back with the agent" nor "Nothing waits on you" stands beside a working Approve.
   "approval moved": {
     words: async ({ card, named }) => {
@@ -5894,7 +5981,7 @@ const CARD_STATE_CASES: Record<CardCase, StateCase> = {
       ).toContainText("verification.md v2");
       // The state stands once: the chip over the line says the request awaits the reader, and
       // the line names the document and the version it covers (the design's Part 2, 9.6 row
-      // 2; INFRA-6758's architect, 2026-12-03, step 9's review, fix 21).
+      // 2; step 9's review, fix 21).
       await soft(
         card.locator("[data-approval-state]").first(),
         `${named}: that version awaits the reader`
@@ -6111,7 +6198,7 @@ const SIDEBAR_FIELDS: readonly (readonly [string, readonly string[]])[] = [
   [
     "Where it sits",
     // The day the issue is due stands beside the children's progress; `main` drew it in the
-    // Details panel this sidebar stands in place of (INFRA-6511).
+    // Details panel this sidebar stands in place of.
     ["Advances", "Children", "All under it", "Due date", "Checklist", "Blocked by", "Blocks"],
   ],
   ["Review", []],
@@ -7260,8 +7347,7 @@ test(`${VERSION_CONTROL}: loading v2, the read fails: the panel keeps v3 and say
  *  9.6 row 4): the Inbox's reading column pins it at the foot of the column, so a reader at the
  *  top of a document taller than the screen reaches it with no scroll. With no reply the note
  *  box and the two controls stand in that pinned block; with replies the box keeps its place
- *  beside the newest reply in both thread orders (c-fixes row 12; INFRA-6758's architect,
- *  dispatch://INFRA-6758/comment/788d895d-8660-4435-8d28-570471f8f84e) and the jump to them
+ *  beside the newest reply in both thread orders (c-fixes row 12) and the jump to them
  *  stands pinned in its place, until the discussion is on screen. */
 const APPROVAL_FOOT = "row 18: a long approval's answer is in reach from its top";
 
@@ -7311,10 +7397,11 @@ async function expectKindOnce(pane: Locator, named: string): Promise<void> {
   await expect(pane.locator("[data-ask-kind]"), `${named}: the kind, once`).toHaveCount(1);
 }
 
-/** Reads that neither menu of the phone's reading view holds what answers the approval: the
- *  card's own "⋯" and the view's More, each opened and closed in turn (PreviewSmoke's
- *  smoke-inbox-approval-more-menu-390-png, where Approve and Request changes stand behind
- *  "⋯"). A menu the page does not draw hides nothing, so it is passed over. */
+/** Reads that the card's own "⋯" in the phone's reading view does not hold what answers the
+ *  approval, opened and closed in turn (PreviewSmoke's smoke-inbox-approval-more-menu-390-png,
+ *  where Approve and Request changes stand behind "⋯"). The list also names the view's More,
+ *  which the view no longer draws: a menu the page does not draw hides nothing, so it is passed
+ *  over. */
 async function expectNotBehindAMenu(page: Page, named: string): Promise<void> {
   for (const [what, control, panel] of [
     ["the card's ⋯", "[data-ask-more]", "[data-ask-more-menu]"],
@@ -7346,7 +7433,7 @@ async function expectNotBehindAMenu(page: Page, named: string): Promise<void> {
 // design's Part 4, 9.6 row 4), and draws the kind once in its head. With no reply the box and
 // the two controls stand there, in view with no scroll; with replies the jump to them stands
 // there instead, and a press on it brings the discussion and those controls into view. At 390 px
-// none of them stands behind the card's "⋯" or the reading view's More.
+// none of them stands behind the card's "⋯".
 test(`${APPROVAL_FOOT}: no replies, the pane opens: Approve, Request changes and the note box stand pinned at its foot @phone`, async ({
   page,
 }) => {
@@ -7749,10 +7836,9 @@ async function agentChip(name: Locator) {
   });
 }
 
-// Verification v38 row 25 (INFRA-6757's acceptance,
-// dispatch://INFRA-6757/comment/3e696175-fcd3-4e44-9bab-6c25fcd75499): "An agent's name wraps
-// inside its chip at 390 px, on `main` too. That rule is INFRA-6758's." A Legion role's title
-// holds an issue key, so a wrap inside it reads as another name.
+// Verification v38 row 25: an agent's name wraps inside its chip at 390 px, on `main` too.
+// The card's layout rule governs this. A Legion role's title holds an issue key, so a wrap
+// inside it reads as another name.
 test("row 25: at 390 px an agent's name stands on one line in its chip @phone @phone-only", async ({
   page,
 }) => {
@@ -7911,19 +7997,18 @@ async function panBlock(page: Page, block: Locator, named: string): Promise<void
   await touchDrag(page, { x: box.x + box.width - 8, y: down }, { x: box.x + 8, y: down }, 0);
 }
 
-// INFRA-6758's architect, dispatch://INFRA-6758/comment/14505f7d-8c7e-4a01-963b-a043a919bfb4, on
-// the owner's words of 2026-12-01 17:37Z, "You can't swipe between items in the inbox" (spec v10
-// R10, c-swipe): in the Inbox's phone layout a horizontal swipe on an opened item opens the item
-// beside it - a swipe to the left the next, a swipe to the right the previous - as Previous and
+// In the Inbox's phone layout a horizontal swipe on an opened item opens the item
+// beside it (spec v10 R10, c-swipe): a swipe to the left the next, a swipe to the right
+// the previous, as Previous and
 // Next do; a vertical scroll opens no other item; and a sideways scroll inside a code block or
 // a table scrolls that block and opens no other item.
 //
 // Each window is a desktop Chromium context with touch on and no mobile mode, which is what a
 // tri-fold phone's browser is at 1022 px: there Chromium read a swipe to the right as its own
 // back gesture, and the page left the Inbox for `/` and then for `about:blank`
-// (dispatch://INFRA-6758/comment/b33d8bfe-1490-4b89-ae77-d958102e50c8, fault 2). One swipe to
+// (fault 2). One swipe to
 // the right made two navigations there, the page's own to the previous item and the browser's
-// to `/` (dispatch://INFRA-6758/comment/97381ee6-f55a-4ab6-a83d-38ef3baaa775). So every swipe
+// to `/`. So every swipe
 // reads what the page did: the item it opened, the address it settled at, and every navigation
 // of the main frame between the finger landing and the page settling, which must be that one
 // item's and no other.
@@ -7990,8 +8075,7 @@ test("a swipe on an opened item opens the next or the previous item @phone", asy
       /** Swipes `way` and reads what the page did: every navigation of the main frame it made,
        *  the item it opened, and the address it settled at. One swipe is one navigation, to
        *  the item it opens: at `f12ea708` a swipe to the right at 1022 px made two, the second
-       *  of them to `/`, which took the reader out of the item they had just opened
-       *  (dispatch://INFRA-6758/comment/2bb8831b-f20f-4192-856f-61bd79f67eff).
+       *  of them to `/`, which took the reader out of the item they had just opened.
        *
        *  The navigations are read first, and whatever the settling threw is thrown after them:
        *  a navigation of the browser's own ends the page's execution context, and the error
@@ -8040,7 +8124,7 @@ test("a swipe on an opened item opens the next or the previous item @phone", asy
       // Sequence A. Opened by its own address, as a link to the item opens it and as the owner
       // opened his: the entry the view stands on is then the address's own, with nothing of
       // the list under it, which is the entry `leaveView` answers by clearing `?item=`
-      // (`inbox/pane-selection.ts`; dispatch://INFRA-6758/comment/2bb8831b-f20f-4192-856f-61bd79f67eff).
+      // (`inbox/pane-selection.ts`).
       await page.goto(`/?item=${third}&assignee=everyone`);
       await opened("the third item is open", third);
 
@@ -8138,8 +8222,8 @@ test("a swipe on an opened item opens the next or the previous item @phone", asy
       // Sequence B, the owner's own case (c-swipe v46 and v48): two reply threads of the
       // default Inbox, no filter and no view. The one the list draws first is opened by its
       // own address, so its read mark lands on it; the read mark drops a reply from the unread
-      // state of `GET /api/v1/me/replies` (`replies.go`'s `myRepliesUnread`), which is what
-      // INFRA-1196's architect saw the owner's two replies leave. Then the row under it is
+      // state of `GET /api/v1/me/replies` (`replies.go`'s `myRepliesUnread`).
+      // Then the row under it is
       // opened, and the reader goes back up to the read one by a swipe to the right and by
       // Previous: each is one navigation, to that reply's own `?item=`, and the page settles
       // there, never at `/`.
@@ -8723,11 +8807,9 @@ const ROW_26 = "row 26: an approval's controls do not move after a load";
  *  machine put it in. */
 const MARGIN_CODE = /\/assets\/margin[-.][^/]*\.js$/i;
 
-// Row 26 of Verification v39, "an approval's controls do not move after a load", on the owner's
-// words of 2026-12-02 04:44Z: "'Approve,' 'Approved V1,' and 'Request changes' just appear on
-// the page wherever they happen to flow after the page reloads"
-// (dispatch://INFRA-1196/ask/c6442fee-d4a3-48bb-aeee-43099f6cdea7). Each of the three stands in
-// the place spec R2 names and holds it: the box it is drawn in at the first frame that draws it
+// Row 26 of Verification v39, "an approval's controls do not move after a load".
+// Approve, the approved-version label and Request changes each stand in the place spec R2
+// names and hold it: the box drawn in the first frame
 // is the box it stands in once the page has settled, with the page's reads held back and then
 // released, so every read lands under a drawn page.
 // SLOW(>=2s): two requests seeded, then three surfaces at each width, each loaded twice with its
@@ -8851,8 +8933,8 @@ test(`${ROW_26} @phone`, async ({ page }) => {
  *  read once with `issueAsksQuery` (`state=all`), whose `select` keeps the open rows
  *  (`dashboard/useWaitingItems.ts`). The list draws nothing until that read has
  *  answered, and fills the column it stands in when it does. Row 26 holds it back to put the
- *  page in the state INFRA-1196's architect read on INFRA-481 - the Review group's place still
- *  to be filled from above - on every run rather than on the runs a loaded machine put it in. */
+ *  page in the state where the Review group's place is still
+ *  to be filled from above, on every run rather than on the runs a loaded machine put it in. */
 const WAITING_READ = /^\/api\/v1\/issues\/[^/]+\/asks$/;
 
 /** The new issue page, the surface row 26's Dashboard readings load. */
@@ -8876,8 +8958,8 @@ const SETTLE_WAIT = 15_000;
 // Row 26's third reading (Verification v55): the same three controls on an issue whose
 // Dashboard is of real length, on the new page. At 390 px the sidebar stands after the body
 // (the design's 11.2), so everything the Dashboard draws stands above the group: at `929e82fb`
-// on INFRA-481 Approve was first drawn at y 2,375 and stood at 12,542 once the Dashboard's list
-// had filled, with no scroll (dispatch://INFRA-6758/comment/257ac11d-e0e7-474e-a032-1f22161d247e).
+// Approve was first drawn at y 2,375 and stood at 12,542 once the Dashboard's list
+// had filled, with no scroll.
 // The row holds that list's own read back over the page's first frames, so the group is read in
 // that state on every run.
 // SLOW(>=2s): an issue of nine asks seeded, then two widths, each loaded twice.
@@ -8970,8 +9052,7 @@ test(`${ROW_26}, an issue whose Dashboard is of real length @phone`, async ({ pa
   }
 });
 
-// Row 26's fourth reading (Verification v56, INFRA-1196's architect of 2026-12-02,
-// dispatch://INFRA-6758/comment/6255de3e-7a3b-473e-908f-f54ee1fb7557): a group drawn only once
+// Row 26's fourth reading (Verification v56): a group drawn only once
 // what stands above it has landed must say so. A reader who jumps to the Review group before
 // then - by the `#` of the group, which is what a link to it carries - finds its place with a
 // line saying it is loading in the group's own box, and not an empty place.
@@ -9122,7 +9203,7 @@ async function referenceTitlesOf(page: Page) {
             blockWidth,
             // How much of the title's words its own box holds back: a box that cuts its words
             // holds more across than it shows. An inline box cuts nothing and reports both as
-            // 0, which is the drawing the design asks for; the box that cut "INFRA-6…" was an
+            // 0, which is the drawing the design asks for; the box that cut the key was an
             // inline block with `overflow: hidden` (`proof-editor`'s lib.css).
             cut: round(title.scrollWidth - title.clientWidth),
             down: round(box.top + box.height / 2),
@@ -9227,8 +9308,8 @@ async function referenceTitlesOf(page: Page) {
 /**
  * Each reference title of the pane is drawn whole, in the document's own flow, inside the pane,
  * and the pane's scroller holds no more across than its box shows: a title left at its static
- * place stood past the pane's edge and made the scroller 105 to 250 px wider than its box
- * (dispatch://INFRA-6758/comment/97381ee6-f55a-4ab6-a83d-38ef3baaa775), and a title laid over
+ * place stood past the pane's edge and made the scroller 105 to 250 px wider than its box,
+ * and a title laid over
  * the stored address was cut inside its key and left a blank where it was the shorter of the
  * two (the triage's item 1). So: no title's own box holds back any of its words, and the words
  * after a title begin where the title's last line ends.
@@ -9314,11 +9395,11 @@ async function expectReferenceTitlesPlaced(page: Page, named: string): Promise<v
 }
 
 // Row 26's second reading (Verification v41): the same three controls over a long document
-// shaped as a real one, whose pictures and references draw late. On INFRA-481's "approval
+// shaped as a real one, whose pictures and references draw late. On an "approval
 // after an earlier approval" the document above the controls grew by 218 px at 1440, 53 to
 // 58 px at 1022 and 552 px at 390, between 0.7 and 1.3 s after the first drawing, with the
-// reader's scroll at nothing (dispatch://INFRA-6758/comment/b33d8bfe-1490-4b89-ae77-d958102e50c8,
-// fault 3). The row holds title reads until the editor has scanned its references, then reads
+// reader's scroll at nothing (fault 3). The row holds title reads until the editor has scanned
+// its references, then reads
 // the document from its first visible frame. Its titles must already be in the text flow at
 // that frame; pictures still take the height reserved before their bytes land. The same watch
 // keeps the controls' first boxes, so neither the document nor the controls get a fresh start
@@ -9491,8 +9572,7 @@ const MIDDLE_WINDOWS = [
 
 /** How far below the window's top the opened item's card and the list's first row may start at
  *  the middle widths (spec R2 v12). On `main` the head took 300 px of a 1024x768 window and the
- *  card started at 309 px (dispatch://INFRA-6758/comment/b33d8bfe-1490-4b89-ae77-d958102e50c8,
- *  fault 1). */
+ *  card started at 309 px (fault 1). */
 const MIDDLE_HEAD_FLOOR = 128;
 
 /** Every control of the Inbox's head: the search box, the bar's own controls, the Blocked
@@ -9594,8 +9674,7 @@ async function headPressFaults(page: Page): Promise<string[]> {
 }
 
 // Row 27 of Verification v41, "from the split width to 1279 px the Inbox's head is one row"
-// (spec R2 v12), on the owner's words of 2026-12-01 17:37Z, "a third of the page being taken
-// off by a useless header" (dispatch://INFRA-1196/ask/d6cd01ca-590f-431a-8d63-6c0fec00af08):
+// (spec R2 v12):
 // at the middle widths the page draws no title of its own, the search box and the Inbox's
 // controls stand on one row with the Blocked line a control in it, and the opened item's card
 // and the list's first row each start within 128 px of the window's top.
@@ -9696,11 +9775,9 @@ test("row 27: from the split width to 1279 px the Inbox's head is one row", asyn
 // Row 28 of Verification v41, "on the new page the breadcrumb keeps ⋯, Pin and Close issue on
 // its line": with a parent whose title is 200 characters long, the row one of the header laid
 // that title out whole, the row wrapped, and "⋯" fell to a line of its own above the title
-// (dispatch://INFRA-6758/comment/b33d8bfe-1490-4b89-ae77-d958102e50c8, fault 4, read at
-// 1024 px on INFRA-481). The title is cut with an ellipsis now, and the whole of it stands in
+// (read at 1024 px). The title is cut with an ellipsis now, and the whole of it stands in
 // the crumb's link, in its name, which opens the parent's page: no element of this page carries
-// a tooltip (root R6; Verification v60, which rewrote this row's tooltip clause, the INFRA-6758
-// architect of 2026-12-03, dispatch://INFRA-6758/comment/b2241d92-8d4a-4d19-aa96-4bb091dd9f03).
+// a tooltip (root R6; Verification v60, which rewrote this row's tooltip clause).
 test("row 28: on the new page the breadcrumb keeps the header's controls on its line", async ({
   page,
 }) => {
@@ -9793,13 +9870,11 @@ test("row 28: on the new page the breadcrumb keeps the header's controls on its 
 });
 
 // Rows 29, 30 and 31 of Verification v53 hold what the owner found lost against `main` on the
-// preview of `019accc8` (dispatch://INFRA-1196/ask/b3a37684-e6e4-46e1-8ee3-0a052995442c, relayed
-// in dispatch://INFRA-6758/comment/a543ee36-bb7a-44d2-82a3-85a85e65b864). Each reads this part
+// preview of `019accc8`. Each reads this part
 // alone: after the merge `main` is this part, so a row that built `main` beside it would compare
 // the part with itself. What `main` did is held here as what the rows assert - the step the keys
 // take in row 29, and the heights `main`'s own build measured in row 31 - from the Job that ran
-// the two builds side by side at `main`'s `9286c1c0`
-// (dispatch://INFRA-6758/comment/92bd7d99-300c-44f5-b7d0-474c2881ee4b).
+// the two builds side by side at `main`'s `9286c1c0`.
 
 /** Row 29's widths: a phone's, two widths of the phone layout, the split width, the widest
  *  middle width and a desktop's. On the `iphone` project the row reads 390 px alone, where that
@@ -9811,9 +9886,8 @@ const ROW_29_WIDTHS = [390, 820, 1022, SPLIT_WIDTH, 1180, 1440] as const;
 const ROW_29_TOUCH_WIDTHS = [820, 1022] as const;
 
 /** The widths row 29 reads with a click inside the opened item before the keys: the two that
- *  draw the reading column beside the list, where INFRA-1196's architect's `probe-jk3` read the
- *  pane scrolling 253 px and no item opening
- *  (dispatch://INFRA-6758/comment/4d4ff24d-67a8-45d7-8880-5b2a531b6893). */
+ *  draw the reading column beside the list, where `probe-jk3` read the
+ *  pane scrolling 253 px and no item opening. */
 const ROW_29_CLICK_WIDTHS = [1180, 1440] as const;
 
 /** What a key left behind. */
@@ -10207,8 +10281,7 @@ const ROW_31_WIDTHS = [820, 1022, SPLIT_WIDTH, 1180] as const;
 /** What `main`'s own list drew a row of each kind at, in pixels, at every width row 31 reads:
  *  78 px for an ask and 102 px for a thread, the same at 820, 1022, 1024 and 1180 px. The Job
  *  that ran `main`'s build beside this part's on one seed and one database measured them at
- *  `main`'s `9286c1c0` (`logs/infra-6758-e2e-rows2931b-j57xq.log`, read on
- *  dispatch://INFRA-6758/comment/92bd7d99-300c-44f5-b7d0-474c2881ee4b). After the merge `main`
+ *  `main`'s `9286c1c0` (`logs/infra-6758-e2e-rows2931b-j57xq.log`). After the merge `main`
  *  is this part, so the heights are held here rather than measured again in the run.
  *
  *  Verification v53 lets a row below the split width pass `main`'s height where R9's own parts
@@ -10324,8 +10397,7 @@ function statusWordOf(
 }
 
 // Row 32 of Verification v59, "the sidebar's Blocked by and Blocks draw each issue with its
-// title, and Blocked by keeps its editor" (the INFRA-6758 architect, 2026-12-03,
-// dispatch://INFRA-6758/comment/f65350ea-2d9c-491c-81ba-45e2397185f5). At `8e696223` both rows
+// title, and Blocked by keeps its editor". At `8e696223` both rows
 // drew each issue by its key alone and Blocked by had no editor at all, against root R13 - "what
 // blocks it and what it blocks with each blocker's title", and "nothing becomes read-only" - and
 // against the design's 11.2, which draws "each issue by its status, key, status word and title,
@@ -10456,9 +10528,8 @@ test("row 32: the sidebar's Blocked by and Blocks draw each issue with its title
 });
 
 // Row 33 of Verification v60, "no element of the new page's header or sidebar carries a tooltip"
-// (root R6, "no element of the page, outside the application's shell, carries a tooltip"; the
-// INFRA-6758 architect, 2026-12-03,
-// dispatch://INFRA-6758/comment/b2241d92-8d4a-4d19-aa96-4bb091dd9f03). At `8e696223` four
+// (root R6, "no element of the page, outside the application's shell, carries a tooltip").
+// At `8e696223` four
 // elements of the new page carried a `title`: the header's status, the breadcrumb's parent
 // title (row 28 reads that one), the sidebar's Release and its Opened by. What each said is in
 // its control's own words or in its accessible name now. Today's issue page keeps its tooltips:
@@ -10526,9 +10597,8 @@ test("row 33: no element of the new page's header or sidebar carries a tooltip",
   ).toBeAttached();
 });
 
-// Row 34 of Verification v62, "the Review group keeps today's Approve and Request changes" (the
-// INFRA-6758 architect, 2026-12-03,
-// dispatch://INFRA-6758/comment/35ae648d-f092-413d-a7f9-150869b138cc). At `8e696223` the group
+// Row 34 of Verification v62, "the Review group keeps today's Approve and Request changes".
+// At `8e696223` the group
 // drew the two controls only while the document's approval was `awaiting` or `stale`, so an
 // approved document and one whose reviewer asked for changes offered neither, against root R13
 // ("Every control the page offers today it keeps … and nothing becomes read-only") and R31. The
@@ -10583,9 +10653,8 @@ test("row 34: the sidebar's Review group draws the controls of every approval st
   }
 });
 
-// Row 35 of Verification v62, "on the new page Shift+M names and does what the page does" (the
-// INFRA-6758 architect, 2026-12-03,
-// dispatch://INFRA-6758/comment/5141a332-efe7-4be3-8e1d-834df5ec3460). At `8e696223` the new
+// Row 35 of Verification v62, "on the new page Shift+M names and does what the page does".
+// At `8e696223` the new
 // page's frame still bound Shift+M as "Open or close Details" at every width (`app.tsx`), beside
 // the page's own binding for the sidebar's groups from 761 to 1279 px, so the list of keys named
 // a panel the design took away (11.4, "The Details panel, closed by default… Every field it held
@@ -10984,7 +11053,7 @@ test("row 45: at 390 px the header's acts stand on the tree's line as marks, on 
   page,
 }) => {
   // Two trees: the seed project's own keys, and a project whose key is as wide as the
-  // pictures' ("HEADERS-1" against "INFRA-222"). The row read the narrow pair as fitting while
+  // pictures', using nine-character keys. The row read the narrow pair as fitting while
   // the pictures showed the wide one wrapping, the copy control on a line of its own
   // (`header-481-new-390x844-whole-1.png`), so it reads both now.
   const seeds = [await seedLongParentTitle(), await seedWideKeyParent()];
@@ -11658,13 +11727,23 @@ test("row 55: in a thread an agent's name and a person's start on one column @ph
 // (`inbox-question-pane-1440x900.png`, read: keys at x≈473, 490, 523 and 403). The design's
 // 10.1 row 2 gives the list one rule: the band says the priority where the list is grouped by
 // it, and "the priority, the urgency and the issue stand on the same columns in every row".
+// A band says it only where the list draws its heading: on a phone and at the middle widths the
+// first band draws none, so that the list's first row starts within 128 px of the window's top
+// (row 27), and its rows say their priority themselves, beside their urgency, while the band
+// under it draws its heading at every width and its rows still repeat nothing.
 test("row 56: grouped by priority, the band says it and every row's issue starts on one column @phone", async ({
   page,
 }) => {
   // Three open questions on one issue, which carries P1: the band says the priority and the
   // three rows wear urgencies of different widths, so a row whose marks keep no column would
-  // start its issue somewhere else.
+  // start its issue somewhere else. One more question, on an issue at P2, stands in a second
+  // band under the first.
   await seedThreeOpenQuestions();
+  await seedOpenAsk({
+    priority: 2,
+    title: "Move the mirror's window an hour later after the cutover",
+    urgency: "low",
+  });
   // The widths of this run: the project's own name decides them, never the page.
   for (const width of widths()) {
     const named = `the Inbox at ${width} px`;
@@ -11673,42 +11752,136 @@ test("row 56: grouped by priority, the band says it and every row's issue starts
     await expectInboxRead(page, `${named}: the Inbox's own read answers`);
     const rows = page.locator("[data-inbox-row]").filter({ visible: true });
     await expect(rows.first(), `${named}: the list's rows`).toBeVisible();
+    await expect(
+      page.locator('[data-inbox-row][data-inbox-group="P2"]').filter({ visible: true }),
+      `${named}: the P2 question's row`
+    ).toHaveCount(1);
     await page.waitForLoadState("networkidle");
     await nextFrames(page);
 
-    // No row repeats the priority the band above it says. The band's own words are read by the
-    // unit file instead (`web/src/features/inbox/Inbox.test.tsx`, "Grouped by priority, the
-    // band says it and no row repeats it"), which reads them without a layout: the band is a
-    // divider of the list, and which widths draw it is the list's own business.
+    // Each band heading of the list, by its words ("P1 (4)"), and each row: its band, its box,
+    // where its key, its priority's column and its urgency's column start, and each priority tag
+    // it wears.
+    const read = await page.evaluate(() => {
+      const list = document.querySelector('[data-testid="inbox-list"]');
+      if (list === null) throw new Error("the page draws no Inbox list");
+      const headings = Array.from(list.querySelectorAll("h2"), (heading) => ({
+        drawn: heading.getClientRects().length > 0,
+        words: (heading.textContent ?? "").trim(),
+      }));
+      const rows = Array.from(list.querySelectorAll("[data-inbox-row]"), (row) => {
+        const leftOf = (selector: string) => {
+          const part = row.querySelector(selector);
+          return part === null ? null : Math.round(part.getBoundingClientRect().left);
+        };
+        const tags = Array.from(row.querySelectorAll("[data-inbox-priority]"), (tag) => {
+          // Beside the urgency: in the priority's column, which the urgency's column follows, and
+          // ending where that column starts.
+          const next = tag.closest("[data-inbox-priority-column]")?.nextElementSibling ?? null;
+          const box = tag.getBoundingClientRect();
+          return {
+            besideUrgency:
+              next !== null &&
+              next.hasAttribute("data-inbox-urgency-column") &&
+              box.width > 0 &&
+              box.right <= next.getBoundingClientRect().left + 1,
+            level: tag.getAttribute("data-inbox-priority"),
+            words: (tag.textContent ?? "").trim(),
+          };
+        });
+        const key = row.querySelector("[data-inbox-key]");
+        const keyBox = key?.getBoundingClientRect();
+        const box = row.getBoundingClientRect();
+        return {
+          band: row.getAttribute("data-inbox-group") ?? "",
+          drawn: row.getClientRects().length > 0,
+          height: Math.round(box.height),
+          id: row.getAttribute("data-inbox-row") ?? "",
+          key:
+            key === null || keyBox === undefined || keyBox.width === 0
+              ? null
+              : Math.round(keyBox.left),
+          priority: leftOf("[data-inbox-priority-column]"),
+          tags,
+          top: Math.round(box.top),
+          urgency: leftOf("[data-inbox-urgency-column]"),
+        };
+      });
+      return { headings, rows };
+    });
+    const listed = read.rows.filter((row) => row.drawn);
+    // The bands whose heading the list draws, by the heading's words: "P1 (4)" heads P1.
+    const headed = new Set<string>();
+    for (const heading of read.headings) {
+      const band = /^(P\d) \(\d+\)$/.exec(heading.words)?.[1];
+      if (heading.drawn && band !== undefined) headed.add(band);
+    }
+
+    // The seed's two bands: the three questions' P1 first, and the one question's P2 under it.
+    expect(listed[0]?.band, `${named}: the band of the list's first row`).toBe("P1");
     expect(
-      await page.locator("[data-inbox-row] [data-inbox-priority]").count(),
-      `${named}: rows that repeat the band's priority`
-    ).toBe(0);
+      listed.filter((row) => row.band === "P1").length,
+      `${named}: the rows the P1 band draws`
+    ).toBeGreaterThanOrEqual(3);
+    expect(
+      listed.filter((row) => row.band === "P2").length,
+      `${named}: the rows the P2 band draws`
+    ).toBe(1);
+    // From 1280 px every band draws its heading. Below it, on a phone and at the middle widths
+    // (`INBOX_TIGHT_HEAD_QUERY`), the first band draws none, and the band under it still does.
+    const firstHeaded = width >= 1280;
+    expect(headed.has("P1"), `${named}: the P1 band's heading`).toBe(firstHeaded);
+    expect(headed.has("P2"), `${named}: the P2 band's heading`).toBe(true);
+    // A row under its band's heading repeats none of the priority the heading says; a row under
+    // no heading says its own, beside its urgency.
+    for (const row of listed) {
+      const where = `${named}: the ${row.band} row ${row.id}`;
+      if (headed.has(row.band)) {
+        expect(row.tags, `${where}, under its band's heading`).toEqual([]);
+      } else {
+        expect(row.tags, `${where}, under no heading`).toEqual([
+          { besideUrgency: true, level: row.band, words: row.band },
+        ]);
+      }
+    }
+
+    // Every row is one 56 px row, with a tag or without, and on a phone and at the middle widths
+    // the list's first row starts within 128 px of the window's top, which is why the first band
+    // draws no heading there.
+    expect(
+      listed.filter((row) => row.height !== 56).map((row) => `${row.id} at ${row.height} px`),
+      `${named}: the rows that are not 56 px tall`
+    ).toEqual([]);
+    if (!firstHeaded) {
+      const top = listed[0]?.top ?? Number.NaN;
+      expect(
+        top,
+        `${named}: the list's first row starts ${top} px below the window's top`
+      ).toBeLessThanOrEqual(MIDDLE_HEAD_FLOOR);
+    }
 
     // Every row's issue starts on one column, whatever marks the row before it wore: each mark
     // keeps its column's width whether or not the row carries it, at every width (the compact
-    // rows of spec R9 and R15). The key, and the urgency's column after the priority's, are read
-    // in each drawn row.
-    const starts = await page.evaluate(() => {
-      const found: { key: number[]; urgency: number[] } = { key: [], urgency: [] };
-      for (const row of document.querySelectorAll<HTMLElement>("[data-inbox-row]")) {
-        const key = row.querySelector("[data-inbox-key]")?.getBoundingClientRect();
-        const urgency = row.querySelector("[data-inbox-urgency-column]")?.getBoundingClientRect();
-        if (key === undefined || key.width === 0 || urgency === undefined) continue;
-        found.key.push(Math.round(key.left));
-        found.urgency.push(Math.round(urgency.left));
-      }
-      return found;
-    });
+    // rows of spec R9 and R15). The key, the priority's column and the urgency's column after it
+    // are read in each drawn row.
+    const starts = {
+      key: listed.flatMap((row) => (row.key === null ? [] : [row.key])),
+      priority: listed.map((row) => row.priority),
+      urgency: listed.map((row) => row.urgency),
+    };
     expect(starts.key.length, `${named}: how many rows the list drew`).toBeGreaterThanOrEqual(2);
     expect(
       [...new Set(starts.key)],
       `${named}: the x each row's issue starts at, ${starts.key.join(", ")}`
     ).toHaveLength(1);
-    expect(
-      [...new Set(starts.urgency)],
-      `${named}: the x each row's urgency starts at, ${starts.urgency.join(", ")}`
-    ).toHaveLength(1);
+    for (const part of ["priority", "urgency"] as const) {
+      const columns = starts[part];
+      expect(columns, `${named}: a row that draws no ${part} column`).not.toContain(null);
+      expect(
+        [...new Set(columns)],
+        `${named}: the x each row's ${part} column starts at, ${columns.join(", ")}`
+      ).toHaveLength(1);
+    }
   }
 });
 
@@ -11788,8 +11961,7 @@ test("row 57: at 390 px a Dashboard card's words start one card inset inside the
   }
 });
 
-// Row 58, the drawer's mark checkbox (INFRA-6758's architect,
-// dispatch://INFRA-6758/comment/42920208-8f79-4f6f-8a54-49c835ad93ab; Verification v68). The
+// Row 58, the drawer's mark checkbox (Verification v68). The
 // design's 9.1 takes the checkbox off the open row alone: "The open row draws no mark
 // checkbox… The checkbox comes back when the row closes, one press away". At `eaf689bd` the
 // drawer drew every row as an open card, so no row drew one and the bulk bar counted nothing
@@ -12384,7 +12556,7 @@ test("row 61: a settled record names an untitled session by the card's word, and
 });
 
 // The triage's item 5 (VI 3 and 24): at 390 px "the key stands at a different x on each row and
-// ages are not right-aligned" — "INFRA-6366" at about x 368 on one row and 376 on the next, and
+// ages are not right-aligned" — the key at about x 368 on one row and 376 on the next, and
 // "1h" and "2 hours ago" ending in different places (`inbox-list-390x844-whole-6.png`). The
 // design's Part 2, 10.1 row 2 stands the row's marks on columns, and Part 5, 21.2 rule 6 holds
 // ages right-aligned. `PhoneRows.tsx` is this part's own file, and `main`'s row gave the name
@@ -12471,8 +12643,7 @@ test("row 62: at 390 px every phone Inbox row's key starts on one column and eve
 });
 
 // The triage's item 12 (CDM 1, CIA 1, CTA 2, VIA 9, VDM 3, VTB1 10, all BLOCKING): a byline cut
-// to "Legion architect · INFRA-…" and "INFRA-119…" cuts the agent's name inside the issue key
-// its role's title ends in, which reads as another issue
+// inside the issue key its role's title ends in reads as another issue
 // (`doc-block-ask-linux1622-390x844.png`, `margin-anchored-1196-1440x900.png`). The design's
 // 9.2 row 4 ("The name is never cut") and c-fixes row 25 ("never broken inside a word or inside
 // the issue key") hold it: the name gives way in its role's words and keeps the key whole
@@ -12514,7 +12685,7 @@ test("row 63: a byline cuts an agent's name in its words and never inside its ke
     expect(read.lead, `${named}: the role's words are the part the cut falls in`).not.toBeNull();
   };
 
-  // The margin's card on the Spec view at 1440 px, where the picture read "INFRA-119…".
+  // The margin's card on the Spec view at 1440 px, where the picture showed a cut issue key.
   await at(page, 1440);
   await gotoIssuePage(page, `/issues/${seed.issueKey}/spec`);
   await page.waitForLoadState("networkidle");
@@ -12608,7 +12779,7 @@ test("row 64: once the header scrolls away the band is one line of the key and t
 // itself, and beside the sidebar and the review margin the bar is 374 to 688 px wide for 941 px
 // of tabs, so it scrolled at every width: `packages/dispatch/web/src/AGENTS.md`'s rule 4 lets
 // nothing but a code block, a picture, a data table or the board scroll sideways, and a look fix
-// does not override it (INFRA-6758's implementer, 2026-12-05). The bar wraps where one row
+// does not override it. The bar wraps where one row
 // cannot hold its tabs, as `main`'s does, and the row holds `main`'s rule in place of one row:
 // every tab lies inside the tab list and the window, and neither the bar nor the page scrolls
 // sideways, with the review margin open and closed. The bar still takes the page's whole width
@@ -12816,8 +12987,8 @@ test("row 66: at 390 px the margin's card and its controls stand inside the wind
 // The triage's item 13, the half row 61 does not reach: the record's line and the reference's
 // title. A block in a document reads its own attributes, so a retraction of the ask row shows
 // there only on a closed issue's current document (`doc/ProofDocument.tsx`'s
-// `rowResolution={isClosed}`), which is the surface the pictures read "Retracted by
-// session:01a1dd49…" and "LINUX-1622 · comment by session:01a1dd49…" on
+// `rowResolution={isClosed}`), which is the surface the pictures read the retractor and
+// the referenced comment's author as a raw session address on
 // (`doc-boot-test-envs-1440x900-whole-19.png`, `-390x844-whole-36.png`). The design's 9.2
 // rows 4 and 12: a session with no title is never named by its id, and the same rule names it
 // everywhere.
@@ -12851,7 +13022,8 @@ test("row 67: a closed issue's settled block names its session by the card's wor
 
 // The triage's item 1 (VIA 1, VI 11, CI 11, VDM 3 and 4; BLOCKING, and a loss against `main`):
 // "Inline issue/file links on today's Spec page collide with text, leave 45-250 px phantom
-// gaps, and clip at edges", "◐ INFRA-6…", "✓ LIN…", "◐ I…". The title was laid over the stored
+// gaps, and clip at edges", with references cut inside their keys.
+// The title was laid over the stored
 // address out of the flow and held to that address's width, so a title longer than the address
 // was cut inside its key, a shorter one left the rest of the address blank, and a box measured
 // before the line rewrapped stood over the words after it. The design's 21.2 rules 4, 5 and 10
@@ -12915,7 +13087,7 @@ test("row 68: a document's reference stands in its own box and covers no other w
           const words = (title.textContent ?? "").trim();
           drawn.push(words);
           // A box that holds more across than it shows cuts its own words, which is how
-          // "◐ INFRA-6…" was drawn. An inline box cuts nothing and reports both as 0.
+          // a key was cut inside itself. An inline box cuts nothing and reports both as 0.
           const held = title.scrollWidth - title.clientWidth;
           if (held > 1) cut.push(`${words} holds ${round(held)} px its box does not show`);
           // The stored address, which the document keeps and draws nowhere.
@@ -13270,13 +13442,15 @@ test("row 73: the answer box's hint never stands over its placeholder @phone", a
 });
 
 // The triage's items 38 and 25 (VIA 20, VIB 5, VIB 2, VIA 11, BLOCKING): the sidebar's Parent
-// drew a bare "INFRA-222" with no status mark and no title (`issue-481-today-1440x900.png`),
+// drew a bare key with no status mark and no title (`issue-481-today-1440x900.png`),
 // a blocker's key broke inside itself - "INFRA-" over "4869" - and the pull request's number
 // broke after its "#" - "cybermonklabs/legion#" over "2813"
 // (`sidebar-1196-new-1440x900-whole-2.png`). The design's Part 5, 21.2 rule 5: "An issue is
 // its status mark, key and title, as one link … A pull request is its state mark, repository
 // and number, and title, as one link"; 22.4 fault 3: "A key, a date, a version and a short
 // code chip never break". Both pages draw this sidebar, so the row reads both.
+// SLOW(>=2s): both pages loaded at each width, waiting for network idle and measuring sidebar
+// key and pull request geometry.
 test("row 74: the sidebar draws its parent as one issue, and no key or pull request number breaks inside itself @phone", async ({
   page,
 }) => {
@@ -13546,7 +13720,7 @@ test("row 77: on a closed issue the card's priority is a value to read, and a pr
 });
 
 // The triage's item 70 (CIA; CTA 8) and CR-21, which this part took: "an approval request that
-// covers two documents (`spec.md` v19 and `verification.md` v3 on INFRA-455) links `spec.md`
+// covers two documents (`spec.md` v19 and `verification.md` v3) links `spec.md`
 // alone", on its open card and on its record once it is settled (`AskApprovalLink`, which both
 // draw). The card names each document the one request covers, as a link to that document.
 test("row 78: an approval of two documents links both, on its open card and on its settled record @phone", async ({
@@ -13623,8 +13797,8 @@ test("row 79: no row draws a Copy reference, and the open item's head holds it i
 
 // The Inbox list's item 2: "Reply rows draw their issue with no status mark, so their issue
 // starts about 24 px left of the ask rows'". The replies read carries the issue's status now, and
-// the reply row draws it as the one icon before the key, as an ask row does (dispatch://INFRA-6758
-// R2), and an unread thread's dot keeps a slot every row keeps, so the keys of both kinds of row
+// the reply row draws it as the one icon before the key, as an ask row does,
+// and an unread thread's dot keeps a slot every row keeps, so the keys of both kinds of row
 // stand on one column.
 test("row 80: a reply row draws its issue's status mark, and its key stands on the ask rows' column", async ({
   page,

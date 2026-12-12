@@ -1,5 +1,6 @@
-import { type RefObject, useLayoutEffect, useRef } from "react";
+import { type RefObject, useLayoutEffect } from "react";
 
+import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { COPY_REF_SELECTOR } from "../refs/CopyRefButton";
 import { closestMatching } from "../shell/roving";
 import { ROW_SELECTOR } from "./inbox-row";
@@ -74,29 +75,30 @@ export function usePendingLanding<T>({
   /** Where what the landing names is looked up. */
   rootRef: RefObject<HTMLElement | null>;
 }): (id: string, target: T) => void {
-  const pending = useRef<{ id: string; target: T } | null>(null);
+  const pending = useLeavingWatch<{ id: string; target: T }>();
   useLayoutEffect(() => {
-    const want = pending.current;
+    const want = pending.held();
     const root = rootRef.current;
-    if (want === null) return;
+    if (want === undefined) return;
     if (want.id !== openId) {
-      pending.current = null;
+      pending.take();
       return;
     }
     if (root === null) return;
     const land = (): boolean => {
+      if (pending.held() !== want) return true;
       const active = document.activeElement;
       if (
         active !== null &&
         active !== document.body &&
         closestMatching(active, ROW_SELECTOR) === null
       ) {
-        pending.current = null;
+        pending.take();
         return true;
       }
       const act = find(root, want);
       if (act === null) return false;
-      pending.current = null;
+      pending.take();
       act();
       return true;
     };
@@ -108,7 +110,10 @@ export function usePendingLanding<T>({
     return () => observer.disconnect();
   });
   return (id, target) => {
-    pending.current = { id, target };
+    pending.start(
+      { id, target },
+      (node) => node instanceof Element && closestMatching(node, ROW_SELECTOR) !== null
+    );
   };
 }
 
@@ -118,14 +123,12 @@ export function usePendingLanding<T>({
  * pick hid the row they picked with the list, so the view takes the focus: its scroller by
  * default, the focus stop `l` moves to beside the list, where the next Enter reaches the answer
  * box, and never the view's Back, whose own Enter closes the view. Beside the list (`columns`) a
- * pick lands nowhere: the reader stays in the list. A target the view keeps out of sight is
- * reached through `reach`, which shows it before the landing acts on it.
+ * pick lands nowhere: the reader stays in the list.
  */
 export function useReadingViewLanding({
   columns,
   open,
   openId,
-  reach,
   viewRef,
 }: {
   columns: boolean;
@@ -133,8 +136,6 @@ export function useReadingViewLanding({
   open: (id: string) => void;
   /** The row the reading view shows this commit (`PaneSelection.id`). */
   openId: string | undefined;
-  /** Acts on an element of the view once the reader can see it. */
-  reach: (element: HTMLElement, act: (element: HTMLElement) => void) => void;
   /** The reading view, or the column beside the list: where the target is looked up. */
   viewRef: RefObject<HTMLElement | null>;
 }): (id: string, target?: ReadingViewTarget) => void {
@@ -143,8 +144,8 @@ export function useReadingViewLanding({
       const landing = landingIn(view, want.id, want.target);
       if (landing === null) return null;
       return "press" in landing
-        ? () => reach(landing.press, (control) => control.click())
-        : () => reach(landing.focus, (stop) => stop.focus({ preventScroll: true }));
+        ? () => landing.press.click()
+        : () => landing.focus.focus({ preventScroll: true });
     },
     openId,
     rootRef: viewRef,

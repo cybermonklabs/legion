@@ -71,6 +71,8 @@ export interface OutlineWriter {
   // `statement` states for a refused send's target, its reply or its statement.
   /** The entry the line replies to; null while it replies to none. */
   readonly reply: ReplyTarget | null;
+  /** A held send restored this reply without a new aim by the reader, so mounting takes no focus. */
+  readonly replyKept: boolean;
   /** Sets the line to reply to `node` and puts the caret in it. An open question's Reply is a
    *  question back, which hands the turn to whoever asked it; an answered or resolved one's is a
    *  word under it that carries no turn, so a reader can answer the thread they are reading. */
@@ -122,6 +124,7 @@ export type WriterKind = "ask" | "comment";
  * the next `j` back to the first row - as the prototype's send jumps to the node it made.
  */
 export interface Landing {
+  readonly mayFocus?: () => boolean;
   /** `newest`: the reader's newest node under `under` - the reply, the comment or the question
    *  they just wrote; `self`: `under`'s own row - the statement a comment on its text was
    *  written on, which draws no row for it, and the comment they edited. */

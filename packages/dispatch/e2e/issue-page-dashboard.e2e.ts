@@ -1081,6 +1081,9 @@ test("every text Dashboard draws carries one mark, the page's on its labels and 
       await expect(waiting.locator('[data-testid^="turn-"]')).toHaveCount(0);
       await expectMarked(page, seed, `every item ${at}`, {
         author: [...values, seed.asks.byOption.option, ...authorLine.author],
+        // The question that offers options has none picked, so its action reads Ask back and the
+        // line draws no second one; the question asked in words reads Answer, with the line's Ask
+        // back beside it.
         chrome: [
           ...labels,
           ASK_KIND_WORDS.question,

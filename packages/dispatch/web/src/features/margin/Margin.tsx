@@ -1,5 +1,8 @@
-import { type ReactNode, useEffect, useLayoutEffect, useRef } from "react";
+import { type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef } from "react";
+import { useLocation } from "react-router-dom";
 
+import { armOnPress } from "../../components/focus-place";
+import { abortOnReaderAct } from "../../components/reader-acts";
 import { detailsBackdrop25, pageHairBorder, pagePaperBg } from "../../theme/classes";
 import {
   borderDefault,
@@ -26,10 +29,12 @@ import {
   MARGIN_WIDTH_STEP,
   MIN_MARGIN_WIDTH,
 } from "./margin-width";
+import { useMarginDialogReturn } from "./useMarginDialogReturn";
 import { MARGIN_COLUMN_CLASS, useMarginLayout } from "./useMarginLayout";
 import { useMarginSheet } from "./useMarginSheet";
 
 export interface MarginProps {
+  addressActs?: RefObject<AbortController | undefined>;
   collapsed?: boolean;
   onCollapsedChange?(collapsed: boolean): void;
   onWidthChange?(width: number): void;
@@ -37,12 +42,22 @@ export interface MarginProps {
 }
 
 export function Margin({
+  addressActs: given,
   collapsed,
   onCollapsedChange,
   onWidthChange,
   width,
 }: MarginProps): ReactNode {
-  const model = useMarginSheet();
+  const { key } = useLocation();
+  const own = useRef<AbortController | undefined>(undefined);
+  const addressActs = given ?? own;
+  useLayoutEffect(() => {
+    if (given !== undefined) return;
+    const acts = abortOnReaderAct();
+    own.current = acts;
+    return () => acts.abort();
+  }, [given, key]);
+  const model = useMarginSheet(addressActs);
   const {
     columnShown,
     drawer,
@@ -58,48 +73,61 @@ export function Margin({
   const setClampedMarginWidth = (nextWidth: number) => {
     onWidthChange?.(clampMarginWidth(nextWidth, maxWidth));
   };
-  // Each compose the margin shows - a new one, one a newer selection-bar action had to wait on,
-  // or one held for the document the reader came back to - is the reader's to see, so the rail
-  // opens for it; collapsing the rail with a compose open keeps it collapsed.
-  // In the new issue page's frame a closed Details opens for it the same way.
-  const { shownCompose } = useMargin();
+  // Each new showing of a compose opens the rail; collapsing it while that compose is on
+  // screen keeps it collapsed. In the issue page's frame, a new reader request opens Details,
+  // while a stored compose's return preserves the following's explicit reader close.
+  const { focusRequest, grantComposeFocus, shownCompose } = useMargin();
   const handledCompose = useRef(shownCompose);
   useEffect(() => {
     if (shownCompose === handledCompose.current) return;
     handledCompose.current = shownCompose;
     if (shownCompose !== undefined && railShown) onCollapsedChange?.(false);
-    if (shownCompose !== undefined && drawer !== undefined && !drawer.open) drawer.setOpen(true);
+    if (shownCompose !== undefined && drawer !== undefined && !drawer.open)
+      drawer.setOpen(true, shownCompose.source === "reader" ? "reader" : "automatic");
   }, [drawer, onCollapsedChange, railShown, shownCompose]);
   // In the drawer, a card the reader picks - a mark they pressed in a document, a link that names
   // a thread - is drawn in the margin, so a closed drawer opens for it as it does for a compose:
   // the card is what the reader asked to see. So is the card an address lands on beside its
   // document (`?mark=`, or an item at a pinned version), on the load that follows the link as on
   // a move: the drawer opens once per navigation, the first time the margin holds that card, and
-  // a reader who closes it again keeps it closed. An address that names a node of the issue's
-  // outline marks that item and is no pick: it lands on the node, and Details stays as it was
-  // (R20). Each press on a mark is a request of its own, by its sequence, once the margin holds
-  // the card that mark names (`focusedCard`): a press on the card the reader closed the drawer on
-  // opens it again, though the selection stays the same, and a press on a mark with no card here
-  // opens nothing. A press stays answered while its card leaves the margin and comes back, as it
-  // does when a document is hidden and reports its layout again. Every other page has no drawer,
-  // and nothing here runs there.
+  // a reader who closes it keeps it closed (`MarginDrawer.closedByReader`). Opening Details puts
+  // the focus on its Close, so that card opens it only while the address's watch is live
+  // (`addressActs`); see the module doc of `components/focus-place.ts`. An address that names a
+  // node of the issue's outline marks that item and is no pick: it lands on the node, and Details
+  // stays as it was (R20). A press on the mark of the card already selected picks that card again
+  // with no change of selection, so the press itself is read: a newer press than this margin has
+  // seen, which the margin has resolved to that selected card (`selection.focus`). So a press on
+  // the card the reader closed Details on opens it again. Keep the last resolved sequence while
+  // its card is absent, as when a document is hidden and reports its layout again: the card's
+  // return must not replay that press.
+  // A press present when this margin mounted, a press on a mark with no card, and a press that
+  // selects another card are not read as such: the last opens Details through its change of
+  // selection, once. The provider's last request initializes the sequence even if its card is
+  // absent when the margin mounts, so a remount cannot replay that request either.
+  // Every other page has no drawer, and nothing here runs there.
   const pickedCard = model.selection.selectedItemId;
   const routeMarked = model.selection.routeMarkedItemId;
   const handledCard = useRef(pickedCard);
-  const focusedCard = model.selection.focusedCard;
-  const handledFocus = useRef(focusedCard);
+  const pressedCard = model.selection.focus?.itemId;
+  const press = model.selection.focus?.seq;
+  const handledPress = useRef(focusRequest?.seq);
   const landedCard = model.selection.landedCard;
   const handledLanding = useRef<string | undefined>(undefined);
   useEffect(() => {
     const picked =
       pickedCard !== handledCard.current && pickedCard !== undefined && pickedCard !== routeMarked;
-    const focused = focusedCard !== undefined && focusedCard !== handledFocus.current;
-    const landed = landedCard !== handledLanding.current && landedCard !== undefined;
+    const freshPress = press !== undefined && press > (handledPress.current ?? 0);
+    const pickedAgain = freshPress && pressedCard !== undefined && pressedCard === pickedCard;
+    const landed =
+      landedCard !== handledLanding.current &&
+      landedCard !== undefined &&
+      addressActs.current?.signal.aborted !== true;
     handledCard.current = pickedCard;
-    if (focusedCard !== undefined) handledFocus.current = focusedCard;
+    if (freshPress) handledPress.current = press;
     handledLanding.current = landedCard;
-    if ((picked || focused || landed) && drawer !== undefined && !drawer.open) drawer.setOpen(true);
-  }, [drawer, focusedCard, landedCard, pickedCard, routeMarked]);
+    if ((picked || pickedAgain || landed) && drawer !== undefined && !drawer.open)
+      drawer.setOpen(true, picked || pickedAgain ? "reader" : "automatic");
+  }, [addressActs, drawer, landedCard, pickedCard, press, pressedCard, routeMarked]);
 
   if (drawer !== undefined) {
     return (
@@ -141,7 +169,13 @@ export function Margin({
           <button
             aria-label="Show margin"
             className={`min-h-11 min-w-11 rounded-lg text-sm font-medium ${railHoverBg}`}
-            onClick={() => onCollapsedChange?.(false)}
+            onClick={(event) => {
+              armOnPress(event);
+              if (model.composer !== undefined) {
+                grantComposeFocus(model.composer.anchor.artifact);
+              }
+              onCollapsedChange?.(false);
+            }}
             type="button"
           >
             <span aria-hidden="true">‹</span>
@@ -266,10 +300,17 @@ function DetailsDrawer({
   setOpenNow.current = setOpen;
   // The phone's sheet covers the page, so it is a dialog: the focus stays inside it, the page
   // under it does not scroll, and Escape closes it and gives the focus back (`useDialog`).
+  const phoneOpen = open && isPhoneViewport;
+  const restorePhone = useMarginDialogReturn(
+    phoneOpen,
+    DETAILS_SHEET_QUERY,
+    () => drawer.closedByReader() || model.readerNavigated()
+  );
   const sheet = useDialog<HTMLElement>({
     initialFocusRef: closeButton,
-    onClose: () => setOpenNow.current(false),
-    open: open && isPhoneViewport,
+    onClose: () => setOpenNow.current(false, "reader"),
+    open: phoneOpen,
+    restoreFocusTo: restorePhone,
   });
   // An open dialog masks global bindings, so the phone's sheet binds its own `Shift+M` in the
   // dialog's scope. It closes Details only while Details is the innermost dialog the focus is in.
@@ -285,7 +326,7 @@ function DetailsDrawer({
             id: "details.close",
             keys: "Shift+M",
             label: "Open or close Details",
-            run: () => setOpenNow.current(false),
+            run: () => setOpenNow.current(false, "reader"),
             when: () => document.activeElement?.closest('[role="dialog"]') === box.current,
           },
         ]
@@ -331,7 +372,7 @@ function DetailsDrawer({
       if (dialogOpen()) return;
       if (box.current?.querySelector('[role="menu"]') != null) return;
       event.preventDefault();
-      setOpenNow.current(false);
+      setOpenNow.current(false, "reader");
     };
     document.addEventListener("keydown", closeOnEscape);
     return () => {
@@ -369,7 +410,7 @@ function DetailsDrawer({
         link.getAttribute("target") === null &&
         link.closest(`[${KEEPS_DETAILS_ATTRIBUTE}]`) === null
       ) {
-        setOpenNow.current(false);
+        setOpenNow.current(false, "reader");
       }
     };
     drawerBox.addEventListener("click", closeOnLink, true);
@@ -383,7 +424,7 @@ function DetailsDrawer({
           aria-hidden="true"
           className={`fixed inset-0 z-40 ${detailsBackdrop25}`}
           data-testid="details-shade"
-          onClick={() => setOpen(false)}
+          onClick={() => setOpen(false, "reader")}
         />
       ) : null}
       {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: aria-modal only applies while the phone's sheet is an open dialog */}
@@ -420,7 +461,7 @@ function DetailsDrawer({
             <button
               className={`rounded-[7px] border px-3 py-[3px] text-sm font-medium ${pageHairBorder} ${pagePaperBg} ${pageMutedText} ${focusVisibleRing}`}
               data-testid="details-close"
-              onClick={() => setOpen(false)}
+              onClick={() => setOpen(false, "reader")}
               ref={closeButton}
               type="button"
               {...page.chrome}

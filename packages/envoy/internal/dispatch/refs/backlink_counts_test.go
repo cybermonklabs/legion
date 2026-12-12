@@ -459,6 +459,7 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 		{"lens_block", backlinkFinding},
 		{"risk", backlinkRisk},
 		{"interaction", "22222222-2222-4222-8222-222222222222"},
+		{ResultNodeKind, backlinkResult},
 	} {
 		insertReference(t, tx, "comment", citingComment, target[0], target[1])
 	}

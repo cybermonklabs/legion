@@ -2,11 +2,14 @@
  * The Inbox page on a phone (`PhoneInboxBar`, `PhoneReadingView`): how much of the screen the
  * list and an opened item give to their words, what holds still, and how the page's one bar and
  * an item's one strip reach every control by touch and by key. Each row runs at a phone's whole
- * screen in `iphone` and `webkit-iphone`, not at desktop width (`@phone-only`).
+ * screen in `iphone` and `webkit-iphone`, not at desktop width (`@phone-only`), but two: a `@phone`
+ * row that sets 1440 and 390 px itself outside `iphone`, and a `@firefox` row that sets a short
+ * phone's screen itself.
  */
 import { CONTROL } from "../web/src/components/control-names";
 import { ASK_CARD_WORDS } from "../web/src/features/ask-body/ask-body-words";
 import { DONE_WORDS } from "../web/src/features/inbox/done-words";
+import { TYPE_LABELS } from "../web/src/features/inbox/grouping";
 import {
   createAsk,
   createIssue,
@@ -16,6 +19,7 @@ import {
   withOpenedAsk,
 } from "./api";
 import { control } from "./filters";
+import { expectStillOnBody, scrollOffsets } from "./frames";
 import {
   assigneeValue,
   hidePhoneOptions,
@@ -27,6 +31,7 @@ import {
   backToList,
   headControls,
   inboxRow,
+  openPageControl,
   paneScroller,
   readingView,
   selectRow,
@@ -35,6 +40,7 @@ import { replyRowId, seedCommentThread } from "./inbox-threads";
 import { drawnIds } from "./inbox-view";
 import { modKey } from "./keyboard-palette";
 import { keyboardFollowsFocus, PHONE_KEYBOARD } from "./phone-keyboard";
+import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
 import { PHONE_ASK_BODY_TOP } from "./table-controls";
 import { type BrowserContext, expect, type Locator, type Page, type TestInfo, test } from "./test";
 import { assertPageFits } from "./unclipped";
@@ -306,8 +312,8 @@ test("on a phone the Inbox lists its first row within 56 px of the top, under on
 // The phone's opened item: the card's body starts within 92 px of the screen's top, an urgent
 // question's too, and at most one strip of 44 px holds still, top and foot together. The strip
 // slides away as the item scrolls down, so nothing holds still then, and comes back as it scrolls
-// up. The arrows step through the rows in the list's order, and More holds the item's controls.
-// The numbers are read first, before any check of the design.
+// up. The arrows step through the rows in the list's order, and the card's own frame head holds
+// the item's controls. The numbers are read first, before any check of the design.
 // SLOW(>=2s): two questions and a thread seeded, then three opened items, two scrolls and the
 // arrows through all three.
 test("on a phone an opened item's card body starts within 92 px of the top, under one strip of 44 px that slides away on scroll @phone @phone-only", async ({
@@ -345,8 +351,7 @@ test("on a phone an opened item's card body starts within 92 px of the top, unde
     // An urgent question's content starts as high, and its urgency is a word in the card's own
     // actions line under the question - "High", as the design writes each urgency (design v7,
     // Part 2, 9.2 row 1): on a phone the card draws its own actions rather than the strip above
-    // it (the owner's finding of 2026-11-30 01:39Z, item 4; dispatch://INFRA-6758 c-fixes
-    // row 3), so the strip holds the kind, the title and the item's place alone.
+    // it (c-fixes row 3), so the strip holds the kind, the title and the item's place alone.
     await selectRow(page, seed.longId);
     const longCard = view.getByTestId(`ask-${seed.longId}`);
     const longWords = longCard.getByText(seed.longFirstLine);
@@ -636,8 +641,9 @@ test("on a phone an opened item's strip comes first in the focus order and stays
 });
 
 // The Inbox's keys reach what they name on a phone: `f` opens the bar's search with the focus in
-// it, and `h`, from a question's row or from its opened item, opens More at the question's
-// Snooze, on the screen.
+// it, and `h`, from a question's row or from its opened item, puts the focus on the question's
+// Snooze, in the card's own frame head, on the screen. The title's "opens More" is from when the
+// reading view's More held that Snooze; the view draws no More now.
 // SLOW(>=2s): two questions and a thread seeded, then the keys from the list and the item.
 test("on a phone f opens the search and h opens More at the question's Snooze @phone @phone-only", async ({
   browser,
@@ -661,7 +667,8 @@ test("on a phone f opens the search and h opens More at the question's Snooze @p
     await expect(snooze).toBeFocused();
     await expect(snooze).toBeVisible();
 
-    // From the opened item: the same Snooze, with More shut before the key.
+    // From the opened item: the same Snooze. The view draws no More now, so the check below that
+    // its panel is shut before the key finds no panel.
     await backToList(page);
     await selectRow(page, seed.longId);
     await expect(paneScroller(page)).toBeFocused();
@@ -864,8 +871,6 @@ test("removing the agent while Type is open keeps the Filter usable and every ro
     await type.click();
     const choices = page.getByRole("listbox", { name: "Type options" });
     const question = choices.getByRole("option", { name: /^Question,/ });
-    // Type's choices are read as Type opens, before any press on them: a page that fails to
-    // draw them fails this read, rather than a press that waits for an option to come.
     await expect(question, `${width}px: Type options, shown once Type is pressed`).toBeVisible();
     await question.click();
     await expect(type).toContainText("Any");
@@ -874,9 +879,8 @@ test("removing the agent while Type is open keeps the Filter usable and every ro
     await expect(page).not.toHaveURL(/[?&]agent=/);
     await expect(panel.locator("[data-inbox-agent-row]")).toHaveCount(0);
     await expect(choices).toBeVisible();
-    await expect(choices.getByRole("option")).toHaveCount(5);
+    await expect(choices.getByRole("option")).toHaveCount(Object.keys(TYPE_LABELS).length);
     const height = await page.evaluate(() => (matchMedia("(pointer: coarse)").matches ? 36 : 28));
-    // The agent row's removal and Type's five choices were awaited above, so these rows are settled.
     for (const row of await panel.locator("[data-field-row]").all()) {
       await expect
         .poll(() => row.evaluate((node) => node.getBoundingClientRect().height), {
@@ -893,5 +897,144 @@ test("removing the agent while Type is open keeps the Filter usable and every ro
     await expect(panel).toHaveCount(0);
     await expect(inboxSearchBox(page)).toHaveValue("replay");
     await expect(inboxRow(page, seed.thread)).toBeVisible();
+  }
+});
+
+/** A short phone window: a phone 360 px wide held sideways, 640 by 360, with its page zoomed to
+ *  200%, leaves 320 by 180 CSS px. There an opened question's card, whose frame head holds the
+ *  item's controls, runs past the reading view's one scroller under the strip. */
+const SHORT_PHONE_SCREEN = { height: 180, width: 320 };
+
+// @firefox: the engine makes a box that scrolls a Tab stop of its own,
+// holding controls or not. On a phone an opened item's head controls stand in its card's frame
+// head, inside the reading view's one scroller, which scrolls once the card runs past it on a
+// short screen. The view draws no More, whose panel would hold nothing (the design's Part 2,
+// 9.4): the head's "⋯" menu holds Open page and the copy controls instead. The row walks every
+// Tab stop with that menu open, so the walk reads both boxes the item's controls can scroll in:
+// the scroller and the menu's panel.
+// SLOW(>=2s): two questions and a thread seeded, one item opened at a short phone's window, its
+// head's "⋯" menu opened and every Tab stop of the page walked.
+test("an opened phone Inbox item taller than a short screen makes no unnamed Tab stop @firefox", async ({
+  browser,
+}) => {
+  const seed = await seedPhoneInbox();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await openPhoneInbox(alice);
+    await page.setViewportSize(SHORT_PHONE_SCREEN);
+    await selectRow(page, seed.shortId);
+    const controls = await headControls(page);
+    await expect(
+      readingView(page).locator("[data-inbox-more]"),
+      "the view draws a More"
+    ).toHaveCount(0);
+    await expect(
+      paneScroller(page).locator("[data-ask-card-head]").first(),
+      "the reading view's scroller does not hold the card's head"
+    ).toBeVisible();
+    await expectRunsPast(paneScroller(page), "the reading view's scroller at 320 by 180", {
+      axis: "y",
+    });
+
+    // The menu is opened before the walk and read open after it, so the walk crosses its panel.
+    await openPageControl(page);
+    const more = controls.locator("[data-ask-more]").first();
+    const menu = controls.locator("[data-ask-more-menu]").first();
+    await expect(more, "the head's ⋯ menu did not open").toHaveAttribute("aria-expanded", "true");
+    await expect(
+      menu.getByRole("link", { exact: true, name: "Open page" }),
+      "the open menu does not show Open page"
+    ).toBeVisible();
+    const stops = await walkTabStops(page, { bound: 300 });
+    await expect(more, "the menu shut in the Tab walk").toHaveAttribute("aria-expanded", "true");
+    expectNoUnnamedScrollStop({ "phone Inbox item at 320 by 180": stops });
+  } finally {
+    await alice.close();
+  }
+});
+
+// While a row is marked, the selection bar stands in the opened item's strip's place and holds the
+// item's controls. Another session withdraws the marked question through the server's API, with
+// no press or key of the reader's live: the selection empties, and the bar goes with the item's
+// Back that held the focus, as the strip comes back with its own. That going is no act of the
+// reader's, so the focus stays on the page's body and nothing scrolls, as
+// `components/focus-place.ts` answers every such loss. The question marked is not the one opened,
+// whose going would close the view.
+// SLOW(>=2s): two questions and a thread seeded, one marked and another opened, then a withdrawal.
+test("on a phone a marked question another session withdraws takes the selection bar from the focus on its Back, and the focus stays on the body with nothing scrolled @phone @phone-only", async ({
+  browser,
+}) => {
+  const seed = await seedPhoneInbox();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await openPhoneInbox(alice);
+    const bar = page.getByRole("toolbar", { name: "Selected rows" });
+    await inboxRow(page, seed.shortId).getByRole("checkbox").check();
+    await expect(bar).toContainText("1 selected");
+    await selectRow(page, seed.longId);
+    await expect(readingView(page).locator("[data-inbox-reading-bar]")).toHaveCount(0);
+    // Focused by the page's own call, not by a press: no press of the reader's is armed.
+    const back = bar.getByRole("button", { exact: true, name: "Back to the Inbox list" });
+    await back.focus();
+    await expect(back).toBeFocused();
+    const offsets = await scrollOffsets(page);
+    const before = await offsets();
+
+    await resolveAsk(
+      seed.shortId,
+      { kind: "retracted", reason: "Answered on another issue." },
+      session
+    );
+    await expect(inboxRow(page, seed.shortId)).toHaveCount(0);
+    await expect(bar).toHaveCount(0);
+    await expect(readingView(page)).toHaveAttribute("data-inbox-reading-row", seed.longId);
+    await expect(
+      readingView(page)
+        .locator("[data-inbox-reading-bar]")
+        .getByRole("button", { exact: true, name: "Back to the Inbox list" }),
+      "the bar's going drew no strip with its Back"
+    ).toBeVisible();
+    await expectStillOnBody(page, offsets, before, "the selection bar went with the withdrawn row");
+  } finally {
+    await alice.close();
+  }
+});
+
+// The page's own call puts the focus on the open question's Back, and another session withdraws
+// that question: the list comes back saying the item left, with the focus on the body and the list
+// and the window where they stood before the question was opened (`components/focus-place.ts`'s
+// doc has the rule).
+// SLOW(>=2s): two questions and a thread seeded, one opened, then its withdrawal.
+test("on a phone an open question another session withdraws brings the list back with the focus on the body and nothing scrolled @phone @phone-only", async ({
+  browser,
+}) => {
+  const seed = await seedPhoneInbox();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await openPhoneInbox(alice);
+    // Read with the list drawn, so the boxes held are the list's and the window, which the view's
+    // going brings back.
+    const offsets = await scrollOffsets(page);
+    const before = await offsets();
+    await selectRow(page, seed.shortId);
+    // Focused by the page's own call, not by a press: no press of the reader's is armed.
+    const back = readingView(page)
+      .locator("[data-inbox-reading-bar]")
+      .getByRole("button", { exact: true, name: "Back to the Inbox list" });
+    await back.focus();
+    await expect(back).toBeFocused();
+
+    await resolveAsk(
+      seed.shortId,
+      { kind: "retracted", reason: "Answered on another issue." },
+      session
+    );
+    await expect(readingView(page)).toHaveCount(0);
+    await expect(page.getByText("This item left your Inbox.")).toBeVisible();
+    await expect(inboxRow(page, seed.shortId)).toHaveCount(0);
+    await expect(page.locator("[data-inbox-row]")).toHaveCount(2);
+    await expectStillOnBody(page, offsets, before, "the open question's view went with it");
+  } finally {
+    await alice.close();
   }
 });

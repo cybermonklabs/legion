@@ -71,8 +71,8 @@ export const WAITING_STEP = 5;
  * nothing until that read answers.
  *
  * On the new page, the focus going inside the item sets the page's focused node to the ask, so
- * the sidebar draws that ask's facts where it draws a focused node's
- * (dispatch://INFRA-5702/spec#b-r-reads); today's page has no such group.
+ * the sidebar draws that ask's facts where it draws a focused node's;
+ * today's page has no such group.
  */
 function AskItem({
   ask,

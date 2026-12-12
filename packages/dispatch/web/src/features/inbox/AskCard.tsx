@@ -29,7 +29,7 @@ import { useThreadOrder } from "../threads/thread-order";
 import { askRepliesOwner, useMarkThreadRead } from "../threads/useMarkThreadRead";
 import { type AskCardHead, AskFrameHead } from "./AskFrameHead";
 import { AskRecipients } from "./AskRecipients";
-import { AskThread, askUploadOwner } from "./AskThread";
+import { type AskReplyBody, AskThread, askUploadOwner } from "./AskThread";
 import { AskThreadDisclosure } from "./AskThreadDisclosure";
 import type { OwnedAsk } from "./ask-name";
 import { askUrgency } from "./ask-urgency";
@@ -105,6 +105,10 @@ export interface AskCardProps {
   /** What the ask's thread is on, which each reply's head names (`ThreadOn`): passed only by the
    *  Inbox's thread body, which draws the thread inline. Every other surface names nothing. */
   threadOn?: OpenAskOwner | null;
+  /** What a host draws in each reply's body in place of its words alone (`AskReplyBody`), which
+   *  the inline thread draws: passed only by Threads' record of a question, whose replies keep
+   *  the record's own Reply and Edit. Every other host draws each reply's words alone. */
+  replyBody?: AskReplyBody;
   /** The approval's state, which stands under the question and over the approval it follows
    *  (the design's Part 2, 9.6 row 2): the Inbox's reading column draws it for an approval
    *  request, and no other host draws one. */
@@ -128,7 +132,7 @@ export interface AskCardProps {
 }
 
 /**
- * One ask on every surface, in the design the owner reviewed (dispatch://INFRA-6758; the
+ * One ask on every surface, in the design the owner reviewed (the
  * design's Parts 2 to 5): a frame in the card grey inside a hairline rule, whose head carries the
  * kind, the urgency word, the issue's priority beside it and, in the Inbox, the issue as one unit
  * and the Inbox's controls (`AskFrameHead`); under it the ask body (`ask-body/AskBody.tsx`): who
@@ -146,8 +150,8 @@ export interface AskCardProps {
  *
  * In the Inbox's phone reading view the card draws the same head as one 36 px line, so the
  * priority and Snooze stand where they stand at every other width (the owner's finding of
- * 2026-11-30 16:03Z, c-fixes row 15); the strip over the card carries the issue, the card's own
- * "⋯" holds Assign to me, and the view's More the pane's copy handles.
+ * 2026-11-30 16:03Z, c-fixes row 15); the strip over the card carries the issue, and the card's
+ * own "⋯" holds Assign to me.
  *
  * It also holds the form that holds the ask's state (`useAskAnswerForm`), which reads the ask's
  * thread. It reads it only while the card stands on screen or near it (`useQueriesOnScreen`): a
@@ -175,6 +179,7 @@ export function AskCard({
   unread,
   currentReplyId,
   threadOn,
+  replyBody,
   approvalState,
   approvalAwaits,
   documentPanel,
@@ -214,9 +219,8 @@ export function AskCard({
   const reference = itemRoute("ask", displayedAsk, askOwner);
   const uploadOwner = askUploadOwner(displayedAsk, askOwner);
   const urgency = askUrgency(displayedAsk.urgency);
-  // In a phone's reading view the strip above the card carries the item's title, and Open page
-  // and the copy handles stand in its More panel, so the card takes the tighter padding of that
-  // width.
+  // In a phone's reading view the strip above the card carries the item's title, so the card
+  // takes the tighter padding of that width.
   const dense = useContext(ReadingViewSlotsContext) !== null;
   // The card's children - its options, its record, Decline to answer and the approval it
   // follows - take the page's colours wherever the card is drawn inside `NoTooltips` (the new
@@ -379,6 +383,7 @@ export function AskCard({
         pinAnswer={documentPanel !== undefined}
         recipients={recipients}
         quote={threadQuote}
+        replyBody={replyBody}
         thread={threadQuery}
         threadOn={threadOn}
         unread={unreadReplies}
@@ -471,9 +476,9 @@ export function AskCard({
   }
 
   // The card takes the whole width of the column it stands in, inside that column's own padding,
-  // on every surface: no column of the app chooses a width of its own for it (the owner's words
-  // of 2026-11-30 19:45Z and 20:04Z; INFRA-6758's architect, Verification v26 row 10, which
-  // takes away Part 5's rule 8 for the card). The columns' own widths are dispatch://INFRA-6938's.
+  // on every surface: no column of the app chooses a width of its own for it (Verification v26
+  // row 10, which takes away Part 5's rule 8 for the card).
+  // The columns' own widths are set separately.
   return (
     <article
       aria-label={label}

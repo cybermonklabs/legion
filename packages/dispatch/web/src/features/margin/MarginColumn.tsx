@@ -1,5 +1,7 @@
-import { lazy, type ReactNode, Suspense } from "react";
+import { lazy, type ReactNode, Suspense, useLayoutEffect, useRef } from "react";
+import { useLocation } from "react-router-dom";
 
+import { abortOnReaderAct } from "../../components/reader-acts";
 import { MarginCodeComing } from "../issue-page/margin-slot";
 import type { MarginProps } from "./Margin";
 import { MARGIN_COLUMN_CLASS, useMarginLayout } from "./useMarginLayout";
@@ -41,8 +43,7 @@ const Margin = lazy(() => import("./Margin").then((module) => ({ default: module
  * The room, because the page beside it is laid out in what is left of the window: a fallback
  * that takes none leaves the body a column wider for the frames before the code lands and
  * narrows it when it does, which moves every line of the body and every control in it - the
- * same move row 26 holds the approval's controls to (INFRA-6758's architect, 2026-12-02,
- * dispatch://INFRA-6758/comment/5d31ddaa-3e2b-4c35-b498-7fd0805e06f7). It is the margin's own
+ * same move row 26 holds the approval's controls to. It is the margin's own
  * box with nothing in it: the same class the margin's column carries, so the breakpoint that
  * places the column places this too, and the same width, which the margin's own rule reads from
  * the reader's preference the shell holds and clamps (`useMarginLayout.ts`). It is empty and
@@ -80,9 +81,18 @@ export function MarginColumnFallback(props: MarginProps): ReactNode {
 }
 
 export function MarginColumn(props: MarginProps): ReactNode {
+  const { key } = useLocation();
+  const addressActs = useRef<AbortController | undefined>(undefined);
+  // Starts the margin's address watch before its lazy code loads; see the module doc of
+  // `components/focus-place.ts`.
+  useLayoutEffect(() => {
+    const acts = abortOnReaderAct();
+    addressActs.current = acts;
+    return () => acts.abort();
+  }, [key]);
   return (
     <Suspense fallback={<MarginColumnFallback {...props} />}>
-      <Margin {...props} />
+      <Margin {...props} addressActs={addressActs} />
     </Suspense>
   );
 }

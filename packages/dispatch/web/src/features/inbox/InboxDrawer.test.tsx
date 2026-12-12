@@ -5,7 +5,9 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { useState } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pickIn } from "../../__tests__/issue-picks";
+import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import { answerAskAnswers, answerAskSnoozes } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import type { InboxRow } from "../../api/types";
@@ -65,10 +67,11 @@ async function drawerRow(
   return row;
 }
 
-function renderDrawer() {
-  const queryClient = new QueryClient({
+function renderDrawer(
+  queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
-  });
+  })
+) {
   return render(
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
@@ -224,6 +227,75 @@ test("Answering an ask inside the drawer submits and removes it from the list, s
   }
 });
 
+test("a drawer option-key landing cancelled by the reader stays cancelled after a live update removes their control", async () => {
+  const user = userEvent.setup();
+  // The second option is not drawn yet. The real drawer holds the numeric key until a later
+  // Inbox read supplies it; a newer read must not resurrect the key once the reader moved.
+  const original = issueAsk({
+    options: [{ label: "Ship" }],
+    snoozed_until: new Date(Date.now() + 60 * 60_000).toISOString(),
+  });
+  const served = [original];
+  const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
+  const getAsk = mockAskReads(served);
+  const answerAsk = answerAskAnswers();
+  const queryClient = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  const view = renderDrawer(queryClient);
+  let stopScrolls = () => {};
+  try {
+    await user.click(screen.getByRole("button", { name: "Open inbox" }));
+    const dialog = await screen.findByRole("dialog", { name: "Inbox" });
+    const later = await within(dialog).findByRole("button", { name: /^Later \(1\)/ });
+    await user.click(later);
+    const row = await drawerRow(user, dialog, "ask-a", false);
+    act(() => row.focus());
+    await user.keyboard("2");
+    const card = await within(dialog).findByTestId("ask-ask-a");
+    expect(await within(card).findByRole("radio", { name: "Ship" })).not.toBeChecked();
+    expect(within(card).queryByRole("radio", { name: "Hold" })).toBeNull();
+
+    // The group control is outside every row. The reader moves there before another session's
+    // Un-snooze removes the last Later group and drops the focus onto the body.
+    act(() => later.focus());
+    expect(later).toHaveFocus();
+    served[0] = { ...original, snoozed_until: null };
+    await act(async () => {
+      await queryClient.refetchQueries({ queryKey: ["inbox"] });
+    });
+    expect(within(dialog).queryByRole("button", { name: /^Later / })).toBeNull();
+    expect(document.activeElement).toBe(document.body);
+    const scrolls: WatchedScroll[] = [];
+    stopScrolls = watchScrolls((scroll) => scrolls.push(scroll));
+
+    served[0] = {
+      ...original,
+      snoozed_until: null,
+      options: [{ label: "Ship" }, { label: "Hold" }],
+    };
+    await act(async () => {
+      await queryClient.refetchQueries({ queryKey: ["inbox"] });
+    });
+    const hold = await within(dialog).findByRole("radio", { name: "Hold" });
+    expect(hold).not.toBeChecked();
+    expect(within(dialog).getByRole("radio", { name: "Ship" })).not.toBeChecked();
+    expect(answerAsk).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(document.body);
+    await afterFrameAndTasks();
+    expect(hold).not.toBeChecked();
+    expect(answerAsk).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(document.body);
+    expect(scrolls).toEqual([]);
+  } finally {
+    stopScrolls();
+    view.unmount();
+    answerAsk.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
 test("Escape with a row focused backs out of the row first; only a second Escape closes the drawer", async () => {
   const user = userEvent.setup();
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([issueAsk()]);
@@ -291,9 +363,8 @@ function bindingApplies(scope: string, id: string): boolean {
 
 // In the drawer the dialog scope is the only one consulted, so the card's keys and the list's
 // Escape share it with the drawer's own Close; in each scope no two bindings of one key can act
-// at once, and Escape acts in its order: a card asking
-// back returns to answering, and the reader stays in the card.
-test("on a phone, the drawer holds no two bindings of a key that act at once, and Escape leaves Ask back in the card", async () => {
+// at once, and Escape from the card is the list's way back to the row.
+test("on a phone, the drawer holds no two bindings of a key that act at once, and Escape goes back to the row", async () => {
   const user = userEvent.setup();
   const window_ = window as unknown as {
     happyDOM: { setViewport(size: { width: number }): void };
@@ -326,33 +397,21 @@ test("on a phone, the drawer holds no two bindings of a key that act at once, an
     expect(bindingApplies(DIALOG_SCOPE, "rewrite")).toBe(true);
     expect(bindingApplies(DIALOG_SCOPE, "back")).toBe(true);
 
-    // `b` asks back, from the card: the box takes the focus and the action reads Ask back.
-    await user.keyboard("b");
-    const box = within(card).getByLabelText("Your answer");
-    await waitFor(() => expect(box).toHaveFocus());
+    // With no option picked the action asks back; picking one makes it Answer.
     expect(within(card).getByRole("button", { name: "Ask back" })).toBeTruthy();
-    expect(appKeymap.conflicts()).toEqual([]);
-    expect(bindingApplies(DIALOG_SCOPE, "back")).toBe(false);
-
-    // Escape in the box returns it to answering and leaves the reader in it, the drawer open.
-    await user.keyboard("{Escape}");
+    await user.click(ship);
     expect(within(card).getByRole("button", { name: "Answer" })).toBeTruthy();
-    expect(box).toHaveFocus();
-    expect(screen.getByRole("dialog", { name: "Inbox" })).toBe(dialog);
 
-    // Asking back again, with the focus back on an option: Escape, the keymap's own there, stops
-    // asking back first, before the list's way to the row and the drawer's Close.
+    // `b` sends what the box holds as a question back; over an empty box it refuses and sends
+    // nothing, and the action is Answer throughout.
     act(() => ship.focus());
     await user.keyboard("b");
-    await waitFor(() => expect(box).toHaveFocus());
-    act(() => ship.focus());
-    expect(appKeymap.conflicts()).toEqual([]);
-    await user.keyboard("{Escape}");
+    expect(within(card).getByText("Write something first.")).toBeTruthy();
     expect(within(card).getByRole("button", { name: "Answer" })).toBeTruthy();
-    expect(ship).toHaveFocus();
-    expect(screen.getByRole("dialog", { name: "Inbox" })).toBe(dialog);
+    expect(appKeymap.conflicts()).toEqual([]);
+    expect(bindingApplies(DIALOG_SCOPE, "back")).toBe(true);
 
-    // Not asking back, Escape from the card is the list's: back to the row.
+    // Escape from the card is the list's: back to the row, the drawer open.
     await user.keyboard("{Escape}");
     expect(row).toHaveFocus();
     expect(screen.getByRole("dialog", { name: "Inbox" })).toBe(dialog);

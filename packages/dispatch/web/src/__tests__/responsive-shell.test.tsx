@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, expect, test } from "bun:test";
+import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -7,17 +7,25 @@ import { MemoryRouter } from "react-router-dom";
 import { ApiError, api } from "../api/client";
 import type { Agent, InboxRow, IssueDetails, UserAgentState } from "../api/types";
 import { AuthGate } from "../app";
+import { CONTROL } from "../components/control-names";
+import { controlBar } from "./chips-line";
 import { jump, onFakeClock } from "./fake-clock";
+import { nextFrame } from "./frames";
+import { issueSidebarFold } from "./issue-details";
+import { installResizeObserver, type WatchedScroll, watchScrolls } from "./scroll-box";
 import { answerAgentStates } from "./send-answers";
+import { userOnFakeClock } from "./user";
 import { noCoverage, noDecisions } from "./waiting-reads";
 // The issue page is a lazy route of the app, and the live view's page and the margin lazy parts
 // of the shell (`MountedLiveViews.tsx`, `MarginColumn.tsx`, which mounts the margin on every
 // route). A module's first compile is not what a wait is for, and a load a row starts and ends
-// before lands in a later row as React's report of a suspended resource outside `act`. So the
-// three modules are loaded here, with the test file, and no row starts or waits for that load.
+// before lands in a later row as React's report of a suspended resource outside `act`. These
+// modules are loaded here, with the test file, and no row starts or waits for that load.
 import "../features/agent-view/AgentConversationPage";
 import "../features/issue-page/IssuePage";
+import "../features/issue-page/IssueOutlinePage";
 import "../features/margin/Margin";
+import { stubReads } from "../features/issue-page/slots/stage-fixtures";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 import { COMPACT_VIEWPORT_QUERY } from "../features/shell/useDialog";
 
@@ -95,11 +103,13 @@ const originalApi = {
   getIssue: api.getIssue,
   getIssueCoverage: api.getIssueCoverage,
   getIssueDecisions: api.getIssueDecisions,
+  getIssueReferences: api.getIssueReferences,
   getIssueSubscribers: api.getIssueSubscribers,
   getMyAgentState: api.getMyAgentState,
   getMyState: api.getMyState,
   listAgentMessages: api.listAgentMessages,
   listAgents: api.listAgents,
+  listArtifacts: api.listArtifacts,
   listComments: api.listComments,
   listIssueAsks: api.listIssueAsks,
   listIssues: api.listIssues,
@@ -129,7 +139,8 @@ function renderShellAt(
   inbox: InboxRow[] = [],
   unreadThreads = 0,
   listedAgents: Agent[] = [],
-  at = "/issues/CORE-1/children"
+  at = "/issues/CORE-1/children",
+  readIssue: () => Promise<IssueDetails> = async () => issue
 ): QueryClient {
   setViewport(width);
   api.whoAmI = async () => ({ event_head: "0", kind: "user", login: "alice" });
@@ -180,7 +191,7 @@ function renderShellAt(
   api.getMyState = async () => ({
     "CORE-1": { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 },
   });
-  api.getIssue = async () => issue;
+  api.getIssue = readIssue;
   api.getInbox = async () => inbox;
   api.listProjects = async () => [
     {
@@ -550,3 +561,130 @@ test("the desktop collapse control paints a rail and reserves its own gutter", a
   await user.click(within(rail).getByRole("button", { name: "Expand open agents" }));
   expect(screen.getByTestId("main-content")).not.toHaveClass("xl:pr-20");
 });
+
+// Shift+S, the reader's own key in this tab, shows the sidebar at the same viewport while Upload,
+// an action of the Artifacts tab's bar, holds the focus: the shell arms the bar's hand-off for that
+// key (`armBarFor`), so the bar it narrows past 640 px hands the focus to More, where Upload now
+// is. happy-dom lays out nothing, so the bar is drawn as wide as the sidebar's rail or the sidebar
+// leaves it, and its observers are told it resized, as a browser tells them in the next frame.
+test("Shift+S that shows the sidebar and narrows the Artifacts bar under a focused Upload hands the focus to More", async () => {
+  const sidebar = "dispatch.shell.sidebar:alice";
+  window.localStorage.setItem(sidebar, "hidden");
+  const sizes = installResizeObserver();
+  const original = Element.prototype.getBoundingClientRect;
+  const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    if (this.getAttribute("data-control") !== CONTROL.controlRow) return original.call(this);
+    return new DOMRect(0, 0, screen.queryByTestId("sidebar-rail") === null ? 600 : 800, 44);
+  });
+  api.listArtifacts = async () => [];
+  api.getIssueReferences = () => Promise.reject(new ApiError(503, { error: "unavailable" }));
+  try {
+    const queryClient = renderShellAt(1280, [], 0, [], "/issues/CORE-1/artifacts");
+    const bar = await waitFor(() => controlBar("the Artifacts tab"));
+    const upload = await within(bar).findByRole("button", { name: "Upload" });
+    expect(screen.getByTestId("sidebar-rail")).toBeTruthy();
+    act(() => upload.focus());
+    expect(upload).toHaveFocus();
+    await onFakeClock(async () => {
+      const user = userOnFakeClock();
+      await user.keyboard("{Shift>}S{/Shift}");
+      expect(screen.queryByTestId("sidebar-rail")).toBeNull();
+      sizes.resize();
+      expect(within(bar).queryByRole("button", { name: "Upload" })).toBeNull();
+      expect(within(bar).getByRole("button", { name: "More" })).toHaveFocus();
+    });
+    // The sidebar Shift+S showed reads what it lists; its answers land inside the row.
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+  } finally {
+    boxes.mockRestore();
+    sizes.restore();
+    window.localStorage.removeItem(sidebar);
+  }
+});
+
+// From 761 to 1279 px Shift+M opens and closes the issue page's folded sidebar
+// (`IssueOutlinePage`), and the page takes the key while its issue read is still out. Pressed
+// twice before the read answers, the fold stays closed once the address it followed lands, the
+// reader keeps the focus, nothing scrolls, and the fold's own control still opens it. Pressed
+// once, the fold is open when the issue draws.
+for (const toggles of [2, 1]) {
+  test(
+    toggles === 2
+      ? "Shift+M twice before the issue read answers keeps the followed address from reopening the tablet sidebar"
+      : "Shift+M once before the issue read answers keeps the tablet sidebar open",
+    async () => {
+      const user = userEvent.setup();
+      const answer = Promise.withResolvers<IssueDetails>();
+      let reads = 0;
+      const client = renderShellAt(
+        1024,
+        [],
+        0,
+        [],
+        "/issues/CORE-1/collaborators?issue_page=new",
+        () => {
+          reads += 1;
+          return answer.promise;
+        }
+      );
+      const outlineReads = [
+        ...stubReads(),
+        spyOn(api, "getIssueEvents").mockResolvedValue([]),
+        spyOn(api, "listSteps").mockResolvedValue({ issue: issue.key, tasks: [] }),
+        spyOn(api, "listHandoffs").mockResolvedValue([]),
+      ];
+      const collaborators = spyOn(api, "getIssueCollaborators").mockResolvedValue({
+        agents: [],
+        issue_key: issue.key,
+        legion_registry: "ok",
+        people: [],
+      });
+      const scrolls: WatchedScroll[] = [];
+      let stopScrolls = () => {};
+      try {
+        await screen.findByText("Loading issue…");
+        expect(reads, "the issue read was not held").toBeGreaterThan(0);
+        expect(screen.queryByTestId("issue-column")).toBeNull();
+        stopScrolls = watchScrolls((scroll) => scrolls.push(scroll));
+        for (let press = 0; press < toggles; press += 1) {
+          await user.keyboard("{Shift>}M{/Shift}");
+        }
+        expect(screen.getByText("Loading issue…")).toBeInTheDocument();
+        const reader = screen.getByRole("link", { name: "Skip to content" });
+        act(() => reader.focus());
+        expect(reader).toHaveFocus();
+        await act(async () => answer.resolve(issue));
+        await screen.findByTestId("issue-column");
+        await act(nextFrame);
+        await act(nextFrame);
+        const fold = issueSidebarFold();
+        if (toggles === 1) {
+          expect(fold, "the page dropped the Shift+M pressed before its read").toHaveAttribute(
+            "aria-expanded",
+            "true"
+          );
+        } else {
+          expect(fold, "the held address reopened the reader-closed sidebar").toHaveAttribute(
+            "aria-expanded",
+            "false"
+          );
+          expect(document.activeElement, "the held address took the reader's focus").toBe(reader);
+          expect(scrolls, "the held address scrolled the page").toEqual([]);
+          await user.click(fold);
+          expect(fold, "the reader could not reopen the sidebar").toHaveAttribute(
+            "aria-expanded",
+            "true"
+          );
+        }
+      } finally {
+        stopScrolls();
+        cleanup();
+        client.clear();
+        collaborators.mockRestore();
+        for (const read of outlineReads) read.mockRestore();
+      }
+    }
+  );
+}

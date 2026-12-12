@@ -11,9 +11,10 @@
  * `[data-page-frame]` and the window elsewhere.
  *
  * Values computed from a read also depend on the layout: locals, props, hook arguments and
- * results, and state set under a layout branch. For each mount and component above it up to the
- * routes, the census lists the branches, keys and early returns the mount sits under, the
- * enclosing elements whose class, role or dialog the layout decides, and the props it decides.
+ * results, and state set under a layout branch, directly or through a local helper that the
+ * branch calls. For each mount and component above it up to the routes, the census lists the
+ * branches, keys and early returns the mount sits under, the enclosing elements whose class,
+ * role or dialog the layout decides, and the props it decides.
  * It also lists the other layout branches in those components and the hooks they call.
  */
 import * as ts from "typescript";
@@ -507,8 +508,43 @@ function guardOf(
   return undefined;
 }
 
+/** The local helper of `unit` whose own body holds `node`: a function bound to a name, as
+ *  `const open = (…) => …` or through `useCallback`. */
+function helperHolding(node: ts.Node, unit: Comp): ts.VariableDeclaration | undefined {
+  let current: ts.Node | undefined = node.parent;
+  while (current !== undefined && current !== unit.fn) {
+    if (ts.isArrowFunction(current) || ts.isFunctionExpression(current)) {
+      const holder: ts.Node =
+        ts.isCallExpression(current.parent) && calleeName(current.parent) === "useCallback"
+          ? current.parent.parent
+          : current.parent;
+      return ts.isVariableDeclaration(holder) && ts.isIdentifier(holder.name) ? holder : undefined;
+    }
+    current = current.parent;
+  }
+  return undefined;
+}
+
+/** Where a call that no branch of its own path holds runs only while the layout says so through
+ *  the local helper it sits in (`helperHolding`): the guard of a call of that helper. */
+function helperGuardOf(
+  layout: Layout,
+  node: ts.Node,
+  env: Env
+): { readonly condition: ts.Expression; readonly why: string } | undefined {
+  const helper = helperHolding(node, env.unit);
+  if (helper === undefined || !ts.isIdentifier(helper.name)) return undefined;
+  for (const call of callsOf(helper.name.text, env.unit)) {
+    const found = lookup(call.expression as ts.Identifier, env.unit);
+    if (found.kind !== "local" || found.decl !== helper) continue;
+    const guard = guardOf(layout, call, env);
+    if (guard !== undefined) return guard;
+  }
+  return undefined;
+}
+
 /** A state is the layout's where it starts from the layout or is set to it, and as data where
- *  it is set under a branch on the layout. */
+ *  it is set under a branch on the layout, directly or through a local helper. */
 function stateShape(layout: Layout, decl: ts.VariableDeclaration, state: string, env: Env): Shape {
   const init = decl.initializer as ts.CallExpression;
   const start = pick([shapeOf(layout, init.arguments[0], env)]);
@@ -530,7 +566,7 @@ function stateShape(layout: Layout, decl: ts.VariableDeclaration, state: string,
         why: `state ${state} @${shortWhere(decl)}, set at ${lineOf(call)} to ${value.why}`,
       };
     }
-    const guard = guardOf(layout, call, env);
+    const guard = guardOf(layout, call, env) ?? helperGuardOf(layout, call, env);
     if (guard !== undefined) {
       const under = brief(guard.condition, 70);
       return {

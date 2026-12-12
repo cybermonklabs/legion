@@ -25,7 +25,6 @@
     "scripts/skill-scenarios/label-texts.test.ts": 446,
     "scripts/skill-scenarios/pod-standin.test.ts": 615,
     "scripts/skill-scenarios/production-dispatch.test.ts": 79,
-    "scripts/skill-scenarios/rig-isolation.test.ts": 2036,
     "scripts/skill-scenarios/rig.test.ts": 345926,
     "scripts/skill-scenarios/score.test.ts": 2067,
     "scripts/skill-scenarios/scored-runs-contracts.test.ts": 43,

@@ -5,6 +5,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerAskAnswers, answerIssueComments } from "../../__tests__/send-answers";
+import { splitControl } from "../../__tests__/split-action";
 import { api } from "../../api/client";
 import type {
   AnswerAskInput,
@@ -22,6 +23,7 @@ import { appKeymap } from "../shell/keymap";
 import { quotableSelection, quoteSelection } from "../threads/quote-reply";
 import { AskCard } from "./AskCard";
 import { answeredAsk, installAskCardApiMocks, renderCard, thread } from "./ask-card-fixture";
+import { selectWordsOf } from "./inbox-fixture";
 import { ApprovalLines } from "./ReadingPaneHead";
 import { useAskAnswerForm } from "./useAskAnswerForm";
 
@@ -119,11 +121,37 @@ async function menuGroups(user: UserEvent): Promise<{ key: string | null; label:
   );
 }
 
-test("an open question's menu holds its other actions in three groups, each with its key", async () => {
+// On a question with options the action itself asks back while no option is picked, so the menu
+// holds no Ask back, and holds it once an option is picked; on one with no options it is there
+// from the start, with its key.
+test("an open question's menu holds its other actions in three groups, each with its key, and Ask back only where the action reads Answer", async () => {
   const user = userEvent.setup();
   const { view } = renderCard(keyedCard(openAsk()));
   try {
     await screen.findByRole("radio", { name: /^Ship/ });
+    expect(await menuGroups(user)).toEqual([
+      [
+        { key: "r", label: "Rewrite" },
+        { key: "a", label: "Hand this question to…" },
+      ],
+      [{ key: "n", label: "Decline to answer" }],
+      [{ key: "d", label: "Define selected words" }],
+    ]);
+    // Once an option is picked the action reads Answer, and the menu offers Ask back.
+    await user.keyboard("{Escape}");
+    await user.click(screen.getByRole("radio", { name: /^Ship/ }));
+    expect((await menuGroups(user)).flat()).toContainEqual({ key: "b", label: "Ask back" });
+    // Define acts on words selected in the question, and none are.
+    expect(screen.getByRole("menuitem", { name: "Define selected words" })).toHaveAttribute(
+      "aria-disabled",
+      "true"
+    );
+  } finally {
+    view.unmount();
+  }
+  const free = renderCard(keyedCard(openAsk({ options: [] })));
+  try {
+    await screen.findByRole("button", { name: "Answer" });
     expect(await menuGroups(user)).toEqual([
       [
         { key: "r", label: "Rewrite" },
@@ -133,23 +161,57 @@ test("an open question's menu holds its other actions in three groups, each with
       [{ key: "n", label: "Decline to answer" }],
       [{ key: "d", label: "Define selected words" }],
     ]);
-    // Define acts on words selected in the question, and none are.
-    expect(screen.getByRole("menuitem", { name: "Define selected words" })).toHaveAttribute(
-      "aria-disabled",
-      "true"
-    );
+  } finally {
+    free.view.unmount();
+  }
+});
+
+// `b` sends what the box holds as a question back on every open ask, at once, and never changes
+// the action: over a picked option it stays Answer.
+test("`b` sends the box as a question back over a picked option, and leaves the action Answer", async () => {
+  const user = userEvent.setup();
+  const posted = answerIssueComments().mockImplementation(
+    () => Promise.withResolvers<Comment>().promise
+  );
+  const { view } = renderCard(keyedCard(openAsk()));
+  try {
+    const ship = await card().findByRole("radio", { name: /^Ship/ });
+    expect(card().getByRole("button", { name: "Ask back" })).toBeTruthy();
+    await user.click(ship);
+    expect(card().getByRole("button", { name: "Answer" })).toBeTruthy();
+    const box = card().getByLabelText("Your answer");
+    await user.click(box);
+    await user.paste("Can we wait for the freeze?");
+    act(() => ship.focus());
+    await user.keyboard("b");
+    await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+    expect(posted.mock.calls[0]?.[1]).toEqual({
+      ask_id: "ask-1",
+      body: "Can we wait for the freeze?",
+    });
+    expect(card().getByRole("button", { name: "Answer" })).toBeTruthy();
+    expect(card().queryByRole("button", { name: "Ask back" })).toBe(null);
   } finally {
     view.unmount();
   }
 });
 
-/** Selects every word under `element`, as a reader's drag over it would. */
-function selectWordsOf(element: Element): void {
-  const range = document.createRange();
-  range.selectNodeContents(element);
-  window.getSelection()?.removeAllRanges();
-  window.getSelection()?.addRange(range);
-}
+// With an empty box `b` refuses as the action's Ask back does, says why under the box, and sends
+// nothing.
+test("`b` over an empty box refuses and sends nothing", async () => {
+  const user = userEvent.setup();
+  const posted = answerIssueComments();
+  const { view } = renderCard(keyedCard(openAsk({ options: [] })));
+  try {
+    const ship = await card().findByRole("button", { name: "Answer" });
+    act(() => ship.focus());
+    await user.keyboard("b");
+    expect(card().getByText("Write something first.")).toBeTruthy();
+    expect(posted).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+  }
+});
 
 // An anchored ask's quote and its document's name are the document's words, not the ask's: a
 // selection of them offers no Define - the menu's item is refused as with nothing selected, `d`
@@ -204,7 +266,7 @@ test("a selection of an anchored ask's quote offers no Define, and q still quote
     act(() => chevron.focus());
     selectWordsOf(quote);
     await user.keyboard("q");
-    expect(card().getByRole("textbox", { name: "Your answer" })).toHaveValue(
+    expect(card().getByRole("textbox", { name: "Ask a question back" })).toHaveValue(
       "> The chosen passage.\n\n"
     );
 
@@ -332,11 +394,20 @@ test("a drag across a settled ask's question and options quotes their words into
   }
 });
 
-test("an approval request's menu is shorter: it is not rewritten and cannot be declined", async () => {
+// An approval request is answered by the card's own Approve and Request changes, so its split
+// button draws no action, and so no action that asks back: its menu keeps Ask back, which sends
+// the box as a question back on the request, never an answer that approves it.
+test("an approval request's menu is shorter: it is not rewritten and cannot be declined, and it holds Ask back, which sends a question back", async () => {
   const user = userEvent.setup();
+  const posted = answerIssueComments().mockImplementation(
+    () => Promise.withResolvers<Comment>().promise
+  );
+  const answered = answerAskAnswers();
   const { view } = renderCard(keyedCard(approvalAsk()));
   try {
     await screen.findByRole("button", { name: "Approve" });
+    expect(card().queryByRole("radio", { name: "Approve" })).toBe(null);
+    expect(splitControl(view.container).querySelector("[data-ask-action]")).toBe(null);
     expect(await menuGroups(user)).toEqual([
       [
         { key: "b", label: "Ask back" },
@@ -344,6 +415,18 @@ test("an approval request's menu is shorter: it is not rewritten and cannot be d
       ],
       [{ key: "d", label: "Define selected words" }],
     ]);
+    await user.keyboard("{Escape}");
+
+    await user.click(card().getByLabelText("Note (optional)"));
+    await user.paste("Which version should I read?");
+    await user.click(screen.getByRole("button", { name: "More actions" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Ask back" }));
+    await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+    expect(posted.mock.calls[0]?.[1]).toEqual({
+      ask_id: "ask-1",
+      body: "Which version should I read?",
+    });
+    expect(answered).not.toHaveBeenCalled();
   } finally {
     view.unmount();
   }
@@ -612,7 +695,7 @@ test("a press on the card's own text puts the card in hand, and Enter then puts 
     await user.click(screen.getByText(ask.question));
     expect(screen.getByTestId(`ask-${ask.id}`)).toHaveFocus();
     await user.keyboard("{Enter}");
-    expect(card().getByRole("textbox", { name: "Your answer" })).toHaveFocus();
+    expect(card().getByRole("textbox", { name: "Ask a question back" })).toHaveFocus();
   } finally {
     view.unmount();
   }
@@ -653,7 +736,7 @@ test("an ask body with no card around it is in hand the same way, and Enter puts
     const body = view.container.querySelector("[data-ask-body]");
     expect(body).toHaveFocus();
     await user.keyboard("{Enter}");
-    expect(screen.getByRole("textbox", { name: "Your answer" })).toHaveFocus();
+    expect(screen.getByRole("textbox", { name: "Ask a question back" })).toHaveFocus();
   } finally {
     view.unmount();
   }
@@ -682,7 +765,7 @@ test("the card's send key sends nothing while a picture pasted into the answer u
     </KeymapProvider>
   );
   try {
-    const answer = (await card().findByLabelText("Your answer")) as HTMLTextAreaElement;
+    const answer = (await card().findByLabelText("Ask a question back")) as HTMLTextAreaElement;
     // An answer this card sends: an option picked, and a note in the box.
     await user.click(await card().findByRole("radio", { name: /^Ship/ }));
     await user.click(answer);
@@ -716,6 +799,60 @@ test("the card's send key sends nothing while a picture pasted into the answer u
     view.unmount();
     uploadArtifact.mockRestore();
     answerAsk.mockRestore();
+  }
+});
+
+// `b` and the menu's Ask back wait for a picture pasted into the box as the card's send does: a
+// question back sent before the upload lands goes without the picture, whose link then lands in
+// the box after it. While it uploads the menu's item says so, and neither sends; once it lands
+// `b` sends the words and the picture's link together.
+test("b and the menu's Ask back send nothing while a picture pasted into the box uploads", async () => {
+  const user = userEvent.setup();
+  const { promise: landed, resolve: land } = Promise.withResolvers<void>();
+  const uploadArtifact = spyOn(api, "uploadArtifact").mockImplementation(async () => {
+    await landed;
+    return { artifact: { name: "shot.png", slug: "shot-png" }, version: { number: 1 } } as never;
+  });
+  const posted = answerIssueComments().mockImplementation(
+    () => Promise.withResolvers<Comment>().promise
+  );
+  const ask = openAsk();
+  const { view } = renderCard(keyedCard(ask));
+  try {
+    const ship = await card().findByRole("radio", { name: /^Ship/ });
+    await user.click(ship);
+    const box = card().getByLabelText("Your answer") as HTMLTextAreaElement;
+    await user.click(box);
+    await user.paste("Which region?");
+    // user-event's paste carries text, never the file this row uploads.
+    fireEvent.paste(box, {
+      clipboardData: {
+        files: [new File([new Uint8Array([137, 80, 78, 71])], "shot.png", { type: "image/png" })],
+      },
+    });
+    await card().findByText("Uploading file…");
+    act(() => ship.focus());
+    await user.keyboard("b");
+    await user.click(card().getByRole("button", { name: "More actions" }));
+    const item = await screen.findByRole("menuitem", { name: "Ask back" });
+    expect(item).toHaveAttribute("aria-disabled", "true");
+    expect(item).toHaveAccessibleDescription("A picture is still uploading");
+    await user.click(item);
+    await user.keyboard("{Escape}");
+    // Nothing went out: a send would have been made before these lines.
+    await Bun.sleep(20);
+    expect(posted).not.toHaveBeenCalled();
+
+    land();
+    const withPicture = "Which region? ![shot.png](dispatch://CORE-1/artifact/shot-png@v1)";
+    await waitFor(() => expect(box.value).toBe(withPicture));
+    act(() => ship.focus());
+    await user.keyboard("b");
+    await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+    expect(posted.mock.calls[0]?.[1]).toEqual({ ask_id: ask.id, body: withPicture });
+  } finally {
+    view.unmount();
+    uploadArtifact.mockRestore();
   }
 });
 

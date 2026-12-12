@@ -28,6 +28,7 @@ import { referencedByControlName } from "./details-names";
 import { emptyDetailsReads } from "./details-reads-fixture";
 import { type MarginDrawer, MarginSlotProvider } from "./margin-slot";
 import { NoTooltips } from "./NoTooltips";
+import { FollowingReaderActsProvider } from "./reader-acts";
 import { SHOW_MORE, showMoreName } from "./show-more-fixture";
 
 // On the new page the outline is the issue's conversation, so the foot's list of what references
@@ -49,8 +50,8 @@ beforeAll(async () => {
 beforeEach(() => setSystemTime(NOON));
 afterEach(() => setSystemTime());
 
-/** A query client that already holds the summaries of the issues the lists cite (CORE-1,
- *  CORE-2, CORE-3), as `ReferencedBy.test.tsx`'s `renderPanel` seeds them, so the renderer
+/** A query client that already holds the summaries of the issues the lists cite,
+ *  as `ReferencedBy.test.tsx`'s `renderPanel` seeds them, so the renderer
  *  reads a bare key in a citing comment's excerpt without hitting the network. */
 function clientWithSummaries(options?: { readonly staleTime: number }): QueryClient {
   const client = new QueryClient({
@@ -297,9 +298,11 @@ function renderDetails(drawer: MarginDrawer) {
       <QueryClientProvider client={queryClient}>
         <MarginProvider>
           <MarginSlotProvider drawer={drawer}>
-            <NoTooltips>
-              <CachedIssue>{(details) => <IssueReferencedBy issue={details} />}</CachedIssue>
-            </NoTooltips>
+            <FollowingReaderActsProvider>
+              <NoTooltips>
+                <CachedIssue>{(details) => <IssueReferencedBy issue={details} />}</CachedIssue>
+              </NoTooltips>
+            </FollowingReaderActsProvider>
           </MarginSlotProvider>
         </MarginProvider>
       </QueryClientProvider>
@@ -336,7 +339,12 @@ test("the foot's Referenced by reads no count until its list is read, then the r
   const listReads = () =>
     getReferences.mock.calls.filter(([to, options]) => to === REFERENCE && options === undefined)
       .length;
-  const drawer: MarginDrawer = { open: true, setOpen: () => undefined, setPage: () => undefined };
+  const drawer: MarginDrawer = {
+    closedByReader: () => false,
+    open: true,
+    setOpen: () => undefined,
+    setPage: () => undefined,
+  };
   const { unmount } = renderDetails(drawer);
 
   try {
@@ -461,7 +469,12 @@ test("the foot's Referenced by draws 20 rows at a time as one list across its so
     ],
     node: READ.node,
   });
-  const drawer: MarginDrawer = { open: true, setOpen: () => undefined, setPage: () => undefined };
+  const drawer: MarginDrawer = {
+    closedByReader: () => false,
+    open: true,
+    setOpen: () => undefined,
+    setPage: () => undefined,
+  };
   const { unmount } = renderDetails(drawer);
 
   try {

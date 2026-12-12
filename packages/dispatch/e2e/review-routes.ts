@@ -621,8 +621,10 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     name: "machine",
     path: (seed) => `/machines/${encodeURIComponent(seed.machine)}`,
     pattern: "/machines/:machine",
-    // The route placeholder also has a heading; this root mounts after the agents query settles.
-    ready: (page) => [page.getByTestId("machine-page")],
+    // Scoped to the page's own root: the shell draws a heading too in the fallback it shows while
+    // this lazy page loads (`IssuePageFallback`, web/src/app.tsx), and `MachinePage` draws its
+    // root only once the registry has answered.
+    ready: (page) => [page.getByTestId("machine-page").getByRole("heading", { level: 1 })],
   },
   {
     kind: "excluded",

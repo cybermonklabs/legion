@@ -357,7 +357,7 @@ test("Done lists each ask answered or replied to newest first, and its card and 
   }
 });
 
-// A URL or a `dispatch://` reference in a reply is one of the things the reader came to the
+// A URL or a Dispatch reference in a reply is one of the things the reader came to the
 // record to follow. The reply's words stand outside the press that shows it in the thread
 // (`ReferenceHostIs`), so the links inside its preview stay live.
 test("a link in a reply of the record is a link the reader can follow", async () => {

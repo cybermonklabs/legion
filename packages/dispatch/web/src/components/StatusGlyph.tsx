@@ -36,11 +36,18 @@ const REACT_SHAPES = eachMark(reactShapes);
 /** What `StatusGlyph` draws: a shape by its glyph alone, a status's reference mark, or its rings
  *  icon. */
 type StatusGlyphProps =
-  | { readonly glyph: StatusGlyphText; readonly set?: never }
-  | { readonly className?: never; readonly set?: never; readonly status: string }
+  | { readonly decorative?: never; readonly glyph: StatusGlyphText; readonly set?: never }
+  | {
+      readonly className?: never;
+      readonly decorative?: never;
+      readonly set?: never;
+      readonly status: string;
+    }
   | {
       /** Where the icon stands in its host: its margin and its alignment. */
       readonly className?: string;
+      /** Hide the icon from assistive technology when nearby words already say the status. */
+      readonly decorative?: boolean;
       /** The rings icon, distinct from the generic reference mark. */
       readonly set: "rings";
       readonly status: string;
@@ -54,10 +61,13 @@ type StatusGlyphProps =
  *
  *  Given `set="rings"`, one distinct icon for each of the nine statuses, 16 px square, in the
  *  design language's status colours, named and titled by the status's words. A status Dispatch
- *  does not know draws its word there. Only React draws rings icons: `statusGlyphElement` builds
- *  the reference mark alone. */
+ *  does not know draws its word there. With `decorative`, either form is hidden from assistive
+ *  technology and has no name or title: nearby words say the status instead. Only React draws
+ *  rings icons: `statusGlyphElement` builds the reference mark alone. */
 export function StatusGlyph(props: StatusGlyphProps): ReactNode {
-  if (props.set !== undefined) return setIcon(props.status, props.className ?? "");
+  if (props.set !== undefined) {
+    return setIcon(props.status, props.className ?? "", props.decorative ?? false);
+  }
   const glyph = "glyph" in props ? props.glyph : statusGlyph(props.status);
   const shapes = REACT_SHAPES[glyph].map(({ attributes, tag: Shape }, index) => (
     <Shape key={index} {...attributes} />
@@ -84,28 +94,33 @@ export function StatusGlyph(props: StatusGlyphProps): ReactNode {
   );
 }
 
-/** The status's rings icon, named and titled by its words, or the word alone for an unknown
- *  status. */
-function setIcon(status: string, className: string): ReactNode {
+/** The status's rings icon, or the word alone for an unknown status. Named and titled unless
+ *  decorative, when nearby words already say the status. */
+function setIcon(status: string, className: string, decorative: boolean): ReactNode {
   const word = statusText(status);
   if (!isIssueStatus(status)) {
     return (
-      <span className={`text-xs ${dsStatusIdleText} ${className}`} title={word}>
+      <span
+        aria-hidden={decorative || undefined}
+        className={`text-xs ${dsStatusIdleText} ${className}`}
+        title={decorative ? undefined : word}
+      >
         {word}
       </span>
     );
   }
   return (
     <svg
-      aria-label={word}
+      aria-hidden={decorative || undefined}
+      aria-label={decorative ? undefined : word}
       className={`inline-block size-4 shrink-0 ${setColour(status)} ${className}`}
       data-status-icon={status}
       data-status-icon-set="rings"
       data-testid={`status-icon-rings-${status}`}
-      role="img"
+      role={decorative ? undefined : "img"}
       viewBox={GLYPH_VIEW_BOX}
     >
-      <title>{word}</title>
+      {decorative ? null : <title>{word}</title>}
       {ringsIcon(status)}
     </svg>
   );

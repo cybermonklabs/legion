@@ -27,11 +27,11 @@
  *  Two things fail the check, each printed under its own heading:
  *
  *  - a row at or above the threshold with no marker, because A5's claim does not hold for it;
- *  - a marker every row of which came in under `STALE_BAND_SHARE` of the threshold, because a
+ *  - a marker whose executed rows all came in under `STALE_BAND_SHARE` of the threshold, because a
  *    comment that calls a row slow when it is not is a lie the next reader believes. The band is
  *    why a row that measures 1.9 s on one run keeps its marker: see the constant.
  *
- *  A marker in a file the report never ran is neither: no row of that file could have used it.
+ *  A marker covering no row the report ran is neither, even when other rows in its file ran.
  *  Those are counted apart, so a run over some of the suite judges only what it ran.
  *
  *  Usage, with a report the run writes itself:
@@ -43,8 +43,8 @@
  *  That run names no project, which is the default selection, and the three wall-clock projects
  *  carry `default: false` (`clockProjectNames`, e2e/configurations.ts), so it runs none of the
  *  five wall-clock files: `agent-workspace-budget.e2e.ts`, `agent-workspace-timing.e2e.ts`, `heavy-bodies.e2e.ts`,
- *  `inbox-dismissed-timing.e2e.ts` and `nested-directive.e2e.ts`. Their slow-row markers land
- *  in "a file the report never ran" above. Read their rows from a second report:
+ *  `inbox-dismissed-timing.e2e.ts` and `nested-directive.e2e.ts`. Their slow-row markers are counted
+ *  among those not run. Read their rows from a second report:
  *
  *    PLAYWRIGHT_JSON_OUTPUT_NAME=/tmp/clock-report.json bunx playwright test \
  *      --config e2e/playwright.config.ts --project=chromium-alone --project=firefox-alone \
@@ -114,9 +114,9 @@ export interface Verdict {
   readonly markersInBand: number;
   /** Rows at or above the threshold that no marker covers. */
   readonly unmarked: readonly Row[];
-  /** Markers in a file the report ran whose every row came in under the band. */
+  /** Markers covering executed rows, all of which came in under the band. */
   readonly stale: readonly Marker[];
-  /** Markers in a file the report never ran: judged by neither rule. */
+  /** Markers covering no executed row: judged by neither rule. */
   readonly notRun: readonly Marker[];
 }
 
@@ -250,18 +250,17 @@ export const STALE_BAND_SHARE = 0.75;
 
 /** A5, judged: which slow rows carry no marker, and which markers no row of theirs earned. */
 export function judge(rows: readonly Row[], markers: readonly Marker[], slowMs: number): Verdict {
-  const ran = new Set(rows.map((row) => basename(row.file)));
   const slow = rows.filter((row) => row.ms >= slowMs);
   const nearlySlow = rows.filter((row) => row.ms >= slowMs * STALE_BAND_SHARE);
   const unmarked = slow.filter((row) => !markers.some((marker) => covers(marker, row)));
   const overBar = markers.filter((marker) => slow.some((row) => covers(marker, row)));
   const earned = markers.filter((marker) => nearlySlow.some((row) => covers(marker, row)));
-  const judged = markers.filter((marker) => ran.has(basename(marker.file)));
+  const judged = markers.filter((marker) => rows.some((row) => covers(marker, row)));
   return {
     markersFound: markers.length,
     markersInBand: earned.length - overBar.length,
     markersUsed: earned.length,
-    notRun: markers.filter((marker) => !ran.has(basename(marker.file))),
+    notRun: markers.filter((marker) => !judged.includes(marker)),
     rowsRun: rows.length,
     rowsSlow: slow.length,
     stale: judged.filter((marker) => !earned.includes(marker)),
@@ -308,15 +307,15 @@ if (import.meta.main) {
   }
   if (verdict.stale.length > 0) {
     const band = Math.round(slowMs * STALE_BAND_SHARE);
-    console.error(`// SLOW(>=2s) comments whose every row came in under ${band} ms:`);
+    console.error(`// SLOW(>=2s) comments whose executed rows all came in under ${band} ms:`);
     for (const marker of verdict.stale) {
       console.error(`  ${marker.file}:${marker.line} ${marker.reason}`);
     }
   }
   console.error(
     `rows run ${verdict.rowsRun}, rows >= ${slowMs} ms ${verdict.rowsSlow}, ` +
-      `markers found ${verdict.markersFound} (${verdict.notRun.length} in files this report did ` +
-      `not run), markers earned ${verdict.markersUsed} (${verdict.markersInBand} by a row inside ` +
+      `markers found ${verdict.markersFound} (${verdict.notRun.length} with no row this report ` +
+      `ran), markers earned ${verdict.markersUsed} (${verdict.markersInBand} by a row inside ` +
       `the band below ${slowMs} ms rather than at or over it)`
   );
   if (verdict.unmarked.length > 0 || verdict.stale.length > 0) process.exit(1);

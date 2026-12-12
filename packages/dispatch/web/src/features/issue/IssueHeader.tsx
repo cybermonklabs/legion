@@ -104,7 +104,7 @@ function issueUpdateLabel(key: string, input: IssueUpdateInput): string {
 }
 
 /**
- * Today's issue header, in the reviewed design (dispatch://INFRA-6758; the design's Part 2, 11.1):
+ * Today's issue header, in the reviewed design (the design's Part 2, 11.1):
  *
  * 1. The tree (`HeaderTree`): the project, the parent with its title, the issue's key and its
  *    copy control; at its right the pin and Close issue. A closed issue reads "This issue is
@@ -625,8 +625,8 @@ export function IssueHeader({
           className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2 max-[760px]:order-first"
           data-testid="issue-state"
         >
-          {/* The status as one compact icon with no word beside it (dispatch://INFRA-6758 R2;
-              the architect's ruling of 2026-11-30: the header too): the status is the list's
+          {/* The status as one compact icon with no word beside it:
+              the status is the list's
               value, which a screen reader reads with the list's name, and the list's panel names
               each status by its word. On a closed issue it is a value to read, held and with no
               chevron over it; Reopen is its one act. */}

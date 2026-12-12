@@ -13,7 +13,7 @@ import { AskMoreMenu } from "./AskFrameHead";
 import { ThreadOwnerLine } from "./AskOwnerLink";
 import { askIssueKey } from "./ask-name";
 import { DismissControl } from "./DismissControl";
-import { rowApprovalGate, threadReferenceRoute } from "./list-row";
+import { rowApprovalGate, threadReferenceRoute, threadType } from "./list-row";
 import { gateLineState, gateLineWords, ThreadKindLabel } from "./RowMarks";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
 
@@ -205,8 +205,8 @@ export function threadPagePath({
  * both without opening it (`AskMoreMenu`).
  *
  * An Agent row has no **Copy reference**: Dispatch's reference grammar has no form for an
- * issue-less message (`dispatch://KEY/message/<id>` needs an issue key, and `dispatch://agent/`
- * covers only artifacts), which is why `y` does nothing on such a row either. Priority,
+ * issue-less message (a message reference needs an issue key, and agent references
+ * cover only artifacts), which is why `y` does nothing on such a row either. Priority,
  * **Assign to me** and **Snooze** are a question's controls and show for no thread row at all.
  */
 export function ThreadFrameHead({
@@ -233,10 +233,9 @@ export function ThreadFrameHead({
       data-ask-card-head=""
       data-ask-copy={reference === undefined ? undefined : buildDispatchReference(reference)}
     >
-      <ThreadKindLabel type={thread.kind === "agent" ? "agent" : "reply"} />
+      <ThreadKindLabel type={threadType(thread)} />
       {/* Inside a phone's reading view the strip over the card already names the issue, so the
-          head draws it no second time: "◔ INFRA-1196 Dispatch'…" stood in the strip and
-          "↩ Reply ◔ INFRA-1196 Dispatch's is…" in the head under it
+          head draws it no second time: the issue appeared in both the strip and the head under it
           (`inbox-reply-thread-390x844.png`; c-fixes row 16, "the issue stands in the strip or
           on the head's one line"). Everywhere else the head names it, as a question's frame
           head does. */}

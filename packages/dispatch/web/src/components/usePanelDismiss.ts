@@ -16,25 +16,24 @@ export interface PanelDismissOptions {
 }
 
 /**
- * How a small popover panel - the context ring's and the message box's question mark, and a phone
- * reading view's More - is dismissed: Escape closes it wherever the focus is and puts the focus
- * back on its trigger, and a pointer press outside both the panel and its trigger closes it too.
- * While the panel stands open Escape is the panel's, not the view's behind it, so the handler
- * stops the event there.
+ * How a small popover panel - the context ring's, the message box's question mark and the issue
+ * header's "⋯" menu (`IssueHeaderMenu`) - is dismissed: Escape closes it wherever the focus is and
+ * puts the focus back on its trigger, and a pointer press outside both the panel and its trigger
+ * closes it too. While the panel stands open Escape is the panel's, not the view's behind it, so
+ * the handler stops the event there.
  *
- * A panel opened from a control inside it - the shared list of a Snooze among More's controls -
- * is portalled to the body (`AnchoredPanel`), outside this panel's element, and a press there is
- * no press outside this panel: the reader picking a value is still in the panel they picked it
- * from. The hook answers what counts such a panel (`HoldPanel`), which the host hands the
- * controls that open one (`EnclosingPanel`). Escape in that panel is that panel's own, which stops
- * it before it reaches this one.
+ * A panel opened from a control inside it is portalled to the body (`AnchoredPanel`), outside
+ * this panel's element, and a press there is no press outside this panel: the reader picking a
+ * value is still in the panel they picked it from. The hook answers what counts such a panel
+ * (`HoldPanel`), which the host hands the controls that open one (`EnclosingPanel`). Escape in
+ * that panel is that panel's own, which stops it before it reaches this one.
  *
  * A dialog follows the rule of every shared panel (`closeUnderDialogs`). One that opens from
  * outside the panel - the search bar `$mod+k` opens - closes the panel first, and the focus the
  * panel or a panel it holds had goes to its trigger, which is where the dialog gives it back: left
- * open, the panel would take the dialog's Escape. One drawn inside the panel - Request changes
- * among More's controls - keeps it open, and while it stands open Escape is the dialog's
- * (`dialogOpenWithin`): it closes the dialog, and the panel stays open behind it.
+ * open, the panel would take the dialog's Escape. One drawn inside the panel keeps it open, and
+ * while it stands open Escape is the dialog's (`dialogOpenWithin`): it closes the dialog, and the
+ * panel stays open behind it.
  *
  * The listeners are only attached while `open`, so a closed panel costs nothing.
  */

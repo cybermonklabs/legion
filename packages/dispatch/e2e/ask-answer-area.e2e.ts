@@ -8,7 +8,7 @@ import { relativeTimeLabel } from "../web/src/features/refs/relative-time";
 import { type FakeSession, getSentMessages, plannerMention, setLiveSessions } from "./agents";
 import { answerAsk, createAsk, createComment, createIssue, createProject, resolveAsk } from "./api";
 import { expectHosted } from "./ask-blocks-rows";
-import { pressMenuItem, startAskBack } from "./ask-card";
+import { sendAskBack } from "./ask-card";
 import { recordClipboard } from "./clipboard";
 import { documentEditor, indexedBlockAsk } from "./editor";
 import { drawer, openDrawerRow } from "./inbox-drawer";
@@ -111,9 +111,8 @@ function conversationTurn(page: Page, askId: string): Locator {
 const ASKED_BEFORE_MS = 45 * 60_000;
 
 /** What the card says of its ask wherever it is drawn: the head's kind word, its state word -
- *  the urgency while the ask is open and how it settled once it has (CR-1 and CR-5 of
- *  dispatch://INFRA-6758/comment/9d21f1bd-ca68-4678-895d-1819530de5be: the head names one or
- *  the other and never both, and a settled ask is neither urgent nor deferrable) - the
+ *  the urgency while the ask is open and how it settled once it has: the head names one or
+ *  the other and never both, and a settled ask is neither urgent nor deferrable - the
  *  reference its "⋯" menu copies (`data-ask-copy`), the asker's name and the instant its time
  *  names, from the byline under it, and the place's own anchor quote. A decision block draws
  *  its own header over a card with no head of its own, so the fields are collected across
@@ -123,9 +122,8 @@ const ASKED_BEFORE_MS = 45 * 60_000;
  *  The words are the rendered text (`innerText`), so a word the place leaves out, or hides, is
  *  missing here whatever its attributes say.
  *
- *  The byline says its time in its long form at every width (the design's Part 2, 9.2 row 4),
- *  so the places compare the instant, and each time's drawn words are checked here as one
- *  reported check each: they are `relativeTimeLabel` of that instant, at the page's own clock. */
+ *  Compare each instant across surfaces. A tooltip-enabled byline shortens its age below
+ * 32rem; NoTooltips keeps the long value. Each drawn label is checked against the page's clock. */
 async function headerFacts(place: Locator): Promise<Record<string, string | undefined>> {
   // One read is enough: each row holds the page's clock, so a drawn time's words do not move
   // once the card is drawn, and the read returns that clock beside them.
@@ -154,10 +152,12 @@ async function headerFacts(place: Locator): Promise<Record<string, string | unde
       heads.map((head) => head.querySelector<HTMLElement>("[data-ask-kind]")?.dataset.askKind)
     );
     held.state = wordsOf(heads, "[data-ask-urgency], [data-ask-state]");
-    held.asker = wordsOf(bylines, "[data-one-line-name]");
+    held.asker = wordsOf(bylines, "[data-ask-asker-name]");
     const times = bylines.flatMap((byline) => {
       const time = byline.querySelector("time");
-      return time === null ? [] : [{ at: time.dateTime, text: time.innerText }];
+      if (time === null) return [];
+      const short = time.querySelector('[data-time-form="short"]');
+      return [{ at: time.dateTime, text: time.innerText, short: short !== null && shown(short) }];
     });
     held.at = joined(times.map((time) => time.at));
     const quote = node.querySelector("blockquote");
@@ -165,10 +165,10 @@ async function headerFacts(place: Locator): Promise<Record<string, string | unde
     // Run in the page by `evaluate`: the page's own clock, which each time's words were read at.
     return { held, now: Date.now(), times };
   });
-  for (const { at, text } of times) {
+  for (const { at, text, short } of times) {
     expect
-      .soft(text.trim(), `the time of ${at} says its long form`)
-      .toBe(relativeTimeLabel(new Date(at), now));
+      .soft(text.trim(), `the time of ${at} says its ${short ? "short" : "long"} form`)
+      .toBe(relativeTimeLabel(new Date(at), now, short ? "short" : "long"));
   }
   return held;
 }
@@ -362,8 +362,7 @@ test("a session picked in an Inbox ask's answer area goes out on Ask back, and a
     await pickPlanner(field, "Ask ");
 
     // Ask back posts it as a comment that names the session, and the session gets it.
-    await startAskBack(card);
-    await card.getByRole("button", { exact: true, name: "Ask back" }).click();
+    await sendAskBack(card);
     await expect
       .poll(() => comments.map((write) => write.input))
       .toEqual([{ ask_id: ask.id, body: `Ask ${plannerMention}` }]);
@@ -407,12 +406,12 @@ test("a decision block's answer area picks a session the same way and asks back 
     await page.goto(`/issues/${issue.key}`);
     const block = documentEditor(page).locator('[data-dispatch-ask-block="decide"]');
     const card = await expectHosted(block);
-    // The answer box stands in place under the options.
-    const field = card.getByLabel("Your answer");
+    // The answer box stands in place under the options, named for the question back it holds
+    // while none is picked.
+    const field = card.getByLabel("Ask a question back");
     await pickPlanner(field, "Ask ");
 
-    await startAskBack(card);
-    await card.getByRole("button", { exact: true, name: "Ask back" }).click();
+    await sendAskBack(card);
     await expect
       .poll(() => comments.map((write) => write.input))
       .toEqual([{ ask_id: blockAsk.id, body: `Ask ${plannerMention}` }]);
@@ -441,8 +440,7 @@ test("the Conversation tab's copy of an ask, and the reply box under an answered
     // place under its options.
     const openCard = conversation.getByTestId(`ask-${ask.id}`);
     await pickPlanner(openCard.getByLabel("Your answer"), "Ask ");
-    await startAskBack(openCard);
-    await openCard.getByRole("button", { exact: true, name: "Ask back" }).click();
+    await sendAskBack(openCard);
     await expect
       .poll(() => comments.map((write) => write.input))
       .toEqual([{ ask_id: ask.id, body: `Ask ${plannerMention}` }]);
@@ -542,20 +540,27 @@ test("Answer, Ask back and Reply refuse an empty ask box in place, sending nothi
       card.getByRole("button", { exact: true, name: "Answer" }),
       EMPTY_ANSWER_REFUSAL
     );
-    await startAskBack(card);
-    await expectRefused(
-      card.getByRole("button", { exact: true, name: "Ask back" }),
-      EMPTY_DRAFT_REFUSAL
-    );
+    // The menu's Ask back refuses the same empty box, and its press sends nothing.
+    await card.locator("[data-ask-menu-button]").click();
+    const askBackItem = page.locator('[data-ask-menu] [data-ask-menu-item="ask-back"]');
+    await expect(askBackItem).toHaveAttribute("aria-disabled", "true");
+    await expect(askBackItem).toHaveAccessibleDescription(EMPTY_DRAFT_REFUSAL);
+    // A refused item keeps the focus and its menu on both Enter and a pointer press. Playwright
+    // treats aria-disabled as disabled, so force the pointer press to exercise its handler.
+    await askBackItem.focus();
+    await expect(askBackItem).toBeFocused();
+    await askBackItem.press("Enter");
+    await expect(askBackItem).toBeFocused();
+    await askBackItem.click({ force: true });
+    await expect(askBackItem).toBeFocused();
+    await expect(page.locator("[data-ask-menu]")).toBeVisible();
+    await page.keyboard.press("Escape");
     // Nothing being sent cannot be awaited: half a second is the window either press would have
     // reached the server in, and every write this row makes lands well inside it.
     await page.waitForTimeout(500);
     expect(answers).toEqual([]);
     expect(comments).toEqual([]);
 
-    // Leave Ask back through the split button's "Answer instead" item before answering below.
-    await pressMenuItem(card, "ask-back");
-    await expect(card.locator("[data-ask-answer]")).toHaveAttribute("data-asking-back", "false");
     await expect(card.locator("[data-ask-action]")).toHaveText("Answer");
     // And the same card, given words, answers: `answers` is the list this page's answers land
     // in, so its empty read above is Answer's refusal and not a watch on an address the page

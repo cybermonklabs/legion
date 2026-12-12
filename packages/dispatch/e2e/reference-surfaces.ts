@@ -19,6 +19,7 @@ import {
 import { blockId, openedThreadCard, setSheet } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { replyRowId } from "./inbox-threads";
+import { searchable } from "./search";
 import { sessionIds } from "./session-ids";
 import { clickWithRendererDiagnosis } from "./settled";
 
@@ -292,6 +293,16 @@ export async function seedReferenceWorld(): Promise<ReferenceWorld> {
     }
   }
 
+  // The records the specs find by their words through the picker's search, each searchable
+  // before a spec types its words: search reads the search items, which the server fills from
+  // these writes a tick later. A key or a number is answered from the issues themselves.
+  await searchable("warm", "issue", target.key);
+  await searchable("Cross-project", "issue", other.key);
+  await searchable("notes", "document", document.artifact.id);
+  await searchable("warmed", "ask", targetAsk.id);
+  await searchable("halves", "comment", targetComment.id);
+  await searchable("noon", "message", targetMessage.id);
+
   return {
     acme,
     host,
@@ -529,8 +540,7 @@ export function answeredReplyPreview(row: Locator): Locator {
 
 /** Opens the Inbox drawer, over another page, which this navigates to. Its rows are the short
  *  rows of the list, each with its mark checkbox; the one row a press opens is the card
- *  (`features/inbox/Inbox.tsx`; the design's Part 2, 9.1, and INFRA-6758's architect,
- *  dispatch://INFRA-6758/comment/42920208-8f79-4f6f-8a54-49c835ad93ab, read in
+ *  (`features/inbox/Inbox.tsx`; the design's Part 2, 9.1, read in
  *  `e2e/header-ask-card.e2e.ts` row 58). `openDrawerRow` (`e2e/inbox-drawer.ts`) opens the one
  *  a row reads, by its `replyRowId`: a closed row draws the short row's one-line preview, whose
  *  references are no links, and the open one draws the thread's turns. */

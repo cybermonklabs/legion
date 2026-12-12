@@ -497,8 +497,7 @@ test("a retracted ask takes a reply in its thread, drawn under the ask", async (
     const askTurn = page
       .getByRole("region", { name: "Conversation" })
       .locator(`[data-turn="ask:${ask.id}"]`);
-    // The card's head names the state once (CR-1 and CR-3 of
-    // dispatch://INFRA-6758/comment/9d21f1bd-ca68-4678-895d-1819530de5be).
+    // The card's head names the state once.
     await expect(askTurn.locator("[data-ask-state]")).toHaveText("Retracted");
 
     const writeReply = askTurn.getByRole("button", { exact: true, name: "Write a reply" });
@@ -767,7 +766,7 @@ test("the iPhone Conversation fits controls and keeps the composer above the rev
     // language's controls (`ds-control`: the ask card's, the issue header's) draw at their own
     // height - 28 px on a desktop, 36 px on a phone - and carry their press square as an
     // `::after` of at least 44 px, centred on the box (`web/src/styles.css`), so the target
-    // measured for one of those is that square (dispatch://INFRA-6758 R2).
+    // measured for one of those is that square.
     const measured = await controls.evaluateAll((elements) =>
       elements.map((element, index) => {
         const target = element.closest("label") ?? element;

@@ -27,8 +27,7 @@ import type { AskPalette, AskTextRenderer } from "./ask-text";
 const ROW_SHAPE = "flex min-h-11 items-start gap-3 rounded-lg py-3 text-sm leading-5";
 
 /** The shape of a recorded option (`AskRecordRow`): no box and no fill, the ✓ alone marking
- *  what was chosen, so a settled ask reads as one body (CR-3 of
- *  dispatch://INFRA-6758/comment/9d21f1bd-ca68-4678-895d-1819530de5be; c-fixes row 22). The ✓
+ *  what was chosen, so a settled ask reads as one body (c-fixes row 22). The ✓
  *  stands in the 20 px mark column of the named indent, so a record's words start where a
  *  choosable option's do (the triage's item 34, which read them 20 px in). */
 const RECORD_SHAPE = "flex min-h-7 items-start gap-2 text-sm";

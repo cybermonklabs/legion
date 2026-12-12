@@ -39,6 +39,8 @@
  *   `isViewer`, whether an actor is the signed-in person;
  * - from `../refs/post-marks`, `POST_MARK_WORDS`, the words a deleted post's line and an edited
  *   post's mark say on every surface;
+ * - from `../../components/scroller-labels`, `HANDOFF_DATA_TEXT_LABEL`, the accessible name of
+ *   the box a handoff's JSON text is drawn in;
  * - from `../issue/due-date-words`, `DUE_DATE_REFUSAL_WORDS`, the sentences a refused due date
  *   says on both issue pages, which `DUE_DATE_REFUSALS` takes in;
  * - from `../issue/blocked-by-words`, `BLOCKED_BY_REFUSAL_WORDS`, the sentences a refused list of
@@ -48,7 +50,7 @@
  *   join preserves the order of phrases. The part files take their shared keys from there too,
  *   including those of `EMPTY_STATE_LINES`, `STATE_LINES` and the pull request's state words.
  *
- * The last six are the module's links to files today's pages use.
+ * The last seven are the module's links to files shared across the application.
  *
  * Each table here is joined with the words of each open part of the page. A part keeps its new
  * words in its own file, `page-words-<letter>.ts`. `joinWords` from `./page-words-parts` makes
@@ -83,6 +85,7 @@ import type { CheckWhen, DeliveryAttemptState, ResultCommitStands } from "@legio
 import { MAX_ISSUE_ADVANCES } from "@legion/contracts/dispatch-api-constants";
 
 import type { Actor } from "../../api/types";
+import { HANDOFF_DATA_TEXT_LABEL } from "../../components/scroller-labels";
 import {
   ASK_APPROVAL_WORDS,
   ASK_CARD_WORDS,
@@ -239,10 +242,15 @@ export const NODE_STATE_WORDS = joinWords("NODE_STATE_WORDS", {
      *  that was retracted reads the same word for the same reason, and `STATE_WORDS` holds
      *  the two to it. */
     retracted: "Retracted",
-    /** There is a result, and Dispatch cannot tell whether a pass of the check stands - it
-     *  could not read the repository, or could not place the commit a pass was recorded at -
-     *  so the page will not say that it passed. The word says Dispatch cannot tell, which "No
-     *  result" does not: there is a result to tell about. */
+    /** Dispatch cannot tell whether a pass of the check stands, so the page will not say that
+     *  it passed. For a check read at its basis there is a result, and Dispatch could not read
+     *  the repository or could not place the commit a pass was recorded at. For a check that
+     *  reads the current deploy of its program (`statement-rules.ts`'s `liveStanding`), the
+     *  server says it cannot tell with or without a result: there is no deploy of the program,
+     *  no result since its deploy, a program the check leaves unnamed, a deploy at a commit that
+     *  does not hold the merge, or a read that failed. The word says Dispatch cannot tell, which
+     *  "No result" does not: either there is a result to tell about, or what a result is read
+     *  against is not known. */
     unmarked: "Cannot tell",
     /** The payload carries no answer over the check's results at all, which is a server that
      *  does not send `pass_stands` - an older build behind the same load balancer as this
@@ -696,7 +704,7 @@ export const STATE_LINES = joinWords("STATE_LINES", {
    *  on (the design's 11.2, Review; the issue read's `design_gates`): the step is not approved,
    *  or its document changed since its approval, so the work under this issue is held. */
   tree_waits: "The tree waits on its approval.",
-  /** The header's two refusals, each a write Dispatch refused (INFRA-6758, root R22): the
+  /** The header's two refusals, each a write Dispatch refused (root R22): the
    *  reader's pin of the issue, and a change to the issue's own fields. */
   header_pin_failed: "Could not save pin status.",
   header_update_failed: "Could not update this issue.",
@@ -1176,13 +1184,6 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   save_blocked_by: SHARED_CONTROL_LABELS.save_blocked_by,
   save_parent: "Save parent",
   save_route: "Save route",
-  /** The names a focused row's scrollers carry while each keeps its tab stop, so a reader on the
-   *  keyboard can reach it and scroll it sideways (decision 317): a code block, a drawn diagram,
-   *  a table, and content of any other kind. */
-  scrolls_code: "Code, scrolls sideways",
-  scrolls_content: "Content, scrolls sideways",
-  scrolls_diagram: "Diagram, scrolls sideways",
-  scrolls_table: "Table, scrolls sideways",
   /** Sends the change a reader wrote against a decision, named apart from the conversation's
    *  own Send so a page drawing both offers two controls a reader can tell apart (R7). */
   send_change: "Send change",
@@ -1201,6 +1202,12 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
    *  them again (the old conversation's handoff card, R19). */
   show_fields: "Show fields",
   hide_fields: "Hide fields",
+  /** What a handoff's opened fields call the box a list or an object of the session's data is
+   *  drawn in, and the box of its JSON text past the levels drawn as lists, while each runs past
+   *  its 16 rem and scrolls, a Tab stop of its own. The second is `HANDOFF_DATA_TEXT_LABEL`, which
+   *  today's pages may hold, as they may not hold this list (`web/scripts/today-chunks.ts`). */
+  handoff_data: "Handoff data",
+  handoff_data_text: HANDOFF_DATA_TEXT_LABEL,
   /** What the claim says of the moment another agent may take an unresponsive holder's issue,
    *  which is its last heartbeat plus the grace the server refuses a take until (R11, row
    *  four). The moment itself follows this word, drawn as a date and a time and never as an
@@ -1302,6 +1309,7 @@ export const BLOCK_ATTRIBUTE_LABELS = joinWords("BLOCK_ATTRIBUTE_LABELS", {
   copied_from_document: "copied from document",
   /** The author of a decision, which the server writes from who wrote the block. */
   decided_by: "decided by",
+  docs: "documents",
   /** The question an agent's decision settles. An ask is drawn as a question (R34). */
   from_ask: "from question",
   /** Why the block cannot be answered as written; "invalid" names a verdict, not the reason. */
@@ -1333,6 +1341,8 @@ export const BLOCK_ATTRIBUTE_LABELS = joinWords("BLOCK_ATTRIBUTE_LABELS", {
   serves: "serves",
   /** The spec blocks a decision, or the answer of an ask, shaped. */
   shaped: "shaped",
+  size: "size",
+  skills: "skills",
   state: "state",
   /** The steps of Legion a plan task runs, in their order. */
   steps: "steps",

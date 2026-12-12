@@ -11,7 +11,13 @@
 
 import { createContext, type ReactNode, useContext } from "react";
 
-import type { Actor, ApprovalGateLine, ArtifactApproval, AskUrgency } from "../../api/types";
+import type {
+  Actor,
+  ApprovalGateLine,
+  ArtifactApproval,
+  AskUrgency,
+  InboxThreadType,
+} from "../../api/types";
 import { StatusGlyph } from "../../components/StatusGlyph";
 import { UrgencyWord } from "../../components/UrgencyWord";
 import {
@@ -34,22 +40,26 @@ import { PriorityBars, UrgentSquare } from "../issue/PriorityControl";
 import { useAgentText } from "../refs/AgentName";
 import type { InboxGroupBy } from "../refs/routes";
 import { TYPE_LABELS } from "./grouping";
-import type { InboxRowType } from "./list-row";
 
-/** What the list a row stands in is grouped by, for the marks that the band above the row
- *  already says (`RowPriorityTag`; the design's Part 2, 10.1 row 2). The Inbox's list hands its
- *  own grouping; a host that draws rows outside a grouped list leaves it at `none`, where every
- *  mark is the row's own to wear. */
+/** What the heading over a row's band says of every row under it, for the marks the row then
+ *  leaves to that heading (`RowPriorityTag`; the design's Part 2, 10.1 row 2). Each row of the
+ *  Inbox's list hands it inside its own element (`InboxRowShell`'s `groupedBy`): the list's
+ *  grouping where the row's band draws a heading that names the band's value of it, and `none`
+ *  where nothing over the row says it - under **Later**, whose heading names no value of any
+ *  grouping, and where the list draws no heading over the row. A host that draws rows outside a
+ *  grouped list leaves it at `none`, where every mark is the row's own to wear. */
 export const InboxGroupedByContext = createContext<InboxGroupBy>("none");
 
-/** One character per kind, in place of the word the row used to spend a badge on. The ask
- *  card's head draws its kind with the same glyph (`AskFrameHead`'s `KindMark`). */
-export const TYPE_GLYPHS: Record<InboxRowType, string> = {
+/** One character per type, in place of the word the row used to spend a badge on. The ask
+ *  card's head draws its kind with the same glyph (`AskFrameHead`'s `KindMark`). The message's
+ *  envelope carries the text-presentation selector, so no platform draws it as a colour emoji. */
+export const TYPE_GLYPHS: Record<InboxThreadType, string> = {
   agent: "✦",
   approval: "✓",
+  comment: "❝",
   decision: "◆",
+  message: "✉\uFE0E",
   question: "?",
-  reply: "↩",
 };
 
 /** What the row is, at the left edge of its first line, in the card's own neutral square
@@ -62,7 +72,7 @@ export function RowKindIcon({
   type,
 }: {
   badge?: boolean;
-  type: InboxRowType;
+  type: InboxThreadType;
 }): ReactNode {
   return (
     <span
@@ -87,7 +97,13 @@ const KIND_SQUARE = `grid size-5 shrink-0 place-items-center rounded-md border t
  *  stand inside the row's lead at the row's 56 px (the audit of boxes, the design's Part 5,
  *  22.3). The tile is decoration: the row names who wrote on its line two, and the badge names
  *  the kind. `actor` is null where the reader wrote it, an answered ask's row in Done. */
-export function RowAvatar({ actor, type }: { actor: Actor | null; type: InboxRowType }): ReactNode {
+export function RowAvatar({
+  actor,
+  type,
+}: {
+  actor: Actor | null;
+  type: InboxThreadType;
+}): ReactNode {
   const text = useAgentText();
   return (
     <span className="relative flex h-13 w-9 shrink-0" data-inbox-avatar="">
@@ -127,8 +143,7 @@ export function RowStatusMark({ status }: { status: string | undefined }): React
 /** The urgency's word in its `row` place (`UrgencyWord`) in a fixed 64 px column beside the
  *  priority's, kept empty on a row with none, so every row's urgency stands at one x. The
  *  architect approved 64 px at both layouts instead of the mock's 56 px: Blocking measures
- *  57.84375 px in the Inbox's existing font (plan v65,
- *  dispatch://INFRA-6758/comment/d19a2ccb-6ad8-4f7f-a4ef-3f5932450810). */
+ *  57.84375 px in the Inbox's existing font (plan v65). */
 export function RowUrgencyColumn({ urgency }: { urgency: AskUrgency | null }): ReactNode {
   return (
     <span className="flex w-16 shrink-0 items-center" data-inbox-urgency-column="">
@@ -137,7 +152,7 @@ export function RowUrgencyColumn({ urgency }: { urgency: AskUrgency | null }): R
   );
 }
 
-/** The words of a step's document's approval, as the issue page says them (INFRA-4948's R2): no
+/** The words of a step's document's approval, as the issue page says them: no
  *  document, or one still a draft, is "Not requested". */
 function approvalWords(line: ApprovalGateLine): {
   readonly changed: boolean;
@@ -183,7 +198,7 @@ const APPROVAL_TONES: Record<string, string> = {
 
 /**
  * Where the row's issue's approval stands, as words at the start of line two (the panels
- * design, 18.2; the architect's ruling, dispatch://INFRA-6758/comment/a06cf9db-14f3-46c6-8d48-38ebda7f2cc7):
+ * design, 18.2):
  * `Approved v<N>`, `Approved v<N> · changed since`, `Awaiting approval`, `Changes requested` or
  * `Not requested`, the step's name first where the project gates more than one step and this
  * build names that step (`Verification · Awaiting approval`, `gateStepLabel`); a step it does not
@@ -219,11 +234,11 @@ export function RowApprovalMark({
 }
 
 /** The kind of a thread's card in the reading column, drawn as the ask card's head draws its
- *  own (`AskFrameHead`'s `KindLabel`): the row's glyph in its square and the row's word,
- *  "↩ Reply" or "✦ Agent message" (the design's Part 2, 10.3 row 1). The word is drawn, not
- *  only labelled: a thread card carries no other word for what it is, which is the fault
- *  PreviewSmoke read in the column (c-fixes row 19). */
-export function ThreadKindLabel({ type }: { type: InboxRowType }): ReactNode {
+ *  own (`AskFrameHead`'s `KindLabel`): the row's glyph in its square and the row's word, the
+ *  type of the item the thread starts from, "❝ Comment" or "✦ Agent message" (the design's
+ *  Part 2, 10.3 row 1). The word is drawn, not only labelled: a thread card carries no other
+ *  word for what it is, which is the fault PreviewSmoke read in the column (c-fixes row 19). */
+export function ThreadKindLabel({ type }: { type: InboxThreadType }): ReactNode {
   return (
     <span
       className="inline-flex h-7 shrink-0 items-center gap-2 text-sm font-semibold max-md:h-9"
@@ -242,8 +257,11 @@ export function ThreadKindLabel({ type }: { type: InboxRowType }): ReactNode {
  *  board and the issue page draw beside an inherited one, so the tag says where it comes from in
  *  its name and its tooltip instead: "P0, from ACME-1" (`inheritedPriorityWords`).
  *
- *  A list grouped by priority says it in the band over the rows, so no row of it repeats the
- *  tag (`InboxGroupedByContext`; the design's Part 2, 10.1 row 2; step 9's review, fix 16).
+ *  A band of a list grouped by priority says it in the heading over its rows, so no row under a
+ *  priority's heading the list draws repeats the tag. A band whose heading names no priority -
+ *  **Later**, which holds every snoozed ask whatever its priority - and a band drawn without its
+ *  heading - the first band on a phone and at the middle widths - leave the tag to each of their
+ *  rows (`InboxGroupedByContext`; the design's Part 2, 10.1 row 2; step 9's review, fix 16).
  *
  *  Each face keeps the place it is drawn in:
  *

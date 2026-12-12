@@ -159,8 +159,8 @@ export function IssueActionsMenu({
               onClick={() => {
                 const fromTheMenu = open;
                 setOpen(false);
-                action.run();
                 if (fromTheMenu) control.current?.focus();
+                action.run();
               }}
               type="button"
               {...pageChrome}

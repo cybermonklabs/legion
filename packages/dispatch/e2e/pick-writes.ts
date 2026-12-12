@@ -254,7 +254,7 @@ export function expectReadWhileHeld(
 }
 
 /** Where the issue page draws its own pickers, as a CSS selector: `main`, the sidebar of the
- *  page of dispatch://INFRA-1196, which holds every property the header's Details panel held
+ *  page, which holds every property the header's Details panel held
  *  (the design's Part 2, 11.2) and which stands outside `main` where the width folds it under
  *  the header, and Details, the drawer beside `main` that page replaced. The Inbox drawer draws
  *  outside them all. */

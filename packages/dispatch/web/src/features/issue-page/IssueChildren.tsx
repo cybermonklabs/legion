@@ -58,8 +58,9 @@ function ChildIssueTag({
  * the row, with no mark at all (the design's Part 5, 21.2 rule 5 and 22.9 fault 1, which says
  * the word after the key because one mark draws both Triage and Backlog; the triage's
  * item 54). The key is the row's one link, as it was as the row's tag; the mark and the word
- * are the page's own chrome beside it, and the "·" keeps the words on both sides of it, so no
- * line of a wrapped row begins or ends with one (22.2 fault 6).
+ * are the page's own chrome beside it. The mark is decorative so the status is spoken only
+ * by the word. The "·" keeps the words on both sides of it, so no line of a wrapped row begins
+ * or ends with one (22.2 fault 6).
  */
 export function ChildIssueLead({
   child,
@@ -70,7 +71,12 @@ export function ChildIssueLead({
 }): ReactNode {
   return (
     <span data-child-lead="">
-      <StatusGlyph className="mr-1 inline-block align-[-3px]" set="rings" status={child.status} />
+      <StatusGlyph
+        className="mr-1 inline-block align-[-3px]"
+        decorative
+        set="rings"
+        status={child.status}
+      />
       <ChildIssueTag child={child} tabStops={tabStops} />
       <span className="whitespace-nowrap" {...pageChrome}>
         {` · ${issueStatusWord(child.status)} · `}

@@ -29,6 +29,7 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pickIn } from "../../__tests__/issue-picks";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { type FocusMove, watchMoves } from "../../__tests__/laid-out-rows";
+import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import {
   answerAskAnswers,
   answerAskSnoozes,
@@ -48,7 +49,13 @@ import { focusVisibleRing } from "../../theme/shell-classes";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { appKeymap } from "../shell/keymap";
 import { plannerAgentRow, replyRow } from "../threads/replies-fixture";
-import { installInboxApiMocks, issueAsk, mockAskReads, secretRequest } from "./inbox-fixture";
+import {
+  installInboxApiMocks,
+  issueAsk,
+  mockAskReads,
+  secretRequest,
+  selectWords,
+} from "./inbox-fixture";
 import {
   address,
   headings,
@@ -651,6 +658,149 @@ test("at 390 px h focuses Snooze selected asks with More selection actions alrea
   }
 });
 
+// Below the split width the selection bar replaces the reading strip while a row is marked. It holds
+// the open item's Previous item and Next item after its Back. The reader's `x` on a control
+// of the strip marks the open row, and the bar that comes takes the focus on the same control, now
+// in the bar; their `x` there unmarks it, and the strip that comes back takes the focus on that
+// control again. Each key arms the phone's hand-off between its bars (`Inbox`'s
+// `armPhoneBarKey`), so each coming and going is the reader's own act. The strip's title link,
+// which the bar does not hold, hands the focus to the reading view's scroller.
+test("below the split width x on a control of the reading strip moves the focus to the same control in the selection bar, and x there moves it back to the strip", async () => {
+  const user = userEvent.setup();
+  const restoreViewport = movableWindowWidth(PHONE_LAYOUT_WIDTH).restore;
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue(SNOOZED_ROWS);
+  const getAsk = mockAskReads(SNOOZED_ROWS);
+  const getIssue = mockIssueReads();
+  const { unmount } = renderInbox();
+  const bar = () => screen.queryByRole("toolbar", { name: "Selected rows" });
+  const strip = () => {
+    const drawn = screen
+      .getByTestId("inbox-reading-view")
+      .querySelector<HTMLElement>("[data-inbox-reading-bar]");
+    if (drawn === null) throw new Error("the reading view draws no strip");
+    return drawn;
+  };
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b", "ask-c"]));
+    await user.click(shortRow("ask-b"));
+    await screen.findByTestId("inbox-reading-view");
+    for (const name of ["Next item", "Previous item", "Back to the Inbox list"]) {
+      const inStrip = within(strip()).getByRole("button", { name });
+      act(() => inStrip.focus());
+      await user.keyboard("x");
+      await screen.findByText("1 selected");
+      const inBar = bar();
+      if (inBar === null) throw new Error("x drew no selection bar");
+      await waitFor(() => expect(within(inBar).getByRole("button", { name })).toHaveFocus());
+
+      await user.keyboard("x");
+      await waitFor(() => expect(bar()).toBeNull());
+      await waitFor(() => expect(within(strip()).getByRole("button", { name })).toHaveFocus());
+    }
+
+    const title = within(strip()).getByRole("link", { name: /CORE-2/ });
+    act(() => title.focus());
+    await user.keyboard("x");
+    await screen.findByText("1 selected");
+    await waitFor(() => expect(placeOf(document.activeElement)).toBe(placeOf(viewMark())));
+  } finally {
+    unmount();
+    disarm();
+    restoreViewport();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+    getIssue.mockRestore();
+  }
+});
+
+// Below the split width the selection bar replaces the list's own bar while a row is marked. A click
+// on a row's mark that moves no focus - a script's, as a browser row sends it - while Inbox options
+// holds the focus is the reader's press all the same: it arms the phone's hand-off between its
+// bars, so the bar that hides Inbox options takes the focus on its first control.
+test("below the split width a click on a row's mark that leaves the focus on Inbox options hands it to the selection bar's first control", async () => {
+  const restoreViewport = movableWindowWidth(PHONE_LAYOUT_WIDTH).restore;
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue(SNOOZED_ROWS);
+  const getAsk = mockAskReads(SNOOZED_ROWS);
+  const getIssue = mockIssueReads();
+  const { unmount } = renderInbox("/?group=none");
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b", "ask-c"]));
+    const options = await screen.findByRole("button", { name: "Inbox options" });
+    act(() => options.focus());
+    const mark = within(shortRow("ask-b")).getByRole("checkbox");
+    act(() => mark.click());
+    await screen.findByText("1 selected");
+    const bar = screen.getByRole("toolbar", { name: "Selected rows" });
+    await waitFor(() => expect(within(bar).getByLabelText("Snooze selected asks")).toHaveFocus());
+  } finally {
+    unmount();
+    disarm();
+    restoreViewport();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+    getIssue.mockRestore();
+  }
+});
+
+// The same bar over the open item, with another row marked and the focus on the bar's Next item,
+// and no press or key of the reader's live. A refetch the reader did not cause takes the marked row
+// off the list, so the selection empties and the bar goes with the Next item that held the focus,
+// and the strip comes back with its own. That going is no act of the reader's, so the focus stays
+// on the page's body and nothing scrolls, as `components/focus-place.ts` answers every such loss.
+test("below the split width a refetch that takes the marked row off the list takes the bar from the focus on its Next item with no press of the reader's: the focus stays on the body and nothing scrolls", async () => {
+  const user = userEvent.setup();
+  const restoreViewport = movableWindowWidth(PHONE_LAYOUT_WIDTH).restore;
+  let served: readonly InboxRow[] = SNOOZED_ROWS;
+  const getInbox = spyOn(api, "getInbox").mockImplementation(async () => [...served]);
+  const getAsk = mockAskReads(SNOOZED_ROWS);
+  const getIssue = mockIssueReads();
+  const scrolls: WatchedScroll[] = [];
+  const stopWatching = watchScrolls((scroll) => scrolls.push(scroll));
+  const { queryClient, unmount } = renderInbox();
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b", "ask-c"]));
+    await user.click(within(shortRow("ask-a")).getByRole("checkbox"));
+    await screen.findByText("1 selected");
+    await user.click(shortRow("ask-b"));
+    await screen.findByTestId("inbox-reading-view");
+    const bar = screen.getByRole("toolbar", { name: "Selected rows" });
+    const next = await within(bar).findByRole("button", { name: "Next item" });
+    // Focused by the page's own call, not by a press: no press of the reader's is armed.
+    act(() => next.focus());
+    await afterFrameAndTasks();
+    expect(next).toHaveFocus();
+    // Read only the scrolls after the bar's Next item has taken the focus.
+    scrolls.length = 0;
+
+    served = SNOOZED_ROWS.filter((row) => row.id !== "ask-a");
+    await act(async () => {
+      await queryClient.refetchQueries({ queryKey: ["inbox"] });
+    });
+    await waitFor(() =>
+      expect(screen.queryByRole("toolbar", { name: "Selected rows" })).toBeNull()
+    );
+    expect(rowIds()).toEqual(["ask-b", "ask-c"]);
+    expect(viewRow()).toBe("ask-b");
+    const strip = screen
+      .getByTestId("inbox-reading-view")
+      .querySelector<HTMLElement>("[data-inbox-reading-bar]");
+    if (strip === null) throw new Error("the bar's going drew no strip");
+    // The strip's own Next item, which could take the focus.
+    expect(within(strip).getByRole("button", { name: "Next item" })).toBeEnabled();
+    await afterFrameAndTasks();
+
+    expect(placeOf(document.activeElement)).toBe("the body");
+    expect(scrolls).toEqual([]);
+  } finally {
+    unmount();
+    stopWatching();
+    restoreViewport();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+    getIssue.mockRestore();
+  }
+});
+
 // The bar's Dismiss of the open row goes with the bar, parks the focus on the scroller of the row's
 // reading view while the row is still drawn, and owes the landing. Here the press's own apply waits
 // on the reads it cancels (`useInboxDismiss`), so the row stays drawn in its view while the reader
@@ -889,8 +1039,8 @@ test.each(["no act", "a wheel", "a key"] as const)(
 // The open row taken away by another device's Dismiss, with the bar up over it and another marked
 // row: no press of the reader's here names it, so the bar's hand-off never names it leaving and
 // owes nothing. The view gives way to the list at the row's place, saying the row left, as for any
-// row that leaves on its own, and the hand-off lands nothing: the focus stays on the list's row the
-// page put it on, and no mark takes it.
+// row that leaves on its own, and nothing takes the focus: it stays on the body, no row or mark
+// takes it (`components/focus-place.ts`'s doc has the rule).
 test("at 390 px the open row another device dismissed is named leaving by nothing: the view gives way to the list at its place, and the bar's hand-off lands nothing", async () => {
   const user = userEvent.setup();
   const width = movableWindowWidth(390);
@@ -907,16 +1057,13 @@ test("at 390 px the open row another device dismissed is named leaving by nothin
     });
     await waitFor(() => expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument());
     expect(screen.getByText("This item left your Inbox.").getAttribute("role")).toBe("status");
-    await waitFor(() => expect(shortRow("reply:c3")).toHaveFocus());
-    // Still there once every frame and task the going asked for has run, with the bar still up
+    // On the body once every frame and task the going asked for has run, with the bar still up
     // over the other marked row.
     await afterFrameAndTasks();
-    expect(shortRow("reply:c3")).toHaveFocus();
+    expect(placeOf(document.activeElement)).toBe("the body");
     expect(rowIds()).toEqual(["reply:c1", "reply:c3"]);
     expect(screen.getByText("1 selected")).toBeInTheDocument();
-    expect(focus.landed.slice(from).filter((place) => place.includes(": Question body"))).toEqual(
-      []
-    );
+    expect(focus.landed.slice(from)).toEqual([]);
   } finally {
     focus.stop();
     unmount();
@@ -1048,8 +1195,7 @@ test("below the split width Assign to me in the reading view's head PATCHes the 
     await user.click(shortRow("ask-orphan"));
     const view = await screen.findByTestId("inbox-reading-view");
     // In the reading view the card's head has no room for Assign to me, so it stands in the
-    // card's own "⋯" (c-fixes row 15; `AskFrameHead`'s `inReadingView`); the strip's More holds
-    // Open page and the copy handles alone (`ReadingPaneHead`'s `actionsInCard`).
+    // card's own "⋯" (c-fixes row 15; `AskFrameHead`'s `inReadingView`).
     await user.click(within(view).getByRole("button", { name: /^More for / }));
     await user.click(within(view).getByRole("button", { name: "Assign to me" }));
     await waitFor(() =>
@@ -1462,6 +1608,72 @@ test("below the split width `1`-`9` and `y` on a focused ask row open it and act
   }
 });
 
+// A decision's answer controls belong to its card, not its document read. A numeric key selects
+// its option while that read is held. The read's later failure puts the question's own card in
+// the document's place; that change takes no second action of the key.
+test("below the split width 2 on a decision block selects its second option before its document answers, and a later failure takes no second action", async () => {
+  const user = userEvent.setup();
+  const decision = inboxIssue("ask-d", "CORE-3", "Ship behind a flag?", {
+    block_artifact: { id: "artifact-1", primary: true, slug: "spec" },
+    block_id: "ship_it",
+    options: [{ label: "Ship" }, { label: "Hold" }],
+  });
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([decision]);
+  const getAsk = mockAskReads([decision]);
+  const getIssue = mockIssueReads();
+  const answerAsk = answerAskAnswers();
+  const documentRead = Promise.withResolvers<never>();
+  const getArtifact = spyOn(api, "getArtifact").mockReturnValue(documentRead.promise);
+  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
+    markdown: "",
+    token: "",
+    unsettled: true,
+    version: null,
+  });
+  const getArtifactTextWithBlocks = spyOn(api, "getArtifactTextWithBlocks").mockRejectedValue(
+    new Error("DOCUMENT_UNLOADABLE")
+  );
+  // Each option a key picks is pressed (`Inbox.tsx`'s `option.click()`): the capture phase
+  // records every press of a radio, whichever card draws it.
+  const picks: HTMLInputElement[] = [];
+  const recordPick = (event: MouseEvent) => {
+    if (event.target instanceof HTMLInputElement && event.target.type === "radio") {
+      picks.push(event.target);
+    }
+  };
+  document.addEventListener("click", recordPick, true);
+  const { unmount } = renderInbox();
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["ask-d"]));
+    act(() => shortRow("ask-d").focus());
+    await user.keyboard("2");
+    const view = await screen.findByTestId("inbox-reading-view");
+    expect(await within(view).findByRole("radio", { name: "Hold" })).toBeChecked();
+    expect(within(view).getByRole("radio", { name: "Ship" })).not.toBeChecked();
+    expect(picks).toHaveLength(1);
+    expect(answerAsk).not.toHaveBeenCalled();
+    await waitFor(() => expect(getArtifact).toHaveBeenCalledWith("artifact-1"));
+
+    await act(async () => {
+      documentRead.reject(new Error("DOCUMENT_UNLOADABLE"));
+      await documentRead.promise.catch(() => undefined);
+    });
+    await within(view).findByRole("radio", { name: "Hold" });
+    await afterFrameAndTasks();
+    expect(picks).toHaveLength(1);
+    expect(answerAsk).not.toHaveBeenCalled();
+  } finally {
+    unmount();
+    document.removeEventListener("click", recordPick, true);
+    getArtifactTextWithBlocks.mockRestore();
+    getArtifactText.mockRestore();
+    getArtifact.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+    getIssue.mockRestore();
+  }
+});
+
 test("below the split width the reader's own Assign to me under Unassigned moves the view to the next row, as the column does, and says nothing left", async () => {
   const user = userEvent.setup();
   const rows = [
@@ -1652,7 +1864,10 @@ test("below the split width Escape on the card head's Snooze goes back to the li
   }
 });
 
-test("below the split width an open row that leaves on its own brings the list back at its place and says so", async () => {
+// The server takes the open question away with nothing of the reader's on it: the list comes back
+// at its place and says the row left, and the page moves no focus and scrolls nothing
+// (`components/focus-place.ts`'s doc has the rule).
+test("below the split width an open row that leaves on its own brings the list back at its place and says so, with the focus on the body and nothing scrolled", async () => {
   const user = userEvent.setup();
   const rows = [
     inboxIssue("ask-a", "CORE-1", "Which approach?"),
@@ -1662,6 +1877,8 @@ test("below the split width an open row that leaves on its own brings the list b
   const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
+  const scrolls: WatchedScroll[] = [];
+  const stopWatching = watchScrolls((scroll) => scrolls.push(scroll));
   const { queryClient, unmount } = renderInbox(["/agents", "/"]);
 
   try {
@@ -1669,6 +1886,8 @@ test("below the split width an open row that leaves on its own brings the list b
     await user.click(shortRow("ask-a"));
     await screen.findByTestId("inbox-reading-view");
     await user.unhover(shortRow("ask-a"));
+    // Read only the scrolls from the server's move on.
+    scrolls.length = 0;
 
     // The server takes the open question away; the reader did nothing to it.
     served = [rows[1] as InboxRow];
@@ -1678,16 +1897,236 @@ test("below the split width an open row that leaves on its own brings the list b
     await waitFor(() => expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument());
     expect(address()).toBe("/");
     expect(screen.getByText("This item left your Inbox.").getAttribute("role")).toBe("status");
-    expect(shortRow("ask-b")).toHaveFocus();
+    await afterFrameAndTasks();
+    expect(placeOf(document.activeElement)).toBe("the body");
+    expect(scrolls).toEqual([]);
     await user.click(screen.getByRole("button", { name: "History back" }));
     expect(address()).toBe("/agents");
   } finally {
     unmount();
+    stopWatching();
     getAsk.mockRestore();
     getInbox.mockRestore();
     getIssue.mockRestore();
   }
 });
+
+test.each(["another row stays", "no row stays"] as const)(
+  "below 1280 px a remote withdrawal drops the reading view's stranded caret when %s, with the focus on the body",
+  async (remaining) => {
+    const user = userEvent.setup();
+    const rows = [
+      inboxIssue("ask-a", "CORE-1", "Which approach?"),
+      inboxIssue("ask-b", "CORE-2", "Which format?"),
+    ];
+    let served: InboxRow[] = rows;
+    const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
+    const getAsk = mockAskReads(rows);
+    const getIssue = mockIssueReads();
+    const { queryClient, unmount } = renderInbox();
+    const selection = window.getSelection();
+
+    try {
+      await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b"]));
+      await user.click(shortRow("ask-a"));
+      const view = await screen.findByTestId("inbox-reading-view");
+      await user.unhover(shortRow("ask-a"));
+      const box = view.querySelector<HTMLElement>("[data-ask-answer]");
+      const region = view.parentElement;
+      if (box === null || region === null) throw new Error("the reading view drew no answer box");
+      act(() => box.focus());
+      expect(box).toHaveFocus();
+
+      // happy-dom does not move a live range as DOM leaves. Put the caret at the boundary
+      // where removing the view leaves it in the browser: its index in the list's container.
+      const range = document.createRange();
+      range.setStart(region, [...region.childNodes].indexOf(view));
+      range.collapse(true);
+      act(() => {
+        selection?.removeAllRanges();
+        selection?.addRange(range);
+      });
+      expect(selection?.rangeCount, "SETUP: the view leaves a selection range to drop").toBe(1);
+      expect(selection?.isCollapsed, "SETUP: the stranded range is a caret, not a highlight").toBe(
+        true
+      );
+
+      served = remaining === "another row stays" ? [rows[1] as InboxRow] : [];
+      await act(async () => {
+        await queryClient.refetchQueries({ queryKey: ["inbox"] });
+      });
+      await waitFor(() =>
+        expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument()
+      );
+      await afterFrameAndTasks();
+      expect(document.activeElement).toBe(document.body);
+      expect(selection?.rangeCount, "the withdrawn reading view leaves no stranded caret").toBe(0);
+    } finally {
+      unmount();
+      selection?.removeAllRanges();
+      getAsk.mockRestore();
+      getInbox.mockRestore();
+      getIssue.mockRestore();
+    }
+  }
+);
+
+test("below 1280 px a remote withdrawal keeps the reader's highlight in the list", async () => {
+  const user = userEvent.setup();
+  const rows = [
+    inboxIssue("ask-a", "CORE-1", "Which approach?"),
+    inboxIssue("ask-b", "CORE-2", "Which format?"),
+  ];
+  let served: InboxRow[] = rows;
+  const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
+  const getAsk = mockAskReads(rows);
+  const getIssue = mockIssueReads();
+  const { queryClient, unmount } = renderInbox();
+  const selection = window.getSelection();
+
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b"]));
+    await user.click(shortRow("ask-a"));
+    const view = await screen.findByTestId("inbox-reading-view");
+    await user.unhover(shortRow("ask-a"));
+    const box = view.querySelector<HTMLElement>("[data-ask-answer]");
+    if (box === null) throw new Error("the reading view drew no answer box");
+    act(() => box.focus());
+    act(() => selectWords(document.body, '[data-inbox-row="ask-b"]'));
+    expect(selection?.isCollapsed, "SETUP: the reader highlighted words in the list").toBe(false);
+    const range = selection?.getRangeAt(0);
+    const words = selection?.toString();
+    expect(words).toContain("Which format?");
+
+    served = [rows[1] as InboxRow];
+    await act(async () => {
+      await queryClient.refetchQueries({ queryKey: ["inbox"] });
+    });
+    await waitFor(() => expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument());
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(document.body);
+    expect(selection?.rangeCount, "the withdrawal keeps the reader's highlighted range").toBe(1);
+    expect(selection?.getRangeAt(0)).toBe(range);
+    expect(selection?.toString()).toBe(words);
+  } finally {
+    unmount();
+    selection?.removeAllRanges();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+    getIssue.mockRestore();
+  }
+});
+
+test.each(["a focused control", "an editable host"] as const)(
+  "below 1280 px a remote withdrawal keeps a caret belonging to %s",
+  async (place) => {
+    const user = userEvent.setup();
+    const rows = [
+      inboxIssue("ask-a", "CORE-1", "Which approach?"),
+      inboxIssue("ask-b", "CORE-2", "Which format?"),
+    ];
+    let served: InboxRow[] = rows;
+    const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
+    const getAsk = mockAskReads(rows);
+    const getIssue = mockIssueReads();
+    const { queryClient, unmount } = renderInbox();
+    const selection = window.getSelection();
+    const editor = document.createElement("div");
+    editor.contentEditable = "true";
+    editor.textContent = "The reader's draft";
+    document.body.append(editor);
+
+    try {
+      await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b"]));
+      await user.click(shortRow("ask-a"));
+      const view = await screen.findByTestId("inbox-reading-view");
+      await user.unhover(shortRow("ask-a"));
+      const focused = screen.getByRole("button", { name: "History back" });
+      const box = view.querySelector<HTMLElement>("[data-ask-answer]");
+      if (box === null) throw new Error("the reading view drew no answer box");
+      act(() => (place === "a focused control" ? focused : box).focus());
+      const range = document.createRange();
+      range.selectNodeContents(place === "an editable host" ? editor : shortRow("ask-b"));
+      range.collapse(true);
+      act(() => {
+        selection?.removeAllRanges();
+        selection?.addRange(range);
+      });
+      expect(selection?.rangeCount).toBe(1);
+      expect(selection?.isCollapsed).toBe(true);
+      const caret = selection?.getRangeAt(0);
+
+      served = [rows[1] as InboxRow];
+      await act(async () => {
+        await queryClient.refetchQueries({ queryKey: ["inbox"] });
+      });
+      await waitFor(() =>
+        expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument()
+      );
+      await afterFrameAndTasks();
+      expect(document.activeElement).toBe(place === "a focused control" ? focused : document.body);
+      expect(selection?.rangeCount, `the withdrawal keeps the caret in ${place}`).toBe(1);
+      expect(selection?.getRangeAt(0)).toBe(caret);
+    } finally {
+      unmount();
+      editor.remove();
+      selection?.removeAllRanges();
+      getAsk.mockRestore();
+      getInbox.mockRestore();
+      getIssue.mockRestore();
+    }
+  }
+);
+
+test.each(["Back", "Escape"] as const)(
+  "below 1280 px the reader's own %s keeps the caret and returns the focus to the row",
+  async (leave) => {
+    const user = userEvent.setup();
+    const rows = [
+      inboxIssue("ask-a", "CORE-1", "Which approach?"),
+      inboxIssue("ask-b", "CORE-2", "Which format?"),
+    ];
+    const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+    const getAsk = mockAskReads(rows);
+    const getIssue = mockIssueReads();
+    const { unmount } = renderInbox();
+    const selection = window.getSelection();
+
+    try {
+      await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b"]));
+      await user.click(shortRow("ask-a"));
+      await screen.findByTestId("inbox-reading-view");
+      const range = document.createRange();
+      range.selectNodeContents(shortRow("ask-b"));
+      range.collapse(true);
+      act(() => {
+        selection?.removeAllRanges();
+        selection?.addRange(range);
+      });
+      const caret = selection?.getRangeAt(0);
+      expect(selection?.rangeCount, "SETUP: the reader leaves with a caret in the list").toBe(1);
+      if (leave === "Back") {
+        // A browser's Back changes neither focus nor selection. The probe calls that same step.
+        act(() => screen.getByRole("button", { name: "History back" }).click());
+      } else {
+        await user.keyboard("{Escape}");
+      }
+      await waitFor(() =>
+        expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument()
+      );
+      expect(address()).toBe("/");
+      expect(shortRow("ask-a")).toHaveFocus();
+      expect(selection?.rangeCount, "the reader's own leave keeps its selection behavior").toBe(1);
+      expect(selection?.getRangeAt(0)).toBe(caret);
+    } finally {
+      unmount();
+      selection?.removeAllRanges();
+      getAsk.mockRestore();
+      getInbox.mockRestore();
+      getIssue.mockRestore();
+    }
+  }
+);
 
 test("below the split width an open row the reader's own Assign to me left in the list, withdrawn later, brings the list back and says it left", async () => {
   const user = userEvent.setup();

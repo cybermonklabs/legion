@@ -89,7 +89,7 @@ test("a spec's approval is a human review pinned to its version: requested by th
     // From 1280 px an approval's own surface in the Inbox is the reading column (INFRA-575):
     // the request in the card's frame, the document at the version under review inside it, and
     // Approve and the request for changes under the thread, which is where the reader answers
-    // it (dispatch://INFRA-6758; the design's Part 2, 9.6).
+    // it (the design's Part 2, 9.6).
     const card = await paneApprovalCard(page, requested.ask.id);
     const approve = card.getByRole("button", { exact: true, name: "Approve" });
     await expect(approve).toBeVisible();
@@ -221,7 +221,7 @@ test("a reason longer than the server takes shows the server's own refusal in th
 });
 
 // The primary document's approval chip sits in the sidebar's Review group, which a phone draws
-// after the body (dispatch://INFRA-6758; the design's Part 2, 11.2), with its two actions beside
+// after the body (the design's Part 2, 11.2), with its two actions beside
 // it; a press of Approve there writes the review the server holds.
 test("Approve in today's issue sidebar approves the primary document at a phone's width", async ({
   browser,
@@ -691,7 +691,7 @@ test("an answer started before a hand-back that rewords nothing is saved, and th
       .getByTestId(`ask-${requested.ask.id}`);
     await expect(shown).toBeVisible();
     // Mid-answer: an approval's card draws no option rows now, so what the reader has written
-    // stands in its note box (dispatch://INFRA-6758; the design's Part 2, 9.2 row 10d).
+    // stands in its note box (the design's Part 2, 9.2 row 10d).
     await shown.locator("[data-ask-answer]").first().fill("Reading it now.");
 
     await requestApproval(issue.primary_artifact_id, { summary }, session);
@@ -1050,7 +1050,7 @@ test("an approval ask's Inbox row, drawer link and bare ask route land on the sp
     await expect(page).toHaveURL(specPath);
     await expect(page.getByRole("tab", { name: "Spec" })).toHaveAttribute("aria-selected", "true");
     // The page's own review control, which the landing must put in view: the request's card in
-    // the comments margin draws Approve of its own too (dispatch://INFRA-6758, the design's
+    // the comments margin draws Approve of its own too (the design's
     // Part 2, 9.2 row 10d), so the control is named by the box it stands in.
     await expect(
       page.getByTestId("issue-review").getByRole("button", { name: "Approve", exact: true })

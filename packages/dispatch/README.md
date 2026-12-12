@@ -19,6 +19,7 @@ Compact Inbox rows keep the start of a writer's name and omit its complete issue
 The full name remains available to assistive technology and as a pointer tooltip.
 The desktop list starts at 520 px and narrows when needed to leave the reading pane at least 480 px.
 Avatar initials and their kind badge stay separate inside the row's lead.
+A row shows its issue's priority unless the band heading drawn over it names that priority: a row under an omitted first-band heading or under Later shows its own.
 An issue in an ungated project shows its primary document's approval state without a step name; project-document asks and Agent rows show no approval mark.
 Compact-row keys and Medium/Low urgency words use the stronger muted shade on both resting and selected rows.
 Gated documents keep the order the project publishes.
@@ -67,10 +68,17 @@ Both issue pages show the primary pull request in the header: the attributed pul
 The Code group keeps the complete pull-request list, reached by the header's "+N more" when there are other pull requests.
 The legacy page's Collaborators tab owns the list opened by `/collaborators`; its sidebar retains the on-demand count and list.
 On the new page, that address opens the sidebar's list.
+If the reader acts before the sidebar arrives, the address expands its list without opening the fold, taking focus or scrolling.
+Closing the fold cancels that request's pending opening and expansion.
+Following the address again, including with Back, starts a fresh request.
 At phone widths the Review group waits for the body above it, including the lazy Dashboard, the shared Markdown engine and its pending paints.
 The wait keeps the existing first-screen and after-body limits.
 
 Ask cards use the same structure on each page.
+When Dispatch refuses Approve for a document's form, the card selects Request changes and fills the required reason.
+If the pressed card was removed while the write was out, its replacement gives focus to that reason field after it appears.
+Another card or document header showing the same refusal does not take that focus.
+
 An answered approval request uses its own recorded answer.
 Its head shows "Approved vN" for the reviewed version, or "Changes requested".
 A later document review does not change that result.
@@ -96,9 +104,11 @@ The thread order control appears when there are at least two replies.
 
 Quoting an open or settled card keeps authored questions and options, but omits the host's approval-state line.
 
-On a phone, a byline's agent name truncates only between whole words.
+Where a byline shortens an agent's name, it cuts only between whole words.
 A trailing issue key remains whole.
 Ages and reference separators stay with their neighbouring words.
+An ask's byline stays on one line whenever its whole run fits.
+With an avatar, wrapped lines retain its 28 px text indent, including a state mark after the name.
 
 Anchored comment and decision cards keep their wanted positions beside the document, moving down only to leave an 8 px gap below the preceding card.
 Each region stacks its cards in the order its caller passes them; the stack does not sort them into document order.
@@ -366,16 +376,17 @@ Its inputs are the harness's own. `DATABASE_URL`, when set, is used as given: it
 `127.0.0.1`, `localhost`, `[::1]` or a Unix socket directory, and it is emptied and reseeded on
 every start. Unset, the command runs `packages/envoy/scripts/dev-postgres.sh`, which creates,
 starts or reuses the `dispatch-pg` container, and creates database `dispatch_local` in it once.
-That script runs the container from its pinned image, pgvector on PostgreSQL 18, the version
-Dispatch's tests and dev databases run; Dispatch's migrations need its `vector` extension. They
-also need `btree_gin`, a contrib extension that PostgreSQL includes, and a migration creates each
-of the two extensions. The script refuses a `dispatch-pg` on any other image or major and prints the
-commands that dump its databases and restore them into a new container on the pinned image,
-quoted so they paste as they read. The harness ports (`DISPATCH_E2E_PORT`, `FAKE_ENVOY_PORT`,
-`PLAIN_HTTP_PORT`, `FAKE_GITHUB_PORT`, `FAKE_BROKER_PORT`) are unset unless you need a fixed one:
-unset, the OS chooses each, so two instances never collide; set, the port is used as given, and
-an occupied one fails with `address already in use`. psql runs without `PGHOSTADDR`
-(`e2e/psql.ts`), and a Ctrl-C ends a psql in flight too.
+That script runs the container from its pinned image, pgvector on PostgreSQL 18 with `pg_textsearch` 1.5.1 preloaded.
+PostgreSQL 18 is the version Dispatch's tests and dev databases run.
+Dispatch's migrations need `vector`, `btree_gin` (a contrib extension that PostgreSQL includes) and `pg_textsearch`.
+A migration creates each of the three extensions.
+A server must load `pg_textsearch` in `shared_preload_libraries`, or its migration fails and the boot says so.
+On Cloud SQL, the database flag `cloudsql.enable_pg_textsearch` loads it, which restarts the instance.
+The script refuses a `dispatch-pg` on any other image or major and prints the commands that dump its databases and restore them into a new container on the pinned image, quoted so they paste as they read.
+The harness ports (`DISPATCH_E2E_PORT`, `FAKE_ENVOY_PORT`, `PLAIN_HTTP_PORT`, `FAKE_GITHUB_PORT`, `FAKE_BROKER_PORT`) are unset unless you need a fixed one:
+unset, the OS chooses each, so two instances never collide.
+Set, the port is used as given, and an occupied one fails with `address already in use`.
+psql runs without `PGHOSTADDR` (`e2e/psql.ts`), and a Ctrl-C ends a psql in flight too.
 
 `DISPATCH_E2E_SPEC_ROOTS` names the roots of The Spec for the server, which `e2e/run-server.sh`
 passes on as `DISPATCH_SPEC_ROOTS`.

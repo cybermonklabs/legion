@@ -5,8 +5,12 @@ import {
   useContext,
   useEffect,
   useLayoutEffect,
+  useMemo,
+  useRef,
   useState,
 } from "react";
+
+import { useFollowing } from "./slots/following";
 
 /**
  * The slot a page fills in the shell's margin.
@@ -35,6 +39,9 @@ const MarginFillRegistry = createContext<(fill: MarginFill | undefined) => void>
  *  handing it to a margin that is not there. */
 const MarginDrawsSlotContext = createContext(false);
 
+/** An explicit reader command, or a change observed from an owner or an address. */
+export type MarginDrawerCause = "reader" | "automatic";
+
 /**
  * The new issue page's Details drawer opens beside the column above 761 px. The shell gives
  * `main` a right margin equal to its width. At 761 px and below it opens as a full-screen sheet
@@ -43,11 +50,13 @@ const MarginDrawsSlotContext = createContext(false);
  * margin uses a column, this context is undefined.
  */
 export interface MarginDrawer {
+  /** The live explicit-close choice of this following, including before the page's read answers. */
+  readonly closedByReader: () => boolean;
   readonly open: boolean;
   /** The new page's words and its address rule, where its root has set them (`setPage`):
    *  undefined until then, and on every page that is not the new one. */
   readonly page?: MarginDrawerPage;
-  readonly setOpen: (open: boolean) => void;
+  readonly setOpen: (open: boolean, cause: MarginDrawerCause) => void;
   /** Sets `page`, and with `undefined` takes it away again when the new page goes. */
   readonly setPage: (page: MarginDrawerPage | undefined) => void;
 }
@@ -73,6 +82,45 @@ export interface MarginDrawerPage {
   readonly words: { readonly close: string; readonly details: string };
 }
 
+/**
+ * The shell's drawer state, above the lazy page and its issue read. Only the current following's
+ * reader-close choice is kept; an automatic continuation shares it, and a new following resets
+ * it. Owner invalidation closes the drawer without recording a reader close.
+ */
+export function useMarginDrawerState(owner: string | undefined): MarginDrawer {
+  const following = useFollowing();
+  const [openedFor, setOpenedFor] = useState<string | undefined>(undefined);
+  if (openedFor !== undefined && openedFor !== owner) setOpenedFor(undefined);
+  const [page, setPage] = useState<MarginDrawerPage | undefined>(undefined);
+  const readerClose = useRef<{
+    closed: boolean;
+    following: string;
+    owner: string | undefined;
+  } | null>(null);
+  if (readerClose.current === null) readerClose.current = { closed: false, following, owner };
+  const visit = readerClose.current;
+  if (visit.following !== following) {
+    visit.following = following;
+    visit.closed = false;
+  }
+  visit.owner = owner;
+  return useMemo(
+    () => ({
+      closedByReader: () => visit.following === following && visit.closed,
+      open: openedFor !== undefined && openedFor === owner,
+      page,
+      setOpen: (open: boolean, cause: MarginDrawerCause) => {
+        if (visit.following !== following || visit.owner !== owner) return;
+        if (cause === "automatic" && open && visit.closed) return;
+        if (cause === "reader") visit.closed = !open;
+        setOpenedFor(open ? owner : undefined);
+      },
+      setPage,
+    }),
+    [following, openedFor, owner, page, visit]
+  );
+}
+
 const MarginDrawerContext = createContext<MarginDrawer | undefined>(undefined);
 
 /** The attribute the Details drawer carries, so focus and scroll helpers can tell its contents
@@ -80,7 +128,7 @@ const MarginDrawerContext = createContext<MarginDrawer | undefined>(undefined);
 export const DETAILS_ATTRIBUTE = "data-details";
 
 /** The box at the head of the margin's column that today's issue page draws its sidebar's
- *  groups into (dispatch://INFRA-6758; the INFRA-1196 architect's ruling of 2026-11-30: at a
+ *  groups into (at a
  *  desktop width the sidebar stands in the right column, above Comments and Pinned, as the
  *  design's right column draws it, and never between the header and the body). Null while the
  *  margin keeps no column of its own: below `xl`, collapsed to its rail, under a phone's margin
@@ -163,10 +211,8 @@ export function useMarginSidebarBoxRef(): (box: HTMLElement | null) => void {
  * The margin's own code is fetched after the first paint (`features/margin/MarginColumn.tsx`),
  * and the box at the head of its column comes with it. A sidebar drawn in the page's own column
  * before then is one the margin takes into its own the moment that code lands, and every
- * property in it moves - the approval's state, Approve and Request changes among them, which
- * the owner of dispatch://INFRA-1196 reported on 2026-12-02 04:44Z ("'Approve,' 'Approved V1,'
- * and 'Request changes' just appear on the page wherever they happen to flow after the page
- * reloads") and row 26 of INFRA-6758's Verification reads.
+ * property in it moves - the approval's state, Approve and Request changes among them.
+ * Row 26 of Verification checks that these stay in place after a reload.
  *
  * The wait ends on the margin's own answer rather than on a clock: the box arrives, or the code
  * cannot be fetched, which throws where the shell's boundary around the margin catches it and

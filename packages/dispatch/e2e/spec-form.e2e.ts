@@ -4,6 +4,9 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { presetPath } from "../web/src/features/issue-page/issue-address";
+import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
+import { KEPT_SEND_RESUME_MS } from "../web/src/features/writes/write-storage";
 import {
   createIssue,
   createIssueArtifact,
@@ -17,12 +20,22 @@ import {
   reviewArtifact,
   withOpenedAsk,
 } from "./api";
+import { itemOf, waitingOf } from "./dashboard-support";
 import { type CliRun, cliSession, runDispatch } from "./dispatch-cli";
+import { holdFirstRequest } from "./editor";
+import { describeFocus } from "./focus";
+import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
 import { drawer, openDrawerRow, peekTrigger } from "./inbox-drawer";
-import { inboxPane, inboxRow, paneApprovalCard } from "./inbox-pane";
+import { inboxPane, inboxRow, paneApprovalCard, paneCardOf } from "./inbox-pane";
 import { inboxAt } from "./inbox-pane-scroll";
-import { watchWrites } from "./keyed-writes";
-import { expect, type Page, test } from "./test";
+import { gotoIssue, issuePage, issueRead, openDetails } from "./issue-page";
+import { liveUpdateTakesTheParentLink, parentIssueLink } from "./issue-page-h";
+import { withIssuePage } from "./issue-page-option";
+import { answerTo, outage, pendingWrites, watchWrites } from "./keyed-writes";
+import { stopTrying } from "./pick-writes";
+import { safariPress } from "./safari-press";
+import { navigateInApp } from "./sends";
+import { expect, type Locator, type Page, type Route, test } from "./test";
 
 /**
  * The form of The Spec, end to end: Dispatch refuses an approval request, and a person's approval,
@@ -315,7 +328,7 @@ test("the person's Approve on the header of a broken statement under the root sh
     const tree = await seedTree(home);
     await page.goto(`/issues/${tree.header.key}`);
     // The header's own Approve, named apart from the card's: the Needs you card of the same
-    // request now draws its own Approve too (dispatch://INFRA-6758; the design's 9.2 row 10d).
+    // request now draws its own Approve too (the design's 9.2 row 10d).
     const approve = page
       .getByTestId("issue-review")
       .getByRole("button", { exact: true, name: "Approve" });
@@ -374,7 +387,7 @@ test("the person's Approve on the Inbox card of a broken statement under the roo
     const card = drawer(page).getByTestId(`ask-${tree.asks.card}`);
     await expect(card).toBeVisible();
     // The card answers an approval with its own two controls and no option rows and no Answer
-    // button (dispatch://INFRA-6758; the design's Part 2, 9.2 row 10d).
+    // button (the design's Part 2, 9.2 row 10d).
     await card.getByRole("button", { exact: true, name: "Approve" }).click();
     await expect(card.getByRole("alert")).toContainText(
       "Dispatch refused this approval, because 1 text breaks the form of The Spec."
@@ -422,7 +435,8 @@ test("the person's Approve in the Inbox's reading column of a broken statement u
     // Dispatch refuses it, Send request for changes with the reason it wrote (the design's
     // Part 2, 9.2 row 10d).
     const pane = inboxPane(page);
-    await pane.getByRole("button", { exact: true, name: "Approve" }).click();
+    const approve = pane.getByRole("button", { exact: true, name: "Approve" });
+    await approve.click();
 
     const alert = pane.getByRole("alert");
     await expect(alert).toHaveCount(1);
@@ -430,6 +444,7 @@ test("the person's Approve in the Inbox's reading column of a broken statement u
     await expect(alert).toContainText(findingLine);
     const reason = pane.getByLabel("Reason (required)");
     await expect(reason).toHaveValue(changesReason);
+    await expect(reason).toBeFocused();
     expect(sent.map(({ input }) => input)).toEqual([
       expect.objectContaining({ selected: ["Approve"] }),
     ]);
@@ -673,7 +688,7 @@ test("the person's Approve on the Needs you card of the issue page shows Dispatc
       .locator(`[data-margin-item="${tree.asks.card}"]`)
       .getByTestId(`ask-${tree.asks.card}`);
     // The card answers an approval with Approve and, once Dispatch refuses it, Send request
-    // for changes with the reason it wrote (dispatch://INFRA-6758; the design's 9.2 row 10d).
+    // for changes with the reason it wrote (the design's 9.2 row 10d).
     await card.getByRole("button", { exact: true, name: "Approve" }).click();
     await expect(card.getByRole("alert")).toContainText(
       "Dispatch refused this approval, because 1 text breaks the form of The Spec."
@@ -699,7 +714,7 @@ test("the person's Approve on the Needs you card of the issue page shows Dispatc
 
 // The issue page's Conversation tab shows the request in a card of its own, beside the Needs you
 // card of the margin. The refusal belongs to the request, so both cards show it and pick Request
-// changes. The focus stays on Answer in the card that the person pressed: the margin's card takes
+// changes. The focus stays on Reason in the card that the person pressed: the margin's card takes
 // no focus, and the page does not move to it.
 // SLOW(>=2s): four cold `bun` starts of the real `dispatch` command around the issue page and an answer written in it.
 test("the person's refused Approve on the Conversation tab's card keeps the focus in that card, and the Needs you card beside it shows the refusal too", async ({
@@ -782,6 +797,531 @@ test("the person's refused Approve in the issue page's header shows in the Needs
   });
 });
 
+// The new issue page's Dashboard answers a request in place with its ask body, and a refused
+// Approve gives the focus the press owes to Reason, where the person pressed. A focus on the body
+// as the refusal comes says only that a control went, not who took it. Here the person moves to the
+// parent's link in Details while the answer is out, and the parent is then cleared in Dispatch: the
+// page reads the issue again through its live feed, the link goes, and the focus falls to the
+// body, where the refusal leaves it, scrolling nothing. An ask body that took any focus on the
+// body as the refusal came for the press's own (`form-refusals.ts`) would move it to Reason.
+// Dispatch judges the answer as it comes, with the issue under the root, and the route holds its
+// refusal from the page until the parent is cleared: an issue outside the root is not judged. The
+// body is read again two frames later, so a late move fails the row too.
+// SLOW(>=2s): four cold `bun` starts of the real `dispatch` command around the new issue page, and
+// a refusal held across a write made in Dispatch, which the page reads through its live feed.
+test("the person's refused Approve on Dashboard that comes after a live update took away the control they moved to leaves the focus on the body", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  await withHome(async (home) => {
+    const tree = await seedTree(home);
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await withIssuePage(page.context(), "alice");
+    const { held } = await holdFirstRequest(page, /\/api\/v1\/asks\/[^/]+\/answer$/, {
+      method: "POST",
+    });
+    await gotoIssue(page, presetPath(tree.card.key, "dashboard"));
+    await openDetails(page);
+    const card = itemOf(waitingOf(issuePage(page)), { id: tree.asks.card, kind: "approval" });
+    const answer = card.getByRole("button", { exact: true, name: "Approve" });
+    await answer.focus();
+    await expect(answer).toBeFocused();
+    await page.keyboard.press("Enter");
+    const route = await held;
+    const refused = await route.fetch();
+    expect(refused.status(), "Dispatch did not refuse the approval").toBe(409);
+    expect(await refused.json()).toMatchObject({ code: "SPEC_FORM" });
+
+    // While the answer is out the person moves to the parent's link, and the parent is cleared.
+    await liveUpdateTakesTheParentLink(page, tree.card.key, ROOT);
+    await nextFrames(page);
+    const offsets = await scrollOffsets(page);
+    const before = await offsets();
+
+    await route.fulfill({ response: refused });
+    await expect(card.getByRole("alert")).toContainText(
+      "Dispatch refused this approval, because 1 text breaks the form of The Spec."
+    );
+    await expect(card.getByLabel("Reason (required)")).toHaveValue(changesReason);
+    await expectStillOnBody(page, offsets, before, "the refusal came");
+  });
+});
+
+// The Inbox's reading column answers a request with its own Approve, whose press watches the
+// reader from then on (`pressOn`, `form-refusals.ts`). Approve says Approving… while the answer is
+// out, so the row holds the button it presses by its element, found once before the press, and
+// reads that the same button stays in the page and keeps the focus while the answer is held. Here
+// the person presses it and, while the answer is out, goes to the issue's Dashboard in the app,
+// which takes the column out of the page. They move to the parent's link in Details, and the
+// parent is then cleared in Dispatch: the page reads the issue again through its live feed, the
+// link goes, and the focus falls to the body.
+// Once the reader moved, a focus a live update left on the body is not the press's, so no surface
+// of the request drawn after the press takes it, the Dashboard's ask body included, which shows
+// the refusal and picks Request changes: the focus stays on the body, scrolling nothing. An ask
+// body that took any focus on the body for the press's own would move it to Reason. Dispatch
+// judges the answer as it comes, with the issue under the root, and the route holds its refusal
+// from the page until the parent is cleared: an issue outside the root is not judged. The body is
+// read again two frames later, so a late move fails the row too.
+// SLOW(>=2s): three cold `bun` starts of the real `dispatch` command around the Inbox and the new
+// issue page, and a refusal held across a write made in Dispatch, which the page reads through its
+// live feed.
+test("the person's refused Approve in the Inbox's reading column that comes after a live update took away the control they moved to leaves the focus on the body", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  await withHome(async (home) => {
+    const tree = await seedTree(home);
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await withIssuePage(page.context(), "alice");
+    const { held } = await holdFirstRequest(page, /\/api\/v1\/asks\/[^/]+\/answer$/, {
+      method: "POST",
+    });
+    await page.goto(inboxAt(tree.asks.card));
+    const columnCard = paneCardOf(page, tree.asks.card);
+    const approveControl = columnCard.getByRole("button", { exact: true, name: "Approve" });
+    await expect(approveControl, "the reading column's card draws no one Approve").toHaveCount(1);
+    const approve = await approveControl.elementHandle();
+    if (approve === null) throw new Error("the reading column's card draws no Approve");
+    const answers = await approve.evaluate((button) => {
+      const form = button instanceof HTMLButtonElement ? button.form : null;
+      return form?.dataset.askAnswerForm;
+    });
+    expect(answers, "the card's Approve sends no form of the card").toBe(tree.asks.card);
+    await approve.click();
+    const route = await held;
+    await nextFrames(page);
+    expect(
+      await approve.evaluate((button) => button.isConnected && button === document.activeElement),
+      "the Approve pressed left the page or the focus while the answer is held"
+    ).toBe(true);
+    const refused = await route.fetch();
+    expect(refused.status(), "Dispatch did not refuse the approval").toBe(409);
+    expect(await refused.json()).toMatchObject({ code: "SPEC_FORM" });
+
+    // While the answer is out the person goes to the issue's Dashboard, which takes the reading
+    // column out of the page, then moves to the parent's link, and the parent is cleared.
+    await navigateInApp(page, presetPath(tree.card.key, "dashboard"));
+    const card = itemOf(waitingOf(issuePage(page)), { id: tree.asks.card, kind: "approval" });
+    await expect(card).toBeVisible();
+    await openDetails(page);
+    await liveUpdateTakesTheParentLink(page, tree.card.key, ROOT);
+    await nextFrames(page);
+    const offsets = await scrollOffsets(page);
+    const before = await offsets();
+
+    await route.fulfill({ response: refused });
+    await expect(card.getByRole("alert")).toContainText(approvalRefusal);
+    await expect(card.getByLabel("Reason (required)")).toHaveValue(changesReason);
+    await expectStillOnBody(page, offsets, before, "the refusal came");
+  });
+});
+
+/** What the note of a review that a reload left unconfirmed says on the Review group's chip, as
+ *  its surface draws it from the tab's storage (`keptNote`). */
+const keptReviewNote = "Dispatch has not confirmed your review: it may have been made.";
+/** The reason of the kept Request changes, which Dispatch records without judging it: only an
+ *  Approve is judged for the form of The Spec. */
+const keptReason = "Split the statement into one or two sentences.";
+
+/** The issue page's Review group, which draws the chip of the issue's document with its Approve,
+ *  its Request changes and what the chip says of the reader's reviews (`IssueSidebarGroups`). */
+function reviewGroup(page: Page): Locator {
+  return page.getByTestId("issue-review");
+}
+
+/** The refusal the Review group's chip shows under its actions, whose last line names Request
+ *  changes. */
+function reviewRefusal(page: Page): Locator {
+  return reviewGroup(page)
+    .getByRole("alert")
+    .filter({ hasText: "To send these findings to the author, choose Request changes." });
+}
+
+/** The parts of a write a reload kept, as a surface draws it again from the tab's storage
+ *  (`KeptWriteNotice`). */
+interface KeptWriteParts {
+  /** The Discard beside the line of the note and its Retry. */
+  readonly discard: Locator;
+  /** The note, the paragraph in the line of its Retry (`QueryError`). */
+  readonly note: Locator;
+  /** The surface's one Retry. */
+  readonly retry: Locator;
+}
+
+/** The write a reload kept, as `surface` draws it again (`KeptWriteNotice`), read by its elements
+ *  and its controls rather than by its words. */
+function keptWriteNotice(surface: Locator): KeptWriteParts {
+  const retry = surface.getByRole("button", { exact: true, name: "Retry" });
+  const line = retry.locator("xpath=..");
+  return {
+    discard: line.locator("xpath=..").getByRole("button", { exact: true, name: "Discard" }),
+    note: line.locator(":scope > p"),
+    retry,
+  };
+}
+
+/** Moves the focus to `target` with no scroll, so the page stands where the row reads it, and
+ *  reads that it holds the focus; `what` names it in the failure. */
+async function focusWithoutScroll(target: Locator, what: string): Promise<void> {
+  await target.evaluate((element) => (element as HTMLElement).focus({ preventScroll: true }));
+  await expect(target, `${what} took no focus`).toBeFocused();
+}
+
+/** Presses `control` from the keyboard: the focus goes to it with no scroll, and Enter. */
+async function pressByKey(control: Locator, what: string): Promise<void> {
+  await focusWithoutScroll(control, what);
+  await control.page().keyboard.press("Enter");
+}
+
+/**
+ * Leaves the reader's write to `write.path` kept across a reload, as a write Dispatch never
+ * answered: `press` makes it while every attempt fails at the connection (`outage`), and the
+ * page's own clock passes the send deadline. A write with no `write.card` is then ended with
+ * Pending changes' Stop trying, and its row says it is not confirmed. A write with `write.card`
+ * is left late instead, since an ask body's answer stopped there leaves no kept write for the card
+ * to draw: the clock passes `KEPT_SEND_RESUME_MS` since the press, so the reload keeps the answer
+ * without making it again. The page then loads again, which draws the write from the tab's
+ * storage on the surface it is of, with Retry and Discard: `write.card` draws its note in the line
+ * of its one Retry, with its Discard beside that line (`keptWriteNotice`). Each state is read
+ * before the next step. The outage then ends, and the first request after it, the row's Retry, is
+ * held for the row to answer (`holdFirstRequest`). `write.label` is the start of the write's name
+ * in Pending changes. The caller installs the page's clock before it opens the page.
+ */
+async function keptAcrossReload(
+  page: Page,
+  write: {
+    /** The card that draws the kept answer again after the reload. */
+    readonly card?: Locator;
+    readonly label: string;
+    readonly path: string;
+  },
+  press: () => Promise<void>
+): Promise<{ held: Promise<Route> }> {
+  const network = await outage(page, `**${write.path}`, "POST");
+  const attempts = watchWrites(page, "POST", write.path);
+  await press();
+  await expect
+    .poll(() => attempts.length, `no attempt of "${write.label}" went out`)
+    .toBeGreaterThan(0);
+  await page.clock.fastForward(SEND_DEADLINE_MS + 1);
+  const stop = stopTrying(page, write.label);
+  const row = pendingWrites(page).getByRole("listitem").filter({ hasText: write.label });
+  if (write.card === undefined) {
+    await stop.click();
+    await expect(row).toContainText(`Not confirmed: ${write.label}`);
+  } else {
+    await expect(stop, `"${write.label}" is not late`).toBeVisible();
+    await page.clock.fastForward(KEPT_SEND_RESUME_MS);
+  }
+  await page.reload();
+  await issueRead(page);
+  if (write.card === undefined) {
+    await expect(row).toContainText(`Not confirmed: ${write.label}`);
+  } else {
+    const kept = keptWriteNotice(write.card);
+    await expect(kept.retry, "the card draws no one Retry of the kept write").toHaveCount(1);
+    await expect(kept.note, "the card draws no note in the line of its Retry").toHaveCount(1);
+    await expect(kept.discard, "the card draws no Discard beside that line").toHaveCount(1);
+    await expect(kept.note).toBeVisible();
+    await expect(kept.retry).toBeVisible();
+    await expect(kept.discard).toBeVisible();
+  }
+  network.end();
+  return holdFirstRequest(page, new RegExp(`${write.path}$`), { method: "POST" });
+}
+
+// A review a reload left unconfirmed is drawn again from the tab's storage in the new issue page's
+// Review group, and its Retry there records the reader's press (`pressOn`), which Dispatch's
+// refusal of the form reads back (`pressOfKeptRetry`, `form-refusals.ts`): the refusal owes the
+// focus to Approve only while that press stands. Every read of the review - Approve, the kept
+// note, its Retry and the refusal - is the Review group's, where the issue page draws the chip
+// and its actions. Here the reader moves to the parent's link in Details while the Retry is out,
+// and the parent is then cleared in Dispatch: the page reads the issue again through its live
+// feed, the link goes, and the focus falls to the body, where the refusal leaves it, scrolling
+// nothing. A refusal that made a press of its own as it came would move the focus to Approve.
+// Dispatch judges the Retry as it comes, with the issue under the root, and the route holds its
+// refusal from the page until the parent is cleared. The body is read again two frames later, so
+// a late move fails the row too. `@webkit` for the keyed write path's storage across a reload and
+// for a hand-on after a live update took away the control the reader moved to, both of which the
+// `webkit` project lists.
+// SLOW(>=2s): three cold `bun` starts of the real `dispatch` command, an Approve kept through a
+// reload of the new issue page, and its Retry held across a write made in Dispatch.
+test("Review group kept Approve refused after the reader moved: body keeps the focus @webkit", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  await withHome(async (home) => {
+    const tree = await seedTree(home);
+    const spec = await getArtifact(tree.header.primary_artifact_id);
+    const review = {
+      label: `Approval on ${spec.name}`,
+      path: `/api/v1/artifacts/${tree.header.primary_artifact_id}/reviews`,
+    };
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await withIssuePage(page.context(), "alice");
+    await page.clock.install();
+    await gotoIssue(page, `/issues/${tree.header.key}`);
+    const approve = reviewGroup(page).getByRole("button", { exact: true, name: "Approve" });
+    const { held } = await keptAcrossReload(page, review, () => approve.click());
+    const kept = keptWriteNotice(reviewGroup(page));
+    await expect(kept.note).toContainText(keptReviewNote);
+    await openDetails(page);
+    await pressByKey(kept.retry, "Retry");
+    const route = await held;
+    const refused = await route.fetch();
+    expect(refused.status(), "Dispatch did not refuse the kept Approve").toBe(409);
+    expect(await refused.json()).toMatchObject({ code: "SPEC_FORM" });
+
+    // While the Retry is out the person moves to the parent's link, and the parent is cleared.
+    await liveUpdateTakesTheParentLink(page, tree.header.key, ROOT);
+    await nextFrames(page);
+    const offsets = await scrollOffsets(page);
+    const before = await offsets();
+
+    await route.fulfill({ response: refused });
+    await expect(reviewRefusal(page)).toContainText(findingLine);
+    const landed = "the Review group's kept Approve was refused after the reader moved";
+    await expectStillOnBody(page, offsets, before, landed);
+  });
+});
+
+// The same kept review, whose Retry the reader presses as Safari presses a button: the press
+// walks the focus to the nearest element above Retry with a `tabindex`, outside the chip, and the
+// reader moves it nowhere after. Retry leaves the page as its write goes out. Dispatch's refusal
+// then gives the focus the press owes to Approve, as a refused press of Approve itself does: the
+// press is the reader's own act and still stands. `@webkit` for Safari's press, which the `webkit`
+// project lists (`safariPress`): the row fails in every engine where the refusal answers only a
+// focus inside the chip.
+// SLOW(>=2s): three cold `bun` starts of the real `dispatch` command, and an Approve kept through
+// a reload of the new issue page.
+test("Review group kept Approve refused as the reader stays: Approve takes the focus @webkit", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  await withHome(async (home) => {
+    const tree = await seedTree(home);
+    const spec = await getArtifact(tree.header.primary_artifact_id);
+    const review = {
+      label: `Approval on ${spec.name}`,
+      path: `/api/v1/artifacts/${tree.header.primary_artifact_id}/reviews`,
+    };
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await withIssuePage(page.context(), "alice");
+    await page.clock.install();
+    await gotoIssue(page, `/issues/${tree.header.key}`);
+    const approve = reviewGroup(page).getByRole("button", { exact: true, name: "Approve" });
+    const { held } = await keptAcrossReload(page, review, () => approve.click());
+    const kept = keptWriteNotice(reviewGroup(page));
+    await expect(kept.note).toContainText(keptReviewNote);
+    await safariPress(kept.retry);
+    const route = await held;
+    const refused = await route.fetch();
+    expect(refused.status(), "Dispatch did not refuse the kept Approve").toBe(409);
+    expect(await refused.json()).toMatchObject({ code: "SPEC_FORM" });
+
+    await route.fulfill({ response: refused });
+    await expect(reviewRefusal(page)).toContainText(findingLine);
+    const stayed = "the Review group's kept Approve was refused while the reader stayed";
+    await expect(approve, `the focus is not on Approve as ${stayed}`).toBeFocused();
+  });
+});
+
+// An answer a reload left unconfirmed is drawn again from the tab's storage in the Dashboard's ask
+// body, inside its answer form, and its Retry there records the reader's press with the form it
+// was made in (`pressOn`, `formPlaceAtPress`), which Dispatch's refusal of the form reads back
+// (`pressOfKeptRetry`): the refusal owes the focus to Reason only while that press stands. Here
+// the reader moves to the parent's link in Details while the Retry is out, and the parent is then
+// cleared in Dispatch, so the focus falls to the body. The refusal shows and picks Request changes,
+// and leaves the focus on the body, scrolling nothing. A refusal that made a press of its own as it
+// came would move the focus to Reason. `@webkit` for the keyed write path's storage across a
+// reload and for a hand-on after a live update took away the control the reader moved to, both
+// of which the `webkit` project lists.
+// SLOW(>=2s): three cold `bun` starts of the real `dispatch` command, an answer kept through a
+// reload of the new issue page, and its Retry held across a write made in Dispatch.
+test("Dashboard kept Approve refused after the reader moved: body keeps the focus @webkit", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  await withHome(async (home) => {
+    const tree = await seedTree(home);
+    const kept = { label: "Answer to", path: `/api/v1/asks/${tree.asks.card}/answer` };
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await withIssuePage(page.context(), "alice");
+    await page.clock.install();
+    await gotoIssue(page, presetPath(tree.card.key, "dashboard"));
+    const card = itemOf(waitingOf(issuePage(page)), { id: tree.asks.card, kind: "approval" });
+    const answer = card.getByRole("button", { exact: true, name: "Approve" });
+    const { held } = await keptAcrossReload(page, { ...kept, card }, async () => {
+      await answer.click();
+    });
+    await openDetails(page);
+    await pressByKey(keptWriteNotice(card).retry, "Retry");
+    const route = await held;
+    const refused = await route.fetch();
+    expect(refused.status(), "Dispatch did not refuse the kept answer").toBe(409);
+    expect(await refused.json()).toMatchObject({ code: "SPEC_FORM" });
+
+    // While the Retry is out the person moves to the parent's link, and the parent is cleared.
+    await liveUpdateTakesTheParentLink(page, tree.card.key, ROOT);
+    await nextFrames(page);
+    const offsets = await scrollOffsets(page);
+    const before = await offsets();
+
+    await route.fulfill({ response: refused });
+    await expect(card.getByRole("alert")).toContainText(approvalRefusal);
+    await expect(card.getByLabel("Reason (required)")).toHaveValue(changesReason);
+    const landed = "the answer form's kept Approve was refused after the reader moved";
+    await expectStillOnBody(page, offsets, before, landed);
+  });
+});
+
+// The same kept answer, whose Retry the reader presses as Safari presses a button: the press
+// walks the focus to the nearest element above Retry with a `tabindex`, which holds the form, and
+// the reader moves it nowhere after. Retry leaves the page as its write goes out. Dispatch's
+// refusal picks Request changes and gives the focus the press owes to Reason, the press its last
+// line names. `@webkit` for Safari's press, which the `webkit` project lists (`safariPress`): the
+// row fails in every engine where the refusal answers only a focus inside the form.
+// SLOW(>=2s): three cold `bun` starts of the real `dispatch` command, and an answer kept through a
+// reload of the new issue page.
+test("Dashboard kept Approve refused as the reader stays: Reason takes the focus @webkit", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  await withHome(async (home) => {
+    const tree = await seedTree(home);
+    const kept = { label: "Answer to", path: `/api/v1/asks/${tree.asks.card}/answer` };
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await withIssuePage(page.context(), "alice");
+    await page.clock.install();
+    await gotoIssue(page, presetPath(tree.card.key, "dashboard"));
+    const card = itemOf(waitingOf(issuePage(page)), { id: tree.asks.card, kind: "approval" });
+    const answer = card.getByRole("button", { exact: true, name: "Approve" });
+    const { held } = await keptAcrossReload(page, { ...kept, card }, async () => {
+      await answer.click();
+    });
+    await safariPress(keptWriteNotice(card).retry);
+    const route = await held;
+    const refused = await route.fetch();
+    expect(refused.status(), "Dispatch did not refuse the kept answer").toBe(409);
+    expect(await refused.json()).toMatchObject({ code: "SPEC_FORM" });
+
+    await route.fulfill({ response: refused });
+    await expect(card.getByRole("alert")).toContainText(approvalRefusal);
+    const reason = card.getByLabel("Reason (required)");
+    await expect(reason).toHaveValue(changesReason);
+    const stayed = "the answer form's kept Approve was refused while the reader stayed";
+    await expect(reason, `the focus is not on Reason as ${stayed}`).toBeFocused();
+  });
+});
+
+// A kept answer that Dispatch records closes the form, and the form's close lands the focus on the
+// nearest focusable ancestor outside the card, `main` on Dashboard, only where the close is the
+// reader's: while the kept Retry's press stands (`justAnsweredByReader`, `useAskAnswerForm.ts`).
+// Any other close leaves a focus in the form on the body (`handOffFocus`). The reader presses the
+// card's Retry from the keyboard, which captures the form, moves to the parent's link in Details
+// while the Retry is out, which ends that press, and comes back into the form's answer box: the
+// return grants nothing new. Dispatch then records the answer, the record stands in the form's
+// place, and the focus is on the body, scrolling nothing. A landing that counted the close as the
+// reader's would move the focus to `main`. The held request is let through to Dispatch rather
+// than fetched and fulfilled: Dispatch records the answer as it takes the request and tells the
+// page through its live feed, and the page must hear the write's own answer before any read that
+// feed starts. `@webkit` for the keyed write path's storage across a reload, which the `webkit`
+// project lists, and for the focus a form's going takes, which this engine drops with no
+// `focusout`.
+// SLOW(>=2s): three cold `bun` starts of the real `dispatch` command, and an answer kept through a
+// reload of the new issue page.
+test("kept answer accepted after the reader left and returned: body keeps focus @webkit", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  await withHome(async (home) => {
+    const tree = await seedTree(home);
+    const kept = { label: "Answer to", path: `/api/v1/asks/${tree.asks.card}/answer` };
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await withIssuePage(page.context(), "alice");
+    await page.clock.install();
+    await gotoIssue(page, presetPath(tree.card.key, "dashboard"));
+    const card = itemOf(waitingOf(issuePage(page)), { id: tree.asks.card, kind: "approval" });
+    const { held } = await keptAcrossReload(page, { ...kept, card }, async () => {
+      await card.getByRole("button", { exact: true, name: "Request changes" }).click();
+      await card.getByLabel("Reason (required)").fill(keptReason);
+      await card.getByRole("button", { exact: true, name: "Send request for changes" }).click();
+    });
+    await openDetails(page);
+    await pressByKey(keptWriteNotice(card).retry, "Retry");
+    const route = await held;
+
+    // While the Retry is out the person moves out of the form, then back into its answer box.
+    const parentLink = parentIssueLink(page, ROOT);
+    await expect(parentLink, "Details draws no link to the parent").toHaveCount(1);
+    await focusWithoutScroll(parentLink, "the parent's link in Details");
+    await focusWithoutScroll(card.locator("[data-ask-answer]"), "the form's answer box");
+    await nextFrames(page);
+    const offsets = await scrollOffsets(page);
+    const before = await offsets();
+
+    const answered = answerTo(page, "POST", kept.path);
+    await route.continue();
+    expect((await answered).status(), "Dispatch did not accept the kept answer").toBe(200);
+    await expect(card.locator("[data-ask-answer-form]")).toHaveCount(0);
+    const landed = "the kept answer was accepted once the reader had left its form and come back";
+    const onBody = `the focus is not on the page's body as ${landed}`;
+    await expect.poll(() => describeFocus(page), onBody).toBe("the page's body");
+    await expectStillOnBody(page, offsets, before, landed);
+    await expect
+      .poll(async () => (await getAsk(tree.asks.card)).ask)
+      .toMatchObject({
+        answer: { selected: ["Request changes"], text: keptReason },
+        state: "answered",
+      });
+  });
+});
+
+// The same kept answer, whose Retry the reader presses from the keyboard, which captures the
+// form, and who then moves the focus to the form's answer box without leaving the form. The
+// Retry's press stands, so the record that takes the form's place as Dispatch records the answer
+// is the reader's close, and the focus goes to the nearest focusable ancestor outside the card:
+// `main` on Dashboard. The held request is let through to Dispatch for the reason the row above
+// gives. `@webkit` for the keyed write path's storage across a reload, which the `webkit` project
+// lists, and for the focus a form's going takes, which this engine drops with no `focusout`.
+// SLOW(>=2s): three cold `bun` starts of the real `dispatch` command, and an answer kept through a
+// reload of the new issue page.
+test("kept answer accepted as the reader stays in its form: main takes the focus @webkit", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  await withHome(async (home) => {
+    const tree = await seedTree(home);
+    const kept = { label: "Answer to", path: `/api/v1/asks/${tree.asks.card}/answer` };
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await withIssuePage(page.context(), "alice");
+    await page.clock.install();
+    await gotoIssue(page, presetPath(tree.card.key, "dashboard"));
+    const card = itemOf(waitingOf(issuePage(page)), { id: tree.asks.card, kind: "approval" });
+    const { held } = await keptAcrossReload(page, { ...kept, card }, async () => {
+      await card.getByRole("button", { exact: true, name: "Request changes" }).click();
+      await card.getByLabel("Reason (required)").fill(keptReason);
+      await card.getByRole("button", { exact: true, name: "Send request for changes" }).click();
+    });
+    await pressByKey(keptWriteNotice(card).retry, "Retry");
+    const route = await held;
+    await focusWithoutScroll(card.locator("[data-ask-answer]"), "the form's answer box");
+
+    const answered = answerTo(page, "POST", kept.path);
+    await route.continue();
+    expect((await answered).status(), "Dispatch did not accept the kept answer").toBe(200);
+    await expect(card.locator("[data-ask-answer-form]")).toHaveCount(0);
+    const stayed = "the kept answer was accepted while the reader stayed in its form";
+    await expect(page.getByRole("main"), `the focus is not on main as ${stayed}`).toBeFocused();
+    await expect
+      .poll(async () => (await getAsk(tree.asks.card)).ask)
+      .toMatchObject({
+        answer: { selected: ["Request changes"], text: keptReason },
+        state: "answered",
+      });
+  });
+});
+
 // Nothing that the person typed is lost: after a refused Approve the reason field holds Dispatch's
 // reason, then one empty line, then the person's note as it was. The draft belongs to the request,
 // so the Needs you card beside the pressed Conversation card shows the same text.
@@ -800,10 +1340,10 @@ test("the person's note survives a refused Approve: the field holds Dispatch's r
       .locator(`[data-margin-item="${tree.asks.card}"]`)
       .getByTestId(`ask-${tree.asks.card}`);
     const note = "I read each statement, and I approve it.";
-    await card.getByLabel("Reason", { exact: true }).fill(note);
-    // The card's own Approve sends the note with it (dispatch://INFRA-6758; the design's 9.2
-    // row 10d): an approval's box is labelled Reason until a pick needs one, Reason (required)
-    // then.
+    await card.getByLabel("Note (optional)", { exact: true }).fill(note);
+    // The card's own Approve sends the note with it (the design's 9.2 row 10d): an approval's box
+    // is named Note (optional), as its placeholder reads, until a pick needs a reason, and Reason
+    // (required) then.
     await card.getByRole("button", { exact: true, name: "Approve" }).click();
 
     for (const each of [card, margin]) {

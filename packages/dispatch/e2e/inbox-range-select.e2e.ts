@@ -1522,7 +1522,7 @@ test("at 390 px a landing the press leaves cut at the window's foot scrolls by t
   // window's 664 px, so the first stands wholly above it once row 16 stands at its foot. Moved
   // from sixteen rows and the eleventh, whose eleven rows reached past it only while each row's
   // age, "32 minutes ago", wrapped onto a second line in its 80 px column; the rows say "32m"
-  // now, one line (INFRA-6758's Inbox list item 5), and eleven of them stand 93 px short.
+  // now, one line, and eleven of them stand 93 px short.
   const count = 20;
   await seedBulkReplyThreads({ count, issueKey: mirror.key, prefix: "Mirror" });
 

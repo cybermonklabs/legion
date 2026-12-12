@@ -30,8 +30,7 @@ import { stillSendingText } from "../writes/write-words";
 export const ASK_CARD_WORDS = Object.freeze({
   /** The state of an answered ask, which its head names once (`inbox/AskFrameHead.tsx`'s
    *  `askStateWord`): a settled ask that was closed rather than answered is named by how it
-   *  closed (`ASK_SHARED_WORDS.resolution`). The card draws no badge of its own beside it
-   *  (dispatch://INFRA-6758/comment/9d21f1bd-ca68-4678-895d-1819530de5be, CR-1 and CR-3). */
+   *  closed (`ASK_SHARED_WORDS.resolution`). The card draws no badge of its own beside it. */
   answered: "Answered",
   /** An answered approval's state. The head adds its reviewed version, "Approved v19", or says
    *  "Changes requested", consistently with its row. */
@@ -110,7 +109,7 @@ export const ASK_APPROVAL_WORDS = Object.freeze({
   /** The quiet third send of an open approval's one note box, which posts the note as a plain
    *  reply and approves nothing: a reader who has a question about the request answers neither
    *  Approve nor Request changes to ask it (the accepted root R37, "one box"; step 9's review,
-   *  fix 6, and INFRA-6758's architect's ruling of 2026-12-03). */
+   *  fix 6). */
   reply: "Reply",
   /** While that reply is out. */
   replying: "Replying…",
@@ -158,8 +157,10 @@ export const ASK_FORM_WORDS = Object.freeze({
   other: "Other",
   placeholder: Object.freeze({
     add_note: "Add a note (optional)",
-    /** The box's placeholder while the reader asks a question back (the menu's Ask back). */
+    /** The box's placeholder, and its name, while the action asks a question back: the menu's
+     *  or `b`'s Ask back, and an ask that offers options while none is picked. */
     ask_back: "Ask a question back",
+    /** The box's placeholder, and its name, on an approval with Approve picked. */
     note: "Note (optional)",
     own_words: "Answer in your own words",
     why: "Why?",
@@ -177,8 +178,11 @@ export const ASK_FORM_WORDS = Object.freeze({
   refused: Object.freeze({
     answer: "Pick an option or write an answer.",
     empty: EMPTY_DRAFT_REFUSAL,
+    question_back:
+      "Your question back was not sent, or Dispatch has not confirmed it. Retry it, or change the words to send them as your answer.",
+    question_back_no_retry:
+      "Your question back may not have been sent. Ask back to send it again, or change the words to send them as your answer.",
   } as const),
-  reason_label: "Reason",
   reason_required: "Reason (required)",
   save_answer: "Save answer",
   saving: "Saving…",
@@ -216,9 +220,13 @@ export const ASK_HAND_ON_WORDS = Object.freeze({
 /** The card's split button: its menu, which holds every action of the card but the one the
  *  button itself presses, each item's key, and why an item cannot run now. */
 export const ASK_MENU_WORDS = Object.freeze({
-  /** The Ask back item while the reader asks a question back: back to answering. */
-  answer_instead: "Answer instead",
   ask_back: "Ask back",
+  /** Why Ask back waits: the card's answer or question back is still out, which holds every send
+   *  of the card. */
+  ask_back_held: "The card is still sending",
+  /** Why Ask back waits: a picture pasted into the box is still uploading, which the line under
+   *  the box says too (`ArtifactUpload`'s status). */
+  ask_back_uploading: "A picture is still uploading",
   decline: "Decline to answer",
   define: "Define selected words",
   /** Why Define cannot run: no words of the question are selected. */

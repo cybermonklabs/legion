@@ -281,10 +281,10 @@ export function AssignToMe({
    *  of the same issue has a write of its own. */
   askId: string;
   issueKey: string;
-  /** `button`, the Inbox row's and the pane head's; `design`, the ask card's head
-   *  (dispatch://INFRA-6758): a ghost control of the design language's one height, the assign
-   *  mark alone below `layout-md` (the width of the frame the card stands in on the new issue
-   *  page, the window's elsewhere). */
+  /** `button`, the Inbox row's and the pane head's; `design`, the ask card's head:
+   *  a ghost control of the design language's one height, the assign mark alone below
+   *  `layout-md` (the width of the frame the card stands in on the new issue page, the window's
+   *  elsewhere). */
   look?: "button" | "design";
   viewer: string;
 }): ReactNode {

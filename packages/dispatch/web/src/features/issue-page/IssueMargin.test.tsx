@@ -76,13 +76,13 @@ import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { DetailsHistory } from "./details-more";
 import { blockedByControlName, referencedByControlName } from "./details-names";
 import { emptyDetailsReads } from "./details-reads-fixture";
-import type { DetailsRow } from "./details-rows";
 import { IssuePins } from "./IssuePins";
 import { narrowIssue, patchAnswer, sessionClaim, settleFocus } from "./issue-fixtures";
 import {
   FilledMarginSlot,
   type MarginDrawer,
   MarginSlotProvider,
+  useMarginDrawerState,
   useMarginSlotFill,
 } from "./margin-slot";
 import { NoTooltips } from "./NoTooltips";
@@ -95,6 +95,7 @@ import {
   STATE_LINES,
 } from "./page-words";
 import { Publisher, publishedNames } from "./projection-fixture";
+import { FollowingReaderActsProvider } from "./reader-acts";
 import { architecture, offPageColours } from "./shared-controls-fixture";
 import { PAGE_SIZE, SHOW_MORE, showMoreName } from "./show-more-fixture";
 import { SidebarSlot } from "./slots/sidebar";
@@ -152,6 +153,7 @@ function keysFrom2(count: number): string[] {
 
 /** An open Details drawer, whose `setOpen` and `setPage` do nothing. */
 const OPEN_DRAWER: MarginDrawer = {
+  closedByReader: () => false,
   open: true,
   setOpen: () => undefined,
   setPage: () => undefined,
@@ -192,16 +194,18 @@ function renderDetails(
         <MarginProvider>
           <ReferenceNamesProvider>
             <MarginSlotProvider drawer={inDrawer}>
-              <NoTooltips>
-                <CachedIssue>
-                  {(details, state) => (
-                    <>
-                      {beside?.(details)}
-                      <Details editsBlockedBy={editsBlockedBy} issue={details} state={state} />
-                    </>
-                  )}
-                </CachedIssue>
-              </NoTooltips>
+              <FollowingReaderActsProvider>
+                <NoTooltips>
+                  <CachedIssue>
+                    {(details, state) => (
+                      <>
+                        {beside?.(details)}
+                        <Details editsBlockedBy={editsBlockedBy} issue={details} state={state} />
+                      </>
+                    )}
+                  </CachedIssue>
+                </NoTooltips>
+              </FollowingReaderActsProvider>
             </MarginSlotProvider>
           </ReferenceNamesProvider>
         </MarginProvider>
@@ -337,16 +341,14 @@ function sidebarPlace(): { box: HTMLElement; report: null } {
   return { box, report: null };
 }
 
-/** Where in the sidebar each row a control elsewhere on the page opens Details at now stands
- *  (`details-rows.ts`'s four): each under its own label, and Labels under its group, whose
- *  heading is the property's one name, since the sidebar holds every property the panel held
- *  (the design's 11.2). */
-const SIDEBAR_PLACE_OF: Readonly<Record<DetailsRow, string>> = {
+/** Where a page control reaches each sidebar property: under its row or group label. */
+const SIDEBAR_PLACE_OF = {
   collaborators: '[data-sidebar-row="Collaborators"]',
   labels: '[data-sidebar-group="Labels"]',
   parent: '[data-sidebar-row="Parent"]',
   route: '[data-sidebar-row="Messages go to"]',
-};
+} as const;
+type SidebarPlace = keyof typeof SIDEBAR_PLACE_OF;
 
 /** The Parent row's control while the issue has no parent. Its words are the row's value,
  *  "None", and its name starts with them, since a name that does not hold the visible text
@@ -355,7 +357,7 @@ const SIDEBAR_PLACE_OF: Readonly<Record<DetailsRow, string>> = {
 const SET_PARENT_IN_ROW = "None, set parent issue";
 
 /** The row of the sidebar a control elsewhere on the page opens it at. */
-function rowAt(row: DetailsRow): HTMLElement {
+function rowAt(row: SidebarPlace): HTMLElement {
   const found = document.querySelector(SIDEBAR_PLACE_OF[row]);
   if (!(found instanceof HTMLElement)) throw new Error(`the sidebar draws no ${row} row`);
   return found;
@@ -970,6 +972,68 @@ test("on a closed issue, leaving the blocked-by editor focuses its first issue, 
   }
 });
 
+// The editor's Save and Cancel are held while its save is out, never disabled, so the reader's
+// own save keeps the focus in the editor until it lands, and the editor hands that focus back to
+// the row's control as it closes (the rows above). A focus on the page's body as the save lands
+// says only that a control went, not who took it: here the reader moved to the parent's link
+// while the save was out, and another session cleared the parent, which took the link away. The
+// editor closing as the save lands leaves that focus on the body, as every page of Dispatch
+// leaves a loss no act of the reader's caused, rather than taking it for the save's own.
+test("a blocked-by save that lands after a live update took away the control the reader moved to leaves the focus on the body", async () => {
+  const user = userEvent.setup();
+  const { getIssue, patchIssue, restore } = stubIssueApi();
+  getIssue.mockImplementation(async (key) => ({
+    ...issue,
+    key,
+    parent: key === issue.key ? "CORE-2" : null,
+  }));
+  const saving = Promise.withResolvers<Issue>();
+  patchIssue.mockImplementationOnce(() => saving.promise);
+  const { queryClient, unmount } = renderBlockedByEditor();
+
+  try {
+    await user.click(
+      await screen.findByRole("button", { name: blockedByControlName("CORE-1", 0) })
+    );
+    await user.click(await screen.findByLabelText("Issues CORE-1 waits on"));
+    await user.paste("CORE-3");
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
+    expect(
+      screen.getByLabelText("Issues CORE-1 waits on"),
+      "the save left the editor's box without the focus"
+    ).toHaveFocus();
+
+    const parentLink = await within(detailsRow(PROPERTY_LABELS.parent)).findByRole("link", {
+      name: /\bCORE-2\b/u,
+    });
+    expect(parentLink).toHaveAttribute("href", "/issues/CORE-2");
+    act(() => parentLink.focus());
+    drawIssue(getIssue, queryClient, { ...issue, parent: null });
+    await waitFor(() => expect(parentLink).not.toBeInTheDocument());
+    expect(document.activeElement, "the parent's link went with the focus elsewhere").toBe(
+      document.body
+    );
+
+    await act(async () => {
+      saving.resolve(narrowIssue({ ...issue, blocked_by: ["CORE-3"] }));
+      await saving.promise;
+    });
+    await waitFor(() =>
+      expect(screen.queryByLabelText("Issues CORE-1 waits on")).not.toBeInTheDocument()
+    );
+    await settleFocus();
+    expect(
+      document.activeElement,
+      "the save landing took the focus off the page's body a live update had left it on"
+    ).toBe(document.body);
+  } finally {
+    saving.resolve(narrowIssue({ ...issue, blocked_by: ["CORE-3"] }));
+    unmount();
+    restore();
+  }
+});
+
 // Each refusal of a blocked-by list is a sentence in the page's words, with the key the refusal
 // is about inside it as the reader's own text: a key Dispatch knows no issue for, the issue
 // itself, and a list longer than an issue waits on.
@@ -1119,7 +1183,7 @@ const MANY_ENTRIES: IssueDetails = {
   ],
 };
 
-/** `MANY` pins of the reader's: comments of CORE-1, and lines of its history after them, which
+/** `MANY` pins of the reader's: comments of the issue, and lines of its history after them, which
  *  Pinned lists as one list. */
 const MANY_PINS = [
   ...numbered("00000000-0000-4000-8000-0000000000", PAGE_SIZE + 5).map((id) =>
@@ -1835,7 +1899,8 @@ const oneLivePriority: Priorities = {
 };
 
 // On an issue that advances no priority, the Advances row draws the control that adds one
-// ("Add a priority to CORE-1"), as the Add menu's Advances used to press. It opens the
+// ("Add a priority to" followed by the key), as the Add menu's Advances used to press.
+// It opens the
 // priorities' picker with the focus in its search box; Escape closes the picker, gives the focus
 // back to that control and writes nothing.
 test("the Advances row's control opens the priorities' picker with the focus in its search box, and Escape gives the focus back and writes nothing", async () => {
@@ -1891,7 +1956,7 @@ async function evalsOption(): Promise<HTMLElement> {
 }
 
 /** The issue of the case above: a value for every property but Advances, so Add's one entry is
- *  Advances, and Add is drawn exactly while "Add a priority to CORE-1" takes a press. */
+ *  Advances, and Add is drawn exactly while the Add a priority control takes a press. */
 const advancesOnly: IssueDetails = {
   ...issue,
   advances: [],
@@ -2458,11 +2523,13 @@ test("the margin's own cards are drawn only while a document's editor is on the 
       <QueryClientProvider client={queryClient}>
         <MarginProvider>
           <MarginSlotProvider drawsSlot>
-            <SidebarSlot
-              issue={issue}
-              place={sidebarPlace()}
-              route={{ key: "CORE-1", kind: "issue" }}
-            />
+            <FollowingReaderActsProvider>
+              <SidebarSlot
+                issue={issue}
+                place={sidebarPlace()}
+                route={{ key: "CORE-1", kind: "issue" }}
+              />
+            </FollowingReaderActsProvider>
             <MarginBody />
             <DocumentEditor />
           </MarginSlotProvider>
@@ -2544,11 +2611,13 @@ function renderWithKeys(details: IssueDetails) {
           <IssueKeys />
           <MarginProvider>
             <MarginSlotProvider drawsSlot>
-              <SidebarSlot
-                issue={details}
-                place={sidebarPlace()}
-                route={{ key: "CORE-1", kind: "issue" }}
-              />
+              <FollowingReaderActsProvider>
+                <SidebarSlot
+                  issue={details}
+                  place={sidebarPlace()}
+                  route={{ key: "CORE-1", kind: "issue" }}
+                />
+              </FollowingReaderActsProvider>
               <MarginBody />
             </MarginSlotProvider>
           </MarginProvider>
@@ -2708,17 +2777,19 @@ test("l is off while the sidebar is folded, and on again once it opens", async (
   });
   const view = render(
     <MemoryRouter initialEntries={["/issues/CORE-1"]}>
-      <QueryClientProvider client={queryClient}>
-        <KeymapProvider>
-          <IssueKeys />
-          <MarginProvider>
-            <MarginSlotProvider drawsSlot>
-              <FoldedSidebar details={issue} />
-              <MarginBody />
-            </MarginSlotProvider>
-          </MarginProvider>
-        </KeymapProvider>
-      </QueryClientProvider>
+      <FollowingReaderActsProvider>
+        <QueryClientProvider client={queryClient}>
+          <KeymapProvider>
+            <IssueKeys />
+            <MarginProvider>
+              <MarginSlotProvider drawsSlot>
+                <FoldedSidebar details={issue} />
+                <MarginBody />
+              </MarginSlotProvider>
+            </MarginProvider>
+          </KeymapProvider>
+        </QueryClientProvider>
+      </FollowingReaderActsProvider>
     </MemoryRouter>
   );
 
@@ -2770,19 +2841,21 @@ test("moving the sidebar into its fold keeps the opened history and its unread l
   const fold = sidebarPlace().box;
   const draw = (box: HTMLElement) => (
     <MemoryRouter initialEntries={[`/issues/${issue.key}`]}>
-      <QueryClientProvider client={client}>
-        <KeymapProvider>
-          <MarginProvider>
-            <MarginSlotProvider drawsSlot>
-              <SidebarSlot
-                issue={issue}
-                place={{ box, report: null }}
-                route={{ key: issue.key, kind: "issue" }}
-              />
-            </MarginSlotProvider>
-          </MarginProvider>
-        </KeymapProvider>
-      </QueryClientProvider>
+      <FollowingReaderActsProvider>
+        <QueryClientProvider client={client}>
+          <KeymapProvider>
+            <MarginProvider>
+              <MarginSlotProvider drawsSlot>
+                <SidebarSlot
+                  issue={issue}
+                  place={{ box, report: null }}
+                  route={{ key: issue.key, kind: "issue" }}
+                />
+              </MarginSlotProvider>
+            </MarginProvider>
+          </KeymapProvider>
+        </QueryClientProvider>
+      </FollowingReaderActsProvider>
     </MemoryRouter>
   );
   const view = render(draw(column));
@@ -2821,17 +2894,19 @@ test("folding the sidebar keeps the blocked-by editor, its typed list and a refu
   const queryClient = detailsQueryClient();
   const view = render(
     <MemoryRouter initialEntries={["/issues/CORE-1"]}>
-      <QueryClientProvider client={queryClient}>
-        <KeymapProvider>
-          <IssueKeys />
-          <MarginProvider>
-            <MarginSlotProvider drawsSlot>
-              <FoldedSidebar details={issue} />
-              <MarginBody />
-            </MarginSlotProvider>
-          </MarginProvider>
-        </KeymapProvider>
-      </QueryClientProvider>
+      <FollowingReaderActsProvider>
+        <QueryClientProvider client={queryClient}>
+          <KeymapProvider>
+            <IssueKeys />
+            <MarginProvider>
+              <MarginSlotProvider drawsSlot>
+                <FoldedSidebar details={issue} />
+                <MarginBody />
+              </MarginSlotProvider>
+            </MarginProvider>
+          </KeymapProvider>
+        </QueryClientProvider>
+      </FollowingReaderActsProvider>
     </MemoryRouter>
   );
 
@@ -3575,7 +3650,7 @@ test("leaving the parent's or the route's editor gives the focus back to its row
   const user = userEvent.setup();
   const { restore } = stubIssueApi();
   const { unmount } = renderDetails();
-  const control = (row: DetailsRow) => firstUsableControlIn(rowAt(row)) ?? null;
+  const control = (row: SidebarPlace) => firstUsableControlIn(rowAt(row)) ?? null;
 
   try {
     await user.click(await screen.findByRole("button", { name: SET_PARENT_IN_ROW }));
@@ -4434,7 +4509,7 @@ async function drawnRow(name: string): Promise<HTMLElement> {
 }
 
 /** The link to `issueKey` in the sidebar row `label` draws (`data-sidebar-issue`): the issue as
- *  one unit, whose accessible name begins with the status its mark reads out. */
+ *  one unit, named by its key, its status word once and its title; its mark is decorative. */
 async function sidebarIssueLink(label: string, issueKey: string): Promise<HTMLElement> {
   const row = await drawnRow(label);
   const link = row.querySelector<HTMLElement>(`[data-sidebar-issue="${issueKey}"]`);
@@ -4518,8 +4593,8 @@ const TAKEN_AWAY: readonly (readonly [string, TakenAway])[] = [
       after: { issue: { ...issue, blocks: ["CORE-6"] } },
       before: { issue: { ...issue, blocks: ["CORE-5", "CORE-6"] } },
       // Blocked by and Blocks draw each issue as one unit now - its status mark, its key, its
-      // status word and its title (the design's 11.2) - and the unit's own mark names which
-      // issue it is, where its accessible name begins with the status the mark reads out.
+      // status word and its title (the design's 11.2). The data marker identifies the issue;
+      // its accessible name reads its key, its status word once and its title.
       focused: async () => sidebarIssueLink(PROPERTY_LABELS.blocks, "CORE-5"),
     },
   ],
@@ -4621,7 +4696,7 @@ const TAKEN_AWAY: readonly (readonly [string, TakenAway])[] = [
       focused: async () =>
         within(await drawnRow(PROPERTY_LABELS.claim)).findByRole("button", {
           // The sidebar's control says in words what a tooltip would, so its name runs on past
-          // the key: "Release the claim on CORE-1 so another agent can take the issue" (R6).
+          // the key with "so another agent can take the issue" (R6).
           name: /^Release the claim on CORE-1/,
         }),
     },

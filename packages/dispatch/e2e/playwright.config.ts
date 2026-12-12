@@ -1,3 +1,5 @@
+import "./module-timing";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig, devices, type Project, type ReporterDescription } from "@playwright/test";
 import { baseUrl } from "./api";
@@ -215,9 +217,9 @@ const parallelProjects = [
       /on a phone an opened item's strip comes first in the focus order/,
       /on a phone f opens the search and h opens More/,
       /on a phone a question withdrawn while the reader answers it/,
-      /on a phone the search bar's key over an open More/,
-      /on a phone Escape in Request changes opened from More/,
-      /on a phone the approval chip and Request changes, pressed in More/,
+      /on a phone the search bar's key over an open Snooze list/,
+      /on a phone Request changes in the card asks for its reason, which Cancel takes back and the send answers the request with/,
+      /on a phone the approval chip and Request changes, pressed as Safari presses them/,
       /a refused snooze wraps beside its own control and never widens the page:/,
       /on a phone the reading view answers a decision block/,
       /Attach file adds a saved file to the live draft before Send delivers its reference @phone$/,
@@ -442,6 +444,19 @@ export default defineConfig({
     [fileURLToPath(new URL("./shard-reporter.ts", import.meta.url))],
     ...(measuring
       ? [[fileURLToPath(new URL("./measure-reporter.ts", import.meta.url))] as const]
+      : []),
+    // tools/bazelci/cmd/bazel-cache/playwright.go reads this name and place as a browser target's
+    // native report (test.outputs/playwright-report.json). Bazel sets the variable only for a
+    // test action. A command-line --reporter replaces this list and writes no such report
+    // (e2e/README.md, reporter:). A target that runs Playwright more than once in one action
+    // keeps the last run's report.
+    ...(process.env.TEST_UNDECLARED_OUTPUTS_DIR
+      ? [
+          [
+            "json",
+            { outputFile: join(process.env.TEST_UNDECLARED_OUTPUTS_DIR, "playwright-report.json") },
+          ] as const,
+        ]
       : []),
   ] satisfies ReporterDescription[],
   timeout: testTimeout,

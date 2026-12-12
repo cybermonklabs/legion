@@ -73,6 +73,8 @@ import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { AskBlockCard } from "./AskBlockCard";
 import type { RequirementBlockHost } from "./ask-block";
+import { BLOCK_ID_ATTRIBUTE, BLOCK_ID_SELECTOR } from "./block-id";
+import { watchBlockPlaces } from "./block-places";
 import { ChangeView } from "./ChangeView";
 import { type ConnectionState, colorForLogin } from "./connection";
 import { DocumentInsertions } from "./DocumentInsertions";
@@ -109,8 +111,8 @@ const DEFINE_IN_EDITOR_KEYS = "$mod+Alt+y";
  *  costs no read; a block the editor draws twice carries its id twice, which is that one block. */
 function wholeBlockId(root: HTMLElement, prefix: string): string | undefined {
   const ids: string[] = [];
-  for (const element of root.querySelectorAll<HTMLElement>("[data-block-id]")) {
-    ids.push(element.getAttribute("data-block-id") ?? "");
+  for (const element of root.querySelectorAll<HTMLElement>(BLOCK_ID_SELECTOR)) {
+    ids.push(element.getAttribute(BLOCK_ID_ATTRIBUTE) ?? "");
   }
   return uniquePrefixMatch(ids, prefix);
 }
@@ -865,6 +867,8 @@ export function ProofDocument({
     if (parent === null) {
       return;
     }
+    const article = parent.closest("article");
+    article?.setAttribute("data-document-pending", "true");
 
     let mounted = true;
     let document: DocumentConnection | undefined;
@@ -897,6 +901,7 @@ export function ProofDocument({
         return;
       }
       failed = true;
+      article?.removeAttribute("data-document-pending");
       setConnection("failed");
       setLoadError(error instanceof Error ? error.message : String(error));
     };
@@ -920,8 +925,9 @@ export function ProofDocument({
       // reading the DOM before React commits `setEditorHandle(undefined)` does not read a
       // torn-down document as completely drawn.
       if (tornDown !== undefined) {
-        parent.closest(`[${DOCUMENT_DRAWN_ATTRIBUTE}]`)?.removeAttribute(DOCUMENT_DRAWN_ATTRIBUTE);
+        article?.removeAttribute(DOCUMENT_DRAWN_ATTRIBUTE);
       }
+      if (mounted) article?.setAttribute("data-document-pending", "true");
       // Capture `tornDown` before clearing `editor` below, since React invokes the updater later.
       setEditorHandle((current) => (current === tornDown ? undefined : current));
       if (handedOver) onEditorHandleRef.current?.(undefined);
@@ -974,25 +980,42 @@ export function ProofDocument({
       const unbindRemoteMarks = bindRemoteMarks(connection.doc, handle);
       const fragment = connection.doc.getXmlFragment(FRAGMENT_NAME);
       let frame = 0;
-      const publishPlacements = () => {
-        cancelAnimationFrame(frame);
-        frame = requestAnimationFrame(() => {
-          // A hidden editor has no layout. Reporting its zero offsets would make the
-          // link hold read a press after the panel is shown again as a placed landing.
-          if (handle.view.dom.getClientRects().length === 0) {
-            marginRef.current.withdrawPlacements();
-            return;
-          }
-          marginRef.current.setMarkPlacements(
-            markPlacements(handle.view.state.doc, handle.markOffsets())
-          );
-          marginRef.current.setBlockPlacements(
-            collectBlockPlacements(handle.view.state.doc, blockOffsets(handle.view.dom))
-          );
+      const publish = () => {
+        const report = window.__dispatchPlacementReport;
+        const started = report === undefined ? 0 : performance.now();
+        const reads = places.reads;
+        // A hidden editor has no layout. Reporting its zero offsets would make the
+        // link hold read a press after the panel is shown again as a placed landing.
+        if (handle.view.dom.getClientRects().length === 0) {
+          marginRef.current.withdrawPlacements();
+          return;
+        }
+        const { doc } = handle.view.state;
+        const marks = markPlacements(doc, handle.markOffsets());
+        marginRef.current.setMarkPlacements(marks);
+        const blocks = collectBlockPlacements(doc, places.read());
+        marginRef.current.setBlockPlacements(blocks);
+        report?.({
+          blocks,
+          fullRead: () => ({
+            blocks: collectBlockPlacements(handle.view.state.doc, blockOffsets(handle.view.dom)),
+            marks: markPlacements(handle.view.state.doc, handle.markOffsets()),
+          }),
+          marks,
+          ms: performance.now() - started,
+          readBlocks: places.reads !== reads,
         });
       };
-      const resizeObserver = new ResizeObserver(publishPlacements);
-      resizeObserver.observe(handle.view.dom);
+      // The report of a change waits for the frame that draws it to be laid out, when the sizes
+      // that frame changed are known, so it reads every block only where one could have moved.
+      const publishPlacements = () => {
+        cancelAnimationFrame(frame);
+        frame = requestAnimationFrame(() => places.settle());
+      };
+      const places = watchBlockPlaces(handle.view.dom, {
+        changed: publishPlacements,
+        laidOut: publish,
+      });
       publishPlacements();
       fragment.observeDeep(publishPlacements);
       return () => {
@@ -1000,7 +1023,7 @@ export function ProofDocument({
         disposeRefocusRef.current?.();
         disposeRefocusRef.current = undefined;
         cancelAnimationFrame(frame);
-        resizeObserver.disconnect();
+        places.dispose();
         unbindRemoteMarks();
         fragment.unobserveDeep(publishPlacements);
         if (page) {
@@ -1045,6 +1068,7 @@ export function ProofDocument({
           if (!mounted) {
             return;
           }
+          if (block !== undefined) article?.removeAttribute("data-document-pending");
           if (block?.kind === "newer") {
             // Nothing on this page repairs it, and a replacement would delete the content. A
             // later read can reach a build that reads it, so the admission reads the text again
@@ -1074,6 +1098,7 @@ export function ProofDocument({
           }
           newerReads = 0;
           setAdmission(undefined);
+          if (editor === undefined) article?.setAttribute("data-document-pending", "true");
           const connection = connect(artifact.id, {
             schemaCreatable: compiledSchemaCreatable,
             schemaVersion: compiledBlockSchema.version,
@@ -1242,6 +1267,7 @@ export function ProofDocument({
                   // `@legion/proof-editor` keeps the root hidden until a batch draws a block, so
                   // an empty document stays hidden until the host reveals it.
                   handle.reveal();
+                  article?.removeAttribute("data-document-pending");
                   setEditorHandle(handle);
                   handedOver = true;
                   onEditorHandleRef.current?.(handle);
@@ -1515,6 +1541,17 @@ export function ProofDocument({
         aria-label="Document"
         className={`dispatch-doc relative${hasBlockReferences ? " pr-12" : ""}`}
         {...{ [DOCUMENT_DRAWN_ATTRIBUTE]: editorHandle !== undefined || undefined }}
+        // Until the first draw that mark answers, the article carries `data-document-pending`,
+        // including while it is empty and the editor is still mounting. Review waits for visible
+        // pending documents above it. A hidden article, a failed load or a blocked admission
+        // holds no such wait.
+        data-document-pending={
+          (editorHandle === undefined &&
+            version === undefined &&
+            admission === undefined &&
+            shownLoadError === undefined) ||
+          undefined
+        }
         data-read-only={isClosed || schemaReadOnly}
         hidden={version !== undefined || admissionHidesEditor}
         onClick={followReference}

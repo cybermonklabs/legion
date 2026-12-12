@@ -57,8 +57,7 @@ interface ThreadBodyProps {
  *
  *  No line stands over the thread: the bold subject line that used to open it drew the root's
  *  own words, which the thread draws again as its first message, so a reader read the same
- *  words twice (c-fixes row 19; PreviewSmoke's
- *  dispatch://INFRA-1196/artifact/smoke-inbox-thread-card-no-kind-1440-png). What the thread
+ *  words twice (c-fixes row 19). What the thread
  *  is about is the frame's head: its kind and the issue or session it belongs to (the design's
  *  Part 2, 10.3 row 1). */
 function ThreadBodyContent({
@@ -228,7 +227,7 @@ function questionDocumentOf(ask: AskRead["ask"]): QuestionDocument | undefined {
 
 /** The thread of an ask. A decision block's ask opens its document at its section, inside the
  *  ask's own card, which draws the question and answers it, so the block in that document
- *  draws neither a second time (`hostedBlockId`; dispatch://INFRA-6758, the design's Part 2,
+ *  draws neither a second time (`hostedBlockId`; the design's Part 2,
  *  9.6 row 3); every other ask shows its thread with its quote. */
 function AskThreadPane({ thread }: { thread: MyReplyThreadRow }): ReactNode {
   // The card's own key, so the card below reads no second copy of the same thread.

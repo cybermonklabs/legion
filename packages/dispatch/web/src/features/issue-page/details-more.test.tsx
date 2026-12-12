@@ -11,8 +11,8 @@ import {
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { type ReactNode, useEffect, useState } from "react";
-import { MemoryRouter, type NavigateFunction, useNavigate } from "react-router-dom";
+import { type ReactNode, useEffect, useRef, useState } from "react";
+import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
@@ -42,6 +42,7 @@ import type {
   DispatchEvent,
   HandoffSummary,
   IssueAskRow,
+  IssueCollaborators,
   IssueCoverage,
   IssueDetails,
   IssueSteps,
@@ -49,8 +50,10 @@ import type {
   MessageDelivery,
   MessageRead,
   StepRecord,
+  Subscriber,
   UserState,
 } from "../../api/types";
+import { abortOnReaderAct } from "../../components/reader-acts";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
 import { answeredWithErrorGuidance, queuedWait } from "../conversation/delivery";
 import { ISSUE_SIDEBAR_ATTRIBUTE, SidebarRow } from "../issue/IssueSidebar";
@@ -61,14 +64,24 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { useKeymapScope } from "../shell/keymap";
+import { focusPageMain } from "../shell/roving";
+import { dialogOpen, SIDEBAR_BESIDE_BODY_QUERY } from "../shell/useDialog";
 import { stepRecord } from "../steps/step-record-fixture";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { issueDetails } from "./decisions-filter/decisions-fixtures";
 import { DetailsFocusedNode, DetailsHistory } from "./details-more";
 import { type FocusedNode, FocusedNodeProvider, useSetFocusedNode } from "./focused-node";
+import { HeaderFollowing } from "./HeaderFollowing";
 import { arriveInHistoryLog } from "./history-log-fixture";
+import { IssueIdentityRow } from "./IssueIdentityRow";
+import { HEADER_SCROLLS_QUERY } from "./identity-block";
 import { presetPath } from "./issue-address";
-import { DETAILS_ATTRIBUTE, type MarginDrawer, MarginSlotProvider } from "./margin-slot";
+import {
+  DETAILS_ATTRIBUTE,
+  type MarginDrawer,
+  MarginSlotProvider,
+  useMarginDrawer,
+} from "./margin-slot";
 import { NoTooltips } from "./NoTooltips";
 import { framesByHand, type HeldFrames } from "./outline-fixtures";
 import { OutlineWriterProvider } from "./outline-writer";
@@ -84,8 +97,10 @@ import {
   NODE_TYPE_NAMES,
   sentenceCase,
 } from "./page-words";
+import { FollowingReaderActsProvider, useMarkSidebarFoldClosed } from "./reader-acts";
 import { PAGE_SIZE, SHOW_MORE } from "./show-more-fixture";
 import { renderAtBrowserEntry } from "./slots/stage-fixtures";
+import { useIssueSubscribers } from "./useIssueSubscribers";
 
 const KEY = "CORE-1";
 
@@ -342,6 +357,93 @@ function readTo(seq: number): UserState {
   return { [KEY]: { dismissed: [], last_read_seq: seq, pinned: false, seq: 0 } };
 }
 
+// Agents following in the approved header replaced the retired Details Subscribers row.
+test("an Unsubscribe whose write lands after a live update took away the control the reader moved to leaves the focus on the body", async () => {
+  const subscriber: Subscriber = {
+    last_seen: Date.parse("2026-11-15T10:00:00Z"),
+    live: false,
+    removable: true,
+    session_id: "planner",
+    title: "Planner",
+    topics: [`dispatch.issue.${KEY}`],
+  };
+  let subscribed = [
+    subscriber,
+    { ...subscriber, session_id: "tester", title: "Tester" },
+    { ...subscriber, session_id: "reviewer", title: "Reviewer" },
+  ];
+  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockImplementation(
+    async () => subscribed
+  );
+  const written = Promise.withResolvers<void>();
+  const unsubscribeIssueSession = spyOn(api, "unsubscribeIssueSession").mockImplementation(
+    async (_key, session) => {
+      await written.promise;
+      subscribed = subscribed.filter((one) => one.session_id !== session);
+    }
+  );
+  function FollowingAgents(): ReactNode {
+    const header = useRef<HTMLDivElement>(null);
+    const subscribers = useIssueSubscribers(KEY, true);
+    return (
+      <div ref={header}>
+        <IssueIdentityRow
+          actions={[]}
+          controls={null}
+          issueKey={KEY}
+          parent={null}
+          project={issue.project}
+        />
+        <HeaderFollowing header={header} issueKey={KEY} subscribers={subscribers} />
+      </div>
+    );
+  }
+  const view = render(
+    <MemoryRouter initialEntries={[`/issues/${KEY}`]}>
+      <QueryClientProvider client={readsHeld()}>
+        <FollowingAgents />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const elsewhere = document.body.appendChild(document.createElement("button"));
+  elsewhere.textContent = "Elsewhere";
+  try {
+    await waitFor(() =>
+      expect(screen.getAllByRole("button", { name: "Unsubscribe" })).toHaveLength(3)
+    );
+    const [, testerOff, reviewerOff] = screen.getAllByRole("button", { name: "Unsubscribe" });
+    if (testerOff === undefined || reviewerOff === undefined)
+      throw new Error("Unsubscribe controls are missing");
+    await userEvent.click(testerOff);
+    await userEvent.click(
+      within(screen.getByRole("dialog")).getByRole("button", { name: "Confirm" })
+    );
+    await waitFor(() =>
+      expect(unsubscribeIssueSession).toHaveBeenLastCalledWith(KEY, "tester", keyedAttempt)
+    );
+    expect(document.activeElement, "Confirm did not return the tester's focus").toBe(testerOff);
+    act(() => elsewhere.focus());
+    act(() => elsewhere.remove());
+    expect(document.activeElement).toBe(document.body);
+    await act(async () => {
+      written.resolve();
+      await written.promise;
+    });
+    await waitFor(() =>
+      expect(screen.getAllByRole("button", { name: "Unsubscribe" })).toHaveLength(2)
+    );
+    expect(testerOff.isConnected).toBe(false);
+    expect(reviewerOff.isConnected).toBe(true);
+    await nextFrame();
+    expect(document.activeElement, "the late Unsubscribe reclaimed body focus").toBe(document.body);
+  } finally {
+    written.resolve();
+    elsewhere.remove();
+    view.unmount();
+    getIssueSubscribers.mockRestore();
+    unsubscribeIssueSession.mockRestore();
+  }
+});
 // Under "The row you are on", the facts of the row the reader is on: its kind, its state where
 // its kind has one, and who wrote it. They draw no line of its text, since the row beside them
 // draws it whole.
@@ -502,7 +604,12 @@ function FactsInDrawer({
 }): ReactNode {
   const [open, setOpen] = useState(false);
   hold.open = setOpen;
-  const drawer: MarginDrawer = { open, setOpen, setPage: () => undefined };
+  const drawer: MarginDrawer = {
+    closedByReader: () => false,
+    open,
+    setOpen,
+    setPage: () => undefined,
+  };
   return (
     <MarginSlotProvider drawer={drawer}>
       <FocusedNodeProvider>
@@ -1397,27 +1504,34 @@ function HistoryInDrawer({ hold, of = issue }: { hold: DrawerHold; of?: IssueDet
   hold.open = setOpen;
   hold.navigate = useNavigate();
   hold.read = setState;
-  const drawer: MarginDrawer = { open, setOpen, setPage: () => undefined };
+  const drawer: MarginDrawer = {
+    closedByReader: () => false,
+    open,
+    setOpen,
+    setPage: () => undefined,
+  };
   return (
-    <MarginSlotProvider drawer={drawer}>
-      {/* The line the page folds the sidebar to from 761 to 1279 px
+    <FollowingReaderActsProvider>
+      <MarginSlotProvider drawer={drawer}>
+        {/* The line the page folds the sidebar to from 761 to 1279 px
           (`issue/IssueSidebar.tsx`'s `SidebarFold`), which is what an address of the history
           opens now: the page presses it rather than the drawer's own control
           (`sidebar-reach.ts`'s `openSidebarFold`, the design's 11.2). */}
-      <div data-sidebar-fold={open ? "open" : "folded"}>
-        <button
-          aria-controls="history-in-drawer-groups"
-          aria-expanded={open}
-          onClick={() => setOpen(!open)}
-          type="button"
-        >
-          History
-        </button>
-      </div>
-      <div id="history-in-drawer-groups">
-        <DetailsHistory issue={of} state={state} />
-      </div>
-    </MarginSlotProvider>
+        <div data-sidebar-fold={open ? "open" : "folded"}>
+          <button
+            aria-controls="history-in-drawer-groups"
+            aria-expanded={open}
+            onClick={() => setOpen(!open)}
+            type="button"
+          >
+            History
+          </button>
+        </div>
+        <div id="history-in-drawer-groups">
+          <DetailsHistory issue={of} state={state} />
+        </div>
+      </MarginSlotProvider>
+    </FollowingReaderActsProvider>
   );
 }
 
@@ -2591,19 +2705,53 @@ const SIDEBAR_ROW_ATTRIBUTE = "data-sidebar-row";
 /** What opens and shuts Details around the People rows, and takes the page to another address:
  *  the test's hold on `PeopleInDrawer`. */
 interface PeopleHold {
+  draw?: () => void;
   navigate?: NavigateFunction;
   open?: (open: boolean) => void;
 }
 
-/** Details as the new page draws it around its People rows: a drawer, shut, fixed over the page as
- *  `Margin.tsx` fixes it, whose box scrolls what Details holds - a row above the People rows, the
- *  People rows, a row below them, and the history, which an address that opens Details waits for.
- *  `of` is the issue. */
-function PeopleInDrawer({ hold, of }: { hold: PeopleHold; of: IssueDetails }): ReactNode {
+/** The app's page-change effect, after its cached child's effects in the same commit. */
+function PageChangeMain({ children }: { children: ReactNode }): ReactNode {
+  const main = useRef<HTMLElement>(null);
+  useEffect(() => focusPageMain(main.current), []);
+  return (
+    <main ref={main} tabIndex={-1}>
+      {children}
+    </main>
+  );
+}
+
+/** A fixed scrolling box for the sidebar's position cases, with a fold unless `foldsSidebar`
+ *  is false. Held-address cases select that fold by the production width queries; the position
+ *  cases keep the synthetic fold and scroller. The box holds a row above People, the People rows,
+ *  a row below them, and the history. `of` is the issue. */
+function PeopleInDrawer({
+  foldsSidebar = true,
+  hold,
+  of,
+  waiting = false,
+}: {
+  foldsSidebar?: boolean;
+  hold: PeopleHold;
+  of: IssueDetails;
+  waiting?: boolean;
+}): ReactNode {
+  const [drawn, setDrawn] = useState(!waiting);
+  hold.draw = () => setDrawn(true);
   const [open, setOpen] = useState(false);
-  hold.open = setOpen;
+  const markSidebarFoldClosed = useMarkSidebarFoldClosed();
+  const changeOpen = (shown: boolean) => {
+    if (open && !shown) markSidebarFoldClosed();
+    setOpen(shown);
+  };
+  hold.open = changeOpen;
   hold.navigate = useNavigate();
-  const drawer: MarginDrawer = { open, setOpen, setPage: () => undefined };
+  const drawer: MarginDrawer = {
+    closedByReader: () => false,
+    open,
+    setOpen: changeOpen,
+    setPage: () => undefined,
+  };
   return (
     <MarginSlotProvider drawer={drawer}>
       <IssueScope />
@@ -2615,18 +2763,20 @@ function PeopleInDrawer({ hold, of }: { hold: PeopleHold; of: IssueDetails }): R
           (`issue/IssueSidebar.tsx`'s `SidebarFold`): a key or an address presses it before it
           reaches a row inside the groups (`sidebar-reach.ts`'s `openSidebarFold`), which are
           drawn nowhere while it is folded. */}
-      <div data-sidebar-fold={open ? "open" : "folded"}>
-        <button
-          aria-controls="details-more-sidebar-groups"
-          aria-expanded={open}
-          onClick={() => setOpen(!open)}
-          type="button"
-        >
-          People · History
-        </button>
-      </div>
+      {foldsSidebar ? (
+        <div data-sidebar-fold={open ? "open" : "folded"}>
+          <button
+            aria-controls="details-more-sidebar-groups"
+            aria-expanded={open}
+            onClick={() => changeOpen(!open)}
+            type="button"
+          >
+            People · History
+          </button>
+        </div>
+      ) : null}
       <aside
-        hidden={!open}
+        hidden={foldsSidebar && !open}
         id="details-more-sidebar-groups"
         style={{ position: "fixed" }}
         {...{ [DETAILS_ATTRIBUTE]: "", [ISSUE_SIDEBAR_ATTRIBUTE]: "" }}
@@ -2636,11 +2786,13 @@ function PeopleInDrawer({ hold, of }: { hold: PeopleHold; of: IssueDetails }): R
             <div data-testid="row-above" />
             {/* The sidebar's Collaborators row, which `t o` and its address land on: a value
                 with "Count them" (the design's 11.2), where the panel drew a list. */}
-            <SidebarRow label="Collaborators">
-              <CollaboratorsValue issueKey={of.key} openAtAddress />
-            </SidebarRow>
+            {drawn ? (
+              <SidebarRow label="Collaborators">
+                <CollaboratorsValue issueKey={of.key} openAtAddress />
+              </SidebarRow>
+            ) : null}
             <div data-testid="row-below" />
-            <DetailsHistory issue={of} state={READ_THROUGH_TWO} />
+            {drawn ? <DetailsHistory issue={of} state={READ_THROUGH_TWO} /> : null}
           </div>
         </div>
       </aside>
@@ -2656,6 +2808,8 @@ interface DetailsDrawn {
   browserAnchoring?: boolean;
   /** The client the page reads through, `readsHeld()`'s unless a case gives one. */
   client?: QueryClient;
+  /** Whether the synthetic host folds its groups; held-address cases use the page's width rule. */
+  foldsSidebar?: boolean;
   /** Whether `performance.now`, which tells the reader's acts and scrolls from the page's
    *  (`ViewportAnchor`), stands still but where the case moves it on (`later`). */
   heldClock?: boolean;
@@ -2666,6 +2820,10 @@ interface DetailsDrawn {
   log?: Promise<DispatchEvent[]>;
   /** The answer to each read of a next page of the log, which Show more sends. */
   older?: () => Promise<DispatchEvent[]>;
+  /** Places the app's own main focus after the cached child's address effect. */
+  pageMain?: boolean;
+  /** Holds the issue's panel back until `hold.draw`, while the following's watch is live. */
+  waiting?: boolean;
 }
 
 /** Waits `count` frames of the page. */
@@ -2683,8 +2841,9 @@ async function nextFrames(count: number): Promise<void> {
  * entry of the history under the one before (`HISTORY_UNITS`), everything inside an entry as the
  * entry, and each line outside them one `HISTORY_LINE` tall. The box's view is `BOX_HEIGHT`
  * tall (`clientHeight`), what it scrolls is its content's height (`scrollHeight`), and a point of
- * the page names what is drawn there (`elementFromPoint`). The drawer is fixed, so a placing in
- * view scrolls the box and stops there, never the page (`readers-place.ts`'s `placeInView`).
+ * the page names what is drawn there (`elementFromPoint` and `elementsFromPoint`). The drawer is
+ * fixed, so a placing in view scrolls the box and stops there, never the page
+ * (`readers-place.ts`'s `placeInView`).
  * happy-dom lays nothing out, never calls a resize observer back and raises no scroll event, so
  * `grow` sets a row's height, by its `data-testid` or its `data-sidebar-row`, or an entry's by
  * its `data-history-entry`, and `resized` calls every observer back, as the browser does once a
@@ -2818,15 +2977,18 @@ function drawPeopleInDrawer(path: string, drawn: DetailsDrawn = {}) {
     }
     return box;
   });
-  // A chord's first key draws the chord indicator, a float of the foot (`ChordIndicator`,
-  // `useFootInset`), and while it floats the foot's pass asks what stands under it by
-  // `document.elementsFromPoint` (`clearScrollers`), which happy-dom lacks. The indicator floats
-  // at the window's right (`right-4`), and this layout's box is 100 px wide at its left, so
-  // nothing of the layout stands under the float. `restore` puts back the document's own
-  // descriptor, where it had one, after the page is unmounted, so no pass is asked for once this
-  // has gone.
-  const ownHitTest = Object.getOwnPropertyDescriptor(document, "elementsFromPoint");
-  Object.defineProperty(document, "elementsFromPoint", { configurable: true, value: () => [] });
+  // The foot's float pass reads the content under each point from this clipped row geometry.
+  const hitStack = Object.getOwnPropertyDescriptor(document, "elementsFromPoint");
+  Object.defineProperty(document, "elementsFromPoint", {
+    configurable: true,
+    value: (x: number, y: number): Element[] => {
+      const elements: Element[] = [];
+      for (let hit = document.elementFromPoint(x, y); hit !== null; hit = hit.parentElement) {
+        elements.push(hit);
+      }
+      return elements;
+    },
+  });
   /** The first element of `parent` the browser's own scroll anchoring anchors on: the first one
    *  wholly in the box's view, looked for inside the first one only partly in it. */
   const anchoredOn = (parent: Element): Element | null => {
@@ -2861,11 +3023,21 @@ function drawPeopleInDrawer(path: string, drawn: DetailsDrawn = {}) {
     }),
   ];
   const hold: PeopleHold = {};
+  const content = (
+    <PeopleInDrawer
+      foldsSidebar={drawn.foldsSidebar ?? true}
+      hold={hold}
+      of={drawn.issue ?? issue}
+      waiting={drawn.waiting === true}
+    />
+  );
   const view = render(
     <MemoryRouter initialEntries={[path]}>
       <QueryClientProvider client={drawn.client ?? readsHeld()}>
         <KeymapProvider>
-          <PeopleInDrawer hold={hold} of={drawn.issue ?? issue} />
+          <FollowingReaderActsProvider>
+            {drawn.pageMain ? <PageChangeMain>{content}</PageChangeMain> : content}
+          </FollowingReaderActsProvider>
         </KeymapProvider>
       </QueryClientProvider>
     </MemoryRouter>
@@ -2972,11 +3144,11 @@ function drawPeopleInDrawer(path: string, drawn: DetailsDrawn = {}) {
     },
     restore(): void {
       view.unmount();
-      if (ownHitTest === undefined) Reflect.deleteProperty(document, "elementsFromPoint");
-      else Object.defineProperty(document, "elementsFromPoint", ownHitTest);
       globalThis.ResizeObserver = RealResizeObserver;
       rect.mockRestore();
       point.mockRestore();
+      if (hitStack === undefined) Reflect.deleteProperty(document, "elementsFromPoint");
+      else Object.defineProperty(document, "elementsFromPoint", hitStack);
       heldNow?.mockRestore();
       for (const read of reads) read.mockRestore();
     },
@@ -3907,3 +4079,672 @@ test("after t o and the pointer resting on an entry of the history, the reader's
     page.restore();
   }
 });
+
+for (const chord of ["tv", "to"] as const) {
+  test.each(["reader act", "unrelated focus loss"] as const)(
+    `the delayed ${chord} landing yields after a %s`,
+    async (after) => {
+      const page = drawPeopleInDrawer(`/issues/${KEY}`);
+      const controls = render(
+        <div>
+          <button type="button">Chord source</button>
+          <button type="button">Elsewhere</button>
+        </div>
+      );
+      let frames: HeldFrames | undefined;
+      try {
+        act(() => page.hold.open?.(true));
+        await page.historyDrawn(0);
+        await nextFrames(2);
+        const source = controls.getByRole("button", { name: "Chord source" });
+        act(() => source.focus());
+        frames = framesByHand();
+        await userEvent.keyboard(chord);
+        expect(frames.asked().length, "the chord queued no landing").toBeGreaterThan(0);
+        if (chord === "to") await frames.run();
+        if (after === "reader act") {
+          act(() => window.dispatchEvent(new WheelEvent("wheel")));
+        } else {
+          const elsewhere = controls.getByRole("button", { name: "Elsewhere" });
+          act(() => elsewhere.focus());
+          expect(elsewhere).toHaveFocus();
+          elsewhere.remove();
+          expect(document.body).toHaveFocus();
+        }
+        const before = page.box.scrollTop;
+        for (let frame = 0; frame < 25; frame += 1) await frames.run();
+        expect(document.activeElement, `the expired ${chord} landing took the focus`).toBe(
+          after === "reader act" ? source : document.body
+        );
+        expect(page.box.scrollTop, `the expired ${chord} landing scrolled Details`).toBe(before);
+      } finally {
+        page.restore();
+        controls.unmount();
+        frames?.restore();
+      }
+    }
+  );
+}
+
+for (const width of [DESKTOP_WIDTH, PHONE_WIDTH, 761, 1024, 1279]) {
+  test.each(["reader act", "unrelated focus loss"] as const)(
+    `a collaborators address held before its panel draws yields after a %s and still expands Collaborators at ${width}px`,
+    async (after) => {
+      const frames = framesByHand();
+      const page = drawPendingSidebar(`/issues/${KEY}/collaborators`, width);
+      const source = page.source;
+      try {
+        expect(page.box.querySelector(`[${SIDEBAR_ROW_ATTRIBUTE}="Collaborators"]`)).toBeNull();
+        expect(page.fold === null).toBe(width === DESKTOP_WIDTH || width === PHONE_WIDTH);
+        if (after === "reader act") {
+          act(() => window.dispatchEvent(new WheelEvent("wheel")));
+        } else {
+          act(() => page.reader.focus());
+          expect(page.reader).toHaveFocus();
+          page.reader.remove();
+          expect(document.body).toHaveFocus();
+        }
+        const before = page.box.scrollTop;
+        act(() => page.hold.draw?.());
+        await waitFor(() => expect(page.control()).toHaveAttribute("aria-expanded", "true"));
+        for (let frame = 0; frame < 25; frame += 1) await frames.run();
+        if (page.fold === null) {
+          expect(page.box.closest("aside")).not.toHaveAttribute("hidden");
+        } else {
+          expect(page.fold).toHaveAttribute("aria-expanded", "false");
+          expect(page.box.closest("aside")).toHaveAttribute("hidden");
+        }
+        expect(page.control()).toHaveAttribute("aria-expanded", "true");
+        expect(document.activeElement, "the expired collaborators address took the focus").toBe(
+          after === "reader act" ? source : document.body
+        );
+        expect(page.box.scrollTop, "the expired collaborators address scrolled Details").toBe(
+          before
+        );
+        if (page.fold !== null) {
+          await userEvent.click(page.fold);
+          expect(page.box.closest("aside")).not.toHaveAttribute("hidden");
+          expect(page.control()).toHaveAttribute("aria-expanded", "true");
+        }
+      } finally {
+        page.restore();
+        frames.restore();
+      }
+    }
+  );
+}
+
+/** A deferred target in the approved inline sidebar, not the retired property modal. */
+function drawPendingSidebar(path: string, width = DESKTOP_WIDTH) {
+  const viewport = stubViewport(width);
+  const controls = render(
+    <div>
+      <button type="button">Address source</button>
+      <button type="button">Reader's next place</button>
+    </div>
+  );
+  const source = controls.getByRole("button", { name: "Address source" });
+  const reader = controls.getByRole("button", { name: "Reader's next place" });
+  act(() => source.focus());
+  const moves: Element[] = [];
+  const focused = (event: Event) => {
+    if (event.target instanceof Element) moves.push(event.target);
+  };
+  document.addEventListener("focusin", focused, true);
+  const page = drawPeopleInDrawer(path, {
+    foldsSidebar:
+      !window.matchMedia(SIDEBAR_BESIDE_BODY_QUERY).matches &&
+      !window.matchMedia(HEADER_SCROLLS_QUERY).matches,
+    waiting: true,
+  });
+  const sidebar = page.box.closest("aside");
+  if (sidebar === null) throw new Error("the fixture drew no sidebar");
+  return {
+    ...page,
+    moves,
+    reader,
+    sidebar,
+    source,
+    fold: screen.queryByRole("button", { name: "People · History" }),
+    restore(): void {
+      page.restore();
+      controls.unmount();
+      document.removeEventListener("focusin", focused, true);
+      viewport();
+    },
+  };
+}
+
+test.each(["reader act", "unrelated focus loss", "no later act"] as const)(
+  "the address's sidebar landing respects a %s before the issue read answers",
+  async (after) => {
+    const page = drawPendingSidebar(`/issues/${KEY}/collaborators`);
+    try {
+      if (after === "reader act") {
+        act(() => window.dispatchEvent(new WheelEvent("wheel")));
+      } else if (after === "unrelated focus loss") {
+        act(() => page.reader.focus());
+        page.reader.remove();
+        expect(document.body).toHaveFocus();
+      }
+      act(() => page.hold.draw?.());
+      await nextFrames(3);
+      expect(document.activeElement, "the sidebar ignored the original address watch").toBe(
+        after === "no later act"
+          ? page.control()
+          : after === "reader act"
+            ? page.source
+            : document.body
+      );
+      expect(page.control()).toHaveAttribute("aria-expanded", "true");
+      expect(dialogOpen()).toBe(false);
+    } finally {
+      page.restore();
+    }
+  }
+);
+
+test("a pending collaborators reveal from an unmounted page cannot reopen the next sidebar fold or its Collaborators", async () => {
+  const controls = render(<button type="button">Reader's next place</button>);
+  const source = controls.getByRole("button", { name: "Reader's next place" });
+  act(() => source.focus());
+  const frames = framesByHand();
+  const client = readsHeld();
+  const hold: { navigate?: NavigateFunction } = {};
+  const getIssueEvents = spyOn(api, "getIssueEvents").mockResolvedValue([]);
+  function Page(): ReactNode {
+    const { pathname } = useLocation();
+    hold.navigate = useNavigate();
+    const [open, setOpen] = useState(true);
+    return pathname.endsWith("/collaborators") ? (
+      <DetailsHistory issue={issue} state={READ_THROUGH_TWO} />
+    ) : (
+      <>
+        <div data-sidebar-fold={open ? "open" : "folded"}>
+          <button
+            aria-controls="next-sidebar"
+            aria-expanded={open}
+            onClick={() => setOpen(!open)}
+            type="button"
+          >
+            People · History
+          </button>
+        </div>
+        <aside hidden={!open} id="next-sidebar" {...{ [ISSUE_SIDEBAR_ATTRIBUTE]: "" }}>
+          <SidebarRow label="Collaborators">
+            <CollaboratorsValue issueKey={KEY} openAtAddress />
+          </SidebarRow>
+        </aside>
+      </>
+    );
+  }
+  const view = render(
+    <MemoryRouter initialEntries={[`/issues/${KEY}/collaborators`]}>
+      <QueryClientProvider client={client}>
+        <FollowingReaderActsProvider>
+          <Page />
+        </FollowingReaderActsProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    expect(frames.asked().length, "the first address queued no reveal").toBeGreaterThan(0);
+    act(() => hold.navigate?.(`/issues/${KEY}`));
+    const fold = view.getByRole("button", { name: "People · History" });
+    await userEvent.click(fold);
+    expect(fold).toHaveAttribute("aria-expanded", "false");
+    act(() => source.focus());
+    for (let frame = 0; frame < 25; frame += 1) await frames.run();
+    expect(source).toHaveFocus();
+    expect(fold, "the unmounted address reopened the next fold").toHaveAttribute(
+      "aria-expanded",
+      "false"
+    );
+    await userEvent.click(fold);
+    const target = view.getByRole("button", { name: "Count them" });
+    expect(target, "the unmounted address expanded the next Collaborators").toHaveAttribute(
+      "aria-expanded",
+      "false"
+    );
+  } finally {
+    view.unmount();
+    controls.unmount();
+    client.clear();
+    getIssueEvents.mockRestore();
+    frames.restore();
+  }
+});
+
+for (const address of ["collaborators", "activity"] as const) {
+  test.each(["reader's Tab", "reader stays"] as const)(
+    `the phone /${address} address respects the %s before its issue read answers`,
+    async (after) => {
+      const page = drawPendingSidebar(`/issues/${KEY}/${address}`, PHONE_WIDTH);
+      try {
+        expect(page.fold).toBeNull();
+        expect(page.source).toHaveFocus();
+        if (after === "reader's Tab") {
+          await userEvent.keyboard("{Tab}");
+          expect(page.reader).toHaveFocus();
+        }
+        act(() => page.hold.draw?.());
+        await nextFrames(4);
+        const target =
+          address === "collaborators" ? page.control() : screen.getByTestId("issue-history");
+        expect(document.activeElement, "the phone sidebar renewed an expired address landing").toBe(
+          after === "reader's Tab" ? page.reader : target
+        );
+        if (address === "collaborators") expect(target).toHaveAttribute("aria-expanded", "true");
+        expect(page.sidebar).not.toHaveAttribute("aria-modal");
+        expect(page.moves, "the properties created an obsolete modal opening stop").not.toContain(
+          page.sidebar
+        );
+        expect(dialogOpen()).toBe(false);
+      } finally {
+        page.restore();
+      }
+    }
+  );
+}
+
+test.each(["tv", "to"] as const)(
+  "the fresh phone %s chord keeps its final sidebar destination without a property modal",
+  async (chord) => {
+    const page = drawPendingSidebar(`/issues/${KEY}`, PHONE_WIDTH);
+    try {
+      expect(page.fold).toBeNull();
+      act(() => page.hold.draw?.());
+      await userEvent.keyboard(chord);
+      await nextFrames(4);
+      const target = chord === "tv" ? screen.getByTestId("issue-history") : page.control();
+      expect(document.activeElement, "the fresh phone chord lost its intended destination").toBe(
+        target
+      );
+      expect(page.sidebar).not.toHaveAttribute("aria-modal");
+      expect(dialogOpen()).toBe(false);
+    } finally {
+      page.restore();
+    }
+  }
+);
+
+test.each(["reader", "automatic"] as const)(
+  "an expired address cannot reopen the folded sidebar after the %s close, and a fresh chord still reaches Collaborators",
+  async (close) => {
+    const page = drawPendingSidebar(`/issues/${KEY}/collaborators`, 1024);
+    try {
+      const fold = page.fold;
+      if (fold === null) throw new Error("the tablet fixture drew no sidebar fold");
+      act(() => page.hold.open?.(true));
+      if (close === "reader") await userEvent.click(fold);
+      else
+        act(() => {
+          window.dispatchEvent(new WheelEvent("wheel"));
+          page.hold.open?.(false);
+        });
+      act(() => page.reader.focus());
+      act(() => page.hold.draw?.());
+      await nextFrames(4);
+      expect(page.fold).toHaveAttribute("aria-expanded", "false");
+      expect(page.reader, "the expired address reclaimed focus after the close").toHaveFocus();
+      expect(page.control(), "the closed request expanded deferred Collaborators").toHaveAttribute(
+        "aria-expanded",
+        "false"
+      );
+      expect(dialogOpen()).toBe(false);
+      await userEvent.keyboard("to");
+      await nextFrames(4);
+      expect(page.fold).toHaveAttribute("aria-expanded", "true");
+      expect(page.control(), "the fresh chord lost its Collaborators landing").toHaveFocus();
+      expect(page.control()).toHaveAttribute("aria-expanded", "true");
+    } finally {
+      page.restore();
+    }
+  }
+);
+
+/** What a held Collaborators read answers: nobody worked the issue, so the count is 0. */
+const NOBODY_WORKED_IT: IssueCollaborators = {
+  agents: [],
+  issue_key: KEY,
+  legion_registry: "ok",
+  people: [],
+};
+
+/** Holds the next Collaborators read on `drawPeopleInDrawer`'s own spy until the case answers or
+ *  fails it; each read after it gets the fixture's answer. */
+function holdCollaboratorsRead() {
+  const held = Promise.withResolvers<IssueCollaborators>();
+  const read = api.getIssueCollaborators as unknown as Mock<typeof api.getIssueCollaborators>;
+  read.mockImplementationOnce(() => held.promise);
+  return held;
+}
+
+/** The list the Collaborators control opens, where it is mounted: the box its `aria-controls`
+ *  names, which a role query misses inside a closed fold. */
+function collaboratorList(control: HTMLElement): HTMLElement | null {
+  return document.getElementById(control.getAttribute("aria-controls") ?? "");
+}
+
+/** Expects the answered Collaborators control to show its count, shut, with no list mounted. */
+function expectCountedShut(control: HTMLElement, why: string): void {
+  expect(control).toHaveAttribute("aria-label", `${PROPERTY_LABELS.collaborators} 0`);
+  expect(control, why).toHaveAttribute("aria-expanded", "false");
+  expect(collaboratorList(control), why).toBeNull();
+}
+
+// A fold close while the collaborators address's read is out withdraws the opening the address
+// owes its list - the reader's press of the fold, the host's close, or the host's close after a
+// turn of the wheel has already ended the address's landing: the answer shows the count with the
+// list shut inside the closed fold, a reopen of the fold leaves it shut, and one press of the
+// control opens it. The browser rows "at 1024 px a reader fold close survives the Collaborators
+// answer and Back follows the address afresh" and its host twin (`e2e/issue-page-m.e2e.ts`) draw
+// the real page.
+test.each(["the reader's", "the host's", "a turn of the wheel and the host's"] as const)(
+  "after %s fold close while the collaborators address's read is out, the answer leaves the list shut until one press opens it",
+  async (close) => {
+    const page = drawPendingSidebar(`/issues/${KEY}/collaborators`, 1024);
+    try {
+      const held = holdCollaboratorsRead();
+      const fold = page.fold;
+      if (fold === null) throw new Error("the tablet fixture drew no sidebar fold");
+      act(() => page.hold.draw?.());
+      await nextFrames(4);
+      expect(fold, "the address did not open the fold").toHaveAttribute("aria-expanded", "true");
+      expect(page.control()).toHaveAttribute("aria-busy", "true");
+      expect(page.control()).toHaveAttribute("aria-expanded", "false");
+      if (close === "a turn of the wheel and the host's") {
+        act(() => window.dispatchEvent(new WheelEvent("wheel")));
+      }
+      if (close === "the reader's") await userEvent.click(fold);
+      else act(() => page.hold.open?.(false));
+      expect(fold).toHaveAttribute("aria-expanded", "false");
+      held.resolve(NOBODY_WORKED_IT);
+      await waitFor(() => expect(page.control()).toHaveAttribute("aria-busy", "false"));
+      await nextFrames(2);
+      expectCountedShut(page.control(), "the answer expanded the list the fold close withdrew");
+      expect(page.sidebar).toHaveAttribute("hidden");
+      await userEvent.click(fold);
+      expect(fold).toHaveAttribute("aria-expanded", "true");
+      expectCountedShut(page.control(), "reopening the fold revived the withdrawn opening");
+      await userEvent.click(page.control());
+      expect(page.control()).toHaveAttribute("aria-expanded", "true");
+      expect(collaboratorList(page.control()), "one press did not open the list").not.toBeNull();
+    } finally {
+      page.restore();
+    }
+  }
+);
+
+// A turn of the wheel is no fold close: it ends the address's landing, so the answer takes no
+// focus and scrolls nothing, and the list the address owes still opens at the answer.
+test("a turn of the wheel while the collaborators address's read is out leaves its opening owed, and the answer moves no focus and no scroll", async () => {
+  const page = drawPendingSidebar(`/issues/${KEY}/collaborators`, 1024);
+  try {
+    const held = holdCollaboratorsRead();
+    act(() => page.hold.draw?.());
+    act(() => window.dispatchEvent(new WheelEvent("wheel")));
+    await nextFrames(4);
+    expect(page.control()).toHaveAttribute("aria-busy", "true");
+    expect(page.source, "the expired address took the focus").toHaveFocus();
+    const before = page.box.scrollTop;
+    held.resolve(NOBODY_WORKED_IT);
+    await waitFor(() => expect(page.control()).toHaveAttribute("aria-expanded", "true"));
+    await nextFrames(4);
+    expect(collaboratorList(page.control()), "the wheel withdrew the opening").not.toBeNull();
+    expect(page.source, "the answer took the focus after the wheel").toHaveFocus();
+    expect(page.box.scrollTop, "the answer scrolled the sidebar after the wheel").toBe(before);
+  } finally {
+    page.restore();
+  }
+});
+
+// The close withdraws the opening as it happens, not when the answer lands: a move to another
+// view of the issue before the answer starts a following whose fold has not closed, and the
+// answer still leaves the list shut.
+test("a fold close while the collaborators address's read is out keeps the list shut though the reader moves to another view of the issue before the answer", async () => {
+  const page = drawPendingSidebar(`/issues/${KEY}/collaborators`, 1024);
+  try {
+    const held = holdCollaboratorsRead();
+    act(() => page.hold.draw?.());
+    await nextFrames(4);
+    expect(page.control()).toHaveAttribute("aria-busy", "true");
+    act(() => page.hold.open?.(false));
+    act(() => page.hold.navigate?.(buildIssuePath({ key: KEY, kind: "conversation" })));
+    held.resolve(NOBODY_WORKED_IT);
+    await waitFor(() => expect(page.control()).toHaveAttribute("aria-busy", "false"));
+    await nextFrames(2);
+    expectCountedShut(page.control(), "the answer at the next view expanded the withdrawn list");
+  } finally {
+    page.restore();
+  }
+});
+
+// Back to the collaborators address after a fold close withdrew its opening is a fresh following
+// of it, which owes a fresh opening: with the count already read, the list opens in the commit
+// that follows the address, before any frame runs.
+test("Back to the collaborators address after a fold close withdrew its opening opens the counted list before any frame", async () => {
+  const page = drawPendingSidebar(`/issues/${KEY}/collaborators`, 1024);
+  let frames: HeldFrames | undefined;
+  try {
+    const held = holdCollaboratorsRead();
+    act(() => page.hold.draw?.());
+    await nextFrames(4);
+    act(() => page.hold.open?.(false));
+    held.resolve(NOBODY_WORKED_IT);
+    await waitFor(() => expect(page.control()).toHaveAttribute("aria-busy", "false"));
+    await nextFrames(2);
+    expectCountedShut(page.control(), "the answer expanded the list the fold close withdrew");
+    act(() => page.hold.navigate?.(buildIssuePath({ key: KEY, kind: "conversation" })));
+    frames = framesByHand();
+    act(() => page.hold.navigate?.(-1));
+    expect(frames.asked().length, "Back to the address asked for no frame").toBeGreaterThan(0);
+    expect(page.fold, "Back did not open the fold").toHaveAttribute("aria-expanded", "true");
+    expect(page.control(), "Back left the counted list shut").toHaveAttribute(
+      "aria-expanded",
+      "true"
+    );
+    expect(collaboratorList(page.control())).not.toBeNull();
+  } finally {
+    page.restore();
+    frames?.restore();
+  }
+});
+
+// A press of Count them is the reader's own request, not an opening the address owes, and a fold
+// close leaves it standing: at another view of the issue, the list the reader asked for opens at
+// the answer though they closed the fold meanwhile.
+test("a press of Count them at another view of the issue opens its list at the answer though the reader closed the fold meanwhile", async () => {
+  const page = drawPendingSidebar(buildIssuePath({ key: KEY, kind: "conversation" }), 1024);
+  try {
+    const held = holdCollaboratorsRead();
+    const fold = page.fold;
+    if (fold === null) throw new Error("the tablet fixture drew no sidebar fold");
+    act(() => page.hold.draw?.());
+    await userEvent.click(fold);
+    await userEvent.click(page.control());
+    expect(page.control()).toHaveAttribute("aria-busy", "true");
+    await userEvent.click(fold);
+    expect(fold).toHaveAttribute("aria-expanded", "false");
+    held.resolve(NOBODY_WORKED_IT);
+    await waitFor(() => expect(page.control()).toHaveAttribute("aria-busy", "false"));
+    await nextFrames(2);
+    expect(page.control(), "the fold close withdrew the reader's own request").toHaveAttribute(
+      "aria-expanded",
+      "true"
+    );
+    expect(collaboratorList(page.control())).not.toBeNull();
+  } finally {
+    page.restore();
+  }
+});
+
+// A press of the control while the collaborators address's read is out withdraws the opening
+// the address owes, as a press of the list the address opened closes it; a second press opens
+// the list, whether it comes before the answer or after it.
+test.each(["before", "after"] as const)(
+  "a press of the collaborators control while its address's read is out keeps the answered list shut, and a second press %s the answer opens it",
+  async (second) => {
+    const page = drawPendingSidebar(`/issues/${KEY}/collaborators`, 1024);
+    try {
+      const held = holdCollaboratorsRead();
+      act(() => page.hold.draw?.());
+      await nextFrames(4);
+      expect(page.control()).toHaveAttribute("aria-busy", "true");
+      await userEvent.click(page.control());
+      if (second === "before") await userEvent.click(page.control());
+      held.resolve(NOBODY_WORKED_IT);
+      await waitFor(() => expect(page.control()).toHaveAttribute("aria-busy", "false"));
+      await nextFrames(2);
+      if (second === "after") {
+        expectCountedShut(page.control(), "the press during the read left the opening owed");
+        await userEvent.click(page.control());
+      }
+      expect(page.control()).toHaveAttribute("aria-expanded", "true");
+      expect(collaboratorList(page.control()), "the second press kept it shut").not.toBeNull();
+    } finally {
+      page.restore();
+    }
+  }
+);
+
+// A first read that failed leaves the address's opening owed until a Retry is answered, so a
+// fold close before then withdraws it as a close before a first answer does, and with no close
+// the answered Retry opens the list.
+test.each(["a fold close", "no close"] as const)(
+  "a Retry of the collaborators address's failed read after %s opens the list only where the fold did not close",
+  async (between) => {
+    const page = drawPendingSidebar(`/issues/${KEY}/collaborators`, 1024);
+    try {
+      const held = holdCollaboratorsRead();
+      const fold = page.fold;
+      if (fold === null) throw new Error("the tablet fixture drew no sidebar fold");
+      act(() => page.hold.draw?.());
+      await nextFrames(4);
+      const closed = between === "a fold close";
+      if (closed) act(() => page.hold.open?.(false));
+      held.reject(new Error("the collaborators' read failed"));
+      await within(page.box).findByText("Could not load the collaborators.");
+      if (closed) await userEvent.click(fold);
+      expect(fold).toHaveAttribute("aria-expanded", "true");
+      await userEvent.click(within(page.box).getByRole("button", { name: "Retry" }));
+      await waitFor(() =>
+        expect(page.control()).toHaveAttribute("aria-label", `${PROPERTY_LABELS.collaborators} 0`)
+      );
+      await nextFrames(2);
+      if (closed) {
+        expectCountedShut(page.control(), "the Retry's answer expanded the withdrawn list");
+      } else {
+        expect(page.control()).toHaveAttribute("aria-expanded", "true");
+        expect(collaboratorList(page.control()), "the Retry left the list shut").not.toBeNull();
+      }
+    } finally {
+      page.restore();
+    }
+  }
+);
+
+// A fold close withdraws only an opening still owed: the list the address opened stays open
+// across a close and a reopen of the fold, and one the reader shut stays shut.
+test.each(["open", "shut by the reader"] as const)(
+  "a collaborators list %s before the fold closes keeps that state when the fold reopens",
+  async (state) => {
+    const page = drawPendingSidebar(`/issues/${KEY}/collaborators`, 1024);
+    try {
+      const fold = page.fold;
+      if (fold === null) throw new Error("the tablet fixture drew no sidebar fold");
+      act(() => page.hold.draw?.());
+      await waitFor(() => expect(page.control()).toHaveAttribute("aria-expanded", "true"));
+      await nextFrames(4);
+      const open = state === "open";
+      if (!open) await userEvent.click(page.control());
+      await userEvent.click(fold);
+      expect(fold).toHaveAttribute("aria-expanded", "false");
+      await userEvent.click(fold);
+      expect(fold).toHaveAttribute("aria-expanded", "true");
+      expect(page.control()).toHaveAttribute("aria-expanded", String(open));
+      expect(collaboratorList(page.control()) !== null, "the close changed the list").toBe(open);
+    } finally {
+      page.restore();
+    }
+  }
+);
+
+test("a cancelled Collaborators chord leaves the sidebar folded, while Back reveals and focuses Collaborators", async () => {
+  const page = drawPeopleInDrawer(`/issues/${KEY}`);
+  const controls = render(<button type="button">Chord source</button>);
+  let frames: HeldFrames | undefined;
+  try {
+    act(() => page.hold.open?.(true));
+    await page.historyDrawn(0);
+    await nextFrames(2);
+    const fold = screen.getByRole("button", { name: "People · History" });
+    const source = controls.getByRole("button", { name: "Chord source" });
+    act(() => source.focus());
+    frames = framesByHand();
+    await userEvent.keyboard("to");
+    await userEvent.click(fold);
+    act(() => source.focus());
+    for (let frame = 0; frame < 25; frame += 1) await frames.run();
+    expect(fold, "the cancelled chord reopened the reader's fold").toHaveAttribute(
+      "aria-expanded",
+      "false"
+    );
+    expect(source).toHaveFocus();
+    act(() => page.hold.navigate?.(`/issues/${KEY}`));
+    act(() => page.hold.navigate?.(-1));
+    for (let frame = 0; frame < 25; frame += 1) await frames.run();
+    expect(fold).toHaveAttribute("aria-expanded", "true");
+    expect(page.control()).toHaveAttribute("aria-expanded", "true");
+    expect(page.control(), "Back lost the fresh address's landing").toHaveFocus();
+  } finally {
+    page.restore();
+    controls.unmount();
+    frames?.restore();
+  }
+});
+test.each(["reader stays", "reader act", "unrelated focus loss", "unmarked main focus"] as const)(
+  "a cached collaborators address with the app's main placement respects a %s",
+  async (after) => {
+    act(() => (document.activeElement as HTMLElement | null)?.blur());
+    const frames = framesByHand();
+    const elsewhere = document.createElement("button");
+    elsewhere.textContent = "Elsewhere";
+    const page = drawPeopleInDrawer(`/issues/${KEY}/collaborators`, { pageMain: true });
+    try {
+      const main = page.box.closest("main");
+      if (main === null) throw new Error("the cached address fixture drew no app main");
+      expect(main, "the app's main placement did not run before the address's frame").toHaveFocus();
+      if (after === "reader act") {
+        await userEvent.keyboard("{Shift}");
+      } else if (after === "unrelated focus loss") {
+        document.body.append(elsewhere);
+        act(() => elsewhere.focus());
+        expect(elsewhere).toHaveFocus();
+        act(() => elsewhere.remove());
+        expect(document.body).toHaveFocus();
+      } else if (after === "unmarked main focus") {
+        act(() => page.control().focus());
+        expect(page.control()).toHaveFocus();
+        act(() => main.focus());
+        expect(main).toHaveFocus();
+      }
+      for (let frame = 0; frame < 25; frame += 1) await frames.run();
+      expect(
+        document.activeElement,
+        "the cached address ignored its following's focus permission after main"
+      ).toBe(
+        after === "reader stays"
+          ? page.control()
+          : after === "unrelated focus loss"
+            ? document.body
+            : main
+      );
+      expect(page.control()).toHaveAttribute("aria-expanded", "true");
+    } finally {
+      page.restore();
+      elsewhere.remove();
+      frames.restore();
+    }
+  }
+);

@@ -8,7 +8,7 @@ import { CopyRefButton } from "../refs/CopyRefButton";
 
 /**
  * The header's "⋯" menu, at the right of the tree beside Pin and Close issue
- * (dispatch://INFRA-6758; the design's Part 2, 11.1 row 9 and 11.3): the acts a reader needs
+ * (the design's Part 2, 11.1 row 9 and 11.3): the acts a reader needs
  * rarely, one press away. Agents following opens the list of the agents subscribed to the issue,
  * with Unsubscribe, under the header's first line; it shows once the page's read of them has
  * answered, the read today's page makes. Set the parent opens the Parent row's editor in the

@@ -20,7 +20,7 @@ import {
 import { IssueReferencedBy } from "../issue/IssueReferencedBy";
 import { SIDEBAR_GROUPS, SidebarFold, useRowRefusals } from "../issue/IssueSidebar";
 import { type IssueRoute, parseIssuePath } from "../refs/page-routes";
-import { useKeymap } from "../shell/keymap";
+import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { SIDEBAR_BESIDE_BODY_QUERY, useMediaQuery } from "../shell/useDialog";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
@@ -29,6 +29,7 @@ import { useDrawerPage } from "./drawer-page";
 import { COLUMNS_ROW_ATTRIBUTE, HEADER_SCROLLS_QUERY } from "./identity-block";
 import { BodyFrame, BodyFrameSizeProvider } from "./page-frame";
 import { CONTROL_LABELS } from "./page-words";
+import { FollowingReaderActsProvider, useMarkSidebarFoldClosed } from "./reader-acts";
 import type { SlotProps } from "./slot-props";
 import { FootSlot, OutlineEndSlot } from "./slots/foot";
 import { HeaderSlot } from "./slots/header";
@@ -54,15 +55,17 @@ export function IssueOutlinePage(): ReactNode {
   const { pathname, search } = useLocation();
   const route = parseIssuePath(pathname, search);
   return (
-    <div data-issue-page="">
-      {route === undefined ? (
-        <NotFoundPage />
-      ) : (
-        // key={route.key}: a move to another issue starts every slot fresh, as today's page
-        // keys `IssueDetail`.
-        <IssueOutline key={route.key} route={route} />
-      )}
-    </div>
+    <FollowingReaderActsProvider>
+      <div data-issue-page="">
+        {route === undefined ? (
+          <NotFoundPage />
+        ) : (
+          // key={route.key}: a move to another issue starts every slot fresh, as today's page
+          // keys `IssueDetail`.
+          <IssueOutline key={route.key} route={route} />
+        )}
+      </div>
+    </FollowingReaderActsProvider>
   );
 }
 
@@ -86,6 +89,11 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
   // and below they are always drawn, and the key does nothing.
   const [sidebarBox, setSidebarBox] = useState<HTMLElement | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const markSidebarFoldClosed = useMarkSidebarFoldClosed();
+  const changeSidebarOpen = (open: boolean) => {
+    if (sidebarOpen && !open) markSidebarFoldClosed();
+    setSidebarOpen(open);
+  };
   const besideTheBody = useMediaQuery(SIDEBAR_BESIDE_BODY_QUERY);
   const afterTheBody = useMediaQuery(HEADER_SCROLLS_QUERY);
   const folded = !besideTheBody && !afterTheBody;
@@ -103,10 +111,16 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
       id: "sidebar",
       keys: "Shift+M",
       label: CONTROL_LABELS.issue_properties,
-      run: () => setSidebarOpen((open) => !open),
+      run: () => changeSidebarOpen(!sidebarOpen),
       when: () => folded,
     },
   ]);
+  // The view row pushes the `issue` scope (`useIssueKeymap`) only once the issue is held, so the
+  // page pushes it while its read is out: a Shift+M pressed over "Loading issue…" opens the fold
+  // the issue then draws. It pushes nothing once the issue is held: a page that mounts holding
+  // its issue runs its layout effects after its slots', so a scope it pushed would stand above,
+  // and outrank, the ones they push.
+  useKeymapScope(issue.isPending ? "issue" : null);
 
   // The title bar holds no markup, so an issue's key and title go in as the characters they
   // are; the reading list's `issue-outline-page-title` (`DISPATCH_READING_SURFACES`) says why.
@@ -195,7 +209,7 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
           <div className={`${frameRailOffset} ${framePageInset}`} data-sidebar-fold-band="">
             <SidebarFold
               groups={SIDEBAR_FOLD_GROUPS}
-              onOpenChange={setSidebarOpen}
+              onOpenChange={changeSidebarOpen}
               open={sidebarOpen}
               slot={setSidebarBox}
             />

@@ -515,7 +515,7 @@ test("each item is acted on in place and leaves the list and the count", async (
   ).not.toHaveCount(0);
 
   // The approval request, answered with the card's own Approve: build (a) of
-  // dispatch://INFRA-6758 draws the ask card on every item of Dashboard (the design's Part 2,
+  // this change draws the ask card on every item of Dashboard (the design's Part 2,
   // 9.2), and while a document of the request still waits on the reader the card answers it
   // with the request's own two options, "Approve" and "Request changes", under the thread -
   // not a radio of those options with Answer under them, and not the chip's "Approve v3",

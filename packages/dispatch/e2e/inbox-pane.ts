@@ -18,8 +18,10 @@ import { setExpanded, settledState } from "./settled";
  * at that row. The drawer, at any width, opens one of its rows at a time as its card, every
  * other row a short row (`openDrawerRow` in `e2e/inbox-drawer.ts`).
  *
- * Each helper reads which of the two this page is drawing off the viewport, so one spec row runs
+ * Each helper chooses its layout branch from the viewport's width, so one spec row runs
  * under `chromium` (1280 px, the column on) and `iphone` (390 px, the reading view).
+ * Below the column's width, `selectRow` first waits for the drawn column to go, because the page
+ * redraws after a resize rather than with it.
  */
 
 /** The list column, which is the whole Inbox where no row is open below the column's width,
@@ -72,6 +74,18 @@ export function selectedRow(page: Page): Locator {
  * every row the list will draw has arrived, the column selects one by itself
  * (`pane-selection.ts`), opens its pane and narrows the list. A click pressed before that pick
  * can be released over the pane the pick opened, and then it selects nothing.
+ *
+ * Below the column's width, `selectRow` waits for `inbox-pane-divider` to leave the page with
+ * Playwright's retrying `toHaveCount(0)` assertion before its single `settledState` read of `open`,
+ * `another open` and `list`. The Inbox switches layout in React after `useMediaQuery` gets the
+ * media query's change event, not with the viewport resize. Until React commits, a read just
+ * after narrowing from the column's width finds the old two-column layout's list and row
+ * visible and takes the state for `list`. React then opens the selected row's reading view and
+ * hides the list, so the click waits for a hidden row. The divider is drawn exactly while the
+ * column stands beside the list with a row selected, the one layout from which narrowing opens
+ * a reading view. Its absence checks the drawn layout. A hidden selected row is not the
+ * condition: the Dismissed view's virtualizer can leave that row undrawn while the column is
+ * still drawn.
  */
 export async function selectRow(page: Page, askId: string): Promise<void> {
   const row = inboxRow(page, askId);
@@ -99,6 +113,7 @@ export async function selectRow(page: Page, askId: string): Promise<void> {
     )
     .toBe(true);
   const open = readingViewOf(page, askId);
+  await expect(page.getByTestId("inbox-pane-divider")).toHaveCount(0);
   const state = await settledState(`the Inbox before ${askId} is opened`, [
     ["open", open],
     ["another open", readingView(page)],

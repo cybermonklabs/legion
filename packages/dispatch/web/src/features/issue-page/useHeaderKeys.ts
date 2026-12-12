@@ -112,8 +112,7 @@ function digitsAreThePriority(): boolean {
  * trigger, and the page is never told. The key reaches the page with the list closed, and then
  * backing out of the control is what it is for
  * (the design's 11.5). Without the sidebar's assignee here, Escape left the reader standing in
- * that one picker with no way out but the pointer or Tab (N's tester's round 6,
- * dispatch://INFRA-3940/comment/d7e30761-f173-4e69-b883-813962002485).
+ * that one picker with no way out but the pointer or Tab.
  */
 function focusedPicker(): HTMLElement | null {
   const active = document.activeElement;

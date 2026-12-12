@@ -255,7 +255,9 @@ test("after Ask back on a decision block, the hosted card's turn label follows t
     // A question waiting on the reader has no separate own-turn label.
     await block.findByRole("radio", { name: "Ship Release it" });
     expect(block.queryByTestId("turn-ask-1")).toBeNull();
-    await user.click(block.getByLabelText("Your answer"));
+    // The decision offers options and none is picked, so the card's action asks back: one press
+    // sends the box as a question back.
+    await user.click(block.getByLabelText("Ask a question back"));
     await user.paste("Ship where?");
     await user.click(block.getByRole("button", { name: "Ask back" }));
     await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));

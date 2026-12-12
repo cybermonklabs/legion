@@ -22,6 +22,7 @@ import { nextFrames } from "./frames";
 import { agentsFollowing, issueDetailsRow, openIssueDetails } from "./issue-details";
 import { issueSidebar, sidebarFold } from "./issue-page";
 import { watchWrites } from "./keyed-writes";
+import { safariPress } from "./safari-press";
 import { clearIssueCreator, resetDatabase } from "./seed";
 import { expect, type Locator, test } from "./test";
 import { assertPageFits, assertWhole } from "./unclipped";
@@ -273,6 +274,53 @@ test("issue header copies its key and persists its title, status, and route", as
     } finally {
       await attachIssueWrites();
     }
+  } finally {
+    await context.close();
+  }
+});
+
+// Safari focuses no button a pointer press lands on: its press of Save route takes the focus out
+// of the route's box to the nearest element above the button with a `tabindex`, the page's main
+// element, which holds the header and its Details, so the focus is outside the editor as its save
+// closes it. The press is still the reader's own act, and the editor hands the focus to the button
+// that opens it again, drawn in its place, as it does for a keyboard press, in every engine.
+// Playwright's WebKit on Linux focuses the button pressed, so the press is made as Safari makes it
+// (`safariPress`). `@webkit` for Safari's press, which the `webkit` project lists: the press is the
+// row's own, so the row fails in every engine where the editor hands on only a focus inside it.
+// SLOW(>=2s): a cold issue load, then a route written through the header's Details and read back.
+test("a pointer press of Save route, as Safari makes it, hands the focus back to the button that opens the editor @webkit", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Route set by pointer" });
+
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  try {
+    await page.goto(`/issues/${issue.key}`);
+    await expect(
+      page
+        .getByTestId("issue-header")
+        .getByRole("heading", { level: 1, name: "Route set by pointer" })
+    ).toBeVisible();
+    const details = await openIssueDetails(page);
+    await details.getByRole("button", { name: "Messages default to no route" }).click();
+    await details.getByLabel("Message route").fill("role:legion-controller-core");
+    await safariPress(details.getByRole("button", { name: "Save route" }));
+    await expect
+      .poll(() => getIssue(issue.key))
+      .toMatchObject({ route: "role:legion-controller-core" });
+    const opener = details.getByRole("button", {
+      name: "Messages default to role:legion-controller-core",
+    });
+    await expect(
+      opener,
+      "Save route was pressed and the route's editor is still open"
+    ).toBeVisible();
+    await expect(
+      opener,
+      "the reader's own Save route, pressed as Safari presses, closed the editor and left the focus off the button that opens it"
+    ).toBeFocused();
   } finally {
     await context.close();
   }
@@ -1411,7 +1459,7 @@ async function refusalBelowTrigger(trigger: Locator, refusal: Locator) {
 
 // The Repository row of the sidebar wraps, so the server's refusal moves whole onto the line
 // under the list's trigger rather than standing beside it and squeezing it
-// (dispatch://INFRA-5200, c-review F3). At 360 px: a name that is no `owner/name` writes
+// (c-review F3). At 360 px: a name that is no `owner/name` writes
 // nothing, and the open list says so itself, under its options, and stays open; a name that
 // passes is written, and the server's refusal of it, with its Retry, stands under the trigger
 // inside the row's cell.

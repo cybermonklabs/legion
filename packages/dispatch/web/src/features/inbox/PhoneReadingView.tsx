@@ -2,13 +2,8 @@ import { useQuery } from "@tanstack/react-query";
 import {
   type ReactNode,
   type RefCallback,
-  type RefObject,
-  useCallback,
   useEffect,
-  useId,
-  useImperativeHandle,
   useLayoutEffect,
-  useMemo,
   useRef,
   useState,
 } from "react";
@@ -16,9 +11,8 @@ import { createPortal } from "react-dom";
 
 import { issueQuery } from "../../api/queries";
 import { StripTitle, stripTitleWidth } from "../../components/strip-text";
-import { usePanelDismiss } from "../../components/usePanelDismiss";
 import { textMutedOnCanvas } from "../../theme/classes";
-import { canvasText, card } from "../../theme/shell-classes";
+import { canvasText } from "../../theme/shell-classes";
 import { ASK_CARD_WORDS } from "../ask-body/ask-body-words";
 import { placeInView, putTheBoxAt } from "../doc/readers-place";
 import { type KeyboardWrites, useKeyboardFrame } from "../shell/useKeyboardFit";
@@ -35,13 +29,6 @@ import { useSwipeBetweenItems } from "./swipe-between-items";
 interface ReadingViewSteps {
   readonly next: ((event: Event) => void) | undefined;
   readonly previous: ((event: Event) => void) | undefined;
-}
-
-/** What the Inbox may do with a phone reading view's More from outside it: a key that reaches a
- *  control of the view (`h`, `y`, or a landing on Snooze or Copy reference) acts on it once it is
- *  on the screen, which for a control of the head under More means once More is open. */
-export interface PhoneMore {
-  readonly reach: (element: HTMLElement, act: (element: HTMLElement) => void) => void;
 }
 
 /** The issue of the open row, as the strip draws it: one unit, with the status its row carries
@@ -61,10 +48,9 @@ function StripIssue({
 }): ReactNode {
   const read = useQuery({ ...issueQuery(issue.key), enabled: status === undefined });
   return (
-    // The floor is the issue's whole key: the strip never squeezes it below the key, and the
-    // mark beside it gives way first (the triage's item 3). `stripFloor`'s three letters and
-    // an ellipsis left the issue about 55 px, where the key, the title and the mark each
-    // wrapped onto a line of their own.
+    // The floor is the issue's whole key: the strip never squeezes it below the key (the
+    // triage's item 3). `stripFloor`'s three letters and an ellipsis left the issue about 55 px,
+    // where the key, the title and the mark each wrapped onto a line of their own.
     <StripTitle floor={issue.key}>
       <IssueUnit
         className={stripTitleWidth}
@@ -80,13 +66,13 @@ function StripIssue({
 
 /** The open item's title on a phone's strip: the issue, document or session it belongs to, as
  *  the list's row names it, on one line that ends in an ellipsis; a project document's question
- *  says so (the design's Part 2, 9.2 row 2). Its box clips what runs past its room, so the card's
- *  kind the strip carries beside it (`StripMark`) is never drawn over (dispatch://INFRA-6758).
+ *  says so (the design's Part 2, 9.2 row 2). Its box clips what runs past its room, so it never
+ *  draws over the controls beside it.
  *
  *  An issue is the same unit the card's head draws at every other width - its status, its key and
  *  its title, cut after a whole word (`AskFrameHead`'s `IssueUnit`) - since below 768 px the
  *  strip is where the issue stands and the head draws none, so the issue reads the same way
- *  wherever it is drawn (INFRA-6758's architect, Verification v25; c-fixes row 16).
+ *  wherever it is drawn (Verification v25; c-fixes row 16).
  *
  *  A question on a project document has no issue, so its owner link draws the strip's own form
  *  (`AskOwnerLink`'s `fitStrip`): the project and name shorten to their first three characters
@@ -105,10 +91,9 @@ function ReadingViewTitle({ row }: { row: InboxListRow }): ReactNode {
   if (issue !== undefined) {
     return (
       // `shrink-0 grow`, not `flex-1`: the cell's own basis is the issue's key
-      // (`StripTitle`'s floor), so the strip's line asks for more room than it has and the
-      // marks beside it give way, rather than the issue taking whatever the marks leave. With
-      // `flex-1` the basis was nothing, the line always fitted, nothing ever shrank, and an
-      // approval's "Map-ci-scripts-docs v1" pill left the issue 34 px (the triage's item 3).
+      // (`StripTitle`'s floor), so the strip's line never squeezes the issue below its whole key.
+      // With `flex-1` the basis was nothing, and an approval's "Map-ci-scripts-docs v1" pill
+      // beside it left the issue 34 px (the triage's item 3).
       <div
         className="flex min-w-0 shrink-0 grow items-center overflow-hidden"
         data-inbox-reading-title=""
@@ -193,19 +178,12 @@ const READER_MOVES = ["pointerdown", "wheel", "touchstart", "keydown"] as const;
  * the whole height, scrolling in itself with its answer box, under one strip of 44 px that lies
  * over its top. In this order, which is also the order of the focus and of a screen reader:
  *
- * - **Strip**, one line that never wraps: Back, the item's marks (`StripMark`: a question's kind
- *   with its mark and its word, an approval's short state - which document of the request awaits
- *   the reader, never its whole chip, which the line cut), the item's title, which is the one
- *   element that shortens, the previous and the next item, and **More**. Each control is a shape
- *   and no word (`phoneControl`). It slides away as the reader scrolls the item down and comes
- *   back as they scroll up or as the focus enters it; it stays while More is open, and each row
- *   opens with it in place.
+ * - **Strip**, one line that never wraps: Back, the item's title, which is the one element that
+ *   shortens, and the previous and the next item. Each control is a shape and no word
+ *   (`phoneControl`). It slides away as the reader scrolls the item down and comes back as they
+ *   scroll up or as the focus enters it, and each row opens with it in place.
  *   While rows are marked, the selection bar takes the strip's place and the item's Previous
- *   item, Next item and More move into its leading slot after Back.
- * - **More**: the pane head's controls (`PaneHead`), in a panel over the item under the strip. A
- *   press outside it, a scroll down, a step to another row, and the head's own moves in the item
- *   (Skip to the answer, Next change) close it. A control's refusal or dialog stays in it while it
- *   is open. The Inbox shows it through `more` for a key that reaches one of its controls.
+ *   item and Next item move into its leading slot after Back.
  * - **Body**: the pane, whose scroller starts its content under the strip, and whose question
  *   card draws a short top (`AskCard`), so the item's words start right under the strip. An
  *   approval's whole state draws in the item, under its question, where it wraps
@@ -215,7 +193,6 @@ const READER_MOVES = ["pointerdown", "wheel", "touchstart", "keydown"] as const;
 export function PhoneReadingView({
   children,
   itemControlsHost,
-  more,
   onBack,
   row,
   selectionShown,
@@ -225,7 +202,6 @@ export function PhoneReadingView({
   children: ReactNode;
   /** The selection bar's host for the item controls, once the bar is drawn. */
   itemControlsHost: HTMLSpanElement | null;
-  more: RefObject<PhoneMore | null>;
   onBack: () => void;
   row: InboxListRow;
   selectionShown: boolean;
@@ -234,88 +210,11 @@ export function PhoneReadingView({
   viewRef: RefCallback<HTMLDivElement>;
 }): ReactNode {
   const id = rowId(row);
-  const menuId = useId();
-  const [mark, setMark] = useState<HTMLElement | null>(null);
-  const [menu, setMenu] = useState<HTMLElement | null>(null);
-  const [menuFor, setMenuFor] = useState<string | undefined>(undefined);
-  const menuOpen = menuFor === id;
   const [stripHiddenFor, setStripHiddenFor] = useState<string | undefined>(undefined);
-  const stripHidden = stripHiddenFor === id && !menuOpen;
-  const openMenu = useCallback(() => {
-    setMenuFor(id);
-    setStripHiddenFor(undefined);
-  }, [id]);
-  const closeMenu = useCallback(() => setMenuFor(undefined), []);
+  const stripHidden = stripHiddenFor === id;
   useLayoutEffect(() => {
-    if (selectionShown) {
-      closeMenu();
-      setStripHiddenFor(undefined);
-    }
-  }, [closeMenu, selectionShown]);
-  const panelRef = useRef<HTMLElement | null>(null);
-  const menuRef = useCallback((node: HTMLDivElement | null) => {
-    panelRef.current = node;
-    setMenu(node);
-  }, []);
-  const triggerRef = useRef<HTMLButtonElement>(null);
-  const onMenuOpenChange = useCallback(
-    (open: boolean) => (open ? openMenu() : closeMenu()),
-    [closeMenu, openMenu]
-  );
-  // A panel a control of More opens - a Snooze's list - is part of More while it stands open
-  // (`EnclosingPanel`, which the head draws its controls in), so a pick in it leaves More open
-  // with the control's refusal and its Retry in sight.
-  const holdPanels = usePanelDismiss({
-    onOpenChange: onMenuOpenChange,
-    open: menuOpen,
-    panelRef,
-    triggerRef,
-  });
-  // Whether the More panel holds anything to open. The item's head portals its controls into it
-  // (`reading-view-slots.tsx`'s `PaneHead`), and a head with no controls - a question or a
-  // thread whose card's own frame head carries them all (the design's Part 2, 9.4; step 9's
-  // review, fix 5) - leaves it empty. An empty panel gets no More: a control that opens nothing
-  // is one the reader presses for nothing, and its 44 px press square stood over the card's own
-  // "⋯" below it. The panel is written by a portal, so it is watched rather than counted at
-  // render.
-  const [menuHolds, setMenuHolds] = useState(false);
-  useEffect(() => {
-    if (menu === null) {
-      setMenuHolds(false);
-      return;
-    }
-    const read = () => setMenuHolds(menu.childElementCount > 0);
-    read();
-    const watch = new MutationObserver(read);
-    watch.observe(menu, { childList: true, subtree: true });
-    return () => watch.disconnect();
-  }, [menu]);
-  const slots = useMemo(
-    () => ({ closeMenu, holdPanels, mark, menu }),
-    [closeMenu, holdPanels, mark, menu]
-  );
-  // What a key asked of More, run in the commit that shows it, once its controls can take focus.
-  const afterShown = useRef<(() => void) | null>(null);
-  useImperativeHandle(
-    more,
-    () => ({
-      reach: (element, act) => {
-        if (menuOpen || panelRef.current?.contains(element) !== true) {
-          act(element);
-          return;
-        }
-        afterShown.current = () => act(element);
-        openMenu();
-      },
-    }),
-    [menuOpen, openMenu]
-  );
-  useLayoutEffect(() => {
-    const then = afterShown.current;
-    if (!menuOpen || then === null) return;
-    afterShown.current = null;
-    then();
-  }, [menuOpen]);
+    if (selectionShown) setStripHiddenFor(undefined);
+  }, [selectionShown]);
   const body = useRef<HTMLDivElement>(null);
   useKeyboardFrame(body, true, keepTypingInView);
   // The pane's one scroller does not bubble its scroll, so the body hears it as it is captured.
@@ -344,7 +243,6 @@ export function PhoneReadingView({
         setStripHiddenFor(undefined);
       } else if (moving && moved > SCROLL_SLACK) {
         setStripHiddenFor(id);
-        setMenuFor(undefined);
       }
     };
     const moves = () => {
@@ -399,29 +297,12 @@ export function PhoneReadingView({
       >
         <PhoneShape shape="next" />
       </button>
-      {/* More only where its panel holds something (`menuHolds`): a card whose own frame head
-          carries every control of the item leaves the panel empty, and a control that opens
-          nothing is one the reader presses for nothing (step 9's review, fix 5). */}
-      {menuHolds ? (
-        <button
-          aria-controls={menuId}
-          aria-expanded={menuOpen}
-          aria-label="More"
-          className={phoneControl}
-          data-inbox-more=""
-          onClick={menuOpen ? closeMenu : openMenu}
-          ref={triggerRef}
-          type="button"
-        >
-          <PhoneShape shape="more" />
-        </button>
-      ) : null}
     </>
   );
   return (
     // One column and one row of `minmax(0, 1fr)`: an implicit track is as wide as its widest
-    // item's narrowest form, and the pane would widen it past the screen. The strip and the panel
-    // are positioned over the body, so only the body takes the grid's cell.
+    // item's narrowest form, and the pane would widen it past the screen. The strip is
+    // positioned over the body, so only the body takes the grid's cell.
     //
     // `-mx-5` gives the open item the window's own width: the Inbox's phone layout insets
     // `<main>` by 20 px for the room a list row's checkbox square reaches into (`app.tsx`'s
@@ -437,7 +318,7 @@ export function PhoneReadingView({
       ref={viewRef}
     >
       {/* 8 px between the strip's 36 px controls, so the centres stand 44 px apart and each
-          control's 44 px hit target (`ds-control`) is its own (dispatch://INFRA-6758).
+          control's 44 px hit target (`ds-control`) is its own.
 
           The strip lies over the column, so only its own controls take a press: the blank
           ground between and around them passes one on. Otherwise a press beside a control of
@@ -461,11 +342,6 @@ export function PhoneReadingView({
           data-inbox-strip-hidden={stripHidden ? "" : undefined}
         >
           <PhoneBackButton onBack={onBack} />
-          {/* The marks give way before the issue does: an approval's "Verification v2" pill is
-              as wide as its document's name, and the issue the strip is there to name must read
-              whole beside it (the triage's item 3). Each mark holds its own whole words as its
-              title and in its accessible name. */}
-          <span className="flex min-w-0 shrink items-center gap-1 empty:hidden" ref={setMark} />
           <ReadingViewTitle row={row} />
           {itemControls}
         </div>
@@ -473,13 +349,6 @@ export function PhoneReadingView({
       {selectionShown && itemControlsHost !== null
         ? createPortal(itemControls, itemControlsHost)
         : null}
-      <div
-        className={`absolute inset-x-0 ${selectionShown ? "top-0" : "top-11"} z-20 max-h-[calc(100%-3rem)] overflow-y-auto rounded-xl border p-3 shadow-lg ${card}`}
-        data-inbox-more-menu=""
-        hidden={!menuOpen}
-        id={menuId}
-        ref={menuRef}
-      />
       {/* 45 px, the one inset that meets both bounds the card's head stands between at 390 px.
           The strip is 44 px and its controls' centres sit at 22 px; the card's head line is one
           36 px control under the card's 1 px rule, so its box starts at `inset + 1`. Its press
@@ -494,8 +363,7 @@ export function PhoneReadingView({
           browser: in a window with touch that the browser does not read as a phone's - a
           tri-fold's 1022 px, a desktop Chromium with touch on - a swipe across the item that
           reached the browser was its own back gesture, so a swipe to the right left the Inbox
-          and the next left Dispatch
-          (dispatch://INFRA-6758/comment/b33d8bfe-1490-4b89-ae77-d958102e50c8, fault 2).
+          and the next left Dispatch (fault 2).
 
           `touch-action` stands on the scroller rather than on this box, which is the element
           the swipe is read on (`swipe-between-items.ts`): the browser reads the chain from
@@ -512,7 +380,7 @@ export function PhoneReadingView({
         className={`min-h-0 min-w-0 [&_[data-testid=inbox-pane-scroller]]:[touch-action:pan-y_pinch-zoom] [&_[data-testid=inbox-pane-scroller]]:overscroll-x-none ${selectionShown ? "" : "[&_[data-testid=inbox-pane-scroller]]:pt-[45px]"}`}
         ref={body}
       >
-        <ReadingViewSlotsContext value={slots}>{children}</ReadingViewSlotsContext>
+        <ReadingViewSlotsContext value>{children}</ReadingViewSlotsContext>
       </div>
     </div>
   );

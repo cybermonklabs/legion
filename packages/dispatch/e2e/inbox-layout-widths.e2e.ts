@@ -170,7 +170,9 @@ function drawnLayout(page: Page): Promise<string> {
  *  two frames of its own, so the reads follow one another with no gap of the poll's. */
 function layoutNow(page: Page): Promise<string> {
   const width = page.viewportSize()?.width;
-  return settledValue(`the layout at ${width}x${HEIGHT}`, () => drawnLayout(page), [0]);
+  return settledValue(`the layout at ${width}x${HEIGHT}`, () => drawnLayout(page), {
+    intervals: [0],
+  });
 }
 
 /**
@@ -562,7 +564,7 @@ test("from the split width to 2560 px the Inbox leaves no empty band wider than 
         await expect(page.locator("[data-inbox-row]")).toHaveCount(12);
         await page.mouse.move(0, 0);
         // The words the column shows, not a hidden name that holds them too: a shared list's
-        // trigger carries its own name in a `hidden` span ("Snooze CORE-1: Ship it today?"),
+        // trigger carries its own name in a `hidden` span (Snooze, the issue key and its title),
         // which `getByText` matches and no reader sees.
         await expect(
           inboxPane(page).getByText(words).filter({ visible: true }).first()
@@ -1012,6 +1014,19 @@ function compactRowsNow(page: Page): Promise<{ holds: number; rows: DrawnRow[]; 
       return fold(copy.textContent ?? "");
     };
     const painted = (color: string) => color !== "transparent" && !/,\s*0\)$/.test(color);
+    // Whether a box is cut to nothing by its own or an ancestor's computed `clip` or `clip-path`,
+    // as Tailwind's `sr-only` cuts what assistive technology alone reads (`screenNumbers` in
+    // `inbox-phone.e2e.ts` reads it the same way), such as a phone row's Unread image: it stays
+    // in the accessibility tree but paints no part of the row.
+    const clippedAway = (element: Element): boolean => {
+      for (let at: Element | null = element; at !== null; at = at.parentElement) {
+        const style = getComputedStyle(at);
+        if (style.clip === "rect(0px, 0px, 0px, 0px)" || style.clipPath === "inset(50%)") {
+          return true;
+        }
+      }
+      return false;
+    };
     const list = document.querySelector('[data-testid="inbox-list"]');
     if (list === null) throw new Error("the Inbox's list is not drawn");
     const markers: [string, string][] = [
@@ -1038,6 +1053,7 @@ function compactRowsNow(page: Page): Promise<{ holds: number; rows: DrawnRow[]; 
         for (const element of row.querySelectorAll<HTMLElement>(selector)) {
           const drawn = element.getBoundingClientRect();
           if (drawn.width === 0 && drawn.height === 0) continue;
+          if (clippedAway(element)) continue;
           // ShortensAway leaves a part out by wrapping it below its clipped first line when
           // less than 40 px remains. Its DOM box still exists there, but none of it is drawn:
           // do not mistake that hidden title for another part of line two.
@@ -1688,7 +1704,7 @@ function columnsAtOneX(rows: readonly DrawnRow[]): string[] {
 // line two the approval mark, the text and the age; only the title and the text shorten, left
 // out under 40 px. No row holds Copy reference or Dismiss: the open item's head holds them, and
 // `e` and the selection bar take a thread row out. The approval mark's rules, and the view of
-// handled items' Move to Inbox, pass only at a head that holds #6927's and INFRA-8121's merges.
+// handled items' Move to Inbox, require the approval-mark and handled-items changes.
 // SLOW(>=2s): twenty items seeded, then the list read at five places under two pointers.
 test("a list row holds the avatar, the checkbox by pointer, the status, the key, the title, the priority and the urgency, then the approval mark, the text and the age, and no Dismiss or Copy reference", async ({
   browser,
@@ -2094,7 +2110,7 @@ async function checkboxByHand(page: Page, at: string): Promise<void> {
 /** The open item's head holds Copy reference in its menu, a thread's head holds Dismiss, and an
  *  ask's or an approval request's holds none; `e` and the selection bar's Dismiss take a thread
  *  row out; and in the view of handled items a dismissed thread's row and its head keep Move to
- *  Inbox (that view is INFRA-8121's, whose merge this reading waits for). */
+ *  Inbox (this reading requires that view). */
 async function headsAndDismissals(page: Page, wants: CompactWants): Promise<void> {
   const byKind = (kind: string) =>
     [...wants].filter(([, want]) => want.kind === kind).map(([id]) => id);

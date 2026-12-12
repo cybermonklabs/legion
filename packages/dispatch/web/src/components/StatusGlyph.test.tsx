@@ -114,10 +114,9 @@ test("a status Dispatch does not know draws the empty ring, named by the status 
   });
 });
 
-// A place whose words beside it say the status already draws the shape by its glyph alone: hidden
-// from assistive technology rather than read twice, and in the colour of its slot. No place draws
-// one now: the issue header's status control and the issue page's properties row draw the rings
-// icon, which names the status itself.
+// A shape drawn by its glyph alone is hidden from assistive technology and takes its slot's
+// colour. Rings icons keep their own colour and are decorative only where nearby words say
+// the status already.
 test("a shape drawn by its glyph alone is hidden, names nothing and takes its slot's colour", () => {
   const view = render(<StatusGlyph glyph="◐" />);
   try {
@@ -160,6 +159,47 @@ test("rings draws a status Dispatch does not know as its word", () => {
   try {
     expect(view.container.querySelector("svg")).toBeNull();
     expect(view.container.textContent).toBe("blocked");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("decorative rings keeps every status's shapes, colour and markers without a spoken name", () => {
+  for (const status of issueStatuses) {
+    const view = render(<StatusGlyph className="mt-0.5" set="rings" status={status} />);
+    try {
+      const named = view.getByRole("img", { name: statusText(status) });
+      const className = named.getAttribute("class");
+      const viewBox = named.getAttribute("viewBox");
+      const shapes = named.innerHTML.replace(/<title>.*?<\/title>/u, "");
+      view.rerender(<StatusGlyph className="mt-0.5" decorative set="rings" status={status} />);
+      const icon = view.getByTestId(`status-icon-rings-${status}`);
+      expect(icon).toHaveAttribute("aria-hidden", "true");
+      expect(icon).not.toHaveAttribute("aria-label");
+      expect(icon).not.toHaveAttribute("role");
+      expect(icon.querySelector("title")).toBeNull();
+      expect(view.queryByRole("img")).toBeNull();
+      expect(icon.getAttribute("class")).toBe(className);
+      expect(icon.getAttribute("viewBox")).toBe(viewBox);
+      expect(icon).toHaveAttribute("data-status-icon", status);
+      expect(icon).toHaveAttribute("data-status-icon-set", "rings");
+      expect(icon.innerHTML).toBe(shapes);
+    } finally {
+      view.unmount();
+    }
+  }
+});
+
+test("decorative rings hides an unknown status's word from assistive technology and gives it no title", () => {
+  const view = render(<StatusGlyph decorative set="rings" status="blocked" />);
+  try {
+    const word = view.getByText("blocked");
+    expect(view.container.querySelector("svg")).toBeNull();
+    expect(word).toHaveAttribute("aria-hidden", "true");
+    expect(word).not.toHaveAttribute("aria-label");
+    expect(word).not.toHaveAttribute("role");
+    expect(word).not.toHaveAttribute("title");
+    expect(word).toBeVisible();
   } finally {
     view.unmount();
   }

@@ -1,4 +1,4 @@
-/** INFRA-6758 Verification v73, c-panels and c-nothing-lost; panels design v5.
+/** Verification v73, c-panels and c-nothing-lost; panels design v5.
  * The census is independent of the product's option arrays. Its source is the inventory
  * of main at 650c28c40 and f00c7526d (panels design, section 3, F1–F18, V1–V6, D1–D17,
  * A1–A19). Dismissed and Answered by you remain reachable alongside local Done; no narrowing or

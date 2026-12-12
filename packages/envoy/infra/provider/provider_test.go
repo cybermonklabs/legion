@@ -87,6 +87,11 @@ func TestSchemaTypes(t *testing.T) {
 		"envoy-infra:gcp:ClusteredHubTailnet", "envoy-infra:gcp:ClusteredHubListener", "envoy-infra:gcp:ClusteredHubRouteAuthorization",
 		"envoy-infra:gcp:TailnetIdentity",
 		"envoy-infra:gcp:DispatchCluster",
+		"envoy-infra:aws:DispatchPeer", "envoy-infra:aws:DispatchDatabaseServer", "envoy-infra:aws:DispatchListener",
+		"envoy-infra:aws:DispatchTailnet", "envoy-infra:aws:DispatchPrivateDns", "envoy-infra:aws:DispatchSignIn",
+		"envoy-infra:aws:DispatchBroker",
+		"envoy-infra:aws:SecretsBrokerAccessTag", "envoy-infra:aws:SecretsBrokerDatabase", "envoy-infra:aws:SecretsBrokerTailnet",
+		"envoy-infra:aws:SecretsBrokerAccessLogs", "envoy-infra:aws:SecretsBrokerPrivateDns",
 	}, slices.Collect(maps.Keys(s.Types)))
 	// One callout type for every NATS component, the AWS one's authorization and the hubs', so a
 	// consumer running both writes it alike; core refuses a callout without its issuer, its xkey or
@@ -367,6 +372,11 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 	require.Equal(t, "boolean", dispatch.InputProperties["clusterOnly"].Type)
 	require.True(t, dispatch.InputProperties["clusterOnly"].Plain)
 	require.False(t, dispatch.InputProperties["clusterOnly"].Secret)
+	// Permission enforcement is default-off and resolved before resources register.
+	require.Equal(t, "boolean", dispatch.InputProperties["issueCreateScope"].Type)
+	require.True(t, dispatch.InputProperties["issueCreateScope"].Plain)
+	require.False(t, dispatch.InputProperties["issueCreateScope"].Secret)
+	require.NotContains(t, dispatch.RequiredInputs, "issueCreateScope")
 	// existingCluster, the GKE cluster the component runs Dispatch in rather than one of its own,
 	// is an optional object, not secret: the component looks the cluster up before it registers
 	// anything, so it is a plain Go field, which Construct refuses as another resource's output
@@ -471,6 +481,52 @@ func TestSchemaServesTheWebhookListenerComponentWithNoSecretInput(t *testing.T) 
 		require.Equal(t, "string", listener.Properties[output].Type, output)
 	}
 	require.Equal(t, "array", listener.Properties["subnetIds"].Type)
+}
+
+// aws:Dispatch requires only the image, the Envoy it talks to and nothing else; every value a
+// consumer feeds from another resource is an Input, and its object inputs carry their own tokens.
+func TestSchemaServesTheAWSDispatchComponent(t *testing.T) {
+	schema := servedSchema(t)
+	dispatch, ok := schema.Resources["envoy-infra:aws:Dispatch"]
+	require.True(t, ok, "the schema lists envoy-infra:aws:Dispatch")
+	require.True(t, dispatch.IsComponent)
+	require.ElementsMatch(t, []string{"image", "natsUrl", "envoyUrl", "envoyApiTokenSecretArn"}, dispatch.RequiredInputs)
+	for name, input := range dispatch.InputProperties {
+		require.False(t, input.Secret, "%s is not a secret input", name)
+	}
+	for _, in := range []string{"listener", "tailnet", "existingDatabaseServer", "signIn", "broker", "privateDns"} {
+		require.NotEmpty(t, dispatch.InputProperties[in].Ref, in)
+	}
+	require.Equal(t, "#/types/envoy-infra:aws:DispatchListener", dispatch.InputProperties["listener"].Ref)
+	require.Equal(t, "string", dispatch.InputProperties["image"].Type)
+	require.Equal(t, "boolean", dispatch.InputProperties["deletionProtection"].Type)
+	for _, output := range []string{"url", "executionRoleArn", "taskSecurityGroupId", "databaseCredentialsSecretArn", "backupBucket"} {
+		require.Equal(t, "string", dispatch.Properties[output].Type, output)
+	}
+}
+
+// aws:SecretsBroker requires only its image; its way in, certificateArn or tailnet, is the
+// resolver's to require, and every object input carries its own token.
+func TestSchemaServesTheAWSSecretsBrokerComponent(t *testing.T) {
+	schema := servedSchema(t)
+	broker, ok := schema.Resources["envoy-infra:aws:SecretsBroker"]
+	require.True(t, ok, "the schema lists envoy-infra:aws:SecretsBroker")
+	require.True(t, broker.IsComponent)
+	require.ElementsMatch(t, []string{"image"}, broker.RequiredInputs)
+	for name, input := range broker.InputProperties {
+		require.False(t, input.Secret, "%s is not a secret input", name)
+	}
+	for in, ref := range map[string]string{
+		"existingDatabase": "SecretsBrokerDatabase", "tailnet": "SecretsBrokerTailnet", "privateDns": "SecretsBrokerPrivateDns",
+		"accessLogs": "SecretsBrokerAccessLogs", "keyUserAccessTag": "SecretsBrokerAccessTag",
+	} {
+		require.Equal(t, "#/types/envoy-infra:aws:"+ref, broker.InputProperties[in].Ref, in)
+	}
+	require.Equal(t, "string", broker.InputProperties["bootstrapSql"].Type)
+	require.Equal(t, "boolean", broker.InputProperties["retainRolesOnDelete"].Type)
+	for _, output := range []string{"brokerUrl", "kmsKeyArn", "executionRoleArn", "taskRoleArn", "serviceName", "albListenerArn"} {
+		require.Equal(t, "string", broker.Properties[output].Type, output)
+	}
 }
 
 // Every integer input of every component the plugin serves refuses a fraction through Construct,

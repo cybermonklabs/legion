@@ -4,12 +4,11 @@ import { dsGhostHoverOnHead } from "../theme/classes";
 import { focusVisibleRing } from "../theme/shell-classes";
 
 /**
- * The design language's controls on the ask card and the issue header (dispatch://INFRA-6758,
- * the design's Part 3 and Part 5, rule 3): one height, 36 px and 28 px from `layout-md` (the
- * width of the frame it stands in on the new issue page, the body frame's in the body, and the
- * window's elsewhere); the ghost look, words that fill with the control-edge grey under the
- * pointer; and `ds-control`, which keeps the height at every width and gives a finger a 44 px
- * target (styles.css).
+ * The design language's controls on the ask card and the issue header (the design's Part 3 and
+ * Part 5, rule 3): one height, 36 px and 28 px from `layout-md` (the width of the frame it stands
+ * in on the new issue page, the body frame's in the body, and the window's elsewhere); the ghost
+ * look, words that fill with the control-edge grey under the pointer; and `ds-control`, which
+ * keeps the height at every width and gives a finger a 44 px target (styles.css).
  */
 export const dsGhostControl = `ds-control inline-flex h-9 shrink-0 items-center gap-1 rounded-md px-2 text-sm font-medium outline-none focus-visible:ring-2 layout-md:h-7 ${focusVisibleRing} ${dsGhostHoverOnHead}`;
 
