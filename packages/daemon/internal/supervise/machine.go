@@ -4358,11 +4358,23 @@ func RetiredRegistrationRefusal(c *Claim, generation uint64, session string) (er
 	if pass, err := fenceClaimRequest(c, "register", generation, session); !pass {
 		return err, true
 	}
-	r, ok := table[key{StateRetired, onRegister}]
-	if !ok || r.ignore == "" {
-		return errors.New("the retired registration has no refusal in the transition table"), true
+	return retiredRequestRefusal(c, onRegister, "register"), true
+}
+
+// RetiredTurnOutcomeRefusal answers what the machine would refuse for a retired claim.
+func RetiredTurnOutcomeRefusal(c *Claim) error {
+	if c.State != StateRetired {
+		return errors.New("the claim is not retired")
 	}
-	return &RefusedError{State: c.State, Request: "register", Reason: r.ignore}, true
+	return retiredRequestRefusal(c, onTurnOutcome, "turn outcome")
+}
+
+func retiredRequestRefusal(c *Claim, kind eventKind, request string) error {
+	r, ok := table[key{StateRetired, kind}]
+	if !ok || r.ignore == "" {
+		return fmt.Errorf("the retired %s request has no refusal in the transition table", request)
+	}
+	return &RefusedError{State: c.State, Request: request, Reason: r.ignore}
 }
 
 // markRollEdge is the roll edge of dispatch://INFRA-4108 R1, for a registration the fence refused

@@ -366,3 +366,85 @@ func TestRetiredRegistrationMatchesBeforeAndAfterEviction(t *testing.T) {
 		})
 	}
 }
+
+func retiredTurnOutcome(t *testing.T, keep bool, generation uint64) (int, string) {
+	t.Helper()
+	ctx := context.Background()
+	pool := isolatedOutboxPool(t)
+	trace := &claimsTrace{}
+	st, err := store.OpenTraced(ctx, pool.Config().ConnString(), trace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup.store, sup.deps.Store = st, st
+	sup.keepRetiredMachines = keep
+	token := mustClaimToken(t, "LEGION-209", claim.RoleTester)
+	const bootToken = "old-turn-boot-token"
+	c := supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-209", Issue: "LEGION-209", Role: claim.RoleTester,
+		State: supervise.StateRetired, Session: "ses-fixed", Generation: 1, BootTokenHash: supervise.HashBootToken(bootToken)}
+	if err := st.PutClaim(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	_, release, found, err := sup.MachineOf(ctx, token)
+	if err != nil || !found || release == nil {
+		t.Fatalf("load retired claim: found=%t err=%v", found, err)
+	}
+	release()
+	want := 0
+	if keep {
+		want = 1
+	}
+	if got := sup.count(); got != want {
+		t.Fatalf("keep=%t: %d machines, want %d", keep, got, want)
+	}
+	server := api.NewServer("127.0.0.1", 0, api.Options{Supervisor: sup, Project: "legion", DispatchProject: "LEGION",
+		BootTokens: api.NewBootTokens(st), Pool: pool, Record: record.NewStore(), Trees: st, Log: quietLogger()})
+	body, err := json.Marshal(claim.TurnOutcomeRequest{BootCaller: claim.BootCaller{BootToken: bootToken},
+		Generation: generation, Sequence: 1, Outcome: claim.TurnClean})
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := httptest.NewRecorder()
+	mark := trace.mark()
+	server.Handler.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/legion/v1/claims/turn-outcome", strings.NewReader(string(body))))
+	sent := trace.since(mark)
+	if !keep {
+		if got := sup.count(); got != 0 {
+			t.Fatalf("turn outcome retained %d machines, want none", got)
+		}
+		reads := claimsReads(t, sent)
+		if n := countReads(reads, "internal/store Store.ClaimOfProjectTx 1"); n != 1 {
+			t.Errorf("evicted turn outcome made %d token-scoped claim reads, want one: %v", n, reads)
+		}
+	}
+	stored, found, err := st.ClaimOfProject(ctx, "legion", token)
+	if err != nil || !found || stored.State != supervise.StateRetired || stored.Session != c.Session || stored.Generation != c.Generation {
+		t.Fatalf("after retired turn outcome: found=%t claim=%+v err=%v", found, stored, err)
+	}
+	return response.Code, response.Body.String()
+}
+
+func TestRetiredTurnOutcomeMatchesBeforeAndAfterEviction(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		generation uint64
+		message    string
+	}{
+		{"current generation", 1, "turn outcome refused: the claim is retired (the claim is retired)"},
+		{"stale generation", 2, claim.StaleGeneration.Message},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			retainedStatus, retainedBody := retiredTurnOutcome(t, true, tc.generation)
+			evictedStatus, evictedBody := retiredTurnOutcome(t, false, tc.generation)
+			if retainedStatus != evictedStatus || retainedBody != evictedBody {
+				t.Fatalf("retained: %d %s; evicted: %d %s", retainedStatus, retainedBody, evictedStatus, evictedBody)
+			}
+			if evictedStatus != http.StatusConflict || !strings.Contains(evictedBody, tc.message) {
+				t.Fatalf("retired turn outcome = %d %s, want 409 naming %q", evictedStatus, evictedBody, tc.message)
+			}
+		})
+	}
+}

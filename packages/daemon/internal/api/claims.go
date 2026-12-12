@@ -459,17 +459,39 @@ func (s *server) turnOutcomeByBootToken(w http.ResponseWriter, r *http.Request, 
 		return "", nil, false
 	}
 	m, supervised := s.supervisor.Machine(launch.Claim)
-	if !known || launch.Stale || !supervised {
+	if !known || launch.Stale {
 		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidBootToken.Status, claim.InvalidBootToken)
 		return "", nil, false
 	}
+	if !supervised {
+		c, found, err := s.supervisor.ClaimOfProject(r.Context(), launch.Claim)
+		if err != nil {
+			s.logRequestFailure(r, err, "api: read a turn outcome's claim")
+			s.refuse(w, r, http.StatusInternalServerError, "turn outcome failed: the daemon could not read the claim")
+			return "", nil, false
+		}
+		if !found || c.State != supervise.StateRetired {
+			s.writeAnswer(w, r, AnswerRefusal, claim.InvalidBootToken.Status, claim.InvalidBootToken)
+			return "", nil, false
+		}
+		if generation != launch.Generation {
+			s.refuseStaleTurnOutcome(w, r, launch, generation)
+			return "", nil, false
+		}
+		s.claimFailure(w, r, "turn outcome", launch.Claim, supervise.RetiredTurnOutcomeRefusal(&c))
+		return "", nil, false
+	}
 	if generation != launch.Generation {
-		s.log.Warn("api: refused a turn outcome reported for another generation", "claim", launch.Claim,
-			"launch", launch.Generation, "reported", generation)
-		s.writeAnswer(w, r, AnswerRefusal, claim.StaleGeneration.Status, claim.StaleGeneration)
+		s.refuseStaleTurnOutcome(w, r, launch, generation)
 		return "", nil, false
 	}
 	return launch.Claim, m, true
+}
+
+func (s *server) refuseStaleTurnOutcome(w http.ResponseWriter, r *http.Request, launch BootToken, generation uint64) {
+	s.log.Warn("api: refused a turn outcome reported for another generation", "claim", launch.Claim,
+		"launch", launch.Generation, "reported", generation)
+	s.writeAnswer(w, r, AnswerRefusal, claim.StaleGeneration.Status, claim.StaleGeneration)
 }
 
 // turnOutcomeBySecret is the claim the body names, authenticated by the secret its registration

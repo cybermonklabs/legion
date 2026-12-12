@@ -14,10 +14,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -373,7 +375,7 @@ func pinnedPauseHoldBaseline(texts []string) (string, error) {
 // other. The copies pgplan.Copy makes with this database as their template keep the options, and
 // so does the migration's rewrite of claims. An autovacuum worker can still connect to the
 // database; pgplan's meter leaves it out of the backends that fail a parallel measurement.
-func seededBeforeClaimsReads(t *testing.T, seed string) (string, *Store, [2]int) {
+func seededBeforeClaimsReads(t *testing.T, seed string) (string, *Store, [2]int, []measuredClaimPage) {
 	t.Helper()
 	ctx := context.Background()
 	dsn, st := beforeClaimsReads(t)
@@ -386,7 +388,7 @@ func seededBeforeClaimsReads(t *testing.T, seed string) (string, *Store, [2]int)
 			t.Fatalf("%s: %v", statement, err)
 		}
 	}
-	requireVacuumMeasuredClaims(t, st)
+	visibility := requireVacuumMeasuredClaims(t, st)
 	var counts [2]int
 	if err := st.pool.QueryRow(ctx, "select count(*), count(*) filter (where state <> 'retired') from claims").Scan(&counts[0], &counts[1]); err != nil {
 		t.Fatal(err)
@@ -394,42 +396,95 @@ func seededBeforeClaimsReads(t *testing.T, seed string) (string, *Store, [2]int)
 	if counts[0] < 141000 || counts[1] < 25200 {
 		t.Fatalf("the seed holds %d claims, %d of them live; want at least 141,000 and 25,200", counts[0], counts[1])
 	}
-	return dsn, st, counts
+	return dsn, st, counts, visibility
 }
 
-// measuredClaimsVisibility joins every occupied heap block to its visibility-map bit.
-func measuredClaimsVisibility(ctx context.Context, st *Store) (occupied, hidden int64, err error) {
-	err = st.pool.QueryRow(ctx, `select count(*), count(*) filter (where not coalesce(v.all_visible, false))
+// measuredClaimsVisibility reads the visibility bit of each occupied heap block.
+func measuredClaimsVisibility(ctx context.Context, st *Store) ([]measuredClaimPage, error) {
+	rows, err := st.pool.Query(ctx, `select occupied.block, coalesce(v.all_visible, false)
 		from (select distinct (ctid::text::point)[0]::bigint as block from claims) occupied
-		left join pg_visibility_map('claims'::regclass) v on v.blkno = occupied.block`).Scan(&occupied, &hidden)
-	return
+		left join pg_visibility_map('claims'::regclass) v on v.blkno = occupied.block
+		order by occupied.block`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var pages []measuredClaimPage
+	for rows.Next() {
+		var page measuredClaimPage
+		if err := rows.Scan(&page.block, &page.allVisible); err != nil {
+			return nil, err
+		}
+		pages = append(pages, page)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(pages) == 0 {
+		return nil, errors.New("claims has no occupied pages")
+	}
+	return pages, nil
 }
 
-// vacuumMeasuredClaims refuses a fixture unless every occupied claim block is all-visible.
-func vacuumMeasuredClaims(ctx context.Context, st *Store) (int64, error) {
+// vacuumMeasuredClaims records the occupied pages after the fixture's vacuum.
+func vacuumMeasuredClaims(ctx context.Context, st *Store) ([]measuredClaimPage, error) {
 	if _, err := st.pool.Exec(ctx, "create extension if not exists pg_visibility"); err != nil {
-		return 0, fmt.Errorf("install visibility inspector in the test database: %w", err)
+		return nil, fmt.Errorf("install visibility inspector in the test database: %w", err)
 	}
 	if _, err := st.pool.Exec(ctx, "vacuum (analyze) claims"); err != nil {
-		return 0, fmt.Errorf("vacuum measured claims: %w", err)
+		return nil, fmt.Errorf("vacuum measured claims: %w", err)
 	}
-	occupied, hidden, err := measuredClaimsVisibility(ctx, st)
-	if err != nil {
-		return 0, fmt.Errorf("read claims visibility: %w", err)
-	}
-	if occupied == 0 || hidden != 0 {
-		return 0, fmt.Errorf("claims has %d occupied pages, %d not all-visible after vacuum", occupied, hidden)
-	}
-	return occupied, nil
+	return measuredClaimsVisibility(ctx, st)
 }
 
-func requireVacuumMeasuredClaims(t *testing.T, st *Store) {
+func requireVacuumMeasuredClaims(t *testing.T, st *Store) []measuredClaimPage {
 	t.Helper()
-	occupied, err := vacuumMeasuredClaims(context.Background(), st)
+	pages, err := vacuumMeasuredClaims(context.Background(), st)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("claims visibility after vacuum: all %d occupied pages all-visible", occupied)
+	t.Logf("claims page visibility after vacuum: %s", describeMeasuredClaimPages(pages))
+	return pages
+}
+
+func requireSameMeasuredClaimPages(t testing.TB, label string, base, head []measuredClaimPage) {
+	t.Helper()
+	if !sameMeasuredClaimPages(base, head) {
+		t.Fatalf("%s: claims visibility differs: base %s; head %s",
+			label, describeMeasuredClaimPages(base), describeMeasuredClaimPages(head))
+	}
+}
+
+func readMeasuredClaimPages(t testing.TB, dsn string) []measuredClaimPage {
+	t.Helper()
+	st, err := Open(context.Background(), dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	pages, err := measuredClaimsVisibility(context.Background(), st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pages
+}
+
+func writesOnMatchingCopies(template string, expected []measuredClaimPage, checked *atomic.Int64) pgplan.Option {
+	return pgplan.WritesOn(func(t testing.TB) *pgxpool.Pool {
+		dsn := pgplan.Copy(t, template)
+		requireSameMeasuredClaimPages(t, "write measurement copy", expected, readMeasuredClaimPages(t, dsn))
+		checked.Add(1)
+		config, err := PoolConfig(dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pool, err := pgxpool.NewWithConfig(context.Background(), config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(pool.Close)
+		return pool
+	})
 }
 
 // withoutAutovacuum sets autovacuum_enabled = false on every table and materialized view of the
@@ -522,6 +577,7 @@ type spreadSeed struct {
 	// a live claim, and indexPages the pages of claims_live.
 	tablePages, claimPages, livePages, indexPages int64
 	rows                                          []liveReadRow
+	visibility                                    []measuredClaimPage
 }
 
 // liveReadRow is one live read on the second seed in one plan form: as its store function sent it,
@@ -563,10 +619,10 @@ func exceedsBlockBound(actual, bound int64) bool { return actual > bound }
 func measureSpreadSeed(t *testing.T) spreadSeed {
 	t.Helper()
 	ctx := context.Background()
-	dsn, seeding, counts := seededBeforeClaimsReads(t, measuredSpreadSeed)
+	dsn, seeding, counts, _ := seededBeforeClaimsReads(t, measuredSpreadSeed)
 	seed := spreadSeed{counts: counts}
 	migrateThrough(t, seeding, shownClaimsVersion)
-	requireVacuumMeasuredClaims(t, seeding)
+	seed.visibility = requireVacuumMeasuredClaims(t, seeding)
 	if err := seeding.pool.QueryRow(ctx, `select pg_relation_size('claims') / current_setting('block_size')::bigint,
 			count(distinct (ctid::text::point)[0]), count(distinct (ctid::text::point)[0]) filter (where not retired),
 			pg_relation_size('claims_live') / current_setting('block_size')::bigint
@@ -623,6 +679,7 @@ func measureSpreadSeed(t *testing.T) spreadSeed {
 			seed.rows = append(seed.rows, row)
 		}
 	}
+	requireSameMeasuredClaimPages(t, "spread fixture after measurements", seed.visibility, readMeasuredClaimPages(t, dsn))
 	return seed
 }
 
@@ -655,7 +712,7 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 		t.Skip("LEGION_CLAIMS_MEASURE is unset: the run seeds 141,000 claims, too large for each CI run; set it to 1 to measure")
 	}
 	ctx := context.Background()
-	before, beforeStore, counts := seededBeforeClaimsReads(t, measuredSeed)
+	before, beforeStore, counts, baseVisibility := seededBeforeClaimsReads(t, measuredSeed)
 	mainPages := claimsPages(t, beforeStore)
 	beforeStore.Close()
 
@@ -667,7 +724,8 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 	began := time.Now()
 	migrateThrough(t, migrating, shownClaimsVersion)
 	took := time.Since(began)
-	requireVacuumMeasuredClaims(t, migrating)
+	migratedVisibility := requireVacuumMeasuredClaims(t, migrating)
+	requireSameMeasuredClaimPages(t, "seed before and after migration", baseVisibility, migratedVisibility)
 	migratedPages := claimsPages(t, migrating)
 	migrating.Close()
 	growth := migratedPages - mainPages
@@ -680,10 +738,15 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 		t.Errorf("the migration leaves claims %d pages, fewer than main's %d on the seed", migratedPages, mainPages)
 	}
 
-	nowMeter := pgplan.New(t, "claims", writesOnCopiesOf(migrated))
-	nowStore := meteredStore(t, pgplan.Copy(t, migrated), nowMeter)
-	mainMeter := pgplan.New(t, "claims", writesOnCopiesOf(before))
-	mainStore := meteredStore(t, pgplan.Copy(t, before), mainMeter)
+	nowDSN, mainDSN := pgplan.Copy(t, migrated), pgplan.Copy(t, before)
+	nowVisibility, mainVisibility := readMeasuredClaimPages(t, nowDSN), readMeasuredClaimPages(t, mainDSN)
+	requireSameMeasuredClaimPages(t, "base and head measurement copies", mainVisibility, nowVisibility)
+	requireSameMeasuredClaimPages(t, "base seed and base measurement copy", baseVisibility, mainVisibility)
+	var nowWriteCopies, mainWriteCopies atomic.Int64
+	nowMeter := pgplan.New(t, "claims", writesOnMatchingCopies(migrated, nowVisibility, &nowWriteCopies))
+	nowStore := meteredStore(t, nowDSN, nowMeter)
+	mainMeter := pgplan.New(t, "claims", writesOnMatchingCopies(before, mainVisibility, &mainWriteCopies))
+	mainStore := meteredStore(t, mainDSN, mainMeter)
 
 	records := record.NewStore()
 	pods := &PodRecords{store: nowStore, project: "alpha"}
@@ -824,9 +887,18 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 	// measuredNow is the statement each pair's call sent, as the run measured it, by the pair.
 	measuredNow := map[string]*pgplan.Statement{}
 	pairs := readMeasuredPairs(t)
-	for _, pair := range pairs {
+	sawUpsert := false
+	for index, pair := range pairs {
 		if pair.kind == "removed" {
 			continue
+		}
+		if pair.now == "internal/store upsertClaim 1" {
+			if index != len(pairs)-1 {
+				t.Fatal("the measured claims write must be the last pair")
+			}
+			requireSameMeasuredClaimPages(t, "base before the measured write", mainVisibility, readMeasuredClaimPages(t, mainDSN))
+			requireSameMeasuredClaimPages(t, "head before the measured write", nowVisibility, readMeasuredClaimPages(t, nowDSN))
+			sawUpsert = true
 		}
 		call, ok := calls[pair.now]
 		if !ok {
@@ -842,6 +914,11 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 		if len(sent) == 0 || len(sent[0].Measured) != 2 {
 			t.Errorf("%s: the call sent no measured statement that reads claims", pair.now)
 			continue
+		}
+		for _, statement := range sent {
+			if statement.Writes && (pair.now != "internal/store upsertClaim 1" || statement != sent[0]) {
+				t.Fatalf("%s changed claims before the final write comparison", pair.now)
+			}
 		}
 		measuredNow[pair.now] = sent[0]
 		if pair.kind == "changed" && !slices.ContainsFunc(nowMatcher.Match(sent[0].SQL), func(statement claimwalk.Statement) bool {
@@ -895,6 +972,9 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 			t.Errorf("main's %s was not measured", pair.main)
 			continue
 		}
+		if mainSent[0].Writes != sent[0].Writes {
+			t.Fatalf("%s writes claims on only one side of the comparison", pair.now)
+		}
 		for form := range 2 {
 			rows = append(rows, measuredRow{pair: pair, main: mainSent[0].Measured[form], now: sent[0].Measured[form]})
 		}
@@ -934,11 +1014,20 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 	}
 	nowStore.Close()
 	mainStore.Close()
+	mainAfter, nowAfter := readMeasuredClaimPages(t, mainDSN), readMeasuredClaimPages(t, nowDSN)
+	if !sawUpsert {
+		t.Fatal("the final claims write was not measured")
+	}
 
 	var table strings.Builder
 	commit := os.Getenv("LEGION_CLAIMS_MEASURE_COMMIT")
 	fmt.Fprintf(&table, "Measured at commit %s, %s, on PostgreSQL with %d claims, %d of them live; the migration took %s; the migration adds %d pages to claims (%d → %d).\n\n",
 		commit, time.Now().UTC().Format(time.RFC3339), counts[0], counts[1], took.Round(time.Millisecond), growth, mainPages, migratedPages)
+	fmt.Fprintf(&table, "Occupied claim blocks and visibility (inclusive ranges):\n- base seed: %s\n- migrated seed: %s\n- base and head at every comparison: %s\n- base after the final write: %s\n- head after the final write: %s\n\n",
+		describeMeasuredClaimPages(baseVisibility), describeMeasuredClaimPages(migratedVisibility),
+		describeMeasuredClaimPages(mainVisibility), describeMeasuredClaimPages(mainAfter), describeMeasuredClaimPages(nowAfter))
+	fmt.Fprintf(&table, "Write measurement copies checked against those states: base %d, head %d.\n\n",
+		mainWriteCopies.Load(), nowWriteCopies.Load())
 	table.WriteString("| Pair | Statement now (main's) | Plan | Hits main → new | Reads main → new | Rows read main → new | Heap rows main → new | Workers main → new | ms main → new |\n")
 	table.WriteString("| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |\n")
 	for _, row := range rows {
@@ -983,6 +1072,9 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 	if len(warmWrites) != 4 {
 		t.Errorf("measured %d baseline/head generic/custom upsert pairs, want four", len(warmWrites))
 	}
+	if mainWriteCopies.Load() == 0 || nowWriteCopies.Load() == 0 {
+		t.Errorf("no write measurement copies checked: base %d, head %d", mainWriteCopies.Load(), nowWriteCopies.Load())
+	}
 	table.WriteString("\nThe captured upsert on main and new, replayed and measured exactly as the pin with pgplan (fresh database and backend per pair). The first reading is cold for that backend, not necessarily for the OS cache; the second uses the same backend after rollback:\n\n")
 	table.WriteString("| Side | Plan | Backend PID | First hits + reads | Second hits + reads | First ms | Second ms |\n")
 	table.WriteString("| --- | --- | ---: | ---: | ---: | ---: | ---: |\n")
@@ -998,6 +1090,7 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 		"Each read sent through its store function (random_page_cost %s for the scoped live reads), "+
 		"beside the same statement with the same values sent with no planner setting changed:\n\n",
 		spread.counts[0], spread.counts[1], spread.tablePages, spread.claimPages, spread.livePages, spread.indexPages, storetext.LiveReadPageCost)
+	fmt.Fprintf(&table, "Spread measurement visibility before and after: %s\n\n", describeMeasuredClaimPages(spread.visibility))
 	table.WriteString("| Read | Plan | Hits function → no setting | Reads function → no setting | Hits + reads function → no setting | Rows read function → no setting | Workers function → no setting | ms function → no setting |\n")
 	table.WriteString("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |\n")
 	for _, row := range spread.rows {
