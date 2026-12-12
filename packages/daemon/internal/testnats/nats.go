@@ -383,8 +383,8 @@ func take(t testing.TB, pool *serverPool) *server {
 	holders[t.Name()] = nil
 	var s *server
 	for s == nil {
-		if n := len(pool.free); n > 0 {
-			s, pool.free = pool.free[n-1], pool.free[:n-1]
+		if n := len(legacyPool.free); n > 0 {
+			s, legacyPool.free = legacyPool.free[n-1], legacyPool.free[:n-1]
 			break
 		}
 		if len(pool.started)+pool.starting < capacity(pool) {
@@ -424,7 +424,7 @@ func take(t testing.TB, pool *serverPool) *server {
 	t.Cleanup(func() {
 		poolMu.Lock()
 		delete(holders, t.Name())
-		pool.free = append(pool.free, s)
+		legacyPool.free = append(legacyPool.free, s)
 		// A signal could wake only a take of the other kind, leaving this pool's waiter asleep.
 		poolFreed.Broadcast()
 		poolMu.Unlock()
