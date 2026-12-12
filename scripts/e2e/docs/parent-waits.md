@@ -256,7 +256,7 @@ The configuration, the store and its migrations, the HTTP API, the claim supervi
 Each subdirectory holds that run's transcript, `nats.log`, `daemon.log` and `proof.log`.
 The script prints `parent waits e2e: PASS` only after all nineteen fresh-broker runs pass, and removes the shared driver on any exit.
 
-Seventeen negative controls cover these rules, in eighteen runs: ten controls run the whole script, the ninth runs the stale-person retry regression alone, the seventh's mutant also runs the held retry regression alone, the twelfth runs the held-person counterpart alone, the thirteenth runs the retry-after-close person test alone, and four more run the todo cases alone.
+Eighteen negative controls cover these rules, in nineteen runs: ten controls run the whole script, the ninth runs the stale-person retry regression alone, the seventh's mutant also runs the held retry regression alone, the twelfth runs the held-person counterpart alone, the thirteenth runs the retry-after-close person test alone, the fourteenth runs the restart's person-move case alone, and four more run the todo cases alone.
 The first eight each change the daemon and run the whole script.
 Making `record.ChildOpen` (`internal/record/children_first.go`) answer false for every child fails step 2, because no phase-ended message reaches R's implementer after C's release.
 That control's wait lasts until 30 s before the test binary's 20-minute deadline.
@@ -327,6 +327,12 @@ Run only `TestARetryAfterTheChecksCloseAppliesAPersonsMoveTheBootLeftOutLive`, o
 It must pass the boot's HTTP 503, the real checks close and the first retry pass's post-commit line, then fail the outcome assertion starting `the retry after the checks close did not apply the person's testing round trip`.
 With the mutant, that pass drops C's obligation, so C stays `done` with `retro` at 1 and the person's `testing` at 4 is not applied.
 A failure at setup or in a wait is not the catch.
+
+The fourteenth control makes `record.closedByRecord` (`internal/record/children_first.go`) close a child by its phase alone: `OutOfWorkflow(child.Status)` becomes `child.Phase == phase.Done`.
+A person's reopen that the daemon has applied leaves C at phase `done` with a status in the workflow, and the mutant reads C as closed anyway.
+Run only `TestACaughtUpRestartListingOfAPersonsMoveHoldsTheParentLive`, on a fresh broker through `live_daemon_proof`.
+It must pass the restart and the listing's application of the person's `in_progress` to C's record and mirror, then fail at its parent-hold wait, `the person's in_progress the caught-up listing applied holds the parent`.
+A failure before that wait is not the catch.
 
 For an isolated live control, in a subshell at the repository root set `set -euo pipefail` and `root=$PWD`, source `scripts/e2e/lib/live-daemon-proof.sh`, then call `live_daemon_proof LABEL SLUG TEST EVIDENCE`.
 Use the exact test above and a separate evidence directory for each control; the helper builds that mutant's driver and starts a fresh broker.
