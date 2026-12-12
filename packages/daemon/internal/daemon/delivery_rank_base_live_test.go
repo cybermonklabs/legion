@@ -274,7 +274,13 @@ func standinOMP(t *testing.T, home, contract, standin string) (string, string) {
 	}
 	wrapper := filepath.Join(t.TempDir(), "omp")
 	standinLog := filepath.Join(home, "omp-standin.log")
+	// The boot gate reads `omp --help` for the session flags every launch and resume carries
+	// (capabilities.ReadOmpSessionFlags); the stand-in answers as an Oh My Pi that takes both.
 	if err := testexec.WriteFile(wrapper, []byte(`#!/bin/sh
+if [ "$1" = --help ]; then
+  printf '%s\n' '      --session-id=<value>  Start the session under this id' '      --resume-in-cwd  Resume in the current working directory'
+  exit 0
+fi
 if [ "$1" = models ]; then
   printf '%s\n' LEGION_PLUGIN_LOADED=yes "LEGION_PLUGIN_LOADED_FROM=file://$HOME/.omp/plugins/node_modules/@sjawhar/pi-legion/dist/legion.js" LEGION_PLUGIN_ENVOY_INTERFACE=1 LEGION_ENVOY_INTERFACE=1 "LEGION_ENVOY_LOADED_FROM=file://$HOME/.omp/plugins/node_modules/@sjawhar/pi-envoy/dist/envoy.js" LEGION_PROMPT_AGENTS=resolved LEGION_AGENT_MODELS=resolved LEGION_PROMPT_SKILLS=resolved >&2
   exit 0
