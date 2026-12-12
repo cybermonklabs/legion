@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The neutral-cleanup procedure of `legion-pr-state` no longer keeps a workflow-file restriction on
+  a tester's or reviewer's push: the review App's write token asks for `workflows: write`. It still
+  keeps each repository's protection and last-push-approval restrictions.
+time: 2026-12-12T16:43:35Z
+custom:
+    Issue: reviewer-pushes-workflow-fixes
