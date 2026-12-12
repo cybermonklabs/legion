@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/tls"
 	"crypto/x509"
+	"io"
 	"net/http"
 	"os"
 	"reflect"
@@ -42,6 +43,7 @@ func TestARequestWithoutThePodsTokenIsRefusedAndChangesNothing(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s %s: %v", method, path, err)
 		}
+		_, _ = io.Copy(io.Discard, response.Body)
 		_ = response.Body.Close()
 		return response.StatusCode
 	}
@@ -63,14 +65,12 @@ func TestARequestWithoutThePodsTokenIsRefusedAndChangesNothing(t *testing.T) {
 	if got := send(http.MethodGet, ServiceAccountsPath+"/"+name, PodToken, nil); got != http.StatusNotFound {
 		t.Errorf("a read with the pod's token of the account the refused creates named answered %d; want 404", got)
 	}
-	unauthorized := func(call Call) Call {
-		call.Status = http.StatusUnauthorized
-		return call
-	}
+	refusedToken := RequestToken("azure.theorem.read")
+	refusedToken.Status = http.StatusUnauthorized
 	want := []Call{
 		CreateAccount(name, http.StatusUnauthorized),
 		CreateAccount(name, http.StatusUnauthorized),
-		unauthorized(RequestToken("azure.theorem.read")),
+		refusedToken,
 		GetAccount(name, http.StatusNotFound),
 	}
 	if got := cluster.Recorded(); !reflect.DeepEqual(got, want) {

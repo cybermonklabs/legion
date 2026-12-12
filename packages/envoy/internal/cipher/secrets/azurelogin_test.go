@@ -23,7 +23,7 @@ import (
 const azureLoginValue = `{"tenant_id":"tenant-id","client_id":"client-id"}`
 
 func azureProjectedToken(payload string) string {
-	return "eyJhbGciOiJSUzI1NiJ9." + base64.RawURLEncoding.EncodeToString([]byte(payload)) + ".c2lnbmF0dXJl"
+	return secretstest.UnsignedJWT([]byte(payload))
 }
 
 func TestAzureLoginMintReleasesTheCurrentProjectedToken(t *testing.T) {

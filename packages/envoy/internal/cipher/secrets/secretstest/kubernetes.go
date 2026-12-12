@@ -52,12 +52,18 @@ const (
 // Subject is the subject of a token of the ServiceAccount name in cipher-azure.
 func Subject(name string) string { return "system:serviceaccount:cipher-azure:" + name }
 
+// UnsignedJWT is a JWT whose payload segment is payload, base64url-encoded, under a fixed RS256
+// header and a placeholder signature that nothing verifies.
+func UnsignedJWT(payload []byte) string {
+	return "eyJhbGciOiJSUzI1NiJ9." + base64.RawURLEncoding.EncodeToString(payload) + ".c2lnbmF0dXJl"
+}
+
 // ClusterToken is an unsigned JWT with the claims a cluster's ServiceAccount token carries, issued
 // at issued and expiring at expires. The minter reads its iss and exp, and a stand-in of Entra its
 // iss, sub and aud, so nothing reads a signature.
 func ClusterToken(issuer, subject string, audiences []string, issued, expires time.Time) string {
 	payload, _ := json.Marshal(map[string]any{"iss": issuer, "sub": subject, "aud": audiences, "exp": expires.Unix(), "iat": issued.Unix()})
-	return "eyJhbGciOiJSUzI1NiJ9." + base64.RawURLEncoding.EncodeToString(payload) + ".c2lnbmF0dXJl"
+	return UnsignedJWT(payload)
 }
 
 // Call is one request the stand-in got: its method, its path, its body decoded as JSON (nil for
