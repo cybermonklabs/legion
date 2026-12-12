@@ -1,3 +1,4 @@
+import type { WriteEmptyResponse } from "@legion/contracts";
 import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useId, useState } from "react";
 import { Link } from "react-router-dom";
@@ -208,7 +209,7 @@ export function ProjectAccessPanel({ project }: { project: string }): ReactNode 
   const [owner, setOwner] = useState("");
   const [confirm, setConfirm] = useState<ConfirmedChange>();
   const visibilityReason = useId();
-  const action = useKeyedWrite<ProjectAccess | undefined, AccessChange>({
+  const action = useKeyedWrite<ProjectAccess | WriteEmptyResponse, AccessChange>({
     inline: true,
     label: () => `${project} access`,
     method: (change) => methods[change.kind],
@@ -223,7 +224,7 @@ export function ProjectAccessPanel({ project }: { project: string }): ReactNode 
           (rows: ProjectAgentToken[] | undefined) =>
             rows?.filter((row) => row.id !== change.token.id)
         );
-      } else if (saved !== undefined) {
+      } else if (saved !== undefined && "owner" in saved) {
         replaceQueryData(queryClient, accessQuery.queryKey, () => saved);
       }
       if (change.kind === "add-person") setPerson("");

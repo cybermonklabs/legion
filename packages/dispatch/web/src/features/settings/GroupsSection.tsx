@@ -1,3 +1,4 @@
+import type { WriteEmptyResponse } from "@legion/contracts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useState } from "react";
 import { api, apiErrorMessage } from "../../api/client";
@@ -26,6 +27,8 @@ type GroupChange =
   | { name: string; members: string[]; owner?: string }
   | { name: string; members?: never };
 
+type GroupWriteAnswer = AccessGroup | WriteEmptyResponse;
+
 /** The group list contains member emails, which Dispatch only serves to full members. */
 export function GroupsSection(): ReactNode {
   const identity = useQuery(whoAmIDetailsQuery()).data;
@@ -37,7 +40,7 @@ export function GroupsSection(): ReactNode {
 function useGroupWrite(onSaved: () => void) {
   const queryClient = useQueryClient();
   const { queryKey } = accessGroupsQuery();
-  return useKeyedWrite<AccessGroup | undefined, GroupChange>({
+  return useKeyedWrite<GroupWriteAnswer, GroupChange>({
     inline: true,
     label: ({ name }) => `Access group ${name}`,
     method: ({ members }) => (members === undefined ? "DELETE" : "PUT"),
@@ -50,7 +53,7 @@ function useGroupWrite(onSaved: () => void) {
       if (saved !== null) {
         replaceQueryData<AccessGroup[]>(queryClient, queryKey, (rows = []) => {
           const otherGroups = rows.filter((row) => row.name !== name);
-          return saved === undefined
+          return saved === undefined || !("name" in saved)
             ? otherGroups
             : [...otherGroups, saved].sort((a, b) => (a.name < b.name ? -1 : 1));
         });
@@ -65,7 +68,7 @@ function useGroupWrite(onSaved: () => void) {
 function GroupRefusal({
   write,
 }: {
-  write: KeyedWriteResult<AccessGroup | undefined, GroupChange, unknown>;
+  write: KeyedWriteResult<GroupWriteAnswer, GroupChange, unknown>;
 }): ReactNode {
   if (!write.isError) return null;
   return (

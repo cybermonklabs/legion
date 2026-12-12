@@ -45,7 +45,7 @@ function renderGroups(memberKind: "full" | "limited" = "full") {
       not_signed_in: [],
       owner: input.owner ?? login,
     })),
-    remove: spyOn(api, "deleteAccessGroup").mockResolvedValue(undefined),
+    remove: spyOn(api, "deleteAccessGroup").mockResolvedValue({ value: null }),
   };
   const view = render(
     <QueryClientProvider client={client}>

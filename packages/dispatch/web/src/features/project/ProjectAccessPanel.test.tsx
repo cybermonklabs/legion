@@ -86,7 +86,7 @@ function renderPanel(
       not_signed_in: [],
       people: [newPerson],
     }),
-    revoke: spyOn(api, "revokeProjectAccessToken").mockResolvedValue(undefined),
+    revoke: spyOn(api, "revokeProjectAccessToken").mockResolvedValue({ value: null }),
     transfer: spyOn(api, "patchProjectAccess").mockResolvedValue({ ...access, owner: newOwner }),
     whoami: spyOn(api, "whoAmIDetails").mockResolvedValue({
       admin: false,
