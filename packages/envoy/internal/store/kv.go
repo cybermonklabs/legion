@@ -210,8 +210,8 @@ type openOpts struct {
 	legacySubjects LegacySubjectCounter
 	// reaperCounters are WithReaperCounters', none unless the listener passes them.
 	reaperCounters ReaperCounters
-	// bucketWrap wraps the interest bucket's legacy handle (WithBucketWrap, in the testhooks build
-	// alone); its zero value, and the production build's, leaves the handle unchanged.
+	// bucketWrap wraps the interest bucket's handle (WithBucketWrap, in the testhooks build alone);
+	// its zero value, and the production build's, leaves the handle unchanged.
 	bucketWrap bucketWrapHook
 	// roleScan is the role claim scan's test seams (roleScanSeams), all off unless this package's
 	// tests set them.
