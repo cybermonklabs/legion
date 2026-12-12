@@ -6,20 +6,28 @@ import type { DocumentReading } from "@legion/proof-editor/reading";
 
 import { createIssue, getArtifactText } from "./api";
 
+/** `markdown` uploaded as a new issue's spec, which the server's reader parses and stores, and
+ *  the server's text of that document read back with `options`. */
+export async function uploadedDocument(
+  markdown: string,
+  options?: Parameters<typeof getArtifactText>[1]
+) {
+  const issue = await createIssue({ project: "CORE", spec: markdown, title: "Read back" });
+  return getArtifactText(issue.primary_artifact_id, options);
+}
+
 /** Go's reading of stored markdown: written as a new issue's spec, parsed and rendered again. */
 export async function goReadBack(markdown: string): Promise<string> {
-  const issue = await createIssue({ project: "CORE", spec: markdown, title: "Read back" });
-  return (await getArtifactText(issue.primary_artifact_id)).markdown;
+  return (await uploadedDocument(markdown)).markdown;
 }
 
 /** engine-reading.ts, which runs the headless engine under bun. */
 const ENGINE_SCRIPT = fileURLToPath(new URL("./engine-reading.ts", import.meta.url));
 
-/** engine-reading.ts's answer for stored markdown, given `args` on its command line. */
-function runEngine(markdown: string, ...args: string[]): unknown {
-  return JSON.parse(
-    execFileSync("bun", [ENGINE_SCRIPT, ...args], { encoding: "utf8", input: markdown })
-  );
+/** engine-reading.ts's answer for `input` on its standard input, stored markdown or, with the
+ *  argument `document-writing`, a document as JSON, given `args` on its command line. */
+function runEngine(input: string, ...args: string[]): unknown {
+  return JSON.parse(execFileSync("bun", [ENGINE_SCRIPT, ...args], { encoding: "utf8", input }));
 }
 
 /** The headless engine's reading of stored markdown, from engine-reading.ts. */
@@ -32,6 +40,19 @@ function engineReading(markdown: string): DocumentReading {
  *  of its own. */
 export function engineDocument(markdown: string): DocumentJSON {
   return runEngine(markdown, "document") as DocumentJSON;
+}
+
+/** The Markdown the headless engine's writer (`createHeadlessProof`'s `serializeMarkdown`) writes
+ *  for its own parse of `markdown`, from engine-reading.ts. */
+export function engineWriting(markdown: string): string {
+  return runEngine(markdown, "writing") as string;
+}
+
+/** The Markdown the headless engine's writer writes for `doc`, a document as JSON in the form
+ *  `engineDocument` answers, from engine-reading.ts: a tree no Markdown spelling reads as can be
+ *  written all the same. */
+export function engineDocumentWriting(doc: DocumentJSON): string {
+  return runEngine(JSON.stringify(doc), "document-writing") as string;
 }
 
 /** The headless engine's reading of stored markdown: each table's rows, as their cells' text. */
