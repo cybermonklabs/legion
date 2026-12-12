@@ -92,7 +92,7 @@ func TestAFrameOfAMailboxTheContextMayNotReadIsDroppedAndCounted(t *testing.T) {
 		t.Fatal(err)
 	}
 	roleCopy, err := native.BuildRoleCopyHeader(native.RoleCopy{
-		OriginSubject: originTopic, Sender: "s9", PublicationID: "p", OriginProject: "INFRA",
+		OriginSubject: originTopic, Sender: "s9", PublicationID: native.MsgIDPublicationID("p"), OriginProject: "INFRA",
 		MailboxSubject: role, MailboxStreamID: streamA, Predecessor: 3,
 	})
 	if err != nil {

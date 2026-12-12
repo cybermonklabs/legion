@@ -101,12 +101,15 @@ func TestAfterActivationAnOwnFrameTakesThePredecessorCheckAlone(t *testing.T) {
 	})
 }
 
-// Rule 4, activation: a new registration's activation point is its own registration marker,
-// which lies above the tail its answer captured; a merged read that passes it activates the
-// context, which then takes its own live frames by their predecessor. The bugs it catches are a
-// context that takes an older registration's marker for its activation point, and one that never
-// activates and so reads its merged view for ever.
-func TestAMergedReadThatPassesItsRegistrationMarkerActivatesTheContext(t *testing.T) {
+// Rule 4, activation: a new registration's activation point is its own registration marker, the
+// one whose Envoy-Source-Seq is the registration_seq its answer named; a merged read that passes
+// it activates the context, which then takes its own live frames by their predecessor. A
+// registration marker of another registration passes without activating, below the tail the
+// answer captured or above it, as one lies when fan-out writes an earlier registration's marker
+// after that capture. The bugs it catches are a context that takes another registration's marker
+// for its activation point, the first own registration marker above the captured tail included,
+// and one that never activates and so reads its merged view for ever.
+func TestOnlyTheMarkerOfTheRegistrationInForceActivatesTheContext(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, nil)
 	effects := r.step(nativeclient.Subscribed{Now: r.now, Context: r.ctx})
@@ -129,26 +132,68 @@ func TestAMergedReadThatPassesItsRegistrationMarkerActivatesTheContext(t *testin
 	}
 	id := read.Request.RequestID
 
-	// An own registration marker at or below the captured tail is an earlier registration's.
-	effects = r.live(r.catchMarker(id, r.mailbox, 15, 0, native.MarkerRegistration))
+	// The marker of registration 4, an earlier one, below the captured tail.
+	effects = r.live(r.catchRegistration(id, r.mailbox, 15, 0, 4))
 	none[nativeclient.Deliver](t, effects)
 	none[nativeclient.ReportGap](t, effects)
-	if v := r.view(); v.Activated || v.ReadSeq != 15 {
-		t.Fatalf("view %+v, want marker 15 passed and no activation", v)
+	if v := r.view(); v.Activated || v.ReadSeq != 15 || v.MailboxSeq != 15 {
+		t.Fatalf("view %+v, want registration 4's marker 15 passed and no activation", v)
 	}
 	w, _ := r.handled(r.live(r.catchCopy(id, r.siblingMailbox, 21, 15)))
 	if w.Position.RegistrationSeq != 9 || w.Position.ReadSeq != 21 || w.Position.MailboxSeq != 15 {
 		t.Fatalf("position %+v, want registration 9 with read_seq 21", w.Position)
 	}
-	r.live(r.catchMarker(id, r.mailbox, 22, 21, native.MarkerRegistration))
-	if v := r.view(); !v.Activated {
-		t.Fatalf("view %+v, want the context activated at its registration's marker 22", v)
+	// The marker of registration 7, another earlier one, which fan-out wrote after the captured tail.
+	r.live(r.catchRegistration(id, r.mailbox, 22, 21, 7))
+	if v := r.view(); v.Activated || v.ReadSeq != 22 || v.MailboxSeq != 22 {
+		t.Fatalf("view %+v, want registration 7's marker 22 passed and no activation", v)
 	}
-	none[nativeclient.SendCatchup](t, r.readDone(id, 25, 22))
+	r.live(r.catchRegistration(id, r.mailbox, 23, 22, 9))
+	if v := r.view(); !v.Activated || v.ReadSeq != 23 || v.MailboxSeq != 23 {
+		t.Fatalf("view %+v, want the context activated at registration 9's marker 23", v)
+	}
+	none[nativeclient.SendCatchup](t, r.readDone(id, 25, 23))
 
-	effects = r.live(r.liveCopy(26, 22))
+	effects = r.live(r.liveCopy(26, 23))
 	if d := one[nativeclient.Deliver](t, effects); d.Copy.MailboxSeq != 26 {
 		t.Fatalf("delivered %+v, want live copy 26 by its predecessor", d.Copy)
+	}
+}
+
+// Rule 4, activation: a context restored from its position, whose activation point the machine
+// does not know, reads its merged view until it passes the registration marker of the position's
+// registration_seq, and activates there; the marker of another registration passes without
+// activating. The bugs it catches are a restored context that takes the first registration marker
+// its read meets for its activation point, and one that cannot activate without registering again.
+func TestARestoredContextActivatesOnTheMarkerOfItsPositionsRegistration(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, withPosition(3, 3))
+	read := r.connect(3)
+	if read.Request.ReadSeq == nil || *read.Request.ReadSeq != 3 || read.Request.MailboxStreamID != streamA {
+		t.Fatalf("catch-up %+v, want the merged view from read_seq 3", read.Request)
+	}
+	id := read.Request.RequestID
+
+	// The marker of registration 2, an earlier one.
+	effects := r.live(r.catchRegistration(id, r.mailbox, 4, 3, 2))
+	none[nativeclient.Deliver](t, effects)
+	none[nativeclient.ReportGap](t, effects)
+	if v := r.view(); v.Activated || v.ReadSeq != 4 || v.MailboxSeq != 4 {
+		t.Fatalf("view %+v, want registration 2's marker 4 passed and no activation", v)
+	}
+	w, _ := r.handled(r.live(r.catchCopy(id, r.siblingMailbox, 5, 4)))
+	if w.Position.RegistrationSeq != registrationSeq || w.Position.ReadSeq != 5 || w.Position.MailboxSeq != 4 {
+		t.Fatalf("position %+v, want registration %d with read_seq 5", w.Position, registrationSeq)
+	}
+	r.live(r.catchRegistration(id, r.mailbox, 6, 5, registrationSeq))
+	if v := r.view(); !v.Activated || v.ReadSeq != 6 || v.MailboxSeq != 6 {
+		t.Fatalf("view %+v, want the context activated at its registration's marker 6", v)
+	}
+	none[nativeclient.SendCatchup](t, r.readDone(id, 6, 6))
+
+	effects = r.live(r.liveCopy(7, 6))
+	if d := one[nativeclient.Deliver](t, effects); d.Copy.MailboxSeq != 7 {
+		t.Fatalf("delivered %+v, want live copy 7 by its predecessor", d.Copy)
 	}
 }
 
@@ -268,7 +313,7 @@ func TestAGapMarkerIsReportedAsAGapAndPassesWithOutcomeGap(t *testing.T) {
 	}
 
 	effects = r.written(w.Write)
-	effects = append(effects, r.live(r.catchMarker(id, r.mailbox, 5, 4, native.MarkerRegistration))...)
+	effects = append(effects, r.live(r.catchRegistration(id, r.mailbox, 5, 4, registrationSeq))...)
 	none[nativeclient.Deliver](t, effects)
 	none[nativeclient.ReportGap](t, effects)
 	if v := r.view(); v.ReadSeq != 5 || v.MailboxSeq != 5 {
@@ -289,7 +334,7 @@ func TestTheRebuildCompleteMarkerIsTheActivationPointAfterARestore(t *testing.T)
 		t.Fatalf("view %+v, want the view under %s and not activated", v, streamB)
 	}
 	id := read.Request.RequestID
-	r.live(serviceFrame(t, markerHeader(streamB, native.MarkerRebuildComplete), r.mailbox, 2, streamB, id, 0, nil))
+	r.live(serviceFrame(t, rebuildMarkerHeader(streamB), r.mailbox, 2, streamB, id, 0, nil))
 	if v := r.view(); !v.Activated || v.MailboxSeq != 2 {
 		t.Fatalf("view %+v, want the context activated at its rebuild_complete marker 2", v)
 	}

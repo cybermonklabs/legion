@@ -104,7 +104,7 @@ func (r *roleRig) storedHeader(item stored) map[string][]string {
 		h, err := native.BuildRoleCopyHeader(native.RoleCopy{
 			OriginSubject:   roleOrigin,
 			Sender:          "s9",
-			PublicationID:   item.publication,
+			PublicationID:   native.MsgIDPublicationID(item.publication),
 			OriginProject:   roleProject,
 			MailboxSubject:  r.subject,
 			MailboxStreamID: r.stream,

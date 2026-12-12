@@ -25,6 +25,11 @@ const (
 	streamB      = "mbx-b"
 	sourceStream = "src-1"
 	originTopic  = "notifications.agent.INFRA.s1"
+	// contextCap is the deployment's context cap, under which fan-out writes a copy's
+	// Envoy-Session-Contexts; the session's two contexts keep it.
+	contextCap = 4
+	// registrationSeq is the record sequence of positionAt's registration in force.
+	registrationSeq = 5
 )
 
 var t0 = time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
@@ -93,7 +98,8 @@ func mailboxOf(t *testing.T, ctx string) string {
 }
 
 // positionAt is a position of context ctx in stream streamA: its own mailbox at mailboxSeq, its
-// merged view at readSeq, under registration 5, with a watermark the service set at t0.
+// merged view at readSeq, under registration registrationSeq, with a watermark the service set at
+// t0.
 func positionAt(ctx string, mailboxSeq, readSeq uint64) *native.NativePosition {
 	mailbox, err := native.SessionMailboxSubject(session, ctx)
 	if err != nil {
@@ -103,7 +109,7 @@ func positionAt(ctx string, mailboxSeq, readSeq uint64) *native.NativePosition {
 		MailboxStreamID: streamA,
 		MailboxSubject:  mailbox,
 		MailboxSeq:      mailboxSeq,
-		RegistrationSeq: 5,
+		RegistrationSeq: registrationSeq,
 		ReadSeq:         readSeq,
 		SourceStreamID:  sourceStream,
 		SourceSeq:       mailboxSeq,
@@ -172,6 +178,12 @@ func envelopeBody(t *testing.T, seq uint64) []byte {
 	return body
 }
 
+// sessionContexts is the context ids of the rig's session, which fan-out names on each copy.
+func sessionContexts(t *testing.T) []string {
+	t.Helper()
+	return []string{contextID(t, "scope-o"), contextID(t, "scope-n")}
+}
+
 // copyHeader is the header fan-out stores on the copy of source src in mailbox, under stream.
 func copyHeader(t *testing.T, mailbox, stream string, src uint64) map[string][]string {
 	t.Helper()
@@ -180,10 +192,12 @@ func copyHeader(t *testing.T, mailbox, stream string, src uint64) map[string][]s
 		SourceStreamID:  sourceStream,
 		SourceSeq:       src,
 		Sender:          "s9",
-		PublicationID:   fmt.Sprintf("publication-%d", src),
+		PublicationID:   native.MsgIDPublicationID(fmt.Sprintf("publication-%d", src)),
 		OriginProject:   "INFRA",
 		MailboxSubject:  mailbox,
 		MailboxStreamID: stream,
+		SessionContexts: sessionContexts(t),
+		ContextCap:      contextCap,
 		FenceSeq:        1,
 	})
 	if err != nil {
@@ -192,12 +206,26 @@ func copyHeader(t *testing.T, mailbox, stream string, src uint64) map[string][]s
 	return h.Map()
 }
 
-// markerHeader is the header fan-out stores on a registration or rebuild_complete marker.
-func markerHeader(stream, marker string) map[string][]string {
+// rebuildMarkerHeader is the header fan-out stores on a rebuild_complete marker, which names no
+// source.
+func rebuildMarkerHeader(stream string) map[string][]string {
 	return map[string][]string{
 		native.HeaderNatsTTL:         {native.FanoutCopyTTL},
-		native.HeaderMarker:          {marker},
+		native.HeaderMarker:          {native.MarkerRebuildComplete},
 		native.HeaderMailboxStreamID: {stream},
+	}
+}
+
+// registrationMarkerHeader is the header fan-out stores on the registration marker of the
+// registration whose record is at registration in ENVOY_NOTIFICATIONS (sourceStream): the record's
+// position in Envoy-Source-Stream-Id and Envoy-Source-Seq.
+func registrationMarkerHeader(stream string, registration uint64) map[string][]string {
+	return map[string][]string{
+		native.HeaderNatsTTL:         {native.FanoutCopyTTL},
+		native.HeaderMarker:          {native.MarkerRegistration},
+		native.HeaderMailboxStreamID: {stream},
+		native.HeaderSourceStreamID:  {sourceStream},
+		native.HeaderSourceSeq:       {native.FormatSequence(registration)},
 	}
 }
 
@@ -266,9 +294,11 @@ func (r *rig) catchCopy(id, mailbox string, seq, last uint64) message {
 	return serviceFrame(r.t, copyHeader(r.t, mailbox, streamA, seq), mailbox, seq, streamA, id, last, envelopeBody(r.t, seq))
 }
 
-func (r *rig) catchMarker(id, mailbox string, seq, last uint64, marker string) message {
+// catchRegistration is the catch-up frame of request id of the marker at seq of mailbox in stream
+// streamA of the registration whose record is at registration.
+func (r *rig) catchRegistration(id, mailbox string, seq, last, registration uint64) message {
 	r.t.Helper()
-	return serviceFrame(r.t, markerHeader(streamA, marker), mailbox, seq, streamA, id, last, nil)
+	return serviceFrame(r.t, registrationMarkerHeader(streamA, registration), mailbox, seq, streamA, id, last, nil)
 }
 
 // subscribe confirms the live subscription and answers the tail request it sends with nothing; it

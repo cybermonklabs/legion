@@ -93,7 +93,8 @@ type ContextConfig struct {
 	// Activated says the context's activation point is 0: it was registered when its session
 	// started and has had no registration since, so its view is its own mailbox from the start. A
 	// context with a position whose activation point is unknown reads its merged view, which also
-	// holds every copy of its own mailbox, until it passes its next activation marker.
+	// holds every copy of its own mailbox, until it passes the registration marker of its
+	// position's registration_seq.
 	Activated bool
 	// Roles are the role leases the context holds, whose role mailboxes it reads.
 	Roles []HeldRole
@@ -230,13 +231,12 @@ type contextState struct {
 }
 
 // activation is what the machine knows of a context's activation point: known with its point, or
-// the marker it waits for, a registration marker only above after (the registration's captured
-// tail, below which no marker of it lies).
+// the marker it waits for: the registration marker of the registration in force, or the
+// rebuild_complete marker fan-out writes after a rebuild.
 type activation struct {
 	known  bool
 	point  uint64
 	marker string
-	after  uint64
 }
 
 type tailPurpose int

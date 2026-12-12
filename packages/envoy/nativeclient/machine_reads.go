@@ -286,9 +286,10 @@ func (m *Machine) registrationAnswer(c *contextState, now time.Time, ans listene
 
 // admit takes a registration in force. A new one sets registration_seq and starts read_seq again
 // at 0, since its topic set can admit copies below the earlier cursor, with the first watermark
-// its answer returns and its own marker as the activation point; a retry of the same registration
-// keeps them. A context that had a position writes the new registration at once, with the outcome
-// of the context_retired or context_unknown gap that led to it.
+// its answer returns and, as the activation point, its own registration marker: the one whose
+// Envoy-Source-Seq is the new registration_seq. A retry of the same registration keeps them. A
+// context that had a position writes the new registration at once, with the outcome of the
+// context_retired or context_unknown gap that led to it.
 func (m *Machine) admit(c *contextState, now time.Time, r *listenerwire.CatchupRegisterResult) {
 	c.registered = true
 	if c.pos.MailboxStreamID == "" {
@@ -301,7 +302,7 @@ func (m *Machine) admit(c *contextState, now time.Time, r *listenerwire.CatchupR
 		if r.MailboxStreamID == c.pos.MailboxStreamID {
 			c.pos.AccountedSeq, c.pos.AccountedAt = r.AccountedSeq, r.AccountedAt
 		}
-		c.act = activation{marker: native.MarkerRegistration, after: r.TailSeq}
+		c.act = activation{marker: native.MarkerRegistration}
 		if c.hasRecord() {
 			m.queueWrite(c, native.OutcomeGap)
 		}

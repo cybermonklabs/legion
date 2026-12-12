@@ -189,10 +189,27 @@ func (m *Machine) advance(c *contextState, f *native.Frame) {
 			c.pos.SourceSeq = max(c.pos.SourceSeq, *cp.SourceSeq)
 		}
 	}
-	if own && !c.act.known && f.Item.Type == native.ItemTypeMarker && f.Item.Marker == c.act.marker &&
-		(c.act.marker != native.MarkerRegistration || f.Sequence > c.act.after) {
+	if own && !c.act.known && c.activatesAt(f) {
 		c.act = activation{known: true, point: f.Sequence}
 	}
+}
+
+// activatesAt says frame f, of the context's own mailbox, is the marker its activation waits for:
+// the rebuild_complete marker after a rebuild, or else the registration marker that names the
+// registration in force, whose Envoy-Source-Seq is registration_seq. A registration marker of
+// another registration, an earlier one or one that never came into force, passes without
+// activating. The marker's Envoy-Source-Stream-Id is not compared: the registration record's
+// stream identity is on no registration answer or position record yet, so registration_seq is
+// all the context knows of its registration.
+func (c *contextState) activatesAt(f *native.Frame) bool {
+	if f.Item.Type != native.ItemTypeMarker || f.Item.Marker != c.act.marker {
+		return false
+	}
+	if f.Item.Marker != native.MarkerRegistration {
+		return true
+	}
+	src := f.Item.MarkerSource
+	return src != nil && src.Seq == c.pos.RegistrationSeq
 }
 
 // hostAnswer takes the host's answer for the item with it, the context's or a role mailbox's.
