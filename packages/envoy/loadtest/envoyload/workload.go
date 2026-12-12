@@ -182,6 +182,10 @@ type loadWorkload struct {
 	probeTokenFile string           // the probe's bearer file, written at its first generation's start (probeEnv)
 	stepSettle     DriverSettle     // the last step's settle, kept for the run's observers (DriverView.Settle)
 	labels         *stepLabels      // the values the open step offered of the labels a phase record names, nil in a run of core alone
+	// operationUsers is each listener generation's operation user (operationUser) by instance id,
+	// in a run that declares them (LoadDriver.operationClients). prepareCluster fills it before the
+	// first moment, and nothing changes it after.
+	operationUsers map[string]AuthUserSpec
 
 	// mu guards answers. partMu orders the event parts: it guards part and is held for each
 	// WriteEventPart, an upload, so that no upload holds mu while a request waits to record its
@@ -400,7 +404,7 @@ func newLoadWorkload(oc *ObserverContext, opts WorkloadRuntimeOptions) *loadWork
 		faults: map[string][]EventRecord{}, drives: map[string][]EventRecord{},
 		beforeCounters: map[string]bool{}, consumerReads: R3ConsumerReads{IntervalS: opts.SampleInterval.Seconds(), MaxGapS: &noGap},
 		programs: []map[string]any{}, routes: []map[string]any{}, notRun: []map[string]any{},
-		steps: []StepRecord{}, phases: []map[string]any{},
+		steps: []StepRecord{}, phases: []map[string]any{}, operationUsers: map[string]AuthUserSpec{},
 		answers: make([]workloadAnswer, 0, answerBatchSize),
 	}
 	if oc != nil && oc.Driver.observed() {
@@ -503,6 +507,14 @@ func (w *loadWorkload) prepareCluster(ctx context.Context) (map[string]any, erro
 			}
 			user.Name, user.InboxPrefix = generation.NATSUser, generation.InboxPrefix
 			w.auth.Users = append(w.auth.Users, user)
+			if program.Program == programListener && w.driver().declaresOperationUsers() {
+				operation, err := operationUser(user)
+				if err != nil {
+					return nil, err
+				}
+				w.auth.Users = append(w.auth.Users, operation)
+				w.operationUsers[generation.InstanceID] = operation
+			}
 		}
 	}
 	// The scheduler names sessions deterministically. Provision the maximum
@@ -538,12 +550,15 @@ func (w *loadWorkload) prepareCluster(ctx context.Context) (map[string]any, erro
 		w.auth.Users = append(w.auth.Users, user)
 	}
 	// A run that selects an observer other than core has the observer user, whose grant taps each
-	// generation's inbox; a core-only run has none.
+	// generation's inbox, its operation user's among them; a core-only run has none.
 	if w.driver().observed() {
 		var prefixes []string
 		for _, program := range w.oc.Run.Run.Programs {
 			for _, generation := range program.Generations {
 				prefixes = append(prefixes, generation.InboxPrefix)
+				if operation, ok := w.operationUsers[generation.InstanceID]; ok {
+					prefixes = append(prefixes, operation.InboxPrefix)
+				}
 			}
 		}
 		user, err := NewObserverUser(w.secret, prefixes)
@@ -820,7 +835,16 @@ func workloadEnv(base []string, values map[string]string) []string {
 
 // startProgram starts generation of program, a listener or Dispatch, with the run's identities,
 // secrets and resources for it, then its build's settings, and records it (launch). The probe
-// starts through its control (workloadProbe.StartNext).
+// starts through its control (workloadProbe.StartNext). In a run that selects an observer other
+// than core, each generation of the listener's observation build (observationBuildTag) gets
+// listenerObservationAddrSetting at 127.0.0.1:0, as the probe's gets its control address
+// (probeEnv): it binds a free loopback port and names it in its log line `observation control
+// listening`, field addr, which an observer reads from the generation's spool
+// (DriverGeneration.Spool). Every other listener build refuses that setting at its start, so no
+// other listener gets it, the harness's own environment's left out. A listener generation whose
+// NATS path an observer interposed in starts with the interposition's answer as its NATS
+// addresses, and does not start where the interposition failed (interposeNATS); its entry of the
+// program map names the answer, and its operation user where it has one (operationUsers).
 func (w *loadWorkload) startProgram(ctx context.Context, program RunProgram, generation RunGeneration) (ReplicaProcess, error) {
 	host, port, err := net.SplitHostPort(generation.Address)
 	if err != nil {
@@ -854,6 +878,9 @@ func (w *loadWorkload) startProgram(ctx context.Context, program RunProgram, gen
 		if program.Program == programListener && !target.BeforeCounters {
 			env[cmp.Or(target.RelayLogSetting, "ENVOY_RELAY_LOG")] = "1"
 		}
+		if program.Program == programListener && w.driver().observed() && slices.Contains(target.Tags, observationBuildTag) {
+			env[listenerObservationAddrSetting] = "127.0.0.1:0"
+		}
 	}
 	if program.Edge {
 		// Edge mode refuses the webhook routes and their apps' settings.
@@ -868,17 +895,60 @@ func (w *loadWorkload) startProgram(ctx context.Context, program RunProgram, gen
 			break
 		}
 	}
+	base, fields := os.Environ(), map[string]any{"mode": program.Mode, "machine_id": user.MachineID, "edge": program.Edge}
+	if program.Program == programListener {
+		base = slices.DeleteFunc(base, func(entry string) bool { return strings.HasPrefix(entry, listenerObservationAddrSetting+"=") })
+		urls, interposed, err := w.interposeNATS(ctx, program, generation)
+		if err != nil {
+			return ReplicaProcess{}, err
+		}
+		if interposed != "" {
+			env["NATS_URLS"], env["ENVOY_NATS_URLS"], fields["interposed_nats_url"] = urls, urls, interposed
+		}
+		if operation, ok := w.operationUsers[generation.InstanceID]; ok {
+			fields["operation_client"] = map[string]any{"nats_user": operation.Name, "inbox_prefix": operation.InboxPrefix}
+		}
+	}
 	w.clients[generation.InstanceID] = &listenerclient.Client{URL: "http://" + generation.Address, Token: w.apiToken, HTTP: w.opts.HTTP}
 	if program.Program == programDispatch {
 		w.questionURL = "http://" + generation.Address
 	}
-	replica, child, err := w.launch(ctx, program, generation, os.Environ(), env, map[string]any{
-		"mode": program.Mode, "machine_id": user.MachineID, "edge": program.Edge,
-	}, nil)
+	replica, child, err := w.launch(ctx, program, generation, base, env, fields, nil)
 	if child != nil && program.Program == programListener {
 		w.labels.started(generation.InstanceID, strings.TrimSpace(env["ENVOY_MACHINE_ID"]))
 	}
 	return replica, err
+}
+
+// interposeNATS asks the observer's listener NATS interposition (LoadDriver.InterposeListenerNATS),
+// where the run has one, for the NATS address of generation of program, a listener, before its
+// start: it calls the interposition with the generation and the generation's user and password at
+// the run's observer server, which no event stops, and answers urls, the answer, one NATS URL, and
+// interposed, that URL without its user and password, which the generation's entry of the program
+// map names. Both are empty in a run with no interposition. An interposition that fails, or answers
+// no NATS URL with a host, is an error naming the generation, which is then not started; the error
+// never quotes the answer, which holds the password.
+func (w *loadWorkload) interposeNATS(ctx context.Context, program RunProgram, generation RunGeneration) (urls, interposed string, err error) {
+	observer, interpose := w.driver().interposition()
+	if interpose == nil {
+		return "", "", nil
+	}
+	server, err := w.server(w.oc.Run.Run.ObserverServer)
+	if err != nil {
+		return "", "", err
+	}
+	g := DriverGeneration{Program: program.Program, InstanceID: generation.InstanceID, MachineID: program.MachineID, Edge: program.Edge,
+		Address: generation.Address, InboxPrefix: generation.InboxPrefix, NATSUser: generation.NATSUser}
+	answer, err := interpose(ctx, g, w.natsURL(server, generation.NATSUser))
+	if err != nil {
+		return "", "", fmt.Errorf("load workload: listener generation %s is not started: observer %s's NATS interposition failed: %w", generation.InstanceID, observer, err)
+	}
+	address, err := url.Parse(answer)
+	if err != nil || address.Host == "" || strings.Contains(answer, ",") {
+		return "", "", fmt.Errorf("load workload: listener generation %s is not started: observer %s's NATS interposition answered no one NATS URL with a host", generation.InstanceID, observer)
+	}
+	address.User = nil
+	return answer, address.String(), nil
 }
 
 // home is the HOME of generation's process: a directory of its own under the work directory.
@@ -4444,6 +4514,9 @@ func (w *loadWorkload) startAudit(ctx context.Context) error {
 		known[HarnessObserverUser] = ProgramObserver
 		known[HarnessUser] = ProgramHarness
 	}
+	// An operation user's connection carries the name its own client gives it, so the tally files
+	// its advisories by its user, under its generation's connection name.
+	users := map[string]string{}
 	for _, program := range w.oc.Run.Run.Programs {
 		kind := ProgramListener
 		switch {
@@ -4457,6 +4530,9 @@ func (w *loadWorkload) startAudit(ctx context.Context) error {
 		}
 		for _, generation := range program.Generations {
 			known[programConnectionName(program, generation)] = kind
+			if operation, ok := w.operationUsers[generation.InstanceID]; ok {
+				users[operation.Name] = programConnectionName(program, generation)
+			}
 		}
 	}
 	for _, user := range w.auth.Users {
@@ -4476,7 +4552,7 @@ func (w *loadWorkload) startAudit(ctx context.Context) error {
 		pending.PendingMsgs = limit
 	}
 	engine, err := NewAuditEngine(AuditEngineConfig{
-		Servers: names, Accounts: w.auth.Accounts(), NoJetStreamAccounts: noJS, KnownClients: known,
+		Servers: names, Accounts: w.auth.Accounts(), NoJetStreamAccounts: noJS, KnownClients: known, ClientUsers: users,
 		MarkerPrefix: "envoyload-marker-", Reads: a.reads, Clock: w.opts.AuditClock,
 		StoreObject: func(ctx context.Context, name string, data []byte) (ObjectRef, error) {
 			return w.oc.Recorder.Store.InsertOnce(ctx, name, "application/json", data)
@@ -6029,15 +6105,24 @@ type DriverHook func(ctx context.Context, v *DriverView) error
 
 // LoadDriver is the handle a load run's observers take on its driver (ObserverContext.Driver). An
 // observer registers its hooks in Prepare (On); at each moment the run reaches, the driver runs them
-// with a view of the run (DriverView). Apart from the settle the run makes anyway and the driver-held
-// parts of the reader cases (DriverView.ReaderCases), nothing it gives changes the run's offered
-// load, its events or its faults. A run whose observers are core alone runs no hook.
+// with a view of the run (DriverView). Apart from the settle the run makes anyway, the driver-held
+// parts of the reader cases (DriverView.ReaderCases), a listener NATS interposition
+// (InterposeListenerNATS) and the operation clients' users (DriverView.OperationClient), nothing it
+// gives changes the run's offered load, its events or its faults. A run whose observers are core
+// alone runs no hook.
 type LoadDriver struct {
 	// watched is whether the run selects an observer other than core: only such a run makes the
 	// observer user (NewObserverUser) and keeps its settle for the observers.
 	watched bool
 	// readerCases is whether a check of the run holds a reader case (readerCaseRun).
 	readerCases bool
+	// variant is the run's variant, whose gauge_binding_expiry alone takes a listener NATS
+	// interposition (InterposeListenerNATS).
+	variant string
+	// operationClients is whether the run declares an operation user for each listener generation
+	// (operationUser): it selects an observer other than core, its checks hold
+	// operationClientCheck and its listener build is the observation build (observationBuildTag).
+	operationClients bool
 	// settled closes once settle holds the run's last settle (publishSettle); ended closes once the
 	// run's workload has ended (end).
 	settled chan struct{}
@@ -6047,12 +6132,15 @@ type LoadDriver struct {
 	// mu guards what follows. preparing is the observer whose Prepare runs, "" outside Prepare;
 	// refusals are that observer's refused registrations; late the registrations refused outside
 	// Prepare that no moment has reported; hooks every registered hook, in the run's observer order
-	// and then each observer's registration order.
-	mu        sync.Mutex
-	preparing string
-	refusals  []error
-	late      []error
-	hooks     []driverHook
+	// and then each observer's registration order; interposer the run's listener NATS interposition,
+	// nil for none, and interposedBy the observer that registered it.
+	mu           sync.Mutex
+	preparing    string
+	refusals     []error
+	late         []error
+	hooks        []driverHook
+	interposer   ListenerNATSInterposer
+	interposedBy string
 }
 
 // driverHook is one registered hook: its observer, its moment and its function.
@@ -6062,13 +6150,22 @@ type driverHook struct {
 	hook     DriverHook
 }
 
+// operationClientCheck is the check whose runs of the listener's observation build declare an
+// operation user for each listener generation (DriverView.OperationClient).
+const operationClientCheck = "h-v-traffic"
+
 // newLoadDriver is the driver of eff, a run of executor load, which no observer has prepared on.
 func newLoadDriver(eff *EffectiveRun) *LoadDriver {
+	observationListener := slices.ContainsFunc(eff.Builds, func(b BuildSpec) bool {
+		return b.Program == programListener && slices.Contains(b.Tags, observationBuildTag)
+	})
 	return &LoadDriver{
-		watched:     eff.watched(),
-		readerCases: readerCaseRun(eff.Run.Checks),
-		settled:     make(chan struct{}),
-		ended:       make(chan struct{}),
+		watched:          eff.watched(),
+		readerCases:      readerCaseRun(eff.Run.Checks),
+		variant:          eff.Run.Variant,
+		operationClients: eff.watched() && slices.Contains(eff.Run.Checks, operationClientCheck) && observationListener,
+		settled:          make(chan struct{}),
+		ended:            make(chan struct{}),
 	}
 }
 
@@ -6091,6 +6188,52 @@ func (d *LoadDriver) On(m DriverMoment, hook DriverHook) {
 	default:
 		d.hooks = append(d.hooks, driverHook{observer: d.preparing, moment: m, hook: hook})
 	}
+}
+
+// ListenerNATSInterposer is an observer's interposition in the NATS path of a run's listeners
+// (LoadDriver.InterposeListenerNATS). The run calls it before it starts each listener generation g,
+// whose process has not started (g.StartedAt is zero and g.Spool nil), with natsURL, one NATS URL
+// that carries g's NATS user and its password, and starts g with the answer as its NATS_URLS and
+// ENVOY_NATS_URLS: one NATS URL that carries those credentials, such as a relay's to natsURL's
+// server. An error, or an answer that is no NATS URL with a host, keeps g from starting.
+type ListenerNATSInterposer func(ctx context.Context, g DriverGeneration, natsURL string) (string, error)
+
+// InterposeListenerNATS registers f, for the observer whose Prepare runs, as the run's interposition
+// in the NATS path of each of its listener generations, the first and every later one, the edge's
+// among them: the run calls f before each start, with natsURL at the run's observer server, which no
+// event stops, and the generation's entry of the program map names the answer, its user and
+// password left out, as interposed_nats_url. A generation whose call fails is not started, and the
+// run fails, naming the generation. A run takes one interposition, and only a run of variant
+// gauge_binding_expiry takes it: a second one, a nil f, and one in a run of any other variant fail
+// the observer's Prepare, naming why; one registered outside Prepare is refused, and the run fails
+// at its next moment, or at its end, naming why. Every other run starts its listeners with the
+// run's servers as their NATS addresses.
+func (d *LoadDriver) InterposeListenerNATS(f ListenerNATSInterposer) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	switch {
+	case d.preparing == "":
+		d.late = append(d.late, errors.New("a listener NATS interposition was registered outside an observer's Prepare, and is refused"))
+	case d.variant != VariantGaugeBindingExpiry:
+		d.refusals = append(d.refusals, fmt.Errorf("the listener NATS interposition is refused: only a run of variant %s takes one, and this run's is %q", VariantGaugeBindingExpiry, d.variant))
+	case f == nil:
+		d.refusals = append(d.refusals, errors.New("the listener NATS interposition is refused: it has no function"))
+	case d.interposer != nil:
+		d.refusals = append(d.refusals, fmt.Errorf("the listener NATS interposition is refused: observer %s registered the run's one already", d.interposedBy))
+	default:
+		d.interposer, d.interposedBy = f, d.preparing
+	}
+}
+
+// interposition is the run's listener NATS interposition and the observer that registered it, nil
+// for none and for a nil driver.
+func (d *LoadDriver) interposition() (string, ListenerNATSInterposer) {
+	if d == nil {
+		return "", nil
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.interposedBy, d.interposer
 }
 
 // prepare marks observer's Prepare as running: On registers its hooks. It is nothing on a nil
@@ -6119,6 +6262,12 @@ func (d *LoadDriver) prepared() error {
 // observed is whether d's run selects an observer other than core; false for a nil driver.
 func (d *LoadDriver) observed() bool {
 	return d != nil && d.watched
+}
+
+// declaresOperationUsers is whether d's run declares an operation user for each listener
+// generation (LoadDriver.operationClients); false for a nil driver.
+func (d *LoadDriver) declaresOperationUsers() bool {
+	return d != nil && d.operationClients
 }
 
 // end marks the run's workload as ended, so a wait for the settle answers at once, and answers each
@@ -6494,18 +6643,7 @@ func (v *DriverView) Generations() []DriverGeneration {
 // bearer the run's programs admit. An answer other than 200, an empty body, and a body that ends
 // before its whole length are errors, never a partial read.
 func (v *DriverView) Metrics(ctx context.Context, instanceID string) ([]byte, error) {
-	_, generation, ok := v.w.generationOf(instanceID)
-	v.w.sampleMu.Lock()
-	child := v.w.children[instanceID]
-	v.w.sampleMu.Unlock()
-	running := ok && child != nil
-	if running {
-		select {
-		case <-child.Done():
-			running = false
-		default:
-		}
-	}
+	generation, running := v.w.runningGeneration(instanceID)
 	if !running {
 		return nil, fmt.Errorf("driver view: %s is no running generation of the run", instanceID)
 	}
@@ -6530,6 +6668,65 @@ func (v *DriverView) Metrics(ctx context.Context, instanceID string) ([]byte, er
 		return nil, fmt.Errorf("driver view: the /metrics of %s holds %d bytes of its %d", instanceID, len(body), response.ContentLength)
 	}
 	return body, nil
+}
+
+// runningGeneration is the run file's generation instanceID, and whether its process runs now.
+func (w *loadWorkload) runningGeneration(instanceID string) (RunGeneration, bool) {
+	_, generation, ok := w.generationOf(instanceID)
+	w.sampleMu.Lock()
+	child := w.children[instanceID]
+	w.sampleMu.Unlock()
+	if !ok || child == nil {
+		return generation, false
+	}
+	select {
+	case <-child.Done():
+		return generation, false
+	default:
+		return generation, true
+	}
+}
+
+// OperationClient is what a listener generation's observation build takes, on its control route
+// POST /test/jsapi, to open its second client (bus.NewAPIObservationClient's url, prefix and seed):
+// URL, the run's observer server, which no event stops, with the generation's operation user and
+// its password, the one URL the route dials; Seed, empty, since that user signs in with the password
+// URL carries; and InboxPrefix, the operation user's own. NATSUser is that user, by which a server's
+// /connz (authorized_user) and the generation's entry of the program map (operation_client) name
+// the client's connection.
+type OperationClient struct {
+	URL         string
+	Seed        string
+	InboxPrefix string
+	NATSUser    string
+}
+
+// OperationClient is the operation client of the running listener generation instanceID, given
+// only in a run that selects an observer other than core, whose checks hold h-v-traffic and whose
+// listener build is the observation build (envoy_observation_test). Each listener generation of
+// such a run has an operation user of its own (operationUser): the generation's own grant, under
+// the name <nats_user>-operation with the inbox prefix _OPERATION.<instance_id>, which the observer
+// user subscribes too, so the servers, the program map and the audit count the client's connection
+// and requests as that generation's. It fails in every other run, which declares no such user, for
+// a generation whose process does not run, and where ctx has ended.
+func (v *DriverView) OperationClient(ctx context.Context, instanceID string) (OperationClient, error) {
+	if err := ctx.Err(); err != nil {
+		return OperationClient{}, err
+	}
+	w := v.w
+	if !w.driver().declaresOperationUsers() {
+		return OperationClient{}, fmt.Errorf("driver view: the run declares no operation client: only a run whose checks hold %s and whose listener build has the tag %s does",
+			operationClientCheck, observationBuildTag)
+	}
+	user, ok := w.operationUsers[instanceID]
+	if _, running := w.runningGeneration(instanceID); !ok || !running {
+		return OperationClient{}, fmt.Errorf("driver view: %s is no running listener generation of the run", instanceID)
+	}
+	server, err := w.server(w.oc.Run.Run.ObserverServer)
+	if err != nil {
+		return OperationClient{}, err
+	}
+	return OperationClient{URL: w.natsURL(server, user.Name), InboxPrefix: user.InboxPrefix, NATSUser: user.Name}, nil
 }
 
 // DriverSettle is the settle side A runs after the last phase (README "Finalization", step 1): the
@@ -7144,7 +7341,19 @@ type ReaderCaseDriver struct {
 	// RecreateDurable deletes the binding durable of machine machineID (bus.ListenerDurable) as
 	// harness-admin and creates it again with the configuration it had.
 	RecreateDurable func(ctx context.Context, machineID string) error
+	// HarnessConn is the run's own harness connection, as harness-admin to the run's observer
+	// server, the one SetupContext.Conn gives a setup hook, for a census case's reads and changes of
+	// the notification stream, the census bucket and its durable, the interest bucket and the case's
+	// private test stream. It is given only in a run of a census case variant (censusCaseVariants),
+	// and nil in every other run. A case uses it only from a hook at MomentProducersStopped or
+	// MomentBeforeEndStop, once the profile's producers have stopped, and never closes it: the run
+	// closes it at its end.
+	HarnessConn *nats.Conn
 }
+
+// censusCaseVariants are the variants of the census reader cases, whose runs give a case the
+// run's harness connection (ReaderCaseDriver.HarnessConn).
+var censusCaseVariants = []string{VariantCensusEligibility, VariantCensusRecordLoss, VariantCensusFullErasure, VariantCensusSameSequence}
 
 // ReaderCases is the driver-held parts of the reader cases, given only in a run whose check's
 // manifest names a reader case (readerCaseClauses), and nil in every other run.
@@ -7153,7 +7362,7 @@ func (v *DriverView) ReaderCases() *ReaderCaseDriver {
 	if d := w.driver(); d == nil || !d.readerCases {
 		return nil
 	}
-	return &ReaderCaseDriver{
+	cases := &ReaderCaseDriver{
 		Replicas:     readerCaseReplicas{work: w},
 		NextInstance: w.nextInstance,
 		Register: func(ctx context.Context, instance, sessionID string, selfSubscribed bool, topics []string) error {
@@ -7178,6 +7387,10 @@ func (v *DriverView) ReaderCases() *ReaderCaseDriver {
 		DeliverRole:     w.deliverRole,
 		RecreateDurable: w.recreateDurable,
 	}
+	if slices.Contains(censusCaseVariants, w.oc.Run.Run.Variant) {
+		cases.HarnessConn = w.conn
+	}
+	return cases
 }
 
 // readerCaseReplicas is the run's replica controller for the reader cases: workloadReplicas over

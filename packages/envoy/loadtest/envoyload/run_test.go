@@ -867,6 +867,33 @@ func TestARunFileStartsTheProbeBesideAListener(t *testing.T) {
 	}
 }
 
+// A listener build whose settings name the observation build's control address, which the driver
+// sets, is refused at the run-file check, naming the setting, whatever its value and whatever the
+// build's tags; a listener build with another setting is taken.
+func TestAListenerBuildThatNamesTheObservationAddressIsRefused(t *testing.T) {
+	t.Parallel()
+	const refusal = "builds[0] (listener): setting ENVOY_OBSERVATION_ADDR names a resource of the run, which the driver sets"
+	for _, row := range []struct {
+		name     string
+		settings map[string]string
+		refused  bool
+	}{
+		{"the address", map[string]string{listenerObservationAddrSetting: "127.0.0.1:0"}, true},
+		{"an empty address", map[string]string{listenerObservationAddrSetting: ""}, true},
+		{"another setting", map[string]string{"ENVOY_EXAMPLE": "on"}, false},
+	} {
+		for _, tags := range [][]string{nil, {observationBuildTag}} {
+			rf := runTestFile(t, runTestLoadRun)
+			rf.Builds[0].Digest, rf.Builds[0].Commit = "", "0123456789abcdef0123456789abcdef01234567"
+			rf.Builds[0].Settings, rf.Builds[0].Tags = row.settings, tags
+			_, err := ValidateRunFile(rf, nil)
+			if refused := err != nil && strings.Contains(err.Error(), refusal); refused != row.refused || (!row.refused && err != nil) {
+				t.Errorf("a listener build with tags %v that sets %s: %v, want refused %t", tags, row.name, err, row.refused)
+			}
+		}
+	}
+}
+
 func runTestJSON(t *testing.T, v any) json.RawMessage {
 	t.Helper()
 	data, err := json.Marshal(v)

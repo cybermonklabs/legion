@@ -3,6 +3,7 @@ package envoyload
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -1005,11 +1006,11 @@ func auditHasFailure(fs []FailureRecord, kind string) bool {
 }
 
 // auditAdv is an advisory a test sends: a client named client of kind (Client where a name is
-// given), no client object with nullClient.
+// given), whose user is user, or client where user is empty; no client object with nullClient.
 type auditAdv struct {
-	id, server, account, subject, client, kind string
-	at                                         time.Time
-	nullClient                                 bool
+	id, server, account, subject, client, user, kind string
+	at                                               time.Time
+	nullClient                                       bool
 }
 
 func (a auditAdv) wireSubject() string { return a.account + "." + advisorySubject }
@@ -1025,7 +1026,7 @@ func (a auditAdv) payload() []byte {
 		client := map[string]any{"acc": a.account}
 		kind := a.kind
 		if a.client != "" {
-			client["name"], client["user"] = a.client, a.client
+			client["name"], client["user"] = a.client, cmp.Or(a.user, a.client)
 			if kind == "" {
 				kind = "Client"
 			}
