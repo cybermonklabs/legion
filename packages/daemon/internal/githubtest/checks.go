@@ -23,6 +23,7 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 )
 
@@ -644,17 +645,19 @@ func settlementSnapshot(runs []CheckRun, statuses []CommitStatus) string {
 }
 
 // settledGroupOf is the group the listener puts run in (cistore's classify): a completed run by
-// its conclusion, a conclusion it does not know failed; any other by its status, one it does not
-// know queued.
+// its cievidence conclusion class, a conclusion it does not know failed; any other by its status,
+// one it does not know queued.
 func settledGroupOf(run CheckRun) string {
 	if run.Status == "completed" {
-		switch run.Conclusion {
-		case "cancelled":
-			return "cancelled"
-		case "skipped":
-			return "skipped"
-		case "neutral", "success", "":
+		switch cievidence.Conclusion(run.Conclusion).Class() {
+		case cievidence.ClassPass:
 			return "passed"
+		case cievidence.ClassNoResult:
+			return "skipped"
+		case cievidence.ClassCancelled:
+			return "cancelled"
+		case cievidence.ClassNotCompleted:
+			return "running"
 		default:
 			return "failed"
 		}

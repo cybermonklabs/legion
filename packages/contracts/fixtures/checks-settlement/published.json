@@ -92,10 +92,10 @@
         "superseded_settlement": "true",
         "failed": { "count": 3, "checks": ["e2e", "future", "unit"] },
         "running": { "count": 0, "checks": [] },
-        "passed": { "count": 2, "checks": ["format", "lint"] },
+        "passed": { "count": 1, "checks": ["lint"] },
         "queued": { "count": 0, "checks": [] },
         "cancelled": { "count": 1, "checks": ["bench"] },
-        "skipped": { "count": 1, "checks": ["docs"] },
+        "skipped": { "count": 2, "checks": ["docs", "format"] },
         "failing_checks": [
           {
             "name": "e2e",

@@ -1877,6 +1877,7 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 		return err
 	}
 	call("Whoami", true, func() error { _, err := client.Whoami(ctx); return err })
+	call("ProjectDefaultRepo", true, func() error { _, err := client.ProjectDefaultRepo(ctx, rigP); return err })
 	call("ListIssues", true, func() error { _, err := client.ListIssues(ctx, rigP, nil); return err })
 	call("ParkedLabelled", true, func() error { _, err := client.ParkedLabelled(ctx, rigP); return err })
 	call("ListChildren", true, func() error { _, err := client.ListChildren(ctx, issueKey); return err })

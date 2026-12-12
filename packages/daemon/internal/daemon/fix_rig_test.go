@@ -45,9 +45,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+// fixRigNegativeControl is k1's negative control in its declaration and its tester's result.
+const fixRigNegativeControl = "A tester that records nothing."
+
 // fixRigVerification is the walk's Verification document: k1, a before_merge check the tester
 // proves by its own result, and k-ci, a before_merge check the CI job unit proves.
-const fixRigVerification = `:::check{#k1 when="before_merge" negative_control="A tester that records nothing."}` + "\n" +
+const fixRigVerification = `:::check{#k1 when="before_merge" negative_control="` + fixRigNegativeControl + `"}` + "\n" +
 	"The tester records a pass of the change at the head.\n" +
 	":::\n\n" +
 	`:::check{#k-ci when="before_merge" negative_control="A unit job that exits 0 on a failing test." ci_check="unit"}` + "\n" +
@@ -438,6 +441,7 @@ func (r *fixRig) recordResult(c *stepClaimant, check, commit string) {
 	encoded, err := json.Marshal(map[string]any{
 		"actor": map[string]string{"kind": "session", "id": c.session}, "check": check, "role": string(c.role), "verdict": "pass",
 		"commit": commit, "observed": "The tester ran the change at " + commit + " and it held.",
+		"negative_control": fixRigNegativeControl,
 	})
 	if err != nil {
 		t.Fatal(err)
