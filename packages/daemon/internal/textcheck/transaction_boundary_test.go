@@ -60,6 +60,9 @@ var allowances = []allowance{
 	// the transitional session forms; its text methods send their callers' statements.
 	{"internal/platform/pg", "TransactRaw", "R2", 1},
 	{"internal/platform/pg", "(*Pool).BeginRaw", "R2", 1},
+	// Pool.Write and Pool.Read open the typed transaction through TransactRaw, which begins on the
+	// pool through this adapter.
+	{"internal/platform/pg", "(begins).BeginTx", "R2", 1},
 	{"internal/platform/pg", "(*Pool).acquire", "R2", 1},
 	{"internal/platform/pg", "(*Pool).QueryText", "R2", 1},
 	{"internal/platform/pg", "(*Pool).QueryText", "R3", 1},

@@ -1,6 +1,7 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 _SOURCE_WALK = [
+    "TestALockStatementTakesOnlyARegistryKey",
     "TestEnvoysPoolAndTheDaemonsPoolRefuseANestedAcquireThroughOneGuard",
     "TestNoSQLOutsidePlatformPgTakesAnAdvisoryLock",
 ]
@@ -8,6 +9,7 @@ _SOURCE_WALK = [
 go_library(
     name = "pg",
     srcs = [
+        "aliases.go",
         "class.go",
         "codecs.go",
         "commit.go",
@@ -18,6 +20,8 @@ go_library(
         "open.go",
         "pool.go",
         "retry.go",
+        "statement.go",
+        "tx.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/platform/pg",
     visibility = ["//packages/daemon:__subpackages__"],
@@ -40,11 +44,17 @@ go_test(
         "commit_guard_test.go",
         "commit_test.go",
         "distinct_test.go",
+        "from_raw_test.go",
         "guard_test.go",
         "keys_test.go",
         "lock_boundary_test.go",
+        "lock_options_test.go",
+        "query_refusal_test.go",
         "retry_test.go",
+        "rewriter_test.go",
         "row_test.go",
+        "statement_test.go",
+        "tx_test.go",
     ],
     args = [
         "-test.skip",
