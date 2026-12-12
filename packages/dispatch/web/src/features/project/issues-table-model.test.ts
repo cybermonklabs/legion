@@ -496,6 +496,7 @@ const ago = (ms: number) => new Date(NOW - ms).toISOString();
 function card(key: string, overrides: Partial<LegionBoardCard> = {}): LegionBoardCard {
   return {
     blocked_by: null,
+    needs: null,
     children: 0,
     key,
     phase: "",
@@ -594,21 +595,28 @@ const LEGION_BOARD = board(
     queue: [
       card("CORE-2", {
         waiting_place: 1,
-        waiting: { reason: "ready", since: ago(30 * 60_000), blocked_by: null },
+        waiting: { reason: "ready", since: ago(30 * 60_000), blocked_by: null, needs: null },
       }),
       card("CORE-6", {
         waiting_place: 2,
-        waiting: { reason: "blocked", since: ago(2 * DAY), blocked_by: ["CORE-9"] },
+        waiting: {
+          reason: "blocked",
+          since: ago(2 * DAY),
+          blocked_by: ["CORE-9"],
+          needs: ["CORE-9"],
+        },
       }),
       // A Queue card the daemon's line gives no place.
-      card("CORE-3", { waiting: { reason: "slot", since: ago(3 * DAY), blocked_by: null } }),
+      card("CORE-3", {
+        waiting: { reason: "slot", since: ago(3 * DAY), blocked_by: null, needs: null },
+      }),
     ],
     awaiting_person: [
       card("CORE-5", {
         roles: ["architect"],
         slot_use: "held_person",
         phase_since: ago(10 * DAY),
-        waiting: { reason: "person", since: ago(10 * DAY), blocked_by: null },
+        waiting: { reason: "person", since: ago(10 * DAY), blocked_by: null, needs: null },
       }),
     ],
   },

@@ -422,6 +422,7 @@ const X_PHASE_HOURS = 2;
 function addNewerColumn(board: Board, key: string): void {
   const card: Card = {
     blocked_by: null,
+    needs: null,
     children: 0,
     key,
     phase: X_PHASE.id,

@@ -6656,6 +6656,7 @@ test("Done draws no page whose answer names no sort, reads it again, then says s
 function waitingCard(key: string): LegionBoardCard {
   return {
     blocked_by: null,
+    needs: null,
     children: 0,
     key,
     phase: "admitted",
@@ -6668,7 +6669,7 @@ function waitingCard(key: string): LegionBoardCard {
     slot_use: "working",
     title: `Work ${key}`,
     tree: key,
-    waiting: { reason: "slot", since: "2026-11-17T07:00:00Z", blocked_by: null },
+    waiting: { reason: "slot", since: "2026-11-17T07:00:00Z", blocked_by: null, needs: null },
     waiting_on: null,
     waiting_place: 1,
   };
@@ -7234,7 +7235,7 @@ test("a row's and its card's Time in Legion phase, Work time and Time waiting, a
         cards: [
           {
             ...phaseCard("CORE-1", ago(55)),
-            waiting: { reason: "slot", since: ago(55), blocked_by: null },
+            waiting: { reason: "slot", since: ago(55), blocked_by: null, needs: null },
           },
         ],
       },

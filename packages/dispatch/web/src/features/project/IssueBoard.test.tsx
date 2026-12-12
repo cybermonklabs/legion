@@ -273,6 +273,7 @@ function patchInFlight() {
 function legionCard(key: string, overrides: Partial<LegionBoardCard> = {}): LegionBoardCard {
   return {
     blocked_by: null,
+    needs: null,
     children: 0,
     key,
     phase: "implementing",
@@ -568,7 +569,7 @@ test("a card draws its Legion fields and leaves out every one the board gives no
             phase_since: since,
             roles: ["implementer", "tester"],
             slot: 2,
-            waiting: { reason: "blocked", since, blocked_by: ["CORE-9"] },
+            waiting: { reason: "blocked", since, blocked_by: ["CORE-9"], needs: ["CORE-9"] },
             waiting_on: {
               kind: "ask",
               since: "2026-11-16T10:00:00Z",

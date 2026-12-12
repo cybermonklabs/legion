@@ -85,6 +85,7 @@ function legionBoard(
       label: phase.title,
       cards: (cards[phase.id] ?? []).map(({ key, place }) => ({
         blocked_by: null,
+        needs: null,
         children: 0,
         key,
         phase: phase.id,
