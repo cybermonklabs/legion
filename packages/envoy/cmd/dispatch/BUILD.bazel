@@ -182,11 +182,13 @@ go_test(
         "answerer_azure_test.go",
         "answerer_test.go",
         "attribute_removal_test.go",
+        "auth_series_multiprocess_test.go",
         "awareness_flood_multiprocess_test.go",
         "awareness_many_sockets_multiprocess_test.go",
         "awareness_simultaneous_multiprocess_test.go",
         "backfill_form_test.go",
         "block_index_lease_test.go",
+        "broker_rig_test.go",
         "census_removed_test.go",
         "change_outbox_boot_test.go",
         "change_set_no_markdown_test.go",
@@ -198,6 +200,7 @@ go_test(
         "cost_bounds_test.go",
         "coverage_counts_test.go",
         "coverage_fill_scale_test.go",
+        "credential_revoke_multiprocess_test.go",
         "decided_wording_test.go",
         "decision_census_test.go",
         "decisions_step_command_test.go",
@@ -326,6 +329,7 @@ go_test(
         "subcommand_schema_test.go",
         "supertag_nodes_test.go",
         "templates_test.go",
+        "token_expiry_multiprocess_test.go",
         "trusted_proxy_test.go",
         "twobuild_cli_test.go",
         "twobuild_documents_test.go",
@@ -344,6 +348,7 @@ go_test(
         "twobuild_read_token_test.go",
         "twobuild_references_published_test.go",
         "twobuild_staged_test.go",
+        "twobuild_token_expiry_test.go",
         "twobuild_transition_test.go",
         "twobuild_typed_nodes_test.go",
         "typed_document_test.go",
@@ -392,13 +397,16 @@ go_test(
         "requires-network",
     ],  # keep
     deps = [
+        "//packages/envoy/ciphertest",
         "//packages/envoy/githubrate",
         "//packages/envoy/going",
         "//packages/envoy/going/goingtest",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/proxyrules/proxyrulestest",
         "//packages/envoy/internal/cipher/store/storetest",
+        "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/ciphertoken/ciphertokentest",
         "//packages/envoy/internal/cistore",
@@ -426,6 +434,7 @@ go_test(
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/files",
         "//packages/envoy/internal/dispatch/files/filestest",
+        "//packages/envoy/internal/dispatch/githubapi",
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/githubapp/githubapptest",
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",
@@ -434,6 +443,7 @@ go_test(
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/graphstore/graphstoretest",
         "//packages/envoy/internal/dispatch/horizontest",
+        "//packages/envoy/internal/dispatch/identity",
         "//packages/envoy/internal/dispatch/legion/legiontest",
         "//packages/envoy/internal/dispatch/legionfacts",
         "//packages/envoy/internal/dispatch/mergewindow",
@@ -464,6 +474,7 @@ go_test(
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/textversions",
         "//packages/envoy/internal/dispatch/textversions/textversionstest",
+        "//packages/envoy/internal/dpopproof",
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/fixtureenv",
         "//packages/envoy/internal/githubappjwt",
@@ -572,6 +583,14 @@ filegroup(
     name = "reads_scripts_guides",
     srcs = ["README.md"],
     visibility = ["//scripts:__pkg__"],
+)
+
+# Dispatch test sources read by the build-tag lister's multiprocess regression case.
+# keep
+filegroup(
+    name = "test_files",
+    srcs = glob(["*_test.go"]),
+    visibility = ["//.github/scripts:__pkg__"],
 )
 
 # The commands built through cmdtest.BuildCommand with the host go: cmd/cipherd

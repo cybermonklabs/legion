@@ -63,3 +63,35 @@ func TestTaggedFilterRefusesCompoundConstraintsAndUnsupportedPatterns(t *testing
 		}
 	}
 }
+
+// A file built under a disjunction of bare tags naming the tag compiles under -tags <tag>, so its
+// tests join the tag's run, and a helper file two tags share adds no name; a disjunction that
+// names only other tags contributes nothing, and one holding a negation or an empty term is
+// refused, since reading it takes evaluating the expression.
+func TestTaggedFilterReadsADisjunctionOfBareTags(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "pkg", "shared")
+	writeTaggedFile(t, filepath.Join(dir, "rig_test.go"), "multiprocess || failover", "func newRig() {}")
+	writeTaggedFile(t, filepath.Join(dir, "row_test.go"), "multiprocess", "func TestRow(t *testing.T) {}")
+	writeTaggedFile(t, filepath.Join(dir, "either_test.go"), " failover ||multiprocess ", "func TestEither(t *testing.T) {}")
+	writeTaggedFile(t, filepath.Join(dir, "other_test.go"), "failover || linux", "func TestOther(t *testing.T) {}")
+	got, err := TaggedFilter(root, "multiprocess", []string{"//pkg/shared:shared_test"})
+	if err != nil {
+		t.Fatalf("TaggedFilter failed: %v", err)
+	}
+	if want := "^(TestEither|TestRow)$"; got != want {
+		t.Fatalf("TaggedFilter = %q, want %q", got, want)
+	}
+
+	for _, constraint := range []string{"!multiprocess || linux", "multiprocess || !linux", "multiprocess ||", "(multiprocess || failover) && linux"} {
+		bad := filepath.Join(root, "pkg", "bad")
+		if err := os.RemoveAll(bad); err != nil {
+			t.Fatal(err)
+		}
+		writeTaggedFile(t, filepath.Join(bad, "ok_test.go"), "multiprocess", "func TestOK(t *testing.T) {}")
+		writeTaggedFile(t, filepath.Join(bad, "bad_test.go"), constraint, "func TestBad(t *testing.T) {}")
+		if _, err := TaggedFilter(root, "multiprocess", []string{"//pkg/bad:bad_test"}); err == nil || !strings.Contains(err.Error(), constraint) {
+			t.Fatalf("constraint %q = %v, want refusal naming it", constraint, err)
+		}
+	}
+}

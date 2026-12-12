@@ -201,11 +201,12 @@ func laneDatabaseAfter(t *testing.T, build previousBuild, current string) *store
 // pull request that edits a shipped migration, its replaces line in place
 // (TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration, which runs
 // this function with such a pair). The arrival mark a boot of a build before the owner lock stamps
-// (owner_lock_legacy_mark) is cleared after the boots, as every test database starts without one.
-func laneDatabase(t *testing.T, key, earlier, later string) *store.Store {
+// (owner_lock_legacy_mark) is cleared after the boots, where the schema holds its table, as every
+// test database starts without one.
+func laneDatabase(t *testing.T, key string, binaries ...string) *store.Store {
 	t.Helper()
 	return storetest.OpenFrom(t, key, func(url string) error {
-		migrateInOrder(t, url, earlier, later)
+		migrateInOrder(t, url, binaries...)
 		ctx := context.Background()
 		config, err := store.ConnConfig(url)
 		if err != nil {
@@ -216,7 +217,9 @@ func laneDatabase(t *testing.T, key, earlier, later string) *store.Store {
 			return err
 		}
 		defer conn.Close(ctx)
-		_, err = conn.Exec(ctx, "delete from owner_lock_legacy_mark")
+		_, err = conn.Exec(ctx, `do $$ begin
+			if to_regclass('owner_lock_legacy_mark') is not null then delete from owner_lock_legacy_mark; end if;
+		end $$`)
 		return err
 	})
 }
