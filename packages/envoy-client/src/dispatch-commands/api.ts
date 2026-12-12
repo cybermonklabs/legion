@@ -43,6 +43,7 @@ import {
   type ToolArguments,
 } from "./context";
 import { searchNotRun } from "./failures";
+import { withWriteRecipients } from "./results";
 
 /**
  * The sole non-GET request exempt from AskGate: POST to this exact path, with no query.
@@ -349,7 +350,10 @@ export async function sendApiCall(
       ...warned,
     };
   }
-  return { text: JSON.stringify(answer.payload, null, 2), details, ...warned };
+  const result = { text: JSON.stringify(answer.payload, null, 2), details, ...warned };
+  return method === undefined
+    ? result
+    : withWriteRecipients(result, answer.payload, { json: true });
 }
 
 /**

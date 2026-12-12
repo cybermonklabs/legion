@@ -205,6 +205,11 @@ func (s *server) changeIssueStatusFrom(w http.ResponseWriter, r *http.Request, i
 		s.writeStatusChangeRefusal(w, r, err, none)
 		return
 	}
+	if resumed != nil {
+		// The earlier attempt's steps appended events this request never observed, so its answer
+		// names an unknown audience rather than one that leaves their recipients out.
+		partialWriteRecipients(ctx)
+	}
 	run := &statusChangeRun{
 		server: s, key: key, change: change, writer: writer, callerName: statusChangeCallerName(writer.actor),
 		outliving: outlivingTheClient(r), resumed: resumed, pointed: resumed != nil,
